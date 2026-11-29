@@ -26,6 +26,21 @@ import Foundation
         require(ResourceMediaPolicy.binaryLimit == 26_214_400 && ResourceMediaPolicy.textLimit == 1_000_000, "unchanged bounded limits")
         require(ResourceMediaPolicy.kind(path: "/fixture/image.SVG", binary: true) == "svg", "SVG extension")
         require(ResourceMediaPolicy.kind(path: "/fixture/opaque", mime: "image/svg+xml") == "svg", "SVG MIME")
+        let scope = RuntimeHostScope(hostID: "fixture", lease: UUID())
+        let source: [String: Any] = ["kind": "projectIcon", "projectID": "é #?", "updatedAt": 123]
+        let request = try! ResourceReadRequest(["source": source, "expectedHost": scope.publicValue])
+        require(request.projectIcon?.route == "/api/projects/%C3%A9%20%23%3F/icon?v=123" && request.path == nil, "project icon route")
+        for invalid in ["https://example.invalid/icon", "../a", "%2F", "..", " id", "bad\n"] {
+            let edit = source.merging(["projectID": invalid]) { _, new in new }
+            require((try? ProjectIconResource(edit)) == nil, "project icon path rejected: \(invalid)")
+        }
+        require((try? ProjectIconResource(source.merging(["updatedAt": true]) { _, new in new })) == nil, "project icon boolean version")
+        require((try? ResourceReadRequest(["source": source, "path": "/elsewhere", "expectedHost": scope.publicValue])) == nil, "project icon path override")
+        let data = Data([1, 2, 3])
+        require((try? ProjectIconResource.imageSource(status: 200, mime: "image/svg+xml; charset=utf-8", data: data)) == "data:image/svg+xml;base64,AQID", "project icon SVG")
+        require((try? ProjectIconResource.imageSource(status: 200, mime: "text/html", data: data)) == nil, "project icon HTML response")
+        require((try? ProjectIconResource.imageSource(status: 302, mime: "image/png", data: data)) == nil, "project icon redirect response")
+        require((try? ProjectIconResource.imageSource(status: 200, mime: "image/png", data: Data(count: ProjectIconResource.limit + 1))) == nil, "project icon byte cap")
         print("Resource media Foundation contract passed")
     }
 }

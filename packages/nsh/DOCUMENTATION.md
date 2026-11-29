@@ -13,7 +13,8 @@
 | `projects-worktree-form.ts` | 单个打开表单的独立草稿、Host 隔离的成功源分支偏好、默认值/名称碰撞与有界字段预校验；创建仍归 Projects controller |
 | `projects-worktree-picker.tsx` / `projects-worktree-branches.ts` | 源/现有分支共用 picker，适配 Web 模糊相关度与匹配/其他分组，呈现读取状态与显式重读；不持有网络或草稿 |
 | `projects-home-sheet.tsx` / `projects-presentation.ts` | 项目首页选项的系统 Sheet 生命周期、复用编辑/目录/工作树 owner，以及 Web 手机项目卡片、工作树表单的有限几何映射 |
-| `projects-task-card.tsx` / `projects-task-presentation.tsx` | 任务行、侧滑、更多菜单与空态的原生呈现；归档/恢复和归属仍由 Projects controller 管理 |
+| `projects-task-card.tsx` / `projects-task-presentation.tsx` | 原生任务行、侧滑与空态，以及首页任务、项目和会话共用的更多菜单呈现；操作和归属仍由 Projects controller 管理 |
+| `projects-icon.tsx` | 文件树和任务卡共用项目图片、按原生授权与图标版本隔离的有界内存缓存、读取合并和内置图标回退 |
 | `projects-summary.ts` | 复用共享 session ownership 的项目头会话总数、最大更新时间与目录分页 partial 标记；不拥有数据读取 |
 | `session-catalog.ts` | 根 session-index 的逐目录展示采用、失败/待处理保留和完整性判定；不拥有 transport 或通知授权 |
 | `assistants*.ts*` | Bot 联系人、真实设置集合、详情、渠道配置与清空历史确认 |
@@ -95,7 +96,7 @@
 
 ## Native design
 
-- 首页标题通过锚定菜单切换任务视图与文件树，选择保存在设备上；标题、首屏留白和文件树卡片材质沿用移动 Web 的布局与色值。文件树用共享工作区归属规则，把主目录、附加目录和关联 Worktree 的会话放在同一列表；Worktree 名称和分支由会话元数据提供。打开会话仍使用它自己的目录。首页不逐项目枚举 Worktree；管理入口保留按需读取，分页只请求有剩余页面的目录。项目折叠按连接授权保存在设备上。
+- 首页标题通过锚定菜单切换任务视图与文件树，选择保存在设备上。顶栏加号也使用锚定菜单，直接列出可用的实例选择；标题、首屏留白和文件树卡片材质沿用移动 Web 的布局与色值。文件树用共享工作区归属规则，把主目录、附加目录和关联 Worktree 的会话放在同一列表；Worktree 名称和分支由会话元数据提供。打开会话仍使用它自己的目录。首页不逐项目枚举 Worktree；管理入口保留按需读取，分页只请求有剩余页面的目录。项目折叠按连接授权保存在设备上。
 - 初始化连接页在读取已保存实例前查询设备的 `camera.canScan`；没有摄像头时显示连接链接入口。能力读取不请求摄像头权限，权限仍由实际扫码动作处理。
 - Home 的系统 TabBar 叠放在页面底部，背景保持透明；各 Tab 的滚动视口延伸到 bar 后，只有滚动内容尾部使用 `onLayout` 提供的实际 bar 高度留白，不在外层增加实色 safe-area 栏。UIKit 的 navigation/tab appearance 使用系统默认材质、透明底色和无分隔线，不另画背景视图。
 - Chat 与新会话的键盘避让由 `env(keyboard-inset-height)` 原生执行，输入区域与键盘保留 12pt 设计间距；键盘隐藏时使用页面自己的 `env(safe-area-inset-bottom)`。JS 不再用键盘高度/时长驱动布局动画。展开输入框仍可见的前半段收起过程保留子控件触摸；透明 chrome 容器使用 `box-none`。
@@ -114,10 +115,11 @@
 - 任务视图消费同一连接的 session-index、置顶顺序、live running/待处理请求和未读状态；仅首页 controller 跟踪索引头成员与可选 `time.settled`，普通项目目录分页不会把尾部旧会话变成活跃任务。任务按当前展示页的项目按需查轻量 Git 状态，保留已确认的分支直到新的权威结果；Worktree 行优先使用自己的分支元数据。未读筛选只看实际未读，进行中视图把待处理和未读排在普通未置顶行前；每次最多展示当前页，关闭任务视图不再派生卡片。
 - 已归档筛选合并现有 `archived=true` 分页与 Host 索引明确提供的 settled 记录，以已加载记录的归档/settle 时间排序。仅筛选可见时读取；搜索覆盖或切换筛选保留已加载页、游标和失败状态。真实归档卡片复用 `createSettingsArchiveRestore`，按会话自身目录恢复；回读失败保留卡片并在原行显式重试，确认后只移除该卡片，不重置列表游标。
 - 任务列表沿用 Web 的全宽平面行、更多菜单和完成态插画。点击、长按和侧滑共用动作准入：运行、待回答或待授权任务不启动新归档，明确重试才进入已有确认流程；横滑只改变当前行，后一行打开时关闭前一行。手动已读/未读写入同一连接的原生 attention 投影。分支未加载时显示占位，确认非 Git 才显示项目路径。
-- 任务侧滑读态使用中性 `surface.muted`，归档独立使用 Web `solid-destructive`；全滑第一次越过阈值时由 `nsh/mobile` 给一次中等触感，操作仍在松手后触发。任务「更多」仅改本地内容分组和初始内容高度，继续由 `NativeSheet` 的真实 UIKit dismiss completion 放行已选动作及原目标授权复核。Active 权威空态（含只剩置顶）与 Web 共用插画，CTA 调用 ProjectsHome 已有新建入口。任务头像支持当前项目设置的内置图标和主题色；认证图片不走 JSON 运行时或未授权 URL。公开会话分享在 Web V2 同样关闭，不用原生单条消息分享替代。
+- 任务侧滑读态使用中性 `surface.muted`，归档独立使用 Web `solid-destructive`；全滑第一次越过阈值时由 `nsh/mobile` 给一次中等触感，操作仍在松手后触发。任务「更多」仅改本地内容分组和初始内容高度，继续由 `NativeSheet` 的真实 UIKit dismiss completion 放行已选动作及原目标授权复核。Active 权威空态（含只剩置顶）与 Web 共用插画，CTA 调用 ProjectsHome 已有新建入口。公开会话分享在 Web V2 同样关闭，不用原生单条消息分享替代。
+- 文件树和任务卡从同一份项目设置读取自定义或自动发现图标的版本，经 `resources.read` 的 `projectIcon` 来源提交项目 ID、版本和当前授权。iOS 和 Android 在原生侧构造固定 `GET /api/projects/:projectId/icon?v=…`，Direct 和 Relay 复用现有认证字节读取。只把 5 MiB 以内、MIME 受限的图片编码交给本地 NSH `Image`。每个授权的同一版本合并读取，使用有限内存缓存，和附件缩略图共用单并发队列。缺少元数据、请求失败或解码失败时显示已有内置图标。授权切换、隐藏或版本换代后忽略旧结果。
 - Host 声明 `supportsTaskSettle` 后，索引持有的普通任务和 settled 卡片使用 `POST/DELETE …/settle`。归档置顶任务时由同一 Host 事务解除置顶；卡片等权威索引回读再换分组。写入失败保留原行，重试先读索引；已确认的写入只重试读。真实归档完全独立。旧 Host 不声明能力时仍可浏览已知 settled，且不推断缺失的 `time.settled`。
 - 首页「远程项目」是只读目录清单。Sheet 进入交互态后，经当前连接的原生授权 lease 请求兼容 Hub 的 `GET /api/hosts`。按 Hub 提供的 Host ID 分组、核对项目和 Host 的 `instanceId`，保留原始目录字符串作为纯展示；一个 Host 离线或条目不合法不阻断其他 Host。暂时读取失败保留本次打开的有效清单，授权失败、Hub 身份不符或原页面 operation 退役清空；不展示响应错误正文。清单不合并进本地项目、搜索、会话或者任务，也不读取远程文件、摘要或打开会话。
-- 首页的「切换实例」继续选择整个已保存连接，须在原 page-operation 仍有效且确认选择仍可用后才切换。当前分支自带的 Host 没有 `GET /api/hosts`，因此目录清单依赖已配置的兼容 Hub。若在本分支提供同等能力，先移植 Hub 的 `remote-hosts` store/gateway、聚合授权路由和 Electron `remoteHostsAdapter` 装配，再扩展到摘要和 `HostLocation` 路由。跨 Host 路由还须携带目标 `instanceId` 并校验 Host 授权代际；现有 `runtime.request` 没有目标实例请求头，`ChatTarget` 也没有 Hub/Host 身份。
+- 首页的实例入口切换整个已保存连接，提交时核对当前页面仍有效且目标仍可用。合入主干后，`GET /api/hosts` 由 Host 的 remote-hosts gateway 提供，未启用 Hub 的 Host 返回 `supported: false`。跨 Host 路由需要携带目标 `instanceId` 并校验 Host 授权代际。现有 `runtime.request` 没有目标实例请求头，`ChatTarget` 也没有 Hub/Host 身份。
 - ProjectsHome 的外层无 padding View 只拥有可用宽度、452pt 上限与居中；内层 stretch View 唯一拥有固定 18pt 水平 inset、density 间距和原有 content 测量 ref。左右 safe-area 仍归 application，Scroll 的刷新、拖排租约和底部 Tab 内容 inset 不变。`projects-native.test.ts` 用真实 headless mount frames 覆盖四档 density、竖横屏和大屏；headless 原样布局本身对称。实际 UIKit 的 `7561343c` 快照仍观察到 toggle x18/w286、menu x304/w36，故该容器调整未通过 UIKit 验收；扁平 AX 没有 card/Scroll 祖先，不能由菜单右缘推断真实 card frame。下一步的独立原生对象几何、三种最小布局与原 NSH ref/onLayout 对照载体见 `tests/projects-insets-uikit/README.md`，不得将 headless 或构建通过替代实际 UIKit 左右 inset 验收。
 - `8ce285d6` 的三种最小布局和独立真实 ProjectsHome 已有 UIKit 原生对象报告：root/Scroll/content 宽402，card x18/w366，native/core 差0；这排除了当前“通用 Scroll percent/padding 缩窄”解释，却不证明完整 Home/Nav/Tab＋canonical appearance 的相同结论。`build-full.mjs` 的完整 history normal 载体保留原 App 和 Host，只在冻结副本观测 Home 祖先、Projects card/toolbar 及 appearance/theme override 同步前后；packed JS 标记和 ProjectsHome 函数实际调用的原生消费回执必须同时成立，不能单凭 source SHA 确认运行源。
 - Home 的 Projects Tab 明确使用纵向 flex，保活的 `ProjectsHomeSurface` 与独立历史导入任务入口上下排列。`8d93dfb3` 的真实原生对象/core 报告已定位：Tab 宽402，ProjectsHome 根宽362，旁边是 x362/w40 且没有子视图的历史入口 `px-5 pb-2` 外壳；appearance/theme 操作前后相同。任务 monitor 已存在而任务列表为空时，未明确纵向布局的父容器将外壳 padding 横排并分走40pt。`projects-insets-native.test.ts` 直接抽取原 Home Tab JSX 与 ProjectsHomeSurface Fragment 复现引擎362pt红例；父容器补 `flex-col` 后 Scroll402/card366，另覆盖入口有任务、无 monitor 的结构。未改变 monitor、Sheet 生命周期、保活、safe-area 或原 Scroll/拖排合同；修复后的完整 UIKit 同探针复验仍独立于这些 headless 结果。
@@ -205,9 +207,9 @@
 - Detail 的专用工作树 handle 由 `projects-order-gesture` 的 raw touch/responder 所有：按下捕获几何并取得根 Scroll 租约，grant 返回 true，位移超过 8pt 才拖排；父横滑不得抢租约。Detail 原生 `popOnSwipe` 与根 Scroll 的 `scrollable` 同受该租约控制，释放/取消后恢复，不能永久关闭系统返回。释放后等待中的测量仍受页面/Host/成员 fence 约束；可选 phase 审计只供独立 fixture，生产不记录内容或坐标。
 - 工作树 header 几何登记按原生 ref 身份所有。同路径的新对象行可能先登记再卸载旧行，旧 cleanup 只能删除自己登记且仍为当前值的 ref，不能按路径无条件删除新行几何。Projects 专属 fixture 的前台 admission 通过实际 `loadConnections({ forceReconnect: true })` 先撤销 root readiness 再确认快照，保留已挂载 display，确认前 active=false；它不替代 production root 的 runtimeLifecycle。
 - Projects、项目、工作树和 Chat 菜单的新会话入口打开 `NativeNewSessionPage`，不能在打开页面时创建服务端 session。目录注册的主要添加动作进入该草稿页，快捷添加留在注册页。首次发送先持久化稳定 inputID、创建 receipt 和完整附件/引用/选择快照，完成 staging 后再 replace 为 Chat。`new-session-admission` 在 Chat 活跃后只自动尝试一次；未确认需显式重试，源清理失败不得重放已 admission 的命令。销毁等待发送 flight 后释放 source owner，临时覆盖不释放。创建结果未知只能显式绑定已核验的空闲空会话，不重复 create；详见 `NEW-SESSION-VALIDATION.md`。
-- 项目首页的加号/项目菜单与实例列表使用 `NativeSheet` 选项；选中后等真实关闭 completion 才打开后续界面。编辑项目、目录注册、工作树列表和新工作树表单由首页自己的 Sheet 承载，不推进主 NavStack，也不改变设置 Tab 的二级页。编辑复用 `SettingsProjects` 的 dirty/busy 离页保护，目录与工作树提交期禁止拖关；新工作树表单在同一 Sheet 内展示，不叠加第二个初始弹层。主添加/工作树创建后的新会话草稿只在 Sheet 关闭完成后进入，Host/前台范围失效会丢弃该 continuation。详情实现仍保留普通导航页供其它入口使用。
+- 项目首页加号通过锚定菜单列出新增入口和实例。编辑项目、目录注册、工作树列表和新工作树表单由首页自己的 Sheet 承载，不推进主 NavStack，也不改变设置 Tab 的二级页。编辑复用 `SettingsProjects` 的 dirty/busy 离页保护，目录与工作树提交期禁止拖关；新工作树表单在同一 Sheet 内展示，不叠加第二个初始弹层。主添加/工作树创建后的新会话草稿只在 Sheet 关闭完成后进入，Host/前台范围失效会丢弃该 continuation。详情实现仍保留普通导航页供其它入口使用。
 - `ProjectsHomeSheet` 的本地关闭与Host操作权限分离：后台挂起会退役epoch，即使同Host恢复也不能要求旧epoch才能取消/关闭。关闭仍经过原dirty/pending guard及真实UIKit completion；只有接纳关闭后的导航continuation与执行时都通过原current检查才可导航。过期回调不接纳新continuation，不因修复本地关闭而放行旧Host写入；完整UIKit复验见验收矩阵批次 L。
-- 项目菜单的前五项由共享 `buildProjectMenuItems` 装配：新建会话、新建工作树（仅已确认 Git）、同步会话、编辑、关闭项目，直接消费其文案 key、图标和分组。额外的工作树/文件/更改保留在其后。菜单关闭和动作执行继续等待原系统 Sheet completion，不由共享纯模型推进导航；非 Git 与探测失败的完整 UI 恢复仍须验收。
+- 首页文件树的项目与会话更多菜单使用同一个首页选项目标，内容仅在打开和关闭期间挂载。项目沿用共享 `buildProjectMenuItems` 与现有工作树、文件、更改入口，所有行位于同一卡片，关闭项目等分界在线内呈现。会话使用共享 `buildSessionMenuItems`，删除单独分组，运行时保留原生停止动作。动作在 `NativeSheet` 完成关闭后复核原页面 Host operation 与行身份；关闭确认和删除确认再次复核。iOS 模拟器验证了任务菜单下拉关闭，Android 模拟器验证了任务菜单打开、关闭并继续侧滑。iOS 的系统外缘、遮罩和停靠高度受 UIKit 控制，和移动 Web 有可见差异。
 - `ProjectDetail` 的工作树草稿由 `projects-worktree-form` 所有，分别持有新/现有分支；切模式不串值，取消稿不持久化。重新打开生成随机分支/目录，已知工作树名与分支碰撞时只替换未编辑的默认值；十次随机碰撞后使用检查过的数字后缀，不拿未核验时间戳当唯一证明。用户已编辑的值不自动改名，仍须服务端校验。新分支编辑同步目录 slug，手动目录修改保留至下一次分支编辑或显式重置；现有分支独立填充目录。源分支/现有分支继续使用带搜索及本地/远端分组的 `NativeSelect`。
 - 源分支默认直接复用 Web `worktreeSourceBranchPreference`：当前目录分支集内有效的成功偏好→主工作树当前分支→main/master→首项。primary-root/status/branches 与 Storage 读取受捕获的 page-operation 和表单代际约束；迟到默认不能覆盖用户选择，失败保留既有草稿并提供显式重读。设备偏好按连接 ID/URL/授权身份隔离，使用 `worktree-source-v1` 新命名空间；不读取其它 Host 的偏好。只有创建确认后才保存新模式源分支或现有模式选择，取消不保存，失效偏好在再次解析时清除。偏好保存失败保留本表单内已确认 path，重试只保存偏好、不重放创建；跨销毁/进程的创建未知结果仍未完成。
 - 字段预校验在 touched 后300ms防抖，等待期间禁用创建并显示加载反馈。单个表单最多一条网络校验和一个最新待校验稿；输入变更、模式、关闭/覆盖、Host/operation 变更均使旧响应不可采用，不宣称物理取消原生 HTTP。分支/目录错误在字段旁展示，网络/未知校验错误单独展示并可显式重试，拒绝不清稿。无关状态更新不触发请求。名称规则仍复用 `worktreeNames`；提交仍由 controller 再校验再创建，而不是相信 UI 曾经成功。

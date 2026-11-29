@@ -33,3 +33,19 @@ export function bindContactAttachmentRead(scope: RuntimeScope | null, call: (nam
     return call('resources.read', { source: { kind: 'contact', assistantID: verified.assistantID, descriptor: contactDescriptor(verified) }, requestId, expectedHost });
   };
 }
+
+/** Keep one native read slot available for explicit file previews. */
+let reading = false;
+const waiting: Array<() => void> = [];
+export async function scheduleResourceRead<T>(current: () => boolean, read: () => Promise<T>): Promise<T> {
+  await new Promise<void>(resolve => { waiting.push(resolve); advance(); });
+  try {
+    if (!current()) throw new Error('resource_read_stale');
+    return await read();
+  } finally { reading = false; advance(); }
+}
+function advance() {
+  if (reading || !waiting.length) return;
+  reading = true;
+  waiting.shift()!();
+}

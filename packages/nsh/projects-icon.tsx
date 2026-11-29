@@ -1,0 +1,84 @@
+import { cleanup, computed, Image, lifecycle, signal, View } from 'nsh';
+import type { JSX } from 'nsh/types';
+import { id, type Project } from './model';
+import { scheduleResourceRead } from './resources-request';
+import { native } from './runtime';
+import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
+import { app } from './state';
+
+type ProjectMark = Pick<Project, 'id' | 'iconImage'>;
+type Flight = { readers: number; requestId?: string; result: Promise<string | null> };
+type IconCache = { scope: RuntimeScope; images: Map<string, string>; characters: number; flights: Map<string, Flight> };
+let cache: IconCache | undefined;
+
+function subscribe(scope: RuntimeScope, key: string, projectID: string, updatedAt: number) {
+  if (!cache || !sameRuntimeScope(cache.scope, scope)) {
+    cache = { scope, images: new Map(), characters: 0, flights: new Map() };
+  }
+  const owner = cache;
+  const cached = owner.images.get(key);
+  if (cached) return { result: Promise.resolve(cached), release: () => {} };
+
+  let flight = owner.flights.get(key);
+  if (!flight) {
+    const current = () => owner === cache && sameRuntimeScope(scope, app.runtimeScope()) && (pending.readers > 0);
+    const result = scheduleResourceRead(current, async () => {
+      const requestId = id();
+      pending.requestId = requestId;
+      const source = await native<unknown>('resources.read', {
+        source: { kind: 'projectIcon', projectID, updatedAt }, expectedHost: scope, requestId,
+      });
+      if (!current() || typeof source !== 'string'
+        || !/^data:image\/(?:png|jpeg|svg\+xml|webp|x-icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(source)) return null;
+      owner.images.set(key, source);
+      owner.characters += source.length;
+      while (owner.images.size > 64 || owner.characters > 8 * 1024 * 1024) {
+        const oldest = owner.images.keys().next().value!;
+        owner.characters -= owner.images.get(oldest)!.length;
+        owner.images.delete(oldest);
+      }
+      return source;
+    }).catch(() => null).finally(() => {
+      pending.requestId = undefined;
+      if (owner.flights.get(key) === pending) owner.flights.delete(key);
+    });
+    const pending: Flight = { readers: 0, result };
+    owner.flights.set(key, pending);
+    flight = pending;
+  }
+  const pending = flight;
+  pending.readers++;
+  return { result: pending.result, release: () => {
+    if (--pending.readers !== 0 || owner.flights.get(key) !== pending) return;
+    owner.flights.delete(key);
+    if (pending.requestId) void native('resources.cancel', { requestId: pending.requestId }).catch(() => {});
+  } };
+}
+
+/** Only versioned project metadata can select artwork. Each binding owns its decode events. */
+export function NativeProjectIcon(props: { project?: ProjectMark; active: boolean; size: number; fallback: JSX.Element }) {
+  const identity = computed(() => {
+    const scope = app.runtimeScope(), projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
+    return scope && projectID && version && props.active && lifecycle() === 'active'
+      ? JSON.stringify([scope.hostID, scope.lease, projectID, version]) : '';
+  });
+  return <Each of={[identity()]} key={key => key}>{binding => {
+    const scope = app.runtimeScope(), projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
+    if (!binding() || !scope || !projectID || !version) return props.fallback;
+    const source = signal<string | null>(null), ready = signal(false);
+    const key = binding();
+    const subscription = subscribe(scope, key, projectID, version);
+    let live = true;
+    void subscription.result.then(value => { if (live && identity() === key) source.set(value); });
+    cleanup(() => { live = false; subscription.release(); });
+    const current = () => live && identity() === key;
+    return <View style={{ width: props.size, height: props.size, pointerEvents: 'none' }} accessible={false}>
+      <If when={current() && !!source()}>
+        <Image testID="native-project-image" src={source()!} accessible={false} fadeDuration={0}
+          style={{ width: props.size, height: props.size, objectFit: 'contain', opacity: ready() ? 1 : 0 }}
+          onLoad={() => { if (current()) ready.set(true); }} onError={() => { if (current()) { ready.set(false); source.set(null); } }} />
+      </If>
+      <If when={!ready() || !current()}><View class="absolute inset-0 items-center justify-center">{props.fallback}</View></If>
+    </View>;
+  }}</Each>;
+}

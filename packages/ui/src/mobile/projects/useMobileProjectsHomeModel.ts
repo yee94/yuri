@@ -9,6 +9,7 @@ import {
 import type { IconName } from '@/components/icon/icons';
 import { useI18n } from '@/lib/i18n';
 import { formatSessionChangeCounts, readSessionChangeSummary } from '@/lib/sessionChangeSummary';
+import { formatRelativeShort } from '@/lib/time-format-core';
 import { PROJECT_ICON_MAP } from '@/lib/projectMeta';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import {
@@ -111,23 +112,6 @@ const getSessionTimestamp = (session: Session): number => {
   const raw = session.time?.updated ?? session.time?.created;
   const value = typeof raw === 'number' ? raw : Number(raw);
   return Number.isFinite(value) && value > 0 ? value : 0;
-};
-
-// Constructing Intl.DateTimeFormat per row dominated home-model rebuilds.
-const shortDateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-
-/** Same short relative labels as MobileSessionsSheet. */
-const formatRelativeShort = (timestamp: number): string => {
-  if (timestamp <= 0) return '';
-  const diffMs = Date.now() - timestamp;
-  if (diffMs < 60_000) return 'now';
-  const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d`;
-  return shortDateFormat.format(timestamp);
 };
 
 const isSessionArchived = (session: Session): boolean => {

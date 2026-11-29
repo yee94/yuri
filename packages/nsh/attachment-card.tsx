@@ -1,11 +1,11 @@
 import { cleanup, computed, effect, Image, lifecycle, signal, Text, View, untracked, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
-import { nativeAttachmentImage, nativeAttachmentName, nativeAttachmentSource, scheduleAttachmentRead } from './attachment-presentation';
+import { nativeAttachmentImage, nativeAttachmentName, nativeAttachmentSource } from './attachment-presentation';
 import { NativeContentImage } from './native-image-preview';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { ResourceSVGImage } from './resource-svg';
-import { bindContactAttachmentRead, bindResourceRead } from './resources-request';
+import { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead } from './resources-request';
 import type { ResourceContent } from './resources-model';
 import { app } from './state';
 import { native } from './runtime';
@@ -48,7 +48,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     const current = () => active() && ticket === revision;
     loading.set(true); error.set(false); requestID = requestId;
     try {
-      const next = await scheduleAttachmentRead(current, async () => (input.kind === 'contact'
+      const next = await scheduleResourceRead(current, async () => (input.kind === 'contact'
         ? bindContactAttachmentRead(scope, native)(input.file, requestId)
         : bindResourceRead(scope, native)(input.path, requestId))) as ResourceContent;
       if (!current()) { release(next.lease); return; }

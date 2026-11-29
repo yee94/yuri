@@ -7,9 +7,19 @@ export function createHost(player) {
   let failedArchivePage = false;
   let restoreWrites = 0, restoreReads = 0, archiveHeadReads = 0;
   let settleWrites = 0, unsettleWrites = 0, settledTask = false, failSettleRead = false;
-  let remoteCatalogReads = 0;
+  let remoteCatalogReads = 0, iconReads = 0;
   return { call(name, input) {
     if (name === 'connection.list' && input && Object.keys(input).length === 0) return authority.snapshot();
+    if (name === 'resources.read') {
+      authority.accept(input);
+      if (input.source?.kind !== 'projectIcon' || input.source.projectID !== 'p' || !input.requestId) throw new Error('Invalid project icon request');
+      iconReads++;
+      if (input.source.updatedAt === 12) return 'https://example.invalid/image.png';
+      if (input.source.updatedAt === 11) return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPZkAAAAASUVORK5CYII=';
+      if (input.source.updatedAt !== 10) throw new Error('Unexpected project icon version');
+      return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0Ii8+PC9zdmc+';
+    }
+    if (name === 'resources.cancel') return true;
     if (name !== 'runtime.request') throw new Error('Unexpected native call');
     authority.accept(input);
     const path = input.path;
@@ -39,6 +49,7 @@ export function createHost(player) {
       metadata: { yuri: { worktree: { projectId: 'p', projectDirectory: '/repo', worktreeRoot: linkedDirectory, path: linkedDirectory, branch: 'native-first-branch', name: 'first' } } } };
     let body;
     if (path === '/fixture/projects-read-count') body = `directory reads:${directoryReads}`;
+    else if (path === '/fixture/project-icon-reads') body = `icon reads:${iconReads}`;
     else if (path === '/api/hosts') {
       remoteCatalogReads++;
       if (remoteCatalogReads === 2) return { status: 503, body: { error: 'private_fixture_error' } };

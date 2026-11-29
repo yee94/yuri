@@ -737,14 +737,18 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             RuntimeHostUri.Parts parts = RuntimeHostUri.parse(path);
             if (parts == null) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             String route = parts.path;
+            String decodedIconPath = route.startsWith("/api/projects/") ? RuntimeHostUri.percentDecode(route) : null;
+            boolean icon = decodedIconPath != null && decodedIconPath.matches("/api/projects/[^/]+/icon")
+                    && parts.query != null && parts.query.matches("v=[1-9][0-9]{0,15}");
+            if (icon && limit > 5 * 1024 * 1024) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             // /api/fs/read is the terminal discovery read; the resource routes keep their
             // exact iOS allowlist and the contact-attachment route stays query-free.
-            boolean allowed = "/api/fs/stat".equals(route) || "/api/fs/read".equals(route)
+            boolean allowed = icon || "/api/fs/stat".equals(route) || "/api/fs/read".equals(route)
                 || route.startsWith("/api/fs/serve/")
                 || (parts.query == null && route.matches("/api/yuri/assistants/[^/]+/contact/attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,127}"));
             if (!allowed) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             Request request = makeRequest(path, connection, "GET", null, false);
-            request.headers.put("Accept", "*/*");
+            request.headers.put("Accept", icon ? "image/*" : "*/*");
             request.timeoutMs = 60000;
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
             if (connection.relay != null) {

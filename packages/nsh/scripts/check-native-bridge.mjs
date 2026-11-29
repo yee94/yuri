@@ -85,6 +85,13 @@ const server = createServer(async (req, res) => {
     if (url.pathname.endsWith('/slow')) return setTimeout(() => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('stale resource'); }, 300);
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('neutral resource 文本');
   }
+  if (url.pathname === '/api/projects/synthetic%20project/icon' && url.search === '?v=123') {
+    if (req.method !== 'GET' || req.headers.authorization !== `Bearer ${credential}` || req.headers.accept !== 'image/*') {
+      return json({ error: 'unauthorized' }, 401);
+    }
+    res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' });
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg"/>');
+  }
   if (url.pathname === '/api/plain') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('not JSON'); }
   if (url.pathname === '/api/redirect') { res.writeHead(302, { Location: '/api/config/settings' }); return res.end(); }
   if (url.pathname === '/api/event') {
@@ -328,7 +335,9 @@ final class ProbeProtocol: URLProtocol {
             try require(value.status == 200 && String(decoding: value.data, as: UTF8.self) == "neutral resource 文本", "resource bearer/body failed: \\(label)")
             let redirect = try await transport.read("/api/fs/serve/fixture/redirect", 1024)
             try require(redirect.status == 302, "resource followed redirect: \\(label)")
-            for endpoint in ["/api/fs/serve/fixture/declared-large", "/api/fs/serve/fixture/chunked-large", "/api/config/settings", "/api/fs/serve/%2e%2e/auth/session"] {
+            let icon = try await transport.read("/api/projects/synthetic%20project/icon?v=123", 1024)
+            try require(icon.status == 200 && icon.mime.hasPrefix("image/svg+xml") && String(decoding: icon.data, as: UTF8.self).hasPrefix("<svg"), "project icon bearer/body failed: \\(label)")
+            for endpoint in ["/api/fs/serve/fixture/declared-large", "/api/fs/serve/fixture/chunked-large", "/api/config/settings", "/api/fs/serve/%2e%2e/auth/session", "/api/projects/p/icon", "/api/projects/a%2Fb/icon?v=1", "/api/projects/p/icon?v=1&url=https://fixture.invalid"] {
                 do { _ = try await transport.read(endpoint, 1024) } catch { continue }
                 throw NativeFailure.message("resource failed to enforce path/byte bound: \\(label)")
             }

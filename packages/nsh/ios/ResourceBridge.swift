@@ -75,24 +75,57 @@ struct ContactAttachmentResource: Equatable {
     }
 }
 
+struct ProjectIconResource {
+    static let limit = 5 * 1024 * 1024
+    let route: String
+
+    init(_ input: [String: Any]) throws {
+        guard Set(input.keys) == ["kind", "projectID", "updatedAt"], input["kind"] as? String == "projectIcon",
+              let id = input["projectID"] as? String, !id.isEmpty, id.utf8.count <= 8192,
+              id == id.trimmingCharacters(in: .whitespacesAndNewlines), id != ".", id != "..",
+              !id.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || "/\\%".unicodeScalars.contains($0) }),
+              let version = input["updatedAt"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(),
+              version.doubleValue >= 1, version.doubleValue <= 9007199254740991,
+              version.doubleValue.rounded(.towardZero) == version.doubleValue else { throw RuntimeHostScopeFailure.invalid }
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+        guard let encoded = id.addingPercentEncoding(withAllowedCharacters: allowed) else { throw RuntimeHostScopeFailure.invalid }
+        route = "/api/projects/\(encoded)/icon?v=\(version.int64Value)"
+    }
+
+    static func imageSource(status: Int, mime: String, data: Data) throws -> String {
+        let type = mime.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+        guard status == 200, !data.isEmpty, data.count <= limit,
+              ["image/png", "image/jpeg", "image/svg+xml", "image/webp", "image/x-icon"].contains(type) else {
+            throw RuntimeHostScopeFailure.invalid
+        }
+        return "data:\(type);base64,\(data.base64EncodedString())"
+    }
+}
+
 /// The same strict parser/admission is used by UIKit startRead and Foundation-only
 /// tests. A queued old page cannot ask native to capture the latest Host implicitly.
 struct ResourceReadRequest {
-    let path: String
+    let path: String?
     let requestID: String?
     let expectedHost: RuntimeHostScope
     let contact: ContactAttachmentResource?
+    let projectIcon: ProjectIconResource?
     init(_ input: Any?) throws {
         guard let value = input as? [String: Any], Set(value.keys).isSubset(of: ["path", "source", "requestId", "expectedHost"]),
               value["source"] == nil || value["path"] == nil else { throw RuntimeHostScopeFailure.invalid }
-        contact = try value["source"].map { try ContactAttachmentResource($0) }
-        guard let path = contact.map({ "/" + $0.name }) ?? value["path"] as? String, path.hasPrefix("/"), !path.contains("\\"),
-              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
-              value["requestId"] == nil || value["requestId"] is String else { throw RuntimeHostScopeFailure.invalid }
+        let source = value["source"] as? [String: Any]
+        projectIcon = try source.flatMap { $0["kind"] as? String == "projectIcon" ? try ProjectIconResource($0) : nil }
+        contact = projectIcon == nil ? try value["source"].map { try ContactAttachmentResource($0) } : nil
+        if projectIcon == nil {
+            guard let filePath = contact.map({ "/" + $0.name }) ?? value["path"] as? String, filePath.hasPrefix("/"), !filePath.contains("\\"),
+                  !filePath.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                  !filePath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw RuntimeHostScopeFailure.invalid }
+            path = filePath
+        } else { path = nil }
+        guard value["requestId"] == nil || value["requestId"] is String else { throw RuntimeHostScopeFailure.invalid }
         let requestID = value["requestId"] as? String
         if let requestID, requestID.isEmpty || requestID.utf8.count > 128 { throw RuntimeHostScopeFailure.invalid }
-        self.path = path; self.requestID = requestID
+        self.requestID = requestID
         expectedHost = try RuntimeHostScope(value["expectedHost"])
     }
     @MainActor static func admit<Transport>(_ input: Any?, capture: (RuntimeHostScope) throws -> Transport) throws -> (request: Self, transport: Transport) {
@@ -284,7 +317,13 @@ import NativeShell
     private func read(_ request: ResourceReadRequest, generation scope: Int, transport: ResourceTransport) async throws -> Any {
         try Task.checkCancellation()
         guard scope == generation, transport.isCurrent() else { throw CancellationError() }
-        let path = request.path
+        if let icon = request.projectIcon {
+            let reply = try await transport.read(icon.route, ProjectIconResource.limit)
+            try Task.checkCancellation()
+            guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+            return try ProjectIconResource.imageSource(status: reply.status, mime: reply.mime, data: reply.data)
+        }
+        guard let path = request.path else { throw RuntimeHostScopeFailure.invalid }
         guard leases.count < 32 else { throw failure("打开文件过多，请关闭部分预览后重试") }
         let ext = (path as NSString).pathExtension.lowercased()
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
@@ -369,7 +408,7 @@ import NativeShell
             guard scope == generation, transport.isCurrent() else { throw CancellationError() }
             guard leases.count < 32 else { throw failure("打开文件过多，请关闭部分预览后重试") }
             leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: preview, asset: asset,
-                sourcePath: request.contact == nil ? request.path : nil, mime: response.mime, contact: request.contact,
+                sourcePath: request.contact == nil ? path : nil, mime: response.mime, contact: request.contact,
                 transport: request.contact == nil ? nil : transport)
             return result
         } catch { try? FileManager.default.removeItem(at: directory); throw error }

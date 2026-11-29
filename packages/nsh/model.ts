@@ -8,7 +8,7 @@ export const unwrap = (value: unknown): unknown => record(value).data ?? value;
 export const nameOf = (path: string): string => path.replace(/\/$/, '').split('/').pop() || path;
 export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
 export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
-export type Project = { id: string; name: string; path: string; paths?: string[]; icon?: string; color?: string };
+export type Project = { id: string; name: string; path: string; paths?: string[]; icon?: string; color?: string; iconImage?: { updatedAt: number } };
 export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string; projectID?: string; metadata?: Row };
 export type ChatTarget = { kind: 'session' | 'assistant'; id: string; title: string; directory: string };
 export type Message = { id: string; role: string; text: string; reasoning: string; tools: Row[]; cards: Row[]; files: Row[]; error: string; ordinal?: number; content?: Row[]; projectionInfo?: Row; modelID?: string; providerID?: string; modelName?: string; variant?: string; agent?: string; finish?: string; time?: { created?: number; streamed?: number; completed?: number }; tokens?: { output?: number; reasoning?: number }; contextRaw?: Row; contextOrigin?: 'projection' | 'stream'; contextLive?: boolean; contextContent?: readonly Row[] };
@@ -37,11 +37,18 @@ export function slashCommand(value: string): SlashCommand | undefined {
 export type RuntimeEvent = { key: 'global' | 'chat'; type: string; body: Row; directory: string; id?: string; created?: number };
 
 export function projectsFrom(settings: unknown): Project[] {
-  return list(record(unwrap(settings)).projects).map(p => ({ id: text(p.id), path: text(p.path), name: text(p.label) || text(p.name) || nameOf(text(p.path)),
-    ...(Array.isArray(p.paths) ? { paths: p.paths.filter((path): path is string => typeof path === 'string' && Boolean(path)) } : {}),
-    ...(text(p.icon) ? { icon: text(p.icon) } : {}),
-    ...(text(p.color) ? { color: text(p.color) } : {}),
-  })).filter(p => p.id && p.path);
+  return list(record(unwrap(settings)).projects).map(p => {
+    const image = record(p.iconImage);
+    const updatedAt = typeof image.updatedAt === 'number' ? Math.round(image.updatedAt) : 0;
+    const hasImage = (image.source === 'auto' || image.source === 'custom') && !!text(image.mime).trim()
+      && Number.isSafeInteger(updatedAt) && updatedAt > 0;
+    return { id: text(p.id), path: text(p.path), name: text(p.label) || text(p.name) || nameOf(text(p.path)),
+      ...(Array.isArray(p.paths) ? { paths: p.paths.filter((path): path is string => typeof path === 'string' && Boolean(path)) } : {}),
+      ...(text(p.icon) ? { icon: text(p.icon) } : {}),
+      ...(text(p.color) ? { color: text(p.color) } : {}),
+      ...(hasImage ? { iconImage: { updatedAt } } : {}),
+    };
+  }).filter(p => p.id && p.path);
 }
 export function sessionsFrom(snapshot: unknown): Session[] {
   const value = record(snapshot);

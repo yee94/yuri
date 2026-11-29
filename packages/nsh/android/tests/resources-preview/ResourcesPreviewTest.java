@@ -29,6 +29,7 @@ public final class ResourcesPreviewTest {
         headersAndHeads();
         buffersAndRendezvous();
         contactAttachments();
+        projectIcons();
         previewRequests();
         exportRequests();
         devicePolicy();
@@ -41,6 +42,27 @@ public final class ResourcesPreviewTest {
     }
 
     // ------------------------------------------------------------------- groups
+
+    private static void projectIcons() throws Exception {
+        Map<String, Object> source = new LinkedHashMap<>(Map.of("kind", "projectIcon", "projectID", "é #?", "updatedAt", 123));
+        check("project icon route", ResourceBridge.ProjectIcon.parse(source).route.equals("/api/projects/%C3%A9%20%23%3F/icon?v=123"));
+        for (String invalid : List.of("https://example.invalid/icon", "../a", "%2F", "..", " id", "bad\n")) {
+            source.put("projectID", invalid);
+            expectInvalid("project icon ID rejected: " + invalid, () -> ResourceBridge.ProjectIcon.parse(source));
+        }
+        source.put("projectID", "p");
+        source.put("updatedAt", true);
+        expectInvalid("project icon boolean version", () -> ResourceBridge.ProjectIcon.parse(source));
+        source.put("updatedAt", 123);
+        source.put("url", "https://example.invalid/icon");
+        expectInvalid("project icon URL override", () -> ResourceBridge.ProjectIcon.parse(source));
+        byte[] bytes = {1, 2, 3};
+        check("project icon SVG", ResourceBridge.ProjectIcon.imageSource(new HostLease.RawResponse(200, "image/svg+xml; charset=utf-8", bytes, Map.of()))
+                .equals("data:image/svg+xml;base64,AQID"));
+        expectInvalid("project icon HTML response", () -> ResourceBridge.ProjectIcon.imageSource(new HostLease.RawResponse(200, "text/html", bytes, Map.of())));
+        expectInvalid("project icon redirect response", () -> ResourceBridge.ProjectIcon.imageSource(new HostLease.RawResponse(302, "image/png", bytes, Map.of())));
+        expectInvalid("project icon byte cap", () -> ResourceBridge.ProjectIcon.imageSource(new HostLease.RawResponse(200, "image/png", new byte[ResourceBridge.ProjectIcon.LIMIT + 1], Map.of())));
+    }
 
     private static void mediaPolicy() {
         check("m3u playlist", ResourceMediaPolicy.kind("/a/list.m3u", "", false, false).equals("binary"));

@@ -193,17 +193,48 @@ public final class ResourceBridge {
         }
     }
 
+    static final class ProjectIcon {
+        static final int LIMIT = 5 * 1024 * 1024;
+        private static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/svg+xml", "image/webp", "image/x-icon");
+        final String route;
+
+        private ProjectIcon(String id, long version) {
+            route = "/api/projects/" + ResourceWebPreviewScope.percentEncode(id) + "/icon?v=" + version;
+        }
+
+        static ProjectIcon parse(Map<String, Object> source) throws ResourceFailure {
+            String id = ResourceJson.text(source.get("projectID"));
+            Long version = ResourceJson.integer(source.get("updatedAt"), 1, 9007199254740991L);
+            if (!source.keySet().equals(Set.of("kind", "projectID", "updatedAt")) || !"projectIcon".equals(source.get("kind"))
+                    || id == null || id.isEmpty() || ResourceWebPreviewScope.utf8Length(id) > 8192
+                    || !id.equals(id.trim()) || Character.isSpaceChar(id.charAt(0)) || Character.isSpaceChar(id.charAt(id.length() - 1))
+                    || id.equals(".") || id.equals("..") || RuntimeHostText.hasControl(id)
+                    || id.contains("/") || id.contains("\\") || id.contains("%") || version == null) throw ResourceFailure.invalid();
+            return new ProjectIcon(id, version);
+        }
+
+        static String imageSource(HostLease.RawResponse response) throws ResourceFailure {
+            String type = response.mime.split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+            if (response.status != 200 || response.data.length == 0 || response.data.length > LIMIT || !IMAGE_TYPES.contains(type)) {
+                throw ResourceFailure.invalid();
+            }
+            return "data:" + type + ";base64," + java.util.Base64.getEncoder().encodeToString(response.data);
+        }
+    }
+
     private static final class ReadRequest {
         final String path;
         final String requestID;
         final RuntimeHostScope expectedHost;
         final ContactAttachment contact;
+        final ProjectIcon projectIcon;
 
-        private ReadRequest(String path, String requestID, RuntimeHostScope expectedHost, ContactAttachment contact) {
+        private ReadRequest(String path, String requestID, RuntimeHostScope expectedHost, ContactAttachment contact, ProjectIcon projectIcon) {
             this.path = path;
             this.requestID = requestID;
             this.expectedHost = expectedHost;
             this.contact = contact;
+            this.projectIcon = projectIcon;
         }
 
         static ReadRequest parse(Object input) throws ResourceFailure {
@@ -212,19 +243,25 @@ public final class ResourceBridge {
             Set<String> allowed = new HashSet<>(java.util.Arrays.asList("path", "source", "requestId", "expectedHost"));
             if (!allowed.containsAll(value.keySet())) throw ResourceFailure.invalid();
             if (value.get("source") != null && value.get("path") != null) throw ResourceFailure.invalid();
-            ContactAttachment contact = value.get("source") == null ? null : ContactAttachment.parse(value.get("source"));
-            String path = contact != null ? "/" + contact.name : ResourceJson.text(value.get("path"));
-            if (path == null || !path.startsWith("/") || path.contains("\\") || RuntimeHostText.hasControl(path)) {
-                throw ResourceFailure.invalid();
+            Object rawSource = value.get("source");
+            Map<String, Object> source = ResourceJson.object(rawSource);
+            ProjectIcon projectIcon = source != null && "projectIcon".equals(source.get("kind")) ? ProjectIcon.parse(source) : null;
+            ContactAttachment contact = rawSource == null || projectIcon != null ? null : ContactAttachment.parse(rawSource);
+            String path = null;
+            if (projectIcon == null) {
+                path = contact != null ? "/" + contact.name : ResourceJson.text(value.get("path"));
+                if (path == null || !path.startsWith("/") || path.contains("\\") || RuntimeHostText.hasControl(path)) {
+                    throw ResourceFailure.invalid();
+                }
+                for (String part : path.split("/", -1)) if (part.equals(".") || part.equals("..")) throw ResourceFailure.invalid();
             }
-            for (String part : path.split("/", -1)) if (part.equals(".") || part.equals("..")) throw ResourceFailure.invalid();
             Object rawRequest = value.get("requestId");
             if (rawRequest != null && !(rawRequest instanceof String)) throw ResourceFailure.invalid();
             String requestID = (String) rawRequest;
             if (requestID != null && (requestID.isEmpty() || ResourceWebPreviewScope.utf8Length(requestID) > 128)) {
                 throw ResourceFailure.invalid();
             }
-            return new ReadRequest(path, requestID, scope(value.get("expectedHost")), contact);
+            return new ReadRequest(path, requestID, scope(value.get("expectedHost")), contact, projectIcon);
         }
     }
 
@@ -788,8 +825,13 @@ public final class ResourceBridge {
 
     // -------------------------------------------------------------- read pipeline
 
-    private Map<String, Object> read(ReadRequest request, int scope, HostLease transport) throws Exception {
+    private Object read(ReadRequest request, int scope, HostLease transport) throws Exception {
         if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+        if (request.projectIcon != null) {
+            HostLease.RawResponse response = transport.read(request.projectIcon.route, ProjectIcon.LIMIT).get();
+            if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
+            return ProjectIcon.imageSource(response);
+        }
         String path = request.path;
         int count;
         synchronized (this) { count = held.size(); }

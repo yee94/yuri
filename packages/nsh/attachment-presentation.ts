@@ -45,13 +45,3 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
 
 export const nativeAttachmentName = (file: Row): string => text(file.name) || text(file.filename) || text(record(file.source).path).split('/').pop() || '';
 export const nativeAttachmentImage = (file: Row): boolean => text(file.mime).startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i.test(nativeAttachmentName(file));
-
-/** Share the native resource read budget across mounted attachment leaves. */
-let running = 0;
-const waiting: Array<() => void> = [];
-export async function scheduleAttachmentRead<T>(current: () => boolean, read: () => Promise<T>): Promise<T> {
-  await new Promise<void>(resolve => { waiting.push(resolve); advance(); });
-  try { if (!current()) throw new Error('attachment_preview_stale'); return await read(); }
-  finally { running--; advance(); }
-}
-function advance() { while (running < 1 && waiting.length) { running++; waiting.shift()!(); } }

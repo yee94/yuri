@@ -1,5 +1,5 @@
-import { colorScheme, effect, platform, reduceMotion, signal, Text, token, View, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
-import { Button, Popover } from 'nsh/base';
+import { colorScheme, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
+import { Popover } from 'nsh/base';
 import { Icon } from './Icon';
 import type { IconName } from '../ui/src/components/icon/icons';
 
@@ -27,65 +27,78 @@ export function headerFadeStyle(total: number, safeTop = 0): ViewStyle {
   return platform.os === 'android' ? { backgroundImage: headerFadeGradient(color, total, safeTop) } : { backgroundColor: color, maskImage: headerFadeMask(total, safeTop) };
 }
 
-type HeaderTitleMenu = {
+type HeaderMenu = {
   label: string;
   testID: string;
   active: boolean;
-  options: readonly { testID: string; label: string; icon: IconName; selected: boolean; onSelect: () => void }[];
+  options: readonly { testID: string; label: string; accessibilityLabel?: string; icon: IconName; selected?: boolean; disabled?: boolean; onSelect: () => void }[];
 };
 
-function OuterHeaderTitleMenu(props: { title: string; size: number; progress: number; menu: HeaderTitleMenu }) {
+export function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; triggerClass?: string; triggerStyle?: ViewStyle; renderTrigger: (open: boolean, duration: number) => JSX.Element }) {
   const open = signal(false);
   let trigger: ViewRef | null = null;
   const optionRefs = new Map<number, ViewRef>();
-  let focusedIndex = 0, initialIndex = 0;
+  let initialIndex = 0;
   effect(() => { if (!props.menu.active) open.set(false); });
   const motion = () => reduceMotion() ? 0 : 150;
   const dark = () => colorScheme() === 'dark';
   const popupEdge = () => dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)';
-  return <Popover open={open() && props.menu.active} placement="bottom" align="start" offset={4} margin={8}
+  const available = () => Math.max(48, windowSize().height - safeArea().top - safeArea().bottom - 92);
+  function moveFocus(index: number, direction = 1) {
+    const options = props.menu.options;
+    for (let step = 0; step < options.length; step++) {
+      const candidate = (index + direction * step + options.length) % options.length;
+      if (!options[candidate]?.disabled) { optionRefs.get(candidate)?.focus(); return; }
+    }
+  }
+  return <Popover open={open() && props.menu.active} placement="bottom" align={props.align ?? 'start'} offset={4} margin={8}
     class="self-start max-w-full" popupClass="min-w-44 gap-1 rounded-xl bg-card/50 p-1"
     popupStyle={{
       backdropFilter: 'blur(20px)',
       boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${popupEdge()}`,
-      transformOrigin: 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out',
+      transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out',
     }}
     popupStartingClass="opacity-0 scale-95" popupEndingClass="opacity-0 scale-95"
     onOpenChange={event => { initialIndex = 0; open.set(event.open && props.menu.active); }}
-    onOpen={() => { optionRefs.get(initialIndex)?.focus(); }} onClose={() => { if (props.menu.active && !open()) trigger?.focus(); }}
+    onOpen={() => moveFocus(initialIndex, initialIndex === 0 ? 1 : -1)} onClose={() => { if (props.menu.active && !open()) trigger?.focus(); }}
     trigger={<View ref={node => { trigger = node; }} testID={props.menu.testID} role="button" accessibilityLabel={props.menu.label}
-      accessibilityState={{ expanded: open(), disabled: !props.menu.active }} focusable={props.menu.active} captureKeys={['ArrowDown', 'ArrowUp']}
+      accessibilityState={{ expanded: open(), disabled: !props.menu.active }} focusable={props.menu.active} captureKeys={['down', 'up']}
       onKeyDown={event => {
         if (!props.menu.active || open() || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
         initialIndex = event.key === 'ArrowDown' ? 0 : props.menu.options.length - 1;
         open.set(true);
-      }} class="max-w-full flex-row items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-ring">
-      <Text class="shrink font-semibold text-foreground" style={{ numberOfLines: 1, fontSize: props.size, lineHeight: props.size * 1.2, letterSpacing: props.size * (-0.04 + 0.02 * props.progress) }}>{props.title}</Text>
-      <View style={{ transform: [{ rotate: open() ? '180deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }}>
-        <Icon name="arrow-down-s" color={token('muted-foreground')} size={props.size * 0.6} />
-      </View>
+      }} class={props.triggerClass ?? 'max-w-full flex-row items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-ring'} style={props.triggerStyle}>
+      {props.renderTrigger(open(), motion())}
     </View>}>
-    <View role="menu" class="gap-1" captureKeys={['ArrowDown', 'ArrowUp', 'Home', 'End']} onKeyDown={event => {
-      const length = props.menu.options.length;
-      if (!length) return;
-      switch (event.key) {
-        case 'ArrowDown': optionRefs.get((focusedIndex + 1) % length)?.focus(); break;
-        case 'ArrowUp': optionRefs.get((focusedIndex - 1 + length) % length)?.focus(); break;
-        case 'Home': optionRefs.get(0)?.focus(); break;
-        case 'End': optionRefs.get(length - 1)?.focus(); break;
-      }
-    }}>
+    <Scroll role="menu" contentClass="gap-1" style={{ height: Math.max(0, Math.min(available(), props.menu.options.length * 48 - 4)) }}>
       <Each of={props.menu.options} key={option => option.testID}>{(option, index) =>
-        <Button ref={node => { optionRefs.set(index(), node); }} testID={option().testID} role="menuitem" onFocus={() => { focusedIndex = index(); }}
-          selected={option().selected} class="min-h-11 flex-row items-center gap-2 rounded-lg px-2 py-1 selected:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-accent"
-          onPress={() => { if (props.menu.active) { open.set(false); option().onSelect(); } }}>
+        <View ref={node => { optionRefs.set(index(), node); }} testID={option().testID} role="menuitem" accessibilityLabel={option().accessibilityLabel}
+          accessibilityState={{ selected: option().selected, disabled: option().disabled }} disabled={option().disabled} focusable={!option().disabled}
+          class="min-h-11 flex-row items-center gap-2 rounded-lg px-2 py-1 selected:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-accent disabled:opacity-50"
+          captureKeys={['down', 'up', 'home', 'end']} onKeyDown={event => {
+            switch (event.key) {
+              case 'ArrowDown': moveFocus(index() + 1); break;
+              case 'ArrowUp': moveFocus(index() - 1, -1); break;
+              case 'Home': moveFocus(0); break;
+              case 'End': moveFocus(props.menu.options.length - 1, -1); break;
+            }
+          }} onPress={() => { if (props.menu.active && !option().disabled) { open.set(false); option().onSelect(); } }}>
           <Icon name={option().icon} color={token('muted-foreground')} size={16} />
           <Text class={option().selected ? 'flex-1 text-sm text-accent-foreground' : 'flex-1 text-sm text-card-foreground'} style={{ numberOfLines: 1 }}>{option().label}</Text>
           <If when={option().selected}><Icon name="check" color={token('muted-foreground')} size={16} /></If>
-        </Button>}
+        </View>}
       </Each>
-    </View>
+    </Scroll>
   </Popover>;
+}
+
+function OuterHeaderTitleMenu(props: { title: string; size: number; progress: number; menu: HeaderMenu }) {
+  return <OuterHeaderMenu menu={props.menu} renderTrigger={(open, duration) => <>
+    <Text class="shrink font-semibold text-foreground" style={{ numberOfLines: 1, fontSize: props.size, lineHeight: props.size * 1.2, letterSpacing: props.size * (-0.04 + 0.02 * props.progress) }}>{props.title}</Text>
+    <View style={{ transform: [{ rotate: open ? '180deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}>
+      <Icon name="arrow-down-s" color={token('muted-foreground')} size={props.size * 0.6} />
+    </View>
+  </>} />;
 }
 
 // MobileTabPageHeader has 12pt above its 40pt action row, plus a 10pt expanded spacer.
@@ -98,7 +111,7 @@ export const OUTER_HEADER_MENU_HEIGHT = 62;
  * `OUTER_HEADER_EXPANDED`): content scrolls under it through Web's translucent fade. `overlay={false}` keeps
  * it in flow, with no fade, for pages with fixed controls below it.
  */
-export function OuterHeader(props: { title: string; titleMenu?: HeaderTitleMenu; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; children?: JSX.Element }) {
+export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; children?: JSX.Element }) {
   const metrics = () => outerHeaderMetrics(props.collapse.progress());
   const menuProgress = () => reduceMotion() ? Number(props.collapse.progress() >= 0.5) : props.collapse.progress();
   const overlay = () => props.overlay !== false;

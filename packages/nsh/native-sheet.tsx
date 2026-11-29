@@ -18,8 +18,8 @@ export type NativeSheetProps = Omit<SheetProps, 'detents'> & { detents?: readonl
 /** iOS uses a presented system sheet, never a View backdrop or app-owned pan. */
 export function NativeSheet(props: NativeSheetProps) {
   if (platform.os !== 'ios') {
-    const detents = props.detents?.map(fraction => fraction === 0.5 ? 'medium' : fraction === 1 ? 'large' : { fraction });
-    return <Sheet {...props} detents={detents} popupStyle={[...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle]} />;
+    return <Sheet {...props} detents={props.detents?.map(fraction => fraction === 0.5 ? 'medium' : fraction === 1 ? 'large' : { fraction })}
+      popupStyle={[...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle]} />;
   }
   const local = signal(props.defaultOpen ?? false), presentation = signal<SheetPresentation | null>(null);
   const owner = createSheetPresentation(value => presentation.set(value));

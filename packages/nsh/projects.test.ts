@@ -74,6 +74,7 @@ beforeEach(() => {
         './outer-header': { OuterHeader: () => null, createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {} }), OUTER_HEADER_MENU_HEIGHT: 62 },
         './projects-task-card': {},
         './projects-task-presentation': {},
+        './projects-icon': {},
        './glass-surface': { glassEdge: () => ({}) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,

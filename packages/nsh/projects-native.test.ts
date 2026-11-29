@@ -75,6 +75,44 @@ test('projects render through the native engine and open a real session target',
   });
 }, 60000);
 
+test('project and task cards share versioned artwork and reject a URL result', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    const source = readFileSync(path.join(root, 'projects-native.fixture.tsx'), 'utf8')
+      .replace(/from '(\.\/[^']+)'/g, (_, specifier: string) => `from ${JSON.stringify(path.resolve(root, specifier))}`)
+      .replace('import { sessionsFrom }', 'import { projectsFrom, sessionsFrom }')
+      .replace("const admission = projectsFixtureAdmission(() => app.projects.set([{ id: 'p', name: 'Native projects fixture', path: '/repo' }]));", `
+  const projectIcon = (updatedAt: number, source: 'auto' | 'custom') => app.projects.set(projectsFrom({ projects: [
+    { id: 'p', label: 'Native projects fixture', path: '/repo', iconImage: { updatedAt, source, mime: 'image/svg+xml' } },
+  ] }));
+  const admission = projectsFixtureAdmission(() => projectIcon(10, 'auto'));`)
+      .replace('<Text>{audit()}</Text>', `<Text>{audit()}</Text>
+        <Button testID="fixture-icon-reads" onPress={() => { void captureHostRequest()('/fixture/project-icon-reads').then(value => audit.set(String(value))); }}><Text>Audit icons</Text></Button>
+        <Button testID="fixture-icon-change" onPress={() => projectIcon(11, 'custom')}><Text>Change icon</Text></Button>
+        <Button testID="fixture-icon-invalid" onPress={() => projectIcon(12, 'custom')}><Text>Invalid icon</Text></Button>`);
+    writeFileSync(path.join(fixture.directory, fixture.entry), source);
+    const script = [
+      'await app.waitFor("id:projects-card-p");',
+      'await app.waitFor("id:native-project-image");',
+      'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+      'await app.waitFor("id:projects-task-projects_session");',
+      'await app.waitFor("id:native-project-image >> nth=1");',
+      'await app.press("id:fixture-icon-reads"); await app.waitFor("text:icon reads:1");',
+      'await app.press("id:fixture-icon-change");',
+      'await app.waitFor("id:native-project-image >> nth=1");',
+      'await app.press("id:fixture-icon-reads"); await app.waitFor("text:icon reads:2");',
+      'await app.failImages("data:image/png;*");',
+      'await app.waitFor("id:native-project-image", {state:"gone"});',
+      'await app.press("id:fixture-icon-invalid");',
+      'await app.press("id:fixture-icon-reads"); await app.waitFor("text:icon reads:3");',
+      'expect(app.shows("id:native-project-image")).toBe(false);',
+    ].join('\n');
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
 test('production Projects retains expanded paging through collapse/remount and hidden tabs', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
@@ -157,14 +195,15 @@ test('Home instance picker dispatches only an explicit available saved connectio
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const script = [
     'await app.waitFor("id:projects-open-menu");',
-    'await app.press("id:projects-open-menu"); await app.press("id:projects-option-instance");',
+    'await app.press("id:projects-open-menu");',
     'await app.waitFor("id:projects-option-remote");',
+    'expect(app.accessibility("id:projects-open-menu")?.expanded).toBe(true);',
     'expect(app.enabled("id:projects-option-fixture")).toBe(false);',
     'expect(app.enabled("id:projects-option-unavailable")).toBe(false);',
     'expect(app.shows("text:Selected instance: remote")).toBe(false);',
     'await app.press("id:projects-option-remote");',
     'await app.waitFor("text:Selected instance: remote");',
-    'expect(app.shows("id:projects-option-remote")).toBe(false);',
+    'await app.waitFor("id:projects-option-remote", {state:"gone"});',
   ].join('\n');
   withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
@@ -386,10 +425,42 @@ test('production project menu shares Web labels and icon order and preserves ext
       'await app.waitFor("id:projects-menu-p");',
       'await app.press("id:projects-menu-p");',
       'await app.waitFor("id:projects-option-newWorktree");',
+      'await app.waitFor("id:projects-project-actions-standard");',
+      'expect(app.shows("id:projects-project-actions-separated")).toBe(false);',
       'const labels = ["New Session", "New worktree", "Sync sessions", "Edit", "Close project", "Worktrees", "Files", "Changes"];',
       'const texts = app.texts(); for (let i = 1; i < labels.length; i++) expect(texts.indexOf(labels[i])).toBeGreaterThan(texts.indexOf(labels[i-1]));',
       'for (const icon of ["add", "node-tree", "refresh", "pencil-ai", "close", "folder", "git-branch"]) expect(app.shows(`id:projects-option-icon-${icon} >> nth=0`)).toBe(true);',
       'expect(app.shows("id:projects-action-options-close")).toBe(true);',
+      'await app.press("id:projects-action-options-close"); await app.waitFor("id:projects-action-options", {state: "gone"});',
+    ].join('\n');
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
+test('production project-tree session menu closes before dispatch and preserves grouped session actions', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(directory, 'home', fixture => {
+    const steps = [
+      'const running = "id:project-session-menu-projects_session >> nth=0";',
+      'await app.waitFor(running); await app.press(running); await app.waitFor("id:projects-session-option-stop");',
+      'expect(app.enabled("id:projects-session-option-refreshTranscript")).toBe(false);',
+      'expect(app.shows("id:projects-session-option-archive")).toBe(false);',
+      'await app.press("id:projects-session-options-close"); await app.waitFor("id:projects-session-actions-sheet", {state: "gone"});',
+      'const trigger = "id:project-session-menu-fixture_extra_1";',
+      'await app.waitFor(trigger); await app.press(trigger);',
+      'await app.waitFor("id:projects-session-actions-standard"); await app.waitFor("id:projects-session-actions-separated");',
+      'for (const id of ["pin", "toggleRead", "rename", "refreshTranscript", "archive", "delete"]) expect(app.shows(`id:projects-session-option-${id}`)).toBe(true);',
+      'expect(app.shows("id:projects-session-option-stop")).toBe(false);',
+      'await app.press("id:projects-session-options-close"); await app.waitFor("id:projects-session-actions-sheet", {state: "gone"});',
+      'expect(app.shows("text:Save session name")).toBe(false);',
+      'await app.press(trigger); await app.waitFor("id:projects-session-option-rename");',
+      'await app.setLifecycle("background"); await app.waitFor("id:projects-session-actions-sheet", {state: "gone"});',
+      'await app.setLifecycle("active"); expect(app.shows("text:Save session name")).toBe(false);',
+      'await app.waitFor(trigger);',
+      'await app.press(trigger); await app.press("id:projects-session-option-rename");',
+      'await app.waitFor("text:Save session name"); expect(app.shows("id:projects-session-actions-sheet")).toBe(false);',
     ].join('\n');
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();

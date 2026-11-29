@@ -7,6 +7,8 @@ import type { MobileSessionIndicator } from '../ui/src/mobile/projects/mobileSes
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { projectsStatusColor } from './projects-attention-indicator';
+import { NativeProjectIcon } from './projects-icon';
+import type { Project } from './model';
 import { configuredProjectIcon, projectArchiveRailColors } from './projects-presentation';
 import { nativeAppearance } from './appearance';
 import type { Theme } from '../ui/src/types/theme';
@@ -69,6 +71,7 @@ function TaskRunningStatus(props: { startedAt?: number }) {
 /** Full-width flat task row; only this row's transform changes while panning. */
 export function ProjectsTaskCard(props: {
   id: string; identity: string; title: string; project?: string; projectIcon?: string; projectColor?: string;
+  projectMark?: Pick<Project, 'id' | 'iconImage'>;
   branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
   activity: string; startedAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; revealed: string | null; actions: readonly TaskRailAction[];
@@ -188,7 +191,8 @@ export function ProjectsTaskCard(props: {
         <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
           <View class="absolute inset-0 rounded-full bg-muted" style={{ opacity: .45, pointerEvents: 'none' }} />
           <View class="absolute inset-0 rounded-full border border-foreground" style={{ opacity: .07, pointerEvents: 'none' }} />
-          <Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={22} color={taskProjectIconColor(props.projectColor)} />
+          <NativeProjectIcon project={props.projectMark} size={22} active={props.current}
+            fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={22} color={taskProjectIconColor(props.projectColor)} />} />
         </View>
         <View class="flex-row items-center" style={{ height: 16, paddingRight: actionSize, gap: 6 }}>
           <If when={props.indicator === 'completed-unread'}><View class="rounded-full" style={{ width: 8, height: 8, backgroundColor: projectsStatusColor('info') }} accessibilityLabel={t('sessions.sidebar.session.status.unread')} /></If>

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { nativeAttachmentSource, scheduleAttachmentRead } from './attachment-presentation';
+import { nativeAttachmentSource } from './attachment-presentation';
+import { scheduleResourceRead } from './resources-request';
 
 const session = { kind: 'session' as const, id: 'session', title: '', directory: '/work' };
 it('routes Host file URLs through authenticated resources, preserving opaque contacts and rejecting credential URLs', () => {
@@ -19,10 +20,10 @@ it('routes Host file URLs through authenticated resources, preserving opaque con
 });
 it('bounds native reads and drops a retired queued source before dispatch', async () => {
   let finish!: () => void, current = true;
-  const first = scheduleAttachmentRead(() => true, () => new Promise<void>(resolve => { finish = resolve; }));
+  const first = scheduleResourceRead(() => true, () => new Promise<void>(resolve => { finish = resolve; }));
   const read = vi.fn(async () => true);
-  const second = scheduleAttachmentRead(() => current, read);
-  const rejected = expect(second).rejects.toThrow('attachment_preview_stale');
+  const second = scheduleResourceRead(() => current, read);
+  const rejected = expect(second).rejects.toThrow('resource_read_stale');
   await Promise.resolve(); current = false; finish();
   await first; await rejected;
   expect(read).not.toHaveBeenCalled();

@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as presentation from './attachment-presentation';
 import * as scopes from './runtime-scope';
-import { bindContactAttachmentRead, bindResourceRead } from './resources-request';
+import { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead } from './resources-request';
 
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -33,7 +33,7 @@ function fixture() {
       effect: (fn: () => void) => effects.push(fn), cleanup: (fn: () => void) => cleanup.push(fn), untracked: (fn: () => unknown) => fn() },
     'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './attachment-presentation': presentation,
     './native-image-preview': { NativeContentImage: 'ContentImage' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
-    './resources-request': { bindContactAttachmentRead, bindResourceRead }, './runtime': { native }, './runtime-scope': scopes,
+    './resources-request': { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead }, './runtime': { native }, './runtime-scope': scopes,
     './state': { app: { runtimeScope: () => scope, connection: () => ({ url: 'https://host.example' }) } },
     './model': { id: (() => { let id = 0; return () => `read-${++id}`; })() }, './i18n': { t: (key: string) => key },
   };

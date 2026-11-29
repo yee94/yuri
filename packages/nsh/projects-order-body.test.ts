@@ -43,7 +43,7 @@ function mount(scope: string) {
   scroll.contentRef({ measure: async () => ({ bounds: { size: { height: 1400 } } }) });
   const reorder = vi.fn(), open = vi.fn(), viewed = vi.fn();
   const rows = ['a', 'b', 'c'].map((id, i) => ({ id, title: id, directory: '/repo', updated: 3 - i }));
-  const controller = { current: () => current, pending: () => [], pins: () => [], running: () => [], attention: () => ({ blockingByDirectory: {}, unseenBySession: {} }), error: () => '', reorder, markViewed: viewed };
+  const controller = { current: () => current, captureWorktreeOperation: () => ({ current: () => current }), pending: () => [], pins: () => [], running: () => [], attention: () => ({ blockingByDirectory: {}, unseenBySession: {} }), error: () => '', reorder, markViewed: viewed };
   const groupProps = { controller, scope, scroll, rows: () => rows, onOpen: open };
   module.ProjectsSessionGroup(groupProps);
   const body = nodes.find(node => node.props.testID === `project-session-touch-${scope}-a`)!;
