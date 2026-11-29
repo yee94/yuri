@@ -51,6 +51,7 @@ import NativeShell
     private var guiPluginResources: GuiPluginPreviewResources?
     private var appearance: AppearanceBridge?
     private var speech: SpeechPlaybackBridge?
+    private var systemSpeech: SystemSpeechBridge?
     private var recognition: VoiceRecognitionBridge?
     private var remoteDesktop: RemoteDesktopBridge?
     private var terminal: TerminalBridge?
@@ -195,6 +196,7 @@ import NativeShell
                     return try bridge.resourceTransport()
                 })
                 self.speech = speech
+                self.systemSpeech = SystemSpeechBridge(app: surface)
                 let recognition = VoiceRecognitionBridge(app: surface, capture: { [weak bridge] expectedHost in
                     guard let bridge else { throw CancellationError() }
                     return try bridge.voiceRecognitionTransport(expectedHost: expectedHost)
@@ -205,11 +207,12 @@ import NativeShell
                     return try bridge.remoteDesktopTransport()
                 })
                 self.remoteDesktop = remoteDesktop
-                bridge.onInvalidate = { [weak self, weak resources, weak appearance, weak speech, weak recognition, weak remoteDesktop, weak terminal, weak terminalPage, weak resourceWebPreview, weak guiPluginPreview, weak diagnostics, weak notifications] in
+                bridge.onInvalidate = { [weak self, weak resources, weak appearance, weak speech, weak systemSpeech, weak recognition, weak remoteDesktop, weak terminal, weak terminalPage, weak resourceWebPreview, weak guiPluginPreview, weak diagnostics, weak notifications] in
                     resources?.invalidate()
                     resourceWebPreview?.invalidate()
                     guiPluginPreview?.invalidate()
                     speech?.invalidate()
+                    systemSpeech?.invalidate()
                     recognition?.invalidate()
                     remoteDesktop?.invalidate()
                     terminalPage?.invalidate()
@@ -245,6 +248,9 @@ import NativeShell
                     return nil
                 }
             }
+            surface.handle("camera.canScan") { _, reply in
+                reply.resolve(QRScanner.isAvailable)
+            }
             surface.handle("camera.scan") { [weak self] _, reply in
                 guard let self else { reply.reject("应用已关闭"); return }
                 self.scan(reply)
@@ -278,7 +284,7 @@ import NativeShell
         super.viewDidAppear(animated); visible = true; confirmLinkIfReady()
     }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); visible = false }
-    func suspendResourcePreview() { terminal?.setForeground(false); bridge?.setForeground(false); resourceWebPreview?.invalidate(); guiPluginPreview?.invalidate() }
+    func suspendResourcePreview() { systemSpeech?.invalidate(); terminal?.setForeground(false); bridge?.setForeground(false); resourceWebPreview?.invalidate(); guiPluginPreview?.invalidate() }
     func resumeRuntime() {
         bridge?.setForeground(true); terminal?.setForeground(true)
         authorizationCacheCleanup?.requestSweep()
@@ -286,6 +292,7 @@ import NativeShell
     }
     func shutdown() {
         guard shutdownTask == nil else { return }
+        systemSpeech?.invalidate()
         let passkeys = passkeys
         Self.shutdown(bridge: bridge, notifications: notifications, diagnostics: diagnostics, recognition: recognition, terminal: terminal, terminalPage: terminalPage, guiPluginPreview: guiPluginPreview)
         shutdownTask = Task { @MainActor in await passkeys?.close() }
@@ -324,9 +331,14 @@ import NativeShell
         guard presentedViewController == nil else { reply.reject("请先关闭当前窗口"); return }
         let scanner = QRScanner()
         scanner.modalPresentationStyle = .fullScreen
-        scanner.complete = { [weak scanner] value in
+        scanner.complete = { [weak scanner] result in
             scanner?.dismiss(animated: true)
-            if let value { reply.resolve(value) } else { reply.reject("扫描已取消") }
+            switch result {
+            case .scanned(let value): reply.resolve(value)
+            case .cancelled: reply.reject("camera_cancelled")
+            case .denied: reply.reject("camera_denied")
+            case .unavailable: reply.reject("camera_unavailable")
+            }
         }
         present(scanner, animated: true)
     }

@@ -23,9 +23,10 @@ private func snapshot(_ overrides: [String: Any] = [:]) -> [String: Any] {
 }
 private final class Fixture {
     let window = Node(), wrapper = Node("glass"), host = Node(), registration = Node()
-    let container = Node("composer"), editor = Node(nil, kind: "multiline")
+    let container = Node("composer"), editor: Node
     var binding: NativeInputMetadataBinding<Node>!
-    init() {
+    init(kind: String = "multiline") {
+        editor = Node(nil, kind: kind)
         wrapper.window = window; wrapper.add(host); host.add(registration)
         wrapper.add(container); container.add(editor)
         binding = NativeInputMetadataBinding(registration: registration, access: access)
@@ -42,9 +43,26 @@ private final class Fixture {
                 var invalid = snapshot(); invalid.removeValue(forKey: key)
                 f.binding.update(invalid); precondition(f.editor.id == nil)
             }
-            for invalid in [snapshot(["extra": true]), snapshot(["expectedKind": "singleline"]), snapshot(["active": 1]), snapshot(["label": ""]), snapshot(["editorAXID": "composer"])] {
+            for invalid in [snapshot(["extra": true]), snapshot(["expectedKind": "unknown"]), snapshot(["active": 1]), snapshot(["label": ""]), snapshot(["editorAXID": "composer"])] {
                 f.binding.update(invalid); precondition(f.editor.id == nil)
             }
+        }
+        check("singleline metadata names the paired editor, then rolls back on sheet exit") {
+            let f = Fixture(kind: "singleline")
+            f.wrapper.id = "welcome-pairing-input-row"
+            f.container.id = "welcome-pairing-link"
+            f.container.label = "连接链接"
+            let neighbor = Node("other-field", kind: "singleline")
+            f.wrapper.add(neighbor)
+            let config = snapshot(["ownerID": f.wrapper.id!, "inputID": f.container.id!, "expectedKind": "singleline", "label": "连接链接"])
+            f.binding.update(config)
+            precondition(f.editor.id == "editor-1" && f.editor.label == "连接链接", "focused UITextField must expose a name and identifier")
+            precondition(f.container.label == "连接链接" && neighbor.label == nil)
+            let closing = config.merging(["active": false]) { _, new in new }
+            f.binding.update(closing)
+            precondition(f.editor.id == nil && f.editor.label == nil)
+            f.binding.update(config)
+            precondition(f.editor.id == "editor-1" && f.editor.label == "连接链接")
         }
         check("nil and empty originals round trip independently; unchanged reconcile performs zero setters") {
             let f = Fixture(); f.editor.label = ""

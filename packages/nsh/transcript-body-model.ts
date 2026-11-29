@@ -14,8 +14,9 @@ import { isRestartNotice } from '../ui/src/components/chat/message/assistantErro
 import { splitTimelineRenderEntries } from '../ui/src/components/chat/lib/turns/timelineRenderEntries';
 import { activityTaskAvatarSeeds, slimActivityMessageIds } from '../ui/src/components/chat/message/parts/activityHeaderModel';
 import { projectionToolTime } from '../ui/src/sync/session-tool-content';
+import { assistantReplyExcerpts } from './assistants-presentation';
 
-export type NativeBodyRow = { key: string; head: Message; tail: Message; messages: Message[]; startedAt?: number; isLastTurn: boolean; turn?: TurnRecord };
+export type NativeBodyRow = { key: string; head: Message; tail: Message; messages: Message[]; startedAt?: number; isLastTurn: boolean; turn?: TurnRecord; contactReplies?: ReadonlyMap<string, string> };
 export type NativeBodyPart = { key: string; messageID: string; source: Row; projection: Part };
 export type NativeBodyNode = { kind: 'part'; key: string; part: NativeBodyPart } | { kind: 'process'; key: string; parts: NativeBodyPart[]; active: boolean; counts: ReturnType<typeof summarizeProcessTools>; diffs: ReturnType<typeof summarizeUsedToolDiffs> } | { kind: 'skill'; key: string; parts: NativeBodyPart[]; active: boolean; names: ReturnType<typeof summarizeSkillNames> };
 
@@ -47,7 +48,7 @@ export function nativeRowTurns(rows: readonly NativeBodyRow[]): TurnRecord[] {
   return [...new Set(rows.flatMap(row => row.turn ? [row.turn] : []))];
 }
 /** Never fabricate a merged Message id. Header and actions retain real source records. */
-export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = []): NativeBodyRow[] {
+export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = [], assistantID?: string): NativeBodyRow[] {
   const rows: NativeBodyRow[] = [];
   const projection = projectTurnRecords(messages.map(nativeMessageEntry), { showTextJustificationActivity: true,
     previousProjection: previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined });
@@ -73,14 +74,26 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
   const previousByMessage = new Map(previousRows.flatMap(row => row.messages.map(message => [message.id, row] as const)));
   const presentIDs = new Set(messages.map(message => message.id));
   const usedKeys = new Set<string>();
+  const contactReplies = assistantID ? assistantReplyExcerpts(messages, assistantID) : undefined;
   const stable = rows.map(row => {
+    if (contactReplies?.size) {
+      let replies: Map<string, string> | undefined;
+      for (const message of row.messages) {
+        const excerpt = contactReplies.get(message.id);
+        if (excerpt === undefined) continue;
+        (replies ??= new Map()).set(message.id, excerpt);
+      }
+      if (replies) row.contactReplies = replies;
+    }
     const previous = previousByMessage.get(row.head.id) ?? row.messages.map(message => previousByMessage.get(message.id)).find(Boolean);
     if (!previous || usedKeys.has(previous.key)) return row;
     // A split keeps the old key only on the fragment containing its identity.
     if (!row.messages.some(message => message.id === previous.key) && presentIDs.has(previous.key)) return row;
     usedKeys.add(previous.key);
     row.key = previous.key;
-    return row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
+    const sameReplies = !assistantID || row.contactReplies?.size === previous.contactReplies?.size
+      && (!row.contactReplies || [...row.contactReplies].every(([id, excerpt]) => previous.contactReplies?.get(id) === excerpt));
+    return sameReplies && row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
   });
   return stable.length === previousRows.length && stable.every((row, index) => row === previousRows[index]) ? previousRows : stable;
 }

@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, lifecycle, signal, Storage, Text, View, type Signal } from 'nsh';
+import { cleanup, Clipboard, computed, effect, lifecycle, platform, Share, signal, Storage, Text, View, type Signal } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { record, type Attachment, type ChatTarget, type Message } from './model';
@@ -44,9 +44,12 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   });
   const options = () => binding().options;
   const message = () => props.message();
-  const pending = signal(false), error = signal(''), copied = signal(false);
+  const pending = signal(false), error = signal(''), copied = signal(false), canShare = signal(false);
   let alive = true;
   cleanup(() => { alive = false; });
+  if (platform.os === 'ios' || platform.os === 'android') {
+    void Share.available().then(ok => { if (alive) canShare.set(ok); }, () => {});
+  }
   // Virtualization/revert may remove this row while the page-owned operation settles.
   const disabled = () => pending() || !binding().actions.current() || binding().actions.pending();
   effect(() => { binding(); pending.set(false); });
@@ -73,6 +76,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
       <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
       <If when={message().role !== 'user' && !!(message().text || message().error)}>
         <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} /></Button>
+        <If when={canShare()}><Button testID={`history-share-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('sessions.sidebar.session.menu.share')} disabled={disabled()} onPress={() => { void perform(async () => { await Share.show({ text: message().text || message().error }); }); }}><Icon name="share-2" size={16} /></Button></If>
       </If>
       <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} /></If>
       <If when={options().target.kind === 'session'}>

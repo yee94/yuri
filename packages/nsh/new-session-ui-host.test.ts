@@ -84,8 +84,8 @@ describe('new-session UI fake Host contracts, without engine/browser globals', (
 
   it.each([
     ['Send captured configuration', 'plan', { providerID: 'fixture', id: 'gpt-model', variant: 'high' }],
-    ['Cycle primary catalog', 'plan', undefined],
-    ['Long press preserves Build', 'build', undefined],
+    ['Cycle primary catalog', 'plan', { providerID: 'fixture', id: 'claude-model' }],
+    ['Long press preserves Build', 'build', { providerID: 'fixture', id: 'claude-model' }],
   ] as const)('admits %s only with the captured authoritative session selection', (text, agent, model) => {
     const call = fixture(), scope = '?directory=%2Ffixture%2Fproject';
     call('/api/session', 'POST', { location: { directory: '/fixture/project' } });
@@ -100,6 +100,7 @@ describe('new-session UI fake Host contracts, without engine/browser globals', (
   it('favorite scenario cannot admit a switched model/variant or unpersisted favorite changes', () => {
     const call = fixture(), scope = '?directory=%2Ffixture%2Fproject', target = '/api/session/ses_draft_1';
     call('/api/session', 'POST', { location: { directory: '/fixture/project' } });
+    call(target + '/agent' + scope, 'POST', { agent: 'build' });
     const submit = () => call(target + '/prompt' + scope, 'POST', { id: 'favorite-input', text: 'Favorites preserve captured selection' });
     call(target + '/model' + scope, 'POST', { model: { providerID: 'fixture', id: 'gpt-model', variant: 'high' } });
     expect(submit).toThrow('captured selection mismatch');

@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { activeFrom, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, text, unwrap, type ChatTarget, type Project, type Session } from './model';
 import { query, sessionPath } from './runtime';
-import { app, captureHostRequest, createSession, epoch } from './state';
+import { app, captureHostRequest, createSession, epoch, refresh as rootRefresh, run as runRoot } from './state';
 import { createPageOperations } from './page-operations';
 import { createProjectsDeletes } from './projects-delete';
 import { projectsAttention, projectsInProgress } from './projects-attention';
@@ -27,6 +27,9 @@ import type { IconName } from '../ui/src/components/icon/icons';
 import { createWorktreeForm } from './projects-worktree-form';
 import { normalizeBranchName, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { glassEdge } from './glass-surface';
+import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import { createSettingsArchiveRestore } from './settings-protocol';
+import { ProjectsRemoteCatalogSheet } from './projects-remote-catalog-sheet';
 
 export interface ProjectsNavigation {
   active?: boolean;
@@ -49,10 +52,10 @@ export interface ProjectsNavigation {
 }
 export type ProjectsHomeProps = ProjectsNavigation & { bottomInset?: number };
 export type ProjectDetailProps = Omit<ProjectsNavigation, 'onOpenProject' | 'onAddProject'> & { project: Project; initialCreateWorktree?: boolean; sheet?: boolean; onSheetClose?: () => void; onPendingChange?: (pending: boolean) => void; onOrderGesture?: (phase: ProjectsOrderGesturePhase) => void };
-type ProjectSession = Session & { pinned: boolean; archived: boolean; activity?: number; created?: number; changes?: string };
+type ProjectSession = Session & { pinned: boolean; archived: boolean; archivedAt?: number; settledAt?: number; activity?: number; created?: number; changes?: string };
 type OrderSnapshot = { revision: number; sessionOrderByScope: Record<string, string[]>; sessionOrderActivityByScope: Record<string, Record<string, number>> };
 type Page = { sessions: ProjectSession[]; cursor: string | null };
-type Bucket = { sessions: ProjectSession[]; cursor: string | null; loaded: boolean; hasMore: boolean };
+type Bucket = { sessions: ProjectSession[]; cursor: string | null; loaded: boolean; hasMore: boolean; indexed?: ReadonlyMap<string, number | undefined> };
 type Worktree = { path: string; name: string; branch: string };
 type WorktreeOrder = { projectDirectory: string; revision: number; orderedPaths: string[] };
 const treeOrderRoute = '/api/yuri/message-queue/worktrees/order';
@@ -103,6 +106,8 @@ function sessionFrom(value: unknown, directory = ''): ProjectSession {
   if (!text(row.id) || !path) throw new Error('Invalid session identity');
   return { id: text(row.id), title: text(row.title), directory: path, updated: Number(time.updated) || Number(time.created) || 0,
     parentID: text(row.parentID) || undefined, pinned: !!time.pinned, archived: Number(time.archived) > 0,
+    ...(Number(time.archived) > 0 ? { archivedAt: Number(time.archived) } : {}),
+    ...(typeof time.settled === 'number' && Number.isFinite(time.settled) && time.settled > 0 ? { settledAt: time.settled } : {}),
     created: Number(time.created) || 0, changes: formatSessionChangeCounts(readSessionChangeSummary(row)) ?? undefined,
     activity: Number(record(record(record(row.metadata).yuri).titleRefresh).activityUpdatedAt) || Number(time.updated) || Number(time.created) || 0 };
 }
@@ -149,9 +154,12 @@ function merge(previous: ProjectSession[], next: ProjectSession[]) {
 }
 
 /** Page-owned authority: neither the twenty-row index nor failed reads mean a complete directory. */
-export function createProjectsController(active: () => boolean = () => true) {
+export function createProjectsController(active: () => boolean = () => true, trackTasks = false) {
   const operations = createPageOperations(active);
   const buckets = signal<Record<string, Bucket>>({}), pins = signal<string[]>([]), running = signal<string[]>([]);
+  const indexReady = signal(false);
+  const taskSettleSupported = signal(false);
+  const taskSettlements = signal<ReadonlyMap<string, { settled: boolean; acknowledged: boolean }>>(new Map());
   const visibleCounts = signal<Record<string, number>>({});
   const visibleCount = (directory: string) => visibleCounts()[directory] ?? 3;
   function showFewer(directory: string) {
@@ -182,7 +190,7 @@ export function createProjectsController(active: () => boolean = () => true) {
   const attention = signal(projectsAttention.snapshot(attentionKey()));
   const stopAttention = projectsAttention.observe(attentionKey(), () => attention.set(projectsAttention.snapshot(attentionKey())));
   let alive = true, searchRevision = 0, searchCursor: string | null = null, searchTerm = '';
-  let refreshFlight: Promise<void> | undefined, activityRevision = 0, catalogRevision = 0;
+  let refreshFlight: Promise<void> | undefined, activityRevision = 0, catalogRevision = 0, taskWriteRevision = 0;
   const flights = new Map<string, Promise<void>>();
   const treeOrderFlights = new Map<string, Promise<WorktreeOrder>>(), treeCatalogRevisions = new Map<string, number>();
   const current = () => alive && operations.current();
@@ -287,7 +295,7 @@ export function createProjectsController(active: () => boolean = () => true) {
     const next = { ...buckets() };
     for (const row of rows) {
       const bucket = next[row.directory];
-      next[row.directory] = { sessions: merge([row], bucket?.sessions ?? []), cursor: bucket?.cursor ?? null, loaded: bucket?.loaded ?? false, hasMore: bucket?.hasMore ?? true };
+      next[row.directory] = { ...bucket, sessions: merge([row], bucket?.sessions ?? []), cursor: bucket?.cursor ?? null, loaded: bucket?.loaded ?? false, hasMore: bucket?.hasMore ?? true };
     }
     buckets.set(next); return true;
   }
@@ -345,7 +353,7 @@ export function createProjectsController(active: () => boolean = () => true) {
           if (!valid()) return;
           catalogRevision++;
           const old = buckets()[restored.directory];
-          buckets.set({ ...buckets(), [restored.directory]: { sessions: merge(old?.sessions ?? [], [restored]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } });
+          buckets.set({ ...buckets(), [restored.directory]: { ...old, sessions: merge(old?.sessions ?? [], [restored]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } });
           undoRows.set(undoRows().filter(item => item.id !== row.id));
            const journal = archiveJournal();
            for (const [path, operation] of journal) journal.set(path, operation.map(item => item.id === restored.id ? restored : item));
@@ -357,31 +365,107 @@ export function createProjectsController(active: () => boolean = () => true) {
   }
   async function snapshot() {
     const request = operations.capture().request;
-    const valid = scope(), revision = catalogRevision;
+    const valid = scope(), revision = catalogRevision, taskRevision = taskWriteRevision;
     const value = record(await request('/api/yuri/session-index'));
     if (value.available !== true || !Array.isArray(value.directories)) throw new Error('Session index unavailable');
-    if (!valid() || revision !== catalogRevision) return;
-    const failed = new Set(Array.isArray(record(value.sync).failedDirectories) ? record(value.sync).failedDirectories as string[] : []);
+    if (!valid() || revision !== catalogRevision || taskRevision !== taskWriteRevision) return false;
+    const sync = record(value.sync);
+    const syncPaths = (key: string) => new Set(Array.isArray(sync[key]) ? (sync[key] as unknown[]).filter((path): path is string => typeof path === 'string').map(normalizePath) : []);
+    const failed = syncPaths('failedDirectories'), pendingDirectories = syncPaths('pendingDirectories'), completed = syncPaths('completedDirectories');
+    const incomplete = value.partial === true || value.complete === false || sync.active === true
+      || (typeof sync.completed === 'number' && typeof sync.total === 'number' && sync.completed < sync.total);
+    let complete = !incomplete && !failed.size && !pendingDirectories.size;
     const next = { ...buckets() };
+    const seen = new Set<string>();
+    const verifiedSettlements: string[] = [];
+    const previousSettlements = trackTasks ? taskSettlements() : undefined;
+    const reportedPins = Array.isArray(value.pinnedSessionIds)
+      ? value.pinnedSessionIds.filter((id): id is string => typeof id === 'string') : null;
+    const reportedPinIds = previousSettlements?.size && reportedPins ? new Set(reportedPins) : null;
     for (const directory of list(value.directories)) {
-      const path = text(directory.directory); if (!path || failed.has(path) || !Array.isArray(directory.sessions)) continue;
-      const head = directory.sessions.filter(visibleSession).map(row => sessionFrom(row, path));
+      const path = text(directory.directory), key = normalizePath(path);
+      if (!path || !Array.isArray(directory.sessions)) { complete = false; continue; }
+      seen.add(path);
+      if (failed.has(key)) continue;
       const old = next[path];
-      if (old?.loaded && head.length === 0 && directory.hasMore === true) continue;
+      const known = !pendingDirectories.has(key) && (!incomplete || completed.has(key));
+      if (trackTasks && !known && old) continue;
+      const head = directory.sessions.filter(visibleSession).map(row => sessionFrom(row, path));
+      const indexed = trackTasks && known ? new Map(head.map(row => [row.id, row.settledAt])) : undefined;
+      if (indexed && previousSettlements?.size) {
+        for (const [id, settledAt] of indexed) {
+          const change = previousSettlements.get(id);
+          if (change && change.settled === Boolean(settledAt) && (!change.settled || reportedPinIds?.has(id) === false)) {
+            verifiedSettlements.push(id);
+          }
+        }
+      }
+      if (old?.loaded && head.length === 0 && directory.hasMore === true) {
+        if (indexed) next[path] = { ...old, indexed };
+        continue;
+      }
       const boundary = head.length ? Math.min(...head.map(row => row.updated)) : 0;
       const tail = old?.loaded && directory.hasMore === true ? old.sessions.filter(row => row.updated <= boundary) : [];
-      next[path] = { sessions: old?.loaded ? merge(tail, head) : head, cursor: directory.hasMore === true ? old?.cursor ?? null : null, loaded: old?.loaded ?? false, hasMore: old?.loaded && directory.hasMore === true ? old.hasMore : directory.hasMore === true };
+      next[path] = { sessions: old?.loaded ? merge(tail, head) : head,
+        ...(indexed ? { indexed } : {}),
+        cursor: directory.hasMore === true ? old?.cursor ?? null : null, loaded: old?.loaded ?? false, hasMore: old?.loaded && directory.hasMore === true ? old.hasMore : directory.hasMore === true };
+    }
+    if (trackTasks && complete) {
+      for (const [path, bucket] of Object.entries(next)) {
+        if (!seen.has(path) && bucket.indexed?.size) next[path] = { ...bucket, indexed: new Map() };
+      }
     }
     buckets.set(next);
-    if (Array.isArray(value.pinnedSessionIds)) pins.set(value.pinnedSessionIds.filter((id): id is string => typeof id === 'string'));
+    indexReady.set(complete);
+    if (trackTasks) taskSettleSupported.set(value.supportsTaskSettle === true);
+    if (reportedPins) pins.set(reportedPins);
+    if (verifiedSettlements.length) {
+      const remaining = new Map(taskSettlements());
+      for (const id of verifiedSettlements) remaining.delete(id);
+      taskSettlements.set(remaining);
+    }
     // Pins outside the bounded index are resolved explicitly; one miss never clears other rows.
     await Promise.allSettled(pins().filter(id => !sessions().some(row => row.id === id)).map(async id => {
       const hit = record(await request(`/api/yuri/session-index/session/${encodeURIComponent(id)}`));
       const row = sessionFrom(hit.session);
-      if (!valid() || revision !== catalogRevision) return;
+      if (!valid() || revision !== catalogRevision || taskRevision !== taskWriteRevision) return;
       const old = buckets()[row.directory];
-      buckets.set({ ...buckets(), [row.directory]: { sessions: merge(old?.sessions ?? [], [row]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } });
+      buckets.set({ ...buckets(), [row.directory]: { ...old, sessions: merge(old?.sessions ?? [], [row]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } });
     }));
+    return true;
+  }
+  async function changeTaskSettlement(row: ProjectSession, settled: boolean) {
+    const indexed = () => buckets()[row.directory]?.indexed;
+    const key = `task-settle:${row.id}`;
+    if (!current() || !taskSettleSupported() || row.archived || pending().some(id => id.startsWith('task-settle:')) || !indexed()?.has(row.id)) return;
+    const operation = operations.capture();
+    const previous = taskSettlements().get(row.id);
+    const desired = previous?.settled ?? settled;
+    const matches = () => indexed()?.has(row.id) && Boolean(indexed()?.get(row.id)) === desired && (!desired || !pins().includes(row.id));
+    const remember = (acknowledged: boolean) => taskSettlements.set(new Map(taskSettlements()).set(row.id, { settled: desired, acknowledged }));
+    const clear = () => { const next = new Map(taskSettlements()); next.delete(row.id); taskSettlements.set(next); };
+    pending.set([...pending(), key]);
+    try {
+      if (previous) {
+        if (!await snapshot() || !operation.current()) return;
+        if (matches() || previous.acknowledged) { clear(); return; }
+        if (!taskSettleSupported() || !indexed()?.has(row.id)) return;
+      }
+      const blocking = readProjectsBlocking(attention().blockingByDirectory, row.directory, row.id);
+      if (desired && (running().includes(row.id) || blocking.hasPendingQuestion || blocking.hasPendingPermission)) return;
+      remember(false);
+      const unpin = desired && pins().includes(row.id);
+      await operation.request(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/settle${unpin ? '?unpin=true' : ''}`, desired ? 'POST' : 'DELETE');
+      if (!operation.current()) return;
+      taskWriteRevision++;
+      remember(true);
+      if (await snapshot() && operation.current() && matches()) clear();
+    } catch (failure) {
+      // Never move the card optimistically; retry first reconciles the Host's index.
+      if (operation.current() && record(failure).status === 501) { taskSettleSupported.set(false); clear(); }
+    } finally {
+      if (operation.current()) pending.set(pending().filter(id => id !== key));
+    }
   }
   async function refresh() {
     if (!current()) return;
@@ -416,7 +500,7 @@ export function createProjectsController(active: () => boolean = () => true) {
         if (!valid() || revision !== catalogRevision) return;
         if (page.cursor && page.cursor === cursor) throw new Error('Session cursor did not advance');
         const rows = page.sessions.filter(row => row.directory === directory && !row.archived);
-        buckets.set({ ...buckets(), [directory]: { sessions: reset ? rows : merge(buckets()[directory]?.sessions ?? [], rows), loaded: true, cursor: page.cursor, hasMore: !!page.cursor } });
+        buckets.set({ ...buckets(), [directory]: { ...buckets()[directory], sessions: reset ? rows : merge(buckets()[directory]?.sessions ?? [], rows), loaded: true, cursor: page.cursor, hasMore: !!page.cursor } });
       } catch (failure) { if (valid()) fail(failure); }
       finally { if (valid()) { flights.delete(directory); pending.set(pending().filter(path => path !== directory)); } }
     })();
@@ -708,7 +792,7 @@ export function createProjectsController(active: () => boolean = () => true) {
   });
   const dispose = () => { alive = false; searchRevision++; stop(); stopDeletes(); stopAttention(); if (timer) clearTimeout(timer); if (treeOrderTimer) clearTimeout(treeOrderTimer); };
   cleanup(dispose);
-  return { buckets, visibleCount, showMore, showFewer, pins, running, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, notice, error, loading, pending, sessions, byDirectory, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
+  return { buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, showMore, showFewer, pins, running, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, notice, error, loading, pending, sessions, byDirectory, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
 }
 type Controller = ReturnType<typeof createProjectsController>;
 
@@ -872,7 +956,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
   return <View class={props.home ? 'overflow-hidden' : 'overflow-hidden rounded-xl'} style={props.home && props.divider ? { borderBottomWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark') } : undefined}>
     <If when={offset() < 0}><View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: 112 }}>
       <Button class="bg-accent items-center justify-center" style={{ width: 56, gap: 3 }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => mutate('pin')}><Icon name="pushpin" size={18} /><Text class="font-medium text-foreground" style={{ fontSize: 10, lineHeight: 12 }}>{pinLabel()}</Text></Button>
-      <Button class="bg-destructive items-center justify-center" style={{ width: 56, gap: 3 }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => mutate('archive')}><Icon name="archive" size={18} /><Text class="font-medium text-destructive-foreground" style={{ fontSize: 10, lineHeight: 12 }}>{t('sessions.sidebar.bulkActions.archive')}</Text></Button>
+      <Button class="bg-destructive items-center justify-center" style={{ width: 56, gap: 3 }} disabled={props.controller.pending().includes(props.row.id)} onPress={() => mutate('archive')}><Icon name="archive" size={18} /><Text class="font-medium text-white" style={{ fontSize: 10, lineHeight: 12 }}>{t('sessions.sidebar.bulkActions.archive')}</Text></Button>
     </View></If>
     <View {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : `flex-row items-center min-h-12 ${props.controller.attention().currentSessionID === props.row.id ? 'bg-accent' : 'bg-card'}`} style={{ transform: [{ translateX: offset() }], minHeight: props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight }}>
       <View testID={`project-session-touch-${props.dragScope ?? 'plain'}-${props.row.id}`} class="flex-1"
@@ -920,9 +1004,204 @@ function DirectoryRows(props: { directory: string; controller: Controller; scrol
   </View>;
 }
 
+const taskFilters = [
+  { id: 'active', label: 'sessions.scheduledTasks.workspace.filters.active', icon: 'list-check-2' },
+  { id: 'unread', label: 'sessions.sidebar.session.status.unread', icon: 'notification-3' },
+  { id: 'archived', label: 'sessions.sidebar.grouping.archived', icon: 'archive' },
+] as const;
+type TaskFilter = typeof taskFilters[number]['id'];
+const taskPageSize = 30;
+const taskArchiveKey = (row: ProjectSession) => JSON.stringify([row.id, row.directory]);
+
+function HomeTasks(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; onArchive?: () => void; archiveRefresh: number }) {
+  const { controller } = props;
+  const archiveLane = createPageOperations(() => props.active && props.filter === 'archived');
+  const archives = signal<Page | null>(null), archiveBusy = signal(false), archiveFailure = signal<'refresh' | 'more' | null>(null);
+  const restoring = signal<string | null>(null), retryRestore = signal<ReadonlySet<string>>(new Set());
+  const restoreArchived = createSettingsArchiveRestore(async () => { throw new Error('page_operation_stale'); }, () => false);
+  const taskLimit = signal(taskPageSize), archiveLimit = signal(taskPageSize);
+  const windowLimit = () => props.filter === 'archived' ? archiveLimit() : taskLimit();
+  archiveLane.onRetire(() => {
+    archiveBusy.set(false);
+    restoring.set(null);
+    restoreArchived.replaceLane(null);
+  });
+  effect(() => { restoreArchived.replaceLane(archiveLane.operation()); });
+
+  async function restoreArchive(row: ProjectSession) {
+    const operation = archiveLane.operation();
+    const key = taskArchiveKey(row);
+    if (!operation?.current() || archiveBusy() || restoring() || !row.archived) return;
+    if (!archives()?.sessions.some(session => session.id === row.id && session.directory === row.directory)) return;
+    restoring.set(key);
+    retryRestore.set(new Set([...retryRestore(), key]));
+    try {
+      await restoreArchived(row);
+      if (!operation.current()) return;
+      const page = archives();
+      if (!page) return;
+      archives.set({ ...page, sessions: page.sessions.filter(session => session.id !== row.id || session.directory !== row.directory) });
+      const next = new Set(retryRestore()); next.delete(key); retryRestore.set(next);
+    } catch {
+      // The existing restore owner keeps uncertain writes for exact read-back on retry.
+    } finally {
+      if (operation.current()) restoring.set(null);
+    }
+  }
+  async function loadArchive(reset: boolean) {
+    const operation = archiveLane.operation();
+    if (!operation?.current() || archiveBusy() || restoring()) return;
+    const cursor = reset ? null : archives()?.cursor;
+    if (!reset && !cursor) return;
+    archiveBusy.set(true);
+    try {
+      const page = projectsSessionPage(await operation.request(`/api/session?limit=${taskPageSize}&archived=true${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
+      if (!operation.current()) return;
+      if (page.sessions.some(row => !row.archived) || (cursor && page.cursor === cursor)) throw new Error('Invalid archived session page');
+      const prior = archives()?.sessions ?? [];
+      const retained = reset ? prior.filter(row => retryRestore().has(taskArchiveKey(row))) : prior;
+      archives.set({ sessions: merge(retained, page.sessions), cursor: page.cursor });
+      archiveFailure.set(null);
+      if (!reset) archiveLimit.set(archiveLimit() + taskPageSize);
+    } catch {
+      if (operation.current()) archiveFailure.set(reset ? 'refresh' : 'more');
+    } finally {
+      if (operation.current()) archiveBusy.set(false);
+    }
+  }
+  // Covering the homepage or switching filters retires I/O, but does not replace the displayed page.
+  let refreshed = props.archiveRefresh;
+  effect(() => {
+    const revision = props.archiveRefresh;
+    if (!archiveLane.current()) return;
+    untracked(() => {
+      if (revision !== refreshed || (!archives() && !archiveFailure())) {
+        refreshed = revision;
+        void loadArchive(true);
+      }
+    });
+  });
+
+  let displayRows: ProjectSession[] = [];
+  const rows = computed(() => {
+    if (!props.active) return displayRows;
+    const filter = props.filter, sessions = controller.sessions(), buckets = controller.buckets(), indexReady = controller.indexReady();
+    const { blockingByDirectory, unseenBySession } = controller.attention();
+    const pinned = new Set(controller.pins()), running = new Set(controller.running());
+    const active: ProjectSession[] = [], pinnedRows: ProjectSession[] = [], settled: ProjectSession[] = [];
+    const attention = new Set<string>();
+    for (const row of sessions) {
+      const { hasPendingQuestion, hasPendingPermission } = readProjectsBlocking(blockingByDirectory, row.directory, row.id);
+      const blocked = hasPendingQuestion || hasPendingPermission, unread = (unseenBySession[row.id] ?? 0) > 0;
+      const live = blocked || running.has(row.id);
+      if (pinned.has(row.id)) {
+        if (filter === 'active' || (filter === 'unread' && unread)) pinnedRows.push(row);
+        continue;
+      }
+      const indexed = buckets[row.directory]?.indexed;
+      if (!live && (indexed ? !indexed.has(row.id) : indexReady)) continue;
+      const settledAt = indexed?.get(row.id);
+      if (!live && settledAt) {
+        if (filter === 'archived') settled.push(row.settledAt === settledAt ? row : { ...row, settledAt });
+        continue;
+      }
+      if (filter === 'archived' || (filter === 'unread' && !unread)) continue;
+      if (blocked || unread) attention.add(row.id);
+      active.push(row);
+    }
+    const byActivity = (a: ProjectSession, b: ProjectSession) => (b.activity ?? b.updated) - (a.activity ?? a.updated);
+    if (filter === 'archived') {
+      displayRows = merge(settled, archives()?.sessions ?? []).sort((a, b) =>
+        (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byActivity(a, b));
+    } else {
+      active.sort((a, b) => Number(attention.has(b.id)) - Number(attention.has(a.id)) || byActivity(a, b));
+      displayRows = [...orderedProjectSessions(pinnedRows, '__pinned__', controller.order(), [...pinned]), ...active];
+    }
+    return displayRows;
+  });
+  const visible = computed(() => rows().slice(0, windowLimit()));
+  const projects = computed(() => new Map(app.projects().map(project => [project.id, project])));
+  const metadata = computed(() => {
+    const sessions = visible(), worktrees = controller.worktrees();
+    const registry = [...projects().values()].map(project => ({ id: project.id, normalizedPath: project.path }));
+    const ownership = createSessionOwnershipIndex(sessions, registry, new Map(Object.entries(worktrees)), false);
+    const branches = new Map(Object.values(worktrees).flat().map(tree => [normalizePath(tree.path), tree.branch]));
+    return new Map(sessions.map(row => {
+      const owner = ownership.bySessionId.get(row.id);
+      const project = owner ? projects().get(owner.projectId) : undefined;
+      const branch = branches.get(normalizePath(row.directory));
+      return [row.id, [project?.name || nameOf(row.directory) || row.directory, branch && branch !== 'HEAD' && branch !== project?.name ? branch : ''].filter(Boolean).join(' · ')];
+    }));
+  });
+  return <View testID="projects-task-view" class="flex-col gap-3">
+    <View class="flex-row rounded-xl bg-secondary">
+      <Each of={taskFilters}>{option => <Button testID={`projects-task-filter-${option().id}`} class="flex-1 min-h-11 flex-row items-center justify-center gap-1 px-1 rounded-xl selected:bg-accent"
+        selected={props.filter === option().id} accessibilityLabel={t(option().label)} onPress={() => props.onFilter(option().id)}>
+        <Icon name={option().icon} size={14} /><Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{t(option().label)}</Text>
+      </Button>}</Each>
+    </View>
+    <Each of={visible()} key={row => row.id}>{row => {
+      const retry = () => retryRestore().has(taskArchiveKey(row()));
+      const settleRetry = () => controller.taskSettlements().get(row().id);
+      const settle = () => props.filter !== 'archived';
+      const blocking = () => readProjectsBlocking(controller.attention().blockingByDirectory, row().directory, row().id);
+      const running = () => controller.running().includes(row().id);
+      return <View class="flex-row items-center" style={{ ...projectHomeSurface, ...glassEdge() }}>
+        <Button testID={`projects-task-${row().id}`} class="flex-1 min-h-14 flex-row items-center gap-2 px-3 py-2" onPress={() => {
+          if (!controller.current() || !props.active) return;
+          if (!row().archived) controller.markViewed(row().id);
+          const { id, title, directory } = row();
+          props.onOpen({ kind: 'session', id, title, directory });
+        }}>
+          <ProjectsSessionIndicator indicator={resolveMobileSessionIndicator({ ...blocking(),
+            running: running(), unread: (controller.attention().unseenBySession[row().id] ?? 0) > 0 })} sessionID={row().id} />
+          <View class="flex-1 gap-1">
+            <Text class="font-medium text-foreground" style={{ numberOfLines: 1 }}>{row().title || t('mobile.sessions.untitled')}</Text>
+            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{metadata().get(row().id)}</Text>
+          </View>
+          <Text class="text-xs text-muted-foreground">{relative(row().activity ?? row().updated)}</Text>
+        </Button>
+        <If when={row().archived}><Button testID={`projects-task-restore-${row().id}`} class="min-h-11 min-w-11 items-center justify-center mr-1"
+          disabled={!archiveLane.current() || archiveBusy() || !!restoring()}
+          accessibilityLabel={t(retry() ? 'layout.browserProvider.retry' : 'settings.yuri.archivedSessions.actions.restore')}
+          onPress={() => { void restoreArchive(row()); }}>
+          <Icon name={retry() ? 'refresh' : 'arrow-go-back'} size={16} />
+        </Button></If>
+        <If when={!row().archived && controller.taskSettleSupported() && controller.buckets()[row().directory]?.indexed?.has(row().id)}>
+          <Button testID={`projects-task-settle-${row().id}`} class="min-h-11 min-w-11 items-center justify-center mr-1"
+            disabled={!props.active || !controller.current() || controller.pending().some(id => id.startsWith('task-settle:'))
+              || (settle() && !settleRetry() && (running() || blocking().hasPendingQuestion || blocking().hasPendingPermission))}
+            accessibilityLabel={t(settleRetry() ? 'layout.browserProvider.retry' : settle() ? 'sessions.sidebar.bulkActions.archive' : 'settings.yuri.archivedSessions.actions.restore')}
+            onPress={() => { if (props.active) void controller.changeTaskSettlement(row(), settle()); }}>
+            <Icon name={settleRetry() ? 'refresh' : settle() ? 'archive' : 'arrow-go-back'} size={16} />
+          </Button>
+        </If>
+      </View>;
+    }}</Each>
+    <If when={props.filter === 'archived' && archiveBusy() && !archives()}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If>
+    <If when={props.filter === 'archived' && archiveFailure()}><Button testID="projects-task-archive-retry" class={quiet}
+      disabled={archiveBusy() || !!restoring()}
+      onPress={() => { void loadArchive(archiveFailure() !== 'more'); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
+    <If when={!rows().length && (props.filter === 'archived' ? archives() && !archiveFailure() && !archiveBusy()
+      : controller.indexReady() && !controller.loading() && !controller.error() && !app.notificationCatalog().sessionIssues)}>
+      <Text class="text-sm text-muted-foreground px-2">{t(props.filter === 'archived' ? 'sessions.sidebar.group.empty.noArchivedSessions' : props.filter === 'unread' ? 'mobile.sessions.empty.searchTitle' : 'mobile.sessions.empty.noSessionsTitle')}</Text>
+    </If>
+    <If when={rows().length > windowLimit() || (props.filter === 'archived' && archives()?.cursor && !archiveFailure())}>
+      <Button testID="projects-task-more" class={quiet} disabled={props.filter === 'archived' && (archiveBusy() || !!restoring())} onPress={() => {
+        const limit = props.filter === 'archived' ? archiveLimit : taskLimit;
+        if (rows().length > limit()) limit.set(limit() + taskPageSize);
+        else void loadArchive(false);
+      }}><Text class="text-foreground">{t('sessions.sidebar.group.showMore')}</Text></Button>
+    </If>
+    <If when={props.filter === 'archived' && props.onArchive}><Button class={quiet} onPress={() => props.onArchive?.()}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.view')}</Text></Button></If>
+  </View>;
+}
+
 export function ProjectsHome(props: ProjectsHomeProps) {
   const scroll = createProjectsScroll();
-  const controller = createProjectsController(() => props.active !== false), collapsed = signal<string[]>([]), expandedTrees = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
+  const controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]), expandedTrees = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
+  const homeView = signal<'projects' | 'tasks'>('projects'), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0);
+  const remoteCatalogOpen = signal(false);
   let debounce: ReturnType<typeof setTimeout> | undefined;
   type Option = { id: string; label: string; icon?: IconName; separated?: boolean; role?: string; disabled?: boolean; selected?: boolean };
   const optionsOpen = signal(false), optionsTitle = signal(''), optionsRows = signal<Option[]>([]);
@@ -947,6 +1226,23 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const special = computed(() => [...pinnedRows(), ...inProgressRows()]);
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues));
   const toggle = (project: Project) => collapsed.set(collapsed().includes(project.id) ? collapsed().filter(id => id !== project.id) : [...collapsed(), project.id]);
+  const homeTitle = () => t(homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'chat.statusRow.tasksTitle');
+  const viewAction = {
+    get label() { return homeTitle(); },
+    testID: 'projects-home-view',
+    async onPress() {
+      if (!controller.current()) return;
+      const operation = controller.captureWorktreeOperation();
+      const result = await showOptions(homeTitle(), [
+        { id: 'tasks', label: t('chat.statusRow.tasksTitle'), icon: 'list-check-2', selected: homeView() === 'tasks' },
+        { id: 'projects', label: t('mobile.sessions.section.projects'), icon: 'folder', selected: homeView() === 'projects' },
+      ]);
+      if (!operation.current() || (result.action !== 'projects' && result.action !== 'tasks') || result.action === homeView()) return;
+      if (result.action === 'tasks') tasksVisited.set(true);
+      homeView.set(result.action);
+      scroll.drag.scrollTo(0);
+    },
+  };
   const create = async (project: Project) => {
     if (newSessionPending() || !controller.current()) return;
     if (props.onNewSession) { newChat.set(false); props.onNewSession(project); return; }
@@ -980,38 +1276,49 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     items.find(item => item.id === result.action)?.onClick();
   }
   async function addMenu() {
-    const started = epoch();
+    if (!controller.current()) return;
+    const operation = controller.captureWorktreeOperation();
     const result = await showOptions(t('mobile.projects.menu.label'), [
       { id: 'chat', label: t('mobile.projects.menu.newChat') }, { id: 'project', label: t('mobile.projects.menu.newProject') },
+      { id: 'remote-projects', label: t('mobile.projects.remote.title'), icon: 'folder' },
       ...(props.onScanQr ? [{ id: 'scan', label: t('mobile.projects.menu.scanQr') }] : []),
       ...(props.onSwitchInstance ? [{ id: 'instance', label: t('mobile.projects.menu.switchInstance') }] : []),
       ...(props.onRemoteDesktop ? [{ id: 'desktop', label: t('remoteDesktop.title') }] : []),
       { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
     ]);
-    if (!controller.current() || started !== epoch()) return;
+    if (!operation.current()) return;
     if (result.action === 'chat') { if (props.onNewSession) props.onNewSession(); else newChat.set(true); }
     if (result.action === 'project') props.onAddProject();
+    if (result.action === 'remote-projects') remoteCatalogOpen.set(true);
     if (result.action === 'scan') props.onScanQr?.();
     if (result.action === 'desktop') props.onRemoteDesktop?.();
     if (result.action === 'instance') {
       const options = props.instanceOptions ?? [];
       const selected = await showOptions(t('mobile.projects.menu.switchInstance'), options.map(option => ({ id: option.id, label: option.label, disabled: option.disabled || option.active, selected: option.active })));
-      if (controller.current() && started === epoch() && options.some(option => option.id === selected.action && !option.disabled && !option.active)) props.onSwitchInstance?.(selected.action!);
+      if (operation.current() && selected.action && props.instanceOptions?.some(option => option.id === selected.action && !option.disabled && !option.active)) {
+        props.onSwitchInstance?.(selected.action);
+      }
     }
   }
   const headerCollapse = createOuterHeaderCollapse();
   return <View class="flex-1 bg-background">
-    <OuterHeader title={t('mobile.sessions.section.projects')} collapse={headerCollapse} maxWidth={452} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale}>
+    <OuterHeader title={homeTitle()} titleAction={viewAction} collapse={headerCollapse} maxWidth={452} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale}>
         <Button testID="projects-open-search" class="w-10 h-10 rounded-full items-center justify-center" style={{ ...projectHomeSurface, ...glassEdge() }} accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}><Icon name="search" size={18} /></Button>
         <Button testID="projects-open-menu" class="w-10 h-10 rounded-full items-center justify-center" style={{ ...projectHomeSurface, ...glassEdge() }} accessibilityLabel={t('mobile.projects.menu.label')} onPress={() => { void addMenu(); }}><Icon name="add" size={20} /></Button>
     </OuterHeader>
-    <Scroll testID="projects-home-scroll" ref={scroll.ref} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap} contentStyle={{ paddingTop: OUTER_HEADER_EXPANDED, paddingBottom: props.bottomInset ?? 0 }} refreshing={controller.loading()} onRefresh={() => { void controller.refresh(); }}>
+    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap} contentStyle={{ paddingTop: OUTER_HEADER_EXPANDED, paddingBottom: props.bottomInset ?? 0 }} refreshing={controller.loading()} onRefresh={() => { archiveRefresh.set(archiveRefresh() + 1); void controller.refresh(); }}>
       <View style={{ maxWidth: 452, width: '100%', alignSelf: 'center' }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
        <If when={controller.error()}><View><Text class="text-sm text-destructive px-2">{controller.error()}</Text><Button class={quiet} onPress={() => { void controller.refresh(); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
+       <If when={(app.notificationCatalog().sessionIssues?.failedDirectories.length ?? 0) > 0 || (app.notificationCatalog().sessionIssues?.pendingDirectories.length ?? 0) > 0}><View testID="projects-catalog-partial" class="gap-1"><Text class="text-sm text-muted-foreground px-2">{t('mobile.sessions.catalogPartial')}</Text><Button testID="projects-catalog-retry" class={quiet} disabled={app.loading() || controller.loading()} onPress={() => { void runRoot(rootRefresh); void controller.refresh(); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>
        <If when={controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0 || controller.undoRows().length > 0}><ArchiveUndo controller={controller} onOpenArchivedSessions={props.onOpenArchivedSessions} /></If>
-       <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
+        <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
+       <If when={tasksVisited()}><View class="flex-col self-stretch" style={{ display: homeView() === 'tasks' ? 'flex' : 'none' }}>
+         <HomeTasks active={props.active !== false && homeView() === 'tasks' && !searching()} controller={controller} filter={taskFilter()} onFilter={filter => taskFilter.set(filter)}
+           onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} archiveRefresh={archiveRefresh()} />
+       </View></If>
+       <View class="flex-col self-stretch" style={{ display: homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
       <If when={special().length > 0}><View testID="projects-pinned-card" style={{ ...projectHomeSurface, ...glassEdge() }}>
         <Button class="flex-row items-center" style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap }} onPress={() => pinnedClosed.set(!pinnedClosed())}>
           <View class="rounded-full items-center justify-center" style={{ width: homeGeometry().icon, height: homeGeometry().icon, glassEffect: 'regular', ...glassEdge() }}><Icon name="pushpin" size={homeGeometry().glyph} /></View>
@@ -1042,7 +1349,8 @@ export function ProjectsHome(props: ProjectsHomeProps) {
         </View></If>
       </View>;
       }}</Each>
-       <If when={app.projects().length === 0}><View class="items-center gap-3 py-12"><Icon name="folder-add" size={36} /><Text class="text-lg text-foreground">{t('mobile.sessions.empty.noProjectsTitle')}</Text><Text class="text-sm text-muted-foreground">{t('mobile.sessions.empty.noProjectsDescription')}</Text><Button class={action} onPress={props.onAddProject}><Text class="text-foreground">{t('sessions.sidebar.header.actions.addProject')}</Text></Button></View></If>
+        <If when={app.projects().length === 0}><View class="items-center gap-3 py-12"><Icon name="folder-add" size={36} /><Text class="text-lg text-foreground">{t('mobile.sessions.empty.noProjectsTitle')}</Text><Text class="text-sm text-muted-foreground">{t('mobile.sessions.empty.noProjectsDescription')}</Text><Button class={action} onPress={props.onAddProject}><Text class="text-foreground">{t('sessions.sidebar.header.actions.addProject')}</Text></Button></View></If>
+       </View>
        </View>
       </View>
     </Scroll>
@@ -1050,8 +1358,9 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       <View class="flex-row items-center gap-3" style={nativeDensity().forms.stack}><Text class="flex-1 text-lg font-semibold text-foreground">{optionsTitle()}</Text><Button testID="projects-action-options-close" class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => optionsOpen.set(false)}><Icon name="close" size={20} /></Button></View>
       <Scroll class="flex-1" contentClass="gap-1" contentStyle={nativeDensity().forms.rowGap}><Each of={optionsRows()}>{option => <Button testID={`projects-option-${option().id}`} class={`min-h-14 px-3 py-3 rounded-xl flex-row items-center gap-3 active:bg-accent disabled:opacity-40 ${option().separated ? 'mt-4' : ''}`} style={{ ...nativeDensity().forms.optionRow, marginTop: option().separated ? 16 * nativeDensity().scale : 0 }} disabled={option().disabled} onPress={() => { if (optionsOpen() && !option().disabled) { optionResult = option().id; optionsOpen.set(false); } }}><If when={option().icon}><View testID={`projects-option-icon-${option().icon}`}><Icon name={option().icon!} size={20} color={option().role === 'destructive' ? String(token('destructive')) : undefined} /></View></If><Text class={option().role === 'destructive' ? 'flex-1 text-base text-destructive' : 'flex-1 text-base text-foreground'}>{option().label}</Text><If when={option().selected}><Icon name="check" size={18} /></If></Button>}</Each></Scroll>
     </Sheet>
+    <ProjectsRemoteCatalogSheet active={props.active !== false} open={remoteCatalogOpen()} onClose={() => remoteCatalogOpen.set(false)} />
     <Sheet open={searching()} onOpenChange={event => { if (!event.open) closeSearch(); }} closeOnSwipe popupClass="bg-background rounded-t-3xl p-4 gap-3" popupStyle={{ height: '85%' }}>
-      <View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><Input testID="projects-search" class={`flex-1 ${field}`} style={nativeDensity().settings.field} value={term()} placeholder={t('mobile.sessions.search.placeholder')} onChange={event => { term.set(event.value); if (debounce) clearTimeout(debounce); debounce = setTimeout(() => { if (searching()) void controller.search(term()); }, 250); }} /><Button class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={closeSearch}><Icon name="close" size={20} /></Button></View>
+      <View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><Input testID="projects-search" class={`flex-1 ${field}`} style={nativeDensity().settings.field} value={term()} placeholder={t('mobile.sessions.search.placeholder')} onChange={event => { term.set(event.value); if (debounce) clearTimeout(debounce); debounce = setTimeout(() => { if (searching()) void controller.search(term()); }, 250); }} /><Button testID="projects-search-close" class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={closeSearch}><Icon name="close" size={20} /></Button></View>
       <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground">{controller.notice()}</Text></If>
       <ArchiveUndo controller={controller} />
@@ -1133,7 +1442,7 @@ export function ProjectDetail(props: ProjectDetailProps) {
   }
   return <NavPage title={props.project.name} popOnSwipe={!scroll.dragging()} headerVisible={!props.sheet} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={quiet} accessibilityLabel={t('mobile.sessions.newSessionAria')} disabled={sessionPending()} onPress={() => { void create(); }}><Icon name="add" /></Button>}>
     <If when={!props.sheet || !creating()}>
-    <Scroll ref={scroll.ref} onScroll={scroll.onScroll} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" refreshing={controller.loading()} onRefresh={() => { void controller.refresh(); void controller.loadDirectory(directory(), true); void controller.loadWorktrees(props.project); }}>
+    <Scroll ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={scroll.onScroll} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" refreshing={controller.loading()} onRefresh={() => { void controller.refresh(); void controller.loadDirectory(directory(), true); void controller.loadWorktrees(props.project); }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="p-4 gap-4" style={nativeDensity().pages.projectDetail}>
       <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
       <RemoteDeleteRetries controller={controller} />

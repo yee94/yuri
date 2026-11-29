@@ -6,9 +6,10 @@
   "appearance": "system",
   "theme": "theme.json",
   "capabilities": {
+    "application": true,
     "clipboard": true,
     "picker": true,
-    "speech": true,
+    "share": true,
     "openUrl": { "schemes": ["https", "http", "mailto"] },
     "host": [
       "connection.list",
@@ -31,6 +32,7 @@
       "notification.launch.ack",
       "connection.connect",
       "connection.select",
+      "connection.disconnect",
       "connection.remove",
       "runtime.request",
       "runtime.stream",
@@ -64,6 +66,10 @@
       "speech.stop",
       "speech.release",
       "speech.awake",
+      "systemSpeech.available",
+      "systemSpeech.start",
+      "systemSpeech.stop",
+      "systemSpeech.abort",
       "voiceRecognition.capabilities",
       "voiceRecognition.start",
       "voiceRecognition.finish",
@@ -96,6 +102,7 @@
       "terminal.preview.open",
       "terminal.preview.render",
       "terminal.preview.finish",
+      "camera.canScan",
       "camera.scan"
     ]
   }

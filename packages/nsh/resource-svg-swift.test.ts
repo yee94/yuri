@@ -83,7 +83,8 @@ it('keeps SVG mode independent from HTML scripting and reads only opaque origina
   expect(bridge).not.toContain('ResourceSVGPolicy');
   expect(bridge).toContain('lease.expectedHost == expectedHost');
   expect(bridge).toContain('if kind == "svg" { preview = "svg-image" }');
-  expect(bridge).toContain('if let contact = request.contact { try contact.verify');
+  expect(bridge).toContain('if let contact = request.contact { response = try await contact.readVerified');
+  expect(bridge).toContain('if let contact = request.contact { try await contact.validateGeneration');
   const install = readFileSync(path.join(root, 'ios/main.swift'), 'utf8');
   expect(install).toContain('ResourceSVGImageFactory.install(on: surface, resolve: svgResolve)');
   expect(install).toContain('resources.makeSVGPreview =');

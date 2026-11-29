@@ -23,19 +23,46 @@ const dictionaries: Record<string, Record<I18nKey, string>> = {
   "pt-BR": ptBR,
   uk,
 };
+
+// The current Web Chinese summaries use the total; the shared baseline still uses the hidden count.
+const mobileOverrides: Record<string, Partial<Record<I18nKey, string>>> = {
+  "zh-CN": { "chat.skillGroup.summaryOverflow": "{names} 等 {total} 个" },
+  "zh-TW": { "chat.skillGroup.summaryOverflow": "{names} 等 {total} 個" },
+};
+
+type RemoteProjectKey = "mobile.projects.remote.title" | "mobile.projects.remote.readOnly";
+const remoteProjectCopy: Record<string, Record<RemoteProjectKey, string>> = {
+  en: { "mobile.projects.remote.title": "Remote projects", "mobile.projects.remote.readOnly": "Read-only" },
+  "zh-CN": { "mobile.projects.remote.title": "远程项目", "mobile.projects.remote.readOnly": "只读" },
+  "zh-TW": { "mobile.projects.remote.title": "遠端專案", "mobile.projects.remote.readOnly": "唯讀" },
+  ja: { "mobile.projects.remote.title": "リモートプロジェクト", "mobile.projects.remote.readOnly": "読み取り専用" },
+  ko: { "mobile.projects.remote.title": "원격 프로젝트", "mobile.projects.remote.readOnly": "읽기 전용" },
+  fr: { "mobile.projects.remote.title": "Projets distants", "mobile.projects.remote.readOnly": "Lecture seule" },
+  es: { "mobile.projects.remote.title": "Proyectos remotos", "mobile.projects.remote.readOnly": "Solo lectura" },
+  pl: { "mobile.projects.remote.title": "Projekty zdalne", "mobile.projects.remote.readOnly": "Tylko do odczytu" },
+  "pt-BR": { "mobile.projects.remote.title": "Projetos remotos", "mobile.projects.remote.readOnly": "Somente leitura" },
+  uk: { "mobile.projects.remote.title": "Віддалені проєкти", "mobile.projects.remote.readOnly": "Лише читання" },
+};
+
+function dictionaryLocale(value: string): string {
+  const [base, regionOrScript] = value.toLowerCase().split(/[-_]/);
+  if (base === "zh") {
+    return /^(tw|hk|mo|hant)$/.test(regionOrScript ?? "") ? "zh-TW" : "zh-CN";
+  }
+  if (base === "pt") return "pt-BR";
+  if (base === "ua") return "uk";
+  return Object.hasOwn(dictionaries, base) ? base : "en";
+}
+
 export function t(
-  key: I18nKey,
+  key: I18nKey | RemoteProjectKey,
   params: Record<string, string | number> = {},
 ): string {
   const selected = language() === "system" ? locale() : language();
-  const normalized = selected.startsWith("zh")
-    ? /TW|HK|Hant/.test(selected)
-      ? "zh-TW"
-      : "zh-CN"
-    : selected.startsWith("pt")
-      ? "pt-BR"
-      : selected.split("-")[0];
-  const value = (dictionaries[normalized] ?? en)[key] ?? en[key];
+  const normalized = dictionaryLocale(selected);
+  const value = key === "mobile.projects.remote.title" || key === "mobile.projects.remote.readOnly"
+    ? remoteProjectCopy[normalized][key]
+    : mobileOverrides[normalized]?.[key] ?? dictionaries[normalized][key] ?? en[key];
   return value.replace(/\{(\w+)\}/g, (whole, name: string) =>
     String(params[name] ?? whole),
   );

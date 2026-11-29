@@ -108,6 +108,34 @@ Pin and unpin use `POST` / `DELETE`
 Snapshots include `pinnedSessionIds` plus `time.pinned` on any matching
 summary row.
 
+### Task-view settlement
+
+`session_settle` holds runtime-scoped `settled` / `active` overrides;
+`session_settle_baseline` records the runtime's first observation. Both tables
+are added in place without backfilling session rows. Snapshots advertise
+`supportsTaskSettle` and project `time.settled` independently of `time.archived`:
+an override wins; otherwise activity before the baseline is settled, and later
+activity settles after the default seven-day cooldown. Live running/blocking
+state remains a client overlay.
+
+`POST` / `DELETE /api/yuri/session-index/session/:id/settle` write the respective
+override, then publish the existing index revision tip. The plain POST
+preserves pin membership; NSH may opt into `?unpin=true` to settle and unpin
+atomically. Neither path updates archive metadata. The next newer authored
+message or inbox enqueue expires the override in the same transaction as its
+activity update; assistant completions do not expire it. Archive/delete removes
+the override.
+
+The Host accepts user `message.updated` with a message creation time and native
+`session.inbox.enqueued` for user items with an enqueue time. For an in-window
+summary it updates activity directly; for an out-of-window session it reads the
+exact OpenCode record, checks session, directory and runtime identity, then
+applies Host metadata. The user activity time participates in the newest-20
+admission decision without rewriting the session's update time. Repeated events
+for the same session share an in-flight lookup. Failed lookups leave both the
+index and task override intact. True archive restoration uses the separate
+metadata commit path described in `../session-metadata/DOCUMENTATION.md`.
+
 List snapshots (`GET /api/yuri/session-index` and the `POST /sync`
 response body) share one Host projection: committed Host metadata is merged,
 Host-archived rows and pins are dropped, and metadata no list consumer reads is

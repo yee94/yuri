@@ -120,6 +120,7 @@ describe.skipIf(Boolean(unavailable))(`native Relay ↔ repository JS Host${unav
     ['replay', 'rejects a replayed encrypted frame and establishes a fresh session afterward'],
     ['tamper', 'rejects a fresh-counter frame with a corrupted GCM tag'],
     ['authentication', 'keeps bearer inside E2EE headers and rejects requests without it'],
+    ['pre-redeem-403', 'keeps E2EE tunnel usable after unauthenticated Host Relay /health 403 gate'],
   ] as const;
   for (const [scenario, description] of scenarios) {
     test(description, async () => {

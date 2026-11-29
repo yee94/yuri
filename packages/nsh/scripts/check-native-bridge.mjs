@@ -19,6 +19,7 @@ let passwordIssued = false;
 let attachmentVerified = false;
 let redemptions = 0;
 let networkRequests = 0;
+let trustedOriginReads = 0;
 const sockets = new Set();
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -50,6 +51,26 @@ const server = createServer(async (req, res) => {
     if (url.searchParams.has('slow')) return setTimeout(() => json({ stale: true }), 300);
     const authorized = req.headers.authorization === `Bearer ${credential}`;
     return json({ authorized }, authorized ? 200 : 401);
+  }
+  if (url.pathname === '/api/client-auth/connection/candidates') {
+    if (req.headers.authorization !== `Bearer ${credential}`) return json({}, 401);
+    switch (++trustedOriginReads) {
+      case 1: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://trusted.example.invalid:8443' });
+      case 2: return json({ serverId: 'other_fixture', trustedHttpsOrigin: 'https://trusted.example.invalid' });
+      case 3: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'http://trusted.example.invalid' });
+      case 4: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://trusted.example.invalid/path' });
+      case 5: return json({ serverId: 'native_fixture', candidates: [{ type: 'lan', url: 'http://127.0.0.1:1' }] });
+      case 6: return json({}, 403);
+      case 8: return json({ serverId: 'native_fixture', candidates: [{ type: 'lan', url: 'http://127.0.0.1:1' }] });
+      case 9: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://offline.example.invalid:8443' });
+      case 10: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://forbidden.example.invalid:8443' });
+      case 11: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://mismatch.example.invalid:8443' });
+      case 12: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://redirect.example.invalid:8443' });
+      case 13: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://certificate.example.invalid:8443' });
+      case 14: return json({}, 403);
+      case 15: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://slow.example.invalid:8443' });
+      default: return json({ serverId: 'native_fixture', trustedHttpsOrigin: 'https://trusted.example.invalid:8443' });
+    }
   }
   if (url.pathname === '/api/fs/read') {
     if (url.searchParams.has('html')) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html>SPA fallback</html>'); }
@@ -183,10 +204,54 @@ import Foundation
   await writeFile(path.join(temporary, 'Check.swift'), `
 import Foundation
 import NativeShell
+final class ProbeProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var started = false
+    private static var stopped = false
+    static var slowStarted: Bool { lock.withLock { started } }
+    static var slowStopped: Bool { lock.withLock { stopped } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.scheme == "https", url.port == 8443, url.path == "/health",
+              url.host?.hasSuffix(".example.invalid") == true, url.query == nil, request.httpMethod == "GET",
+              request.httpBody == nil, request.value(forHTTPHeaderField: "Authorization") == nil,
+              request.value(forHTTPHeaderField: "Cookie") == nil else {
+            fatalError("Probe did not use an anonymous request on the exact HTTPS candidate")
+        }
+        let status: Int
+        let headers: [String: String]
+        let body: String
+        switch url.host {
+        case "slow.example.invalid":
+            Self.lock.withLock { Self.started = true }; return
+        case "offline.example.invalid":
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return
+        case "certificate.example.invalid":
+            client?.urlProtocol(self, didFailWithError: URLError(.serverCertificateUntrusted)); return
+        case "forbidden.example.invalid":
+            status = 403; headers = ["Content-Type": "text/html"]; body = "<html>Forbidden</html>"
+        case "redirect.example.invalid":
+            status = 302; headers = ["Location": "https://unadvertised.example.invalid:8443/health"]; body = ""
+        case "mismatch.example.invalid", "trusted.example.invalid":
+            let serverID = url.host == "trusted.example.invalid" ? "native_fixture" : "other_fixture"
+            status = 200; headers = ["Content-Type": "application/json"]
+            body = #"{"status":"ok","serverId":"\\#(serverID)"}"#
+        default:
+            fatalError("Probe contacted an origin other than the advertised candidate")
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {
+        if request.url?.host == "slow.example.invalid" { Self.lock.withLock { Self.stopped = true } }
+    }
+}
 @main struct Check {
     @MainActor static func main() async throws {
         let app = NshAppView(), store = try ConnectionStore()
-        let bridge = RuntimeBridge(app: app, store: store)
+        let bridge = RuntimeBridge(app: app, store: store, httpsProbeProtocol: ProbeProtocol.self)
         bridge.setForeground(true)
         let origin = CommandLine.arguments[1]
         func call(_ name: String, _ args: [String: Any]) async throws -> Any? { try await app.handlers[name]!(args) }
@@ -313,14 +378,53 @@ import NativeShell
         try await verifyResources("relay")
         app.events.removeAll()
         let relayStreamScope = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
+        func discover(_ scope: RuntimeHostScope) async throws -> Any? {
+            try await call("connection.trustedHTTPSOrigin", ["expectedHost": scope.publicValue])
+        }
+        let trusted = try await discover(relayStreamScope)
+        try require(trusted as? String == "https://trusted.example.invalid:8443", "trusted origin missing")
+        for expected in ["host_mismatch", "invalid_url", "invalid_url"] {
+            do { _ = try await discover(relayStreamScope); throw NativeFailure.message("invalid origin accepted") }
+            catch let error as NativeFailure { try require(error.localizedDescription == expected, "wrong origin rejection") }
+        }
+        let legacyOrigin = try await discover(relayStreamScope)
+        try require(legacyOrigin is NSNull, "legacy LAN candidate must not become trusted")
+        do { _ = try await discover(relayStreamScope); throw NativeFailure.message("expired authorization accepted") }
+        catch let error as NativeFailure { try require(error.localizedDescription == "auth_required", "authorization failure hidden") }
+        func probe(_ scope: RuntimeHostScope) async throws -> Any? {
+            try await call("connection.probeTrustedHTTPS", ["expectedHost": scope.publicValue])
+        }
+        let beforeProbe = store.persisted
+        let reachable = try await probe(relayStreamScope)
+        try require(reachable as? String == "reachable", "verified Host was not reachable")
+        let noCandidate = try await probe(relayStreamScope)
+        try require(noCandidate is NSNull, "legacy candidate was probed")
+        let unreachable = try await probe(relayStreamScope)
+        try require(unreachable as? String == "unreachable", "network failure was not identified")
+        for expected in ["auth_required", "host_mismatch", "host_unavailable", "host_unavailable", "auth_required"] {
+            do { _ = try await probe(relayStreamScope); throw NativeFailure.message("invalid probe accepted") }
+            catch let error as NativeFailure { try require(error.localizedDescription == expected, "wrong probe rejection") }
+        }
+        try require(store.persisted == beforeProbe, "HTTPS probe wrote credentials or switched the saved transport")
         _ = try await call("runtime.stream", ["path": "/api/event?directory=%2Funicode", "key": "chat", "mode": "sse", "ownerID": "unicode", "expectedHost": relayStreamScope.publicValue])
         try await eventually("relay chunked UTF-8 SSE did not emit", { app.events.contains { ($0.1["data"] as? String)?.contains("原生 Relay 😀") == true } })
         try require(app.events.contains { ($0.1["data"] as? String)?.contains("原生 Relay 😀") == true }, "relay chunked UTF-8 SSE failed")
+        let pendingProbe = Task { try await probe(relayStreamScope) }
+        try await eventually("HTTPS probe did not reach URLSession", { ProbeProtocol.slowStarted })
         _ = try await call("connection.select", ["id": relayID])
+        do { _ = try await pendingProbe.value; throw NativeFailure.message("probe from a retired lease completed") }
+        catch is CancellationError {}
+        try await eventually("retiring the lease did not cancel the HTTPS probe", { ProbeProtocol.slowStopped })
+        do { _ = try await discover(relayStreamScope); throw NativeFailure.message("retired origin lease accepted") }
+        catch RuntimeHostScopeFailure.stale {}
+        do { _ = try await probe(relayStreamScope); throw NativeFailure.message("retired probe lease accepted") }
+        catch RuntimeHostScopeFailure.stale {}
+        let currentOrigin = try await discover(RuntimeHostScope(bridge.snapshot["runtimeScope"]))
+        try require(currentOrigin as? String == "https://trusted.example.invalid:8443", "origin not read after reconnect")
         let reconnected = try await call("runtime.request", ["path": "/api/config/settings"]) as? [String: Any]
         try require((reconnected?["body"] as? [String: Any])?["authorized"] as? Bool == true, "relay reconnect failed")
         bridge.stop()
-        print("Native bridge passed: zero-network/zero-invalidation rename and metadata edit, cross-origin/version rejection, independently authorized atomic replacement with failed-write rollback; direct auth/security/stale scopes/attachments/SSE; bounded authenticated resources, redirects, declared/chunked byte limits and Host invalidation on direct + Relay; real JS Relay candidate fallback, one-time redemption, encrypted HTTP/upload, chunked UTF-8 SSE and reconnect")
+        print("Native bridge passed: direct and Relay auth, stale scopes, attachments, SSE, resource limits and redirects; Relay pairing fallback, one-time redemption, trusted HTTPS discovery and anonymous reachability")
     }
 }
 `);

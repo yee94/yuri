@@ -157,7 +157,7 @@ test('production transcript uses native inversion with a newest-first display co
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8');
   const list = source.slice(source.indexOf('testID="transcript"'), source.indexOf('keyboardDismissMode="interactive"'));
   expect(/\binverted\b/.test(list), 'native transcript must use bottom-up layout').toBe(true);
-  expect(source).toContain('const projectHistoryRows = createNativeHistoryRows();');
+  expect(source).toMatch(/const\s+projectHistoryRows\s*=\s*createNativeHistoryRows\(\s*props\.target\.kind\s*===\s*['"]assistant['"]\s*\?\s*props\.target\.id\s*:\s*undefined\s*\);/);
   expect(source).toContain('projectHistoryRows(chat.visibleMessages())');
   expect(source).not.toContain('previousBodyRows.slice().reverse()');
   expect(list.includes('maintainVisibleContentPosition'), 'native inversion is the sole follow owner').toBe(false);

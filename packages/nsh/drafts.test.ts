@@ -31,7 +31,7 @@ describe('native durable draft storage boundary', () => {
     const { openDraft } = await import('./drafts');
     const { pickedAttachmentFrom } = await import('./attachments');
     const bot = { kind: 'assistant' as const, id: 'bot', title: 'Bot', directory: '' };
-    const file = pickedAttachmentFrom({ type: 'file', attachmentID: 'att_image', sha256: 'a'.repeat(64), size: 12, mime: 'image/png', filename: 'a.png' }, { hostID: 'host', target: bot });
+    const file = pickedAttachmentFrom({ type: 'file', attachmentID: 'att_image', sha256: 'a'.repeat(64), size: 12, mime: 'image/png', filename: 'a.png', generation: 1 }, { hostID: 'host', target: bot, contactGeneration: 1 });
     const first = openDraft('host', bot); stores.push(first); await first.ready;
     first.draft.set('inspect'); first.attachments.set([file]);
     first.pendingSend.set({ id: 'pending', text: 'inspect', files: [file], delivery: 'steer', uncertain: true, compiled: { text: 'inspect', files: [file] }, references: first.document() });

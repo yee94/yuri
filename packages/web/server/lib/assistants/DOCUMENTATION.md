@@ -39,7 +39,10 @@ parts, not ordinary links, code examples or tool traces, preserving prose/image
 order. `service.prepareChannelImage()` snapshots bytes into the existing private
 contact-attachment store before the channel advances its feed. Stable upload IDs
 are scoped to Bot, transcript generation, message and output position; replay
-reuses the snapshot without rereading the original. The internal `channel-image.js`
+reuses the committed snapshot without rereading the original. Concurrent channel
+writes for the same upload are serialized within the Host and contact generation.
+Each overlapping writer still validates its own bytes against the attachment
+receipt; a failed writer releases the next attempt. The internal `channel-image.js`
 loader accepts owned attachments, raster data URLs, canonical paths in the Bot cwd,
 registered roots or OS temp directory, and public HTTPS images. Remote reads pin
 validated DNS addresses, reject private/reserved addresses and redirects, never

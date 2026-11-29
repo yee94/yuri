@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionIndexService } from './service.js';
 import { applySessionIndexEvent } from './event-ingest.js';
 import { createSessionIndexSyncRuntime } from './sync-runtime.js';
+import { registerSessionIndexRoutes } from './routes.js';
 
 const tempDirectories = [];
 
@@ -33,6 +34,70 @@ afterEach(() => {
 });
 
 describe('Electron session index', () => {
+  it('upgrades a legacy index, commits task settlement and revision tips atomically, and recovers on authored activity', async () => {
+    const runtime = { value: 'http://runtime-a.test' }, clock = { value: 100 };
+    let service = createService(runtime);
+    service.upsert(session('legacy', 90));
+    service.setPinned('legacy', 91);
+    service.close();
+    const dbPath = path.join(tempDirectories.at(-1), 'session-index.sqlite');
+    const Database = createRequire(import.meta.url)('better-sqlite3');
+    const db = new Database(dbPath);
+    db.exec('DROP TABLE session_settle; DROP TABLE session_settle_baseline');
+    const open = () => createSessionIndexService({ dbPath, getRuntimeConfig: () => ({ apiBaseUrl: runtime.value }), now: () => clock.value });
+    service = open();
+    let sync;
+    try {
+      const row = (id) => service.snapshot().directories.flatMap(directory => directory.sessions).find(item => item.id === id);
+      expect(row('legacy').time).toMatchObject({ settled: 100, pinned: 91 });
+      service.upsert(session('task', 110));
+      service.setPinned('task', 111);
+      clock.value = 120;
+      const tips = vi.fn();
+      sync = createSessionIndexSyncRuntime({ sessionIndexService: service, onRevisionTip: tips });
+      const routes = new Map();
+      const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(method => [method, (path, handler) => routes.set(`${method} ${path}`, handler)]));
+      registerSessionIndexRoutes(app, { sessionIndexService: service, sessionIndexSyncRuntime: sync });
+      const invoke = async (method, path, req = {}) => {
+        const res = { code: 200, status(code) { this.code = code; return this; }, end() {}, json(value) { this.body = value; } };
+        await routes.get(`${method} ${path}`)(req, res);
+        return res;
+      };
+      const path = '/api/yuri/session-index/session/:id/settle';
+      const request = { params: { id: 'task' }, query: { unpin: 'true' } };
+      db.exec(`CREATE TRIGGER fail_unpin BEFORE DELETE ON session_pin BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END`);
+      expect((await invoke('post', path, request)).code).toBe(500);
+      expect(row('task').time).toEqual({ created: 109, updated: 110, pinned: 111 });
+      expect(tips).not.toHaveBeenCalled();
+      db.exec('DROP TRIGGER fail_unpin');
+      expect((await invoke('post', path, request)).code).toBe(204);
+      expect(tips).toHaveBeenLastCalledWith(expect.objectContaining({ cause: 'change' }));
+      const received = await invoke('get', '/api/yuri/session-index');
+      expect(received.body.supportsTaskSettle).toBe(true);
+      expect(received.body.directories[0].sessions.find(item => item.id === 'task').time).toEqual({ created: 109, updated: 110, settled: 120 });
+      expect(applySessionIndexEvent(service, { type: 'message.updated', properties: { info: { role: 'user', sessionID: 'task', time: { created: 119 } } } })).toBe(true);
+      expect(row('task').time.settled).toBe(120);
+      clock.value = 130;
+      expect((await invoke('delete', path, request)).code).toBe(204);
+      expect(row('task').time.settled).toBeUndefined();
+      clock.value += 8 * 24 * 60 * 60 * 1000;
+      expect(row('task').time.settled).toBeUndefined();
+      expect(applySessionIndexEvent(service, { type: 'session.inbox.enqueued', data: { sessionID: 'task', item: { type: 'user', time: { created: 140 } } } })).toBe(true);
+      expect(row('task').time.settled).toBe(140 + 7 * 24 * 60 * 60 * 1000);
+      service.setSettled('task');
+      sync.stop(); sync = undefined;
+      service.close(); service = open();
+      expect(row('task').time.settled).toBe(clock.value);
+      expect(row('legacy').time.settled).toBe(100);
+      runtime.value = 'http://runtime-b.test';
+      service.upsert(session('task', clock.value));
+      expect(row('task').time.settled).toBeUndefined();
+      runtime.value = 'http://runtime-a.test';
+      service.remove('task');
+      service.upsert(session('task', clock.value));
+      expect(row('task').time.settled).toBeUndefined();
+    } finally { sync?.stop(); service.close(); db.close(); }
+  });
   it('uses the existing global startup sync to enrich cached models once without per-session reads', async () => {
     const service = createService({ value: 'http://runtime-a.test' });
     const now = Date.now();
@@ -694,10 +759,12 @@ describe('Electron session index', () => {
     });
 
     expect(service.clearPinned('ses_a')).toBe(true);
-    expect(service.snapshot().directories[0].sessions[0].time).toEqual({
+    const { time } = service.snapshot().directories[0].sessions[0];
+    expect(time).toMatchObject({
       created: 9,
       updated: 10,
     });
+    expect(time.pinned).toBeUndefined();
     service.close();
   });
 

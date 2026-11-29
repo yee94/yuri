@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createNativeHistoryRows } from './history-rows';
-import type { Message } from './model';
+import { messagesFrom, type Message } from './model';
 const message = (id: string, role = 'assistant'): Message => ({ id, role, text: id, reasoning: '', tools: [], cards: [], files: [], error: '' });
 
 it('preserves the mounted assistant row key when older siblings enrich its real head', () => {
@@ -33,6 +33,39 @@ it('keeps a retained key with its real message if an enriched assistant run late
   const after = project([a, message('boundary', 'user'), b]);
   expect(after.map(row => row.key)).toEqual(['b', 'boundary', 'a']);
   expect(new Set(after.map(row => row.key)).size).toBe(after.length);
+});
+
+it('projects a late Bot reply only after its authoritative source is loaded, without rekeying the row', () => {
+  const read = (rows: Array<[string, string, string, string, string?]>) => messagesFrom({ messages: rows.map(
+    ([messageID, role, turnID, text, status], ordinal) => ({ messageID, role, turnID, text, status, ordinal, assistantID: 'bot' }),
+  ) }, true).messages;
+  const [origin, attachment] = read([
+    ['origin', 'user', 'a', '  First\n question '.repeat(10)],
+    ['file', 'user', 'file-turn', ''],
+  ]);
+  const newer = read([
+    ['latest', 'user', 'b', 'Newer question'],
+    ['normal', 'assistant', 'b', 'Adjacent reply'],
+    ['late', 'assistant', 'a', 'Late reply'],
+    ['continued', 'assistant', 'a', 'Same run, no duplicate'],
+    ['failed', 'assistant', 'a', 'Error', 'error'],
+    ['file-reply', 'assistant', 'file-turn', 'Reply to file'],
+    ['background', 'assistant', 'scheduled_bot_x', 'Background'],
+  ]);
+  const project = createNativeHistoryRows('bot');
+  const before = project(newer);
+  expect(before.every(row => !row.contactReplies)).toBe(true);
+  const loaded = [origin!, attachment!, ...newer];
+  const after = project(loaded);
+  const origins = new Map(after.flatMap(row => [...(row.contactReplies ?? [])]));
+  expect(origins).toEqual(new Map([
+    ['late', 'First question First question First question Fi…'],
+    ['file-reply', ''],
+  ]));
+  expect(after.find(row => row.messages.some(message => message.id === 'late'))?.key)
+    .toBe(before.find(row => row.messages.some(message => message.id === 'late'))?.key);
+  expect(project([...loaded])).toBe(after);
+  expect(createNativeHistoryRows()(loaded).every(row => !row.contactReplies)).toBe(true);
 });
 
 it('keeps the List item identity while eight older pages enrich one assistant group', () => {

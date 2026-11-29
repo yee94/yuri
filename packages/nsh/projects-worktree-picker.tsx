@@ -21,7 +21,7 @@ export function WorktreeBranchPicker(props: { kind: 'source' | 'existing'; form:
     <NativeSelect testID={`projects-worktree-${props.kind}-branch`} class="flex-1" value={value() || null} disabled={props.disabled} items={form.branches().map(value => ({ value, title: value.replace(/^remotes\//, '') }))} searchable
       accessibilityLabel={label()} searchPlaceholder={t('session.newWorktree.searchBranches')}
       searchResults={query => {
-        const result = worktreeBranchResults(form.branches(), query, t);
+        const result = worktreeBranchResults(form.branches(), query, t, { currentBranch: form.currentBranch?.() });
         return { items: result.items, notice: result.noMatches ? <Text testID="projects-worktree-no-matches" class="text-sm text-muted-foreground">{t('session.newWorktree.noMatchingBranches')}</Text> : undefined };
       }}
       listHeader={<View class="gap-2" style={nativeDensity().forms.compact}><View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><View class="flex-1"><If when={form.contextLoading()}><Text testID="projects-worktree-branches-loading" class="text-sm text-muted-foreground">{t('session.newWorktree.loadingBranches')}</Text></If></View>{refresh(`projects-worktree-picker-refresh-${props.kind}`)}</View><If when={form.contextError()}><Text testID="projects-worktree-picker-error" class="text-sm text-destructive">{form.contextError()}</Text><Button testID={`projects-worktree-picker-retry-${props.kind}`} class={props.quietClass} disabled={props.disabled || form.contextLoading()} onPress={() => { void form.prepare(); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If></View>}

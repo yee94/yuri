@@ -17,6 +17,7 @@ import * as deviceAppearanceCore from './device-appearance-core';
 import { nativeLayoutDensity } from './native-density';
 import * as appearanceCore from './appearance-core';
 import * as compatibilityCore from './local-compatibility-preferences-core';
+import * as nativeFontProjection from './native-font-projection';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 async function productionTranslations(locale: string) {
@@ -116,8 +117,9 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
     './local-compatibility-preferences-core': compatibilityCore,
     './appearance': { nativeAppearance: { current: () => null, error: () => appearanceError, saving: () => false }, refreshNativeAppearance: refresh, saveNativeAppearanceMode: vi.fn(), nativeDensity: () => nativeLayoutDensity(100) },
     './appearance-core': options.realAppearance ? appearanceCore : { nativeAppearanceModeFromSettings: () => 'system' },
+    './native-font-projection': nativeFontProjection,
     './native-density': { nativeLayoutDensity },
-    './native-select': { NativeSelect: 'Select' }, './runtime-scope': scopeCore,
+    './native-select': { NativeSelect: 'Select' }, './native-switch': { NativeSwitch: 'Switch' }, './runtime-scope': scopeCore,
     './attachments': attachments, './composer-references': references,
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll: navigationScroll, reveal() {} }) },
     './settings-preferences-preview-visibility': previewVisibility,
@@ -230,6 +232,11 @@ test.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'])
     }
     const fixture = await preferencesFixture({ page: 'appearance', compatibility: { transportID: 'synthetic-translated-route' } }, translations);
     expect(fixture.state.error()).toBe(''); expect(fixture.state.ready()).toBe(true);
+    const languageChoice = fixture.nodes().find(node => node.type === 'SettingsChoice' && node.props.title === translations.t('settings.appearance.language.select'));
+    const languages = languageChoice?.props.items as { value: string; title: string }[];
+    expect(languages).toHaveLength(11);
+    expect(languages.find(option => option.value === 'en')?.title).toBe(translations.t('common.language.english'));
+    expect(fixture.nodes().some(node => node.children.includes(translations.t('settings.appearance.language.description')))).toBe(true);
     for (const field of core.settingsPreferenceFields.filter(field => field.description)) {
       const description = fixture.nodes().find(node => node.props.testID === `settings-description-${field.key}`);
       expect(description?.children).toContain(translations.t(field.description!));

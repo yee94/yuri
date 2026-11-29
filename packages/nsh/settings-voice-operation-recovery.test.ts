@@ -99,6 +99,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     nsh: { signal: source, effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Progress', 'Radio', 'RadioGroup', 'TextView', 'Sheet', 'NavPage'].map(key => [key, key])),
     './native-select': { NativeSelect: 'Select' },
+    './native-switch': { NativeSwitch: 'Switch' },
     './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100) },
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './native-sheet': { NativeSheet: 'Sheet' },
@@ -133,6 +134,8 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-defaults': { SettingsDefaults: 'SettingsDefaults' },
     './settings-sessions': { SettingsSessions: 'SettingsSessions' }, './settings-voice-catalog': { SettingsVoiceCatalog: 'SettingsVoiceCatalog' },
     './settings-preferences': { SettingsPreferences: 'SettingsPreferences' }, './settings-about': { SettingsAbout: 'SettingsAbout' },
+    './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: { marginTop: 0 } },
+    './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {

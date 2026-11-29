@@ -1,6 +1,6 @@
 import { list, record, text, type Row } from './model';
 import { getModelDisplayName } from '../ui/src/lib/modelDisplay';
-import { matchesModelSearch } from '../ui/src/lib/search/modelSearch';
+import { buildModelSearchText, matchesModelSearch, scoreModelSearch } from '../ui/src/lib/search/modelSearch';
 
 export type ModelRef = { providerID: string; modelID: string; variant?: string };
 export type PickerModel = ModelRef & { provider: Row; model: Row };
@@ -19,11 +19,66 @@ export function modelRefs(value: unknown): ModelRef[] {
 export const sameModel = (a: ModelRef, b: ModelRef) => a.providerID === b.providerID && a.modelID === b.modelID;
 export const modelKey = (entry: ModelRef) => JSON.stringify([entry.providerID, entry.modelID]);
 export const modelLabel = (entry: PickerModel) => getModelDisplayName(entry.model, entry.modelID, { maxLength: 40 });
-export const modelMatches = (entry: PickerModel, query: string) => matchesModelSearch(`${text(entry.provider.name)} ${modelLabel(entry)}`, query) || matchesModelSearch(`${entry.providerID} ${entry.modelID}`, query);
+export const modelSearchText = (entry: PickerModel) => buildModelSearchText({
+  providerName: text(entry.provider.name),
+  providerID: entry.providerID,
+  modelName: modelLabel(entry),
+  modelID: entry.modelID,
+});
+export const modelMatches = (entry: PickerModel, query: string) => matchesModelSearch(modelSearchText(entry), query);
+export function liftSelectedProvider<T extends { providerID: string }>(providers: readonly T[], selectedProviderID: string | undefined): T[] {
+  const result = [...providers];
+  if (!selectedProviderID) return result;
+  const index = result.findIndex(provider => provider.providerID === selectedProviderID);
+  if (index <= 0) return result;
+  const [selected] = result.splice(index, 1);
+  return [selected, ...result];
+}
+export function rankPickerSearchEntries(entries: readonly PickerModel[], query: string, preferences: Row, selectedModel?: ModelRef | null): PickerModel[] {
+  const recencyRanks = new Map<string, number>();
+  const recentModels = modelRefs(preferences.recentModels);
+  const favoriteModels = modelRefs(preferences.favoriteModels);
+  const usageOrder = selectedModel && selectedModel.providerID && selectedModel.modelID ? [selectedModel, ...recentModels] : recentModels;
+  usageOrder.forEach((ref, index) => {
+    const key = modelKey(ref);
+    if (!recencyRanks.has(key)) recencyRanks.set(key, index);
+  });
+  const favoriteKeys = new Set(favoriteModels.map(modelKey));
+  const rememberedVariants = new Map<string, string>();
+  for (const ref of [...recentModels, ...favoriteModels]) {
+    if (ref.variant !== undefined) rememberedVariants.set(modelKey(ref), ref.variant);
+  }
+  const ranked: Array<{ entry: PickerModel; score: number }> = [];
+  for (const entry of entries) {
+    const key = modelKey(entry);
+    const score = scoreModelSearch(modelLabel(entry), text(entry.provider.name) || entry.providerID, query, {
+      recencyRank: recencyRanks.get(key),
+      favorite: favoriteKeys.has(key),
+      selectedProvider: selectedModel?.providerID === entry.providerID,
+      searchText: modelSearchText(entry),
+    });
+    if (score <= 0) continue;
+    const variant = rememberedVariants.get(key);
+    ranked.push({ entry: variant === undefined ? entry : { ...entry, variant }, score });
+  }
+  return ranked.sort((a, b) => b.score - a.score).map(item => item.entry);
+}
+export function rankedPickerGroups(entries: readonly PickerModel[], query: string, preferences: Row, selectedModel?: ModelRef | null) {
+  const trimmed = query.trim();
+  const ordered = trimmed ? rankPickerSearchEntries(entries, query, preferences, selectedModel) : entries;
+  const grouped = new Map<string, { providerID: string; provider: Row; entries: PickerModel[] }>();
+  for (const entry of ordered) {
+    const existing = grouped.get(entry.providerID);
+    if (existing) existing.entries.push(entry);
+    else grouped.set(entry.providerID, { providerID: entry.providerID, provider: entry.provider, entries: [entry] });
+  }
+  const groups = [...grouped.values()];
+  return trimmed ? groups : liftSelectedProvider(groups, selectedModel?.providerID);
+}
 export function pickerModels(providers: Row[], preferences: Row): PickerModel[] {
   const hidden = modelRefs(preferences.hiddenModels);
   const order = Array.isArray(preferences.providerOrder) ? preferences.providerOrder : [];
-  return [...providers].sort((a, b) => {
+  return [...providers].filter(provider => text(provider.id).trim() !== 'opencode').sort((a, b) => {
     const rank = (provider: Row) => { const index = order.indexOf(provider.id); return index < 0 ? order.length : index; };
     return rank(a) - rank(b);
   }).flatMap(provider => Object.values(record(provider.models)).map(record)

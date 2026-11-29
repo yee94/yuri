@@ -87,8 +87,9 @@ it('both authored runners generate valid isolated test scripts without launching
     const javascript = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
     const imports: Record<string, unknown> = {
       'node:child_process': { spawnSync: (_bin: string, args: string[], options: { cwd: string }) => { launches.push({ args, options }); return { status: 0, stdout: '', stderr: '' }; } },
-      'node:fs': { readFileSync, mkdtempSync: (prefix: string) => `${prefix}unit-only`, writeFileSync: (path: string, content: string) => { generated = content; files.set(path, content); }, rmSync: () => {} },
+      'node:fs': { readFileSync, mkdirSync: () => {}, mkdtempSync: (prefix: string) => `${prefix}unit-only`, writeFileSync: (path: string, content: string) => { generated = content; files.set(path, content); }, rmSync: () => {} },
       'node:os': { tmpdir: () => '/fixture-temp' }, 'node:url': { fileURLToPath }, 'node:path': path,
+      './tests/isolated-nsh-fixture.mjs': { stageIsolatedNshRoot: (_src: string, tmp: string) => path.join(tmp, 'nsh') },
       vitest: { expect, it: (_name: string, run: () => void) => run(), beforeAll: () => {}, afterAll: () => {} },
     };
     vm.runInNewContext(javascript, { exports: {}, process: { env: { FEATURES_DATE_HOST: '/fixture-date-host.js' } }, require: (id: string) => { if (!(id in imports)) throw new Error(`Unexpected runner import ${id}`); return imports[id]; } });
@@ -112,17 +113,17 @@ it('both authored runners generate valid isolated test scripts without launching
       expect(generated).toContain('expect(app.value("id:features-bot-name")).toBe(botDraft)');
       expect(generated).toContain('app.onDialog(() => "Discard")');
     } else {
-      expect(launches[0].options.cwd).toBe(path.join(root, 'tests/features-write'));
       const stagedRoot = path.dirname(launches[0].args[1]), entry = path.join(stagedRoot, 'App.tsx');
+      expect(launches[0].options.cwd).toBe(stagedRoot);
       expect(generated).toContain(`open(${JSON.stringify(entry)},`);
-      expect(files.get(entry)).toContain(`from ${JSON.stringify(path.join(stagedRoot, 'features.tsx'))}`);
+      expect(files.get(entry)).toContain("from './features'");
       const instrumented = files.get(path.join(stagedRoot, 'features.tsx')) ?? '';
       expect(instrumented).toContain('featureHistoryPhase(historyMounted() ? "history-mounted-true"');
       expect(instrumented).toContain('onOpen={() => featureHistoryPhase("history-sheet-opened")}');
       expect(instrumented).toContain('"history-closed-while-request-open" : "history-closed-after-request"');
       expect(instrumented).toContain('historyMounted.set(false); featureHistoryPhase("history-unmounted")');
       expect(instrumented).toContain('"menu-choice-other"');
-      expect(instrumented).toContain(`from ${JSON.stringify(path.join(stagedRoot, 'features-history.tsx'))}`);
+      expect(instrumented).toContain("from './features-history'");
       const historySource = files.get(path.join(stagedRoot, 'features-history.tsx')) ?? '';
       expect(historySource).toContain('featureHistoryPhase("history-content-created")');
       expect(historySource).toContain('"history-content-active" : "history-content-inactive"');
@@ -131,7 +132,7 @@ it('both authored runners generate valid isolated test scripts without launching
       const stagedConfig = JSON.parse(files.get(path.join(stagedRoot, 'nsh.json')) ?? '{}');
       const fixtureConfig = JSON.parse(readFileSync(path.join(root, 'tests/features-write/nsh.json'), 'utf8'));
       expect(stagedConfig.capabilities).toEqual(fixtureConfig.capabilities);
-      expect(stagedConfig.theme).toBe(path.resolve(root, 'tests/features-write', fixtureConfig.theme));
+      expect(stagedConfig.theme).toBe(path.join(stagedRoot, 'theme.json'));
       expect(readFileSync(path.join(root, 'features.tsx'), 'utf8')).not.toContain('featureHistoryPhase');
       expect(readFileSync(path.join(root, 'features-history.tsx'), 'utf8')).not.toContain('featureHistoryPhase');
       expect(readFileSync(path.join(root, 'tests/features-write/App.tsx'), 'utf8')).toBe("import './fixture';\n");

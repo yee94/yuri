@@ -15,6 +15,12 @@ import { nativeLayoutDensity } from '../native-density';
 type Row = Record<string, unknown>;
 type Element = { type: string | ((props: Row) => Element); props: Row; children: unknown[] };
 type Request = { path: string; method: string; body?: unknown };
+function transpileComponent(file: string) {
+  const source = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+  return ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
+}
+const nativeSwitchSource = transpileComponent('../native-switch.tsx');
+
 function signal<T>(value: T) {
   const read = () => value;
   read.set = function (this: unknown, next: T) { if (this !== read) throw new Error('not a live signal'); value = next; };
@@ -67,8 +73,24 @@ export function featureFixture(options: {
     if (method === 'DELETE') return { tasks: [] };
     throw new Error(`Unexpected fixture request: ${path}`);
   };
-  const h = (type: Element['type'], props: Row | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children });
-  const controls = Object.fromEntries(['AlertDialog', 'Button', 'DatePicker', 'Input', 'NavPage', 'Select', 'Switch', 'TimeField'].map(name => [name, name]));
+  const switchModule: { NativeSwitch?: (props: Row) => Element } = {};
+  const h = (type: Element['type'], props: Row | null, ...children: unknown[]): Element => {
+    // Evaluate the real wrapper so the callback/testID live on the inner iOS control.
+    if (type === switchModule.NativeSwitch) {
+      return type(children.length ? { ...props, children: children.length === 1 ? children[0] : children } : props ?? {});
+    }
+    return { type, props: props ?? {}, children };
+  };
+  const switchImports: Record<string, unknown> = {
+    nsh: { platform: { os: 'ios' }, View: 'View' },
+    'nsh/base': { Switch: 'BaseSwitch' },
+    'nsh/mobile': { Switch: 'MobileSwitch' },
+  };
+  vm.runInNewContext(nativeSwitchSource, {
+    exports: switchModule, h,
+    require: (name: string) => { if (!(name in switchImports)) throw new Error(`Unmocked NativeSwitch import ${name}`); return switchImports[name]; },
+  }, { filename: 'native-switch.tsx' });
+  const controls = Object.fromEntries(['AlertDialog', 'Button', 'DatePicker', 'Input', 'NavPage', 'Select', 'TimeField'].map(name => [name, name]));
   const imports: Record<string, unknown> = {
     nsh: { cleanup: (callback: () => void) => cleanups.push(callback), effect: (run: () => void) => run(), lifecycle: () => 'active', locale: () => 'en', signal: ownedSignal, computed: (read: () => unknown) => read, safeArea: () => options.safeArea ?? { top: 0, bottom: 0 }, windowSize: () => ({ width: 390, height: options.windowHeight ?? 844 }), Text: 'Text', View: 'View', Scroll: 'Scroll' },
     'nsh/base': { ...controls, AlertDialog: { show: async (options: Row) => { dialogs.push(options); return { action: answer }; } } },
@@ -77,6 +99,7 @@ export function featureFixture(options: {
     './runtime': { request, native: async () => { throw new Error('No native date service in callback fixture'); }, query: (directory: string) => `directory=${encodeURIComponent(directory)}` },
     './state': { app, captureHostRequest: () => request, epoch: () => generation, refresh: async () => { order.push('refresh'); await options.refresh?.(); } },
     './native-select': { NativeSelect: 'Select' },
+    './native-switch': switchModule,
     './native-date-picker': { NativeDatePicker: 'DatePicker' },
     './features-model-picker': { FeaturesModelPicker: 'FeaturesModelPicker' },
     './appearance': { nativeAppearance: { current: () => options.appearance ?? null }, nativeDensity: () => nativeLayoutDensity(typeof options.appearance?.padding === 'number' ? options.appearance.padding : 100) },
@@ -98,10 +121,8 @@ export function featureFixture(options: {
     './task-editor-defaults': taskDefaults,
     './task-editor-prompt': { TaskEditorPrompt: 'TaskEditorPrompt' },
   };
-  const source = readFileSync(fileURLToPath(new URL('../features.tsx', import.meta.url)), 'utf8');
-  const javascript = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
   const exports: Record<string, (props: Row) => Element> = {};
-  vm.runInNewContext(javascript, {
+  vm.runInNewContext(transpileComponent('../features.tsx'), {
     exports, require: (name: string) => { if (!(name in imports)) throw new Error(`Unmocked import ${name}`); return imports[name]; },
     h, If: 'If', Each: 'Each', Date, Intl, Set, Object, String, Promise, Error,
   }, { filename: 'features.tsx' });

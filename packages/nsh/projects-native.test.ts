@@ -104,6 +104,159 @@ test('production Projects retains expanded paging through collapse/remount and h
   });
 }, 60000);
 
+test('Home switches to Tasks, filters live unread, and retries the same archived cursor without losing adopted rows', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const script = [
+    'await app.waitFor("id:project-session-projects_session >> nth=0");',
+    'await app.press("id:projects-toggle-p");',
+    'await app.press("id:projects-home-view");',
+    'await app.press("id:projects-option-tasks");',
+    'await app.waitFor("id:projects-task-projects_session");',
+    'expect(app.shows("id:projects-task-fixture_extra_3")).toBe(false);',
+    'await app.press("id:projects-task-filter-unread");',
+    'await app.waitFor("id:projects-task-projects_session", {state:"gone"});',
+    'await app.press("id:fixture-tasks-complete");',
+    'await app.waitFor("id:projects-task-projects_session");',
+    'await app.press("id:projects-task-projects_session");',
+    'await app.waitFor("id:projects-task-projects_session", {state:"gone"});',
+    'await app.press("id:projects-task-filter-archived");',
+    'await app.waitFor("id:projects-task-archived-head");',
+    'await app.waitFor("id:projects-task-fixture_extra_3");',
+    'await app.press("id:projects-task-more");',
+    'await app.waitFor("id:projects-task-archive-retry");',
+    'expect(app.shows("id:projects-task-archived-head")).toBe(true);',
+    'await app.press("id:projects-task-archive-retry");',
+    'await app.waitFor("id:projects-task-archived-tail");',
+    'await app.press("id:projects-task-archived-tail");',
+    'expect(app.texts().slice(-2)).toEqual(["Archived tail", "/repo/first"]);',
+    'await app.press("id:projects-home-view");',
+    'await app.press("id:projects-option-projects");',
+    'await app.waitFor("id:projects-card-p");',
+    'expect(app.shows("id:project-session-fixture_extra_1")).toBe(false);',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
+test('Home instance picker dispatches only an explicit available saved connection', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const script = [
+    'await app.waitFor("id:projects-open-menu");',
+    'await app.press("id:projects-open-menu"); await app.press("id:projects-option-instance");',
+    'await app.waitFor("id:projects-option-remote");',
+    'expect(app.enabled("id:projects-option-fixture")).toBe(false);',
+    'expect(app.enabled("id:projects-option-unavailable")).toBe(false);',
+    'expect(app.shows("text:Selected instance: remote")).toBe(false);',
+    'await app.press("id:projects-option-remote");',
+    'await app.waitFor("text:Selected instance: remote");',
+    'expect(app.shows("id:projects-option-remote")).toBe(false);',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
+test('only a truly archived card restores; retry reads back without replaying PUT and preserves Search and page failure', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const script = [
+    'await app.waitFor("id:projects-home-view");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.waitFor("id:projects-task-projects_session");',
+    'expect(app.shows("id:projects-task-restore-projects_session")).toBe(false);',
+    'await app.press("id:projects-task-filter-archived");',
+    'await app.waitFor("id:projects-task-restore-archived-head");',
+    'await app.waitFor("id:projects-task-fixture_extra_3");',
+    'expect(app.shows("id:projects-task-restore-fixture_extra_3")).toBe(false);',
+    'await app.press("id:projects-task-more"); await app.waitFor("id:projects-task-archive-retry");',
+    'await app.press("id:projects-task-restore-archived-head");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Restore PUT 1, verify GET 1, archive head GET 1");',
+    'await app.press("id:projects-open-search"); await app.waitFor("id:projects-search");',
+    'await app.type("id:projects-search", "restore fixture"); await app.waitFor("text:Restore fixture search result");',
+    'await app.press("id:projects-search-close");',
+    'await app.waitFor("id:projects-task-restore-archived-head");',
+    'await app.press("id:projects-task-filter-active"); await app.press("id:projects-task-filter-archived");',
+    'await app.waitFor("id:projects-task-restore-archived-head");',
+    'await app.press("id:projects-task-restore-archived-head");',
+    'await app.waitFor("id:projects-task-archived-head", {state:"gone"});',
+    'await app.waitFor("id:projects-task-archive-retry"); await app.press("id:projects-task-archive-retry");',
+    'await app.waitFor("id:projects-task-archived-tail");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Restore PUT 1, verify GET 2, archive head GET 1");',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
+test('task settlement leaves the active card on failure, reconciles acknowledged writes by GET, and restores with DELETE', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const script = [
+    'await app.waitFor("id:projects-home-view");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.waitFor("id:projects-task-settle-fixture_extra_1");',
+    'expect(app.enabled("id:projects-task-settle-projects_session")).toBe(false);',
+    'await app.press("id:projects-task-settle-fixture_extra_1");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 1, unsettle DELETE 0, archive PUT 0");',
+    'expect(app.shows("id:projects-task-fixture_extra_1")).toBe(true);',
+    'await app.press("id:projects-task-settle-fixture_extra_1");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 2, unsettle DELETE 0, archive PUT 0");',
+    'expect(app.shows("id:projects-task-fixture_extra_1")).toBe(true);',
+    'await app.press("id:projects-task-settle-fixture_extra_1");',
+    'await app.waitFor("id:projects-task-fixture_extra_1", {state:"gone"});',
+    'await app.press("id:projects-task-filter-archived");',
+    'await app.waitFor("id:projects-task-settle-fixture_extra_1");',
+    'expect(app.shows("id:projects-task-restore-fixture_extra_1")).toBe(false);',
+    'await app.press("id:projects-task-settle-fixture_extra_1");',
+    'await app.waitFor("id:projects-task-fixture_extra_1", {state:"gone"});',
+    'await app.press("id:projects-task-filter-active");',
+    'await app.waitFor("id:projects-task-fixture_extra_1");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 2, unsettle DELETE 1, archive PUT 0");',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
+test('Home shows a scoped read-only Hub catalog and separates offline, transport, authorization and identity failures', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const script = [
+    'await app.waitFor("id:project-session-projects_session >> nth=0");',
+    'await app.press("id:projects-open-menu"); await app.press("id:projects-option-remote-projects");',
+    'await app.waitFor("text:Read-only"); await app.waitFor("text:Remote workspace");',
+    'await app.waitFor("text:Offline workspace"); expect(app.texts()).toContain("/another/dir");',
+    'expect(app.texts().filter(text => text === "/same/repo").length).toBe(2);',
+    'expect(app.texts().join("\\n")).not.toContain("private_fixture_marker");',
+    'await app.press("id:projects-remote-refresh"); await app.waitFor("id:projects-remote-unavailable");',
+    'expect(app.shows("text:Remote workspace")).toBe(true);',
+    'await app.press("id:projects-remote-refresh"); await app.waitFor("text:Remote workspace", {state:"gone"});',
+    'expect(app.shows("text:Offline workspace")).toBe(false);',
+    'await app.press("id:projects-remote-refresh");',
+    'expect(app.shows("text:Unexpected Hub project")).toBe(false);',
+    'expect(app.shows("text:No projects yet")).toBe(false);',
+    'expect(app.texts().join("\\n")).not.toContain("private_fixture_error");',
+    'await app.press("id:projects-remote-close");',
+    'await app.waitFor("id:project-session-projects_session >> nth=0");',
+    'await app.press("id:projects-open-menu"); await app.press("id:projects-option-remote-projects");',
+    'await app.waitFor("id:projects-remote-unavailable");',
+    'expect(app.shows("text:No projects yet")).toBe(false);',
+    'await app.press("id:projects-remote-close");',
+    'await app.waitFor("id:project-session-projects_session >> nth=0");',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
 test('actual Home keeps the Projects surface mounted while retaining its explicit active fence', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8');
@@ -166,8 +319,8 @@ test('native global search isolates content failure, retries and forwards the ex
     'await app.waitFor("id:projects-global-search");',
     'await app.type("id:projects-global-search", "Native");',
     'await app.waitFor("text:Message search could not load. Other results are still shown.");',
-    'expect(app.texts().includes("Native global title hit")).toBe(true);',
-    'expect(app.texts().includes("src/native.ts")).toBe(true);',
+    'await app.waitFor("text:Native global title hit");',
+    'await app.waitFor("text:src/native.ts");',
     'await app.press("id:projects-search-retry");',
     'await app.waitFor("text:Native body match");',
     'await app.press("id:projects-search-message:fixture-session:fixture-message");',

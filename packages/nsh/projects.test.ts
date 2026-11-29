@@ -18,6 +18,8 @@ import * as timeCore from '../ui/src/lib/time-format-core';
 import * as worktreeNames from '../ui/src/lib/worktrees/worktreeNames';
 import * as branchNameGenerator from '../ui/src/lib/git/branchNameGenerator';
 import * as sessionMenuModel from '../ui/src/mobile/sessionMenuModel';
+import * as sessionOwnership from '../ui/src/components/session/sidebar/sessionOwnership';
+import * as archiveProtocol from './settings-protocol';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -54,14 +56,20 @@ beforeEach(() => {
      './projects-order-gesture': orderGesture,
       './projects-order-touch': orderTouch,
        './projects-presentation': presentation,
-       './projects-summary': homeSummary,
+        './projects-summary': homeSummary,
+        './settings-protocol': archiveProtocol,
       '../ui/src/lib/time-format-core': timeCore,
       '../ui/src/lib/worktrees/worktreeNames': worktreeNames,
       '../ui/src/lib/git/branchNameGenerator': branchNameGenerator,
-      '../ui/src/mobile/sessionMenuModel': sessionMenuModel,
+       '../ui/src/mobile/sessionMenuModel': sessionMenuModel,
+       '../ui/src/components/session/sidebar/sessionOwnership': sessionOwnership,
        './projects-worktree-picker': {},
+       './projects-remote-catalog-sheet': {},
        './projects-worktree-form': {},
        './appearance': {},
+       './outer-header': { OuterHeader: () => null, createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {}, scrollProps: () => ({}) }), outerHeaderOverlap: () => ({}) },
+       './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
+       './glass-surface': { glassEdge: () => ({}) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
   };
@@ -75,6 +83,30 @@ beforeEach(() => {
 afterEach(() => { dispose.forEach(stop => stop()); vi.useRealTimers(); });
 
 describe('native projects authority', () => {
+  it('preserves task membership on a pending directory while adopting another directory and then an authoritative empty head', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    const task = { ...row('task'), time: { updated: 10, settled: 20 } };
+    let snapshot: unknown = { available: true, directories: [{ directory: '/repo', sessions: [task] }] };
+    handle = path => path === '/api/yuri/session-index' ? snapshot : normal(path);
+    await controller.refresh();
+    expect(controller.buckets()['/repo']?.indexed?.get('task')).toBe(20);
+    expect(controller.indexReady()).toBe(true);
+    snapshot = { available: true, sync: { active: true, pendingDirectories: ['/repo'], completedDirectories: ['/other'] }, directories: [
+      { directory: '/repo', sessions: [] },
+      { directory: '/other', sessions: [row('available', '/other')] },
+    ] };
+    await controller.refresh();
+    expect(controller.buckets()['/repo']?.indexed?.get('task')).toBe(20);
+    expect(controller.buckets()['/other']?.indexed?.has('available')).toBe(true);
+    expect(controller.indexReady()).toBe(false);
+    snapshot = { available: true, directories: [{ directory: '/repo', sessions: [] }] };
+    await controller.refresh();
+    expect(controller.buckets()['/repo']?.indexed?.size).toBe(0);
+    expect(controller.buckets()['/other']?.indexed?.size).toBe(0);
+    expect(controller.byDirectory().get('/other')?.map(row => row.id)).toEqual(['available']);
+    expect(controller.indexReady()).toBe(true);
+  });
   it('retains an explicitly loaded twelve-row window through a five-row head refresh, but complete authority removes its old tail', async () => {
     const controller = module.createProjectsController();
     const wire = Array.from({ length: 12 }, (_, i) => ({ ...row(`window-${i}`), time: { updated: 100 - i } }));

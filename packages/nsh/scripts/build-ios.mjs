@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
+import { resolveNshExecutable } from './nsh-toolchain.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = path.resolve(packageRoot, '../..');
@@ -23,14 +24,7 @@ function run(command, args, capture = false, cwd = workspaceRoot) {
   if (result.status !== 0) throw new Error(`${path.basename(command)} failed (${result.status})${capture ? `: ${result.stderr}` : ''}`);
   return result.stdout?.trim();
 }
-async function executable(value) {
-  const candidates = value.includes('/') ? [path.resolve(value)] : (process.env.PATH ?? '').split(path.delimiter).map(dir => path.join(dir, value));
-  for (const candidate of candidates) {
-    try { await access(candidate, constants.X_OK); return await realpath(candidate); } catch { /* Try the next PATH entry. */ }
-  }
-  throw new Error(`Cannot find executable ${value}; set NSH_BIN`);
-}
-const nsh = await executable(process.env.NSH_BIN || 'nsh');
+const nsh = await resolveNshExecutable();
 const dist = process.env.NSH_DIST ? path.resolve(process.env.NSH_DIST) : path.resolve(path.dirname(nsh), '..');
 const sdkName = device ? 'iphoneos' : 'iphonesimulator';
 const sdk = run('xcrun', ['--sdk', sdkName, '--show-sdk-path'], true);
@@ -94,7 +88,7 @@ if (!device) {
 // Simulator securityd reads simulated entitlements from Mach-O, as Xcode's linker does.
 // Putting iOS application entitlements in the macOS ad hoc signature prevents launch.
 const simulatorLinkFlags = device ? [] : ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__entitlements', '-Xlinker', simulatorEntitlements];
-const frameworks = ['UIKit', 'UserNotifications', 'Foundation', 'Security', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];
+const frameworks = ['UIKit', 'UserNotifications', 'Foundation', 'Security', 'AuthenticationServices', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];
 run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...sources, '-o', path.join(staging, 'YuriNative')]);
 const photoUsage = JSON.parse(await readFile(path.join(packageRoot, 'ios/PhotoLibraryUsage.json'), 'utf8'));
 const photoLocales = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];

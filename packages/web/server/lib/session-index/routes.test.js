@@ -24,6 +24,26 @@ const response = () => ({
 });
 
 describe('session index routes', () => {
+  it('validates the settle method and publishes only successful writes', () => {
+    const { app, route } = registry();
+    const publishChange = vi.fn();
+    const setSettled = vi.fn(() => true);
+    const clearSettled = vi.fn(() => false);
+    registerSessionIndexRoutes(app, { sessionIndexService: { setSettled, clearSettled }, sessionIndexSyncRuntime: { publishChange } });
+    const path = '/api/yuri/session-index/session/:id/settle';
+    const invoke = (method, id) => {
+      const res = response(); route(method, path)({ params: { id } }, res); return res.statusCode;
+    };
+    expect(invoke('POST', '  ')).toBe(400);
+    expect(invoke('DELETE', 'missing')).toBe(404);
+    expect(publishChange).not.toHaveBeenCalled();
+    expect(invoke('POST', ' task ')).toBe(204);
+    expect(setSettled).toHaveBeenCalledWith('task');
+    expect(publishChange).toHaveBeenCalledTimes(1);
+    registerSessionIndexRoutes(app, { sessionIndexService: {} });
+    expect(invoke('POST', 'task')).toBe(501);
+  });
+
   it('returns deterministic unsupported state outside Electron', async () => {
     const { app, route } = registry();
     registerSessionIndexRoutes(app, { sessionIndexService: null });

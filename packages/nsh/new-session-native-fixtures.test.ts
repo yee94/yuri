@@ -14,9 +14,10 @@ describe('new-session headless fixture preparation without starting an engine', 
       const originalConfig = readFileSync(path.join(directory, 'nsh.json'), 'utf8');
       const steps = [...newSessionUIScenarios.modelAgentVariant, ...newSessionUIScenarios.unknownCreateRecovery];
       const prepared = prepareNewSessionNativeFixture(directory, temporary, entry, steps);
+      const appDir = path.dirname(prepared.test);
       const sourceConfig = JSON.parse(originalConfig);
-      expect(JSON.parse(readFileSync(path.join(temporary, 'nsh.json'), 'utf8'))).toEqual({ ...sourceConfig, theme: path.resolve(directory, sourceConfig.theme) });
-      expect(readFileSync(path.join(temporary, 'App.tsx'), 'utf8')).toBe(`import ${JSON.stringify(path.resolve(directory, entry))};\n`);
+      expect(JSON.parse(readFileSync(path.join(appDir, 'nsh.json'), 'utf8'))).toEqual({ ...sourceConfig, theme: path.join(appDir, sourceConfig.theme) });
+      expect(readFileSync(path.join(appDir, 'App.tsx'), 'utf8')).toBe(`import ${JSON.stringify(`./${entry}`)};\n`);
       const script = readFileSync(prepared.test, 'utf8');
       expect(script).toContain("platform: 'macos', storage: {}, network: {}");
       expect(script).toContain(steps.join('\n'));

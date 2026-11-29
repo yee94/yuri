@@ -13,11 +13,14 @@ const Presentation = nativeComponent<{ generation: number; detents: readonly num
   cancel: { generation: number };
 }>('yuri.sheet.presentation', { props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
 
-export type NativeSheetProps = SheetProps & { detents?: readonly number[]; initialDetent?: number; viewportDetents?: boolean; diagnostic?: NativeSheetDiagnostic };
+export type NativeSheetProps = Omit<SheetProps, 'detents'> & { detents?: readonly number[]; initialDetent?: number; viewportDetents?: boolean; diagnostic?: NativeSheetDiagnostic };
 
 /** iOS uses a presented system sheet, never a View backdrop or app-owned pan. */
 export function NativeSheet(props: NativeSheetProps) {
-  if (platform.os !== 'ios') return <Sheet {...props} popupStyle={[...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle]} />;
+  if (platform.os !== 'ios') {
+    const detents = props.detents?.map(fraction => fraction === 0.5 ? 'medium' : fraction === 1 ? 'large' : { fraction });
+    return <Sheet {...props} detents={detents} popupStyle={[...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle]} />;
+  }
   const local = signal(props.defaultOpen ?? false), presentation = signal<SheetPresentation | null>(null);
   const owner = createSheetPresentation(value => presentation.set(value));
   const open = () => props.open ?? local();
@@ -31,7 +34,7 @@ export function NativeSheet(props: NativeSheetProps) {
   });
   cleanup(owner.dispose);
   return <Each of={presentation() ? [presentation()!.generation] : []}>{generation => {
-    const id = generation(), ready = signal(false), native = signal<NativeComponentRef | null>(null);
+    const id = generation(), ready = signal(false), headlessDialog = signal(false), native = signal<NativeComponentRef | null>(null);
     let finished = false;
     const dismiss = () => native()?.command('dismiss', { generation: id });
     const finish = (interactive: boolean) => {
@@ -42,9 +45,15 @@ export function NativeSheet(props: NativeSheetProps) {
       }
       owner.dismissed(id, interactive); props.onClose?.();
     };
-    effect(() => { const closing = presentation()?.generation === id && presentation()!.phase === 'closing'; if (closing && ready() && native()) untracked(dismiss); });
+    effect(() => {
+      const closing = presentation()?.generation === id && presentation()!.phase === 'closing';
+      if (!closing) return;
+      if (ready() && native()) untracked(dismiss);
+      else if (headlessDialog() && !ready()) untracked(() => finish(false));
+    });
     cleanup(dismiss);
-    return <Dialog open presentation="pageSheet" class="flex-1 bg-background" style={{ paddingBottom: 'env(keyboard-inset-height)' }} closeOnSwipe={false} closeOnBackdropPress={false} closeOnEscape={false}
+    return <Dialog open={!headlessDialog() || presentation()?.phase !== 'closing'} presentation="pageSheet" class="flex-1 bg-background" style={{ paddingBottom: 'env(keyboard-inset-height)' }} closeOnSwipe={false} closeOnBackdropPress={false} closeOnEscape={false}
+      onOpen={() => { if (!ready()) { headlessDialog.set(true); if (owner.opened(id)) props.onOpen?.(); } }}
       onCancel={cancel}>
       <Presentation generation={id} detents={props.detents ?? [.5, 1]} initialDetent={props.initialDetent ?? 0} viewportDetents={props.viewportDetents === true}
         diagnostic={props.diagnostic}

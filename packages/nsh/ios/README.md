@@ -1,6 +1,6 @@
 # Native iOS Host
 
-This UIKit host embeds the static NSH 0.4.0 `NativeShell.xcframework` and loads
+This UIKit host embeds the static NSH 0.7.2 `NativeShell.xcframework` and loads
 `nsh/bundle.nshc`. It is separate from the Capacitor app: its bundle identifier is
 `com.yee94.yuri.nsh` and its product is `.nsh/out/YuriNative.app`.
 
@@ -108,13 +108,36 @@ GUI 文件内容使用独立 `GuiPluginPreviewBridge`，由主控制器注册；
 - Connection changes invalidate pending requests, connection attempts and uploads.
   Replacing/stopping an SSE subscription cancels only that subscription. SSE uses
   explicit CR/LF parsing to preserve empty-line event boundaries, a 2 MB event
-  bound, and bounded reconnect backoff.
+  bound, and bounded reconnect backoff. The root stream stops on Host 401/403
+  or terminal Relay authentication failure. Transient interruptions back off
+  from 1 to 30 seconds; a brief HTTP 200 followed by a drop does not reset it.
 - A Relay connection additionally stores its canonical Relay URL, server ID and
   pinned P-256 public key in Keychain. Direct connections and each server/Relay
   endpoint have separate identities. Public metadata adds `transport: direct | relay`.
-  Pairing probes ordered direct candidates before Relay, falls back only on network
-  failures, checks advertised Host identity, and redeems exactly once over the
-  chosen transport. A lost redemption response is never automatically retried.
+  Pairing probes ordered direct candidates before Relay, checks advertised Host
+  identity, and redeems exactly once over the chosen transport. A pre-redeem
+  `/health` 403 is allowed only through the pinned Relay handshake; direct
+  probing requires 200. A lost redemption response is never automatically
+  retried. NSH stores the selected transport; it does not yet retain the full
+  candidate set or automatically switch between LAN and Relay like mobile Web.
+  `connection.trustedHTTPSOrigin` is a read-only prerequisite for a verified
+  alternative: it requires the current native lease, reads the Host's candidate
+  response through the selected pinned Relay, and accepts only a canonical
+  HTTPS DNS origin bound to that `serverId`. A missing field yields no candidate;
+  revoked authorization and invalid bindings fail explicitly. Discovery does not
+  dial the HTTPS candidate, publish a new lease, or change Keychain state.
+  `connection.probeTrustedHTTPS` repeats discovery under the same lease, then
+  sends only an anonymous `GET /health` to the discovered origin. It requires
+  system TLS validation, rejects redirects, and checks the returned `serverId`.
+  It returns `reachable` only for a matching healthy Host, `unreachable` for a
+  network failure, and `null` when no origin was advertised. HTTP 401/403 from
+  either leg reports `auth_required`; a TLS trust failure, invalid response or
+  Host mismatch does not count as a network failure. Retiring the lease cancels
+  the probe and rejects stale results.
+  The probe does not select a transport. Automatic startup/reconnect selection
+  needs a separate HTTPS credential or a Relay-issued credential bound to the
+  exact origin and paired device. Switching must rotate the request/stream lease
+  while preserving the original authorization for existing attachment receipts.
   Relay HTTP, SSE and uploads use `RelayTunnel`; changing connections closes the
   previous tunnel. SSE keeps partial UTF-8 bytes until complete line boundaries.
 - Deep links are buffered until the controller is visible and require native

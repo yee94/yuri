@@ -6,17 +6,22 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent } from './projects-attention';
 import { readProjectsBlocking } from './projects-attention-blocking';
-import { runtimeEventFrom } from './model';
+import { record, runtimeEventFrom, type RuntimeEvent } from './model';
 import { createProjectsScopeVM } from './tests/projects-scope-vm';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const file = ts.createSourceFile('state.ts', readFileSync(path.join(root, 'state.ts'), 'utf8'), ts.ScriptTarget.ES2023, true);
-const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'observeRuntime')!;
-const compiled = ts.transpileModule(declaration.getText(file), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
-function fixture(onEvent?: (event: ReturnType<typeof runtimeEventFrom>, scope: { hostID: string; generation: number }) => void) {
+const declarations = ['acceptsRootStream', 'catalogDomains', 'observeRuntime'].map(name => {
+  const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+  if (!declaration) throw new Error(`Missing production state declaration: ${name}`);
+  return declaration.getText(file);
+});
+const compiled = ts.transpileModule(declarations.join('\n'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void) {
   const attention = createProjectsAttention();
   let event!: (payload: unknown) => void, active = true;
   const effects: Array<() => void> = [], cleanup: Array<() => void> = [];
+  const onChange = vi.fn(), invalidateCatalog = vi.fn();
   const send = vi.fn(async (path: string): Promise<unknown> => {
     expect(host.on).toHaveBeenCalledTimes(1);
     return path === '/api/debug/location' ? [{ directory: '/repo' }]
@@ -26,26 +31,55 @@ function fixture(onEvent?: (event: ReturnType<typeof runtimeEventFrom>, scope: {
   const wire = vi.fn(async (name: string, input: Record<string, unknown>) => { if (name !== 'runtime.request') throw new Error(name); return { status: 200, body: await send(input.path as string) }; });
   const scope = createProjectsScopeVM(wire, 'host');
   const context = scope.context;
+  const runtimeScope = scope.state.app.runtimeScope;
   Object.assign(context, {
     createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention: attention,
     effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), lifecycle: () => active ? 'active' : 'background',
-    host, runtimeEventFrom, catalogDomains: () => [], report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
-    setTimeout, clearTimeout, dirtyDomains: new Set(), onEvent,
+    host, record, runtimeEventFrom, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
+    setTimeout, clearTimeout, dirtyDomains: new Set(), onChange, onEvent,
   });
-  vm.runInContext(compiled + '\nexports.observeRuntime(() => {}, onEvent);', context);
-  return { attention, send, wire, host, context, effects, cleanup, hide: () => { active = false; effects.forEach(work => work()); }, show: () => { active = true; effects.forEach(work => work()); },
-    emit: (type: string, data: Record<string, unknown> = {}, key = 'global') => event({ key, data: JSON.stringify({ directory: '/repo', payload: { type, data } }) }) };
+  vm.runInContext(compiled + '\nexports.observeRuntime(onChange, onEvent);', context);
+  return { attention, send, wire, host, context, effects, cleanup, runtimeScope, invalidateCatalog, onChange,
+    hide: () => { active = false; effects.forEach(work => work()); }, show: () => { active = true; effects.forEach(work => work()); },
+    emitEnvelope: (payload: unknown) => event(payload),
+    emit: (type: string, data: Record<string, unknown> = {}, key = 'global', expectedHost: unknown = runtimeScope()) =>
+      event({ key, expectedHost, data: JSON.stringify({ directory: '/repo', payload: { type, data } }) }) };
 }
-it('the sole production sink forwards global and Chat events, but not hidden or switching scopes', () => {
+it('the sole production sink forwards current global and Chat events and ignores hidden, switching and retired scopes', async () => {
   const sink = vi.fn(), f = fixture(sink);
   f.emit('session.updated', { sessionID: 'root' });
   f.emit('message.updated', { sessionID: 'root' }, 'chat');
+  f.emit('session.updated', { sessionID: 'root' }, 'unsupported');
   expect(sink.mock.calls.map(([event]) => event?.key)).toEqual(['global', 'chat']);
   expect(sink.mock.calls.map(([, scope]) => scope)).toEqual([{ hostID: 'host', generation: 1 }, { hostID: 'host', generation: 1 }]);
   expect(f.host.on).toHaveBeenCalledTimes(1);
-  f.hide(); f.emit('message.updated', {}, 'chat'); f.show();
+  f.hide(); f.emit('message.updated', {}, 'chat'); f.emit('yuri:session-index-changed'); f.show();
   vm.runInContext('switching = true;', f.context); f.emit('message.updated', {}, 'chat');
+  f.emit('yuri:session-index-changed');
+  vm.runInContext('switching = false; runtimeReady.set(false);', f.context);
+  f.emit('yuri:session-index-changed');
+  vm.runInContext('runtimeReady.set(true); generation = 2;', f.context);
+
+  const oldLease = f.runtimeScope()!;
+  const currentLease = { hostID: oldLease.hostID, lease: 'renewed-projects-fixture-lease' };
+  f.runtimeScope.set(currentLease);
+  f.emit('yuri:session-index-changed', {}, 'global', oldLease);
+  f.emit('message.updated', {}, 'chat', oldLease);
+  f.emit('yuri:session-index-changed', {}, 'global', { ...currentLease, hostID: 'other-host' });
+  f.emit('yuri:session-index-changed', {}, 'global', { hostID: currentLease.hostID });
+  f.emitEnvelope({ key: 'global', data: JSON.stringify({ type: 'yuri:session-index-changed' }) });
+  f.emitEnvelope({ key: 'global', expectedHost: currentLease, data: '{' });
   expect(sink).toHaveBeenCalledTimes(2);
+  expect(f.invalidateCatalog).not.toHaveBeenCalled();
+
+  f.emit('yuri:session-index-changed', {}, 'chat');
+  expect(sink).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'chat' }), { hostID: 'host', generation: 2 });
+  expect(f.invalidateCatalog).not.toHaveBeenCalled();
+  f.emit('yuri:session-index-changed');
+  expect(sink).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'global' }), { hostID: 'host', generation: 2 });
+  expect(sink).toHaveBeenCalledTimes(4);
+  expect(f.invalidateCatalog.mock.calls).toEqual([[['sessions']]]);
+  await vi.waitFor(() => expect(f.onChange).toHaveBeenCalledTimes(1));
   f.cleanup.forEach(work => work());
 });
 it('production root seam bootstraps once, reuses its sole event listener and preserves a real block after viewing', async () => {
@@ -57,6 +91,8 @@ it('production root seam bootstraps once, reuses its sole event listener and pre
   expect(f.send).toHaveBeenCalledTimes(3);
   f.attention.setViewedSession(key, 'root'); expect(readProjectsBlocking(f.attention.snapshot(key).blockingByDirectory, '/repo', 'root').hasPendingQuestion).toBe(true);
   f.emit('form.replied', { sessionID: 'root', id: 'wrong' });
+  expect(readProjectsBlocking(f.attention.snapshot(key).blockingByDirectory, '/repo', 'root').hasPendingQuestion).toBe(true);
+  f.emit('form.replied', { sessionID: 'root', id: 'pending' }, 'chat');
   expect(readProjectsBlocking(f.attention.snapshot(key).blockingByDirectory, '/repo', 'root').hasPendingQuestion).toBe(true);
   f.emit('form.replied', { sessionID: 'root', id: 'pending' });
   expect(readProjectsBlocking(f.attention.snapshot(key).blockingByDirectory, '/repo', 'root').hasPendingQuestion).toBe(false);

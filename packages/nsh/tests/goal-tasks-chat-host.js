@@ -47,6 +47,10 @@ export function createHost(options = {}) {
   }
   return { call(name, input = {}) {
     if (name === 'connection.list') return { selected: hostID, runtimeScope, connections: [{ id: hostID, label: 'Synthetic Host', url: 'https://host.example', lastUsedAt: 0 }] };
+    if (name === 'camera.canScan') {
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) return reject('camera capability arguments');
+      return false;
+    }
     if (name === 'authorization.cache.ready' || name === 'authorization.cache.retry') {
       if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length || name.endsWith('retry') && !cacheReady) return reject('cache handshake arguments');
       if (name.endsWith('ready')) { cacheReady = true; return { owner: cacheOwner, tickets: [] }; }
@@ -66,9 +70,11 @@ export function createHost(options = {}) {
       return reject('stream scope');
     }
     if (name === 'appearance.reset') return { revision: ++appearanceRevision };
-    if (name === 'appearance.apply') return { applied: true, revision: input.revision };
+    if (name === 'appearance.apply') return { uiFontFamily: input.fonts?.ui ?? 'system-ui', monoFontFamily: input.fonts?.mono ?? 'monospace',
+      assistantFontFamilies: { light: input.fonts?.assistantLight ?? 'system-ui', dark: input.fonts?.assistantDark ?? 'system-ui' }, unsupportedFonts: [], systemColorScheme: 'light' };
     if (name === 'speech.prepare') return { provider: 'browser', visible: false, mode: 'final' };
     if (name === 'speech.stop' || name === 'speech.release') return true;
+    if (name === 'feedback.layout') return { top: 0 };
     if (name === 'native.diagnostics.status') {
       if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) return reject('diagnostics status arguments');
       return { schemaVersion: 2, mode: 'event-recorder', enabled: false, recordingLease: null, eventCount: 0, maxEntries: 500, maxBytes: 262144 };

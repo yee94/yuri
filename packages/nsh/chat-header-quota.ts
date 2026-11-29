@@ -13,7 +13,7 @@ const errorText = (cause: unknown) => cause instanceof Error ? cause.message : S
 
 function windowFrom(value: unknown): UsageWindow {
   const row = record(value);
-  return { usedPercent: finite(row.usedPercent), remainingPercent: finite(row.remainingPercent), windowSeconds: finite(row.windowSeconds), resetAfterSeconds: finite(row.resetAfterSeconds), resetAt: finite(row.resetAt), resetAtFormatted: text(row.resetAtFormatted) || null, resetAfterFormatted: text(row.resetAfterFormatted) || null, ...(typeof row.valueLabel === 'string' ? { valueLabel: row.valueLabel } : {}), ...(text(row.label) ? { label: text(row.label) } : {}), ...(text(row.accountName) ? { accountName: text(row.accountName) } : {}) };
+  return { usedPercent: finite(row.usedPercent), remainingPercent: finite(row.remainingPercent), windowSeconds: finite(row.windowSeconds), resetAfterSeconds: finite(row.resetAfterSeconds), resetAt: finite(row.resetAt), resetAtFormatted: text(row.resetAtFormatted) || null, resetAfterFormatted: text(row.resetAfterFormatted) || null, ...(typeof row.valueLabel === 'string' ? { valueLabel: row.valueLabel } : {}), ...(text(row.label) ? { label: text(row.label) } : {}), ...(text(row.accountName) ? { accountName: text(row.accountName) } : {}), ...(text(row.pool) ? { pool: text(row.pool) } : {}) };
 }
 
 /** Keep only presentation fields in memory. No credentials, account payload dump, storage or logs. */

@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, lifecycle, locale, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
-import { Button, Progress, Switch } from 'nsh/base';
+import { Button, Progress } from 'nsh/base';
+import { NativeSwitch as Switch } from './native-switch';
 import { language, t } from './i18n';
 import { nativeAppearance, nativeTimeFormat, nativeDensity } from './appearance';
 import { Icon } from './Icon';
@@ -14,6 +15,7 @@ import { createSettingsTargetNavigation } from './settings-search-core';
 import { createSettingsUsage, usageAccountRows, usageHeaderProviders, usageModelGroups, usageModelSelection, usageRefreshInterval, usageValueLabel, type UsageState } from './settings-usage-core';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { usageSemanticPalette, type UsagePalette } from './settings-usage-palette';
+import { UsageRingGrid } from './usage-ring-grid';
 
 // Like Web's non-persisted quota store, only the selected identity survives page remounts.
 let rememberedProvider: QuotaProviderId | null = null;
@@ -114,6 +116,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
       <If when={selected()!.configured && !selected()!.ok && !!selected()!.error}><View class="gap-1"><Text class="text-sm text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text><Text class="text-xs text-destructive">{selected()!.error}</Text></View></If>
       <Each of={accounts()} key={account => account.id}>{account => <View testID={`usage-account-${account().id}`}><SettingsGroup title={account().name}>
         <If when={account().account}><Text class="text-xs text-muted-foreground">{[account().user, account().plan, account().from].filter(Boolean).join(' · ')}</Text><If when={!!account().readAt}><Text class="text-xs text-muted-foreground">{updated(account().readAt)}</Text></If><If when={account().stale}><Text testID={`usage-stale-${account().id}`} class="text-xs text-muted-foreground">{t('settings.usage.magpie.cached')}</Text></If><If when={!!account().error}><Text class="text-xs text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If></If>
+        <If when={account().windows.length > 0}><View class="pb-2 border-b border-border"><UsageRingGrid testIDPrefix={`usage-account-${account().id}`} items={account().windows.map(([key, window]) => ({ key: `${account().id}:${key}`, label: helpers.formatWindowLabel(account().account ? window.label ?? key : key), window }))} displayMode={mode()} now={state().now} formatReset={window => helpers.formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, nativeTimeFormat() ?? 'auto')} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('settings.usage.magpie.cached')} /></View></If>
         <Each of={account().windows} key={entry => entry[0]}>{entry => <UsageWindowRow id={`${account().id}:${entry()[0]}`} title={account().account ? entry()[1].label ?? entry()[0] : entry()[0]} window={entry()[1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} />}</Each>
       </SettingsGroup></View>}</Each>
       <If when={groups().length > 0}><SettingsGroup title={t('settings.usage.page.section.modelQuotas')}><SettingsTarget id="usage.model-quotas" target={props.target} onReveal={navigation.reveal}><Each of={groups()} key={group => group.id}>{group => <View class="gap-1">

@@ -12,7 +12,7 @@ import { NativeProviderLogo } from './provider-logo';
 import { NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader, type ModelPickerSheet } from './model-picker-presentation';
 import { openModelVariantMemory, rememberedModelVariant } from './model-variant-memory';
 import { variantLabel as formatPickerVariantLabel } from './chat-models-helpers';
-import { contextLabel, modelCapabilities, modelKey, modelLabel, modelMatches, modelRefs, modelVariants, pickerLists, pickerModels, pickerPreferences, preferenceUpdate, resolvedVariant, sameModel, type ModelRef, type PickerModel } from './chat-models-helpers';
+import { contextLabel, modelCapabilities, modelKey, modelLabel, modelMatches, modelRefs, modelVariants, pickerLists, pickerModels, pickerPreferences, preferenceUpdate, rankedPickerGroups, resolvedVariant, sameModel, type ModelRef, type PickerModel } from './chat-models-helpers';
 
 const rowClass = 'min-h-11 px-2 py-2 flex-row items-center gap-2 active:bg-accent disabled:opacity-40';
 
@@ -68,10 +68,7 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
   }
   const entries = computed(() => tab === 'model' && preferencesReady() ? pickerModels(providers(), preferences()) : []);
   const lists = computed(() => pickerLists(entries(), preferences(), selectedModel()));
-  const groups = computed(() => {
-    const matching = entries().filter(entry => modelMatches(entry, search()));
-    return [...new Set(matching.map(entry => entry.providerID))].map(providerID => ({ providerID, provider: matching.find(entry => entry.providerID === providerID)!.provider, entries: matching.filter(entry => entry.providerID === providerID) }));
-  });
+  const groups = computed(() => rankedPickerGroups(entries(), search(), preferences(), selectedModel()));
   const filteredAgents = computed(() => agents().filter(agent => `${text(agent.name)} ${text(agent.description)}`.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase())));
   const favorite = (entry: ModelRef) => modelRefs(preferences().favoriteModels).some(ref => sameModel(ref, entry));
   const resolveVariant = (entry: PickerModel, clickRemembered = false) => resolvedVariant(entry, selectedModel(), preferences(), clickRemembered, rememberedModelVariant(memory(), text(selection().agent), entry));

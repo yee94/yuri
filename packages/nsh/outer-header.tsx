@@ -1,4 +1,6 @@
 import { platform, signal, Text, token, View, type JSX, type ScrollEvent, type ViewStyle } from 'nsh';
+import { Button } from 'nsh/base';
+import { Icon } from './Icon';
 
 import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, OUTER_HEADER_EXPANDED, outerHeaderFadeOpacity, outerHeaderMetrics, outerHeaderProgress } from './outer-header-core';
 
@@ -31,7 +33,7 @@ export function headerFadeStyle(total: number, safeTop = 0): ViewStyle {
  * `OUTER_HEADER_EXPANDED`): content scrolls under it through Web's translucent fade. `overlay={false}` keeps
  * it in flow, with no fade, for pages with fixed controls below it.
  */
-export function OuterHeader(props: { title: string; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; children?: JSX.Element }) {
+export function OuterHeader(props: { title: string; titleAction?: { label: string; testID: string; onPress: () => void }; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; children?: JSX.Element }) {
   const metrics = () => outerHeaderMetrics(props.collapse.progress());
   const overlay = () => props.overlay !== false;
   return <View testID="outer-header" style={overlay() ? { height: OUTER_HEADER_EXPANDED, zIndex: 2, pointerEvents: 'box-none' } : undefined}>
@@ -42,7 +44,13 @@ export function OuterHeader(props: { title: string; collapse: OuterHeaderCollaps
     }} /></If>
     <View class="flex-row items-center" style={{ height: metrics().height, width: '100%', alignSelf: 'center', paddingHorizontal: props.paddingHorizontal ?? 20, gap: 8, ...(props.maxWidth ? { maxWidth: props.maxWidth } : {}) }}>
       <View class="flex-1" style={{ transform: [{ scale: metrics().titleScale }], transformOrigin: 'left center' }}>
-        <Text role="header" class="font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>
+        <If when={props.titleAction} else={<Text role="header" class="font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>}>
+          {action => <Button testID={action().testID} class="self-start max-w-full flex-row items-center gap-1.5"
+            accessibilityLabel={action().label} onPress={() => action().onPress()}>
+            <Text class="shrink font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>
+            <Icon name="arrow-down-s" size={16} />
+          </Button>}
+        </If>
       </View>
       <View class="flex-row items-center" style={{ gap: 8, transform: [{ scale: metrics().actionsScale }], transformOrigin: 'right center' }}>{props.children}</View>
     </View>

@@ -165,6 +165,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
   it('Goal can be disabled and is saved false, with write invalidation before refresh', async () => {
     const f = featureFixture({ item }); const root = f.element('task'); await settle();
     const goal = f.find(root, node => node.props.testID === 'features-goal');
+    expect(goal.type).toBe('MobileSwitch');
     expect(goal.props.checked).toBe(true);
     (goal.props.onChange as (event: { checked: boolean }) => void)({ checked: false });
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();

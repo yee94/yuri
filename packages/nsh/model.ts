@@ -7,7 +7,7 @@ export const list = (value: unknown): Row[] => Array.isArray(value) ? value.map(
 export const unwrap = (value: unknown): unknown => record(value).data ?? value;
 export const nameOf = (path: string): string => path.replace(/\/$/, '').split('/').pop() || path;
 export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
-export type Connection = { id: string; label: string; url: string; lastUsedAt: number; authorizationID?: string; transportID?: string };
+export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
 export type Project = { id: string; name: string; path: string };
 export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string };
 export type ChatTarget = { kind: 'session' | 'assistant'; id: string; title: string; directory: string };

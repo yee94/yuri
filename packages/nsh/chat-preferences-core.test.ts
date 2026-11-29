@@ -29,7 +29,7 @@ describe('native chat preference consumers', () => {
     for (const enabled of [true, false, null, undefined]) expect(nativeReasoningPresentation('> Thinking', enabled, true)).toEqual({ collapsible: true, content: 'Thinking' });
     const source = readFileSync(path.join(directory, 'transcript-body.tsx'), 'utf8');
     expect(source).toContain('nativeAppearance.current()?.collapsibleThinkingBlocks, props.inActivity');
-    expect(source).toContain('<Nodes nodes={plan().activity} body={props} inActivity />');
+    expect(source).toMatch(/<Nodes\s+nodes=\{plan\(\)\.activity\}\s+body=\{props\}\s+inActivity(?=\s|\/>)[^>]*\/>/);
     expect(source).toContain('when={presentation().collapsible} else={<TextView');
     expect(source).toContain('<CollapsibleReasoning part={props.part} body={props.body} content={presentation().content} />');
   });

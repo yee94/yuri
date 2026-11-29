@@ -11,7 +11,7 @@ beforeAll(async () => {
   temporary = await mkdtemp(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'gui-runtime-'));
   runner = await compileGuiRuntime(root, temporary, path.join(root, 'gui-plugin-runtime-harness.swift'));
   isolation = await compileGuiRuntime(root, temporary, path.join(root, 'gui-plugin-runtime-isolation.swift'),'isolation');
-  server = spawn('bun', [path.join(root,'gui-plugin-runtime-server.mjs')],{stdio:['ignore','pipe','pipe']});
+  server = spawn(process.execPath, [path.join(root, 'gui-plugin-runtime-server.mjs')],{stdio:['ignore','pipe','pipe']});
   server.stderr!.on('data',value=>{errors+=value;});
   url = await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('GUI loopback startup: '+errors)),5000);

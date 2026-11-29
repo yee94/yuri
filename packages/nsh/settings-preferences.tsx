@@ -28,6 +28,19 @@ import type { IosNativeUiPreference, SidebarBrandPreference, LocalPreferenceOwne
 const isDeviceFontSize = (key: string): key is 'codeFontSize' | 'editorFontSize' => key === 'codeFontSize' || key === 'editorFontSize';
 const isDeviceAppearancePreference = (key: string): key is keyof DeviceAppearance => isDeviceFontSize(key) || key === 'fileEditorKeymap';
 const isIndependentDevicePreference = (key: string) => isDeviceAppearancePreference(key) || key === 'iosNativeUiEnabled';
+const languageLabelKeys = {
+  system: 'settings.yuri.visual.option.themeMode.system',
+  en: 'common.language.english',
+  'zh-CN': 'common.language.simplifiedChinese',
+  'zh-TW': 'common.language.traditionalChinese',
+  ja: 'common.language.japanese',
+  ko: 'common.language.korean',
+  fr: 'common.language.french',
+  es: 'common.language.spanish',
+  pl: 'common.language.polish',
+  'pt-BR': 'common.language.brazilianPortuguese',
+  uk: 'common.language.ukrainian',
+} as const;
 
 export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & { active?: boolean; clearHistoryCache?: () => Promise<void> }) {
   const state = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active'), settings = signal<Row>({}), changes = signal<Row>({});
@@ -445,7 +458,12 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         if (operation.current() && pending()) await refreshCommitted(operation);
         if (operation.current()) props.onAppearanceChange?.(next);
       }); }} /></SettingsGroup></If>
-      <If when={id() === 'appearance.language'}><SettingsGroup title={t('settings.appearance.language.label')}><SettingsChoice title={t('settings.appearance.language.select')} value={language()} items={[{ value: 'system', title: t('settings.yuri.visual.option.themeMode.system') }, { value: 'en', title: 'English' }, { value: 'zh-CN', title: '简体中文' }, { value: 'zh-TW', title: '繁體中文' }, { value: 'ja', title: '日本語' }, { value: 'ko', title: '한국어' }, { value: 'fr', title: 'Français' }, { value: 'es', title: 'Español' }, { value: 'pl', title: 'Polski' }, { value: 'pt-BR', title: 'Português (Brasil)' }, { value: 'uk', title: 'Українська' }]} onChange={next => { void state.perform(async (operation) => { await Storage.setItem('language', next); if (operation.current()) language.set(next); }); }} /></SettingsGroup></If>
+      <If when={id() === 'appearance.language'}><SettingsGroup title={t('settings.appearance.language.label')}>
+        <Text class="text-xs text-muted-foreground">{t('settings.appearance.language.description')}</Text>
+        <SettingsChoice title={t('settings.appearance.language.select')} value={language()}
+          items={Object.entries(languageLabelKeys).map(([value, key]) => ({ value, title: t(key) }))}
+          onChange={next => { void state.perform(async (operation) => { await Storage.setItem('language', next); if (operation.current()) language.set(next); }); }} />
+      </SettingsGroup></If>
       <If when={id() === 'appearance.light-theme' || id() === 'appearance.dark-theme'}><SettingsGroup title={t(id() === 'appearance.light-theme' ? 'settings.yuri.visual.field.lightTheme' : 'settings.yuri.visual.field.darkTheme')}>
         <SettingsChoice title={t(id() === 'appearance.light-theme' ? 'settings.yuri.visual.field.lightTheme' : 'settings.yuri.visual.field.darkTheme')} value={themeValue(id() === 'appearance.light-theme' ? 'light' : 'dark')} items={themeItems(id() === 'appearance.light-theme' ? 'light' : 'dark')} disabled={disabled() || themeBusy() || nativeAppearance.saving()} onChange={next => { void selectTheme(id() === 'appearance.light-theme' ? 'light' : 'dark', next); }} />
         <If when={!!themeError()}><Text class="text-sm text-destructive">{themeError()}</Text></If>

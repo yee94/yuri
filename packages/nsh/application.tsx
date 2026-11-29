@@ -1,6 +1,7 @@
 import {
   batch,
   cleanup,
+  Clipboard,
   computed,
   effect,
   host,
@@ -17,7 +18,6 @@ import {
   Scroll,
   setColorScheme,
   signal,
-  Speech,
   Storage,
   Text,
   token,
@@ -27,9 +27,9 @@ import {
   type JSX,
   type ViewRef,
   type ListRef,
-  type SpeechSession,
   type InputRef,
 } from "nsh";
+import { Speech, type SpeechSession } from "./system-speech";
 import {
   AlertDialog,
   Button,
@@ -72,6 +72,7 @@ import {
   captureHostRequest,
   captureHostOperation,
   awaitNotificationCatalogReady,
+  disconnectConnection,
   epoch,
   loadConnections,
   observeRuntime,
@@ -94,6 +95,8 @@ import { Icon } from './Icon';
 import { YuriMark, YuriWordmark } from './branding';
 import { ChatModels } from './chat-models';
 import { ChatHeaderActions, ChatHeaderAndroidBack, ChatHeaderAndroidFade, ChatHeaderAndroidTitle, NativeChatHeader, type ChatHeaderOption } from './chat-header';
+import { TranscriptSearchBar } from './transcript-search-bar';
+import { searchTranscriptRows, stepTranscriptSearchIndex, type TranscriptSearchHit } from './transcript-search';
 import { compileNativePrompt, magicCommand } from './composer';
 import { NativeCommandSuggestions } from './composer-controls';
 import { NativeComposerPress } from './native-composer-press';
@@ -170,6 +173,14 @@ import { createSetupTourProgress } from './setup-tour-progress';
 import type { HistoryImportController } from './history-import-core';
 import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
 import type { VoiceTestAsrAdapter } from './settings-voice-test-core';
+import { connectErrorKey, homeSurfacePhase, isCameraScanCancelled, parseDirectOrPairingScan } from './mobile-init-model';
+import {
+  createWelcomeUiController,
+  MobileConnectionWelcome,
+  StartupConnectionSplash,
+  type MobileConnectionWelcomeProps,
+  type PendingWelcomeConnection,
+} from './mobile-welcome';
 
 const action =
   "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
@@ -326,7 +337,16 @@ const projectsNavigation: ProjectsNavigation = {
   onWorktreeCreated: (project, directory) => nav.push({ kind: 'new-session', project, directory }),
   onScanQr: () => {
     const generation = epoch();
-    void run(async () => { const link = await native<string>('camera.scan'); if (generation === epoch() && link) nav.push({ kind: 'connect', link }); });
+    void run(async () => {
+      try {
+        const scanned = await native<string>('camera.scan');
+        if (generation !== epoch() || !scanned) return;
+        const parsed = parseDirectOrPairingScan(scanned);
+        nav.push({ kind: 'connect', link: parsed.kind === 'pairing' ? parsed.link : scanned });
+      } catch (failure) {
+        if (!isCameraScanCancelled(failure)) throw failure;
+      }
+    });
   },
   onSwitchInstance: id => { if (id) void run(() => switchConnection(id)); else nav.push({ kind: 'settings', route: { page: 'instances' } }); },
 };
@@ -373,12 +393,48 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
     password = signal(""),
     credential = signal(""),
     label = signal(props.edit?.label || ""),
-    pending = signal(false);
+    pending = signal(false),
+    scanning = signal(false),
+    error = signal(""),
+    pasteError = signal("");
   const advanced = signal(!!props.edit?.url);
+  async function pasteLink() {
+    if (pending() || scanning()) return;
+    error.set("");
+    pasteError.set("");
+    try {
+      const value = (await Clipboard.readText()).trim();
+      if (!value) { pasteError.set(t("mobile.connect.link.pasteFallback")); return; }
+      link.set(value);
+      const parsed = parseDirectOrPairingScan(value);
+      if (parsed.kind !== "pairing") error.set(t("mobile.connect.link.invalid"));
+    } catch {
+      pasteError.set(t("mobile.connect.link.pasteFallback"));
+    }
+  }
+  async function scanQr() {
+    if (pending() || scanning()) return;
+    scanning.set(true);
+    error.set("");
+    pasteError.set("");
+    try {
+      const raw = await native<string>("camera.scan");
+      const parsed = parseDirectOrPairingScan(raw);
+      if (parsed.kind === "pairing") link.set(parsed.link);
+      else if (parsed.kind === "url") { advanced.set(true); url.set(parsed.url); }
+      else error.set(t("mobile.connect.scan.invalid"));
+    } catch (failure) {
+      if (!isCameraScanCancelled(failure)) error.set(t(connectErrorKey(failure)));
+    } finally {
+      scanning.set(false);
+    }
+  }
   async function connect() {
-    if (pending()) return;
+    if (pending() || scanning()) return;
+    error.set("");
+    pasteError.set("");
     pending.set(true);
-    await run(async () => {
+    try {
       const snapshot = await native<ConnectionEditorSnapshot>("connection.connect", {
         ...(props.edit ? { id: props.edit.id, version: props.edit.version } : {}),
         pairingLink: link(),
@@ -396,8 +452,11 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
         await refresh();
       } else app.connections.set(snapshot.connections);
       if (props.edit && snapshot.runtimeInvalidated !== true) nav.pop(2); else nav.popToRoot();
-    });
-    pending.set(false);
+    } catch (failure) {
+      error.set(t(connectErrorKey(failure)));
+    } finally {
+      pending.set(false);
+    }
   }
   return (
     <NavPage
@@ -405,43 +464,62 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
       class="flex-1 bg-background"
     >
       <Scroll class="flex-1" contentClass="p-5 gap-6 pb-10">
-        <View class="py-8 gap-3">
+        <View class="py-6 gap-3">
           <YuriMark size="hero" decorative />
           <YuriWordmark size="hero" />
           <Hint value={t("mobile.connect.welcome.pairingHint")} />
         </View>
-        <Button
+        <If when={canScanQr()}><Button
+          testID="connect-scan-qr"
           class={action}
-          onPress={() => {
-            void run(async () => {
-              link.set(await native<string>("camera.scan"));
-            });
-          }}
+          disabled={pending() || scanning()}
+          onPress={() => { void scanQr(); }}
         >
-          <Text class="text-foreground">{t("mobile.connect.scanQr")}</Text>
-        </Button>
+          <View class="flex-row items-center gap-2">
+            <Icon name="scan-2" size={18} />
+            <Text class="text-foreground">{t("mobile.connect.scanQr")}</Text>
+          </View>
+        </Button></If>
         <Group title={t("mobile.connect.link.label")}>
-          <Input
-            testID="pairing-link"
-            class={field}
-            value={link()}
-            onChange={(e) => link.set(e.value)}
-            placeholder={t("mobile.connect.link.placeholder")}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
+          <View class="flex-row items-center gap-2">
+            <Input
+              testID="pairing-link"
+              class={field + " flex-1 min-w-0"}
+              value={link()}
+              onChange={(e) => { link.set(e.value); error.set(""); pasteError.set(""); }}
+              placeholder={t("mobile.connect.link.placeholder")}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Button
+              testID="pairing-link-paste"
+              class={action}
+              disabled={pending() || scanning()}
+              accessibilityLabel={t("mobile.connect.link.paste")}
+              onPress={() => { void pasteLink(); }}
+            >
+              <Icon name="clipboard" size={18} />
+            </Button>
+          </View>
           <Text class="text-xs text-muted-foreground">
             {t("mobile.connect.link.help")}
           </Text>
+          <If when={!!pasteError()}>
+            <Text class="text-xs text-destructive">{pasteError()}</Text>
+          </If>
         </Group>
+        <If when={!!error()}>
+          <Text testID="connect-error" class="text-sm text-destructive">{error()}</Text>
+        </If>
         <Button
-          class={action}
-          disabled={pending()}
+          testID="connect-submit"
+          class="min-h-12 px-4 py-3 rounded-full bg-primary active:opacity-90 disabled:opacity-40 items-center justify-center"
+          disabled={pending() || scanning()}
           onPress={() => {
             void connect();
           }}
         >
-          <Text class="text-foreground">
+          <Text class="text-primary-foreground font-medium">
             {pending()
               ? t("mobile.connect.connecting")
               : t("mobile.connect.connectButton")}
@@ -458,7 +536,7 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
               testID="server-url"
               class={field}
               value={url()}
-              onChange={(e) => url.set(e.value)}
+              onChange={(e) => { url.set(e.value); error.set(""); }}
               placeholder={t("mobile.connect.url.label")}
               keyboardType="url"
               autoCapitalize="none"
@@ -474,14 +552,14 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
               class={field}
               masked
               value={password()}
-              onChange={(e) => password.set(e.value)}
+              onChange={(e) => { password.set(e.value); error.set(""); }}
               placeholder={t("mobile.connect.password.label")}
             />
             <Input
               class={field}
               masked
               value={credential()}
-              onChange={(e) => credential.set(e.value)}
+              onChange={(e) => { credential.set(e.value); error.set(""); }}
               placeholder={t("mobile.connect.token.label")}
               autoCapitalize="none"
               autoCorrect={false}
@@ -494,14 +572,23 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
               {(connection) => (
                 <Button
                   class={quiet}
+                  disabled={pending() || scanning()}
                   onPress={() => {
-                    void run(async () => {
-                      await switchConnection(connection().id);
-                      nav.popToRoot();
-                    });
+                    error.set("");
+                    pending.set(true);
+                    void (async () => {
+                      try { await switchConnection(connection().id); nav.popToRoot(); }
+                      catch (failure) { error.set(t(connectErrorKey(failure))); }
+                      finally { pending.set(false); }
+                    })();
                   }}
                 >
-                  <Text class="text-foreground">{connection().label}</Text>
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-foreground flex-1">{connection().label}</Text>
+                    <If when={connection().transport === "relay"}>
+                      <Text class="text-xs text-muted-foreground">{t("mobile.connect.relay.badge")}</Text>
+                    </If>
+                  </View>
                   <Text class="text-xs text-muted-foreground">
                     {connection().url}
                   </Text>
@@ -1066,12 +1153,45 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     storageKey: encodeURIComponent(JSON.stringify([app.connection()?.id, props.target.directory, props.target.kind, props.target.id])),
     onOpenChat: target => { if (current() && chat.active()) openChat(target); },
   });
-  const projectHistoryRows = createNativeHistoryRows();
+  const projectHistoryRows = createNativeHistoryRows(props.target.kind === 'assistant' ? props.target.id : undefined);
   const bodyRows = computed(() => projectHistoryRows(chat.visibleMessages()));
   // NSH matches List items by ===; keyExtractor only labels viewability tokens.
   const bodyRowKeys = computed(() => bodyRows().map(row => row.key));
   const bodyRowsByKey = computed(() => new Map(bodyRows().map(row => [row.key, row])));
   const transcriptRef = signal<ListRef | null>(null);
+  const searchOpen = signal(false), searchQuery = signal(''), searchIndex = signal(0);
+  const searchHits = computed(() => searchOpen() ? searchTranscriptRows(bodyRows(), searchQuery()) : []);
+  const activeSearchIndex = () => searchHits().length ? Math.min(Math.max(0, searchIndex()), searchHits().length - 1) : 0;
+  const activeSearchHit = computed<TranscriptSearchHit | null>(() => searchHits()[activeSearchIndex()] ?? null);
+  function revealSearchHit(hit: TranscriptSearchHit | null) {
+    if (!hit) return;
+    transcriptRef()?.scrollToIndex({ index: hit.rowIndex, animated: true, viewPosition: 0.5 });
+  }
+  function closeSearch() {
+    searchOpen.set(false);
+    searchQuery.set('');
+    searchIndex.set(0);
+  }
+  function updateSearchQuery(value: string) {
+    searchQuery.set(value);
+    searchIndex.set(0);
+    revealSearchHit(searchHits()[0] ?? null);
+  }
+  function stepSearch(delta: -1 | 1) {
+    const hits = searchHits();
+    if (!hits.length) return;
+    const next = stepTranscriptSearchIndex(activeSearchIndex(), hits.length, delta);
+    searchIndex.set(next);
+    revealSearchHit(hits[next] ?? null);
+  }
+  cleanup(keymap.bind('mod+f', () => untracked(() => {
+    if (current() && chat.active() && lifecycle() === 'active') searchOpen.set(true);
+  })));
+  effect(() => {
+    if (!searchOpen() || !current() || !chat.active() || lifecycle() !== 'active') return;
+    return keymap.bind('escape', () => untracked(() => { closeSearch(); }));
+  });
+  effect(() => { if (!current() || !chat.active()) untracked(closeSearch); });
   const focusState = signal<Readonly<NativeHistoryFocusState> | null>(null);
   const focusScope = () => JSON.stringify([app.connection()?.id, epoch(), props.target.kind, props.target.directory, props.target.id, chat.historyGeneration()]);
   const messageFocus = createNativeHistoryFocus({
@@ -1388,6 +1508,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     if (action === 'changes') { modelPicker.set(null); changesSource.set({ kind: 'workspace', directory: props.target.directory }); }
     if (action === 'remote-desktop') nav.push({ kind: 'remote-desktop' });
     if (action === 'mcp') { statusPopovers.close(); modelPicker.set(null); changesSource.set(null); mcpPanel.set(true); }
+    if (action === 'search') {
+      if (searchOpen()) closeSearch();
+      else { statusPopovers.close(); modelPicker.set(null); changesSource.set(null); mcpPanel.set(false); searchOpen.set(true); }
+    }
     if (action === 'refresh') await chat.load();
     if (action === 'auto-read') await autoRead.toggle();
   }
@@ -1416,6 +1540,16 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       }} /></If>
       <NativeSpeechSettingsError speech={messageSpeech} />
       <NativeChatMcp directory={props.target.directory} active={chat.active()} open={mcpPanel()} onOpenChange={value => mcpPanel.set(value)} onCreate={() => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'mcp', directory: props.target.directory, create: true } }); }} />
+      <TranscriptSearchBar
+        open={searchOpen()}
+        topInset={safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight}
+        query={searchQuery()}
+        selectedIndex={activeSearchIndex()}
+        total={searchHits().length}
+        onQueryChange={updateSearchQuery}
+        onNavigate={stepSearch}
+        onClose={closeSearch}
+      />
       <If when={chat.error()}>
         <Text class="px-4 py-2 text-destructive">{chat.error()}</Text>
       </If>
@@ -1477,11 +1611,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           const item = () => row().tail;
           const floor = signal(0);
           const streaming = () => chat.streamingMessageIDs().has(item().id);
+          const searchFocused = () => searchOpen() && activeSearchHit()?.rowKey === row().key;
           return (
-          <View class={item().role === 'user' ? 'pt-2' : 'gap-2'} style={streaming() && floor() > 0 ? { minHeight: floor() } : undefined}
+          <View class={(item().role === 'user' ? 'pt-2' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={streaming() && floor() > 0 ? { minHeight: floor() } : undefined}
             onLayout={event => { const current = untracked(floor), next = nextStreamingHeightFloor(current, event.bounds.size.height, untracked(streaming)); if (next !== current) floor.set(next); }}>
             <If when={props.target.kind === 'session' && row().head.role === 'assistant' && !!turns().get(row().head.id)?.header}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></If>
-            <AssistantTranscriptRow enabled={props.target.kind === 'assistant'} outgoing={row().head.role === 'user'} bot={props.target.kind === 'assistant' ? contactBot() : {}} active={chat.active()}>
+            <AssistantTranscriptRow enabled={props.target.kind === 'assistant'} outgoing={row().head.role === 'user'} bot={props.target.kind === 'assistant' ? contactBot() : {}} active={chat.active()} queued={chat.queuedAssistantTurn?.(row().head)}>
             <NativeTranscriptBody row={row()} contactBot={props.target.kind === 'assistant' ? contactBot() : undefined} live={chat.busy()} activityMaterialization={chat.activityMaterialization} autoRead={autoRead} autoReadScope={autoReadScope()} streaming={chat.streamingMessageIDs().has(row().tail.id)} collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null} renderCard={card => <ResourceCard card={card} contact={props.target.kind === 'assistant'} />} target={props.target} current={() => current() && chat.active() && lifecycle() === 'active'} onOpenAttachment={previewMessageAttachment} onOpenSkill={name => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'skills.installed', entity: name, directory: props.target.directory } }); }}
               activityChoice={activityChoices()[row().turn?.turnId ?? row().key]} onToggleActivity={(turnID, expanded) => {
                 const present = new Set(bodyRows().map(entry => entry.turn?.turnId ?? entry.key));
@@ -1503,7 +1638,6 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         ); }}</If>}
       </List>
       </If>
-      <history.Indicator />
       <If when={!!focusState() && !['idle', 'revealed', 'cancelled'].includes(focusState()!.status)}><View class="px-3 py-2 gap-2">
         <Text testID="history-focus-status" class="text-sm text-muted-foreground">{t(focusState()?.status === 'not-found' ? 'chat.history.focusMissing' : focusState()?.status === 'hidden' ? 'chat.history.focusHidden' : focusState()?.status === 'loading' ? 'mobile.chat.syncingMessages' : 'commandPalette.error.messages')}</Text>
         <If when={focusState()?.status === 'error'}><Button testID="history-focus-retry" class={quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
@@ -1526,6 +1660,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         }}
         class="px-3 pt-2"
       >
+        <history.Indicator />
         <If when={props.target.kind === 'session'}>
           <View accessibilityElementsHidden={chromeState().dock >= 1} style={{ opacity: 1 - chromeState().dock, pointerEvents: chromeState().dock >= 1 ? 'none' : 'auto' }}><View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={nativeDensity().chat.status}>
             <View class="flex-1 min-w-0"><NativeComposerChanges directory={props.target.directory} active={chat.active()} expanded={statusPopovers.opened() === 'changes'} onExpandedChange={open => statusPopovers.changes(open)} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onOpenPreview={(path, line) => { statusPopovers.close(); void run(async () => openResourceFile(path, props.target.directory, line)); }} /></View>
@@ -1573,6 +1708,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           <View class="min-h-10 flex-row gap-2 items-center" style={{ ...nativeDensity().chat.actions, gap: 8 * nativeDensity().scale }}>
             <If when={props.target.kind === "session"}>
               <Button
+                testID="composer-attach"
                 class="size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
                 hitSlop={6}
                 disabled={attaching()}
@@ -1965,8 +2101,212 @@ function ProjectsHomeSurface(props: { active: boolean; bottomInset?: number }) {
   </>;
 }
 
+const RECOVERY_DELAY_MS = 8000;
+const welcomeController = createWelcomeUiController();
+const welcomeBusy = signal(false);
+const canScanQr = signal(false);
+const welcomeError = signal<string | null>(null);
+const pendingPasswordTarget = signal<{ id: string; url: string; label: string } | null>(null);
+const recoveryElapsed = signal(false);
+
+const homeSurface = computed(() => homeSurfacePhase({
+  connectionsReady: (app as { connectionsReady?: () => boolean }).connectionsReady?.() ?? true,
+  connection: app.connection(),
+  connections: app.connections(),
+  online: app.online(),
+  loading: app.loading(),
+  authExpired: (app as { authExpired?: () => boolean }).authExpired?.() ?? false,
+  relayAuthFailed: (app as { relayAuthFailed?: () => boolean }).relayAuthFailed?.() ?? false,
+  everConnectedForHost: (app as { everConnectedForHost?: () => boolean }).everConnectedForHost?.() ?? false,
+  recoveryElapsed: recoveryElapsed(),
+}));
+
+const activePendingWelcome = computed<PendingWelcomeConnection>(() => {
+  const pw = pendingPasswordTarget();
+  if (pw) return { id: pw.id, label: pw.label, reason: 'password' };
+  const s = homeSurface();
+  const conn = app.connection();
+  if (s.phase === 'welcome' && s.pendingReason === 'pairing' && conn) {
+    return { id: conn.id, label: conn.label, reason: 'pairing' };
+  }
+  return null;
+});
+
+async function redeemFromWelcome(link: string) {
+  if (welcomeBusy()) return;
+  welcomeBusy.set(true);
+  welcomeError.set(null);
+  try {
+    const snapshot = await native<ConnectionEditorSnapshot>("connection.connect", {
+      pairingLink: link,
+      url: "",
+      password: "",
+      token: "",
+      label: "",
+    });
+    snapshot.connections = connectionSnapshotFrom(snapshot).connections;
+    welcomeController.pairingLink.set('');
+    welcomeController.panel.set(null);
+    pendingPasswordTarget.set(null);
+    await loadConnections({ forceReconnect: true });
+    await refresh();
+    nav.popToRoot();
+  } catch (failure) {
+    welcomeError.set(t(connectErrorKey(failure)));
+  } finally {
+    welcomeBusy.set(false);
+  }
+}
+
+async function connectDirectFromWelcome(target: { id?: string; url: string; label: string; password?: string }) {
+  if (welcomeBusy()) return;
+  welcomeBusy.set(true);
+  welcomeError.set(null);
+  try {
+    await native<ConnectionEditorSnapshot>("connection.connect", {
+      pairingLink: "",
+      url: target.url,
+      password: target.password ?? "",
+      token: "",
+      label: target.label,
+    });
+    pendingPasswordTarget.set(null);
+    welcomeController.panel.set(null);
+    await loadConnections({ forceReconnect: true });
+    await refresh();
+    nav.popToRoot();
+  } catch (failure) {
+    const msg = failure instanceof Error ? failure.message : String(failure ?? '');
+    if (msg === 'auth_required' && !target.password) {
+      pendingPasswordTarget.set({ id: target.id ?? '', url: target.url, label: target.label });
+      welcomeError.set(null);
+    } else {
+      welcomeError.set(t(connectErrorKey(failure)));
+    }
+  } finally {
+    welcomeBusy.set(false);
+  }
+}
+
+const welcomeSharedProps: MobileConnectionWelcomeProps = {
+  controller: welcomeController,
+  canScanQr,
+  connections: () => app.connections(),
+  isBusy: () => welcomeBusy(),
+  error: () => welcomeError(),
+  setError: message => welcomeError.set(message),
+  pendingConnection: () => activePendingWelcome(),
+  onCancelPending: () => {
+    const hadPassword = !!pendingPasswordTarget();
+    pendingPasswordTarget.set(null);
+    welcomeError.set(null);
+    if (!hadPassword && homeSurface().phase === 'welcome') {
+      void disconnectConnection().catch(() => {});
+    }
+  },
+  onScanQr: async () => {
+    try {
+      const scanned = await native<string>("camera.scan");
+      const parsed = parseDirectOrPairingScan(scanned);
+      if (parsed.kind === 'pairing') {
+        await redeemFromWelcome(parsed.link);
+      } else if (parsed.kind === 'url') {
+        await connectDirectFromWelcome({ url: parsed.url, label: parsed.url });
+      } else {
+        welcomeError.set(t('mobile.connect.scan.invalid'));
+      }
+    } catch (failure) {
+      if (!isCameraScanCancelled(failure)) {
+        welcomeError.set(t(connectErrorKey(failure)));
+      }
+    }
+  },
+  onRedeemPairing: redeemFromWelcome,
+  onConnectSaved: async saved => {
+    if (welcomeBusy()) return;
+    welcomeBusy.set(true);
+    welcomeError.set(null);
+    try {
+      await switchConnection(saved.id);
+      if (app.online()) nav.popToRoot();
+    } catch (failure) {
+      const msg = failure instanceof Error ? failure.message : String(failure ?? '');
+      if (msg === 'auth_required' && saved.transport !== 'relay') {
+        await disconnectConnection().catch(() => {});
+        pendingPasswordTarget.set({ id: saved.id, url: saved.url, label: saved.label });
+      } else {
+        const authOrRelay = ((app as { authExpired?: () => boolean }).authExpired?.() ?? false)
+          || ((app as { relayAuthFailed?: () => boolean }).relayAuthFailed?.() ?? false);
+        if (!authOrRelay) {
+          await disconnectConnection().catch(() => {});
+          welcomeError.set(t(connectErrorKey(failure)));
+        }
+      }
+    } finally {
+      welcomeBusy.set(false);
+    }
+  },
+  onSubmitPassword: async password => {
+    const target = pendingPasswordTarget();
+    if (!target) return;
+    await connectDirectFromWelcome({ id: target.id, url: target.url, label: target.label, password });
+  },
+  onRenameConnection: async (id, label) => {
+    if (welcomeBusy()) return false;
+    welcomeBusy.set(true);
+    welcomeError.set(null);
+    try {
+      const editor = record(await native('connection.editor', { id }));
+      const snapshot = connectionSnapshotFrom(await native('connection.rename', {
+        id,
+        version: text(editor.version),
+        label: label.trim(),
+      }));
+      app.connections.set(snapshot.connections);
+      if (app.connection()?.id === id) {
+        const updated = snapshot.connections.find(c => c.id === id);
+        if (updated) app.connection.set({ ...updated });
+      }
+      return true;
+    } catch (failure) {
+      welcomeError.set(t(connectErrorKey(failure)));
+      return false;
+    } finally {
+      welcomeBusy.set(false);
+    }
+  },
+  onRemoveConnection: async id => {
+    if (welcomeBusy()) return false;
+    welcomeBusy.set(true);
+    welcomeError.set(null);
+    try {
+      const wasSelected = app.connection()?.id === id;
+      const snapshot = connectionSnapshotFrom(await native('connection.remove', { id }));
+      app.connections.set(snapshot.connections);
+      if (wasSelected) {
+        await loadConnections({ forceReconnect: true });
+      }
+      return true;
+    } catch (failure) {
+      welcomeError.set(t(connectErrorKey(failure)));
+      return false;
+    } finally {
+      welcomeBusy.set(false);
+    }
+  },
+};
+
 function Home() {
   const tabBarHeight = signal(0);
+  const surface = homeSurface;
+  const splash = () => {
+    const state = surface();
+    return state.phase === 'splash' ? state : undefined;
+  };
+  const banner = () => {
+    const state = surface();
+    return state.phase === 'connected' ? state.banner : 'none';
+  };
   return (
     <NavPage
       title="Yuri"
@@ -1974,34 +2314,79 @@ function Home() {
       class="flex-1 bg-background"
       headerVisible={false}
     >
-      <If when={!!app.connection() && app.tab() === 1}><AssistantWallpaper /></If>
-      <View class="flex-1" style={{ paddingTop: safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
-      <If when={!app.connection()}>
-        <View class="flex-1 p-6 justify-center gap-4">
-          <YuriMark size="hero" decorative />
-          <YuriWordmark size="hero" />
-          <Hint value={t("mobile.connect.welcome.pairingHint")} />
-          <Button
-            testID="connect-device"
-            class={action}
-            onPress={() => nav.push({ kind: "connect" })}
-          >
-            <Text class="text-foreground">
-              {t("mobile.connect.connectButton")}
-            </Text>
-          </Button>
-        </View>
+      <If when={surface().phase === 'connected' && app.tab() === 1}><AssistantWallpaper /></If>
+      <If when={surface().phase === 'splash'}>
+        <StartupConnectionSplash surface={splash()} onCancel={() => {
+          welcomeError.set(null);
+          void disconnectConnection().catch(() => {});
+        }} />
       </If>
-      <If when={!!app.connection()}>
-        <View class="flex-1">
-          <If when={!app.online()}><View class="px-5 pb-2">
-            <Text class="text-xs text-muted-foreground">
-              {app.connections().find(connection => connection.id === app.connection()?.id)?.label ?? app.connection()?.label} ·{" "}
-              {app.online()
-                ? t("mobile.instances.status.connected")
-                : t("mobile.instances.status.saved")}
-            </Text>
-          </View></If>
+      <If when={surface().phase === 'welcome'}>
+        <MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} />
+      </If>
+      <If when={surface().phase === 'connected'}>
+        <View class="flex-1" style={{ paddingTop: safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
+          <If when={banner() === 'auth-expired'}>
+            <View testID="home-auth-expired" class="mx-4 mb-2 p-3 rounded-2xl bg-card border border-destructive/40 gap-2">
+              <Text class="text-sm font-medium text-foreground">{t("mobile.connect.pairing.expired")}</Text>
+              <Text class="text-xs text-muted-foreground">{t("mobile.connect.pairing.reconnectHint")}</Text>
+              <View class="flex-row gap-2">
+                <Button
+                  testID="home-auth-reauthorize"
+                  class="min-h-10 px-4 rounded-xl bg-primary active:opacity-90 items-center justify-center"
+                  onPress={() => nav.push({ kind: 'connection-editor', id: app.connection()!.id, mode: 'edit' })}
+                >
+                  <Text class="text-xs font-medium text-primary-foreground">{t("mobile.instances.nativeEditor.reauthorize")}</Text>
+                </Button>
+                <Button
+                  class={quiet}
+                  onPress={() => nav.push({ kind: 'settings', route: { page: 'instances' } })}
+                >
+                  <Text class="text-xs text-muted-foreground">{t("mobile.connect.saved.title")}</Text>
+                </Button>
+              </View>
+            </View>
+          </If>
+          <If when={banner() === 'relay-auth'}>
+            <View testID="home-relay-auth" class="mx-4 mb-2 p-3 rounded-2xl bg-card border border-destructive/40 gap-2">
+              <Text class="text-sm font-medium text-foreground">{t("sessionAuth.error.relayAuthTitle")}</Text>
+              <Text class="text-xs text-muted-foreground">{t("sessionAuth.error.relayAuthDescription")}</Text>
+              <View class="flex-row gap-2">
+                <Button
+                  class="min-h-10 px-4 rounded-xl bg-primary active:opacity-90 items-center justify-center"
+                  onPress={() => { void run(refresh, { retry: refresh, current: () => true }); }}
+                >
+                  <Text class="text-xs font-medium text-primary-foreground">{t("desktopHostSwitcher.actions.retry")}</Text>
+                </Button>
+                <Button
+                  class={quiet}
+                  onPress={() => nav.push({ kind: 'settings', route: { page: 'instances' } })}
+                >
+                  <Text class="text-xs text-muted-foreground">{t("mobile.connect.saved.title")}</Text>
+                </Button>
+              </View>
+            </View>
+          </If>
+          <If when={banner() === 'connecting'}>
+            <View testID="home-connecting-banner" class="px-5 pb-2">
+              <Text class="text-xs text-muted-foreground">
+                {app.connections().find(connection => connection.id === app.connection()?.id)?.label ?? app.connection()?.label} · {t("mobile.connect.connecting")}{app.connection()?.transport === "relay" ? ` · ${t("mobile.connect.relay.badge")}` : ""}
+              </Text>
+            </View>
+          </If>
+          <If when={banner() === 'offline'}>
+            <View testID="home-offline-banner" class="mx-4 mb-2 px-3 py-2 rounded-xl bg-card border border-border/50 flex-row items-center gap-2">
+              <Text class="text-xs text-muted-foreground flex-1" style={{ numberOfLines: 1 }}>
+                {app.connections().find(connection => connection.id === app.connection()?.id)?.label ?? app.connection()?.label} · {t("mobile.connect.history.failed")}
+              </Text>
+              <Button class="min-h-8 px-2.5 rounded-lg bg-secondary active:bg-accent items-center justify-center" onPress={() => { void run(refresh, { retry: refresh, current: () => true }); }}>
+                <Text class="text-xs text-foreground">{t("desktopHostSwitcher.actions.retry")}</Text>
+              </Button>
+              <Button class="min-h-8 px-2.5 rounded-lg active:bg-accent items-center justify-center" onPress={() => nav.push({ kind: 'settings', route: { page: 'instances' } })}>
+                <Text class="text-xs text-muted-foreground">{t("mobile.connect.saved.title")}</Text>
+              </Button>
+            </View>
+          </If>
           <Each of={app.connection() ? [app.connection()!] : []} key={connection => JSON.stringify([connection.id, connection.url, connection.authorizationID])}>{() => <>
           <View class="flex-1 flex-col" style={{ display: app.tab() === 0 ? 'flex' : 'none' }}>
             <ProjectsHomeSurface bottomInset={tabBarHeight()} active={nav.routes().length === 1 && app.tab() === 0} />
@@ -2014,24 +2399,25 @@ function Home() {
             <ScheduledHome bottomInset={tabBarHeight()} active={nav.routes().length === 1 && app.tab() === 2} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenSession={openChat} />
           </If>
           <If when={app.tab() === 3}>
-            <SettingsHome {...settingsCallbacks} bottomInset={tabBarHeight()} />
+            <SettingsHome {...settingsCallbacks} bottomInset={tabBarHeight()} active={nav.routes().length === 1 && app.tab() === 3} />
           </If>
           </>}</Each>
         </View>
       </If>
-      </View>
-      <NativeTabBar
-        testID="main-tabs"
-        onHeight={height => { if (height > 0 && height !== tabBarHeight()) tabBarHeight.set(height); }}
-        selectedIndex={app.tab()}
-        onChange={index => app.tab.set(index)}
-        items={[
-          { title: t("mobile.tabs.projects"), icon: "folder", glyph: "folder" },
-          { title: t("mobile.tabs.assistant"), icon: "sparkles", glyph: "sparkling" },
-          { title: t("mobile.tabs.scheduled"), icon: "calendar", glyph: "calendar" },
-          { title: t("mobile.tabs.settings"), icon: "gearshape", glyph: "settings-3" },
-        ]}
-      />
+      <If when={surface().phase === 'connected'}>
+        <NativeTabBar
+          testID="main-tabs"
+          onHeight={height => { if (height > 0 && height !== tabBarHeight()) tabBarHeight.set(height); }}
+          selectedIndex={app.tab()}
+          onChange={index => app.tab.set(index)}
+          items={[
+            { title: t("mobile.tabs.projects"), icon: "folder", glyph: "folder" },
+            { title: t("mobile.tabs.assistant"), icon: "sparkles", glyph: "sparkling" },
+            { title: t("mobile.tabs.scheduled"), icon: "calendar", glyph: "calendar" },
+            { title: t("mobile.tabs.settings"), icon: "gearshape", glyph: "settings-3" },
+          ]}
+        />
+      </If>
     </NavPage>
   );
 }
@@ -2078,7 +2464,12 @@ export function YuriNativeApp(props: { startupFeedback?: JSX.Element; startupFee
   }));
   const initializeRoot = async () => {
     // Host appearance is authoritative; legacy unscoped Storage `appearance` must not override it.
-    language.set((await Storage.getItem("language")) || "system");
+    const [savedLanguage, scannerAvailable] = await Promise.all([
+      Storage.getItem("language"),
+      native<boolean>("camera.canScan").catch(() => false),
+    ]);
+    language.set(savedLanguage || "system");
+    canScanQr.set(scannerAvailable === true);
     await loadConnections();
   };
   void run(initializeRoot, { retry: initializeRoot, current: () => true });
@@ -2126,9 +2517,39 @@ export function YuriNativeApp(props: { startupFeedback?: JSX.Element; startupFee
   cleanup(() => { if (attentionScope) projectsAttention.setViewedSession(attentionScope, null); });
   const stopLinks = host.on("connection.link", (value) => {
     const link = text(record(value).url);
-    if (link) nav.push({ kind: "connect", link });
+    if (!link) return;
+    if (!app.connection() && parseDirectOrPairingScan(link).kind === 'pairing') {
+      welcomeController.pairingLink.set(link);
+      void redeemFromWelcome(link);
+    } else {
+      nav.push({ kind: "connect", link });
+    }
   });
   cleanup(stopLinks);
+  effect(() => {
+    const needsConnecting = Boolean(
+      ((app as { connectionsReady?: () => boolean }).connectionsReady?.() ?? true)
+      && app.connection()
+      && !app.online()
+      && !((app as { everConnectedForHost?: () => boolean }).everConnectedForHost?.() ?? false)
+      && !((app as { authExpired?: () => boolean }).authExpired?.() ?? false)
+      && !((app as { relayAuthFailed?: () => boolean }).relayAuthFailed?.() ?? false),
+    );
+    if (!needsConnecting) {
+      untracked(() => recoveryElapsed.set(false));
+      return;
+    }
+    const timer = setTimeout(() => { recoveryElapsed.set(true); }, RECOVERY_DELAY_MS);
+    cleanup(() => clearTimeout(timer));
+  });
+  effect(() => {
+    if (homeSurface().phase === 'connected') {
+      untracked(() => {
+        welcomeController.resetAll();
+        pendingPasswordTarget.set(null);
+      });
+    }
+  });
   cleanup(() => projectChangesSource.set(null));
   effect(() => { epoch(); lifecycle(); projectChangesSource.set(null); });
   let previous: string | undefined;
@@ -2160,7 +2581,7 @@ export function YuriNativeApp(props: { startupFeedback?: JSX.Element; startupFee
           if (route.kind === 'context-usage') return <ContextUsageRoute chat={route.chat} target={route.source.target} scope={route.chat.messageScope} current={route.current} active={nav.routes().at(-1) === route} appearance={nativeAppearance.current()} />;
           if (route.kind === "task") return <ScheduledTaskDetail item={route.item} active={nav.routes().at(-1) === route} onDeleted={() => nav.pop()} onEdit={item => nav.push({ kind: 'task-editor', item })} onOpenSession={openChat} />;
           if (route.kind === 'settings' && route.route.page === 'assistants') return <AssistantSettings active={nav.routes().at(-1) === route} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} />;
-          if (route.kind === 'settings-home') return <NavPage title={t('settings.view.home.title')} headerBackTitle="" class="flex-1 bg-background"><SettingsHome {...settingsCallbacks} showTitle={false} /></NavPage>;
+          if (route.kind === 'settings-home') return <NavPage title={t('settings.view.home.title')} headerBackTitle="" class="flex-1 bg-background"><SettingsHome {...settingsCallbacks} showTitle={false} active={nav.routes().at(-1) === route} /></NavPage>;
           if (route.kind === 'settings-quota') return <SettingsQuotaOperationPage route={route} />;
           if (route.kind === 'setup-tour') return <SetupTourRoutePage route={route} />;
           if (route.kind === 'setup-tour-detail') return <SetupTourDetailRoutePage route={route} />;

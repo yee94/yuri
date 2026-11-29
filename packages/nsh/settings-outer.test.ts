@@ -37,22 +37,32 @@ test('project settings has a real list/editor, retains a failed draft and round-
   ]);
 }, 45_000);
 
-test('behavior retries only the failed settings write after its document already committed', () => {
+test('behavior retries only the failed stage and confirms the Host readback before clearing the draft', () => {
   nativeTest([
     'await app.waitFor("text:Behavior");',
     'await app.press("text:Behavior");',
     'await app.waitFor("id:settings-behavior-prompt");',
     'await app.type("id:settings-behavior-prompt", "Native fixture rules");',
+    'await app.type("id:settings-basics-responseStyleCustomInstructions", "Native fixture response style");',
     'const draft = app.value("id:settings-behavior-prompt");',
     'await app.press("id:settings-basics-save");',
     'await app.waitFor("text:HTTP 409: Fixture behavior conflict");',
     'expect(app.value("id:settings-behavior-prompt")).toBe(draft);',
     'await app.press("id:settings-basics-save");',
+    'await app.waitFor("id:settings-behavior-retry");',
+    'expect(app.value("id:settings-behavior-prompt")).toBe(draft);',
+    'expect(app.texts().includes("Behavior saved successfully")).toBe(false);',
+    'await app.waitUntil(() => app.enabled("id:settings-behavior-retry"));',
+    'await app.press("id:settings-behavior-retry");',
+    'await app.waitUntil(() => app.enabled("id:settings-behavior-retry"));',
+    'expect(app.texts().includes("Behavior saved successfully")).toBe(false);',
+    'await app.press("id:settings-behavior-retry");',
     'await app.waitFor("text:Behavior saved successfully");',
     'await app.back();',
     'await app.press("text:Behavior");',
     'await app.waitFor("id:settings-behavior-prompt");',
     'expect(app.value("id:settings-behavior-prompt")).toBe(draft.endsWith("\\n") ? draft : draft + "\\n");',
+    'expect(app.value("id:settings-basics-responseStyleCustomInstructions")).toBe("Native fixture response style");',
   ]);
 }, 45_000);
 

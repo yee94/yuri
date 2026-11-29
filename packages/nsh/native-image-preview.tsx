@@ -165,7 +165,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   const pull = createAnimatedValue(0);
 
   let epoch = 0;
-  let tapTimer: number | undefined;
+  let tapTimer: ReturnType<typeof setTimeout> | undefined;
   /** A presentation is open (or opening): its native dismissal still owes an `onClosed`. */
   let dismissalPending = false;
   let dialogContent: ViewRef | null = null;

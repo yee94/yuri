@@ -40,6 +40,7 @@ async function fixture() {
   // This harness invokes only the Settings operation lifetime, never a Select or its UI.
   modules['./appearance'] = { nativeDensity: () => nativeLayoutDensity() };
   modules['./native-select'] = { NativeSelect: () => { throw new Error('Quota recovery must not render a native Select'); } };
+  modules['./native-switch'] = { NativeSwitch: 'Switch' };
   function evaluate<T>(file: string, source = readFileSync(path.join(root, file), 'utf8'), extra = {}): T {
     const output = ts.transpileModule(source, { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
     const exports = {};

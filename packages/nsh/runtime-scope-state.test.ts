@@ -32,7 +32,7 @@ vi.mock('nsh', () => {
   }
   const lifecycle = signal('active'); h.setLifecycle = lifecycle.set;
   return {
-    signal, effect, untracked, lifecycle,
+    signal, effect, untracked, lifecycle, locale: () => 'en-US',
     batch: <T>(work: () => T) => { h.depth++; try { return work(); } finally { h.depth--; flush(); } }, cleanup: (work: () => void) => h.cleanups.push(work),
     Storage: { getItem: async (key: string) => h.storage.get(key) ?? null, setItem: async (key: string, value: string) => { h.storage.set(key, value); } },
     host: { available: () => true, call: h.call, on: (name: string, listener: (value: unknown) => void) => {
@@ -95,6 +95,85 @@ async function open() {
   const state = await import('./state'); await state.loadConnections(); state.runtimeLifecycle();
   const chat = state.createChat(target); await chat.draftReady; await ticks(); return { state, chat };
 }
+
+it('rejects events from a retired global lease after A→B→A', async () => {
+  const { state } = await open();
+  const old = state.app.runtimeScope();
+  await state.switchConnection('B');
+  await state.switchConnection('A');
+  expect(state.app.online()).toBe(true);
+  const disconnect = (expectedHost: RuntimeScope | null) => {
+    for (const listener of h.listeners.get('runtime.disconnected') ?? []) listener({ key: 'global', expectedHost, reason: 'unauthorized' });
+  };
+  disconnect(old);
+  expect(state.app.online()).toBe(true);
+  expect(state.app.authExpired()).toBe(false);
+  const catalog = state.app.notificationCatalog();
+  const onChange = vi.fn();
+  state.observeRuntime(onChange);
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', expectedHost: old,
+    data: JSON.stringify({ type: 'yuri:session-index-changed' }) });
+  expect(state.app.notificationCatalog()).toBe(catalog);
+  await vi.advanceTimersByTimeAsync(120);
+  expect(onChange).not.toHaveBeenCalled();
+  disconnect(state.app.runtimeScope());
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', expectedHost: old, type: 'reconnected' });
+  await ticks();
+  expect(state.app.online()).toBe(false);
+  expect(state.app.authExpired()).toBe(true);
+  await state.loadConnections();
+  expect(state.app.authExpired()).toBe(true);
+});
+
+it('keeps reconnected authority when an older settings request returns 401', async () => {
+  const { state } = await open(), normal = handler;
+  const old = deferred<unknown>();
+  const failure = Object.assign(new Error('fixture failure'), { status: 401 });
+  handler = (path, method, body) => path === '/api/config/settings'
+    ? old.promise.then(() => { throw failure; })
+    : normal(path, method, body);
+  const refresh = state.refresh();
+  handler = normal;
+  const expectedHost = state.app.runtimeScope();
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', expectedHost, type: 'reconnected' });
+  const observed = vi.fn();
+  void refresh.catch(() => observed(state.app.authExpired()));
+  old.resolve(null);
+  await expect(refresh).rejects.toBe(failure);
+  await ticks();
+  expect(observed).toHaveBeenCalledWith(false);
+  expect(state.app.online()).toBe(true);
+  expect(state.app.authExpired()).toBe(false);
+});
+
+it('keeps a cold selection on scoped failure and only a current authorization probe opens recovery', async () => {
+  const state = await import('./state');
+  const normal = handler;
+  const denied = Object.assign(new Error('fixture failure'), { status: 403 });
+  handler = (path, method, body) => {
+    if (path === '/api/config/settings') throw denied;
+    return normal(path, method, body);
+  };
+  await state.loadConnections();
+  await expect(state.refresh()).rejects.toBe(denied);
+  expect(state.app.online()).toBe(false);
+  expect(state.app.everConnectedForHost()).toBe(false);
+  expect(state.app.authExpired()).toBe(true);
+  const priorScope = state.app.runtimeScope();
+  await expect(state.disconnectConnection()).rejects.toThrow('unknown_native_call');
+  expect(state.app.runtimeScope()).toEqual(priorScope);
+  expect(state.app.authExpired()).toBe(true);
+
+  handler = (path, method, body) => {
+    if (path === '/api/yuri/scheduled-tasks') throw denied;
+    return normal(path, method, body);
+  };
+  await expect(state.refresh()).rejects.toBe(denied);
+  expect(state.app.online()).toBe(true);
+  expect(state.app.everConnectedForHost()).toBe(true);
+  expect(state.app.authExpired()).toBe(false);
+  expect(state.app.notificationCatalog().domains.tasks).toBe('failed');
+});
 
 it('adopts the actual select response, including A→B→A leases, without a second list or old-owner rebinding', async () => {
   const { state, chat } = await open(), old = state.captureHostRequest(), initial = state.app.runtimeScope();

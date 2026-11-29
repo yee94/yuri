@@ -1,4 +1,5 @@
-import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, safeArea, signal, Speech, Scroll, Text, token, untracked, View, windowSize, type SpeechSession, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
+import { Speech, type SpeechSession } from './system-speech';
 import { AlertDialog, Button, Input, NavPage } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';

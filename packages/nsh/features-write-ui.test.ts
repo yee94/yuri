@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+import { stageIsolatedNshRoot } from './tests/isolated-nsh-fixture.mjs';
 
 // Main owns the serial NSH/UIKit window. This file is deliberately not run by the features worker.
 it('memory-only production editors preserve unknown receipts, pick models and execute task overflow', () => {
@@ -63,8 +65,11 @@ it('memory-only production editors preserve unknown receipts, pick models and ex
     'expect(audit.settings.favoriteModels.length).toBe(1); expect(audit.settings.recentModels[0].variant).toBe("high");',
   ].join('\n');
   const fixtureDirectory = path.join(directory, 'tests/features-write');
-  const engineDirectory = mkdtempSync(path.join(fixtureDirectory, '.features-write-engine-'));
+  const parent = process.env.OPENCODE_TMP_DIR || path.join(tmpdir(), 'opencode');
+  mkdirSync(parent, { recursive: true });
+  const temporary = mkdtempSync(path.join(parent, 'features-write-engine-'));
   try {
+    const appDir = stageIsolatedNshRoot(directory, temporary);
     // Instrument only disposable fixture copies; the production source gets no
     // diagnostic API, global observer, Host capability, or runtime logging.
     let editor = readFileSync(path.join(directory, 'features.tsx'), 'utf8');
@@ -81,8 +86,7 @@ it('memory-only production editors preserve unknown receipts, pick models and ex
     inject('else { historyMounted.set(true); historyOpen.set(true); }', 'else { featureHistoryPhase("history-local-requested"); historyMounted.set(true); featureHistoryPhase(historyMounted() ? "history-mounted-true" : "history-mounted-false"); historyOpen.set(true); featureHistoryPhase(historyOpen() ? "history-open-true" : "history-open-false"); }');
     inject('<NativeSheet open={historyOpen()}', '<NativeSheet onLayout={event => featureHistoryLayout("sheet-host", event.bounds)} onOpen={() => featureHistoryPhase("history-sheet-opened")} open={historyOpen()}');
     inject('onOpenChange={event => historyOpen.set(event.open)} onClose={() => historyMounted.set(false)}', 'onOpenChange={event => { featureHistoryPhase(event.open ? "history-sheet-request-open" : "history-sheet-request-close"); historyOpen.set(event.open); }} onClose={() => { featureHistoryPhase("history-sheet-closed"); featureHistoryPhase(historyOpen() ? "history-closed-while-request-open" : "history-closed-after-request"); historyMounted.set(false); featureHistoryPhase("history-unmounted"); }}');
-    const rewriteImports = (source: string, overrides: Record<string, string> = {}) => source.replace(/\bfrom\s+(['"])(\.[^'"]+)\1/g, (_match, _quote: string, specifier: string) => `from ${JSON.stringify(overrides[specifier] ?? path.resolve(directory, specifier))}`);
-    const historyPath = path.join(engineDirectory, 'features-history.tsx');
+    const historyPath = path.join(appDir, 'features-history.tsx');
     let history = readFileSync(path.join(directory, 'features-history.tsx'), 'utf8');
     const historyAnchor = 'const history = createScheduledHistory(props.identity)';
     const activeAnchor = 'const visible = active(); untracked';
@@ -94,23 +98,23 @@ it('memory-only production editors preserve unknown receipts, pick models and ex
       .replace(rootAnchor, 'return <View onLayout={event => featureHistoryLayout("root", event.bounds)} class="flex-1 gap-2"><View onLayout={event => featureHistoryLayout("header", event.bounds)} class="min-h-11 px-3 flex-row items-center">')
       .replace(listAnchor, '<List onLayout={event => featureHistoryLayout("list", event.bounds)} testID="features-history"');
     const trace = 'const featureHistoryPhase = (phase: string) => console.log("[features-history-phase]", phase);\nconst featureHistoryLayout = (part: string, bounds: { origin: { x: number; y: number }; size: { width: number; height: number } }) => console.log("[features-history-layout]", part, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);\n';
-    writeFileSync(historyPath, trace + rewriteImports(history));
-    const editorPath = path.join(engineDirectory, 'features.tsx');
-    writeFileSync(editorPath, trace + rewriteImports(editor, { './features-history': historyPath }));
-    const entry = path.join(engineDirectory, 'App.tsx');
-    writeFileSync(entry, rewriteImports(readFileSync(path.join(directory, 'features-write-ui-app.tsx'), 'utf8'), { './features': editorPath }));
+    writeFileSync(historyPath, trace + history);
+    const editorPath = path.join(appDir, 'features.tsx');
+    writeFileSync(editorPath, trace + editor);
+    const entry = path.join(appDir, 'App.tsx');
+    writeFileSync(entry, readFileSync(path.join(directory, 'features-write-ui-app.tsx'), 'utf8'));
     const config = JSON.parse(readFileSync(path.join(fixtureDirectory, 'nsh.json'), 'utf8'));
-    config.theme = path.resolve(fixtureDirectory, config.theme);
-    writeFileSync(path.join(engineDirectory, 'nsh.json'), JSON.stringify(config));
-    const engineTest = path.join(engineDirectory, 'features-engine.test.tsx');
+    config.theme = path.join(appDir, 'theme.json');
+    writeFileSync(path.join(appDir, 'nsh.json'), JSON.stringify(config));
+    const engineTest = path.join(appDir, 'features-engine.test.tsx');
     writeFileSync(engineTest, [
       'import { expect, open, test } from "nsh/test";',
       'test("memory-only writes on the headless non-iOS surface", async () => {',
       `const app = await open(${JSON.stringify(entry)}, { platform: 'macos', storage: {}, network: {} });`,
       'try {', steps, '} finally { app.dispose(); }', '});',
     ].join('\n'));
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', engineTest, '--web-host', path.join(directory, 'features-memory-host.js')], { cwd: fixtureDirectory, encoding: 'utf8', timeout: 90_000 });
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', engineTest, '--web-host', path.join(directory, 'features-memory-host.js')], { cwd: appDir, encoding: 'utf8', timeout: 90_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
-  } finally { rmSync(engineDirectory, { recursive: true, force: true }); }
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
 }, 100_000);

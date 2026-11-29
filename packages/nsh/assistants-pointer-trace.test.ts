@@ -35,6 +35,7 @@ function harness(instrument: boolean) {
     nsh: { signal, cleanup() {}, effect: (work: () => void) => { effect = work; work(); }, Text: 'Text', View: 'View', PanResponder: { create: (handlers: Pan) => { pan = handlers; return { panHandlers: handlers }; } } },
     'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key },
     './tests/assistants-pointer/trace': trace,
+    './assistants-workspace': { assistantPanelShadow: () => 'none', assistantPanelStyle: () => ({ backgroundColor: '#ffffff' }) },
     './assistants-swipe-core': { createAssistantSwipe: (options: Parameters<typeof createAssistantSwipe>[0]) => createAssistantSwipe({ ...options, write: value => { writes.push(value); options.write(value); } }) },
   }, { If: 'If', jsx: () => ({}) });
   mod.AssistantSwipeRow(props);

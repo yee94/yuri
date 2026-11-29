@@ -17,7 +17,7 @@ it('executes production Swift binding state checks without UIKit, engine, device
     const binary = path.join(directory, 'checks');
     execFileSync('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', binding, path.join(here, 'BindingChecks.swift'), '-o', binary], { timeout: 110_000, encoding: 'utf8' });
     const output = execFileSync(binary, { timeout: 10_000, encoding: 'utf8' });
-    expect(output).toContain('12 native input metadata state checks passed');
+    expect(output).toContain('13 native input metadata state checks passed');
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 

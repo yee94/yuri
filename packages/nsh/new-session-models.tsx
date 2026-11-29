@@ -2,7 +2,7 @@ import { cleanup, computed, effect, locale, signal, Scroll, Text, token, untrack
 import { Button } from 'nsh/base';
 import { NativeSheetSearch } from './sheet-search';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
-import { contextLabel, modelCapabilities, modelKey, modelLabel, modelMatches, modelRefs, modelVariants, pickerLists, pickerModels, pickerPreferences, resolvedVariant, sameModel, type ModelRef, type PickerModel } from './chat-models-helpers';
+import { contextLabel, modelCapabilities, modelKey, modelLabel, modelMatches, modelRefs, modelVariants, pickerLists, pickerModels, pickerPreferences, rankedPickerGroups, resolvedVariant, sameModel, type ModelRef, type PickerModel } from './chat-models-helpers';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { NativeProviderLogo } from './provider-logo';
@@ -37,10 +37,7 @@ export function NativeNewSessionModels(props: { owner: Pick<NativeNewSessionOwne
   const entries = computed(() => props.mode === 'model' && catalog.resolved() ? pickerModels(catalog.providers(), catalog.preferences()) : []);
   const favorites = computed(() => pickerLists(entries(), catalog.preferences(), selected()).favorites.filter(entry => modelMatches(entry, search())));
   const recents = computed(() => pickerLists(entries(), catalog.preferences(), selected()).recents.filter(entry => modelMatches(entry, search())));
-  const groups = computed(() => {
-    const matching = entries().filter(entry => modelMatches(entry, search()));
-    return [...new Set(matching.map(entry => entry.providerID))].map(providerID => ({ providerID, name: text(matching.find(entry => entry.providerID === providerID)!.provider.name) || providerID, entries: matching.filter(entry => entry.providerID === providerID) }));
-  });
+  const groups = computed(() => rankedPickerGroups(entries(), search(), catalog.preferences(), selected()).map(group => ({ providerID: group.providerID, name: text(group.provider.name) || group.providerID, entries: group.entries })));
   const agents = computed(() => catalog.agents().filter(agent => `${text(agent.name)} ${text(agent.displayName)} ${text(agent.description)}`.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase())));
   const favorite = (entry: ModelRef) => modelRefs(catalog.preferences().favoriteModels).some(ref => sameModel(ref, entry));
   const resolveVariant = (entry: PickerModel, clickRemembered = false) => resolvedVariant(entry, selected(), catalog.preferences(), clickRemembered, text(catalog.preferences().defaultVariant));

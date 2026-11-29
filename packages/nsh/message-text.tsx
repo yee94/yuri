@@ -22,12 +22,13 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
 
 /** Keeps the cheap native Markdown path when there are no reference decorations. */
 export function NativeMessageText(props: TextViewProps & { referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void }) {
+  const options = () => ({ math: true, ...props.options });
   const document = computed(() => {
     const source = props.markdown ?? '';
     if (!props.referenceContext || !buildMessageReferenceParts(source, props.referenceContext)) return undefined;
-    return decorateNativeMessageDocument(TextView.parse(source, props.options), props.referenceContext);
+    return decorateNativeMessageDocument(TextView.parse(source, options()), props.referenceContext);
   });
-  return <TextView {...props} class={props.class} style={props.style} styles={props.styles} classes={props.classes}
+  return <TextView {...props} options={options()} class={props.class} style={props.style} styles={props.styles} classes={props.classes}
     renderImage={props.renderImage} selectable={props.selectable} links={props.links}
     markdown={document() ? undefined : props.markdown} document={document() ?? props.document}
     renderCustom={node => node.name === nativeReferenceNode

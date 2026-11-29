@@ -6,8 +6,11 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { nativeLayoutDensity, nativeSheetSpacing } from './native-density';
 import { createSheetPresentation, systemSheetContentStyle } from './sheet-presentation';
+import { OUTER_HEADER_EXPANDED } from './outer-header-core';
 import { worktreeFormLayout } from './projects-presentation';
 import { nativeTypographyStyle } from './appearance-core';
+
+const outerHeaderOverlap = { marginTop: -OUTER_HEADER_EXPANDED };
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -64,8 +67,8 @@ describe('real Settings outer Scroll density props', () => {
       }
       if (node.props.ref && file !== 'settings-collections') expect(node.props.ref).toBe(scroll);
     }
-    const node = render(opening('settings.tsx', 'Scroll', 'contentClass='), { nativeDensity: () => density, props: { bottomInset: 29 } });
-    expect((node.props.contentStyle as { paddingTop: number }).paddingTop).toBe(16);
+    const node = render(opening('settings.tsx', 'Scroll', 'contentClass='), { nativeDensity: () => density, props: { bottomInset: 29 }, outerHeaderOverlap, headerCollapse: { onScroll: vi.fn() }, OUTER_HEADER_EXPANDED });
+    expect((node.props.contentStyle as { paddingTop: number }).paddingTop).toBe(16 + OUTER_HEADER_EXPANDED);
     expect((node.props.contentStyle as { paddingBottom: number }).paddingBottom).toBe(29 + 40);
   });
 

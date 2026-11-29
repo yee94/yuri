@@ -194,10 +194,10 @@ export function NativeAppearanceSync() {
 }
 
 /** Pass as `style={nativeChatTextStyle('markdown')}`; NSH tracks the signal read. */
-export function nativeChatTextStyle(role: SemanticTypographyKey | 'user' | 'assistant' | 'composer' = 'markdown'): TextStyle {
+export function nativeChatTextStyle(role: SemanticTypographyKey | 'user' | 'assistant' | 'composer' = 'markdown'): Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } {
   const value = nativeAppearance.current();
   const semantic = role === 'user' || role === 'assistant' || role === 'composer' ? 'markdown' : role;
-  const style: TextStyle = nativeTypographyStyle(value, semantic);
+  const style: Omit<TextStyle, 'fontSize' | 'lineHeight'> & { fontSize: number; lineHeight?: number } = nativeTypographyStyle(value, semantic);
   if (role === 'assistant' && value) style.fontFamily = value.assistantFontFamilies[colorScheme()];
   // mobile.css's iOS input zoom floor wins over semantic percentages for composer input.
   if (role === 'composer') { style.fontSize = 16; style.lineHeight = 24; }

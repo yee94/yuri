@@ -1,6 +1,6 @@
 import { colorScheme, computed, Image, platform, signal, Text, token, View, windowSize, type JSX } from 'nsh';
-import pattern from '../ui/src/assets/assistant-wallpaper/telegram-pattern.svg';
-import { nativeAgentPaletteTokens } from './appearance';
+import pattern from './assets/assistant-wallpaper/telegram-pattern.svg';
+import { nativeAgentPaletteTokens, nativeChatTextStyle } from './appearance';
 import { assistantPanelColor } from './assistants-presentation';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { t } from './i18n';
@@ -37,10 +37,13 @@ export function AssistantIdentity(props: { bot: Row; active: boolean; onPress: (
   </View>;
 }
 
-export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: boolean; bot: Row; active: boolean; children?: JSX.Element }) {
+export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: boolean; bot: Row; active: boolean; queued?: boolean; children?: JSX.Element }) {
   return <If when={props.enabled} else={props.children}><View class="flex-row items-end gap-3" style={{ paddingHorizontal: 8 }}>
     <If when={!props.outgoing}><View style={{ width: 32, flexShrink: 0 }}><AssistantAvatar bot={props.bot} size={32} active={props.active} /></View></If>
-    <View class="flex-1 min-w-0" style={props.outgoing ? { marginLeft: 44 } : undefined}>{props.children}</View>
+    <View class="flex-1 min-w-0" style={props.outgoing ? { marginLeft: 44 } : undefined}>
+      {props.children}
+      <If when={props.outgoing && props.queued === true}><Text testID="assistant-contact-queued" class="self-end px-1 pt-0.5 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.queuedMessage.title')}</Text></If>
+    </View>
   </View></If>;
 }
 

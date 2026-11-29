@@ -66,7 +66,12 @@ it('uses only the existing global source callback, cheap-gates token traffic and
   const state = read('state.ts'), rootSource = read('notification-root.tsx'), pure = read('notification-root-core.ts');
   expect(state).toContain('export function observeRuntime(onChange: () => void, onEvent?:');
   expect(state).toContain('if (onEvent && !switching)');
-  expect(state).toContain("if (!event || !runtimeReady() || lifecycle() !== 'active') return");
+  expect(state).toContain([
+    "host.on('runtime.event', payload => {",
+    "    if (!runtimeReady() || switching || lifecycle() !== 'active' || !acceptsRootStream(payload, app.runtimeScope())) return;",
+    '    const event = runtimeEventFrom(payload);',
+    '    if (!event) return;',
+  ].join('\n'));
   expect(state).toContain('attentionSource.accept(key, event)'); expect(state).toContain('const changed = catalogDomains(event)');
   expect(state.slice(state.indexOf('export function createChat'))).not.toContain('notification.');
   expect(rootSource).not.toMatch(/host\.on\(['"]runtime\.event|setInterval|setTimeout|runtime\.stream/);

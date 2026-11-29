@@ -30,6 +30,8 @@ const emit = (type: string, body: Record<string, unknown>, key = 'chat') => {
 const flush = async () => { for (let count = 0; count < 40; count++) await Promise.resolve(); };
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 const target = { kind: 'session' as const, id: 's', title: 'Session', directory: '/repo' };
+const fixtureScope = { hostID: 'one', lease: 'one-lease' };
+const bindGlobalFixture = (expectedHost = fixtureScope) => captureIssuedStream(harness.call, { key: 'global', expectedHost });
 let handle: (path: string, method: string, body: unknown) => unknown;
 beforeEach(() => {
   vi.resetModules(); vi.useFakeTimers(); harness.lifecycle = 'active'; harness.locale = 'en-US';
@@ -51,7 +53,7 @@ beforeEach(() => {
   };
   harness.call.mockReset().mockImplementation(async (name, input) => {
     if (name === 'runtime.stream') captureIssuedStream(harness.call, input);
-    if (name === 'connection.list') return { connections: [{ id: 'one', url: 'https://host.example', label: 'Host', lastUsedAt: 0 }], selected: 'one', runtimeScope: { hostID: 'one', lease: 'one-lease' } };
+    if (name === 'connection.list') return { connections: [{ id: 'one', url: 'https://host.example', label: 'Host', lastUsedAt: 0 }], selected: 'one', runtimeScope: fixtureScope };
     if (name === 'runtime.request') return { status: 200, body: await handle(input.path, input.method, input.body) };
     return true;
   });
@@ -274,6 +276,7 @@ describe('production contact attachment pipeline', () => {
 });
 
 describe('root Projects attention observer', () => {
+  beforeEach(() => bindGlobalFixture());
   it('1000-session root: 50 token events and draft events do zero identity lookups, index scans or requests', async () => {
     const state = await import('./state'); await state.loadConnections();
     const attention = await import('./projects-attention');
@@ -325,6 +328,7 @@ describe('root Projects attention observer', () => {
     emit('session.execution.failed', { sessionID: 's' }, 'global'); expect(projectsAttention.snapshot(old).unseenBySession).toEqual({ s: 1 });
     harness.call.mockImplementation(async name => name === 'connection.list' ? { connections: [{ id: 'two', url: 'https://other.example' }], selected: 'two', runtimeScope: { hostID: 'two', lease: 'two-lease' } } : true);
     await state.loadConnections(); harness.effects.forEach(work => work());
+    bindGlobalFixture({ hostID: 'two', lease: 'two-lease' });
     const next = JSON.stringify([state.epoch(), state.app.connection()?.id]);
     expect(projectsAttention.snapshot(old).unseenBySession).toEqual({}); expect(projectsAttention.snapshot(next).unseenBySession).toEqual({});
     expect(projectsAttention.retainedScopeCount()).toBe(2); off(); expect(projectsAttention.retainedScopeCount()).toBe(1);
@@ -946,16 +950,16 @@ describe('native chat authority and lifecycle', () => {
     const late = deferred<unknown>(), healthy = handle;
     handle = (path, method, body) => path === '/api/yuri/session-index' ? late.promise : healthy(path, method, body);
     const oldRead = state.refresh();
-    for (const listener of harness.listeners.get('runtime.disconnected') ?? []) listener({ key: 'global' });
+    for (const listener of harness.listeners.get('runtime.disconnected') ?? []) listener(issuedStream(harness.call, 'global'));
     expect(state.app.online()).toBe(false);
     late.resolve({ available: true, directories: [] }); await oldRead;
     expect(state.app.online()).toBe(false);
     await state.refresh(); expect(state.app.online()).toBe(false);
     handle = () => { throw new Error('offline'); };
-    for (const listener of harness.listeners.get('runtime.event') ?? []) listener({ type: 'reconnected', key: 'global' });
+    emit('server.connected', {}, 'global');
     await flush(); expect(state.app.online()).toBe(false);
     handle = healthy;
-    for (const listener of harness.listeners.get('runtime.event') ?? []) listener({ type: 'reconnected', key: 'global' });
+    emit('server.connected', {}, 'global');
     expect(state.app.online()).toBe(false);
     await flush(); expect(state.app.online()).toBe(true);
     harness.disposers[0]!();
@@ -1207,6 +1211,7 @@ describe('native chat authority and lifecycle', () => {
   });
   it('catalog tips fetch only their owning domain; token events never fetch catalogs', async () => {
     const state = await import('./state'); await state.loadConnections(); state.observeRuntime(() => { void state.refresh(); });
+    bindGlobalFixture();
     await flush(); expect(requests()).toEqual([expect.objectContaining({ path: '/api/debug/location', method: 'GET' })]); harness.call.mockClear();
     for (let count = 0; count < 100; count++) emit('message.updated', { sessionID: 's' }, 'global');
     await vi.advanceTimersByTimeAsync(120); expect(requests()).toHaveLength(0);
@@ -1241,5 +1246,39 @@ describe('native chat authority and lifecycle', () => {
     const posts = requests().filter(input => input.path.includes('/prompt?'));
     expect(posts).toHaveLength(2); expect(posts[0].body).toEqual(posts[1].body); expect(posts[1].body.id).toBe(pending.id);
     expect(chat.attachments()[0]?.name).toBe('changed.png');
+  });
+  it('tracks initial connectionsReady hydration, relayAuthFailed, everConnectedForHost, and disconnectConnection', async () => {
+    const state = await import('./state');
+    expect(state.app.connectionsReady()).toBe(false);
+    expect(state.app.authExpired()).toBe(false);
+    expect(state.app.relayAuthFailed()).toBe(false);
+    expect(state.app.everConnectedForHost()).toBe(false);
+    await state.loadConnections();
+    expect(state.app.connectionsReady()).toBe(true);
+    state.runtimeLifecycle(); await flush();
+    expect(state.app.online()).toBe(true);
+    expect(state.app.everConnectedForHost()).toBe(true);
+    for (const listener of harness.listeners.get('runtime.disconnected') ?? []) listener({ ...issuedStream(harness.call, 'global'), reason: 'relay_auth' });
+    expect(state.app.relayAuthFailed()).toBe(true);
+    expect(state.app.authExpired()).toBe(false);
+    emit('server.connected', {}, 'global');
+    await flush();
+    expect(state.app.relayAuthFailed()).toBe(false);
+    for (const listener of harness.listeners.get('runtime.disconnected') ?? []) listener({ ...issuedStream(harness.call, 'global'), reason: 'unauthorized' });
+    expect(state.app.authExpired()).toBe(true);
+    expect(state.app.online()).toBe(false);
+    emit('server.connected', {}, 'global');
+    await flush();
+    expect(state.app.authExpired()).toBe(false);
+
+    harness.call.mockImplementationOnce(async (name) => {
+      if (name === 'connection.disconnect') return { connections: [{ id: 'one', url: 'https://host.example', label: 'Host', lastUsedAt: 100 }], selected: null, runtimeScope: null };
+      throw new Error('unexpected call ' + name);
+    });
+    await state.disconnectConnection();
+    expect(state.app.connection()).toBeNull();
+    expect(state.app.connections()).toHaveLength(1);
+    expect(state.app.everConnectedForHost()).toBe(false);
+    expect(state.app.online()).toBe(false);
   });
 });

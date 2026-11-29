@@ -22,7 +22,10 @@ function application() {
   for (const statement of syntax.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
     const module: Record<string, unknown> = {};
     const bindings = statement.importClause?.namedBindings;
-    if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) if (!element.isTypeOnly) module[element.propertyName?.text ?? element.name.text] = unexpected;
+    if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) if (!element.isTypeOnly) {
+      const name = element.propertyName?.text ?? element.name.text;
+      module[name] = () => { throw new Error(`Unexpected application fixture dependency: ${statement.moduleSpecifier.getText(syntax)}.${name}`); };
+    }
     modules[statement.moduleSpecifier.text] = module;
   }
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set(next: T) { value = next; } }); };
@@ -42,6 +45,7 @@ function application() {
   modules['./page-operations'] = { createPageOperations: (active: () => boolean) => ({ operation: () => active() ? operation : null }) };
   modules['./features-bot-defaults'].createBotCreationContext = () => ({ snapshot: () => undefined });
   modules['./setup-tour-progress'] = { createSetupTourProgress };
+  modules['./mobile-welcome'].createWelcomeUiController = () => ({});
   modules['./history-import'] = { ...modules['./history-import'], createNativeHistoryImport: (input: { directory?: string; operation: typeof operation }) => createHistoryImport({ ...input, current: input.operation.current, send: input.operation.request }) };
   modules['./setup-tour'] = { ...modules['./setup-tour'], createNativeSetupTour: (input: { step?: SetupTourStep; directory?: string; historyImport: ReturnType<typeof createHistoryImport>; onMove: (step: SetupTourStep) => void; onClose: () => void }) => createSetupTour({ ...input, current: operation.current, send: operation.request }) };
   const exports: Record<string, unknown> = {};

@@ -54,8 +54,10 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const state = settingsOperationLifetime(props.operationToken === undefined ? captureHostOperation() : props.operationToken, pageActive), data = signal<Row>({}), changes = signal<Row>({});
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
+const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
   const prompt = signal(''), initialPrompt = signal('');
+  const behaviorReadback = signal<Row | null>(null);
+  const fieldsDisabled = () => state.busy() || behaviorReadback() !== null;
   const pageFields = settingsBasicFields(props.page);
    const isLocalPage = ['instances', 'assistants', 'summary-ai'].includes(props.page);
   const supported = isLocalPage || !!pageFields.length;
@@ -110,7 +112,12 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     });
     return recognitionCleanup;
   }
-  function update(key: string, value: unknown) { const operation = state.operation(); if (!operation?.current()) return; if (voice) { voice.update(key, value); return; } data.set({ ...data(), [key]: value }); changes.set({ ...changes(), [key]: value }); }
+  function update(key: string, value: unknown) { const operation = state.operation(); if (!operation?.current() || behaviorReadback()) return; if (voice) { voice.update(key, value); return; } data.set({ ...data(), [key]: value }); changes.set({ ...changes(), [key]: value }); }
+  async function readBehaviorPrompt(operation: SettingsOperation) {
+    const document = settingsObject(await operation.request('/api/behavior/agents-md'));
+    if (typeof document.content !== 'string') throw new Error(t('settings.behavior.page.toast.saveFailed'));
+    return document.content;
+  }
   async function load(captured = state.operation()) {
     await state.perform(async operation => {
       if (voice) { await voice.load(); return; }
@@ -121,9 +128,12 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
         if (!operation.current()) return;
         data.set({ ...Object.fromEntries(pageFields.filter(field => field.kind !== 'secret').map(field => field.key).filter(key => key in result).map(key => [key, result[key]])), ...changes() });
         if (props.page === 'behavior') {
-          const document = settingsObject(await operation.request('/api/behavior/agents-md'));
+          const content = await readBehaviorPrompt(operation);
           if (!operation.current()) return;
-          if (prompt() === initialPrompt()) prompt.set(text(document.content)); initialPrompt.set(text(document.content));
+          if (!('globalBehaviorPrompt' in changes())) {
+            if (prompt() === initialPrompt()) prompt.set(content);
+            initialPrompt.set(content);
+          }
         }
       }
       if (operation.current()) state.ready.set(true);
@@ -193,9 +203,34 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     }, captured);
     return captured.current() ? receipt : null;
   }
+  async function confirmBehavior(expected: Row, operation: SettingsOperation) {
+    let settings: Row;
+    let content: string | undefined;
+    try {
+      settings = settingsObject(await operation.request('/api/config/settings'));
+      if (Object.entries(expected).some(([key, value]) => settings[key] !== value)) throw new Error();
+      if ('globalBehaviorPrompt' in expected) {
+        content = await readBehaviorPrompt(operation);
+        if (content !== expected.globalBehaviorPrompt) throw new Error();
+      }
+    } catch {
+      throw new Error(t('settings.behavior.page.toast.saveFailed'));
+    }
+    if (!operation.current()) return;
+    if (content !== undefined) {
+      prompt.set(content);
+      initialPrompt.set(content);
+    }
+    data.set(Object.fromEntries(pageFields.filter(field => field.key in settings).map(field => [field.key, settings[field.key]])));
+    behaviorReadback.set(null);
+    changes.set({});
+    state.notice.set(t('settings.behavior.page.toast.saved'));
+  }
   async function save() {
     if (voice) { await confirmVoice('tts'); return; }
     await state.perform(async operation => {
+      const expected = behaviorReadback();
+      if (expected) { await confirmBehavior(expected, operation); return; }
       const snapshot = { ...changes() };
       for (const field of pageFields) if (field.kind === 'number' && field.key in snapshot) {
         const value = Number(snapshot[field.key]);
@@ -203,6 +238,10 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
         snapshot[field.key] = field.max ? Math.round(value) : value;
       }
       if (pageFields.some(field => field.local && field.key in snapshot)) throw new Error(t('settings.view.unavailable.description'));
+      // The Host setting sanitizer omits custom instructions over this limit.
+      if (props.page === 'behavior' && typeof snapshot.responseStyleCustomInstructions === 'string' && snapshot.responseStyleCustomInstructions.length > 200_000) {
+        throw new Error(t('settings.behavior.page.toast.saveFailed'));
+      }
       if (props.page === 'behavior' && prompt() !== initialPrompt()) {
         const content = prompt() && !prompt().endsWith('\n') ? prompt() + '\n' : prompt();
         await operation.transaction('/api/behavior/agents-md', 'PUT', { content });
@@ -211,11 +250,17 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
         changes.set({ ...changes(), globalBehaviorPrompt: content });
         snapshot.globalBehaviorPrompt = content;
       }
-      if (Object.keys(snapshot).length) await operation.transaction(props.page === 'voice' ? '/api/voice/settings' : '/api/config/settings', 'PUT', snapshot);
+      if (Object.keys(snapshot).length) await operation.transaction('/api/config/settings', 'PUT', snapshot);
       if (!operation.current()) return;
+      if (props.page === 'behavior') {
+        if (!Object.keys(snapshot).length) return;
+        behaviorReadback.set(snapshot);
+        await confirmBehavior(snapshot, operation);
+        return;
+      }
       for (const field of pageFields) if (field.kind === 'secret') data.set({ ...data(), [field.key]: '' });
       changes.set({}); initialPrompt.set(prompt());
-      state.notice.set(t(props.page === 'behavior' ? 'settings.behavior.page.toast.saved' : 'filesView.editor.saved'));
+      state.notice.set(t('filesView.editor.saved'));
     });
   }
   return <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
@@ -231,14 +276,14 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
          <Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(async operation => { const choice = await AlertDialog.show({ title: t('mobile.instances.confirmDeleteAria', { label: connection().label }), actions: [{ id: 'cancel', label: t('mobile.instances.cancelEdit'), role: 'cancel' }, { label: t('mobile.instances.delete'), role: 'destructive', id: 'delete' }] }); if (choice.action !== 'delete' || !operation.current()) return; await native('connection.remove', { id: connection().id }); if (operation.current()) await loadConnections(); }); }}><Text class="text-destructive">{t('mobile.instances.delete')}</Text></Button></View>}</Each></SettingsGroup>
     </If>
     <If when={props.page === 'assistants'}><Button class={settingsAction} onPress={() => props.onAssistants?.()}><Text class="text-foreground">{t('mobile.tabs.assistant')}</Text></Button></If>
-    <If when={props.page === 'behavior' && state.ready()}><SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={node => { void navigation.reveal(node); }}><SettingsGroup title={t('settings.behavior.page.section.systemPrompt')}><SettingsInput testID="settings-behavior-prompt" title={t('settings.behavior.page.section.systemPrompt')} multiline value={prompt()} disabled={state.busy()} onChange={next => prompt.set(next)} /></SettingsGroup></SettingsTarget></If>
+    <If when={props.page === 'behavior' && state.ready()}><SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={node => { void navigation.reveal(node); }}><SettingsGroup title={t('settings.behavior.page.section.systemPrompt')}><SettingsInput testID="settings-behavior-prompt" title={t('settings.behavior.page.section.systemPrompt')} multiline value={prompt()} disabled={fieldsDisabled()} onChange={next => { if (!fieldsDisabled()) prompt.set(next); }} /></SettingsGroup></SettingsTarget></If>
     <If when={state.ready() && pageFields.length > 0}>
       <SettingsGroup title={t('settings.view.home.title')}><Each of={pageFields.filter(field => !field.managed)}>{field => <SettingsTarget id={settingsBasicTarget(props.page, field())} target={props.target} onReveal={node => { void navigation.reveal(node); }}>
         <If when={field().local}><Text class="text-sm text-foreground">{t(field().title)}</Text><Text class="text-xs text-muted-foreground">{t('settings.view.unavailable.description')}</Text></If>
         <If when={!field().local}>
-        <If when={field().kind === 'boolean'}><SettingsToggle title={t(field().title)} value={data()[field().key] === true} disabled={state.busy()} onChange={next => update(field().key, next)} /></If>
-        <If when={field().kind !== 'boolean' && !field().options}><SettingsInput testID={`settings-basics-${field().key}`} title={t(field().title)} value={data()[field().key] === undefined ? '' : String(data()[field().key])} multiline={field().kind === 'multiline'} masked={field().kind === 'secret'} disabled={state.busy()} onChange={next => update(field().key, next)} /></If>
-        <If when={!!field().options}><SettingsChoice title={t(field().title)} value={text(data()[field().key])} disabled={state.busy()} items={(field().options || []).map(value => ({ value, title: optionTitle(field().key, value) }))} onChange={next => update(field().key, next)} /></If>
+        <If when={field().kind === 'boolean'}><SettingsToggle title={t(field().title)} value={data()[field().key] === true} disabled={fieldsDisabled()} onChange={next => update(field().key, next)} /></If>
+        <If when={field().kind !== 'boolean' && !field().options}><SettingsInput testID={`settings-basics-${field().key}`} title={t(field().title)} value={data()[field().key] === undefined ? '' : String(data()[field().key])} multiline={field().kind === 'multiline'} masked={field().kind === 'secret'} disabled={fieldsDisabled()} onChange={next => update(field().key, next)} /></If>
+        <If when={!!field().options}><SettingsChoice title={t(field().title)} value={text(data()[field().key])} disabled={fieldsDisabled()} items={(field().options || []).map(value => ({ value, title: optionTitle(field().key, value) }))} onChange={next => update(field().key, next)} /></If>
         </If>
       </SettingsTarget>}</Each></SettingsGroup>
       <If when={props.page === 'voice' && ((data().sttProvider ?? speechDefaults.sttProvider) === 'local' || (data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.sttLocalModel' || props.target === 'voice.localTtsVoiceId')}><SettingsVoiceModels stt={(data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'} tts={(data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.localTtsVoiceId'} selectedModel={text(data().sttLocalModel) || speechDefaults.sttLocalModel} voice={typeof data().localTtsVoiceId === 'number' ? data().localTtsVoiceId as number : speechDefaults.localTtsVoiceId} disabled={state.busy()} active={props.active} current={state.current} target={props.target} onReveal={node => { void navigation.reveal(node); }} onSelect={value => update('sttLocalModel', value)} onVoice={value => update('localTtsVoiceId', value)} /></If>
@@ -248,7 +293,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
         const current = () => !!operation?.scope && operation.current() && voiceCurrent();
         return <SettingsVoiceTests tts asr active={props.active === true} current={current} disabled={state.busy() || !recognitionReady()} dirty={Object.keys(changes()).length > 0} draftRevision={voiceRevision()} confirm={kind => confirmVoice(kind, operation)} asrAdapter={adapter} call={testerCall(operation)} />;
       }}</Each></If>
-      <Button testID="settings-basics-save" class={settingsAction} disabled={state.busy()} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
+      <Button testID={behaviorReadback() ? 'settings-behavior-retry' : 'settings-basics-save'} class={settingsAction} disabled={state.busy()} onPress={() => { void save(); }}><Text class="text-foreground">{t(behaviorReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}</Text></Button>
     </If>
     <If when={!supported}><SettingsGroup title={t('settings.view.unavailable.title')}><Text class="text-muted-foreground">{t('settings.view.unavailable.description')}</Text></SettingsGroup></If>
   </Scroll>;

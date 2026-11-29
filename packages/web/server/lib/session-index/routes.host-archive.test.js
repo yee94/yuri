@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionMetadataStore } from '../session-metadata/session-metadata-store.js';
 import { createSessionArchiveService } from '../session-metadata/session-archive.js';
+import { createGlobalMessageStreamHub } from '../event-stream/global-hub.js';
 import { createSessionIndexService } from './service.js';
 import { registerSessionIndexRoutes } from './routes.js';
 import { applySessionIndexEvent } from './event-ingest.js';
@@ -46,6 +47,167 @@ const response = () => ({
 });
 
 describe('session-index routes + Host archive (production path)', () => {
+  it('recovers out-of-window user activity into the bounded snapshot, with or without a true archive', async () => {
+    const dataDir = makeDir();
+    const dbPath = path.join(dataDir, 'index.sqlite');
+    let now = 100;
+    const openIndex = () => createSessionIndexService({ dbPath, now: () => now });
+    let index = openIndex();
+    const sessions = new Map();
+    const recordReader = vi.fn(async (id) => sessions.get(id));
+    const recordWriter = vi.fn(async (id, metadata) => {
+      sessions.set(id, { ...sessions.get(id), metadata });
+    });
+    const store = createSessionMetadataStore({ dataDir, recordReader, recordWriter });
+    const broadcast = vi.fn();
+    const onIndexChanged = vi.fn();
+    const fetchUpstreamSession = vi.fn(({ sessionID }) => recordReader(sessionID));
+    const archive = createSessionArchiveService({
+      sessionMetadataStore: store, sessionIndexService: index, fetchUpstreamSession,
+      broadcastSessionEvent: broadcast, onIndexChanged,
+    });
+    const msg = { type: 'message.updated', properties: { info: { role: 'user', id: 'msg-new',
+      sessionID: 'old-active', time: { created: 105 } } } };
+    const inbox = { type: 'session.inbox.enqueued', created: 130, location: { directory: '/repo' }, data: {
+      sessionID: 'old-archived', inboxID: 'inbox-new', item: { type: 'user' },
+    } };
+    const frames = [{ directory: '/repo', payload: msg }, { directory: '/repo', payload: msg }, inbox];
+    const hub = createGlobalMessageStreamHub({
+      buildOpenCodeUrl: (resource) => `http://fixture.test${resource}`,
+      getOpenCodeAuthHeaders: () => ({}),
+      getRuntimeIdentity: () => ({ runtimeKey: index.getRuntimeKey() }),
+      fetchImpl: async () => new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')),
+    });
+    const unsubscribe = hub.subscribeEvent((event) => {
+      const changed = applySessionIndexEvent(index, event, 900, {
+        onUserActivity: (activity) => archive.observeUserActivity({
+          ...activity, isCurrent: () => event.runtimeIdentity?.runtimeKey === index.getRuntimeKey(),
+        }),
+      });
+      if (changed) onIndexChanged();
+    });
+    try {
+      await store.load();
+      const session = (id, updated) => ({ id, title: id, directory: '/repo', time: { created: 1, updated } });
+      index.replaceDirectory({ directory: '/repo',
+        sessions: Array.from({ length: 20 }, (_, n) => session(`new-${n}`, 20 + n)) });
+      sessions.set('old-active', session('old-active', 2));
+      sessions.set('old-archived', { ...session('old-archived', 3), time: { created: 1, updated: 3, archived: 110 } });
+      index.setSettled('old-active');
+      now = 150;
+      index.setSettled('old-archived'); // A task action newer than the message must survive the archive restore.
+      expect(index.findBySessionId('old-active')).toBeNull();
+      expect(index.findBySessionId('old-archived')).toBeNull();
+
+      hub.start();
+      await vi.waitFor(() => expect(onIndexChanged).toHaveBeenCalledTimes(2));
+      unsubscribe();
+      hub.stop();
+      expect(fetchUpstreamSession).toHaveBeenCalledTimes(2);
+      expect(recordWriter).toHaveBeenCalledExactlyOnceWith('old-archived',
+        { yuri: { archive: { archivedAt: 0 } } }, '/repo');
+      expect(broadcast).toHaveBeenCalledTimes(1);
+      const [event] = broadcast.mock.calls[0];
+      expect(event).toMatchObject({ type: 'session.updated', properties: { info: {
+        id: 'old-archived', time: { created: 1, updated: 3 }, metadata: { yuri: { archive: { archivedAt: 0 } } },
+      } } });
+      expect(event.properties.info.time).not.toHaveProperty('archived');
+
+      index.close();
+      index = openIndex();
+      const reopened = createSessionMetadataStore({ dataDir, recordReader, recordWriter });
+      expect((await reopened.getAll())['old-archived'].yuri.archive.archivedAt).toBe(0);
+      const { app, route } = registry();
+      registerSessionIndexRoutes(app, { sessionIndexService: index, getCommittedHostMetadata: () => reopened.getAll() });
+      const res = response();
+      await route('GET', '/api/yuri/session-index')({}, res);
+      const rows = res.body.directories[0].sessions;
+      expect(rows).toHaveLength(20);
+      expect(rows.slice(0, 2).map((row) => row.id)).toEqual(['old-archived', 'old-active']);
+      expect(rows[0].time).toEqual({ created: 1, updated: 3, settled: 150 });
+      expect(rows[1].time).toEqual({ created: 1, updated: 2 });
+    } finally {
+      unsubscribe();
+      hub.stop();
+      archive.stop();
+      index.close();
+    }
+  });
+
+  it('keeps true archives and out-of-window settles on stale evidence, rejected reads and failed writes', async () => {
+    const dataDir = makeDir();
+    const index = createSessionIndexService({ dbPath: path.join(dataDir, 'index.sqlite'), now: () => 125 });
+    const session = { id: 'old', directory: '/repo', time: { created: 1, updated: 2, archived: 100 } };
+    let upstream = session;
+    const recordReader = vi.fn(async () => upstream);
+    const recordWriter = vi.fn(async () => { throw new Error('fixture write failure'); });
+    const store = createSessionMetadataStore({ dataDir, recordReader, recordWriter });
+    const fetchUpstreamSession = vi.fn(async () => session);
+    const broadcast = vi.fn();
+    const onIndexChanged = vi.fn();
+    const archive = createSessionArchiveService({ sessionMetadataStore: store, sessionIndexService: index,
+      fetchUpstreamSession, broadcastSessionEvent: broadcast, onIndexChanged });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let isCurrent = true;
+    const emit = (payload, directory = '/repo') => applySessionIndexEvent(index, { directory, payload }, 999, {
+      onUserActivity: (activity) => archive.observeUserActivity({ ...activity, isCurrent: () => isCurrent }),
+    });
+    const message = (role, created) => ({ type: 'message.updated', properties: { info: {
+      id: 'msg', role, sessionID: 'old', time: { created },
+    } } });
+    const drain = () => new Promise((resolve) => setImmediate(resolve));
+    try {
+      await store.load();
+      index.setSettled('old');
+      emit(message('assistant', 200));
+      emit(message('user', undefined));
+      emit({ type: 'session.execution.failed', created: 200, data: { sessionID: 'old' } });
+      expect(fetchUpstreamSession).not.toHaveBeenCalled();
+
+      emit(message('user', 100));
+      await drain();
+      emit(message('user', 200), '/wrong');
+      await drain();
+      fetchUpstreamSession.mockResolvedValueOnce({ ...session, id: 'other' });
+      emit(message('user', 200));
+      await drain();
+      fetchUpstreamSession.mockRejectedValueOnce(new Error('fixture fetch failure'));
+      emit(message('user', 200));
+      await drain();
+      fetchUpstreamSession.mockImplementationOnce(async () => {
+        isCurrent = false;
+        return session;
+      });
+      emit(message('user', 200));
+      await drain();
+      isCurrent = true;
+      expect(recordReader).not.toHaveBeenCalled();
+
+      upstream = { ...session, metadata: { yuri: { archive: { archivedAt: 250 } } } };
+      emit(message('user', 200)); // The locked re-read sees an archive newer than the first GET.
+      await drain();
+      expect(recordReader).toHaveBeenCalledTimes(1);
+      expect(recordWriter).not.toHaveBeenCalled();
+      upstream = session;
+      recordReader.mockRejectedValueOnce(new Error('fixture commit read failure'));
+      emit(message('user', 200));
+      await drain();
+      expect(recordWriter).not.toHaveBeenCalled();
+      emit(message('user', 200));
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(3));
+      expect(recordWriter).toHaveBeenCalledTimes(1);
+      expect((await store.getAll()).old).toBeUndefined();
+      expect(onIndexChanged).not.toHaveBeenCalled();
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(index.findBySessionId('old')).toBeNull();
+      index.upsert({ ...session, time: { created: 1, updated: 150 } });
+      expect(index.snapshot().directories[0].sessions[0].time.settled).toBe(125);
+    } finally {
+      archive.stop();
+      index.close();
+    }
+  });
+
   it('keeps newly sent user activity ahead of older Host title metadata', async () => {
     const dataDir = makeDir();
     const store = createSessionMetadataStore({ dataDir });

@@ -1,6 +1,43 @@
 # Outer Settings — 实施与验证记录
 
-日期：2026-11-07。本记录只对 Settings 独占文件负责，不代表全部外层已完成，也不替代 PARITY 或全局验收文档。**当前以文末“main真实引擎红灯后的修复”为最新状态：修复已写入，真实引擎仍待main复验，不能宣称全部通过。前面的行号与46项引擎结果是第一轮快照，不能套到后续新增代码。**
+2026-11-29 的源码盘点与验证见下节。后续各节保留 2026-11-07 的实施记录；旧行号、结果和缺口不作为当前验收依据。
+
+## 当前手机设置盘点（2026-11-29）
+
+对照基准为同级 `yuri` 工作区：`packages/ui/src/apps/MobileApp.tsx` 给 `MobilePhoneShell` 注入 Capacitor 实例页，`mobile/settings/MobileSettingsTab.tsx` 以 `forceMobile` 和 `flowMobile` 挂载 `components/views/SettingsView.tsx`。`lib/settings/metadata.ts` 的手机白名单有 21 项，`SettingsView` 再按运行时过滤，未注入实例页的 hosted mobile 不显示 `instances`。以下以 Capacitor 手机入口及其实际渲染组件为准；不把桌面专属控件或未列入白名单的独立目录页计作手机缺口。NSH 对照 `settings.tsx`、各页面 owner 和现有应用路由。
+
+| 页面 | 当前 NSH 源码接线 | 差异或待验收 |
+| --- | --- | --- |
+| `instances` | `settings-basics.tsx` 与 `connection-editor.tsx`：选择、新增、删除、重命名与编辑 | Capacitor 实例页的导航与原生授权恢复、真实 Keychain 读写待验 |
+| `appearance` | `settings-preferences.tsx`：Host 外观、原生字体、设备字号/键位、兼容偏好及本地历史缓存清理 | PWA 和浏览器键盘字段仅影响对应 Host 客户端；NSH 用量上报未接。系统字号、字体加载及 UIKit 视觉待验 |
+| `chat` | `settings-preferences.tsx`：传输、Diff、Goal、消息显示/推理；设备偏好含子会话输入、折叠用户消息和草稿持久化 | 仍需逐项核对已打开会话的实际效果；Web 的桌面拼写检查入口并非当前手机设置项 |
+| `notifications` | `notification-settings.tsx`：系统权限入口、事件偏好、原生通知投递策略 | Web 模板/聚焦开关与原生策略有差异；真实 APNs 权限、投递和点击恢复待验 |
+| `sessions` | `settings-defaults.tsx`、`settings-sessions.tsx`、`settings-retention.tsx`：默认选择、CLI、浏览器 provider、Passkey、清理策略 | 清理实际执行仍被资格/回执门禁拦截；系统 Passkey 注册、CLI reload 和默认值实际新建会话待验 |
+| `archived-sessions` | `settings-archive.tsx`：分组、分页、预览、Host 恢复与身份核验 | Web 按项目归属投影，NSH 仍按目录分组；恢复后的父列表/首页同步与完整预览待验 |
+| `summary-ai` | `settings-defaults.tsx`：Provider 模型、两种提示词、重置与测试入口 | 真实模型测试、标题/提交摘要消费及原生表单交互待验 |
+| `projects` | `settings-projects.tsx`：基础身份、默认模型、actions 和 setup | 现有 Web `ProjectSettingsPanel` 提供 `WorkspacePathsSection` 和自定义图片，并且已不在该页挂载 actions/setup；NSH 页内目录编辑、图像链及显示范围未对齐 |
+| `git` | `settings-git.tsx`、`settings-github.tsx`、`settings-git-credentials.tsx`：身份、凭据与 GitHub 账户授权 | 真实设备 OAuth、凭据保存/撤销及跨 Host 隔离待验 |
+| `providers` | `settings-providers.tsx`：目录、连接入口、自定义创建/发现、模型调整、可见性及配置移除 | 既有自定义 Provider 的完整编辑、实际认证方式及 UIKit 模型详情待核验 |
+| `agents` | `settings-collections.tsx` 和 `settings-permissions.tsx`：集合编辑、模型、权限及已保存权限 | Web 分组权限编辑、内置覆盖边界、真实目录下的保存/重载待验 |
+| `assistants` | 设置入口接独立 `AssistantSettings`，含详情编辑路由 | 本次只核对入口，功能与平台验收归助手 owner |
+| `behavior` | `settings-basics.tsx`：全局 `AGENTS.md`、回复风格预设和自定义指令；本轮加入确认回读 | Web 的预设预览/独立自动保存、NSH 首条消息消费、离页后的待核对状态仍未签收 |
+| `commands` | `settings-collections.tsx`：模板、模型/Agent、配置与重命名/复制 | 内置命令与本地覆盖、作用域迁移、返回/取消保稿待验 |
+| `mcp` | `settings-collections.tsx`、`settings-mcp-import.tsx`、`settings-mcp-live.tsx`：编辑、JSON 导入、连接与 OAuth | 真实提供商 OAuth 回跳、异常状态及工具目录收敛待验 |
+| `plugins` | 现有集合编辑和 `settings-plugin-runtime.tsx` 的状态、检查、重载、更新 | 外部安装/重载、registry 展示及 GUI 插件权限与运行未签收 |
+| `magic-prompts` | `settings-magic-prompts.tsx`：分组、提示词、单项与批量重置 | 真实 Host 并发修改和 UIKit 长文、键盘及离页交互待验 |
+| `skills.installed` | 现有集合编辑、支持文件、内置只读与重命名/复制 | Web 已安装页的 Markdown 编辑/预览切换不同；支持文件 CRUD 与真实 Host 边界待验。独立 `skills.catalog` 不在手机白名单 |
+| `usage` | `settings-usage.tsx`：供应商、账户与模型族配额，顶部偏好和 Magpie 配置 | 真实 quota provider 的认证/额度刷新、倒计时和原生长列表待验 |
+| `voice` | `settings-basics.tsx` 与声音目录、模型、测试组件：真实 Host 配置、原生语音与模型管理 | Web ASR/TTS 分区、按 provider 展示和独立保存未完全对齐；实际播放、识别和权限待验 |
+| `about` | `settings-about.tsx`：三种版本、Host 更新、诊断及原生分享 | NSH 客户端更新没有签名渠道与安装生命周期；Host 更新重连和原生日志分享待验 |
+
+### 本轮落地：行为设置确认回读
+
+`SettingsBasics` 仍走现有 Host operation 和真实 `/api/behavior/agents-md`、`/api/config/settings`。规范化全局指令末尾换行；文件写入获确认后保留原有检查点，后续配置 PUT 失败只重试配置。配置 PUT 获确认后，按提交字段比较权威配置 GET；如果提交了全局指令，还要确认真实文件 GET 内容一致。回读失败或陈旧时保留原稿，不显示已保存，重试只读。待确认快照仅由当前页面 owner 持有；离页或杀进程没有持久待确认记录。
+
+- NSH macOS headless：`settings-outer.test.ts`、`settings-entrypoints.test.ts`、`settings-protocol.test.ts`、`settings-voice-confirm-production.test.ts` 共 61 项通过。行为用例先复现旧实现误报成功，再覆盖配置 409、配置与文件分别返回旧值、只读重试及返回重开。
+- 服务端：运行真实路由、设置 sanitizer/formatter 和持久化 owner，使用临时 HOME 的 `AGENTS.md` 和 settings JSON 写入，再创建新 reader 回读，覆盖清空及保留无关设置。`routes.test.js` 的设置/行为路由 5 项也通过。
+- NSH 包 TypeScript 检查、设置 UI audit、fixture Host 语法检查通过。
+- 没有使用模拟器、物理设备或已部署 Host/Relay；没有测试回复风格是否进入真实会话的首条消息。全 21 页均未在本轮签收设备/视觉验收。
 
 ## 边界与证据定义
 

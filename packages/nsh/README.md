@@ -6,10 +6,10 @@
 
 ## 工具链与构建
 
-需要 macOS、Xcode 26+、NSH **0.4.0** 的 macOS arm64 distribution。使用官方预编译包，保留 `bin` 与 `embed/ios/NativeShell.xcframework` 的相对结构。无需安装 NPM 运行时依赖，也无需为 TSX 编译安装 Rust。
+需要 macOS、Xcode 26+、NSH **0.7.2** 的 macOS arm64 distribution。使用同版本的官方预编译 CLI 和 iOS embed 包，保留 `bin` 与 `embed/ios/NativeShell.xcframework` 的相对结构。无需安装 NPM 运行时依赖，也无需为 TSX 编译安装 Rust。
 
 ```sh
-# nsh 在 PATH 中，或者显式指定可执行文件。
+# 默认先查找 .nsh/toolchain/v0.7.2/bin/nsh，再查找 PATH；也可以显式指定。
 export NSH_BIN="/path/to/nsh/bin/nsh"
 # 自定义 distribution 布局时指定，否则从 NSH_BIN 推导。
 export NSH_DIST="/path/to/nsh"

@@ -64,14 +64,17 @@ it('summary preference supplies the automatic default without replacing an expli
     'await app.press("id:reasoning-off");', 'expect(app.shows("text:EARLY TEXT")).toBe(false);',
   ]);
 }, 75_000);
-it('consecutive Skills retain their own nested disclosure and original three-name overflow summary', () => {
+it('consecutive Skills retain their nested disclosure and use the total in Chinese overflow summaries', () => {
   run([
     'await app.press("id:skills");', 'await app.waitFor("id:body-activity-a");',
     'await app.press("id:body-activity-a");', 'await app.waitFor("id:body-skill:skills:alpha");',
+    'await app.waitFor("text:alpha, beta, gamma and 1 more");',
     'expect(app.shows("id:tool-expand-alpha")).toBe(false);',
     'await app.press("id:body-skill:skills:alpha");', 'await app.waitFor("id:tool-expand-alpha");',
     'expect(app.shows("id:tool-expand-delta")).toBe(true);',
     'await app.press("id:body-skill:skills:alpha");', 'await app.waitUntil(() => !app.shows("id:tool-expand-alpha"));',
+    'await app.press("id:skills-language");', 'await app.waitFor("text:alpha, beta, gamma 等 4 个");',
+    'await app.press("id:skills-language");', 'await app.waitFor("text:alpha, beta, gamma 等 4 個");',
     'expect(app.shows("text:FINAL ANSWER")).toBe(true);',
   ]);
 }, 75_000);

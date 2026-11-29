@@ -4,11 +4,11 @@ import {
   Button,
   Input,
   NavPage,
-  Switch,
   TimeField,
   type SelectItem,
 } from "nsh/base";
 import { NativeSelect as Select } from './native-select';
+import { NativeSwitch as Switch } from './native-switch';
 import { NativeDatePicker as DatePicker } from './native-date-picker';
 import { language, t } from "./i18n";
 import { id, list, record, text, unwrap, type Row, type ChatTarget } from "./model";

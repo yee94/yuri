@@ -149,6 +149,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     nsh: { signal, cleanup: (work: () => void) => cleanups.push(work), effect, untracked, Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button', Input: 'Input', Select: 'Select', Switch: 'Switch', TextView: 'TextView', AlertDialog: {} },
     './native-select': { NativeSelect: 'NativeSelect' },
+    './native-switch': { NativeSwitch: 'Switch' },
     './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100) },
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './model': model, './runtime': fixture.runtime, './state': { captureHostRequest: () => fixture.runtime.bindRequest(runtimeScope()), captureHostOperation, epoch: generation, app: { connection, runtimeScope } },

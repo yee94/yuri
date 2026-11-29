@@ -30,6 +30,7 @@ export interface UsageWindow {
   valueLabel?: string | null;
   label?: string;
   accountName?: string;
+  pool?: string;
   disablePace?: boolean;
 }
 

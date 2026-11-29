@@ -222,12 +222,14 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
 });
 
 describe('Goal/Tasks synthetic Host contract (no NSH engine)', () => {
-  test('supplies native runtime authority and only the exact read-only diagnostic/import bootstrap seams', () => {
+  test('supplies native runtime authority and only the exact read-only camera/diagnostic/import bootstrap seams', () => {
     const host = createHost(), scope = host.call('connection.list').runtimeScope;
     expect(scope).toEqual({ hostID: host.call('connection.list').selected, lease: 'synthetic-goal-tasks-lease' });
     expect(host.call('native.diagnostics.status')).toEqual({ schemaVersion: 2, mode: 'event-recorder', enabled: false, recordingLease: null, eventCount: 0, maxEntries: 500, maxBytes: 262144 });
+    expect(host.call('camera.canScan')).toBe(false);
     expect(host.call('runtime.request', { path: '/api/yuri/history-import/jobs', method: 'GET', expectedHost: scope })).toEqual({ status: 200, body: [] });
     expect(() => host.call('native.diagnostics.status', { enabled: true })).toThrow('diagnostics status arguments');
+    expect(() => host.call('camera.canScan', { enabled: true })).toThrow('camera capability arguments');
     expect(() => host.call('runtime.request', { path: '/api/yuri/history-import/jobs', method: 'GET', expectedHost: { ...scope, lease: 'stale' } })).toThrow('history import read scope');
     expect(() => host.call('runtime.request', { path: '/api/yuri/history-import/jobs', method: 'POST', expectedHost: scope })).toThrow('write POST');
   });

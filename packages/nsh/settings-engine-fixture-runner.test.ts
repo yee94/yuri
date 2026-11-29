@@ -75,7 +75,7 @@ it.each([
       expect(code).toContain('platform: "macos", storage: {}, network: {}');
       expect(code).toContain('finally { app.dispose(); }'); expect(code).toContain('retained original business step');
       expect(code).toContain(path.join(directory, 'App.tsx'));
-      expect(readFileSync(path.join(directory, 'App.tsx'), 'utf8')).toBe(`import ${JSON.stringify(path.join(root, entry))};\n`);
+      expect(readFileSync(path.join(directory, 'App.tsx'), 'utf8')).toBe(`import ${JSON.stringify(`./${entry}`)};\n`);
       const config = JSON.parse(readFileSync(path.join(directory, 'nsh.json'), 'utf8'));
       expect(config.capabilities.host).toEqual(['connection.list', 'runtime.request', 'settings.fixture.scope', 'settings.fixture.scopeAudit', ...capabilities]);
       const hostPath = args[3]; expect(seen.has(hostPath)).toBe(false); seen.add(hostPath);

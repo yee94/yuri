@@ -42,7 +42,7 @@ const steps = [
   'await app.press("id:tool-expand-multi");',
   'await app.waitFor("text:FIRST_HISTORY");',
   'await app.press("id:changes-back");',
-  'await app.press("text:other.ts");',
+  'await app.press("id:native-changes-sheet >> text:other.ts");',
   'await app.waitFor("text:OTHER_HISTORY");',
   'expect(app.shows("text:FIRST_HISTORY")).toBe(false);',
   'await app.press("id:changes-open-preview");',

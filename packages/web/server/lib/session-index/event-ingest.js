@@ -25,6 +25,7 @@ const withDirectory = (session, directory) => {
  * @param {(sessionID: string) => void | Promise<void>} [options.onSessionDeleted]
  * @param {() => boolean} [options.isHostReady]
  *   When false, session lifecycle upserts are skipped until metadata is ready.
+ * @param {(activity: {sessionID: string, directory: string, createdAt: number}) => boolean} [options.onUserActivity]
  */
 export const applySessionIndexEvent = (service, event, observedAt = Date.now(), options = {}) => {
   if (!service || !event || typeof event !== 'object') return false;
@@ -111,19 +112,28 @@ export const applySessionIndexEvent = (service, event, observedAt = Date.now(), 
     return removed;
   }
 
-  if (baseType === 'message.updated' || payload.type === 'message.updated') {
+  if (baseType === 'message.updated' || baseType === 'session.inbox.enqueued') {
+    const data = payload.data ?? properties;
     const info = properties.info && typeof properties.info === 'object'
       ? properties.info
       : (payload.data?.info && typeof payload.data.info === 'object' ? payload.data.info : {});
-    if (info.role !== 'user' || typeof info.sessionID !== 'string') return false;
-    const activityAt = typeof info.time?.created === 'number' ? info.time.created : observedAt;
-    return service.touchActivity(info.sessionID, activityAt);
-  }
-
-  if (baseType === 'session.inbox.enqueued') {
-    const data = payload.data ?? properties;
-    if (data.item?.type !== 'user' || typeof data.sessionID !== 'string') return false;
-    return service.touchActivity(data.sessionID, data.item.time?.created ?? payload.created ?? observedAt);
+    const inbox = baseType === 'session.inbox.enqueued';
+    if (inbox ? data.item?.type !== 'user' : info.role !== 'user') return false;
+    const sessionID = inbox ? data.sessionID : info.sessionID;
+    if (typeof sessionID !== 'string' || !sessionID) return false;
+    const created = inbox ? data.item.time?.created ?? payload.created : info.time?.created;
+    const createdAt = Number.isFinite(created) && created > 0 ? created : null;
+    if (options.onUserActivity) {
+      const messageID = inbox ? data.inboxID : info.id;
+      if (createdAt === null || typeof messageID !== 'string' || !messageID) return false;
+      return options.onUserActivity({
+        sessionID, directory: directory && directory !== 'global' ? directory : payload.location?.directory ?? '',
+        createdAt,
+      });
+    }
+    return createdAt === null
+      ? service.touchActivity(sessionID, observedAt)
+      : (service.touchUserActivity ?? service.touchActivity)(sessionID, createdAt);
   }
 
   if (baseType.startsWith('session.execution.') || baseType === 'session.retry.scheduled') {

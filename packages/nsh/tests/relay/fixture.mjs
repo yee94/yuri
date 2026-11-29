@@ -102,13 +102,20 @@ async function receive(ws, message) {
   assert.equal(type, Type.StreamEnd);
   assert.equal(payload.length, 0);
   item.ended = true;
+  const route = item.head.path;
+  if (route === '/health') {
+    await send(ws, Type.HttpResponse, id, encodeJsonPayload({ status: 403, headers: { 'content-type': 'application/json' } }));
+    await send(ws, Type.HttpBody, id, encodeJsonPayload({ error: 'Relay pairing authorization required', source: 'relay-tunnel-host' }));
+    await send(ws, Type.StreamEnd, id);
+    state.streams.delete(id);
+    return;
+  }
   if (item.head.headers.Authorization !== credential) {
     await send(ws, Type.HttpResponse, id, encodeJsonPayload({ status: 401, headers: {} }));
     await send(ws, Type.StreamEnd, id);
     state.streams.delete(id);
     return;
   }
-  const route = item.head.path;
   if (route === '/api/stats') {
     await send(ws, Type.HttpResponse, id, encodeJsonPayload({ status: 200, headers: {} }));
     await send(ws, Type.HttpBody, id, encodeJsonPayload({

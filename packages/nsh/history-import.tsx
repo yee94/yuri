@@ -1,11 +1,11 @@
 import { cleanup, colorScheme, computed, effect, Image, lifecycle, locale, reduceMotion, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, NavPage, Progress, TextView } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
-import claude from '../ui/src/assets/brand/history-import/claude-code.svg';
-import codex from '../ui/src/assets/brand/history-import/codex.svg';
-import cursor from '../ui/src/assets/model-icons/cursor.svg';
-import dsh from '../ui/src/assets/model-icons/deepseek.svg';
-import opencode from '../ui/src/assets/provider-logos/opencode.svg';
+import claude from './assets/brand/history-import/claude-code.svg';
+import codex from './assets/brand/history-import/codex.svg';
+import cursor from './assets/model-icons/cursor.svg';
+import dsh from './assets/model-icons/deepseek.svg';
+import opencode from './assets/provider-logos/opencode.svg';
 import { nativeAppearance, nativeCodeTextViewStyles } from './appearance';
 import { language, t } from './i18n';
 import { Icon } from './Icon';

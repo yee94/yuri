@@ -1,4 +1,4 @@
-import { Image, colorScheme } from 'nsh';
+import { Image, colorScheme, type ViewStyle } from 'nsh';
 import markBlack from './assets/brand/yuri-b-mark-black.svg';
 import markWhite from './assets/brand/yuri-b-mark-white.svg';
 import wordmarkBlack from './assets/brand/yuri-wordmark-black.svg';
@@ -12,6 +12,10 @@ export const yuriBrandSizes = {
 
 export interface YuriBrandProps {
   size?: keyof typeof yuriBrandSizes.mark;
+  pixelSize?: number;
+  pixelWidth?: number;
+  opacity?: number;
+  style?: ViewStyle;
   /** Hide a repeated decorative mark when the nearby wordmark already names Yuri. */
   decorative?: boolean;
   testID?: string;
@@ -19,9 +23,10 @@ export interface YuriBrandProps {
 
 /** The approved Yuri B silhouette; the native image follows system appearance. */
 export function YuriMark(props: YuriBrandProps) {
+  const dimension = () => props.pixelSize ?? yuriBrandSizes.mark[props.size ?? 'standard'];
   return <Image
     src={colorScheme() === 'dark' ? markWhite : markBlack}
-    style={{ width: yuriBrandSizes.mark[props.size ?? 'standard'], height: yuriBrandSizes.mark[props.size ?? 'standard'], objectFit: 'contain' }}
+    style={{ width: dimension(), height: dimension(), objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }}
     accessible={!props.decorative}
     accessibilityLabel={props.decorative ? undefined : 'Yuri'}
     testID={props.testID}
@@ -30,9 +35,10 @@ export function YuriMark(props: YuriBrandProps) {
 
 /** The approved outlined wordmark, preserving its original aspect ratio. */
 export function YuriWordmark(props: YuriBrandProps) {
+  const width = () => props.pixelWidth ?? yuriBrandSizes.wordmark[props.size ?? 'standard'];
   return <Image
     src={colorScheme() === 'dark' ? wordmarkWhite : wordmarkBlack}
-    style={{ width: yuriBrandSizes.wordmark[props.size ?? 'standard'], height: yuriBrandSizes.wordmark[props.size ?? 'standard'] * wordmarkBlack.size.height / wordmarkBlack.size.width, objectFit: 'contain' }}
+    style={{ width: width(), height: width() * wordmarkBlack.size.height / wordmarkBlack.size.width, objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }}
     accessible={!props.decorative}
     accessibilityLabel={props.decorative ? undefined : 'Yuri'}
     testID={props.testID}

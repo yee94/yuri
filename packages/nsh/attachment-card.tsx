@@ -85,6 +85,6 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
       <If when={error()}><View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{props.compact ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View></If>
       </View>
     </If>
-    <If when={!!props.onRemove}><Button testID={props.removeTestID} disabled={props.removeDisabled || !active()} class="absolute top-0 right-0 min-w-8 min-h-8 rounded-full bg-secondary items-center justify-center" accessibilityLabel={t('chat.chatInput.actions.attachCancel')} onPress={() => { if (active() && !props.removeDisabled) props.onRemove?.(); }}><Icon name="close" size={14} /></Button></If>
+    <If when={!!props.onRemove}><Button testID={props.removeTestID} disabled={props.removeDisabled || !active()} class="absolute top-0 right-0 min-w-8 min-h-8 rounded-full bg-secondary items-center justify-center" accessibilityLabel={t('chat.fileAttachment.actions.removeNamed', { name: name() })} onPress={() => { if (active() && !props.removeDisabled) props.onRemove?.(); }}><Icon name="close" size={14} /></Button></If>
   </View>;
 }

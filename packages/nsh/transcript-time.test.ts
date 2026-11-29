@@ -43,11 +43,11 @@ test('actual QuickJS clock, parts and message/date boundaries match the Node Web
     expect(row.message, label + '/message').toBe(formatMessageTimestampForLocale(date.getTime(), row.preference, row.locale, time => `yesterday ${time}`, now));
     expect(row.yearBoundary, label + '/year-boundary').toBe(formatMessageTimestampForLocale(new Date(2025, 11, 31, 9, 5).getTime(), row.preference, row.locale, time => `yesterday ${time}`, new Date(2026, 0, 1, 16)));
   }
-  // Engine evidence: resolvedOptions alone cannot tell us the browser's width.
+  // Engine evidence: resolvedOptions exposes QuickJS v0.7.2 falling zh-CN back to en-US h12.
   const midnight = rows.find(row => row.locale === 'zh-CN' && row.preference === 'auto' && row.index === 0)!;
-  expect(midnight.raw).toBe('00:48');
+  expect(midnight.raw).toBe('12:48 AM');
   expect(midnight.resolved.hour).toBe('numeric');
-  expect(midnight.resolved.hourCycle).toBe('h23');
+  expect(midnight.resolved.hourCycle).toBe('h12');
   expect(midnight.clock).toBe('0:48');
 }, 75_000);
 

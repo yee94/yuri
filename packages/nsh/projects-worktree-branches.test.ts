@@ -25,3 +25,18 @@ test('unsearched groups sort without mutating the authoritative catalog', () => 
   expect(worktreeBranchResults(branches, ' ', t).items.map(item => item.value)).toEqual(['a', 'z', 'remotes/a/main', 'remotes/z/main']);
   expect(branches[0]).toBe('z');
 });
+test('supports multi-token queries, subsequence abbreviations, currentBranch and branchRecency', () => {
+  const now = Date.now();
+  const branches = ['main', 'feat/flat-sidebar-worktree', 'feat/sidebar-flat-picker', 'remotes/origin/feat/sidebar-flat-picker'];
+  const recency = new Map<string, number>([
+    ['feat/sidebar-flat-picker', now - 60_000],
+    ['feat/flat-sidebar-worktree', now - 20 * 24 * 60 * 60 * 1000],
+  ]);
+  const unsearched = worktreeBranchResults(branches, '', t, { currentBranch: 'feat/flat-sidebar-worktree', branchRecency: recency });
+  expect(unsearched.items.slice(0, 3).map(item => item.value)).toEqual(['feat/flat-sidebar-worktree', 'feat/sidebar-flat-picker', 'main']);
+  const multiToken = worktreeBranchResults(branches, 'feat sidebar', t, { branchRecency: recency });
+  expect(multiToken.items[0].value).toBe('feat/sidebar-flat-picker');
+  expect(multiToken.items.some(item => item.value === 'feat/flat-sidebar-worktree')).toBe(true);
+  const subseq = worktreeBranchResults(branches, 'fsw', t, { branchRecency: recency });
+  expect(subseq.items[0].value).toBe('feat/flat-sidebar-worktree');
+});

@@ -58,7 +58,7 @@ export const SETTINGS_ENTRIES: readonly Entry[] = [
 ];
 
 /** Embeddable root content. The owner supplies the NavStack and connection flow. */
-export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; bottomInset?: number }) {
+export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; bottomInset?: number; active?: boolean }) {
   const search = signal('');
   const groups = ['connection', 'personalization', 'workspace', 'opencode', 'content', 'system'] as const;
   const visible = () => SETTINGS_ENTRIES.filter(entry => t(entry.title).toLocaleLowerCase().includes(search().trim().toLocaleLowerCase()));
@@ -66,7 +66,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
   const headerCollapse = createOuterHeaderCollapse();
   return <View class="flex-1 bg-background">
     <If when={props.showTitle !== false}><OuterHeader title={t('settings.view.home.title')} collapse={headerCollapse} /></If>
-    <Scroll class="flex-1" style={props.showTitle !== false ? outerHeaderOverlap : undefined} onScroll={headerCollapse.onScroll} contentClass="p-5 gap-6 pb-10" contentStyle={{ ...nativeDensity().pages.settingsHome, paddingTop: nativeDensity().pages.settingsHome.paddingTop + (props.showTitle !== false ? OUTER_HEADER_EXPANDED : 0), paddingBottom: (props.bottomInset ?? 0) + 40 }}>
+    <Scroll scrollsToTop={props.active !== false} class="flex-1" style={props.showTitle !== false ? outerHeaderOverlap : undefined} onScroll={headerCollapse.onScroll} contentClass="p-5 gap-6 pb-10" contentStyle={{ ...nativeDensity().pages.settingsHome, paddingTop: nativeDensity().pages.settingsHome.paddingTop + (props.showTitle !== false ? OUTER_HEADER_EXPANDED : 0), paddingBottom: (props.bottomInset ?? 0) + 40 }}>
     <Input testID="settings-search" class="min-h-12 px-3 rounded-xl bg-card text-foreground" value={search()} onChange={e => search.set(e.value)} placeholder={t('settings.view.search.placeholder')} />
     <If when={!visible().length && !matches().length}><Text class="text-muted-foreground">{t('settings.view.search.noResults')}</Text></If>
     <If when={matches().length > 0}><View class="bg-card rounded-2xl px-3"><Each of={matches()}>{item => <Button testID={`settings-search-${item().id}`} class="min-h-12 py-3 gap-1 active:bg-accent" onPress={() => props.onOpen({ page: item().page, target: item().id })}>

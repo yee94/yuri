@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { contextLabel, inlineModelVariants, modelCapabilities, modelLabel, modelMatches, modelRefs, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, resolvedVariant, variantLabel } from './chat-models-helpers';
+import { contextLabel, inlineModelVariants, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelRefs, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
 
 const providers = [
   { id: 'p', name: 'Provider', models: {
@@ -108,5 +108,34 @@ describe('native model picker mirrors Web catalog/preferences contracts', () => 
     expect(contextLabel({ limit: { context: 400000 } }, 'zh-CN')).not.toMatch(/40\s+万/);
     expect(contextLabel({ limit: { context: 628000 } }, 'zh-CN')).toBe('62.8万 ctx');
     expect(contextLabel({ limit: { context: NaN } })).toBe('');
+  });
+  test('filters blocked opencode provider while keeping opencode-go', () => {
+    const catalog = [
+      { id: 'opencode', name: 'OpenCode', models: { legacy: { id: 'legacy', name: 'Legacy' } } },
+      { id: 'opencode-go', name: 'OpenCode Go', models: { flash: { id: 'flash', name: 'Go Flash' } } },
+      ...providers,
+    ];
+    const entries = pickerModels(catalog, {});
+    expect([...new Set(entries.map(entry => entry.providerID))]).toEqual(['opencode-go', 'p', 'q']);
+  });
+  test('liftSelectedProvider promotes selected provider without mutating input, and ranking scores multi-term/recency/favorites', () => {
+    const catalog = [
+      { id: 'vps%2Dus%2Fclaude', name: 'VPS US', models: { sonnet: { id: 'sonnet', name: 'Claude Sonnet 5.5', variants: { high: {}, low: {} } } } },
+      { id: 'cursor', name: 'Cursor', models: { fast: { id: 'fast', name: 'MegaSonnetLite' }, exact: { id: 'exact', name: 'Sonnet' }, prefix: { id: 'prefix', name: 'Sonnet Pro' } } },
+    ];
+    const preferences = {
+      favoriteModels: [{ providerID: 'vps%2Dus%2Fclaude', modelID: 'sonnet', variant: 'high' }],
+      recentModels: [{ providerID: 'cursor', modelID: 'fast' }],
+    };
+    const entries = pickerModels(catalog, preferences);
+    const lifted = liftSelectedProvider(rankedPickerGroups(entries, '', preferences, { providerID: 'cursor', modelID: 'exact' }), 'cursor');
+    expect(lifted.map(group => group.providerID)).toEqual(['cursor', 'vps%2Dus%2Fclaude']);
+    expect(modelMatches(entries[0], 'vpsus sonnet')).toBe(true);
+    expect(modelMatches(entries[0], 'vps-us/claude sonnet')).toBe(true);
+    const ranked = rankPickerSearchEntries(entries, 'sonnet', preferences, { providerID: 'other', modelID: 'none' });
+    expect(ranked.map(item => `${item.providerID}:${item.modelID}`)).toEqual(['cursor:exact', 'cursor:fast', 'cursor:prefix', 'vps%2Dus%2Fclaude:sonnet']);
+    expect(ranked[3].variant).toBe('high');
+    const searchedGroups = rankedPickerGroups(entries, 'sonnet', preferences, null);
+    expect(searchedGroups.map(group => group.providerID)).toEqual(['cursor', 'vps%2Dus%2Fclaude']);
   });
 });

@@ -3,6 +3,7 @@ import { captureIssuedStream, issuedStream, resetIssuedStreams } from './tests/s
 
 const h = vi.hoisted(() => ({
   call: vi.fn(), cleanups: [] as Array<() => void>, effects: [] as Array<() => void | (() => void)>, disposers: [] as Array<() => void>,
+  storage: new Map<string, string>(),
   listeners: new Map<string, Set<(value: unknown) => void>>(), observers: [] as Array<() => void>, depth: 0, pending: false, lifecycle: 'active',
 }));
 vi.mock('nsh', () => {
@@ -13,7 +14,11 @@ vi.mock('nsh', () => {
     untracked: <T>(work: () => T) => work(), lifecycle: () => h.lifecycle,
     cleanup: (work: () => void) => h.cleanups.push(work),
     effect: (work: () => void | (() => void)) => { h.effects.push(work); const stop = work(); if (stop) h.disposers.push(stop); },
-    Storage: { getItem: async () => null, setItem: async () => {} },
+    Storage: {
+      getItem: async (key: string) => h.storage.get(key) ?? null,
+      setItem: async (key: string, value: string) => { h.storage.set(key, value); },
+      removeItem: async (key: string) => { h.storage.delete(key); },
+    },
     host: { available: () => true, call: h.call, on: (name: string, listener: (value: unknown) => void) => { const entries = h.listeners.get(name) ?? new Set(); entries.add(listener); h.listeners.set(name, entries); return () => { entries.delete(listener); }; } },
   };
 });
@@ -24,16 +29,17 @@ const page = (ids: string[] = ['initial']) => ({ data: ids.map(id => ({ id, type
 const emit = (type: string, data: Record<string, unknown> = {}, key = 'chat') => {
   for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call, key), data: JSON.stringify({ type, data: { sessionID: target.id, ...data } }) });
 };
-let read: (path: string) => unknown;
+let read: (path: string, method?: string, body?: unknown) => unknown;
 beforeEach(() => {
   resetIssuedStreams(h.call);
+  h.storage.clear();
   vi.resetModules(); vi.useFakeTimers(); h.cleanups = []; h.effects = []; h.disposers = []; h.observers = []; h.listeners.clear(); h.depth = 0; h.pending = false; h.lifecycle = 'active';
   read = path => path.includes('/message?') ? page() : path.includes('/contact/messages') ? { messages: [{ id: 'contact-old', role: 'assistant', text: 'Old', ordinal: 1 }], generation: 1, revision: 1, complete: true }
     : path.startsWith('/api/session/authority-scope?') ? { id: target.id } : path === '/api/session/active' ? {} : path.endsWith('/assistants/snapshot') ? { assistants: [{ id: 'bot', working: false }] } : [];
   h.call.mockReset().mockImplementation(async (name, input) => {
     if (name === 'runtime.stream') captureIssuedStream(h.call, input);
     if (name === 'connection.list') return { selected: 'fixture', runtimeScope: { hostID: 'fixture', lease: 'fixture-lease' }, connections: [{ id: 'fixture', label: 'Fixture', url: 'https://fixture.example' }] };
-    if (name === 'runtime.request') return { status: 200, body: await read(input.path) };
+    if (name === 'runtime.request') return { status: 200, body: await read(input.path, input.method, input.body) };
     return true;
   });
 });
@@ -162,11 +168,13 @@ it('does not infer per-message streaming from SSE, busy, reasoning or tools; ter
 it('contact bubble delta/done tracks each real bubble independently, not turn busy', async () => {
   const { chat } = await open(true); const send = (type: string, data: Record<string, unknown>) => emit(type, { assistantID: 'bot', ...data }, 'global');
   send('yuri:contact-turn-start', { turnID: 'turn' }); expect(chat.streamingMessageIDs().size).toBe(0);
-  send('yuri:contact-bubble-delta', { turnID: 'turn', bubbleIndex: 0, delta: 'First', done: false });
+  send('yuri:contact-bubble-delta', { turnID: 'turn', bubbleIndex: 0, delta: 'First', done: false, occurredAt: 100 });
   send('yuri:contact-bubble-delta', { turnID: 'turn', bubbleIndex: 1, delta: 'Second', done: false });
-  send('yuri:contact-bubble-delta', { turnID: 'turn', bubbleIndex: 0, delta: '', done: true });
+  send('yuri:contact-bubble-delta', { turnID: 'turn', bubbleIndex: 0, delta: '', done: true, occurredAt: 200 });
   expect([...chat.streamingMessageIDs()]).toEqual(['turn:bubble:2']);
-  expect(chat.messages().find(message => message.id === 'turn:bubble:1')?.text).toBe('First');
+  expect(chat.messages().find(message => message.id === 'turn:bubble:1')).toMatchObject({
+    text: 'First', contextRaw: { assistantID: 'bot', role: 'assistant', turnID: 'turn', createdAt: 100 },
+  });
   send('yuri:contact-turn-end', { turnID: 'turn', status: 'complete' }); expect(chat.streamingMessageIDs().size).toBe(0);
 });
 
@@ -179,6 +187,108 @@ it('a new empty contact generation clears real bubble streaming and resolves onl
   await chat.load(false, ['messages']);
   expect(chat.historyGeneration()).toBe(before + 1); expect(chat.messagesResolved()).toBe(true);
   expect(chat.messages()).toEqual([]); expect(chat.streamingMessageIDs().size).toBe(0);
+});
+
+const contactTurn = (id: string, status: 'running' | 'queued', admittedAt: number) => ({ turnID: `turn-${id}`, messageID: id, status, admittedAt });
+const contactLane = (revision: number, ...activeContactTurns: ReturnType<typeof contactTurn>[]) => ({
+  revision, assistants: [{ id: 'bot', working: activeContactTurns.length > 0, activeContactTurn: activeContactTurns[0] ?? null, activeContactTurns }],
+});
+const contactUser = (id: string, ordinal: number, role = 'user', assistantID = 'bot') => ({
+  messageID: id, assistantID, role, turnID: `turn-${id}`, ordinal, text: id,
+});
+
+it('marks only authoritative waiting Bot rows; live ends and stale snapshots cannot re-add a marker', async () => {
+  const fallback = read, head = contactTurn('head', 'queued', 1), next = contactTurn('next', 'queued', 2), later = contactTurn('later', 'queued', 3);
+  const history = { messages: [contactUser('head', 1), contactUser('next', 2), contactUser('later', 3), contactUser('peer', 4, 'peer'), contactUser('other', 5, 'user', 'other-bot')], complete: true, generation: 1, revision: 1 };
+  let snapshot: unknown = { revision: 1, assistants: [{ id: 'bot', working: true, activeContactTurn: head }] };
+  read = path => path.endsWith('/assistants/snapshot') ? snapshot : path.includes('/contact/messages') ? history : fallback(path);
+  const { chat } = await open(true);
+  const marked = () => chat.messages().filter(message => chat.queuedAssistantTurn!(message)).map(message => message.id);
+  expect(marked()).toEqual([]);
+  snapshot = contactLane(2, head, next, later, contactTurn('peer', 'queued', 4), contactTurn('other', 'queued', 5));
+  await chat.load(false, ['status']);
+  expect(marked()).toEqual(['next', 'later']);
+
+  const stale = deferred<unknown>(); snapshot = stale.promise;
+  const reading = chat.load(false, ['status']);
+  emit('yuri:contact-turn-end', { assistantID: 'another-bot', turnID: head.turnID }, 'global');
+  emit('yuri:contact-turn-end', { assistantID: 'bot', turnID: 'retired-turn' }, 'global');
+  expect(marked()).toEqual(['next', 'later']);
+  emit('yuri:contact-turn-end', { assistantID: 'bot', turnID: head.turnID }, 'global');
+  expect(marked()).toEqual([]);
+  emit('yuri:assistants-changed', { revision: 3 }, 'global');
+  stale.resolve(contactLane(2, head, next, later));
+  await reading;
+  expect(marked()).toEqual([]);
+  snapshot = contactLane(2, head, next, later);
+  await vi.advanceTimersByTimeAsync(120);
+  expect(marked()).toEqual([]);
+  snapshot = contactLane(3, { ...next, status: 'running' }, later);
+  await chat.load(false, ['status']);
+  expect(marked()).toEqual(['later']);
+
+  const normal = read;
+  read = path => { if (path.endsWith('/assistants/snapshot')) throw new Error('fixture offline'); return normal(path); };
+  await chat.load(false, ['status']);
+  expect(marked()).toEqual(['later']);
+  emit('yuri:contact-turn-end', { assistantID: 'bot', turnID: later.turnID }, 'global');
+  expect(marked()).toEqual([]);
+});
+
+it('waits for both Bot history and queue authority after sending; a live start alone does not mark the row', async () => {
+  const fallback = read, head = contactTurn('head', 'running', 1), pending = deferred<unknown>(), status = deferred<unknown>();
+  let sentID = '', acknowledged = false;
+  read = (path, method, body) => {
+    if (path.endsWith('/bot/messages') && method === 'POST') {
+      sentID = (body as { messageID: string }).messageID;
+      return pending.promise;
+    }
+    if (path.includes('/contact/messages')) return { messages: [contactUser('head', 1), ...(acknowledged ? [contactUser(sentID, 2)] : [])], complete: true, generation: 1, revision: acknowledged ? 2 : 1 };
+    if (path.endsWith('/assistants/snapshot')) return acknowledged ? status.promise : contactLane(1, head);
+    return fallback(path);
+  };
+  const { chat } = await open(true);
+  const marked = () => chat.messages().filter(message => chat.queuedAssistantTurn!(message)).map(message => message.id);
+  chat.setDraftText('Queued question');
+  const sending = chat.send();
+  await flush();
+  expect(sentID, chat.error()).not.toBe('');
+  expect(marked()).toEqual([]);
+  const waiting = contactTurn(sentID, 'queued', 2);
+  emit('yuri:contact-turn-start', { assistantID: 'bot', turnID: waiting.turnID, messageID: sentID }, 'global');
+  expect(marked()).toEqual([]);
+  acknowledged = true;
+  pending.resolve({ admitted: true, messageID: sentID });
+  await flush();
+  expect(chat.messages().some(message => message.id === sentID)).toBe(true);
+  expect(marked()).toEqual([]);
+  status.resolve(contactLane(2, head, waiting));
+  expect(await sending).toBe(true);
+  expect(marked()).toEqual([sentID]);
+});
+
+it('adopts queue markers on a history prepend without rereading status or deriving them from streamed text', async () => {
+  const normal = read;
+  read = path => path.endsWith('/assistants/snapshot') ? contactLane(2, contactTurn('head', 'running', 1), contactTurn('older-waiter', 'queued', 2))
+    : path.includes('/contact/messages') ? { messages: path.includes('&before=')
+      ? [contactUser('head', 1), contactUser('older-waiter', 2)]
+      : [contactUser('newer-history', 3)], complete: path.includes('&before='), nextCursor: 'older-cursor', generation: 1, revision: 2 }
+    : normal(path);
+  const { chat } = await open(true);
+  const marked = () => chat.messages().filter(message => chat.queuedAssistantTurn!(message)).map(message => message.id);
+  expect(marked()).toEqual([]);
+  h.call.mockClear();
+  await chat.loadOlder();
+  expect(marked()).toEqual(['older-waiter']);
+  expect(h.call.mock.calls.filter(([name]) => name === 'runtime.request').map(([, input]) => input.path))
+    .toEqual(['/api/yuri/assistants/bot/contact/messages?limit=30&before=older-cursor']);
+  h.call.mockClear();
+  for (let index = 0; index < 50; index++) emit('yuri:contact-bubble-delta', {
+    assistantID: 'bot', turnID: 'turn-head', bubbleIndex: 0, delta: 'a', done: false,
+  }, 'global');
+  await vi.advanceTimersByTimeAsync(120);
+  expect(marked()).toEqual(['older-waiter']);
+  expect(h.call.mock.calls.filter(([name]) => name === 'runtime.request')).toEqual([]);
 });
 
 it('clears true streaming on hide/background/cleanup and immediately fences Host reset resolution', async () => {

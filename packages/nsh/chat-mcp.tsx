@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, effect, Scroll, signal, Text, token, untracked, View } from 'nsh';
-import { Button, Switch } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { NativeSwitch as Switch } from './native-switch';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
 import { t } from './i18n';

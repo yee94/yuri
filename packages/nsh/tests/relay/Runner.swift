@@ -66,6 +66,10 @@ private actor SSECollector {
                 let result = try await tunnel.request(path: "/api/stats", timeout: 5)
                 try check(result.status == 401, "missing encrypted bearer was not rejected")
                 _ = try await stats(tunnel)
+            case "pre-redeem-403":
+                let probe = try await tunnel.request(path: "/health", timeout: 5)
+                try check(probe.status == 403, "expected host relay 403 pre-redeem health gate")
+                _ = try await stats(tunnel)
             default: throw CheckFailure.assertion("unknown scenario")
             }
         } catch {

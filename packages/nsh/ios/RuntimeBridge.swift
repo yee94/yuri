@@ -49,6 +49,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     let store: ConnectionStore
     private weak var app: NshAppView?
     private let session: URLSession
+    private let httpsProbeSession: URLSession
     private var streams: [String: Task<Void, Never>] = [:]
     private var streamTokens: [String: UUID] = [:]
     private var streamScopes: [String: RuntimeHostScope] = [:]
@@ -81,7 +82,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
 
     init(app: NshAppView, store: ConnectionStore, voiceRecognitionIO: VoiceRecognitionRuntimeIO? = nil, hostIO: RuntimeHostIO? = nil,
-         terminalIO: TerminalRuntimeIO? = nil) {
+         terminalIO: TerminalRuntimeIO? = nil, httpsProbeProtocol: AnyClass? = nil) {
         self.app = app; self.store = store; recognitionIO = voiceRecognitionIO; self.hostIO = hostIO
         self.terminalIO = terminalIO
         let configuration = URLSessionConfiguration.ephemeral
@@ -90,6 +91,15 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 20
         session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        let probeConfiguration = URLSessionConfiguration.ephemeral
+        probeConfiguration.httpCookieStorage = nil
+        probeConfiguration.httpShouldSetCookies = false
+        probeConfiguration.urlCredentialStorage = nil
+        probeConfiguration.urlCache = nil
+        probeConfiguration.timeoutIntervalForRequest = 4
+        probeConfiguration.timeoutIntervalForResource = 4
+        if let httpsProbeProtocol { probeConfiguration.protocolClasses = [httpsProbeProtocol] }
+        httpsProbeSession = URLSession(configuration: probeConfiguration, delegate: NoRedirect(), delegateQueue: nil)
         app.handle("connection.list") { [weak self] _ async throws -> Any? in self?.snapshot }
         app.handle("connection.editor") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
@@ -112,6 +122,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             try self.requireForeground()
             try self.store.select(try self.string(input, "id")); self.stop(); return self.snapshot
         }
+        app.handle("connection.disconnect") { [weak self] _ async throws -> Any? in
+            guard let self else { return nil }
+            try self.requireForeground()
+            try self.store.unselect(); self.stop(); return self.snapshot
+        }
         app.handle("connection.remove") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
             try self.requireForeground()
@@ -124,6 +139,20 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         app.handle("connection.connect") { [weak self] input async throws -> Any? in
             guard let self else { return nil }; return try await self.connect(input)
+        }
+        app.handle("connection.trustedHTTPSOrigin") { [weak self] input async throws -> Any? in
+            guard let self, let body = input as? [String: Any], Set(body.keys) == ["expectedHost"] else {
+                throw RuntimeHostScopeFailure.invalid
+            }
+            let expected = try RuntimeHostScope(body["expectedHost"])
+            return try await self.trustedHTTPSOrigin(admission: self.admit(expected, required: true)) as Any? ?? NSNull()
+        }
+        app.handle("connection.probeTrustedHTTPS") { [weak self] input async throws -> Any? in
+            guard let self, let body = input as? [String: Any], Set(body.keys) == ["expectedHost"] else {
+                throw RuntimeHostScopeFailure.invalid
+            }
+            let expected = try RuntimeHostScope(body["expectedHost"])
+            return try await self.probeTrustedHTTPS(admission: self.admit(expected, required: true)) as Any? ?? NSNull()
         }
         app.handle("runtime.request") { [weak self] input async throws -> Any? in
             guard let self else { return nil }; return try await self.request(input)
@@ -254,7 +283,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         return result
     }
     static func origin(_ value: String) throws -> URL {
-        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)), ["http", "https"].contains(url.scheme), url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/" else { throw NativeFailure.message("请输入有效的 HTTP(S) Host 地址，不包含路径或凭据") }
+        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)), ["http", "https"].contains(url.scheme), url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/" else { throw NativeFailure.message("invalid_url") }
         return url
     }
     private func makeRequest(_ path: String, connection: SavedConnection, method: String = "GET", body: Any? = nil, authentication: Bool = false) throws -> URLRequest {
@@ -314,14 +343,92 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let parts = URLComponents(url: request.url!, resolvingAgainstBaseURL: true)!
         return parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
     }
+    /// Discover through the selected paired E2EE tunnel, never through a candidate itself.
+    private func trustedHTTPSOrigin(admission: HostAdmission) async throws -> String? {
+        let connection = admission.connection
+        guard let relay = connection.relay, !connection.token.isEmpty else { return nil }
+        var request = try makeRequest("/api/client-auth/connection/candidates", connection: connection, authentication: true)
+        request.timeoutInterval = 8
+        let (status, body) = try await scopedJSON(request, connection: connection, scope: admission.generation,
+                                                 expectedHost: admission.expectedHost)
+        if status == 401 || status == 403 { throw NativeFailure.message("auth_required") }
+        if status == 404 { return nil } // Old Hosts may not implement candidate refresh.
+        guard status == 200, let fields = body as? [String: Any] else { throw NativeFailure.message("host_unavailable") }
+        guard let value = fields["trustedHttpsOrigin"] else { return nil }
+        guard fields["serverId"] as? String == relay.serverId else { throw NativeFailure.message("host_mismatch") }
+        guard let origin = value as? String, origin.utf8.count <= 1024,
+              let parts = URLComponents(string: origin), parts.scheme == "https",
+              let host = parts.percentEncodedHost, host.contains("."), !host.hasSuffix(".localhost"),
+              host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                  $0.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#, options: .regularExpression) != nil
+              }),
+              host.range(of: #"^[0-9.]+$"#, options: .regularExpression) == nil,
+              parts.port.map({ (1...65535).contains($0) && $0 != 443 }) ?? true,
+              origin == "https://\(host)\(parts.port.map { ":\($0)" } ?? "")" else {
+            throw NativeFailure.message("invalid_url")
+        }
+        return origin
+    }
+    /// Reachability alone grants no authentication or runtime authority.
+    private func probeTrustedHTTPS(admission: HostAdmission) async throws -> String? {
+        guard let relay = admission.connection.relay,
+              let origin = try await trustedHTTPSOrigin(admission: admission),
+              let url = URL(string: origin + "/health") else { return nil }
+        do {
+            let (status, body) = try await scopedHostJSON(admission.connection, scope: admission.generation,
+                                                         expectedHost: admission.expectedHost) {
+                // No SavedConnection-based request construction: this request must
+                // never carry the Relay bearer, even to the advertised origin.
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+                request.setValue("application/json", forHTTPHeaderField: "Accept")
+                let (bytes, rawResponse) = try await self.httpsProbeSession.bytes(for: request)
+                defer { bytes.task.cancel() }
+                guard let response = rawResponse as? HTTPURLResponse, response.url == url else {
+                    throw NativeFailure.message("host_unavailable")
+                }
+                guard response.statusCode == 200 else { return (response.statusCode, NSNull()) }
+                let limit = 8 * 1024
+                _ = try self.responseKind(path: url.path, status: response.statusCode,
+                                          contentType: response.value(forHTTPHeaderField: "Content-Type"))
+                guard response.expectedContentLength <= limit else { throw NativeFailure.message("host_unavailable") }
+                var data = Data()
+                for try await byte in bytes {
+                    guard data.count < limit else { throw NativeFailure.message("host_unavailable") }
+                    data.append(byte)
+                }
+                guard let health = try? JSONSerialization.jsonObject(with: data) else {
+                    throw NativeFailure.message("host_unavailable")
+                }
+                return (response.statusCode, health)
+            }
+            if status == 401 || status == 403 { throw NativeFailure.message("auth_required") }
+            guard status == 200, let health = body as? [String: Any], health["status"] as? String == "ok" else {
+                throw NativeFailure.message("host_unavailable")
+            }
+            guard health["serverId"] as? String == relay.serverId else { throw NativeFailure.message("host_mismatch") }
+            return "reachable"
+        } catch let error as URLError {
+            switch error.code {
+            case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed, .notConnectedToInternet:
+                return "unreachable"
+            default: throw NativeFailure.message("host_unavailable")
+            }
+        }
+    }
     private func scopedJSON(_ request: URLRequest, connection: SavedConnection, scope: Int, expectedHost: RuntimeHostScope? = nil) async throws -> (Int, Any) {
+        try await scopedHostJSON(connection, scope: scope, expectedHost: expectedHost) {
+            try await self.json(request, connection: connection)
+        }
+    }
+    private func scopedHostJSON(_ connection: SavedConnection, scope: Int, expectedHost: RuntimeHostScope?,
+                                operation: @escaping @MainActor () async throws -> (Int, Any)) async throws -> (Int, Any) {
         try checkHost(connection, generation: scope, expected: expectedHost)
         let ticket = UUID()
         let work = Task {
             // The child can be scheduled after a foreground/Host transition.
             // Reject again before crossing into URLSession or the Relay actor.
             try self.checkHost(connection, generation: scope, expected: expectedHost)
-            return try await self.json(request, connection: connection)
+            return try await operation()
         }
         runtimeRequests[ticket] = work
         defer { runtimeRequests.removeValue(forKey: ticket) }
@@ -1170,6 +1277,29 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             return ["uri": URL(fileURLWithPath: localPath).absoluteString, "name": name, "mime": mime]
         }
     }
+    private static let deviceDedupeDefaultsKey = "com.yee94.yuri.nsh.deviceDedupeId"
+    private static func mobileDedupeKey() -> String {
+        let defaults = UserDefaults.standard
+        if let existing = defaults.string(forKey: deviceDedupeDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            return "mobile:\(existing)"
+        }
+        let generated = UUID().uuidString.lowercased()
+        defaults.set(generated, forKey: deviceDedupeDefaultsKey)
+        return "mobile:\(generated)"
+    }
+    private static var clientAppVersion: String {
+        let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "0.1.0" : trimmed
+    }
+    private static func parseISO8601(_ value: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = fractional.date(from: value) { return parsed }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: value)
+    }
     private func connect(_ input: Any?) async throws -> Any {
         try requireForeground()
         let args = input as? [String: Any] ?? [:]
@@ -1200,19 +1330,24 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 try checkCurrent(); return result
             } catch { try checkCurrent(); throw error }
         }
-        let pairing = args["pairingLink"] as? String ?? ""
+        let pairing = (args["pairingLink"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var url: URL
         var token = args["token"] as? String ?? ""
-        var label = args["label"] as? String ?? ""
+        var label = (args["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var relay: RelayConfiguration?
         var pairingTunnel: RelayTunnel?
         defer { if let tunnel = pairingTunnel { Task { await tunnel.close() } } }
         if !pairing.isEmpty {
-            guard pairing.count <= 16384, let components = URLComponents(string: pairing), components.scheme == "yuri", components.host == "connect", components.queryItems?.first(where: { $0.name == "v" })?.value == "2", let encoded = components.queryItems?.first(where: { $0.name == "p" })?.value else { throw NativeFailure.message("无效的配对链接") }
+            guard pairing.count <= 16384, let components = URLComponents(string: pairing), components.scheme == "yuri", components.host == "connect", components.queryItems?.first(where: { $0.name == "v" })?.value == "2", let encoded = components.queryItems?.first(where: { $0.name == "p" })?.value else { throw NativeFailure.message("invalid_pairing") }
             var base64 = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
             base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-            guard let data = Data(base64Encoded: base64), let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any], payload["v"] as? Int == 2, let candidates = payload["candidates"] as? [[String: Any]], !candidates.isEmpty, candidates.count <= 16, let pairingID = payload["pairingId"] as? String, let secret = payload["secret"] as? String, !pairingID.isEmpty, !secret.isEmpty else { throw NativeFailure.message("无效的配对内容") }
-            if let expiry = payload["expiresAt"] as? String, let date = ISO8601DateFormatter().date(from: expiry), date <= Date() { throw NativeFailure.message("配对链接已过期，请在 Host 重新生成") }
+            guard let data = Data(base64Encoded: base64), let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], payload["v"] as? Int == 2, let candidates = payload["candidates"] as? [[String: Any]], !candidates.isEmpty, candidates.count <= 16, let pairingID = payload["pairingId"] as? String, let secret = payload["secret"] as? String, !pairingID.isEmpty, !secret.isEmpty else { throw NativeFailure.message("invalid_pairing") }
+            if let expiry = payload["expiresAt"] {
+                guard let value = expiry as? String, let date = Self.parseISO8601(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    throw NativeFailure.message("invalid_pairing")
+                }
+                guard date > Date() else { throw NativeFailure.message("pairing_expired") }
+            }
             let ordered = candidates.enumerated().sorted {
                 let leftRelay = $0.element["type"] as? String == "relay", rightRelay = $1.element["type"] as? String == "relay"
                 if leftRelay != rightRelay { return !leftRelay }
@@ -1228,7 +1363,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 var transport: RelayTunnel?
                 let endpoint: URL
                 if candidate["type"] as? String == "relay" {
-                    guard let address = candidate["relayUrl"] as? String, let server = candidate["serverId"] as? String, let key = candidate["hostEncPubJwk"] as? [String: String] else { throw NativeFailure.message("无效的 Relay 配对信息") }
+                    guard let address = candidate["relayUrl"] as? String, let server = candidate["serverId"] as? String, let key = candidate["hostEncPubJwk"] as? [String: String] else { throw NativeFailure.message("invalid_pairing") }
                     let canonical = try RelayConfiguration.canonicalAddress(address)
                     configuration = RelayConfiguration(relayUrl: canonical, serverId: server, hostEncPubJwk: key)
                     transport = try RelayTunnel(relayUrl: canonical, serverId: server, hostEncPubJwk: key)
@@ -1242,8 +1377,12 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 do {
                     let (healthStatus, health) = try await send(makeRequest("/health", connection: temporary), connection: temporary, tunnel: transport)
                     try checkCurrent()
-                    guard healthStatus == 200 else { throw NativeFailure.message("Host 健康检查失败 (\(healthStatus))") }
-                    if let expectedServer, (health as? [String: Any])?["serverId"] as? String != expectedServer { throw NativeFailure.message("Host 身份与配对链接不一致") }
+                    // Relay Host gate (authorizeRelayRequest) returns 403 for unauthenticated /health
+                    // while the E2EE handshake with pinned hostEncPubJwk already proved Host identity.
+                    let relayReachable = configuration != nil && (healthStatus == 200 || healthStatus == 403)
+                    let directReachable = configuration == nil && healthStatus == 200
+                    guard relayReachable || directReachable else { throw NativeFailure.message("host_unavailable") }
+                    if healthStatus == 200, let expectedServer, (health as? [String: Any])?["serverId"] as? String != expectedServer { throw NativeFailure.message("host_mismatch") }
                     chosen = temporary; pairingTunnel = transport; break
                 } catch {
                     if let transport { await transport.close() }
@@ -1252,30 +1391,57 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     lastCandidateFailure = error
                 }
             }
-            guard let temporary = chosen else { throw lastCandidateFailure ?? NativeFailure.message("所有配对地址均无法连接，请检查 Host 与网络后重试") }
+            guard let temporary = chosen else { throw lastCandidateFailure ?? NativeFailure.message("pairing_unreachable") }
             url = temporary.url; relay = temporary.relay
             // Probe candidates before redeeming. A lost redemption response is ambiguous and never retried.
-            let (status, response) = try await send(makeRequest("/api/client-auth/pairing/redeem", connection: temporary, method: "POST", body: ["pairingId": pairingID, "secret": secret, "clientKind": "mobile", "clientLabel": "Yuri Native iOS", "devicePlatform": "ios", "appVersion": "0.1.0"], authentication: true), connection: temporary, tunnel: pairingTunnel)
+            let redeemBody: [String: Any] = [
+                "pairingId": pairingID,
+                "secret": secret,
+                "clientKind": "mobile",
+                "clientLabel": "Yuri Native iOS",
+                "deviceName": "Yuri Native iOS",
+                "devicePlatform": "ios",
+                "dedupeKey": Self.mobileDedupeKey(),
+                "appVersion": Self.clientAppVersion,
+            ]
+            let (status, response) = try await send(makeRequest("/api/client-auth/pairing/redeem", connection: temporary, method: "POST", body: redeemBody, authentication: true), connection: temporary, tunnel: pairingTunnel)
             try checkCurrent()
-            guard status == 200, let body = response as? [String: Any], let credential = body["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("配对失败 (\(status))，请确认链接未失效") }
-            token = credential; label = (body["server"] as? [String: Any])?["label"] as? String ?? label
+            if status == 410 { throw NativeFailure.message("pairing_expired") }
+            guard status == 200, let body = response as? [String: Any], let credential = body["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("pairing_failed") }
+            token = credential
+            let payloadLabel = (payload["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let serverLabel = ((body["server"] as? [String: Any])?["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !payloadLabel.isEmpty { label = payloadLabel }
+            else if !serverLabel.isEmpty { label = serverLabel }
         } else {
             url = try Self.origin(try string(input, "url"))
             if let password = args["password"] as? String, !password.isEmpty {
                 let temporary = SavedConnection(id: "", label: "", url: url, token: "", lastUsedAt: 0)
-                let (status, response) = try await send(makeRequest("/auth/session", connection: temporary, method: "POST", body: ["password": password, "issueClientToken": true, "trustDevice": true, "clientKind": "mobile", "clientLabel": "Yuri Native iOS", "devicePlatform": "ios", "appVersion": "0.1.0"], authentication: true), connection: temporary)
+                let loginBody: [String: Any] = [
+                    "password": password,
+                    "issueClientToken": true,
+                    "trustDevice": true,
+                    "clientKind": "mobile",
+                    "clientLabel": "Yuri Native iOS",
+                    "devicePlatform": "ios",
+                    "dedupeKey": Self.mobileDedupeKey(),
+                    "appVersion": Self.clientAppVersion,
+                ]
+                let (status, response) = try await send(makeRequest("/auth/session", connection: temporary, method: "POST", body: loginBody, authentication: true), connection: temporary)
                 try checkCurrent()
-                guard status == 200, let credential = (response as? [String: Any])?["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("设备解锁失败 (\(status))") }
+                guard status == 200, let credential = (response as? [String: Any])?["clientToken"] as? String, !credential.isEmpty else { throw NativeFailure.message("unlock_failed") }
                 token = credential
             }
         }
         let candidate = SavedConnection(id: "", label: label, url: url, token: token, lastUsedAt: 0, relay: relay)
         let (status, _) = try await send(makeRequest("/api/config/settings", connection: candidate), connection: candidate, tunnel: pairingTunnel)
         try checkCurrent()
-        guard status == 200 else { throw NativeFailure.message("无法访问设备 (\(status))，请检查连接授权") }
+        if status == 401 || status == 403 { throw NativeFailure.message("auth_required") }
+        guard status == 200 else { throw NativeFailure.message("host_unavailable") }
         // Persist only after validation succeeds; failed writes preserve the selected connection.
         if let editingID, let editingVersion {
-            try store.replace(id: editingID, version: editingVersion, url: url, token: token, label: args["label"] as? String ?? label, relay: relay)
+            let requestedLabel = (args["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            try store.replace(id: editingID, version: editingVersion, url: url, token: token, label: requestedLabel.isEmpty ? label : requestedLabel, relay: relay)
         } else { try store.save(url: url, token: token, label: label, relay: relay) }
         let invalidated = editingID == nil || store.selected?.id == editingID
         if invalidated { stop() }
@@ -1300,9 +1466,22 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard let self, self.streamTokens[key] == ticket, self.streamScopes[key] == expected else { return false }
             return (try? self.checkHost(connection, generation: scope, expected: expected)) != nil
         }
+        enum StreamAuthFailure: Error { case unauthorized }
+        @MainActor final class StreamBackoff {
+            var delay: UInt64 = 1
+            var openedAt: TimeInterval?
+
+            func nextDelay() -> UInt64 {
+                if let openedAt, ProcessInfo.processInfo.systemUptime - openedAt >= 5 { delay = 1 }
+                self.openedAt = nil
+                let wait = delay
+                delay = min(wait * 2, 30)
+                return wait
+            }
+        }
+        let backoff = StreamBackoff()
         streams[key] = Task { [weak self] in
             guard let self else { return }
-            var delay: UInt64 = 1
             while !Task.isCancelled && current() {
                 do {
                     let parser = SSEEvents { [weak self] data in
@@ -1315,9 +1494,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                         let transport = try self.tunnel(for: relay)
                         _ = try await transport.stream(path: path, headers: request.allHTTPHeaderFields ?? [:], onResponse: { [self] status, headers in
                             try Task.checkCancellation()
+                            if status == 401 || status == 403 { throw StreamAuthFailure.unauthorized }
                             guard status == 200, headers.first(where: { $0.key.lowercased() == "content-type" })?.value.lowercased().contains("text/event-stream") == true else { throw NativeFailure.message("事件连接失败") }
                             try await MainActor.run {
                                 guard current() else { throw CancellationError() }
+                                backoff.openedAt = ProcessInfo.processInfo.systemUptime
                                 self.app?.send("runtime.event", ["type": "reconnected", "key": key, "expectedHost": expected.publicValue])
                             }
                         }, onData: { data in
@@ -1332,8 +1513,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     defer { bytes.task.cancel() }
                     try Task.checkCancellation()
                     guard current() else { return }
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.value(forHTTPHeaderField: "Content-Type")?.contains("text/event-stream") == true else { throw NativeFailure.message("事件连接失败") }
-                    delay = 1
+                    guard let http = response as? HTTPURLResponse else { throw NativeFailure.message("事件连接失败") }
+                    if http.statusCode == 401 || http.statusCode == 403 { throw StreamAuthFailure.unauthorized }
+                    guard http.statusCode == 200, http.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/event-stream") == true else { throw NativeFailure.message("事件连接失败") }
+                    backoff.openedAt = ProcessInfo.processInfo.systemUptime
                     self.app?.send("runtime.event", ["type": "reconnected", "key": key, "expectedHost": expected.publicValue])
                     // AsyncBytes.lines omits empty lines on some Foundation releases; SSE needs them.
                     for try await byte in bytes {
@@ -1345,10 +1528,18 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     if !Task.isCancelled && current() { self.app?.send("runtime.disconnected", ["key": key, "expectedHost": expected.publicValue]) }
                 } catch {
                     if Task.isCancelled || !current() { return }
+                    if case StreamAuthFailure.unauthorized = error {
+                        self.app?.send("runtime.disconnected", ["key": key, "reason": "unauthorized", "expectedHost": expected.publicValue])
+                        return
+                    }
+                    if case RelayTunnel.Failure.authentication = error {
+                        self.app?.send("runtime.disconnected", ["key": key, "reason": "relay_auth", "expectedHost": expected.publicValue])
+                        return
+                    }
                     self.app?.send("runtime.disconnected", ["key": key, "expectedHost": expected.publicValue])
                 }
-                try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
-                delay = min(delay * 2, 30)
+                let wait = backoff.nextDelay()
+                try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
             }
         }
     }

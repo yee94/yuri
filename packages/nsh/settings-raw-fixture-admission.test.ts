@@ -64,6 +64,7 @@ async function pageFixture(kind: 'github' | 'git-credentials' | 'about') {
   const modules: Record<string, unknown> = { nsh, 'nsh/base': { Button: 'Button' }, './state': state, './runtime': runtime,
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
     './native-select': { NativeSelect: 'NativeSelect' },
+    './native-switch': { NativeSwitch: 'Switch' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': protocol,
     './settings-github-core': githubCore, './settings-github-protocol': gitProtocol, './settings-git-credentials-core': credentialsCore,
     './settings-about-core': aboutCore, './settings-about-diagnostics': diagnostics, './settings-target': { SettingsTarget: 'Target' },

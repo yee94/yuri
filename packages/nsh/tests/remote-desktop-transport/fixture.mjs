@@ -1,8 +1,12 @@
 // Loopback only: synthetic bytes, ephemeral E2EE keys, production Host mux/codec.
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createRequire } from 'node:module';
 import { createHostHandshake, exportPublicKeyJwk, generateEcdhKeyPair } from '../../../web/server/lib/relay/e2ee.js';
 import { createTunnelHost } from '../../../web/server/lib/relay/tunnel-host.js';
 import { decodeTunnelFrame, encodeJsonPayload, encodeTunnelFrame } from '../../../web/server/lib/relay/tunnel-codec.js';
+
+const { WebSocketServer } = createRequire(new URL('../../../web/package.json', import.meta.url))('ws');
 
 const keys = await generateEcdhKeyPair();
 const publicKey = await exportPublicKeyJwk(keys.publicKey);
@@ -10,118 +14,154 @@ let relayConnections = 0;
 let urlMints = 0;
 const binary = Buffer.from(Array.from({ length: 300_000 }, (_, index) => index % 251));
 const statuses = { unauthorized: 401, disabled: 403, unsupported: 501, occupied: 409, redirect: 302 };
-const server = Bun.serve({
-  hostname: '127.0.0.1', port: 0,
-  async fetch(request, server) {
-    const url = new URL(request.url);
-    const origin = `http://127.0.0.1:${server.port}`;
-    if (url.pathname === '/config') {
-      const scenario = url.searchParams.get('scenario');
-      return Response.json({ origin, relayUrl: `ws://127.0.0.1:${server.port}/relay/${scenario}`, serverId: 'desktop-fixture', hostEncPubJwk: publicKey });
-    }
-    if (url.pathname.startsWith('/relay/')) {
-      assert.deepEqual([...url.searchParams.keys()], ['v', 'role', 'serverId']);
-      assert.equal(request.headers.get('authorization'), null);
-      assert.equal(url.searchParams.get('serverId'), 'desktop-fixture');
-      const scenario = url.pathname.split('/').at(-1);
-      if (scenario === 'carrier-redirect') return new Response(null, { status: 302, headers: { Location: `${origin}/redirect-target` } });
-      relayConnections++;
-      if (server.upgrade(request, { data: { kind: 'relay', scenario, handshake: createHostHandshake(keys.privateKey), inbound: Promise.resolve(), outbound: Promise.resolve() } })) return;
-      return new Response(null, { status: 400 });
-    }
-    if (url.pathname === '/redirect-target') { throw new Error('credential-bearing redirect followed'); }
-    const bearer = request.headers.get('authorization');
-    const scenario = bearer?.startsWith('Bearer fixture-only:') ? bearer.split(':').at(-1) : undefined;
-    if (url.pathname === '/api/remote-desktop/ws' || url.pathname === '/api/dictation/ws') {
-      const scoped = url.searchParams.get('yuri_url_token');
-      const mode = scoped ? 'relay' : 'direct';
-      const wsScenario = scoped?.startsWith('fixture-url-') ? scoped.slice('fixture-url-'.length) : scenario;
-      assert.ok(wsScenario, 'missing socket credential');
-      assert.equal(request.headers.get('origin'), origin, 'real origin gate');
-      if (mode === 'relay') { assert.equal(bearer, null); assert.ok(request.headers.has('x-yuri-relay-connection')); }
-      else { assert.ok(bearer?.startsWith('Bearer fixture-only:direct:')); assert.equal(url.search, ''); }
-      if (statuses[wsScenario]) return new Response(null, { status: statuses[wsScenario], headers: { Location: `${origin}/redirect-target` } });
-      if (wsScenario === 'voice-denied') return new Response(null, { status: 403 });
-      if (wsScenario === 'cancel-upgrade' || wsScenario === 'upgrade-timeout') { await new Promise(resolve => setTimeout(resolve, 600)); }
-      if (server.upgrade(request, { data: { kind: 'desktop', scenario: wsScenario } })) return;
-      return new Response(null, { status: 400 });
-    }
-    assert.ok(scenario, 'all HTTP must authenticate');
-    if (url.pathname === '/api/voice/settings') {
-      assert.equal(request.method, 'GET');
-      return Response.json({ sttProvider: 'local', sttLocalModel: 'synthetic-only' });
-    }
-    if (url.pathname === '/api/stt/transcribe') {
-      assert.equal(request.method, 'POST');
-      assert.equal(request.headers.get('content-type'), 'audio/wav');
-      assert.deepEqual(new Uint8Array(await request.arrayBuffer()), new Uint8Array([82, 73, 70, 70]));
-      return Response.json({ transcript: 'synthetic transport only' });
-    }
-    if (url.pathname === '/auth/url-token') {
-      assert.equal(request.method, 'POST'); urlMints++;
-      if (scenario === 'cancel-mint' || scenario === 'switch-mint') await new Promise(resolve => setTimeout(resolve, 600));
-      if (scenario === 'mint-denied') return Response.json({ error: 'unauthorized' }, { status: 403 });
-      return Response.json({ token: scenario === 'bearer-url' ? bearer.slice(7) : scenario === 'bad-mint' ? 'invalid\r\nheader' : `fixture-url-${scenario}`, expiresAt: Date.now() + (scenario === 'expired-url' ? -60_000 : 60_000) });
-    }
-    if (url.pathname === '/api/remote-desktop') {
-      assert.equal(request.method, 'GET');
-      if (scenario === 'stale') await new Promise(resolve => setTimeout(resolve, 150));
-      return Response.json({ supported: true, enabled: true, relayConnections, urlMints });
-    }
-    return new Response(null, { status: 404 });
-  },
-  websocket: {
-    open(ws) {
-      if (ws.data.kind !== 'desktop') return;
-      ws.send('ready');
-      if (ws.data.scenario === 'messages') ws.sendBinary(binary);
-    },
-    message(ws, message) {
-      const state = ws.data;
-      if (state.kind === 'desktop') {
-        const text = String(message);
-        if (text === 'revoke') { ws.close(4001, ''); return; }
-        if (text === 'oversize') { ws.sendBinary(Buffer.alloc(512 * 1024 + 1)); return; }
-        if (text === 'flood') { for (let index = 0; index < 10; index++) ws.send('queued'); return; }
-        if (text === 'done') { ws.close(1000, ''); return; }
-        ws.send(text); return;
+
+function sendJson(res, status, value) {
+  const payload = JSON.stringify(value);
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(payload);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+const wss = new WebSocketServer({ noServer: true });
+wss.on('connection', (ws, _req, data) => {
+  if (data.kind === 'desktop') {
+    ws.send('ready');
+    if (data.scenario === 'messages') ws.send(binary, { binary: true });
+    ws.on('message', (message, isBinary) => {
+      const text = isBinary ? Buffer.from(message).toString('utf8') : message.toString('utf8');
+      if (text === 'revoke') { ws.close(4001, ''); return; }
+      if (text === 'oversize') { ws.send(Buffer.alloc(512 * 1024 + 1), { binary: true }); return; }
+      if (text === 'flood') { for (let index = 0; index < 10; index++) ws.send('queued'); return; }
+      if (text === 'done') { ws.close(1000, ''); return; }
+      ws.send(text);
+    });
+    return;
+  }
+  ws.on('message', (raw, isBinary) => {
+    const message = isBinary ? new Uint8Array(raw) : raw.toString('utf8');
+    data.inbound = data.inbound.then(async () => {
+      if (typeof message === 'string') {
+        const action = await data.handshake.handleText(message);
+        if (action.type !== 'established') return;
+        assert.equal(action.batch, false);
+        data.channel = action.channel;
+        data.host = createTunnelHost({
+          connectionId: 'native-fixture',
+          getLocalPort: () => server.address().port,
+          getBufferedAmount: () => ws.bufferedAmount,
+          authorizeRequest: async req => {
+            const uri = new URL(req.url, originFor(server.address().port));
+            if (req.headers.upgrade === 'websocket') return ['/api/remote-desktop/ws', '/api/dictation/ws'].includes(uri.pathname) && uri.searchParams.get('yuri_url_token') === `fixture-url-${data.scenario}` && data.scenario !== 'unpaired';
+            return req.headers.Authorization === `Bearer fixture-only:relay:${data.scenario}` || req.headers.authorization === `Bearer fixture-only:relay:${data.scenario}`;
+          },
+          sendFrame: frame => {
+            const decoded = decodeTunnelFrame(frame);
+            if (decoded.frameType === 7) {
+              const malformed = {
+                'bad-open': [7, encodeJsonPayload({ protocol: 1 })],
+                'bad-close': [10, encodeJsonPayload({ status: 401, reason: '' })],
+                'bad-abort': [5, encodeJsonPayload({ status: 401 })],
+                'bad-text': [8, new Uint8Array([255])],
+                'control-fragment': [7 | 128, encodeJsonPayload({})],
+              }[data.scenario];
+              if (malformed) frame = encodeTunnelFrame(malformed[0], decoded.streamId, malformed[1]);
+            }
+            data.outbound = data.outbound.then(async () => ws.send(await data.channel.encryptor.encrypt(frame), { binary: true }));
+            return data.outbound;
+          },
+        });
+        ws.send(action.replyText);
+        return;
       }
-      state.inbound = state.inbound.then(async () => {
-        if (typeof message === 'string') {
-          const action = await state.handshake.handleText(message);
-          if (action.type !== 'established') return;
-          assert.equal(action.batch, false);
-          state.channel = action.channel;
-          state.host = createTunnelHost({
-            connectionId: 'native-fixture', getLocalPort: () => server.port, getBufferedAmount: () => 0,
-            authorizeRequest: async req => {
-              const uri = new URL(req.url, originFor(server.port));
-              if (req.headers.upgrade === 'websocket') return ['/api/remote-desktop/ws', '/api/dictation/ws'].includes(uri.pathname) && uri.searchParams.get('yuri_url_token') === `fixture-url-${state.scenario}` && state.scenario !== 'unpaired';
-              return req.headers.Authorization === `Bearer fixture-only:relay:${state.scenario}` || req.headers.authorization === `Bearer fixture-only:relay:${state.scenario}`;
-            },
-            sendFrame: frame => {
-              const decoded = decodeTunnelFrame(frame);
-              if (decoded.frameType === 7) {
-                const malformed = {
-                  'bad-open': [7, encodeJsonPayload({ protocol: 1 })],
-                  'bad-close': [10, encodeJsonPayload({ status: 401, reason: '' })],
-                  'bad-abort': [5, encodeJsonPayload({ status: 401 })],
-                  'bad-text': [8, new Uint8Array([255])],
-                  'control-fragment': [7 | 128, encodeJsonPayload({})],
-                }[state.scenario];
-                if (malformed) frame = encodeTunnelFrame(malformed[0], decoded.streamId, malformed[1]);
-              }
-              state.outbound = state.outbound.then(async () => ws.send(await state.channel.encryptor.encrypt(frame)));
-              return state.outbound;
-            },
-          });
-          ws.send(action.replyText); return;
-        }
-        await state.host.handleFrame(await state.channel.decryptor.decrypt(message));
-      }).catch(error => { console.error(error.stack ?? error); ws.close(1011); });
-    },
-    close(ws) { ws.data.host?.close(); },
-  },
+      await data.host.handleFrame(await data.channel.decryptor.decrypt(message));
+    }).catch(error => { console.error(error.stack ?? error); ws.close(1011); });
+  });
+  ws.on('close', () => { data.host?.close(); });
 });
+
+const server = http.createServer(async (req, res) => {
+  const port = server.address().port;
+  const url = new URL(req.url, `http://127.0.0.1:${port}`);
+  const origin = `http://127.0.0.1:${port}`;
+  if (url.pathname === '/config') {
+    const scenario = url.searchParams.get('scenario');
+    return sendJson(res, 200, { origin, relayUrl: `ws://127.0.0.1:${port}/relay/${scenario}`, serverId: 'desktop-fixture', hostEncPubJwk: publicKey });
+  }
+  if (url.pathname === '/redirect-target') { throw new Error('credential-bearing redirect followed'); }
+  const bearer = req.headers.authorization;
+  const scenario = bearer?.startsWith('Bearer fixture-only:') ? bearer.split(':').at(-1) : undefined;
+  assert.ok(scenario, 'all HTTP must authenticate');
+  if (url.pathname === '/api/voice/settings') {
+    assert.equal(req.method, 'GET');
+    return sendJson(res, 200, { sttProvider: 'local', sttLocalModel: 'synthetic-only' });
+  }
+  if (url.pathname === '/api/stt/transcribe') {
+    assert.equal(req.method, 'POST');
+    assert.equal(req.headers['content-type'], 'audio/wav');
+    assert.deepEqual(new Uint8Array(await readBody(req)), new Uint8Array([82, 73, 70, 70]));
+    return sendJson(res, 200, { transcript: 'synthetic transport only' });
+  }
+  if (url.pathname === '/auth/url-token') {
+    assert.equal(req.method, 'POST'); urlMints++;
+    if (scenario === 'cancel-mint' || scenario === 'switch-mint') await new Promise(resolve => setTimeout(resolve, 600));
+    if (scenario === 'mint-denied') return sendJson(res, 403, { error: 'unauthorized' });
+    return sendJson(res, 200, { token: scenario === 'bearer-url' ? bearer.slice(7) : scenario === 'bad-mint' ? 'invalid\r\nheader' : `fixture-url-${scenario}`, expiresAt: Date.now() + (scenario === 'expired-url' ? -60_000 : 60_000) });
+  }
+  if (url.pathname === '/api/remote-desktop') {
+    assert.equal(req.method, 'GET');
+    if (scenario === 'stale') await new Promise(resolve => setTimeout(resolve, 150));
+    return sendJson(res, 200, { supported: true, enabled: true, relayConnections, urlMints });
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+server.on('upgrade', async (req, socket, head) => {
+  const port = server.address().port;
+  const url = new URL(req.url, `http://127.0.0.1:${port}`);
+  const origin = `http://127.0.0.1:${port}`;
+  const reject = (status, extraHeaders = '') => {
+    socket.write(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\n${extraHeaders}\r\n`);
+    socket.destroy();
+  };
+  if (url.pathname.startsWith('/relay/')) {
+    assert.deepEqual([...url.searchParams.keys()], ['v', 'role', 'serverId']);
+    assert.equal(req.headers.authorization ?? null, null);
+    assert.equal(url.searchParams.get('serverId'), 'desktop-fixture');
+    const scenario = url.pathname.split('/').at(-1);
+    if (scenario === 'carrier-redirect') return reject(302, `Location: ${origin}/redirect-target\r\n`);
+    relayConnections++;
+    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, { kind: 'relay', scenario, handshake: createHostHandshake(keys.privateKey), inbound: Promise.resolve(), outbound: Promise.resolve() }));
+    return;
+  }
+  const bearer = req.headers.authorization;
+  const scenario = bearer?.startsWith('Bearer fixture-only:') ? bearer.split(':').at(-1) : undefined;
+  if (url.pathname === '/api/remote-desktop/ws' || url.pathname === '/api/dictation/ws') {
+    const scoped = url.searchParams.get('yuri_url_token');
+    const mode = scoped ? 'relay' : 'direct';
+    const wsScenario = scoped?.startsWith('fixture-url-') ? scoped.slice('fixture-url-'.length) : scenario;
+    assert.ok(wsScenario, 'missing socket credential');
+    assert.equal(req.headers.origin, origin, 'real origin gate');
+    if (mode === 'relay') { assert.equal(bearer ?? null, null); assert.ok('x-yuri-relay-connection' in req.headers); }
+    else { assert.ok(bearer?.startsWith('Bearer fixture-only:direct:')); assert.equal(url.search, ''); }
+    if (statuses[wsScenario]) return reject(statuses[wsScenario], `Location: ${origin}/redirect-target\r\n`);
+    if (wsScenario === 'voice-denied') return reject(403);
+    if (wsScenario === 'cancel-upgrade' || wsScenario === 'upgrade-timeout') await new Promise(resolve => setTimeout(resolve, 600));
+    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, { kind: 'desktop', scenario: wsScenario }));
+    return;
+  }
+  reject(400);
+});
+
 function originFor(port) { return `http://127.0.0.1:${port}`; }
-console.log(JSON.stringify({ configURL: `${originFor(server.port)}/config` }));
+server.listen(0, '127.0.0.1', () => {
+  console.log(JSON.stringify({ configURL: `${originFor(server.address().port)}/config` }));
+});

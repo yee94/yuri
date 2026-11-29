@@ -49,6 +49,7 @@ function productionPages() {
     nsh: { signal: source, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
     'nsh/base': Object.fromEntries(['Button', 'Input', 'Switch', 'Select', 'TextView', 'AlertDialog'].map(key => [key, key])),
     './native-select': { NativeSelect: 'Select' },
+    './native-switch': { NativeSwitch: 'Switch' },
     './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100) },
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,

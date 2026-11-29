@@ -14,7 +14,7 @@ struct NativeInputMetadataConfig: Equatable {
         guard let data = value as? [String: Any], data.count == 6,
               let ownerID = data["ownerID"] as? String, !ownerID.isEmpty,
               let inputID = data["inputID"] as? String, !inputID.isEmpty,
-              let kind = data["expectedKind"] as? String, kind == "multiline",
+              let kind = data["expectedKind"] as? String, kind == "multiline" || kind == "singleline",
               let editorAXID = data["editorAXID"] as? String, !editorAXID.isEmpty, editorAXID != inputID,
               let label = data["label"] as? String, !label.isEmpty,
               let active = data["active"] as? NSNumber, CFGetTypeID(active) == CFBooleanGetTypeID() else { return nil }
@@ -59,7 +59,7 @@ private struct InputMetadataField {
     }
 }
 
-/// Fixed multiline paired-local binding. No editor traits, delegates, text or focus ownership.
+/// Paired-local binding to an explicitly requested editor kind. No editor traits, delegates, text or focus ownership.
 final class NativeInputMetadataBinding<Node: AnyObject> {
     private let access: NativeInputMetadataAccess<Node>
     private weak var registration: Node?

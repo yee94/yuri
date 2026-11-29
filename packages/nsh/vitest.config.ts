@@ -1,4 +1,16 @@
+import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveNshBinSync } from "./scripts/nsh-toolchain.mjs";
+
+if (!process.env.NSH_BIN) {
+  const resolved = resolveNshBinSync();
+  if (resolved !== "nsh") {
+    process.env.NSH_BIN = resolved;
+    if (!process.env.NSH_DIST) {
+      process.env.NSH_DIST = path.resolve(path.dirname(resolved), "..");
+    }
+  }
+}
 
 // Standalone: no workspace aliases, React transforms, SQLite, or native runtime.
 export default {

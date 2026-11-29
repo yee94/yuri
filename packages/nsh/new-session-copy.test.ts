@@ -63,9 +63,9 @@ describe('new-session copy from the shared ten-language dictionaries', () => {
 
   it.each([
     ['en-US', 'en'], ['zh-CN', 'zh-CN'], ['zh-Hans-SG', 'zh-CN'],
-    ['zh-Hant-TW', 'zh-TW'], ['zh-HK', 'zh-TW'], ['ja-JP', 'ja'],
-    ['ko-KR', 'ko'], ['fr-FR', 'fr'], ['es-ES', 'es'], ['pl-PL', 'pl'],
-    ['pt-PT', 'pt-BR'], ['pt-BR', 'pt-BR'], ['uk-UA', 'uk'], ['de-DE', 'en'],
+    ['zh-Hant-TW', 'zh-TW'], ['zh-HK', 'zh-TW'], ['zh-MO', 'zh-TW'], ['ZH_hant_mo', 'zh-TW'],
+    ['ja-JP', 'ja'], ['ko-KR', 'ko'], ['KO_kr', 'ko'], ['fr-FR', 'fr'], ['es-ES', 'es'], ['pl-PL', 'pl'],
+    ['pt-PT', 'pt-BR'], ['PT_br', 'pt-BR'], ['uk-UA', 'uk'], ['ua-UA', 'uk'], ['de-DE', 'en'],
   ] as const)('uses NSH system-locale normalization and fallback for %s', (locale, expected) => {
     system.locale = locale;
     expect(newSessionText('unknownTitle')).toBe(dictionaries[expected]['chat.newSessionDraft.unknownTitle']);

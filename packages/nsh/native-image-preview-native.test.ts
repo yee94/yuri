@@ -86,7 +86,7 @@ test('a single tap waits out the double-tap window, and every owner fence closes
     'expect(app.shows("id:image-preview-image")).toBe(false);',
     // The owning row unmounting takes its viewer with it.
     'await app.press("id:fixture-unmount-card");',
-    'await app.wait(400);',
+    'await app.waitUntil(() => !app.shows("id:fixture-thumb"));',
     'expect(app.shows("id:fixture-thumb")).toBe(false);',
   ]);
 }, 120_000);

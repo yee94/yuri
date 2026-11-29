@@ -17,7 +17,7 @@ let scope: RuntimeScope, hostID: string, authorizationID: string;
 let read: (path: string) => unknown;
 const snapshot = () => ({ selected: hostID, connections: [{ id: hostID, label: 'Fixture', url: `https://${hostID.toLowerCase()}.example`, authorizationID }], runtimeScope: scope });
 const requests = () => h.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.path !== '/api/debug/location').map(([, input]) => input);
-const hint = (type: string) => { for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', data: JSON.stringify({ type, data: {} }) }); };
+const hint = (type: string) => { for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', expectedHost: scope, data: JSON.stringify({ type, data: {} }) }); };
 beforeEach(() => {
   vi.resetModules(); vi.useFakeTimers(); h.lifecycle = 'active'; h.cleanups = []; h.stops = []; h.listeners.clear();
   hostID = 'A'; authorizationID = 'authorization-A'; scope = { hostID, lease: 'lease-A-1' };

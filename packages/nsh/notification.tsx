@@ -1,5 +1,6 @@
 import { cleanup, effect, host, lifecycle, signal, Text, untracked } from 'nsh';
 import { Button } from 'nsh/base';
+import { AppSettings } from 'nsh/mobile';
 import { t } from './i18n';
 import { native } from './runtime';
 import { SettingsGroup, SettingsToggle, settingsAction } from './settings-controls';
@@ -64,7 +65,7 @@ export function SettingsNativeNotifications(props: {
     <Text testID="notification-status" class="text-sm text-muted-foreground">{t(`settings.notifications.native.${status()?.authorization ?? 'unknown'}`)}</Text>
     <If when={!!status() && status()!.alert !== 'enabled'}><Text class="text-xs text-muted-foreground">{t('settings.notifications.native.alertDisabled')}</Text></If>
     <If when={status()?.authorization === 'notDetermined'}><Button testID="notification-request" class={settingsAction} disabled={disabled()} onPress={() => { void enable(true); }}><Text class="text-foreground">{t('settings.notifications.native.request')}</Text></Button></If>
-    <Button testID="notification-settings" class={settingsAction} disabled={disabled()} onPress={() => { void perform(async () => { await call('notification.openSettings'); }, 'settings.notifications.page.toast.notificationsApiUnavailable'); }}><Text class="text-foreground">{t('settings.notifications.native.openSettings')}</Text></Button>
+    <Button testID="notification-settings" class={settingsAction} disabled={disabled()} onPress={() => { void perform(async () => { try { await call('notification.openSettings'); } catch (failure) { if (await AppSettings.available()) { await AppSettings.open(); return; } throw failure; } }, 'settings.notifications.page.toast.notificationsApiUnavailable'); }}><Text class="text-foreground">{t('settings.notifications.native.openSettings')}</Text></Button>
     <Button testID="notification-test" class={settingsAction} disabled={disabled() || !status() || !notificationAuthorized(status()!)} onPress={() => { void test(); }}><Text class="text-foreground">{t('settings.notifications.page.delivery.testAction')}</Text></Button>
     <Text testID="notification-background-gap" class="text-xs text-muted-foreground">{t('settings.notifications.native.backgroundGap')}</Text>
     <If when={!!error()}><Text testID="notification-error" class="text-sm text-destructive">{error()}</Text></If>

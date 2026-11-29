@@ -25,6 +25,7 @@ import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, 
 import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
+import { assistantQueueFrom, queuedAssistantMessage, type AssistantQueue } from './assistants-presentation';
 
 const notificationCatalogAuthority = signal<NotificationCatalogState>({ scope: null, refreshGeneration: 0, complete: false, domains: { projects: 'unknown', sessions: 'unknown', bots: 'unknown', tasks: 'unknown' }, error: null });
 const catalogSources: { projects?: readonly Project[]; sessions?: readonly Session[]; bots?: readonly Row[]; tasks?: readonly Row[] } = {};
@@ -42,7 +43,7 @@ export const app = {
   runtimeScope: signal<RuntimeScope | null>(null),
   notificationCatalog: notificationCatalogState,
   projects: signal<Project[]>([]), sessions: signal<Session[]>([]), bots: signal<Row[]>([]), tasks: signal<Row[]>([]),
-  tab: signal(0), error: signal(''), loading: signal(false), online: signal(false),
+  tab: signal(0), error: signal(''), loading: signal(false), online: signal(false), connectionsReady: signal(false), authExpired: signal(false), relayAuthFailed: signal(false), everConnectedForHost: signal(false),
 };
 let generation = 0, connectionRead = 0, reconnectPending = false;
 let pendingRetirement: 'suspend' | 'host' | undefined;
@@ -50,6 +51,10 @@ const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>(
 const chatOperationResumptions = new Set<() => boolean>();
 const runtimeReady = signal(false);
 let globalDisconnected = false, connectivityRevision = 0;
+function acceptsRootStream(payload: unknown, scope: RuntimeScope | null) {
+  try { return sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), scope); }
+  catch { return false; }
+}
 let refreshFlight: Promise<void> | undefined;
 type Domain = 'projects' | 'sessions' | 'bots' | 'tasks';
 export type NotificationCatalogScope = Readonly<{ hostID: string; generation: number }>;
@@ -171,6 +176,9 @@ function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
     pendingRetirement = reason;
     reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear();
     runtimeReady.set(false); app.runtimeScope.set(null); app.online.set(false); app.loading.set(false);
+    if (reason === 'host') {
+      app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
+    }
   });
 }
 function adoptConnections(saved: ConnectionSnapshot) {
@@ -187,13 +195,16 @@ function adoptConnections(saved: ConnectionSnapshot) {
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
       else if (changed || authorizationChanged) chatAuthorityRetirements.forEach(retire => retire('host'));
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
-      if (changed) { app.projects.set([]); app.sessions.set([]); app.bots.set([]); app.tasks.set([]); }
+      if (changed || authorizationChanged) {
+        app.projects.set([]); app.sessions.set([]); app.bots.set([]); app.tasks.set([]);
+        app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
+      }
       app.online.set(false); app.loading.set(false);
     }
     app.connections.set(saved.connections);
     if (!sameRuntimeScope(saved.runtimeScope, app.runtimeScope())) app.runtimeScope.set(saved.runtimeScope);
     if (!sameHostResume && (changed || authorityChanged || reconnectPending)) app.connection.set(next ? { ...next } : null);
-    reconnectPending = false; pendingRetirement = undefined; runtimeReady.set(true);
+    app.connectionsReady.set(true); reconnectPending = false; pendingRetirement = undefined; runtimeReady.set(true);
   });
 }
 let switching = false;
@@ -218,6 +229,17 @@ export async function switchConnection(connectionID: string) {
     // connection merely to make subscribers restart after a failed selection.
     if (read === connectionRead && lifecycle() === 'active') await loadConnections().catch(() => {});
     throw failure;
+  } finally { switching = false; }
+}
+export async function disconnectConnection() {
+  if (switching) throw new Error('Connection switch in progress');
+  switching = true;
+  const read = ++connectionRead;
+  try {
+    const saved = connectionSnapshotFrom(await native('connection.disconnect'));
+    if (read !== connectionRead || lifecycle() !== 'active') return;
+    switching = false;
+    adoptConnections(saved);
   } finally { switching = false; }
 }
 export async function refresh() {
@@ -278,8 +300,22 @@ export async function refresh() {
         error: failed?.status === 'rejected' ? failed.reason instanceof Error ? failed.reason.message : String(failed.reason) : null,
         ...(sessionIssues ? { sessionIssues } : {}) });
     }
-    if (connectivityAtStart === connectivityRevision && !globalDisconnected) {
-      app.online.set(results.some(result => result.status === 'fulfilled'));
+    if (catalogCurrent() && connectivityAtStart === connectivityRevision && !globalDisconnected) {
+      const anyFulfilled = results.some(result => result.status === 'fulfilled');
+      const settings = results[selected.indexOf('projects')];
+      const settingsStatus = settings?.status === 'rejected' ? (settings.reason as { status?: unknown } | null)?.status : undefined;
+      batch(() => {
+        if (settingsStatus === 401 || settingsStatus === 403) {
+          app.authExpired.set(true);
+          app.relayAuthFailed.set(false);
+        } else if (settings?.status === 'fulfilled') {
+          app.authExpired.set(false);
+          app.relayAuthFailed.set(false);
+        }
+        const online = anyFulfilled && !app.authExpired() && !app.relayAuthFailed();
+        if (online) app.everConnectedForHost.set(true);
+        app.online.set(online);
+      });
     }
     const failed = results.find(result => result.status === 'rejected');
     if (failed?.status === 'rejected') throw failed.reason;
@@ -326,8 +362,9 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
     return key;
   }
   const stop = host.on('runtime.event', payload => {
+    if (!runtimeReady() || switching || lifecycle() !== 'active' || !acceptsRootStream(payload, app.runtimeScope())) return;
     const event = runtimeEventFrom(payload);
-    if (!event || !runtimeReady() || lifecycle() !== 'active') return;
+    if (!event) return;
     if (onEvent && !switching) {
       const hostID = app.connection()?.id;
       if (hostID) { try { onEvent(event, { hostID, generation }); } catch (error) { report(error); } }
@@ -377,15 +414,28 @@ export function runtimeLifecycle() {
     let alive = true;
     const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && !switching && lifecycle() === 'active';
     const disconnected = host.on('runtime.disconnected', payload => {
-      if (!current() || record(payload).key !== 'global') return;
+      const fields = record(payload);
+      if (!current() || fields.key !== 'global' || !acceptsRootStream(payload, scope)) return;
       connectivityRevision++; globalDisconnected = true;
-      app.online.set(false);
+      batch(() => {
+        app.online.set(false);
+        if (fields.reason === 'unauthorized' || fields.reason === 'relay_auth') {
+          app.authExpired.set(fields.reason === 'unauthorized');
+          app.relayAuthFailed.set(fields.reason === 'relay_auth');
+        }
+      });
     });
     const reconnected = host.on('runtime.event', payload => {
+      if (!current() || !acceptsRootStream(payload, scope)) return;
       const event = runtimeEventFrom(payload);
-      if (!current() || event?.key !== 'global' || event.type !== 'reconnected') return;
+      if (event?.key !== 'global' || event.type !== 'reconnected') return;
       connectivityRevision++; globalDisconnected = false;
-      app.online.set(false);
+      batch(() => {
+        app.authExpired.set(false);
+        app.relayAuthFailed.set(false);
+        app.online.set(false);
+        invalidateCatalog(domains);
+      });
       domains.forEach(domain => dirtyDomains.add(domain));
       void run(refresh, { retry: refresh, current });
     });
@@ -437,6 +487,15 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   }
   // Hydration/reset authority is independent of request activity and the private read fence.
   const resolvedAuthority = signal(false), historyGeneration = signal(0);
+  const assistantQueue = target.kind === 'assistant' ? signal<AssistantQueue | null>(null) : undefined;
+  let assistantQueueRevision = -1, assistantQueueEpoch = 0;
+  const queuedAssistantTurn = assistantQueue && ((message: Message) => message.role === 'user' && resolvedAuthority() && queuedAssistantMessage(assistantQueue(), message, target.id));
+  function resetAssistantQueue() {
+    if (!assistantQueue) return;
+    assistantQueueEpoch++;
+    assistantQueueRevision = -1;
+    assistantQueue.set(null);
+  }
   let cancelActivityFill: ((clear?: boolean) => void) | undefined;
   const emptyStreamingIDs: ReadonlySet<string> = new Set<string>();
   const streamingIDs = signal<ReadonlySet<string>>(emptyStreamingIDs);
@@ -468,7 +527,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   }
   function resetHistoryAuthority() {
     cancelActivityFill?.(true);
-    batch(() => { resolvedAuthority.set(false); clearStreamingSelection(); historyGeneration.set(historyGeneration() + 1); });
+    batch(() => { resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection(); historyGeneration.set(historyGeneration() + 1); });
   }
   const loading = signal(false), sending = signal(false), busy = signal(false), more = signal(false), hasGap = signal(false);
   const olderLoading = signal(false), historyError = signal('');
@@ -1057,11 +1116,22 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
             const value = activeFrom(await request('/api/session/active'), target.id);
             if (valid() && statusAtStart === liveRevision) { busy.set(value); if (!value) retry.set(null); }
           } else {
-            const value = record(await request('/api/yuri/assistants/snapshot'));
-            if (!Array.isArray(value.assistants)) throw new Error('Invalid assistants snapshot');
-            const bot = list(value.assistants).find(item => item.id === target.id);
-            if (!bot) throw new Error('Assistant unavailable');
-            if (valid() && statusAtStart === liveRevision) busy.set(bot.working === true || !!bot.activeContactTurn);
+             const queueEpoch = assistantQueueEpoch, queueGeneration = historyGeneration();
+             const value = record(await request('/api/yuri/assistants/snapshot'));
+             if (!Array.isArray(value.assistants) || value.partial === true || value.complete === false) throw new Error('Invalid assistants snapshot');
+             const bot = list(value.assistants).find(item => item.id === target.id);
+             if (!bot) throw new Error('Assistant unavailable');
+             if (valid() && statusAtStart === liveRevision) busy.set(bot.working === true || !!bot.activeContactTurn);
+             if (!assistantQueue || !valid() || !foreground() || queueEpoch !== assistantQueueEpoch) return;
+             if (queueGeneration !== historyGeneration()) { schedule(['status']); return; }
+             const revision = value.revision;
+             if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) {
+               if (revision < assistantQueueRevision) return;
+               assistantQueueRevision = revision;
+             } else if (assistantQueueRevision >= 0 || Array.isArray(bot.activeContactTurns)) return;
+             const previous = assistantQueue(), next = assistantQueueFrom(bot);
+             if (next?.head !== previous?.head || next && previous && (next.waiting.size !== previous.waiting.size
+               || [...next.waiting].some(([id, turn]) => previous.waiting.get(id) !== turn))) assistantQueue.set(next);
           }
         })] : []),
         historyRead,
@@ -1533,6 +1603,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const event = runtimeEventFrom(payload);
     if (!event) return;
     if (event.type === 'reconnected') {
+      if (assistantQueue && event.key === 'global') resetAssistantQueue();
       if (event.key === (target.kind === 'session' ? 'chat' : 'global')) { publishStream(); nativeStreamReady = true; streamDisconnected = false; streamState.set('live'); schedule(); }
       if (target.kind === 'session' && goalObservers) { goalCore.invalidateRead(); schedule(['goal']); }
       return;
@@ -1561,6 +1632,26 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       if (event.type.endsWith('.cancelled') && pendingSend()?.id === inboxID) pendingSend.set(null);
     }
     if (target.kind === 'session' && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
+    if (assistantQueue && event.type === 'yuri:assistants-changed') {
+      const revision = event.body.revision;
+      if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > assistantQueueRevision) assistantQueueRevision = revision;
+    }
+    if (assistantQueue && (event.type === 'yuri:contact-turn-start' || event.type === 'yuri:contact-turn-end')) {
+      assistantQueueEpoch++;
+      if (event.type === 'yuri:contact-turn-end') {
+        const turnID = text(event.body.turnID), previous = assistantQueue();
+        if (previous && turnID === previous.head) assistantQueue.set(null);
+        else if (previous && turnID) {
+          const removed = [...previous.waiting].find(([, turn]) => turn === turnID);
+          if (removed) {
+            const waiting = new Map(previous.waiting);
+            waiting.delete(removed[0]);
+            assistantQueue.set(waiting.size ? { head: previous.head, waiting } : null);
+          }
+        }
+      }
+      schedule(['messages', 'status']);
+    }
     const status = eventBusy(event);
     if (status !== undefined && (event.created === undefined || event.created >= latestStatusClock)) {
       latestStatusClock = event.created ?? latestStatusClock;
@@ -1624,7 +1715,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       if (turnID && typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && typeof event.body.delta === 'string') {
         const messageID = `${turnID}:bubble:${index + 1}`;
         const previous = streaming.get(messageID)?.message ?? messages().find(message => message.id === messageID);
-        const next: Message = { id: messageID, role: 'assistant', text: (previous?.text ?? '') + event.body.delta, reasoning: '', tools: [], cards: [], files: [], error: '' };
+        const createdAt = previous?.contextRaw?.createdAt ?? event.body.occurredAt;
+        const next: Message = { id: messageID, role: 'assistant', text: (previous?.text ?? '') + event.body.delta, reasoning: '', tools: [], cards: [], files: [], error: '',
+          contextRaw: { assistantID: target.id, role: 'assistant', turnID, status: 'streaming', createdAt } };
         batch(() => {
           if (event.body.delta || event.body.done !== true) bufferStream(next);
           if (event.body.done === true) { publishStream(); setStreamingPart(messageID, 0, false); }
@@ -1646,6 +1739,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (!foreground() || !acceptsStream(payload) || record(payload).key !== (target.kind === 'session' ? 'chat' : 'global')) return;
     streamDisconnected = true;
     nativeStreamReady = false;
+    if (assistantQueue) resetAssistantQueue();
     streamState.set('disconnected');
     // Preserve last-known activity, but an older in-flight snapshot cannot settle it.
     liveRevision++; blockingRevision++;
@@ -1698,6 +1792,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     return () => {
       if (streamOwnerID === ownerID) streamOwnerID = undefined;
       nativeStreamReady = false;
+      if (assistantQueue) resetAssistantQueue();
       void durable.flush().catch(() => {});
       activation++;
       streamState.set('inactive');
@@ -1717,5 +1812,5 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (laneCurrent(initialOperationLane) && pendingSend()) await recoverPendingSend();
   }).catch(fail);
   cleanup(() => { historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
-  return { historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, canSend, sendAdmission, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
+  return { historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, canSend, sendAdmission, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
 }

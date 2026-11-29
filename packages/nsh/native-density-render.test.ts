@@ -17,6 +17,7 @@ function load(file: string, padding: number) {
     if (id === 'nsh') return { View: 'View', Text: 'Text', signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
+    if (id === './native-switch') return { NativeSwitch: 'Switch' };
     if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };

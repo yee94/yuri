@@ -4168,28 +4168,41 @@ export const createAssistantsService = ({ dbPath, dataDir, buildOpenCodeUrl, get
     active(assistantID);
     return readContactChannelPage(db, assistantID, options);
   };
+  const channelImageWrites = new Map();
   const prepareChannelImage = async (assistantID, source, { generation, uploadID, signal }) => {
     const row = active(assistantID);
     const assertGeneration = () => {
       signal?.throwIfAborted();
-      if (channelPage(assistantID, { tipOnly: true }).generation !== generation) fail('cancelled');
+      if (closed || channelPage(assistantID, { tipOnly: true }).generation !== generation) fail('cancelled');
     };
     assertGeneration();
     const existing = getContactAttachmentByUploadID(db, assistantID, uploadID);
-    if (existing && existing.retired_at == null && existing.generation === generation) return canonicalDescriptorFromRow(existing);
+    if (existing?.relative_path && existing.retired_at == null && existing.generation === generation) return canonicalDescriptorFromRow(existing);
     const { buffer, mime, filename } = await loadChannelImage(source, {
       cwd: resolveAssistantCwd({ workspacePath: row.workspace_path, effectiveWorkspacePath: effectiveWorkspace(row) }),
       allowedRoots: getAllowedRoots(), signal,
       readAttachment: (attachmentID) => getAssistantContactAttachment(assistantID, attachmentID),
     });
     assertGeneration();
-    const image = await putAssistantContactAttachment(assistantID, uploadID, {
-      stream: { body: buffer }, signal,
-      headers: { 'content-type': mime, 'x-attachment-filename': filename,
-        'x-content-size': String(buffer.length), 'x-content-sha256': crypto.createHash('sha256').update(buffer).digest('hex') },
+    const key = JSON.stringify([assistantID, generation, typeof uploadID === 'string' ? uploadID.trim() : null]);
+    // Each channel still submits its own bytes for the attachment store's identity and integrity checks.
+    const previous = channelImageWrites.get(key);
+    const write = (previous ? previous.catch(() => {}) : Promise.resolve()).then(() => {
+      assertGeneration();
+      return putAssistantContactAttachment(assistantID, uploadID, {
+        stream: { body: buffer }, signal, expectedGeneration: generation,
+        headers: { 'content-type': mime, 'x-attachment-filename': filename,
+          'x-content-size': String(buffer.length), 'x-content-sha256': crypto.createHash('sha256').update(buffer).digest('hex') },
+      });
     });
-    assertGeneration();
-    return image;
+    channelImageWrites.set(key, write);
+    try {
+      const image = await write;
+      assertGeneration();
+      return image;
+    } finally {
+      if (channelImageWrites.get(key) === write) channelImageWrites.delete(key);
+    }
   };
   return { capability: async () => ({ supported: true, enabled: enabled(), revision: revision(), serverInstanceID: await getServerId(), sharingAvailable: false, archiveMetadataAvailable: typeof archiveSessionHost === 'function', sessionMetadataAvailable: false }), snapshot, channelPage, prepareChannelImage, ensureDefaultAssistant, createAssistant, updateAssistant, setEnabled: (input) => { if (!plainObject(input) || typeof input.enabled !== 'boolean' || input.expectedRevision !== revision()) fail('revision_conflict'); return { enabled: true, revision: revision() }; }, removeAssistant, ensure, createNew, compact, send, whenContactTurnSettled, abort, captureQueueDeliveryTarget, sendWithCapturedConfig, share, shareOperation, historicalMessages, contactMessages, clearContactMemory, resetContact, markContactRead, appendContactCard, deliverPeerMessage, listAssistantScheduledTasks, reportScheduledTaskResult, putAssistantContactAttachment, getAssistantContactAttachment, getAssistantContactAttachmentReceipt, retireAssistantContactAttachment, migrateContactAttachments, processEvent, reportAssignedSessionSettle: reportAssignedSession, reconcile,   close: () => {
     assignedCompletion.dispose();

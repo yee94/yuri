@@ -29,7 +29,7 @@ const emptyErrors = (): FieldErrors => ({ branch: '', folder: '', request: '' })
 export function createWorktreeForm(options: Options) {
   const initial = generateBranchSlug(), branch = signal(initial), folder = signal(initial), source = signal('');
   const existingBranch = signal(''), existingFolder = signal(''), mode = signal<'new' | 'existing'>('new');
-  const branches = signal<string[]>([]), ready = signal(false), contextError = signal(''), contextLoading = signal(false), errors = signal(emptyErrors());
+  const branches = signal<string[]>([]), currentBranch = signal(''), ready = signal(false), contextError = signal(''), contextLoading = signal(false), errors = signal(emptyErrors());
   const touched = signal(false), validating = signal(false), submitting = signal(false), confirmedPath = signal(''), retry = signal(0);
   let alive = true, revision = 0, contextRevision = 0, sourceRevision = 0, namesEdited = false, live = false;
   let validationFlight = false, queued: (() => void) | undefined;
@@ -62,6 +62,7 @@ export function createWorktreeForm(options: Options) {
       if (typeof status.current !== 'string' && status.current !== null) throw new Error('Invalid root branch status');
       if (!valid()) return;
       branches.set(all);
+      currentBranch.set(text(status.current));
       const preference = resolveWorktreeSourceBranchPreference({ branches: all, rootBranch: text(status.current) || null, savedSourceBranch: saved });
       if (preference.shouldClearSavedSourceBranch) await Storage.removeItem(memoryKey);
       if (!valid()) return;
@@ -143,6 +144,6 @@ export function createWorktreeForm(options: Options) {
     finally { if (active() && operation.current()) submitting.set(false); }
   }
   cleanup(() => { alive = false; revision++; contextRevision++; queued = undefined; });
-  return { branch, folder, source, existingBranch, existingFolder, mode, branches, ready, contextError, contextLoading, errors, touched, validating, submitting, confirmedPath,
+  return { branch, folder, source, existingBranch, existingFolder, mode, branches, currentBranch, ready, contextError, contextLoading, errors, touched, validating, submitting, confirmedPath,
     selectedBranch, selectedFolder, reset, prepare, editBranch, editFolder, selectSource, selectExisting, submit, retryValidation: () => retry.set(retry() + 1) };
 }

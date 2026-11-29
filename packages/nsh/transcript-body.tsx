@@ -64,7 +64,16 @@ function DiffTotals(props: { added: number; removed: number }) {
 function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   const expanded = signal(false);
   const skill = () => props.node.kind === 'skill';
-  const description = () => props.node.kind === 'process' ? summary(props.node) : props.node.names.hiddenCount > 0 ? t('chat.skillGroup.summaryOverflow', { names: props.node.names.joinedVisible, count: props.node.names.hiddenCount }) : props.node.names.joinedVisible;
+  const description = () => {
+    const node = props.node;
+    if (node.kind === 'process') return summary(node);
+    const { joinedVisible, hiddenCount, visibleNames } = node.names;
+    return hiddenCount > 0 ? t('chat.skillGroup.summaryOverflow', {
+      names: joinedVisible,
+      count: hiddenCount,
+      total: visibleNames.length + hiddenCount,
+    }) : joinedVisible;
+  };
   const diffs = () => props.node.kind === 'process' ? props.node.diffs : undefined;
   return <View class="gap-2">
     <Button testID={`body-${props.node.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 active:bg-accent" hitSlop={8}
@@ -91,7 +100,7 @@ function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
 function Reasoning(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolean }) {
   const presentation = computed(() => nativeReasoningPresentation(text(props.part.source.text), nativeAppearance.current()?.collapsibleThinkingBlocks, props.inActivity));
   return <If when={!!presentation().content.trim()}>
-    <If when={presentation().collapsible} else={<TextView testID={`body-part-${props.part.key}`} markdown={presentation().content} selectable links="open" options={{ streaming: true }}
+    <If when={presentation().collapsible} else={<TextView testID={`body-part-${props.part.key}`} markdown={presentation().content} selectable links="open" options={{ streaming: true, math: true }}
       class="text-muted-foreground" style={nativeChatTextStyle('assistant')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />}>
       <CollapsibleReasoning part={props.part} body={props.body} content={presentation().content} />
     </If>
@@ -111,7 +120,7 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
     });
   });
   const expanded = () => choice().key === props.part.key && choice().expansion.expanded;
-  const body = () => <TextView testID={`body-part-${props.part.key}`} markdown={content()} selectable links="open" options={{ streaming: true }}
+  const body = () => <TextView testID={`body-part-${props.part.key}`} markdown={content()} selectable links="open" options={{ streaming: true, math: true }}
     class="text-muted-foreground" style={nativeChatTextStyle('assistant')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />;
   return <If when={!!content()}><View class="gap-1">
     <Button testID={`body-reasoning-${props.part.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 active:bg-accent" hitSlop={8}
@@ -221,13 +230,20 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
     <If when={props.part.source.type === 'skill'}><NativeMessageReference decoration={{ kind: 'skill', label: text(props.part.source.name) || text(props.part.source.id), icon: 'book-open', className: '', skillName: text(props.part.source.name) || text(props.part.source.id) }} onOpenSkill={props.body.onOpenSkill} /></If>
   </View>;
 }
-function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: boolean; filesHidden?: boolean; onClamp?: UserClamp }) {
+function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: boolean; filesHidden?: boolean; onClamp?: UserClamp; replyNodes?: ReadonlyMap<string, string> }) {
   const joins = computed(() => {
     if (props.body.target.kind !== 'assistant') return new Map<string, { before: boolean; after: boolean }>();
     const isText = (node?: NativeBodyNode) => node?.kind === 'part' && node.part.source.type === 'text';
     return new Map(props.nodes.map((node, index) => [node.key, { before: isText(props.nodes[index - 1]), after: isText(props.nodes[index + 1]) }]));
   });
   return <Each of={props.nodes} key={node => node.key}>{node => <View>
+    <If when={props.replyNodes?.has(node().key) === true}>
+      <Text testID={`assistant-reply-origin-${node().key}`} class="self-start px-1 text-muted-foreground"
+        accessibilityLabel={`${t('chat.message.conversationQuotesLabel')}: ${props.replyNodes?.get(node().key) || t('chat.fileAttachment.fileFallback')}`}
+        style={{ ...nativeChatTextStyle('meta'), maxWidth: '84%', numberOfLines: 1, textOverflow: 'ellipsis' }}>
+        {props.replyNodes?.get(node().key) || t('chat.fileAttachment.fileFallback')}
+      </Text>
+    </If>
     <If when={node().kind !== 'part'}><ToolGroup node={node() as ToolGroupNode} body={props.body} /></If>
     <If when={node().kind === 'part'}><Part part={(node() as Extract<NativeBodyNode, { kind: 'part' }>).part} body={props.body} inActivity={props.inActivity === true} filesHidden={props.filesHidden === true} joinedBefore={joins().get(node().key)?.before} joinedAfter={joins().get(node().key)?.after} onClamp={(key, value) => props.onClamp?.(key, value)} /></If>
   </View>}</Each>;
@@ -237,6 +253,20 @@ export function NativeTranscriptBody(props: BodyProps) {
   const plan = computed(() => { const appearance = nativeAppearance.current(); return nativeBodyPlan(props.row, {
     live: props.live, showReasoning: appearance?.showReasoningTraces, mode: appearance?.chatRenderMode, activityMode: appearance?.activityRenderMode,
   }); });
+  const replyNodes = computed(() => {
+    const replies = props.row.contactReplies;
+    if (!replies?.size) return undefined;
+    const placed = new Set<string>();
+    const excerpts = new Map<string, string>();
+    for (const node of [...plan().inline, ...plan().activity]) {
+      if (node.kind !== 'part') continue;
+      const id = node.part.messageID, excerpt = replies.get(id);
+      if (excerpt === undefined || placed.has(id)) continue;
+      placed.add(id);
+      excerpts.set(node.key, excerpt);
+    }
+    return excerpts;
+  });
   // An explicit choice survives a new streamed part/default change, but never another virtualized identity.
   const choice = signal<{ key: string; expanded: boolean } | null>(null);
   const userClamps = signal<{ row: string; keys: string[] }>({ row: props.row.key, keys: [] });
@@ -285,7 +315,7 @@ export function NativeTranscriptBody(props: BodyProps) {
         <If when={!plan().locked && plan().compaction}><View testID={`body-activity-arrow-${props.row.key}`} style={{ width: 14, height: 14, flexShrink: 0 }}><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></View></If>
       </Button>
       </If>
-      <If when={expanded() && plan().activity.length > 0}><View class={plan().locked ? 'gap-2' : 'ml-2 pl-3 border-l gap-2'} style={plan().locked ? undefined : nativeToolRailStyle()}><Nodes nodes={plan().activity} body={props} inActivity /></View></If>
+      <If when={expanded() && plan().activity.length > 0}><View class={plan().locked ? 'gap-2' : 'ml-2 pl-3 border-l gap-2'} style={plan().locked ? undefined : nativeToolRailStyle()}><Nodes nodes={plan().activity} body={props} inActivity replyNodes={replyNodes()} /></View></If>
       <If when={expanded() && (fill()?.loading || fill()?.failed || fill()?.empty)}><View testID={`activity-fill-${props.row.key}`} role={fill()?.failed ? 'alert' : undefined} class="min-h-9 ml-5 flex-row items-center gap-2">
         <If when={fill()?.loading} else={<If when={fill()?.failed} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}>
           <Text class="text-destructive flex-1" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoadFailed')}</Text>
@@ -293,7 +323,7 @@ export function NativeTranscriptBody(props: BodyProps) {
         </If>}><NativeToolOrb current={props.current} /><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoading')}</Text></If>
       </View></If>
     </If>
-    <If when={!plan().foldInline || expanded()}><Nodes nodes={plan().inline} body={props} filesHidden={userClamps().row === props.row.key && plan().inline.some(node => node.kind === 'part' && userClamps().keys.includes(node.key))} onClamp={setUserClamp} /></If>
+    <If when={!plan().foldInline || expanded()}><Nodes nodes={plan().inline} body={props} filesHidden={userClamps().row === props.row.key && plan().inline.some(node => node.kind === 'part' && userClamps().keys.includes(node.key))} onClamp={setUserClamp} replyNodes={replyNodes()} /></If>
     <If when={!!props.autoRead && !!props.autoReadScope}><NativeAutoReadBody autoRead={props.autoRead!} scope={props.autoReadScope!} sessionID={props.target.id} row={props.row} plan={plan()} streaming={props.streaming === true} /></If>
   </View>;
 }

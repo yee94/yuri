@@ -44,7 +44,7 @@ export function SettingsCollection(props: Props) {
 
   const changed = signal<Row>({}), original = signal<Row>({}), initial = signal<Row>({});
   const name = signal(props.create ? text(props.collectionDraft?.editor.name) : props.entity || '');
-  const options = signal('{}'), committed = signal(false);
+  const options = signal('{}'), commandText = signal(''), committed = signal(false);
   const importing = signal(false), pluginBusy = signal(false);
   const writePending = signal(false);
   let copyJournal: ReturnType<typeof createCollectionJSONCCopy> | undefined;
@@ -95,9 +95,10 @@ export function SettingsCollection(props: Props) {
     await state.perform(async (operation) => {
       if (creating) {
         if (!state.ready()) {
-          const next = { ...draft(), ...props.collectionDraft?.editor, ...(prepared?.draft || {}) };
+          const next: Row = { ...draft(), ...props.collectionDraft?.editor, ...(prepared?.draft || {}) };
           if (!directory && next.scope === 'project') next.scope = 'user';
           draft.set(next); initial.set(next); changed.set({});
+          commandText.set(Array.isArray(next.command) ? (next.command as string[]).join('\n') : '');
         }
         state.ready.set(true); return;
       }
@@ -118,8 +119,9 @@ export function SettingsCollection(props: Props) {
         if (!(operation.current() && current())) return;
         original.set(item);
         if (domain !== 'plugins') name.set(text(item.name) || name());
-        const next = { ...item, scope: item.scope || 'user' };
+        const next: Row = { ...item, scope: item.scope || 'user' };
         draft.set(next); initial.set(next); changed.set({});
+        commandText.set(Array.isArray(next.command) ? (next.command as string[]).join('\n') : '');
         options.set(JSON.stringify(item.options || {}, null, 2));
       }
       state.ready.set(true);
@@ -307,17 +309,17 @@ export function SettingsCollection(props: Props) {
         <If when={domain === 'mcp'}>
           {choice('type', 'settings.mcp.page.server.transportMode', ['local', 'remote'])}
           <SettingsToggle title={t('settings.mcp.page.server.enable')} value={draft().enabled !== false} disabled={state.busy() || committed()} onChange={next => set('enabled', next)} />
-            <If when={creating}><SettingsMcpImport name={name()} disabled={locked()} onOpenChange={next => importing.set(next)} onImport={(nextName, fields) => { if (locked()) return; name.set(nextName); draft.set({ ...draft(), ...fields }); changed.set({ ...changed(), ...fields }); state.notice.set(t('settings.mcp.page.toast.configImported')); }} /></If>
-            <If when={draft().type === 'local'}><View ref={anchor('mcp.command')} onLayout={() => reveal('mcp.command')}><SettingsInput title={t('settings.mcp.page.connection.command')} disabled={locked()} multiline value={Array.isArray(draft().command) ? (draft().command as string[]).join('\n') : ''} onChange={next => set('command', next.split('\n').filter(line => line.length > 0))} /></View></If>
+            <If when={creating}><SettingsMcpImport name={name()} disabled={locked()} onOpenChange={next => importing.set(next)} onImport={(nextName, fields) => { if (locked()) return; name.set(nextName); draft.set({ ...draft(), ...fields }); changed.set({ ...changed(), ...fields }); if (Array.isArray(fields.command)) commandText.set((fields.command as string[]).join('\n')); state.notice.set(t('settings.mcp.page.toast.configImported')); }} /></If>
+            <If when={draft().type === 'local'}><View ref={anchor('mcp.command')} onLayout={() => reveal('mcp.command')}><SettingsInput testID="settings-mcp-command" title={t('settings.mcp.page.connection.command')} disabled={locked()} multiline value={commandText()} onChange={next => { commandText.set(next); set('command', next.split('\n').filter(line => line.length > 0)); }} /></View></If>
              <View ref={anchor('mcp.advanced')} onLayout={() => reveal('mcp.advanced')}><If when={draft().type === 'remote'}>
               <SettingsInput testID="settings-url" title={t('settings.mcp.page.connection.serverUrl')} value={value('url')} disabled={locked()} onChange={next => set('url', next)} />
               <SettingsInput testID="settings-timeout" title={t('settings.mcp.page.advanced.timeoutMs')} value={value('timeout')} disabled={locked()} onChange={next => set('timeout', next)} />
               <SettingsToggle title={t('settings.mcp.page.advanced.oauthAutoDetection')} value={draft().oauth !== false} disabled={locked()} onChange={next => set('oauth', next ? {} : false)} />
              <If when={draft().oauth !== false}><Each of={[
                ['clientId', 'settings.mcp.page.advanced.oauthClientIdPlaceholder'], ['clientSecret', 'settings.mcp.page.advanced.oauthClientSecretPlaceholder'], ['scope', 'settings.mcp.page.advanced.oauthScopesPlaceholder'], ['redirectUri', 'settings.mcp.page.advanced.oauthRedirectUriPlaceholder'],
-             ] as const}>{pair => <SettingsInput testID={`mcp-oauth-${pair()[0]}`} title={t(pair()[1])} value={text(record(draft().oauth)[pair()[0]])} masked={pair()[0] === 'clientSecret'} disabled={locked()} onChange={next => { const oauth = { ...record(draft().oauth) }; if (next.trim()) oauth[pair()[0]] = next; else delete oauth[pair()[0]]; set('oauth', oauth); }} />}</Each></If>
+             ] as const} key={pair => pair[0]}>{pair => <SettingsInput testID={`mcp-oauth-${pair()[0]}`} title={t(pair()[1])} value={text(record(draft().oauth)[pair()[0]])} masked={pair()[0] === 'clientSecret'} disabled={locked()} onChange={next => { const oauth = { ...record(draft().oauth) }; if (next.trim()) oauth[pair()[0]] = next; else delete oauth[pair()[0]]; set('oauth', oauth); }} />}</Each></If>
             </If></View>
-           <Each of={draft().type === 'remote' ? ['environment', 'headers'] : ['environment']}>{mapKey => <View ref={anchor(mapKey() === 'environment' ? 'mcp.environment' : 'mcp.headers')} onLayout={() => reveal(mapKey() === 'environment' ? 'mcp.environment' : 'mcp.headers')}><SettingsCollectionKV value={record(draft()[mapKey()])} headers={mapKey() === 'headers'} disabled={locked()} current={current} onChange={next => set(mapKey(), next)} /></View>}</Each>
+           <Each of={draft().type === 'remote' ? ['environment', 'headers'] : ['environment']} key={mapKey => mapKey}>{mapKey => <View ref={anchor(mapKey() === 'environment' ? 'mcp.environment' : 'mcp.headers')} onLayout={() => reveal(mapKey() === 'environment' ? 'mcp.environment' : 'mcp.headers')}><SettingsCollectionKV value={record(draft()[mapKey()])} headers={mapKey() === 'headers'} disabled={locked()} current={current} onChange={next => set(mapKey(), next)} /></View>}</Each>
         </If>
          <If when={domain === 'plugins' && !original().file}>{field('spec', 'settings.plugins.page.field.spec')}<SettingsInput title={t('settings.plugins.page.field.options')} disabled={locked()} multiline value={options()} onChange={next => options.set(next)} /></If>
         <If when={domain === 'plugins' && original().file}>{field('content', 'settings.plugins.page.field.content', true)}</If>

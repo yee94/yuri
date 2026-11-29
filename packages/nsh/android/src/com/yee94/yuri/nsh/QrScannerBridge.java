@@ -1,6 +1,7 @@
 package com.yee94.yuri.nsh;
 
 import android.app.Activity;
+import android.content.pm.PackageManager;
 
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
@@ -22,6 +23,8 @@ public final class QrScannerBridge {
     public void install() {
         NshView target = view;
         if (target == null) return;
+        target.handle("camera.canScan", (data, reply) ->
+            reply.resolve(activity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)));
         target.handle("camera.scan", (data, reply) -> scan(reply));
     }
 

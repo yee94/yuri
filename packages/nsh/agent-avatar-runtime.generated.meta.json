@@ -55,6 +55,6 @@
     "packages/ui/src/lib/agentAvatarPalette.ts": "d2f792c3fd25a85ccbf67594604a6a333dd9a4f0fd09361b2617c53db9ee8f71",
     "packages/ui/src/lib/dualLimitLru.ts": "26d25c3e2c23a1fba88d63e6bad363c79aee4d3d1def5a5c103694b810966839"
   },
-  "outputSha256": "6700c0e7b315f96ff4c9063a897772e7e262b5c073a0015d9e7b0c4ac6daf7ff",
+  "outputSha256": "dbf65e9ff59b2d631c9739fef838fc12b7cd2c7be3231a089fe4b55b4a331724",
   "declarationSha256": "4bbb97a8c1171696003f3097e05d60593a23dc2fd2aefd7cb0d5e789ecc27260"
 }

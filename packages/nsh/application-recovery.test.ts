@@ -350,6 +350,7 @@ describe('application stable display and replaceable operation owners (no engine
     const make = production('application.tsx', 'Chat', { ...h, createChat, mountedChats: new WeakMap(), nav, retainedChatRoute: () => route,
       nativeAppearance: { current: () => null }, deviceChatPreferences: () => null, createNativeHistoryFooterController, createChatChromeState, createNativeChatChrome: chromeFactory,
       keyboardFrame: () => ({ height: 0, duration: 0 }),
+      keymap: { bind: () => () => {} },
       language: () => 'en', windowSize: () => ({ width: 402, height: 874 }),
       createNativeSpeech: speechFactory, createNativeTranscriptHistory: historyFactory, createChatComposerCommands, createNativeBtwOwner: nativeBtwOwner,
       createNativeHistoryRows: () => () => rows, createNativeHistoryFocus: () => ({ cancel: () => {}, focus: () => {} }),

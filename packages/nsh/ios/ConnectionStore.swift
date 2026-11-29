@@ -122,6 +122,12 @@ enum NativeFailure: LocalizedError {
         next.selected = id; next.connections[index].lastUsedAt = Date().timeIntervalSince1970 * 1000
         try commit(next)
     }
+    func unselect() throws {
+        guard state.selected != nil else { return }
+        var next = state
+        next.selected = nil
+        try commit(next)
+    }
     func remove(_ id: String) throws {
         var next = state
         next.connections.removeAll { $0.id == id }

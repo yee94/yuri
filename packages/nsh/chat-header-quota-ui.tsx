@@ -4,7 +4,8 @@ import { Icon } from './Icon';
 import { language, t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { Button } from 'nsh/base';
-import { headerQuotaReset, headerQuotaValue, type HeaderQuotaSnapshot } from './chat-header-quota';
+import { headerQuotaReset, type HeaderQuotaSnapshot } from './chat-header-quota';
+import { UsageRingGrid } from './usage-ring-grid';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 
@@ -21,15 +22,21 @@ export function HeaderQuotaPanel(props: { snapshot?: HeaderQuotaSnapshot; onRefr
     <Each of={props.snapshot?.groups || []}>{group => <View class="rounded-xl bg-muted p-3 gap-2">
       <View class="flex-row items-center gap-2"><HeaderProviderLogo providerID={group().id} /><Text class="text-sm font-semibold text-foreground flex-1" style={{ numberOfLines: 1 }}>{group().name}</Text></View>
       <If when={!group().rows.length && !group().error}><Text class="text-xs text-muted-foreground">{t('header.services.noRateLimitsReported')}</Text></If>
-      <Each of={group().rows}>{row => <>
-        <If when={row().accountHeading}><Text class="text-xs font-semibold text-muted-foreground pt-2" style={{ numberOfLines: 1 }}>{row().accountHeading!.toLocaleUpperCase()}</Text></If>
-        <View class="flex-row items-baseline gap-2">
-          <View class="flex-row items-baseline flex-1 gap-1"><Text class="text-sm text-muted-foreground" style={{ flexShrink: 1, numberOfLines: 1 }}>{row().subtitle ? `${row().subtitle} · ${label(row().label)}` : label(row().label)}</Text><If when={resetLabel(row().window)}><Text class="text-xs text-muted-foreground" style={{ flexShrink: 1, numberOfLines: 1 }}>{resetLabel(row().window)}</Text></If></View>
-          <Text class="text-sm font-semibold" style={{ maxWidth: '60%', numberOfLines: 1, color: valueColor(row().window.usedPercent) }}>{headerQuotaValue(row(), props.snapshot?.displayMode || 'usage')}</Text>
-        </View>
-        <If when={row().accountError}><Text class="text-xs text-destructive">{row().accountError}</Text></If>
-        <If when={row().stale && !group().stale}><Text class="text-xs text-muted-foreground">{t('chat.questionDelegate.stale')}</Text></If>
-      </>}</Each>
+      <If when={group().rows.length > 0}>
+        <UsageRingGrid
+          testIDPrefix={`chat-quota-${group().id}`}
+          items={group().rows.map(row => ({
+            ...row,
+            label: label(row.label),
+            fullLabel: row.subtitle ? `${row.subtitle} · ${label(row.label)}` : label(row.label),
+          }))}
+          displayMode={props.snapshot?.displayMode || 'usage'}
+          formatReset={resetLabel}
+          resetsAt={when => t('header.services.resetsAt', { when })}
+          staleLabel={t('chat.questionDelegate.stale')}
+          valueColor={valueColor}
+        />
+      </If>
       <If when={group().error}><Text class="text-xs text-destructive">{group().error}</Text></If>
       <If when={group().stale}><Text class="text-xs text-muted-foreground">{t('chat.questionDelegate.stale')}</Text></If>
     </View>}</Each>

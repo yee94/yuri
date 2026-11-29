@@ -8,10 +8,10 @@ import { Icon } from './Icon';
 import { list, record, text, type Row } from './model';
 import { createPageOperations } from './page-operations';
 import { assistantQRSvg } from './assistants-qr';
-import wechatMark from '../ui/src/assets/brand/channels/wechat.svg';
-import wecomMark from '../ui/src/assets/brand/channels/wecom.svg';
-import feishuMark from '../ui/src/assets/brand/channels/feishu.svg';
-import dingtalkMark from '../ui/src/assets/brand/channels/dingtalk.svg';
+import wechatMark from './assets/brand/channels/wechat.svg';
+import wecomMark from './assets/brand/channels/wecom.svg';
+import feishuMark from './assets/brand/channels/feishu.svg';
+import dingtalkMark from './assets/brand/channels/dingtalk.svg';
 
 type Channel = 'weixin' | 'wecom' | 'feishu' | 'dingtalk';
 const channels: Channel[] = ['weixin', 'wecom', 'feishu', 'dingtalk'];

@@ -1494,11 +1494,8 @@ async function main(options = {}) {
     },
   });
   const messageQueueService = messageQueueRuntime?.service ?? null;
-  globalMessageStreamHub.setRuntimeIdentityProvider(() => {
-    if (!messageQueueService) return null;
-    const runtimeKey = messageQueueService.getRuntimeKey();
-    return { runtimeKey };
-  });
+  const getEventRuntimeKey = () => messageQueueService?.getRuntimeKey() ?? sessionIndexService.getRuntimeKey();
+  globalMessageStreamHub.setRuntimeIdentityProvider(() => ({ runtimeKey: getEventRuntimeKey() }));
   await messageQueueRuntime?.start();
   const sessionIndexSyncRuntime = createSessionIndexSyncRuntime({
     sessionIndexService,
@@ -1533,6 +1530,7 @@ async function main(options = {}) {
       getOpenCodeAuthHeaders,
     }),
     sessionIndexService,
+    resolveDirectory: indexSessionDirectories.resolveDirectory,
     broadcastSessionEvent: (payload, options = {}) => {
       try {
         broadcastGlobalUiEvent(payload, options);
@@ -1560,6 +1558,14 @@ async function main(options = {}) {
         return projectSessionWithStoredMap(session, snap);
       },
       onSessionDeleted: (sessionID) => sessionArchiveServiceRef?.forgetSession(sessionID),
+      onUserActivity: (activity) => {
+        const runtimeKey = sessionIndexService.getRuntimeKey();
+        const eventRuntimeKey = event.runtimeIdentity?.runtimeKey;
+        return sessionArchiveServiceRef.observeUserActivity({
+          ...activity,
+          isCurrent: () => eventRuntimeKey === getEventRuntimeKey() && runtimeKey === sessionIndexService.getRuntimeKey(),
+        });
+      },
     })) {
       sessionIndexSyncRuntime?.publishChange();
     }
@@ -2076,13 +2082,13 @@ async function main(options = {}) {
       sessionTitleRuntime.stop();
       try {
         unsubscribeSessionIndexEvents();
+        sessionArchiveServiceRef?.stop?.();
         unsubscribeContentSearch();
         await contentSearch.close();
         unsubscribeMessageQueueEvents();
         unsubscribeScheduledTaskEvents();
         sessionIndexSyncRuntime?.stop();
         sessionIndexService?.close();
-        sessionArchiveServiceRef?.stop?.();
         stopSessionRecordMigration();
       } catch {
         // The index is a local cache; a failed close must not block shutdown.

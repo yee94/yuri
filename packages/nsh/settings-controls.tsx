@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, Text, untracked, View, type JSX, type TextStyle } from 'nsh';
-import { Button, Input, Switch, type SelectItem } from 'nsh/base';
+import { Button, Input, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
+import { NativeSwitch as Switch } from './native-switch';
 import { t } from './i18n';
 import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { createSettingsTransaction } from './settings-protocol';

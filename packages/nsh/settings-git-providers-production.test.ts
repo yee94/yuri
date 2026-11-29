@@ -54,7 +54,7 @@ function fixture(kind: 'git' | 'providers') {
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
     nsh: { signal, effect, untracked, cleanup() {}, lifecycle: () => foreground() ? 'active' : 'inactive', Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button', Input: 'Input', Switch: 'Switch', AlertDialog: { show: async () => ({ action: 'delete' }) } },
-    './native-select': { NativeSelect: 'Select' }, './native-sheet': { NativeSheet: 'Sheet' },
+    './native-select': { NativeSelect: 'Select' }, './native-switch': { NativeSwitch: 'Switch' }, './native-sheet': { NativeSheet: 'Sheet' },
     './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
     './state': { captureHostOperation, captureHostRequest: () => request, epoch: generation, app: { connection, runtimeScope: () => null } },
     './settings-github': { SettingsGitHub: 'GitHub' }, './settings-git-credentials': { SettingsGitCredentials: 'Credentials', credentialColors: ['keyword', 'error', 'string', 'function', 'type'], credentialIcons: ['branch', 'briefcase', 'house', 'graduation', 'code'] },

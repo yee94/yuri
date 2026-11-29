@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "theme": "../../theme.json",
   "capabilities": {
+    "application": true,
     "clipboard": true,
     "host": ["connection.list", "runtime.request", "features.fixture.identity", "features.fixture.configure", "features.fixture.audit", "appearance.reset", "appearance.apply"]
   }

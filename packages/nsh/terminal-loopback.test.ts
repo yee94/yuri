@@ -10,7 +10,7 @@ let temporary: string, runner: string, url: string, server: ReturnType<typeof sp
 beforeAll(async () => {
   temporary = await mkdtemp(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'terminal-loopback-'));
   runner = await compileTerminalRuntime(root, temporary, path.join(root, 'terminal-loopback-harness.swift'));
-  server = spawn('bun', [path.join(root, 'terminal-loopback-fixture.mjs')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  server = spawn(process.execPath, [path.join(root, 'terminal-loopback-fixture.mjs')], { stdio: ['ignore', 'pipe', 'pipe'] });
   server.stderr!.on('data', value => { errors += value; });
   url = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Loopback startup timeout: ' + errors)), 5000);

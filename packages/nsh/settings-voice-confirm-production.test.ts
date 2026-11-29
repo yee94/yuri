@@ -102,6 +102,7 @@ async function productionFixture(initialActive = true) {
       host: { available: () => true, call: native, on: (name: string, callback: (value: unknown) => void) => { const set = listeners.get(name) ?? new Set(); set.add(callback); listeners.set(name, set); return () => set.delete(callback); } } },
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Dialog', 'NavPage', 'NavStack', 'TextView'].map(name => [name, name])),
     './native-select': { NativeSelect: 'NativeSelect' },
+    './native-switch': { NativeSwitch: 'Switch' },
     './model': model, './settings-protocol': protocol, './runtime-scope': runtimeScopeProtocol,
     './state': { epoch: generation, app: { connection, runtimeScope } },
     './i18n': { t: (key: string) => key }, './settings-basics-core': basicCore, './settings-voice-confirm': confirm,

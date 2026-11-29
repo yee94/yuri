@@ -62,7 +62,7 @@ function textViews(file: string) {
         value: 'literal tool `output`', content: 'thought `inline`\n```ts\nconst thought = 1\n```',
         body: { row: { messages: [] }, current: () => true, target: { kind: 'session', id: 's', directory: '/work' } },
         styles: nativeCodeTextViewStyles(), selectable: true },
-      document: () => undefined, referenceContext: () => ({}), nativeMessageReferenceContext: () => ({}), renderImage: () => null,
+       options: () => ({ math: true }), document: () => undefined, referenceContext: () => ({}), nativeMessageReferenceContext: () => ({}), renderImage: () => null,
       contactStyles: () => nativeTranscriptMarkdownStyles(role), assistantContactTextStyle: () => nativeChatTextStyle(role), seed: () => '',
       route: { content: '# README\n```ts\nconst readme = 1\n```' },
       expanded: () => true, failure: () => ({ error: 'error first\nerror second\nerror third' }),

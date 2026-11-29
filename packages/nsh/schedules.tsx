@@ -162,7 +162,7 @@ function History(props: { identity?: TaskIdentity; header?: JSX.Element; onScrol
     return () => clearInterval(timer);
   });
   observeRuns(active, () => { void history.load(); });
-  return <List testID="scheduled-history" class="flex-1" onScroll={props.onScroll} contentClass="px-[18px] pt-4 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledHistory, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={history.runs()} keyExtractor={run => run.id}
+  return <List testID="scheduled-history" scrollsToTop={props.active !== false} class="flex-1" onScroll={props.onScroll} contentClass="px-[18px] pt-4 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledHistory, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={history.runs()} keyExtractor={run => run.id}
     refreshing={history.loading()} onRefresh={() => { void history.load(); }}
     header={() => <View class="gap-3">{props.header}<If when={!!history.error()}><View class="gap-2">
       <Text role="alert" class="text-sm text-destructive">{history.runs().length ? t('sessions.scheduledTasks.history.error.more') : t('sessions.scheduledTasks.history.error.title')}</Text>
@@ -227,7 +227,7 @@ function ScopedHome(props: ScheduledHomeProps) {
       </View></If>
       <If when={view() === 'tasks'}><Input testID="scheduled-search" class="p-3 rounded-xl bg-card text-foreground" value={search()} onChange={event => search.set(event.value)} placeholder={t('sessions.scheduledTasks.workspace.search.placeholder')} accessibilityLabel={t('sessions.scheduledTasks.workspace.search.placeholder')} /></If>
     </View>
-    <If when={view() === 'tasks'}><Scroll testID="scheduled-tasks" class="flex-1" onScroll={headerCollapse.onScroll} contentClass="px-[18px] pt-5 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledTasks, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} refreshing={catalog.loading()} onRefresh={() => { void catalog.load(); }}>
+    <If when={view() === 'tasks'}><Scroll testID="scheduled-tasks" scrollsToTop={active()} class="flex-1" onScroll={headerCollapse.onScroll} contentClass="px-[18px] pt-5 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledTasks, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} refreshing={catalog.loading()} onRefresh={() => { void catalog.load(); }}>
       <Feedback catalog={catalog} />
       <If when={filtered().length === 0}><Text class="py-6 text-sm text-muted-foreground">{catalog.loading() ? t('sessions.scheduledTasks.dialog.loading') : catalog.loaded() ? t(!app.projects().length ? 'sessions.scheduledTasks.dialog.project.empty' : search().trim() ? 'sessions.scheduledTasks.workspace.search.noResults' : 'sessions.scheduledTasks.dialog.empty.noTasks') : ''}</Text></If>
       <Each of={filtered()} key={taskKey}>{item => <View class={`${card} flex-row items-center px-2`}>

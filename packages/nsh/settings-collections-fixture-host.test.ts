@@ -62,10 +62,10 @@ test('runner grants audit only in its own temporary config, without changing pro
   const temporary = mkdtempSync(path.join(parent, 'settings-collections-config-'));
   try {
     const fixture = prepareCollectionsFixture(root, temporary);
-    const config = JSON.parse(readFileSync(path.join(temporary, 'nsh.json'), 'utf8'));
+    const config = JSON.parse(readFileSync(path.join(fixture.appDir, 'nsh.json'), 'utf8'));
     expect(config.capabilities).toEqual({ clipboard: true, host: ['connection.list', 'runtime.request', 'settings.fixture.scope', 'settings.fixture.scopeAudit', 'collections.fixture.audit'] });
-    expect(config.theme).toBe(path.join(root, 'theme.json'));
-    expect(readFileSync(path.join(temporary, fixture.entry), 'utf8')).toBe(`import ${JSON.stringify(path.join(root, 'settings-collections-fixture.tsx'))};\n`);
+    expect(config.theme).toBe(path.join(fixture.appDir, 'theme.json'));
+    expect(readFileSync(path.join(fixture.appDir, fixture.entry), 'utf8')).toBe(`import ${JSON.stringify('./settings-collections-fixture.tsx')};\n`);
     expect(fixture.host).toBe(path.join(temporary, 'host.js'));
     expect(readFileSync(path.join(root, 'nsh.json'), 'utf8')).toBe(production);
     expect(JSON.parse(production).capabilities.host).not.toContain('collections.fixture.audit');

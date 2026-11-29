@@ -3,6 +3,7 @@ import { settingsEngineFixtureScope } from './settings-engine-fixture-scope.js';
 export function createHost() {
   const scope = settingsEngineFixtureScope('outer-settings-fixture');
   let projectAttempts = 0, behaviorAttempts = 0, documentWrites = 0, visibilityAttempts = 0, modelAttempts = 0;
+  let behaviorReadbackMissed = false, behaviorDocumentReadbackMissed = false;
   let model = { name: 'Fixture model', variants: { high: {} }, capabilities: { tools: false, input: ['text'] }, limit: {} };
   let preferenceAttempts = 0, preferenceReads = 0, preferenceConfirmationReads = 0;
   let failPreferenceConfirmation = false;
@@ -99,13 +100,21 @@ export function createHost() {
         behaviorAttempts++;
         if (documentWrites !== 1) throw new Error('Already committed behavior document was written twice');
         if (behaviorAttempts === 1) return { status: 409, body: { error: 'Fixture behavior conflict' } };
+        if (behaviorAttempts > 2) throw new Error('Acknowledged behavior settings were written twice');
         if (body.globalBehaviorPrompt !== content) throw new Error('Behavior retry lost the committed document');
         settings = { ...settings, ...body };
+      } else if (behaviorAttempts === 2 && !behaviorReadbackMissed) {
+        behaviorReadbackMissed = true;
+        return { status: 200, body: { ...settings, responseStyleCustomInstructions: 'Stale instructions' } };
       }
       return { status: 200, body: settings };
     }
     if (path === '/api/behavior/agents-md') {
       if (method === 'PUT') { documentWrites++; content = body.content; }
+      if (method === 'GET' && behaviorAttempts === 2 && !behaviorDocumentReadbackMissed) {
+        behaviorDocumentReadbackMissed = true;
+        return { status: 200, body: { content: 'Stale behavior rules\n' } };
+      }
       return { status: 200, body: { content } };
     }
     if (path === '/api/config/catalog/providers?directory=%2Ffixture%2Fproject' || path === '/api/config/catalog/providers') return { status: 200, body: { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: { model: JSON.parse(JSON.stringify(model)) } }] } };

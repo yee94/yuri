@@ -47,6 +47,17 @@ Client side (`packages/ui/src/lib/relay/`):
 
 Relay is not a separate link format: it is one transport candidate inside the unified **pairing v2** payload (`packages/ui/src/lib/connectionPayload.ts`). A relay candidate is `{ type: 'relay', relayUrl, serverId, hostEncPubJwk }` — no embedded token; the client redeems the one-time pairing secret over the tunnel like any other candidate.
 
+An operator can explicitly bind an existing HTTPS reverse proxy to this Host using
+the existing `YURI_PUBLIC_ORIGIN` environment variable. The proxy must serve
+that Host at the exact DNS origin, with a system-trusted TLS certificate.
+`GET /api/client-auth/connection/candidates` publishes the optional canonical
+`trustedHttpsOrigin` alongside `serverId` for a current Relay-paired bearer on
+the Relay path. The Host does not derive it from request headers, discovered
+LAN addresses, or the `publicOrigin` setting learned by push subscriptions.
+The ordinary candidates list is unchanged. A client must learn the binding
+over its already pinned E2EE tunnel; an ordinary response or a public
+`/health.serverId` does not establish it.
+
 ## What travels the tunnel
 
 Everything a client normally sends to the single Yuri origin:

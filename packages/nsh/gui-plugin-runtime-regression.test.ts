@@ -13,7 +13,7 @@ let temporary: string, terminal: string, asr: string, authorization: string, des
 const servers: ReturnType<typeof spawn>[] = [];
 let terminalURL: string, desktopURL: string, errors = '';
 async function start(relative: string): Promise<string> {
-  const child = spawn('bun', [path.join(root, relative)], { stdio: ['ignore','pipe','pipe'] });
+  const child = spawn(process.execPath, [path.join(root, relative)], { stdio: ['ignore','pipe','pipe'] });
   servers.push(child); child.stderr!.on('data', data => { errors += data; });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(Error('loopback startup: ' + errors)),5000);

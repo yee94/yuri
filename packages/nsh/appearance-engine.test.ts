@@ -42,7 +42,7 @@ test('root appearance feedback hides raw Host errors and retries the same canoni
         'await app.waitFor("id:appearance-feedback");',
         'expect(app.texts().join("\\n")).not.toContain("raw-url-and-settings-sensitive-sentinel");',
         'expect(app.texts().join("\\n")).toContain("Failed to reload configuration");',
-        'await app.press("id:appearance-retry");',
+        'await app.press("id:appearance-feedback-retry");',
         'await app.waitFor("text:dark");',
         'await app.waitUntil(() => !app.shows("id:appearance-feedback"));',
       ].join('\n'),
