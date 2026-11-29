@@ -9,7 +9,6 @@ import {
 import type { IconName } from '@/components/icon/icons';
 import { useI18n } from '@/lib/i18n';
 import { formatSessionChangeCounts, readSessionChangeSummary } from '@/lib/sessionChangeSummary';
-import { formatRelativeShort } from '@/lib/time-format-core';
 import { PROJECT_ICON_MAP } from '@/lib/projectMeta';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import {
@@ -191,7 +190,6 @@ export const listProjectAreaRootSessions = (
 export { listInProgressHomeSessions };
 
 export type MobileProjectsHomeModel = {
-  catalogIncomplete: boolean;
   projects: MobileProjectHomeItem[];
   pinnedSessions: MobileSessionTreeNode[];
   inProgressSessions: MobileSessionTreeNode[];
@@ -221,7 +219,6 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
   const liveSessions = useAllLiveSessions();
   const globalActiveSessions = useGlobalSessionsStore((state) => state.activeSessions);
   const activePaginationByDirectory = useGlobalSessionsStore((state) => state.activePaginationByDirectory);
-  const sessionIndexSyncByDirectory = useGlobalSessionsStore((state) => state.sessionIndexSyncByDirectory);
   const registryProjects = useProjectsStore((state) => state.projects);
   const projectSortOrder = useSessionDisplayStore((state) => state.projectSortOrder);
   const projects = React.useMemo(() => sortProjectEntries(registryProjects.filter((project) => !project.hostId), projectSortOrder), [registryProjects, projectSortOrder]);
@@ -594,8 +591,6 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
         icon: iconName,
         iconImage: node.project.iconImage,
         sessionCount: node.totalSessions,
-        sessionCountPartial: node.buckets.some(bucket => activePaginationByDirectory.get(normalizePath(bucket.path))?.hasMore === true
-          || !!sessionIndexSyncByDirectory.get(normalizePath(bucket.path))?.incomplete),
         activityLabel: formatRelativeShort(node.latestActivity) || undefined,
         active: node.isActive,
         expanded: projectExpanded,
@@ -606,7 +601,6 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     return projects;
   }, [
     activePaginationByDirectory,
-    sessionIndexSyncByDirectory,
     alwaysVisibleSessionIds,
     currentDirectory,
     currentSessionId,
@@ -688,10 +682,8 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     });
   };
 
-  const catalogIncomplete = React.useMemo(() => [...sessionIndexSyncByDirectory.values()].some(entry => !!entry.incomplete), [sessionIndexSyncByDirectory]);
   return {
     projects: homeProjects,
-    catalogIncomplete,
     pinnedSessions,
     inProgressSessions,
     sessionById,

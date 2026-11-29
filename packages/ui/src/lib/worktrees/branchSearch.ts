@@ -1,4 +1,4 @@
-import { scoreTextAgainstQuery } from '@/lib/search/fuzzySearch';
+import { scoreTextAgainstQuery } from '../search/fuzzySearch';
 
 export const DEFAULT_BRANCH_RENDER_LIMIT = 100;
 

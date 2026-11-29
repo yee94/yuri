@@ -8,8 +8,8 @@ export const unwrap = (value: unknown): unknown => record(value).data ?? value;
 export const nameOf = (path: string): string => path.replace(/\/$/, '').split('/').pop() || path;
 export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
 export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
-export type Project = { id: string; name: string; path: string };
-export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string };
+export type Project = { id: string; name: string; path: string; paths?: string[] };
+export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string; projectID?: string; metadata?: Row };
 export type ChatTarget = { kind: 'session' | 'assistant'; id: string; title: string; directory: string };
 export type Message = { id: string; role: string; text: string; reasoning: string; tools: Row[]; cards: Row[]; files: Row[]; error: string; ordinal?: number; content?: Row[]; projectionInfo?: Row; modelID?: string; providerID?: string; modelName?: string; variant?: string; agent?: string; finish?: string; time?: { created?: number; streamed?: number; completed?: number }; tokens?: { output?: number; reasoning?: number }; contextRaw?: Row; contextOrigin?: 'projection' | 'stream'; contextLive?: boolean; contextContent?: readonly Row[] };
 export type MessagePage = { messages: Message[]; cursor: string | null; complete: boolean; generation?: number; revision?: number };
@@ -37,7 +37,9 @@ export function slashCommand(value: string): SlashCommand | undefined {
 export type RuntimeEvent = { key: 'global' | 'chat'; type: string; body: Row; directory: string; id?: string; created?: number };
 
 export function projectsFrom(settings: unknown): Project[] {
-  return list(record(unwrap(settings)).projects).map(p => ({ id: text(p.id), path: text(p.path), name: text(p.label) || text(p.name) || nameOf(text(p.path)) })).filter(p => p.id && p.path);
+  return list(record(unwrap(settings)).projects).map(p => ({ id: text(p.id), path: text(p.path), name: text(p.label) || text(p.name) || nameOf(text(p.path)),
+    ...(Array.isArray(p.paths) ? { paths: p.paths.filter((path): path is string => typeof path === 'string' && Boolean(path)) } : {}),
+  })).filter(p => p.id && p.path);
 }
 export function sessionsFrom(snapshot: unknown): Session[] {
   const value = record(snapshot);
@@ -45,6 +47,8 @@ export function sessionsFrom(snapshot: unknown): Session[] {
   return list(value.directories).flatMap(d => list(d.sessions).map(s => ({
     id: text(s.id), title: text(s.title), directory: text(d.directory),
     updated: Number(record(s.time).updated) || 0, parentID: text(s.parentID) || undefined,
+    ...(text(s.projectID) ? { projectID: text(s.projectID) } : {}),
+    ...(s.metadata ? { metadata: record(s.metadata) } : {}),
   }))).filter(s => !s.parentID).sort((a, b) => b.updated - a.updated);
 }
 export function messageFrom(raw: Row): Message | null {

@@ -34,6 +34,9 @@ export function createHost(player) {
     if ((input.method || 'GET') !== 'GET' || input.body !== undefined) throw new Error('Unexpected Projects home fixture write');
     const session = { id: 'projects_session', title: 'Native projects conversation', location: { directory: '/repo' }, time: { updated: Date.now() } };
     const sessions = [session, ...Array.from({ length: 4 }, (_, index) => ({ ...session, id: `fixture_extra_${index}`, title: `Extra fixture row ${index}`, time: { updated: 4 - index } }))];
+    const linkedDirectory = '/linked/first';
+    const linked = { ...session, id: 'linked-session', title: 'Linked session', location: { directory: linkedDirectory }, time: { updated: 1 },
+      metadata: { yuri: { worktree: { projectId: 'p', projectDirectory: '/repo', worktreeRoot: linkedDirectory, path: linkedDirectory, branch: 'native-first-branch', name: 'first' } } } };
     let body;
     if (path === '/fixture/projects-read-count') body = `directory reads:${directoryReads}`;
     else if (path === '/api/hosts') {
@@ -67,7 +70,8 @@ export function createHost(player) {
       if (failSettleRead) { failSettleRead = false; return { status: 503, body: { error: 'fixture settle read-back failure' } }; }
       body = { available: true, supportsTaskSettle: true, pinnedSessionIds: [], directories: [{ directory: '/repo',
         sessions: sessions.map(row => row.id === 'fixture_extra_3' || (row.id === 'fixture_extra_1' && settledTask)
-          ? { ...row, time: { ...row.time, settled: 200 } } : row), hasMore: false }] };
+           ? { ...row, time: { ...row.time, settled: 200 } } : row), hasMore: false },
+         { directory: linkedDirectory, sessions: [linked], hasMore: true }] };
     }
     else if (path === '/api/session-folders/order') body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
     else if (path.startsWith('/api/yuri/message-queue/worktrees/order')) body = { projectDirectory: '/repo', revision: 2, orderedPaths: ['/repo/second', '/repo/first'] };
@@ -92,7 +96,7 @@ export function createHost(player) {
     else if (path.startsWith('/api/session?')) {
       directoryReads++;
       const directory = decodeURIComponent(path.match(/[?&]directory=([^&]*)/)?.[1] || '%2Frepo');
-      body = { data: sessions.map((row, index) => ({ ...row, id: `tree_${index}`, location: { directory } })), cursor: { next: directoryReads === 1 ? 'opaque-next' : null } };
+      body = { data: sessions.map((row, index) => ({ ...row, id: `tree_${directoryReads}_${index}`, location: { directory }, time: { updated: 0 } })), cursor: { next: directoryReads === 1 ? 'opaque-next' : null } };
     }
     else throw new Error('Unexpected projects request: ' + path);
     return { status: 200, body };

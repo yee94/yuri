@@ -367,7 +367,7 @@ export class GuiPluginHost {
             ? { status: 'inactive', reason: 'disabled' } : { status: 'active', generation: 1, value: pages });
         const context = partial<Gui.SetupContext<Gui.Plugin.Definition>>('ctx', {
             id: instance.id, options, signal: instance.controller.signal, client: this.options.client, storage, stores,
-            toast: this.options.toasts?.(instance.controller.signal) ?? createGuiToasts(instance.controller.signal, this.options.toast),
+            toast: createGuiToasts(instance.controller.signal, this.options.toast),
             app: { name: 'yuri', version: instance.native?.activation.app.version ?? '', channel: instance.native?.activation.app.packaged ? 'prod' : 'local', platform: instance.native ? 'desktop' : 'web', packaged: instance.native?.activation.app.packaged ?? false },
             desktop: instance.native ? partial<Gui.Desktop>('desktop', { os: instance.native.activation.os }) : undefined,
             t, plural: (key, count, params) => {
@@ -445,7 +445,7 @@ export class GuiPluginHost {
             screen: { current: () => this.session[0]() ? this.#screen : undefined }, layout,
             appearance: { mode: () => this.appearance[0]().mode, font: () => getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace' },
             locale: { locale: () => this.appearance[0]().locale, direction: () => /^(ar|fa|he|ur)(-|$)/i.test(this.appearance[0]().locale) ? 'rtl' : 'ltr' },
-            system: this.options.system ?? {
+            system: {
                 copy: (text) => navigator.clipboard.writeText(text),
                 openExternal: (url) => { const parsed = new URL(url); if (!['https:', 'http:', 'mailto:'].includes(parsed.protocol)) unsupported('system.openExternal protocol'); window.open(url, '_blank', 'noopener,noreferrer'); },
                 save: saveGuiFile,

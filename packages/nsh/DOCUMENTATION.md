@@ -94,6 +94,7 @@
 
 ## Native design
 
+- 首页标题可切换任务视图与文件树，选择保存在设备上。文件树用共享工作区归属规则，把主目录、附加目录和关联 Worktree 的会话放在同一列表；Worktree 名称和分支由会话元数据提供。打开会话仍使用它自己的目录。首页不逐项目枚举 Worktree；管理入口保留按需读取，分页只请求有剩余页面的目录。
 - 初始化连接页在读取已保存实例前查询设备的 `camera.canScan`；没有摄像头时显示连接链接入口。能力读取不请求摄像头权限，权限仍由实际扫码动作处理。
 - Home 的系统 TabBar 叠放在页面底部，背景保持透明；各 Tab 的滚动视口延伸到 bar 后，只有滚动内容尾部使用 `onLayout` 提供的实际 bar 高度留白，不在外层增加实色 safe-area 栏。UIKit 的 navigation/tab appearance 使用系统默认材质、透明底色和无分隔线，不另画背景视图。
 - Chat 与新会话的键盘避让由 `env(keyboard-inset-height)` 原生执行，输入区域与键盘保留 12pt 设计间距；键盘隐藏时使用页面自己的 `env(safe-area-inset-bottom)`。JS 不再用键盘高度/时长驱动布局动画。展开输入框仍可见的前半段收起过程保留子控件触摸；透明 chrome 容器使用 `box-none`。

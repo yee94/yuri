@@ -145,10 +145,13 @@ export const applySessionIndexEvent = (service, event, observedAt = Date.now(), 
       });
     }
     const activityAt = createdAt ?? observedAt;
-    const activityChanged = service.touchActivity(sessionID, activityAt);
-    const settleCleared = service.clearSettleOverride?.(sessionID) ?? false;
+    const atomicUserActivity = createdAt !== null && typeof service.touchUserActivity === 'function';
+    const activityChanged = atomicUserActivity
+      ? service.touchUserActivity(sessionID, createdAt)
+      : service.touchActivity(sessionID, activityAt);
+    const legacySettleChanged = !atomicUserActivity && createdAt !== null && service.clearSettleOverride?.(sessionID);
     if (!activityChanged && onUnindexedUserActivity && !service.findBySessionId?.(sessionID)) onUnindexedUserActivity(sessionID, directory, activityAt);
-    return activityChanged || settleCleared;
+    return activityChanged || Boolean(legacySettleChanged);
   }
 
   if (baseType.startsWith('session.execution.') || baseType === 'session.retry.scheduled') {

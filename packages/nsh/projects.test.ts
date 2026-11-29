@@ -19,6 +19,8 @@ import * as worktreeNames from '../ui/src/lib/worktrees/worktreeNames';
 import * as branchNameGenerator from '../ui/src/lib/git/branchNameGenerator';
 import * as sessionMenuModel from '../ui/src/mobile/sessionMenuModel';
 import * as sessionOwnership from '../ui/src/components/session/sidebar/sessionOwnership';
+import * as workspacePaths from '../ui/src/lib/workspacePaths';
+import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import * as archiveProtocol from './settings-protocol';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx'), 'utf8');
@@ -63,6 +65,8 @@ beforeEach(() => {
       '../ui/src/lib/git/branchNameGenerator': branchNameGenerator,
        '../ui/src/mobile/sessionMenuModel': sessionMenuModel,
        '../ui/src/components/session/sidebar/sessionOwnership': sessionOwnership,
+       '../ui/src/lib/workspacePaths': workspacePaths,
+       '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata,
        './projects-worktree-picker': {},
        './projects-remote-catalog-sheet': {},
        './projects-worktree-form': {},

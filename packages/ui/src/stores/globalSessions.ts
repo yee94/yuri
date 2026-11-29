@@ -2,8 +2,6 @@ import type { OpenCodeClient, Session, SessionInfo } from '@/lib/opencode/v2-typ
 import { projectSession } from "@/lib/opencode/v2-types";
 import { retry } from "@/sync/retry";
 import { stripSessionListDetails } from "@/sync/sanitize";
-import { isVisibleGlobalSession } from '@/lib/session-retention-policy';
-export { isVisibleGlobalSession, isSystemOwnedSession } from '@/lib/session-retention-policy';
 
 export type GlobalSessionRecord = Session & {
     project?: {

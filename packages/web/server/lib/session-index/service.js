@@ -743,7 +743,7 @@ export const createSessionIndexService = ({
     const key = runtimeKey();
     const parent = parentForChild.get(key, sessionID);
     const pinResult = deletePin.run(key, sessionID);
-    deleteSettle.run(key, sessionID);
+    const settleResult = deleteSettle.run(key, sessionID);
     const result = db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
     deleteChildrenWithParent.run(key, sessionID);
     deleteChild.run(key, sessionID);

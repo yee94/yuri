@@ -169,7 +169,9 @@ export const registerSessionIndexRoutes = (app, {
       }
       let changed;
       try {
-        changed = sessionIndexService[action](sessionId.trim());
+        changed = action === 'setSettled' && req.query?.unpin === 'true'
+          ? sessionIndexService.setSettled(sessionId.trim(), { unpin: true })
+          : sessionIndexService[action](sessionId.trim());
       } catch (error) {
         return res.status(500).json({ error: error instanceof Error ? error.message : unavailableMessage });
       }

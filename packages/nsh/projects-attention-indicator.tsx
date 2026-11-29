@@ -6,7 +6,7 @@ import type { MobileSessionIndicator } from '../ui/src/mobile/projects/mobileSes
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 
-const statusColor = (name: 'info' | 'warning') => nativeAgentPaletteTokens()[`--status-${name}`] ?? (colorScheme() === 'dark' ? yuriDark : yuriLight).colors.status[name];
+export const projectsStatusColor = (name: 'info' | 'warning') => nativeAgentPaletteTokens()[`--status-${name}`] ?? (colorScheme() === 'dark' ? yuriDark : yuriLight).colors.status[name];
 
 /** Same geometry and semantic colors as Web SessionBusyIndicator (14pt, 28% arc). */
 function busyRing() {
@@ -25,9 +25,9 @@ export function ProjectsSessionIndicator(props: { indicator: MobileSessionIndica
     <If when={props.indicator === 'question'} else={
       <If when={props.indicator === 'permission'} else={
         <If when={props.indicator === 'running'} else={
-          <View class="rounded-full" style={{ width: 5, height: 5, backgroundColor: props.indicator === 'completed-unread' ? statusColor('info') : String(token('muted-foreground')), opacity: props.indicator === 'completed-unread' ? 1 : .35 }} />
+          <View class="rounded-full" style={{ width: 5, height: 5, backgroundColor: props.indicator === 'completed-unread' ? projectsStatusColor('info') : String(token('muted-foreground')), opacity: props.indicator === 'completed-unread' ? 1 : .35 }} />
         }><View class="animate-spin"><Image src={busyRing()} style={{ width: 14, height: 14 }} /></View></If>
       }><Icon name="shield" size={14} color={String(token('destructive'))} /></If>
-    }><Icon name="question" size={14} color={statusColor('warning')} /></If>
+    }><Icon name="question" size={14} color={projectsStatusColor('warning')} /></If>
   </View>;
 }

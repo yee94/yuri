@@ -1,6 +1,5 @@
 import '@/lib/brand-storage-bootstrap';
 import * as React from 'react';
-import { useEvent, useEventListener, useResizeObserver } from '@reactuses/core';
 import {
   Dialog,
   DialogContent,
@@ -39,7 +38,6 @@ import { waitForWorktreeBootstrap } from '@/lib/worktrees/worktreeBootstrap';
 import { getWorktreeSetupCommands, getWorktreeSetupWaitEnabled } from '@/lib/yuriConfig';
 import { getRootBranch } from '@/lib/worktrees/worktreeStatus';
 import { generateBranchSlug } from '@/lib/git/branchNameGenerator';
-import { normalizeBranchName, slugifyWorktreeName } from '@/lib/worktrees/worktreeNames';
 import { renderMagicPrompt } from '@/lib/magicPrompts';
 import { parseModelIdentifier } from '@/lib/modelIdentifier';
 import {
@@ -66,7 +64,6 @@ import { GitHubIntegrationDialog } from './GitHubIntegrationDialog';
 import { SortableTabsStrip } from '@/components/ui/sortable-tabs-strip';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { MobileResizableSheet } from '@/components/ui/MobileResizableSheet';
-import { MobileWindowActiveContext } from '@/components/ui/mobile-window-active-context';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Icon } from "@/components/icon/Icon";
 import type {
@@ -81,37 +78,6 @@ import { useI18n } from '@/lib/i18n';
 import { resolveWorktreeDialogProject } from './newWorktreeDialogProject';
 
 type Mode = 'new-branch' | 'existing-branch';
-
-function MobileWorktreeFields({ open, children }: React.PropsWithChildren<{ open: boolean }>) {
-  const isTop = React.useContext(MobileWindowActiveContext);
-  const active = open && isTop;
-  const scrollerRef = React.useRef<HTMLElement | null>(null);
-  const frameRef = React.useRef<number | null>(null);
-  const reveal = useEvent(() => {
-    frameRef.current = null;
-    const scroller = scrollerRef.current;
-    const field = document.activeElement;
-    if (!active || !scroller || !(field instanceof HTMLInputElement) || !scroller.contains(field)) return;
-    const viewport = scroller.getBoundingClientRect(), box = field.getBoundingClientRect();
-    if (viewport.height <= 0 || box.height <= 0) return;
-    if (box.top < viewport.top + 8 || box.bottom > viewport.bottom - 8) {
-      field.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-    }
-  });
-  const scheduleReveal = useEvent(() => {
-    if (active && frameRef.current === null) frameRef.current = window.requestAnimationFrame(reveal);
-  });
-  useResizeObserver(active ? scrollerRef : null, scheduleReveal);
-  useEventListener('resize', scheduleReveal, () => active ? window.visualViewport : null);
-  useEventListener('scroll', scheduleReveal, () => active ? window.visualViewport : null);
-  React.useLayoutEffect(() => () => {
-    if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
-    frameRef.current = null;
-  }, [active]);
-  return <ScrollableOverlay ref={scrollerRef} onFocusCapture={scheduleReveal}
-    disableHorizontal preventOverscroll outerClassName="min-h-0 flex-1"
-    className="overscroll-contain px-4 pb-4 pt-2 [&_input]:scroll-my-2">{children}</ScrollableOverlay>;
-}
 
 interface ValidationState {
   isValidating: boolean;
@@ -136,6 +102,29 @@ interface ExistingBranchState {
   selectedBranch: string;
   worktreeName: string;
 }
+
+const normalizeBranchName = (value: string): string => {
+  return value
+    .trim()
+    .replace(/^refs\/heads\//, '')
+    .replace(/^heads\//, '')
+    .replace(/\s+/g, '-')
+    .replace(/^\/+|\/+$/g, '');
+};
+
+const slugifyWorktreeName = (value: string): string => {
+  return value
+    .trim()
+    .replace(/^refs\/heads\//, '')
+    .replace(/^heads\//, '')
+    .replace(/\s+/g, '-')
+    .replace(/^\/+|\/+$/g, '')
+    .split('/').join('-')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+};
 
 const sanitizeRemoteName = (value: string): string => {
   const normalized = String(value || '')
@@ -427,19 +416,18 @@ function NewWorktreeDialogContent({
   const hasSourceBranchMatches = sourceBranchRankedGroups.matching.length > 0;
   const canFetchBranches = Boolean(projectDirectory && git);
 
-  const handleFetchBranches = useEvent(() => {
-    if (!projectDirectory || !git || isLoadingBranches) return;
-    void branchesQuery.refetch({ cancelRefetch: false });
-  });
+  const handleFetchBranches = React.useCallback(() => {
+    if (!projectDirectory || !git) {
+      return;
+    }
+    void fetchBranches(projectDirectory, git);
+  }, [projectDirectory, git, fetchBranches]);
 
-  const renderBranchReadError = () => branchReadError ? (
-    <div role="alert" className="space-y-2 px-2 typography-small">
-      <p className="text-destructive">{branchReadError instanceof Error ? branchReadError.message : String(branchReadError)}</p>
-      <Button size="sm" disabled={!canFetchBranches || isLoadingBranches} onClick={handleFetchBranches}>
-        {t('layout.browserProvider.retry')}
-      </Button>
-    </div>
-  ) : null;
+  React.useEffect(() => {
+    if (!open || !projectDirectory || !git) return;
+    if (branches?.all) return;
+    void fetchBranches(projectDirectory, git);
+  }, [open, projectDirectory, git, branches?.all, fetchBranches]);
 
   React.useEffect(() => {
     if (!existingBranchDropdownOpen && !existingBranchPickerOpen) {
@@ -493,7 +481,7 @@ function NewWorktreeDialogContent({
   
   // Creation state
   const [isCreating, setIsCreating] = React.useState(false);
-  const validationAbortController = React.useRef<AbortController | null>(null);
+  const [validationAbortController, setValidationAbortController] = React.useState<AbortController | null>(null);
 
   const resolveDefaultAgentName = React.useCallback((): string | undefined => {
     const configState = useConfigStore.getState();
@@ -745,14 +733,16 @@ function NewWorktreeDialogContent({
   }, [mode, newBranchState.branchName, newBranchState.isSyncingWorktreeName]);
 
   // Validation - only runs after fields are touched
-  const validateInputs = useEvent(async () => {
-    if (!open || !projectRef || !validation.touched || isCreating) return;
+  const validateInputs = React.useCallback(async () => {
+    if (!projectRef || !validation.touched || isCreating) return;
     
     // Cancel previous validation
-    validationAbortController.current?.abort();
+    if (validationAbortController) {
+      validationAbortController.abort();
+    }
     
     const abortController = new AbortController();
-    validationAbortController.current = abortController;
+    setValidationAbortController(abortController);
     
     setValidation(prev => ({ ...prev, isValidating: true }));
     
@@ -848,8 +838,8 @@ function NewWorktreeDialogContent({
       void validateInputs();
     }, 300);
     
-    return () => { clearTimeout(timer); validationAbortController.current?.abort(); };
-  }, [currentState.worktreeName, currentBranchName, newBranchState.linkedPr, localBranches, remoteBranches, mode, open, projectRef, validation.touched, isCreating, t]);
+    return () => clearTimeout(timer);
+  }, [currentState.worktreeName, currentBranchName, open, projectRef, validateInputs, validation.touched, isCreating]);
 
   // Handle worktree creation
   const handleCreate = async () => {
@@ -876,8 +866,10 @@ function NewWorktreeDialogContent({
       return;
     }
 
-    validationAbortController.current?.abort();
-    validationAbortController.current = null;
+    if (validationAbortController) {
+      validationAbortController.abort();
+      setValidationAbortController(null);
+    }
 
     setValidation((prev) => ({
       ...prev,
@@ -1180,7 +1172,13 @@ function NewWorktreeDialogContent({
           resizeAriaLabel={t('mobile.sessions.sheet.resizeAria')}
         >
           <div className="flex min-h-0 flex-1 flex-col">
-            <MobileWorktreeFields open={open}>
+            <ScrollableOverlay
+              useScrollShadow
+              disableHorizontal
+              preventOverscroll
+              outerClassName="min-h-0 flex-1"
+              className="overscroll-contain px-4 pb-4 pt-2"
+            >
               {/* Mode Selection - using SortableTabsStrip */}
               <div className="w-full mb-4">
                 <SortableTabsStrip
@@ -1197,7 +1195,6 @@ function NewWorktreeDialogContent({
               </div>
 
               <div className="space-y-6">
-                {renderBranchReadError()}
             {/* Branch Name / Existing Branch Selection */}
             {mode === 'existing-branch' ? (
               <div className="space-y-1.5">
@@ -1241,12 +1238,11 @@ function NewWorktreeDialogContent({
                       placeholder={t('session.newWorktree.searchBranches')}
                       className="h-8"
                     />
-                    {renderBranchReadError()}
                     {isLoadingBranches ? (
                       <div className="px-2 py-8 text-center typography-small text-muted-foreground">
                         {t('session.newWorktree.loadingBranches')}
                       </div>
-                    ) : !branchReadError && localBranches.length === 0 && remoteBranches.length === 0 ? (
+                    ) : localBranches.length === 0 && remoteBranches.length === 0 ? (
                       <div className="px-2 py-8 text-center typography-small text-muted-foreground">
                         {t('session.newWorktree.noBranchesFound')}
                       </div>
@@ -1507,12 +1503,11 @@ function NewWorktreeDialogContent({
                       placeholder={t('session.newWorktree.searchBranches')}
                       className="h-8"
                     />
-                    {renderBranchReadError()}
                     {isLoadingBranches ? (
                       <div className="px-2 py-8 text-center typography-small text-muted-foreground">
                         {t('session.newWorktree.loadingBranches')}
                       </div>
-                    ) : !branchReadError && localBranches.length === 0 && remoteBranches.length === 0 ? (
+                    ) : localBranches.length === 0 && remoteBranches.length === 0 ? (
                       <div className="px-2 py-8 text-center typography-small text-muted-foreground">
                         {t('session.newWorktree.noBranchesFound')}
                       </div>
@@ -1668,7 +1663,7 @@ function NewWorktreeDialogContent({
               </div>
             )}
               </div>
-            </MobileWorktreeFields>
+            </ScrollableOverlay>
             <div className="shrink-0 border-t border-border/50 px-4 pb-3 pt-2">
               {footerContent}
             </div>
@@ -1702,7 +1697,6 @@ function NewWorktreeDialogContent({
             </DialogHeader>
 
             <div className="flex-1 overflow-y-auto mt-2 space-y-6">
-              {renderBranchReadError()}
               {/* Branch Name / Existing Branch Selection */}
               {mode === 'existing-branch' ? (
                 <div className="space-y-1.5">
@@ -1728,12 +1722,11 @@ function NewWorktreeDialogContent({
                           onKeyDown={stopDropdownTypeahead}
                         />
                         <CommandList disableHorizontal>
-                          {renderBranchReadError()}
                           {isLoadingBranches ? (
                             <div className="px-2 py-4 text-center typography-small text-muted-foreground">
                               {t('session.newWorktree.loadingBranches')}
                             </div>
-                          ) : !branchReadError && localBranches.length === 0 && remoteBranches.length === 0 ? (
+                          ) : localBranches.length === 0 && remoteBranches.length === 0 ? (
                             <CommandEmpty>{t('session.newWorktree.noBranchesFound')}</CommandEmpty>
                           ) : (
                             <>
@@ -1971,12 +1964,11 @@ function NewWorktreeDialogContent({
                           onKeyDown={stopDropdownTypeahead}
                         />
                         <CommandList disableHorizontal>
-                          {renderBranchReadError()}
                           {isLoadingBranches ? (
                             <div className="px-2 py-4 text-center typography-small text-muted-foreground">
                               {t('session.newWorktree.loadingBranches')}
                             </div>
-                          ) : !branchReadError && localBranches.length === 0 && remoteBranches.length === 0 ? (
+                          ) : localBranches.length === 0 && remoteBranches.length === 0 ? (
                             <CommandEmpty>{t('session.newWorktree.noBranchesFound')}</CommandEmpty>
                           ) : (
                             <>

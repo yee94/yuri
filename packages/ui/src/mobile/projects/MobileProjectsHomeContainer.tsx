@@ -183,15 +183,6 @@ export function MobileProjectsHomeContainer({
 
   const [actionTarget, setActionTarget] = React.useState<ActionTargetState | null>(null);
   const [actionsOpen, setActionsOpen] = React.useState(false);
-  const [catalogRetrying, setCatalogRetrying] = React.useState(false);
-  const handleRetryCatalog = useEvent(async () => {
-    if (catalogRetrying) return;
-    const generation = getRuntimeGeneration();
-    setCatalogRetrying(true);
-    try { await useGlobalSessionsStore.getState().refreshSessionIndex(); }
-    catch { if (generation === getRuntimeGeneration()) toast.error(t('mobile.sessions.catalogPartial')); }
-    finally { setCatalogRetrying(false); }
-  });
   const [editingProjectId, setEditingProjectId] = React.useState<string | null>(null);
   const [closingProject, setClosingProject] = React.useState<ProjectMeta | null>(null);
   const [renamingSession, setRenamingSession] = React.useState<Session | null>(null);
