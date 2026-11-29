@@ -77,6 +77,7 @@ export function createHost(player) {
     else if (path.startsWith('/api/yuri/message-queue/worktrees/order')) body = { projectDirectory: '/repo', revision: 2, orderedPaths: ['/repo/second', '/repo/first'] };
     else if (path === '/api/session/active') body = { data: { projects_session: { type: 'running' } } };
     else if (path.startsWith('/api/git/check?')) body = { isGitRepository: true };
+    else if (path === '/api/git/status?directory=%2Frepo&mode=light') body = { current: 'main' };
     else if (path.startsWith('/api/git/worktrees')) body = [{ path: '/repo', branch: 'main', name: 'repo' }, { path: '/repo/first', branch: 'native-first-branch', name: 'first' }, { path: '/repo/second', branch: 'native-second-branch', name: 'second' }];
     else if (path === '/api/session?limit=30&archived=true') {
       archiveHeadReads++;

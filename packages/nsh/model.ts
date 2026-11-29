@@ -8,7 +8,7 @@ export const unwrap = (value: unknown): unknown => record(value).data ?? value;
 export const nameOf = (path: string): string => path.replace(/\/$/, '').split('/').pop() || path;
 export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
 export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
-export type Project = { id: string; name: string; path: string; paths?: string[] };
+export type Project = { id: string; name: string; path: string; paths?: string[]; icon?: string; color?: string };
 export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string; projectID?: string; metadata?: Row };
 export type ChatTarget = { kind: 'session' | 'assistant'; id: string; title: string; directory: string };
 export type Message = { id: string; role: string; text: string; reasoning: string; tools: Row[]; cards: Row[]; files: Row[]; error: string; ordinal?: number; content?: Row[]; projectionInfo?: Row; modelID?: string; providerID?: string; modelName?: string; variant?: string; agent?: string; finish?: string; time?: { created?: number; streamed?: number; completed?: number }; tokens?: { output?: number; reasoning?: number }; contextRaw?: Row; contextOrigin?: 'projection' | 'stream'; contextLive?: boolean; contextContent?: readonly Row[] };
@@ -39,6 +39,8 @@ export type RuntimeEvent = { key: 'global' | 'chat'; type: string; body: Row; di
 export function projectsFrom(settings: unknown): Project[] {
   return list(record(unwrap(settings)).projects).map(p => ({ id: text(p.id), path: text(p.path), name: text(p.label) || text(p.name) || nameOf(text(p.path)),
     ...(Array.isArray(p.paths) ? { paths: p.paths.filter((path): path is string => typeof path === 'string' && Boolean(path)) } : {}),
+    ...(text(p.icon) ? { icon: text(p.icon) } : {}),
+    ...(text(p.color) ? { color: text(p.color) } : {}),
   })).filter(p => p.id && p.path);
 }
 export function sessionsFrom(snapshot: unknown): Session[] {

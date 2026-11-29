@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry, projectHomeSurface, worktreeFormLayout } from './projects-presentation';
+import { projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry, projectHomeSurface, worktreeFormLayout } from './projects-presentation';
 import ts from 'typescript';
 import geometryPostcss from '../../scripts/postcss-dpt-font-size.mjs';
 
@@ -16,7 +16,7 @@ describe('native Projects uses the current mobile Web hierarchy', () => {
     const groupGap = shell.match(/--yuri-mobile-project-group-gap:\s*([^;]+);/)![1];
     expect(read('../ui/src/mobile/MobileTabsRoot.tsx')).toContain('px-[var(--yuri-mobile-page-inline-inset)]');
     expect(css).toContain('gap: var(--yuri-mobile-project-group-gap);');
-    expect(read('../ui/src/mobile/projects/MobileProjectsHome.tsx')).toContain('flex-col gap-5');
+    expect(read('../ui/src/mobile/projects/MobileProjectsHome.tsx')).toContain("'max-w-[26rem] gap-5'");
     expect(read('../ui/src/styles/design-system.css')).toContain('--spacing-5: calc(1.25rem * var(--padding-scale, 1));');
     const declarations = [
       { prop: '--yuri-mobile-page-inline-inset', value: pageInset },
@@ -39,9 +39,11 @@ describe('native Projects uses the current mobile Web hierarchy', () => {
       expect(css).toContain(`--yuri-mobile-project-${variable}: ${variable === 'group-gap' ? `${points / 16}rem;` : `calc(${points / 16}rem * var(--padding-scale, 1));`}`);
     }
     expect(css).toContain(`--yuri-mobile-session-row-height: calc(${projectHomeGeometry.rowHeight / 16}rem * var(--padding-scale, 1));`);
-    expect(projectHomeSurface.glassEffect).toBe('regular');
-    expect(projectHomeSurface.borderRadius).toBe(24);
-    expect(projectHomeSurface).not.toHaveProperty('borderWidth');
+    const surface = projectHomeSurface('#f1f1f1', false);
+    expect(surface.borderRadius).toBe(24);
+    expect(surface.backgroundColor).toBe('#f1f1f173');
+    expect(surface).not.toHaveProperty('borderWidth');
+    expect(projectHomeControl(false, '#212121').backgroundColor).toBe('#212121ad');
   });
 
   it('uses the Web light/dark foreground-derived group divider without hardcoded theme colors', () => {

@@ -43,6 +43,13 @@ export function createProjectsAttention() {
     const unseenBySession = { ...value.snapshot.unseenBySession }; delete unseenBySession[id];
     value.snapshot = { ...value.snapshot, unseenBySession }; value.listeners.forEach(listener => listener());
   }
+  function markSessionUnread(key: string, id: string) {
+    if (activeKey !== key || !id) return;
+    const value = scope(key);
+    if (value.snapshot.unseenBySession[id]) return;
+    value.snapshot = { ...value.snapshot, unseenBySession: { ...value.snapshot.unseenBySession, [id]: 1 } };
+    value.listeners.forEach(listener => listener());
+  }
   function setViewedSession(key: string, id: string | null) {
     if (activeKey !== key) return;
     const value = scope(key);
@@ -72,7 +79,7 @@ export function createProjectsAttention() {
       const value = scope(key); value.listeners.add(listener);
       return () => { value.listeners.delete(listener); if (!value.listeners.size && (value.retired || activeKey !== key) && scopes.get(key) === value) scopes.delete(key); };
     },
-    activate, retire, markSessionViewed, setViewedSession, ingest,
+    activate, retire, markSessionViewed, markSessionUnread, setViewedSession, ingest,
     ingestBlocking(key: string, event: RuntimeEvent, directory?: string) { if (activeKey === key) scopes.get(key)?.blocking.accept(event, directory); },
     refreshBlocking(key: string, send: ProjectsAttentionRequest, current: () => boolean) {
       if (activeKey !== key) return Promise.resolve();

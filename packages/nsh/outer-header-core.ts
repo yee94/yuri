@@ -24,8 +24,8 @@ export const outerHeaderFadeOpacity = (progress: number) => Math.min(1, Math.max
 const lerp = (from: number, to: number, progress: number) => from + (to - from) * progress;
 
 /** Pure mapping from scroll offset to collapse progress in [0, 1]. */
-export function outerHeaderProgress(offset: number) {
-  return Math.min(1, Math.max(0, (Number.isFinite(offset) ? offset : 0) / OUTER_HEADER_RANGE));
+export function outerHeaderProgress(offset: number, range = OUTER_HEADER_RANGE) {
+  return Math.min(1, Math.max(0, (Number.isFinite(offset) ? offset : 0) / range));
 }
 
 /** Pure sizing contract shared by every top-level page header. */

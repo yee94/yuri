@@ -13,6 +13,7 @@
 | `projects-worktree-form.ts` | 单个打开表单的独立草稿、Host 隔离的成功源分支偏好、默认值/名称碰撞与有界字段预校验；创建仍归 Projects controller |
 | `projects-worktree-picker.tsx` / `projects-worktree-branches.ts` | 源/现有分支共用 picker，适配 Web 模糊相关度与匹配/其他分组，呈现读取状态与显式重读；不持有网络或草稿 |
 | `projects-home-sheet.tsx` / `projects-presentation.ts` | 项目首页选项的系统 Sheet 生命周期、复用编辑/目录/工作树 owner，以及 Web 手机项目卡片、工作树表单的有限几何映射 |
+| `projects-task-card.tsx` / `projects-task-presentation.tsx` | 任务行、侧滑、更多菜单与空态的原生呈现；归档/恢复和归属仍由 Projects controller 管理 |
 | `projects-summary.ts` | 复用共享 session ownership 的项目头会话总数、最大更新时间与目录分页 partial 标记；不拥有数据读取 |
 | `session-catalog.ts` | 根 session-index 的逐目录展示采用、失败/待处理保留和完整性判定；不拥有 transport 或通知授权 |
 | `assistants*.ts*` | Bot 联系人、真实设置集合、详情、渠道配置与清空历史确认 |
@@ -94,10 +95,11 @@
 
 ## Native design
 
-- 首页标题可切换任务视图与文件树，选择保存在设备上。文件树用共享工作区归属规则，把主目录、附加目录和关联 Worktree 的会话放在同一列表；Worktree 名称和分支由会话元数据提供。打开会话仍使用它自己的目录。首页不逐项目枚举 Worktree；管理入口保留按需读取，分页只请求有剩余页面的目录。
+- 首页标题通过锚定菜单切换任务视图与文件树，选择保存在设备上；标题、首屏留白和文件树卡片材质沿用移动 Web 的布局与色值。文件树用共享工作区归属规则，把主目录、附加目录和关联 Worktree 的会话放在同一列表；Worktree 名称和分支由会话元数据提供。打开会话仍使用它自己的目录。首页不逐项目枚举 Worktree；管理入口保留按需读取，分页只请求有剩余页面的目录。项目折叠按连接授权保存在设备上。
 - 初始化连接页在读取已保存实例前查询设备的 `camera.canScan`；没有摄像头时显示连接链接入口。能力读取不请求摄像头权限，权限仍由实际扫码动作处理。
 - Home 的系统 TabBar 叠放在页面底部，背景保持透明；各 Tab 的滚动视口延伸到 bar 后，只有滚动内容尾部使用 `onLayout` 提供的实际 bar 高度留白，不在外层增加实色 safe-area 栏。UIKit 的 navigation/tab appearance 使用系统默认材质、透明底色和无分隔线，不另画背景视图。
 - Chat 与新会话的键盘避让由 `env(keyboard-inset-height)` 原生执行，输入区域与键盘保留 12pt 设计间距；键盘隐藏时使用页面自己的 `env(safe-area-inset-bottom)`。JS 不再用键盘高度/时长驱动布局动画。展开输入框仍可见的前半段收起过程保留子控件触摸；透明 chrome 容器使用 `box-none`。
+- 已确认有父会话的子 Agent 在设备偏好未知或禁止向子 Agent 发消息时，以本地化只读提示及历史执行身份替换整个输入区。只读提示独立于输入栏折叠和键盘避让，实际高度沿用 transcript 的底部占位；切换到只读会关闭输入附属控件，保留原草稿。允许向子 Agent 发消息时恢复正常输入区。
 - 新会话模型/Agent 目录在 Sheet 进入 interactive 后开始读取，关闭或原生呈现准备阶段不读取；同一 active 状态的草稿更新不重复加载。fork 使用原生有序分页历史核验选中消息并计算 exclusive boundary，不再要求重复读取单条消息正文；编辑/回退仍保留正文核验和 idle 准入。
 - Tasks 浮层的窗口高度由输入框 owner 派生并作为数值传入任务列表；任务列表保留实际行高测量，不在嵌套弹层列表内另读窗口环境。相关 UIKit、headless 及构建验证边界见 `NATIVE-INTERACTIONS-VALIDATION.md`。
 
@@ -109,8 +111,10 @@
 - 展开项（Activity、tool、reasoning、shell 输出）旁的缩进竖线与 Web 同源：`appearance-core.ts#nativeToolThemeTokens` 解出 `border`（主题 `tools.border`，缺省为 `interactive.border` 30%）与 `rail`（再乘 Web 竖线的 `opacity-40`），经 `appearance.tsx#nativeToolRailStyle` 作为 `borderLeftColor` 使用，随自定义主题变化；Host 快照到达前回退为普通 `border` token。
 - 顶部遮挡按 Web `--yuri-mobile-header-fade`：页面背景 85% 不透明，保持到 safe-area-top + 35%，再渐隐到透明；没有实色背景和底边框。一级页（Projects/Bots/Settings）的 `OuterHeader` 默认悬浮在滚动容器上（容器 `outerHeaderOverlap` + 内容顶部补 `OUTER_HEADER_EXPANDED`），渐隐层透明度随标题折叠进度 0→1，静止时不遮挡；Schedules 及 Bots 搜索/错误/引导态使用 `overlay={false}` 保持文档流、无渐隐。会话页 iOS 由 `ios/ChatHeaderEdge.swift` 关闭系统 scroll-edge 玻璃后绘制渐隐，Assistant 对话（`fade={false}`）不画 UIKit 渐隐；Android 用 `chat-header-fade`。NSH 的 `maskImage` 只在 iOS/web 生效，Android 会忽略（退化成不透明色块），因此共用的 `outer-header.tsx#headerFadeStyle` 在 Android 改用 `backgroundImage` 的 RGBA 渐变（`headerFadeGradient`，终点同色 alpha 0），助手对话的 `AssistantHeaderScrim` 同理。壁纸的两层 `maskImage` 在 Android 仍被忽略（仅影响 6% 透明度的线稿着色）。验证范围：Node 单测、`nsh:check`、iOS 与 Android 构建；Android 真机/UIKit 渐隐截图未验。
 - Projects 首页在同一连接范围内保留挂载，Tab 切换只隐藏其容器，不销毁原生 Scroll、项目/工作树展开状态和目录显示条数；`active` 仍由实际 Tab 与导航顶层共同控制。隐藏会退役 page-operation，不能用保活显示状态继续请求或接纳写入。其它 Tab 的挂载策略本轮未改变，连接身份更换仍销毁旧 Projects owner。
-- 首页标题可在项目、任务之间切换。任务视图消费同一连接的 session-index、置顶顺序、live running/待处理请求和未读状态；仅首页 controller 跟踪索引头成员与可选 `time.settled`，普通项目目录分页不会把尾部旧会话变成活跃任务。未读筛选只看实际未读，进行中视图把待处理和未读排在普通未置顶行前；每次最多展示当前页，关闭任务视图不再派生卡片。
+- 任务视图消费同一连接的 session-index、置顶顺序、live running/待处理请求和未读状态；仅首页 controller 跟踪索引头成员与可选 `time.settled`，普通项目目录分页不会把尾部旧会话变成活跃任务。任务按当前展示页的项目按需查轻量 Git 状态，保留已确认的分支直到新的权威结果；Worktree 行优先使用自己的分支元数据。未读筛选只看实际未读，进行中视图把待处理和未读排在普通未置顶行前；每次最多展示当前页，关闭任务视图不再派生卡片。
 - 已归档筛选合并现有 `archived=true` 分页与 Host 索引明确提供的 settled 记录，以已加载记录的归档/settle 时间排序。仅筛选可见时读取；搜索覆盖或切换筛选保留已加载页、游标和失败状态。真实归档卡片复用 `createSettingsArchiveRestore`，按会话自身目录恢复；回读失败保留卡片并在原行显式重试，确认后只移除该卡片，不重置列表游标。
+- 任务列表沿用 Web 的全宽平面行、更多菜单和完成态插画。点击、长按和侧滑共用动作准入：运行、待回答或待授权任务不启动新归档，明确重试才进入已有确认流程；横滑只改变当前行，后一行打开时关闭前一行。手动已读/未读写入同一连接的原生 attention 投影。分支未加载时显示占位，确认非 Git 才显示项目路径。
+- 任务侧滑读态使用中性 `surface.muted`，归档独立使用 Web `solid-destructive`；全滑第一次越过阈值时由 `nsh/mobile` 给一次中等触感，操作仍在松手后触发。任务「更多」仅改本地内容分组和初始内容高度，继续由 `NativeSheet` 的真实 UIKit dismiss completion 放行已选动作及原目标授权复核。Active 权威空态（含只剩置顶）与 Web 共用插画，CTA 调用 ProjectsHome 已有新建入口。任务头像支持当前项目设置的内置图标和主题色；认证图片不走 JSON 运行时或未授权 URL。公开会话分享在 Web V2 同样关闭，不用原生单条消息分享替代。
 - Host 声明 `supportsTaskSettle` 后，索引持有的普通任务和 settled 卡片使用 `POST/DELETE …/settle`。归档置顶任务时由同一 Host 事务解除置顶；卡片等权威索引回读再换分组。写入失败保留原行，重试先读索引；已确认的写入只重试读。真实归档完全独立。旧 Host 不声明能力时仍可浏览已知 settled，且不推断缺失的 `time.settled`。
 - 首页「远程项目」是只读目录清单。Sheet 进入交互态后，经当前连接的原生授权 lease 请求兼容 Hub 的 `GET /api/hosts`。按 Hub 提供的 Host ID 分组、核对项目和 Host 的 `instanceId`，保留原始目录字符串作为纯展示；一个 Host 离线或条目不合法不阻断其他 Host。暂时读取失败保留本次打开的有效清单，授权失败、Hub 身份不符或原页面 operation 退役清空；不展示响应错误正文。清单不合并进本地项目、搜索、会话或者任务，也不读取远程文件、摘要或打开会话。
 - 首页的「切换实例」继续选择整个已保存连接，须在原 page-operation 仍有效且确认选择仍可用后才切换。当前分支自带的 Host 没有 `GET /api/hosts`，因此目录清单依赖已配置的兼容 Hub。若在本分支提供同等能力，先移植 Hub 的 `remote-hosts` store/gateway、聚合授权路由和 Electron `remoteHostsAdapter` 装配，再扩展到摘要和 `HostLocation` 路由。跨 Host 路由还须携带目标 `instanceId` 并校验 Host 授权代际；现有 `runtime.request` 没有目标实例请求头，`ChatTarget` 也没有 Hub/Host 身份。

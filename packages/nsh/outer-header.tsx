@@ -1,16 +1,17 @@
-import { platform, signal, Text, token, View, type JSX, type ScrollEvent, type ViewStyle } from 'nsh';
-import { Button } from 'nsh/base';
+import { colorScheme, effect, platform, reduceMotion, signal, Text, token, View, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
+import { Button, Popover } from 'nsh/base';
 import { Icon } from './Icon';
+import type { IconName } from '../ui/src/components/icon/icons';
 
 import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, OUTER_HEADER_EXPANDED, outerHeaderFadeOpacity, outerHeaderMetrics, outerHeaderProgress } from './outer-header-core';
 
 /** One writer per page; feed `onScroll` from the page's scroll container. */
-export function createOuterHeaderCollapse() {
+export function createOuterHeaderCollapse(collapseRange?: number) {
   const progress = signal(0);
   return {
     progress,
     onScroll(event: ScrollEvent) {
-      const next = outerHeaderProgress(event.offset.y);
+      const next = outerHeaderProgress(event.offset.y, collapseRange);
       // Skip sub-pixel churn, but always land exactly on the ends.
       if (next === progress() || (next !== 0 && next !== 1 && Math.abs(next - progress()) < 0.01)) return;
       progress.set(next);
@@ -26,6 +27,70 @@ export function headerFadeStyle(total: number, safeTop = 0): ViewStyle {
   return platform.os === 'android' ? { backgroundImage: headerFadeGradient(color, total, safeTop) } : { backgroundColor: color, maskImage: headerFadeMask(total, safeTop) };
 }
 
+type HeaderTitleMenu = {
+  label: string;
+  testID: string;
+  active: boolean;
+  options: readonly { testID: string; label: string; icon: IconName; selected: boolean; onSelect: () => void }[];
+};
+
+function OuterHeaderTitleMenu(props: { title: string; size: number; progress: number; menu: HeaderTitleMenu }) {
+  const open = signal(false);
+  let trigger: ViewRef | null = null;
+  const optionRefs = new Map<number, ViewRef>();
+  let focusedIndex = 0, initialIndex = 0;
+  effect(() => { if (!props.menu.active) open.set(false); });
+  const motion = () => reduceMotion() ? 0 : 150;
+  const dark = () => colorScheme() === 'dark';
+  const popupEdge = () => dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)';
+  return <Popover open={open() && props.menu.active} placement="bottom" align="start" offset={4} margin={8}
+    class="self-start max-w-full" popupClass="min-w-44 gap-1 rounded-xl bg-card/50 p-1"
+    popupStyle={{
+      backdropFilter: 'blur(20px)',
+      boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${popupEdge()}`,
+      transformOrigin: 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out',
+    }}
+    popupStartingClass="opacity-0 scale-95" popupEndingClass="opacity-0 scale-95"
+    onOpenChange={event => { initialIndex = 0; open.set(event.open && props.menu.active); }}
+    onOpen={() => { optionRefs.get(initialIndex)?.focus(); }} onClose={() => { if (props.menu.active && !open()) trigger?.focus(); }}
+    trigger={<View ref={node => { trigger = node; }} testID={props.menu.testID} role="button" accessibilityLabel={props.menu.label}
+      accessibilityState={{ expanded: open(), disabled: !props.menu.active }} focusable={props.menu.active} captureKeys={['ArrowDown', 'ArrowUp']}
+      onKeyDown={event => {
+        if (!props.menu.active || open() || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+        initialIndex = event.key === 'ArrowDown' ? 0 : props.menu.options.length - 1;
+        open.set(true);
+      }} class="max-w-full flex-row items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-ring">
+      <Text class="shrink font-semibold text-foreground" style={{ numberOfLines: 1, fontSize: props.size, lineHeight: props.size * 1.2, letterSpacing: props.size * (-0.04 + 0.02 * props.progress) }}>{props.title}</Text>
+      <View style={{ transform: [{ rotate: open() ? '180deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }}>
+        <Icon name="arrow-down-s" color={token('muted-foreground')} size={props.size * 0.6} />
+      </View>
+    </View>}>
+    <View role="menu" class="gap-1" captureKeys={['ArrowDown', 'ArrowUp', 'Home', 'End']} onKeyDown={event => {
+      const length = props.menu.options.length;
+      if (!length) return;
+      switch (event.key) {
+        case 'ArrowDown': optionRefs.get((focusedIndex + 1) % length)?.focus(); break;
+        case 'ArrowUp': optionRefs.get((focusedIndex - 1 + length) % length)?.focus(); break;
+        case 'Home': optionRefs.get(0)?.focus(); break;
+        case 'End': optionRefs.get(length - 1)?.focus(); break;
+      }
+    }}>
+      <Each of={props.menu.options} key={option => option.testID}>{(option, index) =>
+        <Button ref={node => { optionRefs.set(index(), node); }} testID={option().testID} role="menuitem" onFocus={() => { focusedIndex = index(); }}
+          selected={option().selected} class="min-h-11 flex-row items-center gap-2 rounded-lg px-2 py-1 selected:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:bg-accent"
+          onPress={() => { if (props.menu.active) { open.set(false); option().onSelect(); } }}>
+          <Icon name={option().icon} color={token('muted-foreground')} size={16} />
+          <Text class={option().selected ? 'flex-1 text-sm text-accent-foreground' : 'flex-1 text-sm text-card-foreground'} style={{ numberOfLines: 1 }}>{option().label}</Text>
+          <If when={option().selected}><Icon name="check" color={token('muted-foreground')} size={16} /></If>
+        </Button>}
+      </Each>
+    </View>
+  </Popover>;
+}
+
+// MobileTabPageHeader has 12pt above its 40pt action row, plus a 10pt expanded spacer.
+export const OUTER_HEADER_MENU_HEIGHT = 62;
+
 /**
  * Fixed (non-scrolling) page header with no background or border. Render it as a sibling above the page's
  * scroll container, never inside it. The title and the action cluster shrink as the page scrolls.
@@ -33,26 +98,25 @@ export function headerFadeStyle(total: number, safeTop = 0): ViewStyle {
  * `OUTER_HEADER_EXPANDED`): content scrolls under it through Web's translucent fade. `overlay={false}` keeps
  * it in flow, with no fade, for pages with fixed controls below it.
  */
-export function OuterHeader(props: { title: string; titleAction?: { label: string; testID: string; onPress: () => void }; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; children?: JSX.Element }) {
+export function OuterHeader(props: { title: string; titleMenu?: HeaderTitleMenu; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; children?: JSX.Element }) {
   const metrics = () => outerHeaderMetrics(props.collapse.progress());
+  const menuProgress = () => reduceMotion() ? Number(props.collapse.progress() >= 0.5) : props.collapse.progress();
   const overlay = () => props.overlay !== false;
-  return <View testID="outer-header" style={overlay() ? { height: OUTER_HEADER_EXPANDED, zIndex: 2, pointerEvents: 'box-none' } : undefined}>
+  const height = () => props.titleMenu ? OUTER_HEADER_MENU_HEIGHT : OUTER_HEADER_EXPANDED;
+  const fadeHeight = () => (props.titleMenu ? OUTER_HEADER_MENU_HEIGHT - 10 : metrics().height) + HEADER_FADE_LENGTH;
+  return <View testID="outer-header" style={overlay() ? { height: height(), zIndex: 2, pointerEvents: 'box-none' } : undefined}>
     <If when={overlay()}><View testID="outer-header-fade" accessible={false} accessibilityElementsHidden style={{
-      position: 'absolute', top: 0, left: 0, right: 0, height: metrics().height + HEADER_FADE_LENGTH, pointerEvents: 'none',
-      opacity: outerHeaderFadeOpacity(props.collapse.progress()),
-      ...headerFadeStyle(metrics().height + HEADER_FADE_LENGTH),
+      position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none',
+      opacity: outerHeaderFadeOpacity(props.titleMenu ? menuProgress() : props.collapse.progress()),
+      ...headerFadeStyle(fadeHeight()),
     }} /></If>
-    <View class="flex-row items-center" style={{ height: metrics().height, width: '100%', alignSelf: 'center', paddingHorizontal: props.paddingHorizontal ?? 20, gap: 8, ...(props.maxWidth ? { maxWidth: props.maxWidth } : {}) }}>
-      <View class="flex-1" style={{ transform: [{ scale: metrics().titleScale }], transformOrigin: 'left center' }}>
-        <If when={props.titleAction} else={<Text role="header" class="font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>}>
-          {action => <Button testID={action().testID} class="self-start max-w-full flex-row items-center gap-1.5"
-            accessibilityLabel={action().label} onPress={() => action().onPress()}>
-            <Text class="shrink font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>
-            <Icon name="arrow-down-s" size={16} />
-          </Button>}
+    <View class="flex-row items-center" style={{ height: props.titleMenu ? 40 : metrics().height, marginTop: props.titleMenu ? 12 : 0, transform: props.titleMenu ? [{ translateY: 10 * (1 - menuProgress()) }] : undefined, width: '100%', alignSelf: 'center', paddingHorizontal: props.paddingHorizontal ?? 20, gap: props.titleMenu ? 16 : 8, ...(props.maxWidth ? { maxWidth: props.maxWidth } : {}) }}>
+      <View class="flex-1" style={{ transform: [{ scale: props.titleMenu ? 1 - 0.375 * menuProgress() : metrics().titleScale }], transformOrigin: 'left center' }}>
+        <If when={props.titleMenu} else={<Text role="header" class="font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>}>
+          {menu => <OuterHeaderTitleMenu title={props.title} size={props.titleSize ?? 32} progress={menuProgress()} menu={menu()} />}
         </If>
       </View>
-      <View class="flex-row items-center" style={{ gap: 8, transform: [{ scale: metrics().actionsScale }], transformOrigin: 'right center' }}>{props.children}</View>
+      <View class="flex-row items-center" style={{ gap: props.titleMenu ? 14 : 8, transform: [{ scale: props.titleMenu ? 1 : metrics().actionsScale }], transformOrigin: 'right center' }}>{props.children}</View>
     </View>
   </View>;
 }

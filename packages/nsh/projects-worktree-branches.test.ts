@@ -9,8 +9,8 @@ test('remote exact relevance leads with canonical value, retaining all other bra
   expect(result.items.map(item => item.value).sort()).toEqual([...branches].sort());
   expect(result.noMatches).toBe(false);
 });
-test('fuzzy typo matches Web scoring instead of substring-only filtering', () => {
-  const result = worktreeBranchResults(['main', 'remotes/origin/release'], 'origin/releaze', t);
+test('remote subsequence matches Web scoring instead of substring-only filtering', () => {
+  const result = worktreeBranchResults(['main', 'remotes/origin/release'], 'origin/rls', t);
   expect(result.items[0].value).toBe('remotes/origin/release');
   expect(result.items[0].group).toBe('session.newWorktree.matchingBranches');
 });

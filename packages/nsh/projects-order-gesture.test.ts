@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createHost } from './projects-order-host.js';
 import { createProjectsScopeVM } from './tests/projects-scope-vm';
 import { nativeLayoutDensity } from './native-density';
+import { projectArchiveRailColors, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry } from './projects-presentation';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(path.join(root, 'projects.tsx'), 'utf8');
@@ -27,12 +28,14 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
   const rows = ids.map(id => ({ id, path: id, title: id, branch: id, directory: '/repo' }));
   const globals: Record<string, unknown> = {
     app: { connection: () => 'fixture' },
-    signal, untracked: (fn: () => void) => fn(), effect: (fn: () => void) => { effects.push(fn); }, cleanup: (fn: () => void) => cleanups.push(fn), epoch: () => epoch,
+    signal, computed: (fn: () => unknown) => fn, untracked: (fn: () => void) => fn(), effect: (fn: () => void) => { effects.push(fn); }, cleanup: (fn: () => void) => cleanups.push(fn), epoch: () => epoch,
     PanResponder: { create: (handlers: Pan) => { pans.push(handlers); return { panHandlers: handlers }; } },
     React: { createElement: (type: string, props: Element['props'], ...children: Element[]) => ({ type, props: props ?? {}, children }) },
     View: 'View', Text: 'Text', Button: 'Button', If: 'If', Sheet: 'Sheet', Icon: 'Icon', t: (key: string) => key,
     quiet: '', action: '', field: '', sessionCount: String,
     nativeDensity: () => nativeLayoutDensity(),
+    geometry: projectHomeGeometry, homeGeometry: () => projectHomeDensityGeometry(), projectArchiveRailColors, projectHomeDivider,
+    homePressStyle: () => ({}), mutedIcon: () => '#ffffff', token: () => '#ffffff', colorScheme: () => 'light', reduceMotion: () => false,
     relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}), ProjectsSessionIndicator: 'Indicator', Input: 'Input',
   };
   // Load the same import-free gesture implementation used by production, when present.
@@ -44,7 +47,7 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
   } catch (failure) { if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure; }
   const compiled = ts.transpileModule(`${declaration.getText(parsed)}\nresult = ${name};`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
   const context = vm.createContext({ ...globals, result: undefined }); vm.runInContext(compiled, context);
-  const props = { project: { path: '/repo' }, tree: rows[0], row: rows[0], rows: () => rows, scope: '/repo', geometry: refs, scroll, onOrderGesture: audit, active: () => current,
+  const props = { project: { path: '/repo' }, tree: rows[0], row: rows[0], rows: () => rows, scope: '/repo', geometry: refs, scroll, onOrderGesture: audit, active: () => current, home: name === 'SessionRow',
     controller: { current: () => current, worktrees: () => ({}), treeOrders: () => ({}), pins: () => [], running: () => [], attention: () => ({ blockingByDirectory: {}, unseenBySession: {} }), markViewed: vi.fn(), pending: () => pending, byDirectory: () => new Map(), dirty: () => ({}), error: () => '', orderedWorktrees: () => rows, reorderWorktree: commit, reorder: commit }, onOpen: vi.fn(), onSelect: vi.fn(), onNewSession: vi.fn(), drag: { start: vi.fn(), move: vi.fn(), finish: vi.fn(), cancel: vi.fn(), claimed: () => true, consumeClick: () => false } };
   const tree = context.result(props) as Element;
   const find = (node: Element): Element | undefined => node?.props?.testID === `project-worktree-drag-${ids[0]}` ? node : node?.children?.flat(Infinity).map(child => find(child as Element)).find(Boolean);

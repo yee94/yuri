@@ -111,9 +111,19 @@ test('Home switches to Tasks, filters live unread, and retries the same archived
   const script = [
     'await app.waitFor("id:project-session-projects_session >> nth=0");',
     'await app.press("id:projects-toggle-p");',
+    'expect(app.accessibility("id:projects-home-view")).toMatchObject({role:"button", name:"Switch view", expanded:false});',
+    'await app.press("id:projects-home-view");',
+    'await app.waitFor("id:projects-option-projects");',
+    'expect(app.accessibility("id:projects-home-view")?.expanded).toBe(true);',
+    'expect(app.accessibility("id:projects-option-projects")).toMatchObject({role:"menuitem", selected:true});',
+    'expect(app.shows("id:projects-action-options")).toBe(false);',
+    'await app.keyboard.press("escape");',
+    'await app.waitFor("id:projects-option-tasks", {state:"gone"});',
+    'expect(app.accessibility("id:projects-home-view")?.expanded).toBe(false);',
     'await app.press("id:projects-home-view");',
     'await app.press("id:projects-option-tasks");',
     'await app.waitFor("id:projects-task-projects_session");',
+    'await app.waitFor("text:main");',
     'expect(app.shows("id:projects-task-fixture_extra_3")).toBe(false);',
     'await app.press("id:projects-task-filter-unread");',
     'await app.waitFor("id:projects-task-projects_session", {state:"gone"});',
@@ -171,19 +181,21 @@ test('only a truly archived card restores; retry reads back without replaying PU
     'await app.waitFor("id:projects-task-projects_session");',
     'expect(app.shows("id:projects-task-restore-projects_session")).toBe(false);',
     'await app.press("id:projects-task-filter-archived");',
-    'await app.waitFor("id:projects-task-restore-archived-head");',
+    'await app.waitFor("id:projects-task-menu-archived-head");',
     'await app.waitFor("id:projects-task-fixture_extra_3");',
     'expect(app.shows("id:projects-task-restore-fixture_extra_3")).toBe(false);',
     'await app.press("id:projects-task-more"); await app.waitFor("id:projects-task-archive-retry");',
-    'await app.press("id:projects-task-restore-archived-head");',
+    'await app.press("id:projects-task-menu-archived-head"); await app.press("id:projects-task-option-restore");',
     'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Restore PUT 1, verify GET 1, archive head GET 1");',
     'await app.press("id:projects-open-search"); await app.waitFor("id:projects-search");',
     'await app.type("id:projects-search", "restore fixture"); await app.waitFor("text:Restore fixture search result");',
     'await app.press("id:projects-search-close");',
-    'await app.waitFor("id:projects-task-restore-archived-head");',
+    'await app.waitFor("id:projects-task-menu-archived-head");',
     'await app.press("id:projects-task-filter-active"); await app.press("id:projects-task-filter-archived");',
-    'await app.waitFor("id:projects-task-restore-archived-head");',
-    'await app.press("id:projects-task-restore-archived-head");',
+    'await app.press("id:projects-task-menu-fixture_extra_3");',
+    'expect(app.shows("id:projects-task-option-restore")).toBe(false);',
+    'await app.press("id:projects-task-options-close");',
+    'await app.press("id:projects-task-menu-archived-head"); await app.press("id:projects-task-option-restore");',
     'await app.waitFor("id:projects-task-archived-head", {state:"gone"});',
     'await app.waitFor("id:projects-task-archive-retry"); await app.press("id:projects-task-archive-retry");',
     'await app.waitFor("id:projects-task-archived-tail");',
@@ -201,20 +213,26 @@ test('task settlement leaves the active card on failure, reconciles acknowledged
   const script = [
     'await app.waitFor("id:projects-home-view");',
     'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.waitFor("id:projects-task-fixture_extra_1");',
+    'await app.press("id:projects-task-menu-projects_session");',
+    'expect(app.shows("id:projects-task-option-settle")).toBe(false);',
+    'await app.press("id:projects-task-options-close");',
+    'await app.drag("id:projects-task-fixture_extra_1", {x:1,y:36});',
+    'expect(app.shows("id:projects-task-settle-fixture_extra_1")).toBe(false);',
+    'await app.drag("id:projects-task-fixture_extra_1", {x:-96,y:0});',
     'await app.waitFor("id:projects-task-settle-fixture_extra_1");',
-    'expect(app.enabled("id:projects-task-settle-projects_session")).toBe(false);',
     'await app.press("id:projects-task-settle-fixture_extra_1");',
     'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 1, unsettle DELETE 0, archive PUT 0");',
     'expect(app.shows("id:projects-task-fixture_extra_1")).toBe(true);',
-    'await app.press("id:projects-task-settle-fixture_extra_1");',
+    'await app.press("id:projects-task-menu-fixture_extra_1"); await app.press("id:projects-task-option-settle");',
     'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 2, unsettle DELETE 0, archive PUT 0");',
     'expect(app.shows("id:projects-task-fixture_extra_1")).toBe(true);',
-    'await app.press("id:projects-task-settle-fixture_extra_1");',
+    'await app.press("id:projects-task-menu-fixture_extra_1"); await app.press("id:projects-task-option-settle");',
     'await app.waitFor("id:projects-task-fixture_extra_1", {state:"gone"});',
     'await app.press("id:projects-task-filter-archived");',
-    'await app.waitFor("id:projects-task-settle-fixture_extra_1");',
+    'await app.waitFor("id:projects-task-fixture_extra_1");',
     'expect(app.shows("id:projects-task-restore-fixture_extra_1")).toBe(false);',
-    'await app.press("id:projects-task-settle-fixture_extra_1");',
+    'await app.drag("id:projects-task-fixture_extra_1", {x:-320,y:0});',
     'await app.waitFor("id:projects-task-fixture_extra_1", {state:"gone"});',
     'await app.press("id:projects-task-filter-active");',
     'await app.waitFor("id:projects-task-fixture_extra_1");',
@@ -222,6 +240,100 @@ test('task settlement leaves the active card on failure, reconciles acknowledged
   ].join('\n');
   withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
+test('task card long press opens More; the rail dismisses and read actions share the unread filter', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const steps = [
+    'await app.waitFor("id:projects-home-view");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'const row = "id:projects-task-fixture_extra_1", read = "id:projects-task-read-fixture_extra_1";',
+    'await app.waitFor(row);',
+    'await app.longPress(row); await app.waitFor("id:projects-task-option-toggleRead");',
+    'await app.press("id:projects-task-options-close");',
+    'await app.drag(row, {x:-90,y:0}); await app.waitFor(read);',
+    'await app.drag(read, {x:80,y:0}); await app.waitFor(read, {state:"gone"});',
+    'await app.drag(row, {x:-90,y:0}); await app.waitFor(read);',
+    'await app.press(read);',
+    'await app.press("id:projects-task-filter-unread"); await app.waitFor(row);',
+    'await app.press("id:projects-task-menu-fixture_extra_1"); await app.press("id:projects-task-option-toggleRead");',
+    'await app.waitFor(row, {state:"gone"});',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', fixture => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 60000);
+
+test.each([320, 402])('task cards use full-width flat rows with an inset filter at %ipt', width => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const steps = [
+    `await app.setViewport(${width}, 874);`,
+    'await app.waitFor("id:projects-home-view");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.waitFor("id:projects-task-menu-fixture_extra_1");',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', fixture => {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host, '--trace'], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stdout.slice(-2000) + result.stderr.slice(-2000)).toBe(0);
+    const ids = new Map<string, number>(), frames = new Map<number, { x: number; y: number; width: number; height: number }>();
+    for (const line of (result.stdout + result.stderr).split('\n')) {
+      const identity = /ViewProps \{ id: (\d+),.*test_id: Some\("([^"]+)"\)/.exec(line);
+      if (identity) ids.set(identity[2]!, Number(identity[1]));
+      const frame = /Frame \{ id: (\d+), x: (-?[\d.]+), y: (-?[\d.]+), w: ([\d.]+), h: ([\d.]+)/.exec(line);
+      if (frame) frames.set(Number(frame[1]), { x: Number(frame[2]), y: Number(frame[3]), width: Number(frame[4]), height: Number(frame[5]) });
+    }
+    const get = (id: string) => frames.get(ids.get(id)!);
+    expect(get('projects-task-filter-active')).toMatchObject({ height: 36 });
+    expect(get('projects-task-filter-active')?.width).toBeCloseTo((width - 36) / 3, 0);
+    expect(get('projects-task-row-fixture_extra_1')).toMatchObject({ width, height: 88 });
+    expect(get('projects-task-menu-fixture_extra_1')).toMatchObject({ x: width - 36, y: 4, width: 36, height: 36 });
+  });
+}, 60000);
+
+test.each([true, false])('task branches keep a loading placeholder until the project read resolves (Git = %s)', isGit => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const steps = [
+    'await app.waitFor("id:projects-home-view");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:task branch reads:0");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.waitFor("id:projects-task-branch-fixture_extra_1");',
+    'expect(app.shows("id:projects-task-path-fixture_extra_1")).toBe(false);',
+    'expect(app.texts()).toContain("Loading...");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:task branch reads:1");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-projects");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    isGit
+      ? 'await app.waitFor("text:task-root-branch"); expect(app.shows("id:projects-task-path-fixture_extra_1")).toBe(false);'
+      : 'await app.waitFor("id:projects-task-path-fixture_extra_1"); expect(app.texts()).toContain("/repo"); expect(app.shows("id:projects-task-branch-fixture_extra_1")).toBe(false);',
+    'expect(app.texts()).toContain("native-first-branch · first");',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:task branch reads:2");',
+  ].join('\n');
+  withProjectsNativeFixture(directory, 'home', fixture => {
+    const host = path.join(fixture.directory, 'task-branch-host.js'), source = path.join(fixture.directory, 'task-branch-host-entry.js');
+    writeFileSync(source, `
+import { createHost as base } from './host.js';
+export function createHost(player) {
+  const original = base(player);
+  let reads = 0;
+  return { call(name, input) {
+    if (name === 'runtime.request' && input.path === '/fixture/projects-read-count') return { status: 200, body: 'task branch reads:' + reads };
+    if (name === 'runtime.request' && input.path.startsWith('/api/git/status?') && input.path.endsWith('&mode=light')) {
+      if (input.path !== '/api/git/status?directory=%2Frepo&mode=light') throw new Error('Unexpected task branch demand');
+      if (++reads === 1) return { status: 503, body: {} };
+      return { status: 200, body: ${JSON.stringify(isGit ? { current: 'task-root-branch' } : { isGitRepository: false, branch: null })} };
+    }
+    return original.call(name, input);
+  } };
+}`);
+    const build = spawnSync('bun', ['build', source, '--target=browser', '--format=esm', '--outfile', host], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000 });
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });

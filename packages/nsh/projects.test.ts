@@ -49,7 +49,7 @@ beforeEach(() => {
     nsh: { signal, effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work, cleanup: (stop: () => void) => dispose.push(stop), host: { on: (_name: string, listener: (payload: unknown) => void) => { emit = listener; return () => {}; } }, lifecycle: () => 'active' },
     // This suite never mounts UI. Isolate only the native presentation leaves;
     // createProjectsController and the page-operation fencing remain production code.
-    'nsh/base': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
+    'nsh/base': {}, 'nsh/mobile': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     './runtime': { request, query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${encodeURIComponent(id)}/${suffix}` },
      './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation,
        captureHostRequest: () => request,
@@ -71,8 +71,9 @@ beforeEach(() => {
        './projects-remote-catalog-sheet': {},
        './projects-worktree-form': {},
        './appearance': {},
-       './outer-header': { OuterHeader: () => null, createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {}, scrollProps: () => ({}) }), outerHeaderOverlap: () => ({}) },
-       './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
+        './outer-header': { OuterHeader: () => null, createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {} }), OUTER_HEADER_MENU_HEIGHT: 62 },
+        './projects-task-card': {},
+        './projects-task-presentation': {},
        './glass-surface': { glassEdge: () => ({}) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
@@ -87,6 +88,31 @@ beforeEach(() => {
 afterEach(() => { dispose.forEach(stop => stop()); vi.useRealTimers(); });
 
 describe('native projects authority', () => {
+  it('deduplicates project branch lookups and preserves confirmed state across failures and retired reads', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const status = '/api/git/status?directory=%2Frepo&mode=light';
+    const first = deferred();
+    handle = () => first.promise;
+    const reads = [controller.loadTaskProjectGit('/repo'), controller.loadTaskProjectGit('/repo/')];
+    expect(request.mock.calls).toEqual([[status]]);
+    first.resolve({ current: 'main' });
+    await Promise.all(reads);
+    expect(controller.taskProjectGit('/repo')).toEqual({ isGitRepository: true, branch: 'main' });
+    handle = () => { throw new Error('offline'); };
+    await controller.loadTaskProjectGit('/repo');
+    expect(controller.taskProjectGit('/repo')?.branch).toBe('main');
+    handle = () => ({ isGitRepository: false, branch: null });
+    await controller.loadTaskProjectGit('/plain');
+    expect(controller.taskProjectGit('/plain')).toEqual({ isGitRepository: false, branch: null });
+    const retired = deferred();
+    handle = () => retired.promise;
+    const reading = controller.loadTaskProjectGit('/repo');
+    advanceGeneration();
+    retired.resolve({ current: 'retired-branch' });
+    await reading;
+    expect(controller.taskProjectGit('/repo')?.branch).toBe('main');
+  });
+
   it('preserves task membership on a pending directory while adopting another directory and then an authoritative empty head', async () => {
     const controller = module.createProjectsController(() => true, true);
     const normal = handle;
