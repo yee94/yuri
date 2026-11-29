@@ -234,7 +234,11 @@ export function createProjectsController(active: () => boolean = () => true, tra
       else if (!prior) linked.set(meta.path, { projectID, tree: { path: meta.path, name: meta.name ?? nameOf(meta.path), branch: meta.branch ?? '' } });
     }
     for (const link of linked.values()) if (link) known.get(link.projectID)?.push(link.tree);
-    return known;
+    const byRoot = new Map<string, Worktree[]>();
+    for (const project of registry) {
+      byRoot.set(project.normalizedPath, [...(byRoot.get(project.normalizedPath) ?? []), ...(known.get(project.id) ?? [])]);
+    }
+    return byRoot;
   });
   const baseOwnership = computed(() => createSessionOwnershipIndex(sessions(), projectRegistry(), projectTrees(), false));
   const canonicalRoots = signal<ReadonlyMap<string, string>>(new Map());

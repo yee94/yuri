@@ -1,4 +1,4 @@
-import { stripLeadingFrontmatter } from '@/lib/markdown/frontmatter';
+import { stripLeadingFrontmatter } from '../markdown/frontmatter';
 
 /**
  * Client-side text sanitization for TTS output.

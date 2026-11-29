@@ -3,7 +3,7 @@ import {
     isFilePathWithinDirectory,
     normalizeFilePath,
     toAbsoluteFilePath,
-} from '@/lib/path-utils';
+} from '../../../../lib/path-utils';
 import { getPatchText, patchFilePath } from '../../message/parts/toolDiffUtils';
 import type { ChatMessageEntry } from './types';
 
