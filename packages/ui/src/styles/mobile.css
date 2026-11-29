@@ -4591,6 +4591,12 @@ button.yuri-mobile-schedule-assistant::before {
   );
 }
 
+/* The background-work bar belongs to the expanded composer: it fades out with
+   the expanded layer so it never floats over the transcript above the pill. */
+.yuri-mobile-background-work-bar {
+  opacity: calc(1 - min(1, var(--yuri-mobile-composer-swap, 0) * 2));
+}
+
 .yuri-mobile-composer-compact-layer {
   position: absolute;
   z-index: 30;
@@ -4713,14 +4719,14 @@ button.yuri-mobile-schedule-assistant::before {
    exiting layer — the destination must stay interactive so a compact→expand
    focus is not stolen by click-through onto the transcript scroller. */
 .yuri-chat-composer-swap-scope[data-yuri-composer-swap-phase="tracking"]
-  :is(.yuri-mobile-composer-expanded-layer, .yuri-mobile-composer-compact-layer) {
+  :is(.yuri-mobile-composer-expanded-layer, .yuri-mobile-composer-compact-layer, .yuri-mobile-background-work-bar) {
   pointer-events: none;
 }
 
 .yuri-chat-composer-swap-scope[data-yuri-composer-swap-phase="snapping"][data-yuri-composer-swap-rest="expanded"]
   .yuri-mobile-composer-compact-layer,
 .yuri-chat-composer-swap-scope[data-yuri-composer-swap-phase="snapping"][data-yuri-composer-swap-rest="compact"]
-  .yuri-mobile-composer-expanded-layer {
+  :is(.yuri-mobile-composer-expanded-layer, .yuri-mobile-background-work-bar) {
   pointer-events: none;
 }
 
@@ -4732,7 +4738,7 @@ button.yuri-mobile-schedule-assistant::before {
 }
 
 .yuri-chat-composer-swap-scope[data-yuri-composer-swap-rest="compact"]
-  .yuri-mobile-composer-expanded-layer,
+  :is(.yuri-mobile-composer-expanded-layer, .yuri-mobile-background-work-bar),
 .yuri-chat-composer-swap-scope[data-yuri-composer-swap-rest="expanded"]
   .yuri-mobile-composer-compact-layer {
   pointer-events: none;

@@ -118,6 +118,13 @@ describe('mobile composer overflow and swap contract', () => {
         expect(mobileCss).toContain('.yuri-mobile-composer-compact-preview--placeholder');
     });
 
+    test('shows the background-work bar with the expanded composer and fades it out with the compact pill', () => {
+        expect(chatContainerSource).toMatch(/\{isMobile \? <MobileBackgroundWorkBar /);
+        expect(chatContainerSource).not.toMatch(/isExpandedInput \? <MobileBackgroundWorkBar/);
+        expect(mobileCss).toMatch(/\.yuri-mobile-background-work-bar\s*\{[^}]*opacity:\s*calc\(1 - min\(1, var\(--yuri-mobile-composer-swap, 0\) \* 2\)\)/s);
+        expect(mobileCss).toMatch(/data-yuri-composer-swap-rest="compact"\]\s*:is\(\.yuri-mobile-composer-expanded-layer, \.yuri-mobile-background-work-bar\)/);
+    });
+
     test('anchors primary transcript actions together outside both composer states', () => {
         expect(mobileCss).not.toMatch(/\.yuri-mobile-composer-foot--overlay\s*>\s*div:first-child[^{]*\{[^}]*--yuri-mobile-composer-swap/s);
         expect(mobileCss).toMatch(/\.yuri-scroll-to-bottom--expanded\s*\{[^}]*z-index:\s*30;[^}]*bottom:\s*var\(--yuri-chat-foot-inset\)[^}]*opacity:\s*calc\(1 - min\(1, var\(--yuri-mobile-composer-swap\) \* 2\)\)/s);

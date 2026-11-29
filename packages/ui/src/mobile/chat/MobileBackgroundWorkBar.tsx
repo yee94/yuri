@@ -92,7 +92,7 @@ export const MobileBackgroundWorkBar: React.FC<Props> = React.memo(function Mobi
   const showShellFace = shells.length > 0 && shownSubagents.length < MAX_BAR_FACES;
 
   return (
-    <div className={cn('relative z-10 flex justify-center pb-2', className)} data-component="mobile-background-work-bar">
+    <div className={cn('yuri-mobile-background-work-bar relative z-10 flex justify-center pb-2', className)} data-component="mobile-background-work-bar">
       <button
         type="button"
         aria-label={label}
