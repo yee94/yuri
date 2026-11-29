@@ -6,25 +6,28 @@ import { ImageLoadingPlaceholder } from '@/components/ui/ImageLoadingPlaceholder
 import { Icon } from '@/components/icon/Icon'
 import { useResolvedImageSource, useRuntimeTransportIdentity } from '@/components/chat/imageSource'
 import type { ToolPopupContent } from '@/components/chat/message/types'
-import { isVideoSource } from '@/components/chat/video'
+import { isMediaSource } from '@/components/chat/video'
 import { getAssistantAttachmentBlob, getAssistantAttachmentDisplay } from '@/lib/assistant-attachment-cache'
 import type { AssistantAttachmentDescriptor } from '@/lib/assistant-attachment-upload'
 import type { AssistantContactFilePart } from '@/queries/assistantDTO'
 import { useI18n } from '@/lib/i18n'
 
-const imageClass = 'rounded-[1.35rem] border border-border/40 cursor-zoom-in'
+const imageClass = 'rounded-[var(--contact-bubble-radius,1.125rem)] border border-border/40 cursor-zoom-in'
 
-function CachedAttachment({ assistantID, descriptor, onShowPopup }: {
+type OpenAttachmentImage = (descriptor: AssistantAttachmentDescriptor, source: HTMLImageElement) => void
+
+function CachedAttachment({ assistantID, descriptor, onShowPopup, onOpenImage }: {
   assistantID: string
   descriptor: AssistantAttachmentDescriptor
   onShowPopup?: (content: ToolPopupContent) => void
+  onOpenImage?: OpenAttachmentImage
 }) {
   const { t } = useI18n()
   const transport = useRuntimeTransportIdentity()
   const { attachmentID, sha256, size, mime, filename } = descriptor
   const stableDescriptor = React.useMemo(() => ({ type: 'file' as const, attachmentID, sha256, size, mime, filename }), [attachmentID, sha256, size, mime, filename])
   const image = mime.startsWith('image/')
-  const video = isVideoSource(filename ?? '', mime)
+  const video = isMediaSource(filename ?? '', mime)
   const [attempt, setAttempt] = React.useState(0)
   const [url, setUrl] = React.useState('')
   const [failed, setFailed] = React.useState(false)
@@ -78,18 +81,8 @@ function CachedAttachment({ assistantID, descriptor, onShowPopup }: {
     }
   })
   const name = filename || t(image ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file')
-  // Same viewer contract as chat attachment images: pass the leased display URL;
-  // the lease lives with this row, and assistant switches close the viewer first.
   const openPreview = useEvent((event: React.SyntheticEvent<HTMLImageElement>) => {
-    if (!onShowPopup || !url) return
-    onShowPopup({
-      open: true,
-      title: name,
-      content: '',
-      metadata: { tool: 'image-preview', filename: name, mime },
-      previewSource: event.currentTarget,
-      image: { url, mimeType: mime, filename: name, size, gallery: [{ url, mimeType: mime, filename: name, size }], index: 0 },
-    })
+    onOpenImage?.(stableDescriptor, event.currentTarget)
   })
   // Full-size viewing belongs to the preview; the transcript shows a small,
   // height-stable thumbnail so a failed or tiny image never leaves a large empty frame.
@@ -111,7 +104,7 @@ function CachedAttachment({ assistantID, descriptor, onShowPopup }: {
       data-assistant-contact-image=""
     />
   )
-  if (image && !failed) return <ImageLoadingPlaceholder className="h-[var(--yuri-content-image-height)] w-[min(20rem,100%)] rounded-[1.35rem]" />
+  if (image && !failed) return <ImageLoadingPlaceholder className="h-[var(--yuri-content-image-height)] w-[min(20rem,100%)] rounded-[var(--contact-bubble-radius,1.125rem)]" />
   return <div className="flex max-w-full flex-col gap-1 rounded-[1.25rem] bg-[var(--surface-muted)] px-3.5 py-2.5 ring-1 ring-inset ring-[var(--surface-subtle)]" data-assistant-contact-file="">
     <span className="flex min-w-0 items-center gap-2.5"><Icon name="file-text" className="size-4 shrink-0 text-muted-foreground" /><span className="truncate typography-ui">{name}</span></span>
     {failed ? <p role="alert" className="typography-micro text-[var(--status-error)]">{t('assistants.contact.attachment.loadFailed')}</p> : null}
@@ -138,7 +131,7 @@ function LegacyAttachment({ part, onShowPopup }: { part: AssistantContactFilePar
       image: { url: source, filename: name, gallery: [{ url: source, filename: name }], index: 0 },
     })
   })
-  if (isVideoSource(safeSource, part.mime) && safeSource && onShowPopup) return (
+  if (isMediaSource(safeSource, part.mime) && safeSource && onShowPopup) return (
     <Button variant="secondary" size="sm" onClick={() => onShowPopup({
       open: true, title: part.filename || t('assistants.contact.attachment.file'), content: '',
       video: { url: safeSource, filename: part.filename, mimeType: part.mime },
@@ -168,13 +161,14 @@ function LegacyAttachment({ part, onShowPopup }: { part: AssistantContactFilePar
   </div>
 }
 
-export function AssistantContactAttachment({ assistantID, part, onShowPopup }: {
+export function AssistantContactAttachment({ assistantID, part, onShowPopup, onOpenImage }: {
   assistantID: string
   part: AssistantContactFilePart
   onShowPopup?: (content: ToolPopupContent) => void
+  onOpenImage?: OpenAttachmentImage
 }) {
   const transport = useRuntimeTransportIdentity()
   return 'attachmentID' in part
-    ? <CachedAttachment key={`${transport}:${assistantID}:${part.attachmentID}:${part.sha256}`} assistantID={assistantID} descriptor={part} onShowPopup={onShowPopup} />
+    ? <CachedAttachment key={`${transport}:${assistantID}:${part.attachmentID}:${part.sha256}`} assistantID={assistantID} descriptor={part} onShowPopup={onShowPopup} onOpenImage={onOpenImage} />
     : <LegacyAttachment key={`${transport}:${part.url}`} part={part} onShowPopup={onShowPopup} />
 }

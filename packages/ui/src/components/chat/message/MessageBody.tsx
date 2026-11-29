@@ -1,4 +1,5 @@
 import React from 'react';
+import { useHostRuntime } from '@/contexts/HostRuntimeProvider';
 import { messageHoverHandlers } from '../lib/messageHover';
 import { useEvent } from '@reactuses/core';
 import type { Part } from '@/lib/opencode/v2-types';
@@ -11,7 +12,7 @@ import { MessageFilesDisplay } from '../FileAttachment';
 import { TurnChangedFilesDropdown } from '../TurnChangedFilesDropdown';
 import type { ToolPart as ToolPartType } from '@/lib/opencode/v2-types';
 import type { StreamPhase, ToolPopupContent, AgentMentionInfo } from './types';
-import type { TurnChangedFile, TurnGroupingContext } from '../lib/turns/types';
+import type { TurnGroupingContext } from '../lib/turns/types';
 import { cn } from '@/lib/utils';
 import { WorkerHighlightedCode } from '@/components/code/WorkerHighlightedCode';
 import { isEmptyTextPart, extractTextContent } from './partUtils';
@@ -23,7 +24,7 @@ import {
 import { FadeInOnReveal } from './FadeInOnReveal';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeHandler } from '@/hooks/useChatAutoFollow';
 import {
     emitStreamingHapticEvent,
     hasStreamingHapticSubscribers,
@@ -53,6 +54,7 @@ import { StaticToolRow } from './parts/ProgressiveGroup';
 import { getToolRowBlockClass } from './parts/toolRowChrome';
 import { collectConsecutiveProcessTools, hasProcessSuccessor } from './parts/processToolGrouping';
 import { collectConsecutiveSkillTools } from './parts/skillToolGrouping';
+import { isBackgroundShellToolPart } from './parts/sessionBackgroundModel';
 import { isContextGroupTool, isExpandableTool, isProcessGroupTool, isSkillGroupTool, isToolPartActive, isToolPartSettled } from './parts/toolRenderUtils';
 import TurnActivity from '../components/TurnActivity';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
@@ -62,276 +64,17 @@ import { useDeviceInfo } from '@/lib/device';
 import { isEmbeddedSessionChat } from '@/components/layout/contextPanelEmbeddedChat';
 import { getSessionSurfaceActionAvailability, navigateNestedSession, useSessionSurface } from '../SessionSurfaceContext';
 import { pushPhoneNestedSession } from '@/mobile/useMobileNavigationStore';
-import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { isSyntheticPart } from '@/lib/messages/synthetic';
 import type { AssistantErrorPresentation } from './assistantErrorPresentation';
 import { AssistantResponseStatus } from './AssistantResponseStatus';
 import { parseSubagentNotification, type SubagentNotification } from './parts/taskToolModel';
-import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
-import { openTurnChangedFilePreview } from '../openTurnChangedFile';
+import { TurnChangesCard } from './TurnChangesCard';
 
 
 const CONTAIN_LAYOUT_STYLE = { contain: 'layout' as const };
 const INLINE_MESSAGE_ACTIONS_CLASS_NAME = 'mt-1.5 mb-0.5 flex items-center justify-start gap-1.5';
 /** 移动端：正文与底栏再拉开一点，避免贴死. */
 const INLINE_MESSAGE_ACTIONS_MOBILE_CLASS_NAME = 'mt-3 mb-0.5 flex items-center justify-start gap-1.5';
-const getDisplayFileName = (file: string): string => {
-    const normalized = file.replace(/\\/g, '/');
-    const segments = normalized.split('/').filter(Boolean);
-    return segments.at(-1) ?? file;
-};
-
-// Desktop rows stay h-7 / meta; mobile matches ProgressiveGroup + message-footer density.
-const TURN_CHANGES_ROW_CLASS =
-    'w-full min-w-0 justify-start rounded-[var(--radius-md)] bg-transparent px-1 hover:!bg-interactive-hover focus-visible:!bg-interactive-hover active:!bg-interactive-active supports-[corner-shape:squircle]:rounded-[var(--radius-md)]';
-const TURN_CHANGES_ROW_DESKTOP_CLASS = 'h-7 gap-1.5';
-const TURN_CHANGES_ROW_MOBILE_CLASS = 'h-6 gap-1';
-/** Header/footer chrome — same 11px density as MESSAGE_FOOTER_META_CLASS. */
-const TURN_CHANGES_CHROME_TEXT_MOBILE_CLASS = 'text-[11px] leading-none';
-const TURN_CHANGES_ICON_DESKTOP_CLASS = 'size-3.5';
-const TURN_CHANGES_ICON_MOBILE_CLASS = 'size-3';
-/** Inline transcript preview shows a short head; overflow opens the full turn DiffView. */
-const TURN_CHANGES_PREVIEW_VISIBLE_LIMIT = 5;
-
-const TurnChangedFileRowContent = React.memo(({
-    file,
-    isMobile,
-}: {
-    file: TurnChangedFile;
-    isMobile: boolean;
-}) => (
-    <span
-        className={cn(
-            'flex min-w-0 flex-1 items-center leading-none text-muted-foreground',
-            isMobile ? 'gap-1 text-[11px]' : 'gap-1.5 text-xs',
-        )}
-    >
-        <FileTypeIcon
-            filePath={file.file}
-            className={cn('flex-shrink-0', isMobile ? 'h-3 w-3' : 'h-3.5 w-3.5')}
-        />
-        <span className="min-w-0 flex-1 truncate text-left text-foreground/80" title={file.file}>
-            {getDisplayFileName(file.file)}
-        </span>
-        <span
-            className={cn(
-                'inline-flex flex-shrink-0 items-center gap-0 leading-none tabular-nums',
-                isMobile ? 'text-[11px]' : 'typography-meta',
-            )}
-        >
-            <span style={{ color: 'var(--status-success)' }}>+{file.additions}</span>
-            <span className="text-muted-foreground/70">/</span>
-            <span style={{ color: 'var(--status-error)' }}>-{file.deletions}</span>
-        </span>
-    </span>
-));
-
-const TurnChangedFilePreviewButton = React.memo(({
-    file,
-    canOpen,
-    isMobile,
-    onOpen,
-}: {
-    file: TurnChangedFile;
-    canOpen: boolean;
-    isMobile: boolean;
-    onOpen: (file: string) => void;
-}) => {
-    const { t } = useI18n();
-    const handleOpen = useEvent(() => {
-        onOpen(file.file);
-    });
-
-    return (
-        <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={!canOpen}
-            data-turn-change-file="true"
-            className={cn(
-                TURN_CHANGES_ROW_CLASS,
-                isMobile ? TURN_CHANGES_ROW_MOBILE_CLASS : TURN_CHANGES_ROW_DESKTOP_CLASS,
-            )}
-            aria-label={t('chat.changedFiles.actions.openFileTitle', { path: file.file })}
-            title={file.file}
-            onClick={handleOpen}
-        >
-            <TurnChangedFileRowContent file={file} isMobile={isMobile} />
-        </Button>
-    );
-});
-
-const TurnChangesPreview = React.memo(({
-    fileCount,
-    changedFiles,
-    turnId,
-    isLatestTurn,
-    isMobile,
-}: {
-    fileCount: number;
-    changedFiles?: TurnChangedFile[];
-    turnId: string;
-    isLatestTurn: boolean;
-    isMobile: boolean;
-}) => {
-    const { t } = useI18n();
-    const effectiveDirectory = useEffectiveDirectory();
-    const sessionSurface = useSessionSurface();
-    // Nested/subagent surfaces own their directory + session; primary falls back to global.
-    const diffDirectory = sessionSurface.directory || effectiveDirectory;
-    const diffSessionId = sessionSurface.sessionId;
-    const mobileActions = useMobileAppActions();
-    const openContextPanelTab = useUIStore((state) => state.openContextPanelTab);
-    // L1 carries the thin file list on the message wire; render it synchronously.
-    const files = React.useMemo<TurnChangedFile[]>(() => changedFiles ?? [], [changedFiles]);
-    const visibleFiles = files.slice(0, TURN_CHANGES_PREVIEW_VISIBLE_LIMIT);
-    const hiddenCount = Math.max(0, files.length - visibleFiles.length);
-    const displayFileCount = files.length > 0 ? files.length : fileCount;
-    const canOpen = Boolean(mobileActions || (!isMobile && diffDirectory) || (isMobile && isLatestTurn));
-    const fileCountLabel = displayFileCount === 1
-        ? t('chat.pendingChanges.fileCountSingle', { count: displayFileCount })
-        : t('chat.pendingChanges.fileCountPlural', { count: displayFileCount });
-    const hiddenCountLabel = hiddenCount === 1
-        ? t('chat.pendingChanges.fileCountSingle', { count: hiddenCount })
-        : t('chat.pendingChanges.fileCountPlural', { count: hiddenCount });
-    const rowClass = cn(
-        TURN_CHANGES_ROW_CLASS,
-        isMobile ? TURN_CHANGES_ROW_MOBILE_CLASS : TURN_CHANGES_ROW_DESKTOP_CLASS,
-    );
-    const iconClass = isMobile ? TURN_CHANGES_ICON_MOBILE_CLASS : TURN_CHANGES_ICON_DESKTOP_CLASS;
-    // Title/footer: message-footer density on mobile; meta emphasis on desktop.
-    const titleClass = isMobile
-        ? cn(TURN_CHANGES_CHROME_TEXT_MOBILE_CLASS, 'font-semibold text-foreground/85')
-        : 'typography-meta font-semibold text-foreground/85';
-    const metaClass = isMobile
-        ? cn(TURN_CHANGES_CHROME_TEXT_MOBILE_CLASS, 'text-muted-foreground')
-        : 'typography-meta text-muted-foreground';
-    const footerClass = isMobile
-        ? cn(TURN_CHANGES_CHROME_TEXT_MOBILE_CLASS, 'font-medium')
-        : 'typography-meta font-medium';
-
-    const openTurnFile = useEvent((file: string) => {
-        if (mobileActions) {
-            // Pass the clicked file so the sheet expands/scrolls to it (desktop parity).
-            mobileActions.openTurnDiff(turnId, diffSessionId, file);
-            return;
-        }
-
-        if (!isMobile && diffDirectory) {
-            openTurnChangedFilePreview({
-                directory: diffDirectory,
-                filePath: file,
-                turnMessageId: turnId,
-                sessionId: diffSessionId,
-            });
-            return;
-        }
-
-        if (isMobile && isLatestTurn && diffDirectory) {
-            openTurnChangedFilePreview({
-                directory: diffDirectory,
-                filePath: file,
-                turnMessageId: turnId,
-                sessionId: diffSessionId,
-                mobile: true,
-            });
-        }
-    });
-
-    const openCompleteTurnDiff = useEvent(() => {
-        if (mobileActions) {
-            mobileActions.openTurnDiff(turnId, diffSessionId);
-            return;
-        }
-
-        if (!isMobile && diffDirectory) {
-            openContextPanelTab(diffDirectory, {
-                mode: 'diff',
-                dedupeKey: `turn-diff:${diffSessionId || 'session'}:${turnId}`,
-                targetPath: null,
-                diffScope: 'turn',
-                diffTurnMessageId: turnId,
-                diffSessionId,
-            });
-            return;
-        }
-
-        const firstFile = visibleFiles[0]?.file;
-        if (firstFile && isMobile && isLatestTurn && diffDirectory) {
-            openTurnChangedFilePreview({
-                directory: diffDirectory,
-                filePath: firstFile,
-                turnMessageId: turnId,
-                sessionId: diffSessionId,
-                mobile: true,
-            });
-        }
-    });
-
-    return (
-        <section
-            className={cn(
-                // Mobile remaps --border to ~3% foreground; /50 would double-dilute to
-                // near-invisible. Use a direct foreground mix there instead.
-                'mt-4 flex min-w-0 flex-col rounded-[var(--radius-lg)] border bg-muted/20',
-                isMobile
-                    ? 'gap-0 border-foreground/15 p-1'
-                    : 'gap-0.5 border-border/50 p-1.5',
-            )}
-            data-turn-changes-preview="true"
-            data-message-action-group="true"
-            aria-labelledby={`turn-changes-${turnId}`}
-        >
-            <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={!canOpen}
-                onClick={openCompleteTurnDiff}
-                className={cn(rowClass, 'max-w-full text-muted-foreground hover:text-foreground')}
-                aria-label={t('chat.changedFiles.title')}
-                title={t('chat.changedFiles.title')}
-            >
-                <Icon name="file-edit" className={iconClass} />
-                <span id={`turn-changes-${turnId}`} className={titleClass}>
-                    {t('chat.changedFiles.title')}
-                </span>
-                <span className={metaClass}>{fileCountLabel}</span>
-                <Icon name="arrow-right-s" className={cn(iconClass, 'opacity-60')} />
-            </Button>
-            {visibleFiles.length > 0 ? (
-                <div className={cn('flex min-w-0 flex-col', isMobile ? 'gap-0' : 'gap-0.5')}>
-                    {visibleFiles.map((file) => (
-                        <TurnChangedFilePreviewButton
-                            key={file.file}
-                            file={file}
-                            canOpen={canOpen}
-                            isMobile={isMobile}
-                            onOpen={openTurnFile}
-                        />
-                    ))}
-                    {hiddenCount > 0 ? (
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={!canOpen}
-                            className={cn(rowClass, 'text-muted-foreground hover:text-foreground')}
-                            onClick={openCompleteTurnDiff}
-                            aria-label={t('chat.changedFiles.title')}
-                            title={t('chat.changedFiles.title')}
-                        >
-                            <span aria-hidden="true" className={cn(iconClass, 'flex-shrink-0')} />
-                            <span className={footerClass}>+{hiddenCountLabel}</span>
-                            <Icon name="arrow-right-s" className={iconClass} />
-                        </Button>
-                    ) : null}
-                </div>
-            ) : null}
-        </section>
-    );
-});
 
 type SubtaskPartLike = Part & {
     type: 'subtask';
@@ -477,12 +220,16 @@ const SubagentNotificationCard: React.FC<{ notification: SubagentNotification }>
     const { isMobile } = useDeviceInfo();
     const { t } = useI18n();
     const canOpen = Boolean(effectiveDirectory && !isMobile && !isVSCodeRuntime());
-    const stateLabel = notification.state === 'completed'
+    const stateLabel = notification.state === 'running'
+        ? t('chat.usedGroup.running')
+        : notification.state === 'completed'
         ? t('chat.messageBody.subagent.completed')
         : notification.state === 'error'
             ? t('chat.messageBody.subagent.error')
             : t('chat.messageBody.subagent.cancelled');
-    const fallbackDescription = notification.state === 'completed'
+    const fallbackDescription = notification.state === 'running'
+        ? t('chat.messageBody.subtask.title')
+        : notification.state === 'completed'
         ? t('chat.messageBody.subagent.completedDescription')
         : notification.state === 'error'
             ? t('chat.messageBody.subagent.errorDescription')
@@ -663,7 +410,7 @@ interface MessageBodyProps {
     onShowPopup: (content: ToolPopupContent) => void;
     streamPhase: StreamPhase;
     allowAnimation: boolean;
-    onContentChange?: (reason?: ContentChangeReason, messageId?: string) => void;
+    onContentChange?: ContentChangeHandler;
 
     shouldShowHeader?: boolean;
     hasTextContent?: boolean;
@@ -1164,6 +911,7 @@ const AssistantMessageBody = React.memo(({
     const assistantPlanText = React.useMemo(() => flattenAssistantTextParts(assistantTextParts), [assistantTextParts]);
 
     const openContextPreview = useUIStore((state) => state.openContextPreview);
+    const hostRuntime = useHostRuntime();
     const isVSCode = isVSCodeRuntime();
     const isMiniChatSurface = chatSurfaceMode === 'mini-chat';
 
@@ -1225,7 +973,8 @@ const AssistantMessageBody = React.memo(({
     // alone published the completed-turn footer (duration, TPS, actions) in the
     // middle of a running loop, then withdrew it. Grouped rows defer to the turn;
     // a standalone assistant row has no turn to ask.
-    const isTurnSettled = isMessageSettled && (turnGroupingContext?.isTurnSettled ?? true);
+    const isTurnSettledForPresentation = turnGroupingContext?.isTurnSettled ?? true;
+    const isTurnSettled = isMessageSettled && isTurnSettledForPresentation;
     const effectiveStreamPhase: StreamPhase = hasStopFinish ? 'completed' : streamPhase;
 
     const hasTools = toolParts.length > 0;
@@ -1356,8 +1105,6 @@ const AssistantMessageBody = React.memo(({
         onContentChange?.('structural');
     }, [awaitingMessageCompletion, hasTools, onContentChange, reasoningComplete, reasoningParts.length, shouldHoldReasoning]);
 
-    const hasCopyableText = Boolean(hasTextContent) && !awaitingMessageCompletion;
-
     const handleForkClick = useEvent(
         async (event: React.MouseEvent<HTMLButtonElement>) => {
             event.stopPropagation();
@@ -1367,7 +1114,8 @@ const AssistantMessageBody = React.memo(({
             }
             setIsForkPending(true);
             try {
-                await forkFromMessage(sessionId, messageId);
+                if (sessionSurface.onForkMessage) await sessionSurface.onForkMessage(messageId);
+                else await forkFromMessage(sessionId, messageId);
             } finally {
                 setIsForkPending(false);
             }
@@ -1476,22 +1224,60 @@ const AssistantMessageBody = React.memo(({
     const shouldDeferSortedInlineText = isSortedRenderMode
         && !canRevealSortedBody
         && !(isCompactionTurn && isActivityExpanded);
-    const shouldShowMessageActions = hasCopyableText;
+    const assistantTpsText = React.useMemo(() => {
+        if (!showAssistantTps || !isLastAssistantInTurn || !isTurnSettledForPresentation || errorPresentation?.variant === 'error') return null;
+        const tps = turnGroupingContext?.assistantTps;
+        // Interrupted and aborted turns stay visible once the streamed clocks
+        // can produce a rate. An active continuation must not flash one.
+        if (!canPresentAssistantTps({
+            completionDisposition: turnGroupingContext?.completionDisposition,
+            tps,
+        })) return null;
+        const label = formatAssistantTps(tps ?? 0);
+        return label.length > 0 ? label : null;
+    }, [
+        showAssistantTps,
+        errorPresentation?.variant,
+        isLastAssistantInTurn,
+        isTurnSettledForPresentation,
+        turnGroupingContext?.assistantTps,
+        turnGroupingContext?.completionDisposition,
+    ]);
     // Settled turns keep duration + TPS after user abort, even without text.
     // Failures own the feedback instead of also publishing completion chrome.
+    // A publishable rate uses this same footer even before time.completed arrives;
+    // disabled copy keeps the initial footprint identical to the completed row.
     const shouldShowTurnFooter = isLastAssistantInTurn
-        && isTurnSettled
         && errorPresentation?.variant !== 'error'
         && !hideCompactionBody
-        && (hasTextContent || Boolean(errorMessage) || isMessageCompleted);
-    const hasAuthoritativeChangesMarker = turnGroupingContext?.diffStats?.hasDiffs === true;
+        && ((isTurnSettled && (hasTextContent || Boolean(errorMessage) || isMessageCompleted))
+            || Boolean(assistantTpsText));
+    const hasCopyableText = shouldShowTurnFooter
+        ? getSortedBodyPartIndex(sourceParts ?? parts) >= 0
+        : Boolean(hasTextContent) && !awaitingMessageCompletion;
+    const shouldShowMessageActions = hasCopyableText;
+    const hasV2TurnDiff = Boolean(
+        turnGroupingContext?.turnDiffFromMessageId
+        && turnGroupingContext?.turnDiffFiles
+        && turnGroupingContext.turnDiffFiles.length > 0,
+    );
+    const hasLegacyTurnDiff = turnGroupingContext?.diffStats?.hasDiffs === true && !hasV2TurnDiff;
+    const hasAuthoritativeChangesMarker = hasV2TurnDiff || hasLegacyTurnDiff;
     const showBackgroundActivity = Boolean(turnGroupingContext?.activityParts?.length) && sessionId && sessionSurface.active && !isMiniChatSurface;
+    // An idle marker is persisted history: it stays on an earlier assistant when the
+    // turn resumes (steer, compaction, multi-step loop). It may stand in for the
+    // message-level terminal signal, but never for the turn-level liveness
+    // authority, or Changes would show while the turn is still running.
+    const isV2TurnReadyForChanges = hasV2TurnDiff
+        && isTurnSettledForPresentation
+        && (Boolean(turnGroupingContext?.turnIdleOutcome) || isMessageSettled);
+    const isLegacyTurnReadyForChanges = hasLegacyTurnDiff
+        && hasConfirmedStopFinish
+        && isTurnSettled;
     const shouldShowChangesPreview = !isMiniChatSurface
         && isLastAssistantInTurn
-        && hasConfirmedStopFinish
-        && isTurnSettled
         && !hideCompactionBody
-        && turnGroupingContext?.diffStats?.hasDiffs === true;
+        && (isV2TurnReadyForChanges || isLegacyTurnReadyForChanges);
     const shouldRenderActionsInActivity = isSortedRenderMode;
     const shouldShowStandaloneMessageActions = showSplitAssistantMessageActions && shouldShowMessageActions && !shouldShowTurnFooter && !shouldRenderActionsInActivity;
 
@@ -1717,10 +1503,11 @@ const AssistantMessageBody = React.memo(({
                     continue;
                 }
 
-                if (isSortedRenderMode && isProcessGroupTool(toolName)) {
+                if (isSortedRenderMode && isProcessGroupTool(toolName) && !isBackgroundShellToolPart(toolPart)) {
                     const grouped = collectConsecutiveProcessTools(visibleParts, i, (item) => {
                         if (item.type !== 'tool') return '';
                         if (activityByPart.get(item)?.kind === 'tool') return '';
+                        if (isBackgroundShellToolPart(item)) return '';
                         return (item as ToolPartType).tool;
                     });
                     if (grouped.items.length > 0) {
@@ -1948,25 +1735,6 @@ const AssistantMessageBody = React.memo(({
         return formatted.length > 0 ? formatted : null;
     }, [messageCompletedAt, messageCreatedAt]);
 
-    const assistantTpsText = React.useMemo(() => {
-        if (!showAssistantTps || !isLastAssistantInTurn || errorPresentation?.variant === 'error') return null;
-        const tps = turnGroupingContext?.assistantTps;
-        // Interrupted and aborted turns stay visible once the streamed clocks
-        // can produce a rate. An active continuation must not flash one.
-        if (!canPresentAssistantTps({
-            completionDisposition: turnGroupingContext?.completionDisposition,
-            tps,
-        })) return null;
-        const label = formatAssistantTps(tps ?? 0);
-        return label.length > 0 ? label : null;
-    }, [
-        showAssistantTps,
-        errorPresentation?.variant,
-        isLastAssistantInTurn,
-        turnGroupingContext?.assistantTps,
-        turnGroupingContext?.completionDisposition,
-    ]);
-
     const canOpenMessagePreview = !isMiniChatSurface && !isMobile && !isVSCode;
 
     const finalTurnActionButtons = (
@@ -1987,7 +1755,7 @@ const AssistantMessageBody = React.memo(({
                                 if (!directory) {
                                     return;
                                 }
-                                openContextPreview(directory, messagePreviewUrl);
+                                openContextPreview(hostRuntime?.entry.location.hostId ? hostRuntime.entry.key : directory, messagePreviewUrl);
                             }}
                         >
                             <Icon weight={MESSAGE_ACTION_ICON_WEIGHT} name="global" className={MESSAGE_ACTION_ICON_CLASS} />
@@ -2057,12 +1825,20 @@ const AssistantMessageBody = React.memo(({
                     )}
                 </div>
                 {shouldShowChangesPreview && turnGroupingContext?.diffStats ? (
-                    <TurnChangesPreview
+                    <TurnChangesCard
+                        sessionId={sessionId}
                         fileCount={turnGroupingContext.diffStats.files}
+                        totalAdditions={hasLegacyTurnDiff ? turnGroupingContext.diffStats.additions : undefined}
+                        totalDeletions={hasLegacyTurnDiff ? turnGroupingContext.diffStats.deletions : undefined}
                         changedFiles={turnGroupingContext.changedFiles}
                         turnId={turnGroupingContext.turnId}
+                        turnDiffFromMessageId={turnGroupingContext.turnDiffFromMessageId}
+                        turnDiffFiles={turnGroupingContext.turnDiffFiles}
+                        turnWorkspaceChanges={turnGroupingContext.turnWorkspaceChanges}
+                        turnDiffSignature={turnGroupingContext.turnDiffSignature}
                         isLatestTurn={turnGroupingContext.isLatestTurn}
                         isMobile={isMobile}
+                        onContentChange={onContentChange}
                     />
                 ) : null}
                 <MessageFilesDisplay files={parts} messageID={messageId} sessionID={sessionId} onShowPopup={onShowPopup} />
@@ -2075,6 +1851,7 @@ const AssistantMessageBody = React.memo(({
                 )}
                 {shouldShowTurnFooter && (
                     <AssistantMessageFooter messageId={messageId} isMobile={isMobile}
+                        animateReveal={hasStreamingHapticLifecycle}
                         actions={<>{messageActionButtons}{finalTurnActionButtons}</>}
                         tps={assistantTpsText} duration={turnDurationText} timestamp={footerTimestamp}
                         activity={showBackgroundActivity && sessionId ? <BackgroundActivityHint sessionId={sessionId} activityParts={turnGroupingContext?.activityParts} /> : null}
@@ -2082,10 +1859,6 @@ const AssistantMessageBody = React.memo(({
                             ? <TurnChangedFilesDropdown activityParts={turnGroupingContext?.activityParts} /> : null}
                     />
                 )}
-                {!shouldShowTurnFooter && !hideCompactionBody && assistantTpsText ? (
-                    <AssistantMessageFooter messageId={messageId} isMobile={isMobile} tps={assistantTpsText} interrupted />
-                ) : null}
-
             </div>
         </div>
     );

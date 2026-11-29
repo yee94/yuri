@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { vi } from 'vitest';
+import { mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import * as runtimeAPIRegistry from '@/contexts/runtimeAPIRegistry';
 import { opencodeClient } from '@/lib/opencode/client';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -9,6 +10,7 @@ import {
   beginDraftEstablishingPaint,
   clearDraftEstablishingPaint,
   materializeOpenDraftSession,
+  promoteProjectForConversation,
   QUEUE_ABORT_BLOCK_FALLBACK_MS,
   routeMessage,
   useSessionUIStore,
@@ -423,6 +425,19 @@ describe('openNewSessionDraft project binding', () => {
 
     expect(draft.open).toBe(true);
     expect(draft.directoryOverride).toBe('/projects/beta/src');
+  });
+
+  test('keeps nested project plus-clicks and implicit follow-up drafts on their exact working directory', () => {
+    const nested = { id: 'src', path: `${projectA.path}/src` };
+    useProjectsStore.setState({ projects: [projectA, nested], activeProjectId: projectA.id });
+    useSessionUIStore.setState({ availableWorktreesByProject: new Map([
+      [projectA.path, [{ path: projectA.path, projectDirectory: projectA.path, branch: 'main', label: 'main' }]],
+    ]) });
+    useSessionUIStore.getState().openNewSessionDraft({ directoryOverride: nested.path });
+    expect(useSessionUIStore.getState().newSessionDraft).toMatchObject({ selectedProjectId: 'src', directoryOverride: nested.path });
+    useSessionUIStore.setState({ currentSessionId: 'nested-session', currentSessionDirectory: nested.path });
+    useSessionUIStore.getState().openNewSessionDraft();
+    expect(useSessionUIStore.getState().newSessionDraft).toMatchObject({ selectedProjectId: 'src', directoryOverride: nested.path });
   });
 
   test('respects explicit selectedProjectId over active project', () => {
@@ -1236,6 +1251,26 @@ describe('materializeOpenDraftSession atomic lifecycle', () => {
     opencodeClient.createSession = originalCreateSession;
   });
 
+  test('a missing nested worktree directory preserves the draft and never creates at the checkout root', async () => {
+    const directory = '/feature/src';
+    const validateWorktreeDirectory = vi.fn().mockResolvedValue({ valid: false, insideWorktreeRoot: false, resolvedWorktreeRoot: '/feature', resolvedCwd: null });
+    const statFile = vi.fn();
+    const registry = vi.spyOn(runtimeAPIRegistry, 'getRegisteredRuntimeAPIs').mockReturnValue({ files: { statFile }, git: { validateWorktreeDirectory } });
+    useSessionUIStore.setState({ availableWorktreesByProject: new Map([
+      [projectA.path, [{ path: directory, worktreeRoot: '/feature', projectDirectory: projectA.path, relativePath: 'src', branch: 'feature', label: 'feature' }]],
+    ]) });
+    try {
+      useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: projectA.id, directoryOverride: directory });
+      expect(await materializeOpenDraftSession({ providerID: 'p', modelID: 'm' })).toBeNull();
+      expect(validateWorktreeDirectory).toHaveBeenCalledWith(directory, '/feature');
+      expect(statFile).not.toHaveBeenCalled();
+      expect(createSessionCalls).toEqual([]);
+      expect(useSessionUIStore.getState().newSessionDraft).toMatchObject({ open: true, directoryOverride: directory, draftSubmitting: false });
+    } finally {
+      registry.mockRestore();
+    }
+  });
+
   test('sets draftSubmitting synchronously before createSession resolves', () => {
     // Use a deferred promise so materializeOpenDraftSession hangs on the await
     let resolveCreate;
@@ -1677,5 +1712,36 @@ describe('setNewSessionDraftTarget force unlock', () => {
     expect(draft.directoryOverride).toBe(projectRoot);
     expect(draft.bootstrapPendingDirectory).toBe(worktreePath);
     expect(draft.preserveDirectoryOverride).toBe(true);
+  });
+});
+
+describe('promoteProjectForConversation workspace ownership', () => {
+  test('promotes the multi-path workspace matching metadata.yuri.workspaceId even when a single-path project shares its root', () => {
+    const single = { id: 'proj-yuri', path: '/workspace/yuri', label: 'yuri' };
+    const other = { id: 'proj-other', path: '/workspace/other', label: 'other' };
+    const multi = {
+      id: 'ws_multi001',
+      path: '/workspace/yuri',
+      paths: ['/workspace/yuri', '/workspace/runmark'],
+      label: 'yuri-runmark',
+    };
+    useProjectsStore.setState({
+      projects: [single, other, multi],
+      activeProjectId: single.id,
+      manualProjectOrder: [single.id, other.id, multi.id],
+      hubProjectLayout: null,
+    });
+
+    promoteProjectForConversation('/workspace/yuri', new Map(), {
+      id: 'ses-ws-1',
+      directory: '/workspace/yuri',
+      metadata: { yuri: { workspaceId: multi.id } },
+    });
+
+    expect(useProjectsStore.getState().projects.map((project) => project.id)).toEqual([
+      multi.id,
+      single.id,
+      other.id,
+    ]);
   });
 });

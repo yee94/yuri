@@ -15,7 +15,12 @@ import type { DraftStarterRef } from '@/lib/draftStarters';
 import { DEFAULT_MONO_FONT, DEFAULT_UI_FONT, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
 import { getStoredMobileKeyboardMode, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { reorderModelFavorite, toggleModelFavorite } from '@/lib/model-favorites';
+import { subscribeSessionSwitchIntent } from '@/lib/sessionSwitchIntent';
 import { setIncludeReasoningProjection } from '@/lib/reasoning-projection-client';
+import { isCapacitorApp } from '@/lib/platform';
+import { useMobileHtmlPreviewStore } from '@/mobile/useMobileHtmlPreviewStore';
+import { normalizeLocationStateKey, parseLocationKey } from '@/lib/remote-projects/location';
 
 /** Main column tab. Product exclusive primaries: chat(session) | schedule | assistant. */
 export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'diagram' | 'schedule' | 'assistant' | 'plugin';
@@ -29,6 +34,7 @@ export type ActivityRenderMode = 'collapsed' | 'summary';
 export type SessionRetentionAction = 'archive' | 'delete';
 export type TimeFormatPreference = 'auto' | '12h' | '24h';
 export type WeekStartPreference = 'auto' | 'sunday' | 'monday';
+export type SidebarViewPreference = 'tasks' | 'projects';
 export type DesktopWindowControlsPosition = 'auto' | 'left' | 'right';
 export type FileEditorKeymap = 'default' | 'vim';
 /** Mobile OTA channel preference. null = follow the build-time baked channel. */
@@ -54,6 +60,8 @@ type ContextPanelTab = {
   diffTurnMessageId: string | null;
   /** Session that owns turn-scoped diffs (nested/subagent panels; not global currentSessionId). */
   diffSessionId: string | null;
+  /** Optional explicit repository directory for single-repo diffs inside a multi-path workspace. */
+  diffDirectory?: string | null;
   /** Transient notice for a file tab opened via a degraded Changes click path. */
   fileNotice: ContextPanelFileNotice | null;
   touchedAt: number;
@@ -72,6 +80,7 @@ type ContextPanelTabDescriptor = {
   diffTurnMessageId?: string | null;
   /** Session that owns turn-scoped diffs (nested/subagent panels). */
   diffSessionId?: string | null;
+  diffDirectory?: string | null;
   fileNotice?: ContextPanelFileNotice | null;
 };
 
@@ -205,6 +214,7 @@ const runtimeMemoryKey = (value?: string | null): string => {
 };
 
 export const normalizeContextPanelDirectoryKey = (value: string): string => {
+  if (value.startsWith('yuri-remote-location:')) return normalizeLocationStateKey(value);
   if (!value) return '';
 
   const raw = value.replace(/\\/g, '/');
@@ -342,6 +352,9 @@ const createContextPanelTab = (descriptor: ContextPanelTabDescriptor): ContextPa
       : null,
     diffTurnMessageId: normalizeContextDiffTurnMessageId(descriptor.diffTurnMessageId),
     diffSessionId: normalizeContextDiffSessionId(descriptor.diffSessionId),
+    diffDirectory: typeof descriptor.diffDirectory === 'string' && descriptor.diffDirectory.trim()
+      ? descriptor.diffDirectory.trim()
+      : null,
     fileNotice: descriptor.mode === 'file' ? normalizeContextPanelFileNotice(descriptor.fileNotice) : null,
     touchedAt: Date.now(),
   };
@@ -388,6 +401,7 @@ const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
       diffTargetLine?: unknown;
       diffTurnMessageId?: unknown;
       diffSessionId?: unknown;
+      diffDirectory?: unknown;
       fileNotice?: unknown;
       touchedAt?: unknown;
     };
@@ -423,6 +437,9 @@ const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
         : null,
       diffTurnMessageId: normalizeContextDiffTurnMessageId(candidate.diffTurnMessageId),
       diffSessionId: normalizeContextDiffSessionId(candidate.diffSessionId),
+      diffDirectory: typeof candidate.diffDirectory === 'string' && candidate.diffDirectory.trim()
+        ? candidate.diffDirectory.trim()
+        : null,
       fileNotice: candidate.mode === 'file' ? normalizeContextPanelFileNotice(candidate.fileNotice) : null,
       touchedAt: typeof candidate.touchedAt === 'number' && Number.isFinite(candidate.touchedAt)
         ? candidate.touchedAt
@@ -506,6 +523,7 @@ const upsertContextPanelTab = (
           diffTargetLine: nextTab.diffTargetLine,
           diffTurnMessageId: nextTab.diffTurnMessageId,
           diffSessionId: nextTab.diffSessionId,
+          diffDirectory: nextTab.diffDirectory ?? null,
           mode: nextTab.mode,
           targetPath: nextTab.targetPath || tab.targetPath,
           dedupeKey: nextTab.dedupeKey,
@@ -602,7 +620,8 @@ const sanitizeContextPanelByDirectory = (
   const next: Record<string, ContextPanelDirectoryState> = {};
 
   for (const [rawDirectory, rawState] of Object.entries(source)) {
-    const directory = normalizeContextPanelDirectoryKey(rawDirectory);
+    let directory: string;
+    try { directory = normalizeContextPanelDirectoryKey(rawDirectory); } catch { continue; }
     if (!directory || !rawState || typeof rawState !== 'object') {
       continue;
     }
@@ -781,6 +800,7 @@ interface UIStore {
 
   // Settings IA (new shell)
   settingsPage: string;
+  settingsFocusItemId: string | null;
   devicePairingRequested: boolean;
   settingsHasOpenedOnce: boolean;
   settingsProjectsSelectedId: string | null;
@@ -869,6 +889,7 @@ interface UIStore {
   showSubagentTaskDetails: boolean;
   timeFormatPreference: TimeFormatPreference;
   weekStartPreference: WeekStartPreference;
+  sidebarView: SidebarViewPreference;
   desktopWindowControlsPosition: DesktopWindowControlsPosition;
   userMessageRenderingMode: UserMessageRenderingMode;
   collapsibleUserMessages: boolean;
@@ -916,7 +937,7 @@ interface UIStore {
   openContextPanelTab: (directory: string, tab: ContextPanelTabDescriptor) => void;
   openContextDiff: (directory: string, filePath: string, staged?: boolean, scope?: PendingDiffScope | null, targetLine?: number, turnMessageId?: string | null, sessionId?: string | null) => void;
   openContextToolDiff: (directory: string, filePath: string, patches: ReadonlyArray<{ path: string; patch: string }>, targetLine?: number, turnMessageId?: string | null, sessionId?: string | null) => void;
-  openContextFileDiff: (directory: string, filePath: string, staged?: boolean, scope?: PendingDiffScope | null) => void;
+  openContextFileDiff: (directory: string, filePath: string, staged?: boolean, scope?: PendingDiffScope | null, diffDirectory?: string | null) => void;
   openContextFile: (directory: string, filePath: string, options?: { fileNotice?: ContextPanelFileNotice | null; viewerMode?: 'preview' | 'edit'; closeFileTree?: boolean }) => void;
   openContextFileAtLine: (directory: string, filePath: string, line: number, column?: number, options?: { closeFileTree?: boolean }) => void;
   openContextOverview: (directory: string) => void;
@@ -972,6 +993,7 @@ interface UIStore {
   applyTheme: () => void;
   setSidebarSection: (section: SidebarSection) => void;
   setSettingsPage: (slug: string) => void;
+  openSettingsAtItem: (slug: string, itemId: string) => void;
   setSettingsProjectsSelectedId: (projectId: string | null) => void;
   setSettingsRemoteInstancesSelectedId: (instanceId: string | null) => void;
   setEventStreamStatus: (status: EventStreamStatus, hint?: string | null) => void;
@@ -1057,6 +1079,7 @@ interface UIStore {
   setShowSubagentTaskDetails: (value: boolean) => void;
   setTimeFormatPreference: (value: TimeFormatPreference) => void;
   setWeekStartPreference: (value: WeekStartPreference) => void;
+  setSidebarView: (value: SidebarViewPreference) => void;
   setDesktopWindowControlsPosition: (value: DesktopWindowControlsPosition) => void;
   setUserMessageRenderingMode: (value: UserMessageRenderingMode) => void;
   setCollapsibleUserMessages: (value: boolean) => void;
@@ -1071,7 +1094,6 @@ interface UIStore {
   setOtaChannelOverride: (value: OtaChannelOverride) => void;
   viewPagerPage: 'left' | 'center' | 'right';
   setViewPagerPage: (page: 'left' | 'center' | 'right') => void;
-  toggleExpandedInput: () => void;
   setExpandedInput: (value: boolean) => void;
   setWorkStatusPanelEnabled: (enabled: boolean) => void;
   setWorkStatusPanelVisible: (visible: boolean) => void;
@@ -1152,6 +1174,7 @@ export const useUIStore = create<UIStore>()(
         isAgentSelectorInstant: false,
         sidebarSection: 'sessions',
         settingsPage: 'home',
+        settingsFocusItemId: null,
         devicePairingRequested: false,
         settingsHasOpenedOnce: false,
         settingsProjectsSelectedId: null,
@@ -1234,11 +1257,12 @@ export const useUIStore = create<UIStore>()(
         showSubagentTaskDetails: false,
         timeFormatPreference: 'auto',
         weekStartPreference: 'auto',
+        sidebarView: 'projects',
         desktopWindowControlsPosition: 'auto',
         userMessageRenderingMode: 'markdown',
         collapsibleUserMessages: true,
         stickyUserHeader: false,
-        promptNavigatorEnabled: false,
+        promptNavigatorEnabled: true,
         showSplitAssistantMessageActions: false,
         showAssistantTps: true,
         allowPromptingSubagentSessions: false,
@@ -1537,19 +1561,27 @@ export const useUIStore = create<UIStore>()(
           });
         },
 
-        openContextFileDiff: (directory, filePath, staged = false, scope = null) => {
+        openContextFileDiff: (directory, filePath, staged = false, scope = null, diffDirectory = null) => {
           const normalizedDirectory = normalizeContextPanelDirectoryKey((directory || '').trim());
           const normalizedFilePath = (filePath || '').trim();
           if (!normalizedDirectory || !normalizedFilePath) {
             return;
           }
 
+          const normalizedDiffDirectory = typeof diffDirectory === 'string' && diffDirectory.trim()
+            ? diffDirectory.trim()
+            : null;
           const diffScope = normalizePendingDiffScope(scope) ?? (staged ? 'staged' : 'working');
+          const dedupeKey = normalizedDiffDirectory && normalizeContextPanelDirectoryKey(normalizedDiffDirectory) !== normalizedDirectory
+            ? `${normalizeContextPanelDirectoryKey(normalizedDiffDirectory)}::${normalizedFilePath}`
+            : undefined;
           get().openContextPanelTab(normalizedDirectory, {
             mode: 'file-diff',
             targetPath: normalizedFilePath,
+            dedupeKey,
             stagedDiff: diffScope === 'staged',
             diffScope,
+            diffDirectory: normalizedDiffDirectory,
           });
         },
 
@@ -1610,6 +1642,10 @@ export const useUIStore = create<UIStore>()(
         },
 
         openContextPreview: (directory, url) => {
+          if (isCapacitorApp()) {
+            useMobileHtmlPreviewStore.getState().open(url, directory.startsWith('yuri-remote-location:') ? parseLocationKey(directory, 'local') : undefined);
+            return;
+          }
           const normalizedDirectory = normalizeContextPanelDirectoryKey((directory || '').trim());
           const normalizedUrl = (url || '').trim();
           if (!normalizedDirectory || !normalizedUrl) {
@@ -1634,6 +1670,10 @@ export const useUIStore = create<UIStore>()(
           });
         },
         openContextBrowser: (directory, url = '') => {
+          if (isCapacitorApp()) {
+            useMobileHtmlPreviewStore.getState().open(url, directory.startsWith('yuri-remote-location:') ? parseLocationKey(directory, 'local') : undefined);
+            return;
+          }
           const normalizedDirectory = normalizeContextPanelDirectoryKey((directory || '').trim());
           if (!normalizedDirectory) return;
           const targetUrl = typeof url === 'string' && url.trim().length > 0 ? url.trim() : '';
@@ -2086,7 +2126,7 @@ export const useUIStore = create<UIStore>()(
         setSettingsDialogOpen: (open) => {
           set((state) => {
             if (!open) {
-              return { isSettingsDialogOpen: false };
+              return { isSettingsDialogOpen: false, settingsFocusItemId: null };
             }
             if (state.settingsHasOpenedOnce) {
               return { isSettingsDialogOpen: true };
@@ -2140,7 +2180,11 @@ export const useUIStore = create<UIStore>()(
         },
 
         setSettingsPage: (slug) => {
-          set({ settingsPage: slug });
+          set((state) => state.settingsPage === slug ? state : { settingsPage: slug, settingsFocusItemId: null });
+        },
+
+        openSettingsAtItem: (slug, itemId) => {
+          set({ settingsPage: slug, settingsFocusItemId: itemId, isSettingsDialogOpen: true, settingsHasOpenedOnce: true });
         },
 
         setSettingsProjectsSelectedId: (projectId) => {
@@ -2369,50 +2413,19 @@ export const useUIStore = create<UIStore>()(
         },
 
         toggleFavoriteModel: (providerID, modelID, variant) => {
-          set((state) => {
-            const exists = state.favoriteModels.some(
-              (fav) => fav.providerID === providerID && fav.modelID === modelID
-            );
-            
-            if (exists) {
-              // Remove from favorites
-              return {
-                favoriteModels: state.favoriteModels.filter(
-                  (fav) => !(fav.providerID === providerID && fav.modelID === modelID)
-                ),
-              };
-            } else {
-              // Add to favorites (newest first); omit unset variant for a clean persist shape
-              const entry = variant === undefined
-                ? { providerID, modelID }
-                : { providerID, modelID, variant };
-              return {
-                favoriteModels: [entry, ...state.favoriteModels],
-              };
-            }
-          });
+          set((state) => ({ favoriteModels: toggleModelFavorite(state.favoriteModels, providerID, modelID, variant) }));
         },
 
         reorderFavoriteModel: (activeProviderID, activeModelID, overProviderID, overModelID) => {
           set((state) => {
-            const oldIndex = state.favoriteModels.findIndex(
-              (fav) => fav.providerID === activeProviderID && fav.modelID === activeModelID
+            const favoriteModels = reorderModelFavorite(
+              state.favoriteModels,
+              activeProviderID,
+              activeModelID,
+              overProviderID,
+              overModelID,
             );
-            const newIndex = state.favoriteModels.findIndex(
-              (fav) => fav.providerID === overProviderID && fav.modelID === overModelID
-            );
-
-            if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) {
-              return state;
-            }
-
-            const nextFavorites = state.favoriteModels.slice();
-            const [moved] = nextFavorites.splice(oldIndex, 1);
-            if (!moved) {
-              return state;
-            }
-            nextFavorites.splice(newIndex, 0, moved);
-            return { favoriteModels: nextFavorites };
+            return favoriteModels === state.favoriteModels ? state : { favoriteModels: favoriteModels as typeof state.favoriteModels };
           });
         },
 
@@ -2534,18 +2547,23 @@ export const useUIStore = create<UIStore>()(
             // Add to front, limit to 5
             const recentModels = [entry, ...filtered].slice(0, 5);
 
+            // Using a model promotes its provider to the front of the persisted provider order.
+            const providerOrder = state.providerOrder[0] === providerID
+              ? state.providerOrder
+              : [providerID, ...state.providerOrder.filter((id) => id !== providerID)];
+
             // Selecting a favorited model updates that favorite's remembered variant
             // in place without changing favorite order.
             const favoriteIndex = state.favoriteModels.findIndex(
               (fav) => fav.providerID === providerID && fav.modelID === modelID
             );
             if (favoriteIndex === -1) {
-              return { recentModels };
+              return { recentModels, providerOrder };
             }
 
             const previous = state.favoriteModels[favoriteIndex];
             if (previous.variant === variant) {
-              return { recentModels };
+              return { recentModels, providerOrder };
             }
 
             const nextFavorite = variant === undefined
@@ -2553,7 +2571,7 @@ export const useUIStore = create<UIStore>()(
               : { providerID: previous.providerID, modelID: previous.modelID, variant };
             const favoriteModels = state.favoriteModels.slice();
             favoriteModels[favoriteIndex] = nextFavorite;
-            return { recentModels, favoriteModels };
+            return { recentModels, favoriteModels, providerOrder };
           });
         },
 
@@ -2723,6 +2741,9 @@ export const useUIStore = create<UIStore>()(
         setWeekStartPreference: (value) => {
           set({ weekStartPreference: value });
         },
+        setSidebarView: (value) => {
+          set({ sidebarView: value });
+        },
         setDesktopWindowControlsPosition: (value) => {
           set({ desktopWindowControlsPosition: value });
         },
@@ -2797,10 +2818,6 @@ export const useUIStore = create<UIStore>()(
 
         setFileEditorKeymap: (value) => {
           set({ fileEditorKeymap: normalizeFileEditorKeymap(value) });
-        },
-
-        toggleExpandedInput: () => {
-          set((state) => ({ isExpandedInput: !state.isExpandedInput }));
         },
 
         setExpandedInput: (value) => {
@@ -3049,6 +3066,7 @@ export const useUIStore = create<UIStore>()(
           showSubagentTaskDetails: state.showSubagentTaskDetails,
           timeFormatPreference: state.timeFormatPreference,
           weekStartPreference: state.weekStartPreference,
+          sidebarView: state.sidebarView,
           desktopWindowControlsPosition: state.desktopWindowControlsPosition,
           userMessageRenderingMode: state.userMessageRenderingMode,
           collapsibleUserMessages: state.collapsibleUserMessages,
@@ -3070,6 +3088,18 @@ export const useUIStore = create<UIStore>()(
     }
   )
 );
+
+subscribeSessionSwitchIntent(() => {
+  const state = useUIStore.getState();
+  // Guard before setState: persist still projects state for no-op writes.
+  if (!state.isModelSelectorOpen && !state.isAgentSelectorOpen) return;
+  useUIStore.setState({
+    isModelSelectorOpen: false,
+    isAgentSelectorOpen: false,
+    isModelSelectorInstant: state.isModelSelectorOpen || state.isModelSelectorInstant,
+    isAgentSelectorInstant: state.isAgentSelectorOpen || state.isAgentSelectorInstant,
+  });
+});
 
 // Keep the leaf reasoning-projection flag aligned with the store for the
 // entire app lifetime (module init + persist hydrate + setter). runtime-fetch

@@ -3,6 +3,22 @@ import { queryKeys } from '@/lib/queryRuntime';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeTransportIdentity } from '@/lib/runtime-switch';
 import { opencodeClient } from '@/lib/opencode/client';
+import type { SnapshotFileDiff } from '@/lib/opencode/v2-types';
+import type { HostRuntimeEntry } from '@/lib/remote-projects/registry';
+
+export type SessionTurnDiffRequest = {
+  sessionID: string;
+  directory: string;
+  from: string;
+  to?: string;
+  /**
+   * Deterministic signature of the turn's recorded snapshot metadata
+   * (e.g. end snapshots / touched file list) so growing or retried turns
+   * invalidate stale cached diffs.
+   */
+  snapshotSignature?: string;
+  scope?: HostRuntimeEntry;
+};
 
 export type SessionTurnChangeRequest = {
   sessionID: string;
@@ -13,6 +29,7 @@ export type SessionTurnChangeRequest = {
    * a new count invalidates stale L3 file caches for that turn.
    */
   diffCount?: number;
+  scope?: HostRuntimeEntry;
 };
 
 /** L3 single-file diff — may include patch / snapshot bodies. */
@@ -74,7 +91,7 @@ const fetchYuriChanges = async (
   if (typeof input.file === 'string' && input.file.length > 0) {
     query.file = input.file;
   }
-  return runtimeFetch(CHANGES_PATH(input.sessionID), {
+  const init = {
     method: 'GET',
     headers: {
       Accept: 'application/json',
@@ -82,7 +99,10 @@ const fetchYuriChanges = async (
     },
     query,
     signal,
-  });
+  };
+  return input.scope
+    ? input.scope.fetch(CHANGES_PATH(input.sessionID), init)
+    : runtimeFetch(CHANGES_PATH(input.sessionID), init);
 };
 
 const fallbackLegacySessionDiff = async (
@@ -92,6 +112,12 @@ const fallbackLegacySessionDiff = async (
   // Honor TanStack query cancellation on legacy Host 404/405/501 fallback too.
   if (signal.aborted) {
     throw new DOMException('Aborted', 'AbortError');
+  }
+  if (input.scope) {
+    return input.scope.sdk().session.diff(
+      { sessionID: input.sessionID, from: input.messageID },
+      { signal },
+    );
   }
   return opencodeClient.getSessionDiff(
     {
@@ -103,9 +129,80 @@ const fallbackLegacySessionDiff = async (
   );
 };
 
+export const sessionTurnDiffQueryKey = (
+  input: SessionTurnDiffRequest,
+  transport = input.scope?.key ?? getRuntimeTransportIdentity(),
+) => queryKeys.sessionTurnChanges.turn(
+  input.directory,
+  input.sessionID,
+  input.from,
+  input.snapshotSignature,
+  transport,
+);
+
+export const sessionTurnDiffQueryOptions = (
+  input: SessionTurnDiffRequest,
+  transport = input.scope?.key ?? getRuntimeTransportIdentity(),
+) => ({
+  queryKey: sessionTurnDiffQueryKey(input, transport),
+  queryFn: async ({ signal }: { signal: AbortSignal }): Promise<SnapshotFileDiff[]> => {
+    if (input.scope) {
+      const sdk = input.scope.sdk();
+      return sdk.session.diff(
+        {
+          sessionID: input.sessionID,
+          from: input.from,
+          ...(input.to ? { to: input.to } : {}),
+        },
+        { signal },
+      );
+    }
+    return opencodeClient.getSessionDiff(
+      {
+        sessionID: input.sessionID,
+        directory: input.directory,
+        from: input.from,
+        ...(input.to ? { to: input.to } : {}),
+      },
+      { signal },
+    );
+  },
+  // Settled turn snapshots are immutable for a given snapshotSignature.
+  staleTime: Infinity,
+  gcTime: 5 * 60_000,
+  retry: false as const,
+});
+
+export const useSessionTurnDiffQuery = (
+  input: SessionTurnDiffRequest | null,
+  options: { enabled?: boolean } = {},
+) => {
+  const transport = input?.scope?.key ?? getRuntimeTransportIdentity();
+  const enabled = Boolean(input)
+    && Boolean(input?.sessionID?.trim())
+    && Boolean(input?.directory?.trim())
+    && Boolean(input?.from?.trim())
+    && options.enabled !== false;
+  const request: SessionTurnDiffRequest = input ?? {
+    sessionID: '',
+    directory: '',
+    from: '',
+  };
+  return useQuery({
+    ...sessionTurnDiffQueryOptions(
+      {
+        ...request,
+        directory: normalizeDirectory(request.directory),
+      },
+      transport,
+    ),
+    enabled,
+  });
+};
+
 export const sessionTurnChangeFileQueryKey = (
   input: SessionTurnChangeRequest & { file: string },
-  transport = getRuntimeTransportIdentity(),
+  transport = input.scope?.key ?? getRuntimeTransportIdentity(),
 ) => queryKeys.sessionTurnChanges.file(
   input.directory,
   input.sessionID,
@@ -117,7 +214,7 @@ export const sessionTurnChangeFileQueryKey = (
 
 export const sessionTurnChangeFileQueryOptions = (
   input: SessionTurnChangeRequest & { file: string },
-  transport = getRuntimeTransportIdentity(),
+  transport = input.scope?.key ?? getRuntimeTransportIdentity(),
 ) => ({
   queryKey: sessionTurnChangeFileQueryKey(input, transport),
   queryFn: async ({ signal }: { signal: AbortSignal }): Promise<SessionTurnChangeFileResponse> => {
@@ -148,7 +245,7 @@ export const useSessionTurnChangeFileQuery = (
   input: (SessionTurnChangeRequest & { file: string }) | null,
   options: { enabled?: boolean } = {},
 ) => {
-  const transport = getRuntimeTransportIdentity();
+  const transport = input?.scope?.key ?? getRuntimeTransportIdentity();
   const enabled = Boolean(input)
     && Boolean(input?.sessionID?.trim())
     && Boolean(input?.directory?.trim())

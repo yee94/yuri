@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import { useEvent } from '@reactuses/core';
 
-import { AssistantView } from '@/components/assistants/AssistantView';
+import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
+import { parseSidebarView, type SidebarView } from '@/components/session/sidebar/taskView';
 import { useI18n } from '@/lib/i18n';
 import { normalizePath } from '@/lib/pathNormalization';
 import {
@@ -11,11 +13,9 @@ import {
 } from '@/lib/nativeComposerCover';
 import { useSessionBtwStore } from '@/stores/useSessionBtwStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
-import { MobileAssistantTab } from './assistant/MobileAssistantTab';
-import { MobileAssistantSettingsPage } from './assistant/MobileAssistantSettingsPage';
-import { MobileBtwPage } from './MobileBtwPage';
 import type { MobileBtwRoute, MobileParentSessionTarget } from './mobileNavigation';
 import type { MobileTabId } from './mobileTabs';
 import { MobileTabsRoot } from './MobileTabsRoot';
@@ -23,8 +23,33 @@ import { mobileBackNavigationCoordinator } from './mobileBackNavigation';
 import { MobileProjectsHomeContainer } from './projects';
 import type { MobileProjectsHomeProps } from './projects/MobileProjectsHome';
 import { MobileScheduledTab } from './scheduled/MobileScheduledTab';
-import { MobileSettingsTab } from './settings/MobileSettingsTab';
 import { acknowledgeMobileSessionMirror, registerPhoneShellMount, useMobileNavigationStore } from './useMobileNavigationStore';
+
+const LazyAssistantView = lazyWithChunkRecovery(() => import('@/components/assistants/AssistantView').then(m => ({ default: m.AssistantView })));
+const LazyMobileAssistantTab = lazyWithChunkRecovery(() => import('./assistant/MobileAssistantTab').then(m => ({ default: m.MobileAssistantTab })));
+const LazyMobileAssistantSettingsPage = lazyWithChunkRecovery(() => import('./assistant/MobileAssistantSettingsPage').then(m => ({ default: m.MobileAssistantSettingsPage })));
+const LazyMobileBtwPage = lazyWithChunkRecovery(() => import('./MobileBtwPage').then(m => ({ default: m.MobileBtwPage })));
+const LazyMobileSettingsTab = lazyWithChunkRecovery(() => import('./settings/MobileSettingsTab').then(m => ({ default: m.MobileSettingsTab })));
+
+// Pass ordinary component elements through the tab/page props. React's development
+// performance tracks inspect those props and initialize bare lazy element types.
+function AssistantView(props: React.ComponentProps<typeof LazyAssistantView>) {
+  return <LazyAssistantView {...props} />;
+}
+function MobileAssistantTab(props: React.ComponentProps<typeof LazyMobileAssistantTab>) {
+  return <LazyMobileAssistantTab {...props} />;
+}
+function MobileAssistantSettingsPage(props: React.ComponentProps<typeof LazyMobileAssistantSettingsPage>) {
+  return <LazyMobileAssistantSettingsPage {...props} />;
+}
+function MobileBtwPage(props: React.ComponentProps<typeof LazyMobileBtwPage>) {
+  return <LazyMobileBtwPage {...props} />;
+}
+function MobileSettingsTab(props: React.ComponentProps<typeof LazyMobileSettingsTab>) {
+  return <LazyMobileSettingsTab {...props} />;
+}
+
+const HOME_VIEW_STORAGE_KEY = 'yuri.mobile.homeView';
 
 export type MobilePhoneShellProps = {
   /** Opens the directory explorer so the user can add a project. */
@@ -88,6 +113,17 @@ export function MobilePhoneShell({
   className,
 }: MobilePhoneShellProps) {
   const { t } = useI18n();
+  const [homeView, setHomeView] = React.useState<SidebarView>(
+    () => parseSidebarView(getDeferredSafeStorage().getItem(HOME_VIEW_STORAGE_KEY)),
+  );
+  const handleHomeViewChange = useEvent((view: SidebarView) => {
+    setHomeView(view);
+    try {
+      getDeferredSafeStorage().setItem(HOME_VIEW_STORAGE_KEY, view);
+    } catch {
+      // Persistence is best effort; the in-memory selection already applied.
+    }
+  });
   const searchOpen = useUIStore((state) => state.isCommandPaletteOpen);
   const navigation = useMobileNavigationStore();
   const setActiveTabStore = useMobileNavigationStore((state) => state.setActiveTab);
@@ -167,6 +203,10 @@ export function MobilePhoneShell({
       popAssistantSettings();
       return true;
     }
+    if ((secondary?.kind === 'draft' || secondary?.kind === 'chat') && parentSessionTarget?.onSelect) {
+      parentSessionTarget.onSelect();
+      return true;
+    }
     if (secondary?.kind === 'chat' && secondary.routes.length > 1) {
       popChatSessionStore();
       return true;
@@ -191,12 +231,14 @@ export function MobilePhoneShell({
   // the current target here so the host re-renders when it changes (deep
   // links, edge swipe, draft materialization all flow through the store).
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
+  const remoteSession = useSessionNavigationStore((state) => state.remoteSession);
   const currentSessionDirectory = useSessionUIStore((state) =>
     currentSessionId ? state.getDirectoryForSession(currentSessionId) : null,
   );
 
   React.useEffect(() => {
     const secondary = useMobileNavigationStore.getState().secondary;
+    if (remoteSession) return;
     if (secondary?.kind === 'draft' && currentSessionId) {
       materializeDraftSession({ sessionId: currentSessionId, directory: currentSessionDirectory });
       return;
@@ -213,18 +255,18 @@ export function MobilePhoneShell({
     ) {
       replaceChatSession({ sessionId: currentSessionId, directory: currentSessionDirectory });
     }
-  }, [currentSessionDirectory, currentSessionId, materializeDraftSession, replaceChatSession]);
+  }, [currentSessionDirectory, currentSessionId, materializeDraftSession, replaceChatSession, remoteSession]);
 
   React.useEffect(() => {
     const secondary = useMobileNavigationStore.getState().secondary;
-    if (secondary?.kind !== 'chat' || !parentSessionTarget) return;
+    if (secondary?.kind !== 'chat' || !parentSessionTarget || parentSessionTarget.onSelect || remoteSession) return;
     const top = secondary.routes.at(-1);
     if (!top || top.sessionId !== currentSessionId) return;
     reconcileChatPredecessor({
       sessionId: parentSessionTarget.id,
       directory: parentSessionTarget.directory,
     });
-  }, [currentSessionId, parentSessionTarget, reconcileChatPredecessor]);
+  }, [currentSessionId, parentSessionTarget, reconcileChatPredecessor, remoteSession]);
 
   const scheduledTabBody: React.ReactNode = typeof scheduledContent === 'function'
     ? scheduledContent(registerScheduledEditorBack, handleScheduledEditorActiveChange)
@@ -234,6 +276,8 @@ export function MobilePhoneShell({
     () => ({
       projects: (
         <MobileProjectsHomeContainer
+          homeView={homeView}
+          onHomeViewChange={handleHomeViewChange}
           onOpenChat={openChat}
           onAddProject={onAddProject}
           onNewSession={handleNewSessionDraft}
@@ -247,7 +291,7 @@ export function MobilePhoneShell({
       scheduled: <MobileScheduledTab showHeader={false}>{scheduledTabBody}</MobileScheduledTab>,
       settings: <MobileSettingsTab instancesPage={instancesPage} />,
     }),
-    [openChat, openAssistant, handleNewSessionDraft, onAddProject, onScanQr, onSwitchInstance, onRemoteDesktop, instanceOptions, onEnableAssistants, instancesPage, scheduledTabBody],
+    [homeView, handleHomeViewChange, openChat, openAssistant, handleNewSessionDraft, onAddProject, onScanQr, onSwitchInstance, onRemoteDesktop, instanceOptions, onEnableAssistants, instancesPage, scheduledTabBody],
   );
 
   const secondaryKind = navigation.secondary?.kind ?? null;
@@ -300,7 +344,12 @@ export function MobilePhoneShell({
         depth: 1,
         ariaLabel: t('mobile.nav.secondaryPageAria'),
         onBack: handleSecondaryBack,
-        content: renderChat({ sessionId: '', directory: null, viewKey: 'chat-primary', active: true }),
+        content: renderChat({
+          sessionId: remoteSession ? '' : currentSessionId ?? '',
+          directory: remoteSession ? null : currentSessionDirectory,
+          viewKey: 'chat-primary',
+          active: true,
+        }),
       }];
     }
     if (navigation.secondary?.kind !== 'chat') return [];
@@ -331,10 +380,11 @@ export function MobilePhoneShell({
       onBack: handleSecondaryBack,
       content: <MobileBtwPage route={btw} />,
     }] : [...originPages, ...chatPages];
-  }, [secondaryKind, navigation.secondary, handleSecondaryBack, pushAssistantSettings, instancesSecondaryPage, renderChat, t]);
+   }, [secondaryKind, navigation.secondary, currentSessionId, currentSessionDirectory, remoteSession, handleSecondaryBack, pushAssistantSettings, instancesSecondaryPage, renderChat, t]);
 
   return (
     <MobileTabsRoot
+      homeView={homeView}
       className={className}
       navigation={navigation}
       onTabChange={setActiveTab}

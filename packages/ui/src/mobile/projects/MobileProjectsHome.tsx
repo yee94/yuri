@@ -3,6 +3,8 @@ import { useEvent } from '@reactuses/core';
 
 import { Icon } from '@/components/icon/Icon';
 import { GlobalSearchButton } from '@/components/layout/GlobalSearchButton';
+import { MobileGuiApps } from '@/components/gui-plugins/MobileGuiApps';
+import { SETTLED_SHELF_PAGE_SIZE, type SidebarView } from '@/components/session/sidebar/taskView';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -15,10 +17,12 @@ import {
   type MobileLongPressController,
 } from '@/components/ui/mobileLongPress';
 import { renderHighlightedText } from '@/components/session/sidebar/utils';
+import { TasksAllDoneIllustration } from '@/components/session/sidebar/TasksAllDoneIllustration';
 import { DraggableSessionRow, SessionFolderDndScope } from '@/components/session/sidebar/sessionFolderDnd';
 import { PINNED_SESSION_ORDER_SCOPE } from '@/components/session/sidebar/pinnedSessions';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import type { HostRuntimeRegistry } from '@/lib/remote-projects/registry';
 import {
   useSessionActivity,
   useSessionPermissions,
@@ -29,6 +33,7 @@ import { MobileTabPageHeader } from '../MobileTabPageHeader';
 import { MobileFloatingSurface, MobileLabeledSurfaceGroup } from '../MobileSurface';
 import {
   MobileProjectCard,
+  MobileProjectSurface,
   type MobileProjectCardModel,
 } from './MobileProjectCard';
 import {
@@ -37,6 +42,10 @@ import {
   type MobileSessionRowProps,
 } from './MobileSessionRow';
 import { resolveMobileSessionIndicator } from './mobileSessionIndicator';
+import { MobileHomeViewMenu } from './MobileHomeViewMenu';
+import { MobileTaskCard } from './MobileTaskCard';
+import { MobileTaskFilterBar } from './MobileTaskFilterBar';
+import type { MobileTaskStatus, MobileTaskViewModel } from './useMobileTaskViewModel';
 
 const INTENT_LOCK_PX = 10;
 const REVEALED_WORKTREE_EVENT = 'yuri:mobile-worktree-row-revealed';
@@ -57,6 +66,7 @@ type ActiveGesture = {
 };
 
 export type MobileSessionTreeNode = MobileSessionRowModel & {
+  content?: React.ReactNode;
   directory?: string;
   /**
    * Nested subagents may exist for archive/cascade helpers, but the mobile home
@@ -90,6 +100,10 @@ export type MobileProjectHomeItem = MobileProjectCardModel & {
 };
 
 export type MobileProjectsHomeProps = {
+  renderRemoteProject?: (project: import('@/lib/remote-projects/types').RemoteProject) => React.ReactNode;
+  remoteProjects?: import('@/lib/remote-projects/types').RemoteProject[];
+  projectOrderIds?: string[];
+  hostRegistry?: HostRuntimeRegistry;
   projects: MobileProjectHomeItem[];
   pinnedSessions: MobileSessionTreeNode[];
   inProgressSessions?: MobileSessionTreeNode[];
@@ -117,6 +131,18 @@ export type MobileProjectsHomeProps = {
   onOpenSessionActions: (session: MobileSessionTreeNode) => void;
   onReorderSessions?: (scope: string, ids: string[], activeId: string, overId: string) => void;
   className?: string;
+  /** Task view props; omit to keep the page a plain Projects home. */
+  task?: {
+    view: SidebarView;
+    onViewChange: (view: SidebarView) => void;
+    model: MobileTaskViewModel | null;
+    status: MobileTaskStatus;
+    onStatusChange: (status: MobileTaskStatus) => void;
+    onShowMoreSettled: () => void;
+    onSelectTask: (sessionId: string) => void;
+    onOpenTaskActions: (sessionId: string) => void;
+    onRestoreTask: (sessionId: string) => void;
+  };
 };
 
 type SessionListProps = Pick<
@@ -176,6 +202,7 @@ function SessionListImpl({
   const rows = (
     <>
       {sessions.map((session, index) => {
+        if (session.content) return <React.Fragment key={session.id}>{session.content}</React.Fragment>;
         const isFollowedByPagination = session.kind === 'pagination'
           && sessions[index + 1]?.kind === 'pagination';
         const Row = session.kind === 'pagination' ? MobileSessionRow : MobileLiveSessionRow;
@@ -517,6 +544,10 @@ function MobileWorktreeGroupLabel({
 }
 
 export function MobileProjectsHome({
+  renderRemoteProject,
+  remoteProjects,
+  projectOrderIds,
+  hostRegistry,
   projects,
   pinnedSessions,
   inProgressSessions = [],
@@ -541,8 +572,10 @@ export function MobileProjectsHome({
   onOpenSessionActions,
   className,
   onReorderSessions,
+  task,
 }: MobileProjectsHomeProps) {
   const { t } = useI18n();
+  const visibleRemoteProjects = renderRemoteProject ? remoteProjects ?? [] : [];
   const [pinnedExpanded, setPinnedExpanded] = React.useState(true);
   const [menuOpen, setMenuOpen] = React.useState(false);
 
@@ -553,11 +586,14 @@ export function MobileProjectsHome({
   const handleMenuOpenChange = useEvent((open: boolean) => setMenuOpen(open));
 
   return (
-    <main className={cn('relative isolate mx-auto flex w-full max-w-[26rem] flex-col gap-5', className)}>
+    <main className={cn('relative isolate mx-auto flex w-full flex-col', task?.view === 'tasks' ? 'gap-3' : 'max-w-[26rem] gap-5', className)}>
       <MobileTabPageHeader
-        title={t('mobile.sessions.section.projects')}
+        title={task
+          ? <MobileHomeViewMenu value={task.view} onChange={task.onViewChange} />
+          : t('mobile.sessions.section.projects')}
         trailing={(
           <>
+            <MobileGuiApps />
             <GlobalSearchButton mobile />
             <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
               <DropdownMenuTrigger asChild>
@@ -622,11 +658,11 @@ export function MobileProjectsHome({
         )}
       />
 
-      {catalogIncomplete ? <div data-testid="projects-catalog-partial" className="flex flex-col gap-2 px-2">
-        <p className="text-sm text-muted-foreground">{t('mobile.sessions.catalogPartial')}</p>
-        {onRetryCatalog ? <Button data-testid="projects-catalog-retry" size="sm" disabled={catalogRetrying} onClick={onRetryCatalog}>{t('layout.browserProvider.retry')}</Button> : null}
-      </div> : null}
-      {pinnedSessions.length > 0 || inProgressSessions.length > 0 ? (
+      {task?.view === 'tasks' && task.model ? (
+        <MobileTaskView task={task} model={task.model} onPinSession={onPinSession} onArchiveSession={onArchiveSession} onNewSession={handleNewSession} />
+      ) : null}
+
+      {task?.view === 'tasks' ? null : pinnedSessions.length > 0 || inProgressSessions.length > 0 ? (
         <MobileFloatingSurface asChild>
           <section className="yuri-mobile-project-shell" aria-label={t('mobile.sessions.section.pinned')}>
             <MobileProjectCard
@@ -673,7 +709,7 @@ export function MobileProjectsHome({
         </MobileFloatingSurface>
       ) : null}
 
-      {projects.length === 0 ? (
+      {task?.view === 'tasks' ? null : projects.length === 0 && !visibleRemoteProjects.length ? (
         <section className="flex min-h-[52dvh] flex-col items-center justify-center px-6 text-center">
           <span className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-[var(--surface-muted)] text-muted-foreground">
             <Icon name="folder-add" className="size-6" />
@@ -686,81 +722,31 @@ export function MobileProjectsHome({
           </Button>
         </section>
       ) : (
-        projects.map((project) => {
+        [...projects.map((project) => ({ kind: 'local' as const, project })), ...visibleRemoteProjects.map((project) => ({ kind: 'remote' as const, project }))]
+          .sort((a, b) => projectOrderIds ? projectOrderIds.indexOf(a.project.id) - projectOrderIds.indexOf(b.project.id) : 0)
+          .map((entry) => {
+          if (entry.kind === 'remote') return <React.Fragment key={entry.project.id}>{renderRemoteProject?.(entry.project)}</React.Fragment>;
+          const project = entry.project;
           const projectExpanded = project.expanded;
-          const mainWorkspace = project.worktrees.find((entry) => entry.kind === 'main')
-            ?? (project.worktrees.length === 1 && !project.worktrees[0]?.kind ? project.worktrees[0] : undefined);
-          const linkedWorktrees = project.worktrees.filter((entry) => entry !== mainWorkspace);
-
-          const mainSessions = mainWorkspace?.sessions ?? [];
 
           return (
-            <MobileFloatingSurface key={project.id} asChild>
-              <section className="yuri-mobile-project-shell" aria-label={project.name}>
-              {/* Project header and every workspace/session group share one parent surface. */}
-              <MobileProjectCard
+            <MobileProjectSurface key={project.id}
                 project={project}
+                hostRegistry={hostRegistry}
                 expanded={projectExpanded}
                 embedded
                  onToggle={() => onToggleProject(project)}
                 onOpenActions={() => onOpenProjectActions(project)}
-              />
-
+               >
+              {/* Project header and every workspace/session group share one parent surface. */}
               {projectExpanded ? (
-                <div className="yuri-mobile-project-groups" role="group" aria-label={project.name}>
-                  {/* Main workspace sessions flow directly below the project header. */}
-                  {mainSessions.length > 0 ? (
-                    <div className="yuri-mobile-labeled-surface-group">
-                      <SessionList
-                        sessions={mainSessions}
-                        orderScope={mainWorkspace?.path}
-                        onReorderSessions={onReorderSessions}
-                        onSelectSession={onSelectSession}
-                        onPinSession={onPinSession}
-                        onArchiveSession={onArchiveSession}
-                        onOpenSessionActions={onOpenSessionActions}
-                      />
-                    </div>
-                  ) : null}
-
-                  {/* Every linked worktree gets an independent label + session card. */}
-                  {linkedWorktrees.map((worktree) => {
-                    const worktreeExpanded = Boolean(worktree.expanded);
-                    return (
-                      <MobileLabeledSurfaceGroup
-                        key={worktree.id}
-                        className="yuri-mobile-worktree-group"
-                        ariaLabel={worktree.name}
-                        label={(
-                          <MobileWorktreeGroupLabel
-                            project={project}
-                            worktree={worktree}
-                            expanded={worktreeExpanded}
-                            onToggle={() => onToggleWorktree(project, worktree)}
-                            onNewSession={onNewWorktreeSession}
-                            onOpenActions={onOpenWorktreeActions}
-                            onDelete={onDeleteWorktree}
-                          />
-                        )}
-                      >
-                        {worktreeExpanded && worktree.sessions.length > 0 ? (
-                          <SessionList
-                            sessions={worktree.sessions}
-                            orderScope={worktree.path}
-                            onReorderSessions={onReorderSessions}
-                            onSelectSession={onSelectSession}
-                            onPinSession={onPinSession}
-                            onArchiveSession={onArchiveSession}
-                            onOpenSessionActions={onOpenSessionActions}
-                          />
-                        ) : null}
-                      </MobileLabeledSurfaceGroup>
-                    );
-                  })}
-                </div>
+                <MobileProjectGroups project={project} onToggleWorktree={onToggleWorktree} onNewWorktreeSession={onNewWorktreeSession}
+                  onOpenWorktreeActions={onOpenWorktreeActions} onDeleteWorktree={onDeleteWorktree}
+                  renderSessions={(worktree) => <SessionList sessions={worktree.sessions} orderScope={worktree.path}
+                    onReorderSessions={onReorderSessions} onSelectSession={onSelectSession} onPinSession={onPinSession}
+                    onArchiveSession={onArchiveSession} onOpenSessionActions={onOpenSessionActions} />} />
               ) : null}
-              </section>
-            </MobileFloatingSurface>
+            </MobileProjectSurface>
           );
         })
       )}
@@ -771,4 +757,90 @@ export function MobileProjectsHome({
       </button>
     </main>
   );
+}
+
+function MobileTaskView({ task, model, onPinSession, onArchiveSession, onNewSession }: {
+  task: NonNullable<MobileProjectsHomeProps['task']>;
+  model: MobileTaskViewModel;
+} & Pick<MobileProjectsHomeProps, 'onPinSession' | 'onArchiveSession' | 'onNewSession'>) {
+  const { t } = useI18n();
+  const handlePin = useEvent((sessionId: string) => onPinSession({ id: sessionId, title: '' }));
+  const handleArchive = useEvent((sessionId: string) => onArchiveSession({ id: sessionId, title: '' }));
+  const archived = task.status === 'archived';
+  const remaining = model.total - model.items.length;
+  const allDone = (
+    <section className="flex flex-col items-center px-6 py-16 text-center">
+      <TasksAllDoneIllustration />
+      <p className="mt-3 typography-ui-label text-muted-foreground">{t('mobile.tasks.empty.allDone')}</p>
+      <Button type="button" size="lg" className="mt-5 min-h-10 rounded-full bg-[color-mix(in_srgb,var(--foreground)_14%,var(--background))] px-5 text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_18%,var(--background))] active:bg-[color-mix(in_srgb,var(--foreground)_22%,var(--background))]" onClick={onNewSession}>
+        <Icon name="chat-new" className="size-4" />
+        {t('mobile.projects.menu.newChat')}
+      </Button>
+    </section>
+  );
+  // Pinned rows share the active list, so "all done" means no unpinned open task is left.
+  const onlyPinnedLeft = task.status === 'active' && model.items.length > 0 && model.items.every((node) => node.pinned);
+  return (
+    <div className="yuri-mobile-task-list flex flex-col gap-2">
+      <div className="yuri-mobile-task-filter-bar">
+        <MobileTaskFilterBar
+          status={task.status}
+          onStatusChange={task.onStatusChange}
+        />
+      </div>
+      {model.items.length > 0 ? (
+        <section className="flex flex-col" aria-label={t('sessions.sidebar.view.tasks')}>
+          {model.items.map((node) => (
+            model.remoteContent?.has(node.id) ? <React.Fragment key={node.id}>{model.remoteContent.get(node.id)}</React.Fragment> : <MobileTaskCard
+              key={node.id}
+              task={node}
+              runStartedAt={model.runStartTimes.get(node.id) ?? null}
+              archived={archived}
+              onSelect={task.onSelectTask}
+              onOpenActions={task.onOpenTaskActions}
+              onPin={handlePin}
+              onArchive={handleArchive}
+              onRestore={task.onRestoreTask}
+            />
+          ))}
+          {archived && remaining > 0 ? (
+            <Button type="button" variant="ghost" className="h-11 w-full rounded-none text-muted-foreground" onClick={task.onShowMoreSettled}>
+              {t(remaining === 1 ? 'sessions.sidebar.group.showMoreSingle' : 'sessions.sidebar.group.showMorePlural', { count: Math.min(SETTLED_SHELF_PAGE_SIZE, remaining) })}
+            </Button>
+          ) : null}
+          {onlyPinnedLeft ? allDone : null}
+        </section>
+      ) : task.status === 'active' ? allDone : (
+        <p className="px-3 py-10 text-center typography-small text-muted-foreground">
+          {t('mobile.tasks.empty.filtered')}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function MobileProjectGroups({ project, renderSessions, onToggleWorktree, onNewWorktreeSession, onOpenWorktreeActions, onDeleteWorktree }: {
+  project: MobileProjectHomeItem;
+  renderSessions(worktree: MobileWorktreeGroup): React.ReactNode;
+} & Pick<MobileProjectsHomeProps, 'onToggleWorktree' | 'onNewWorktreeSession' | 'onOpenWorktreeActions' | 'onDeleteWorktree'>) {
+  const { t } = useI18n();
+  const main = project.worktrees.find((entry) => entry.kind === 'main')
+    ?? (project.worktrees.length === 1 && !project.worktrees[0]?.kind ? project.worktrees[0] : undefined);
+  const linkedWorktrees = project.worktrees.filter((entry) => entry !== main);
+  return <div className="yuri-mobile-project-groups" role="group" aria-label={project.name}>
+    {(!main || main.sessions.length === 0) && linkedWorktrees.length === 0 ? (
+      <p className="px-3 py-3 typography-small text-muted-foreground">
+        {t('mobile.sessions.empty.noSessionsTitle')}
+      </p>
+    ) : null}
+    {/* Main workspace sessions flow directly below the project header. */}
+    {main && main.sessions.length > 0 ? <div className="yuri-mobile-labeled-surface-group">{renderSessions(main)}</div> : null}
+    {/* Every linked worktree gets an independent label + session card. */}
+    {project.worktrees.filter((entry) => entry !== main).map((worktree) => <MobileLabeledSurfaceGroup key={worktree.id}
+      className="yuri-mobile-worktree-group" ariaLabel={worktree.name}
+      label={<MobileWorktreeGroupLabel project={project} worktree={worktree} expanded={Boolean(worktree.expanded)}
+        onToggle={() => onToggleWorktree(project, worktree)} onNewSession={onNewWorktreeSession} onOpenActions={onOpenWorktreeActions} onDelete={onDeleteWorktree} />}>
+      {worktree.expanded && worktree.sessions.length > 0 ? renderSessions(worktree) : null}
+    </MobileLabeledSurfaceGroup>)}
+  </div>;
 }

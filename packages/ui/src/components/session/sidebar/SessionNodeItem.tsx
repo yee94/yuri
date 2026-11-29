@@ -1,5 +1,5 @@
 import React from 'react';
-import { useClickOutside, useEvent, useTimeoutFn } from '@reactuses/core';
+import { useEvent, useTimeoutFn } from '@reactuses/core';
 import type { Session } from '@/lib/opencode/v2-types';
 import { isSessionSharingAvailable } from '@/sync/session-sharing-availability';
 import { ContextMenu } from '@base-ui/react/context-menu';
@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Icon } from "@/components/icon/Icon";
 import { formatSessionChangeCounts, readSessionChangeSummary } from '@/lib/sessionChangeSummary';
+import { formatWorktreeFooterLabel } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { buildExportFilename, downloadAsMarkdown, formatSessionAsMarkdown, getExportRevealLabelKey, revealExportedMarkdown, saveAsMarkdownDesktop } from '@/lib/exportSession';
 import type { ChildSessionExport } from '@/lib/exportSession';
 import {
@@ -30,12 +31,17 @@ import { messagesFromTranscriptData } from '@/sync/transcript-repository-observe
 import { useSync } from '@/sync/use-sync';
 import { useViewportStore, viewportSessionKey } from '@/sync/viewport-store';
 import { DraggableSessionRow } from './sessionFolderDnd';
+import { SessionRowContextMenuRoot, sessionRowContextMenuTriggerProps, type ContextMenuAnchor } from './sessionRowContextMenu';
+import { SessionRowLayout, SessionRowContent, SessionRowTitle, SessionRowActions } from './SessionRowLayout';
+import { TaskProjectBadge, TaskRunningStatus, TaskUnreadDot, type TaskProjectMark } from './TaskCardParts';
+import { SessionHoverDetails } from './SessionHoverDetails';
 import { nodeContainsSessionId, resolvedSessionRenderKey } from './sessionNodeItemUtils';
 import type { SessionNodeChildRenderExtras, SessionNodeRenderExtras } from './sessionNodeItemUtils';
 import type { SessionNode } from './types';
 import { formatSessionCompactDateLabel, formatSessionDateLabel, normalizePath, renderHighlightedText, SIDEBAR_ROW_ACTIVE_CLASS, SIDEBAR_ROW_HOVER_CLASS, getSidebarRowPaddingLeft } from './utils';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
-import { useSessionUnseenCount } from '@/sync/notification-store';
+import { useGitBranchLabel } from '@/stores/useGitStore';
+import { markSessionUnread, markSessionViewed, useSessionUnseenCount } from '@/sync/notification-store';
 import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore';
 import { useI18n } from '@/lib/i18n';
 import { useShiftKeyHeld } from '@/hooks/useShiftKeyHeld';
@@ -43,6 +49,7 @@ import { useDelayedModKeyHeld } from '@/hooks/useDelayedModKeyHeld';
 import { getRuntimeBearerTokenSync } from '@/lib/runtime-auth';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
 import { getSessionActivityUpdatedAt } from '@/lib/sessionActivity';
+import { readSessionWorkspaceId } from '@/lib/workspacePaths';
 import { requestSessionSmartTitle } from '@/sync/session-actions';
 import { parseMultiRunSessionTitle } from '@/lib/multirun/title';
 import { MultiRunFusionDialog } from '@/components/multirun/MultiRunFusionDialog';
@@ -52,6 +59,7 @@ import { Kbd } from '@/components/ui/kbd';
 import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { scrollFocusedSessionRowIntoView } from './scrollFocusedSessionRow';
 import { notifySidebarVisualSelectionCommitted, useSidebarVisualSelectionStore } from './sidebarVisualSelection';
+import { useSidebarShortcutNumber } from './sidebarShortcutNumbers';
 import {
   getSessionFocusKey,
   isSessionFocusEqual,
@@ -75,6 +83,17 @@ type Folder = { id: string; name: string; sessionIds: string[] };
 type SecondaryMeta = {
   projectLabel?: string | null;
   branchLabel?: string | null;
+  /** Task-view card: adds a detail line (status word, project, branch, time) under the title. */
+  card?: boolean;
+  /** Task-view settled row: smaller, quieter single line with the time on the right. */
+  slim?: boolean;
+  /** Task-view card third line: git is still resolving, or the project is not a repo (shows the path). */
+  branchState?: 'loading' | 'no-git' | null;
+  pathLabel?: string | null;
+  /** Card header identity (icon next to the project name). */
+  project?: TaskProjectMark | null;
+  /** When this client first saw the session running; drives "Running 3m". */
+  runStartedAt?: number | null;
 };
 
 type Props = {
@@ -171,11 +190,31 @@ type Props = {
    * to `useSession` only when this map returns undefined.
    */
   liveSessionById: Map<string, Session>;
-  /** Global Mod+1…9 slot for this exact visible Focus row. */
-  shortcutNumber?: number | null;
+  /** Task-view shelf membership. Settling never archives or unpins. */
+  settledSessionIds?: ReadonlySet<string>;
+  /** When provided, the row menu offers settle / move-back-to-active. */
+  setSessionSettled?: (sessionId: string, nextSettled: boolean) => void;
 };
 
+/** Row action tip; renders the bare button until the row arms its tooltips. */
+function RowActionTooltip({ enabled, label, children }: {
+  enabled: boolean;
+  label: string;
+  children: React.ReactElement;
+}): React.ReactNode {
+  if (!enabled) return children;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="top" sideOffset={4} className="rounded-md px-1.5 py-0.5 typography-micro">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 type QuickSessionActionProps = {
+  tooltip: boolean;
   pinned: boolean;
   pinLabel: string;
   buttonSizeClass: string;
@@ -187,6 +226,7 @@ type QuickSessionActionProps = {
 
 // Pin-only quick action. Shift+delete lives on the archive button instead.
 const QuickSessionAction = React.memo(function QuickSessionAction({
+  tooltip,
   pinned,
   pinLabel,
   buttonSizeClass,
@@ -198,8 +238,7 @@ const QuickSessionAction = React.memo(function QuickSessionAction({
   // No per-tooltip Provider — inherit the sidebar TooltipProvider grouping
   // so adjacent row tips hand off instantly.
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
+    <RowActionTooltip enabled={tooltip} label={pinLabel}>
         <button
           type="button"
           className={cn(
@@ -215,19 +254,17 @@ const QuickSessionAction = React.memo(function QuickSessionAction({
         >
           <Icon name={pinned ? 'pushpin-2-fill' : 'pushpin-2'} className={cn(iconSizeClass, !pinned && 'rotate-45')} />
         </button>
-      </TooltipTrigger>
-      <TooltipContent side="top" sideOffset={4} className="rounded-md px-1.5 py-0.5 typography-micro">
-        {pinLabel}
-      </TooltipContent>
-    </Tooltip>
+    </RowActionTooltip>
   );
 });
 
 type QuickArchiveActionProps = {
+  tooltip: boolean;
   archiveLabel: string;
   deleteLabel: string;
   /** Archived bucket: only hard-delete is available. */
   deleteOnly?: boolean;
+  restore?: boolean;
   buttonSizeClass: string;
   iconSizeClass: string;
   revealClassName?: string;
@@ -239,9 +276,11 @@ type QuickArchiveActionProps = {
 
 // Default archives; hold Shift to hard-delete (same pattern as pin quick action).
 const QuickArchiveAction = React.memo(function QuickArchiveAction({
+  tooltip,
   archiveLabel,
   deleteLabel,
   deleteOnly = false,
+  restore = false,
   buttonSizeClass,
   iconSizeClass,
   revealClassName,
@@ -263,8 +302,7 @@ const QuickArchiveAction = React.memo(function QuickArchiveAction({
   };
 
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
+    <RowActionTooltip enabled={tooltip} label={label}>
         <button
           type="button"
           className={cn(
@@ -281,13 +319,9 @@ const QuickArchiveAction = React.memo(function QuickArchiveAction({
           onClick={handleClick}
           onKeyDown={(event) => event.stopPropagation()}
         >
-          <Icon name={showDelete ? 'delete-bin' : 'inbox-archive'} className={iconSizeClass} />
+          <Icon name={showDelete ? 'delete-bin' : restore ? 'undo-2' : 'inbox-archive'} className={iconSizeClass} />
         </button>
-      </TooltipTrigger>
-      <TooltipContent side="top" sideOffset={4} className="rounded-md px-1.5 py-0.5 typography-micro">
-        {label}
-      </TooltipContent>
-    </Tooltip>
+    </RowActionTooltip>
   );
 });
 
@@ -330,7 +364,6 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     handleCancelEdit,
     toggleParent,
     handleSessionSelect,
-    handleSessionDoubleClick,
     togglePinnedSession,
     handleShareSession,
     copiedSessionId,
@@ -354,10 +387,10 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     menuOpenSessionId,
     childRenderExtrasFor,
     liveSessionById,
-    shortcutNumber = null,
+    settledSessionIds,
+    setSessionSettled,
   } = props;
   const hasSecondaryProjectLabel = Boolean(secondaryMeta?.projectLabel);
-  const hasSecondaryBranchLabel = Boolean(secondaryMeta?.branchLabel);
 
   const displayMode = useSessionDisplayStore((state) => state.displayMode);
   const isVSCode = React.useMemo(() => isVSCodeRuntime(), []);
@@ -374,7 +407,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   // Pinned-scope rows also host unlabeled in-progress sessions; only truly
   // pinned rows swap the quick action to unpin.
   const showQuickUnpinAction = renderContext === 'pinned' && pinnedSessionIds.has(node.session.id);
-  const showQuickPinAction = !showQuickUnpinAction && !archivedBucket && !mobileVariant;
+  const showQuickPinAction = !showQuickUnpinAction && !archivedBucket && !mobileVariant && !secondaryMeta?.slim;
   // Match typography-ui-label (~14px) so action icons align with the title text.
   const actionButtonSizeClass = 'h-5 w-5';
   const actionIconSizeClass = 'h-3.5 w-3.5';
@@ -395,17 +428,18 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
         : hoverActionPadClass)
     : hoverActionPadClass;
   const alwaysActionPaddingClass = hoverActionCount >= 2 ? 'pr-12' : 'pr-8';
+  const actionPaddingClass = alwaysShowActions
+    ? (isVSCode ? revealPaddingClass : alwaysActionPaddingClass)
+    : revealPaddingClass;
   const suppressNextSelectRef = React.useRef(false);
   const mouseFocusedTitleRef = React.useRef(false);
   const [isTouchPressed, setIsTouchPressed] = React.useState(false);
   const editingIdRef = React.useRef(editingId);
   editingIdRef.current = editingId;
   const pendingRenameRef = React.useRef<{ id: string; title: string } | null>(null);
-  const handleSaveEditRef = React.useRef(handleSaveEdit);
-  handleSaveEditRef.current = handleSaveEdit;
   const [renameDraft, setRenameDraft] = React.useState(editTitle);
-  const renameDraftRef = React.useRef(renameDraft);
-  renameDraftRef.current = renameDraft;
+  // Pinned and project rows share a session ID, but only the initiating row edits.
+  const [ownsRename, setOwnsRename] = React.useState(editingId === node.session.id);
   const renameTargetRef = React.useRef<string | null>(null);
   const formRef = React.useRef<HTMLFormElement>(null);
   const renameInputRef = React.useRef<HTMLInputElement>(null);
@@ -421,9 +455,23 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   const resolvedSession = liveSessionById.get(session.id) ?? session;
   const isAssistantSession = Boolean((resolvedSession as Session & { metadata?: { yuri?: { assistant?: unknown } } }).metadata?.yuri?.assistant);
 
-  const sessionDirectory =
-    normalizePath((session as Session & { directory?: string | null }).directory ?? null)
-    ?? normalizePath(groupDirectory ?? null);
+  const checkoutDirectory = normalizePath(session.directory ?? null);
+  const normalizedGroupDirectory = normalizePath(groupDirectory ?? null);
+  const sessionDirectory = checkoutDirectory ?? normalizedGroupDirectory;
+  const worktreePath = normalizePath(node.worktree?.path ?? null);
+  const worktree = !checkoutDirectory || !worktreePath
+    || checkoutDirectory === worktreePath || checkoutDirectory.startsWith(`${worktreePath}/`)
+    ? node.worktree
+    : null;
+  const checkoutBranch = useGitBranchLabel(isVSCode ? null : (checkoutDirectory ?? worktreePath));
+  const liveBranch = checkoutBranch === 'HEAD' ? null : checkoutBranch || null;
+  const worktreeFooterLabel = checkoutBranch === 'HEAD'
+    ? null
+    : formatWorktreeFooterLabel(worktree, { liveBranch })
+      ?? (checkoutDirectory !== normalizedGroupDirectory ? liveBranch : null);
+  const secondaryBranchLabel = checkoutBranch === 'HEAD'
+    ? null
+    : worktreeFooterLabel ?? liveBranch ?? (worktree === node.worktree ? secondaryMeta?.branchLabel : null);
   // A sidebar row is a lightweight consumer. Creating/subscribing to the child
   // store lets routed live events update status and permissions, but must not
   // start the directory's full config/path/session bootstrap. The active chat
@@ -471,6 +519,8 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     projectId: projectId ?? null,
   }), [projectId, renderContext, session.id]);
   const rowFocusKey = React.useMemo(() => getSessionFocusKey(rowFocus) ?? '', [rowFocus]);
+  // Global Mod+1…9 slot for this exact visible Focus row.
+  const shortcutNumber = useSidebarShortcutNumber(rowFocusKey);
   const rowElementRef = React.useRef<HTMLDivElement | null>(null);
   const isActive = useSidebarVisualSelectionStore(
     React.useMemo(() => (state: { focus: SessionFocusIdentity | null }) => isSessionFocusEqual(state.focus, rowFocus), [rowFocus]),
@@ -529,6 +579,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     || Boolean((resolvedSession as Session & { hasChildren?: boolean }).hasChildren
       ?? (session as Session & { hasChildren?: boolean }).hasChildren);
   const isPinnedSession = pinnedSessionIds.has(session.id);
+  const isSettledSession = Boolean(settledSessionIds?.has(session.id));
   // Per-render-context expansion key matches the format of menuInstanceKey.
   const expansionKey = menuInstanceKey;
   const isExpanded = hasSessionSearchQuery ? true : expandedParents.has(expansionKey);
@@ -540,6 +591,13 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   const sessionUpdatedLabel = formatSessionDateLabel(sessionTimestamp);
   const sessionCompactUpdatedLabel = formatSessionCompactDateLabel(sessionTimestamp);
   const [isContextMenuOpen, setIsContextMenuOpen] = React.useState(false);
+  // The Base UI menu root mounts from a right-click or long press until its exit finishes;
+  // one idle root per row was a large share of list mount cost.
+  const [contextMenuAnchor, setContextMenuAnchor] = React.useState<ContextMenuAnchor | null>(null);
+  // Action tips mount on the first row hover or title focus. Their Base UI roots cost more
+  // than the rest of the actions, which stay hidden until then on pointer devices.
+  const [actionTooltipsArmed, setActionTooltipsArmed] = React.useState(mobileVariant);
+  const [hoverDetailsOpen, setHoverDetailsOpen] = React.useState(false);
   const isSessionMenuOpen = isContextMenuOpen;
   const isMultiRunLikeSession = React.useMemo(() => parseMultiRunSessionTitle(resolvedSession.title) !== null, [resolvedSession.title]);
   const [fusionDialogOpen, setFusionDialogOpen] = React.useState(false);
@@ -661,36 +719,28 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     });
   });
 
-  // Capture outside-clicks to save edits — immune to focus-race with onBlur.
-  // useClickOutside owns the document listener; enabled only while this row is
-  // being renamed so other rows do not attach listeners.
-  useClickOutside(
-    formRef,
-    () => {
-      handleSaveEditRef.current(renameDraftRef.current);
-    },
-    editingId === session.id,
-  );
-
   React.useLayoutEffect(() => {
     if (editingId !== session.id) {
+      if (ownsRename) setOwnsRename(false);
       if (renameTargetRef.current === session.id) {
         renameTargetRef.current = null;
       }
       return;
     }
-    if (renameTargetRef.current === session.id) return;
+    if (!ownsRename || renameTargetRef.current === session.id) return;
     renameTargetRef.current = session.id;
     setRenameDraft(editTitle);
     queueMicrotask(() => renameInputRef.current?.select());
-  }, [editingId, editTitle, session.id]);
+  }, [editingId, editTitle, session.id, ownsRename]);
 
   // Event handlers live above the rename early-return so useEvent hook order is
   // stable across edit vs display modes (rules-of-hooks).
   const handleMenuOpenChangeComplete = useEvent((open: boolean) => {
+    if (!open && !isContextMenuOpen) setContextMenuAnchor(null);
     if (!open && pendingRenameRef.current) {
       const { id, title } = pendingRenameRef.current;
       pendingRenameRef.current = null;
+      setOwnsRename(true);
       setEditingId(id);
       setEditTitle(title);
     }
@@ -699,6 +749,25 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   const handleContextMenuOpenChange = useEvent((open: boolean) => {
     setIsContextMenuOpen(open);
   });
+
+  const handleRowPointerEnter = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (actionTooltipsArmed || event.pointerType === 'touch') return;
+    // Arming remounts the action buttons; keep a keyboard-focused one until a later hover.
+    const focused = event.currentTarget.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && event.currentTarget.contains(focused) && focused !== event.currentTarget
+      && !focused.hasAttribute('data-session-title')) return;
+    setActionTooltipsArmed(true);
+  };
+
+  const handleRowFocus = (event: React.FocusEvent<HTMLDivElement>) => {
+    if (!actionTooltipsArmed && event.target.hasAttribute('data-session-title')) setActionTooltipsArmed(true);
+  };
+
+  // Open on the commit after the root mounts: Base UI plays the enter transition only for a
+  // closed-to-open change, not for a root that mounts already open.
+  React.useLayoutEffect(() => {
+    if (contextMenuAnchor) setIsContextMenuOpen(true);
+  }, [contextMenuAnchor]);
 
   const handleQuickPinPointerDown = useEvent((event: React.PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -717,10 +786,17 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     togglePinnedSession(session.id);
   });
 
+  // In the task view "Archive" only moves the session to the archived shelf
+  // (Host settle); it never hides the session or clears its pin.
+  const archiveSettlesInPlace = Boolean(setSessionSettled) && Boolean(secondaryMeta?.card || secondaryMeta?.slim) && !archivedBucket && !isSubtaskSession;
   const handleQuickArchiveClick = useEvent((event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
     setOpenSidebarMenuKey(null);
+    if (archiveSettlesInPlace && setSessionSettled) {
+      setSessionSettled(session.id, !isSettledSession);
+      return;
+    }
     handleDeleteSession(session, { archivedBucket });
   });
 
@@ -809,6 +885,11 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     const target = event.target as HTMLElement | null;
     if (target?.closest('button, a, input, [role="menuitem"], [role="menu"]')) return;
     handleRowSelect(event as unknown as React.MouseEvent<HTMLButtonElement>);
+    const titleButton = event.currentTarget.querySelector<HTMLButtonElement>('[data-session-title]');
+    if (titleButton && !mobileVariant) {
+      titleButton.focus({ preventScroll: true });
+      mouseFocusedTitleRef.current = true;
+    }
   });
 
   const handleRowMouseDown = useEvent((event: React.MouseEvent<HTMLButtonElement>) => {
@@ -831,14 +912,13 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     if (event.key !== 'Enter' || !mouseFocusedTitleRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    handleSessionDoubleClick(session.id, sessionTitle);
+    setOwnsRename(true);
+    setEditingId(session.id);
+    setEditTitle(sessionTitle);
   });
   const handleTitleClick = useEvent((event: React.MouseEvent<HTMLButtonElement>) => {
     handleRowSelect(event);
     if (!mouseFocusedTitleRef.current) return;
-    // Keep focus after an explicit mouse click so Enter can arm inline rename.
-    // Row mouse-leave (below) blurs when the pointer leaves so :focus-within
-    // does not stick hover chrome after the card dismisses.
     const titleButton = event.currentTarget;
     window.requestAnimationFrame(() => {
       mouseFocusedTitleRef.current = true;
@@ -848,16 +928,6 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   const handleRowBlur = useEvent(() => {
     mouseFocusedTitleRef.current = false;
   });
-  const handleRowMouseLeave = useEvent((event: React.MouseEvent<HTMLDivElement>) => {
-    if (!mouseFocusedTitleRef.current) return;
-    const next = event.relatedTarget;
-    if (next instanceof Node && event.currentTarget.contains(next)) return;
-    const focused = document.activeElement;
-    if (!(focused instanceof HTMLElement) || !event.currentTarget.contains(focused)) return;
-    focused.blur();
-    mouseFocusedTitleRef.current = false;
-  });
-
   const toggleSubsessionTree = useEvent(() => {
     if (!isExpanded && !isLoadingChildren) {
       setIsLoadingChildren(true);
@@ -868,7 +938,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     toggleParent(expansionKey);
   });
 
-  if (editingId === session.id) {
+  if (editingId === session.id && ownsRename) {
     const handleEnableSmartTitle = async () => {
       handleCancelEdit();
       try {
@@ -892,6 +962,9 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
               event.preventDefault();
               handleSaveEdit(renameDraft);
             }}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) handleCancelEdit();
+            }}
           >
             <input
               ref={renameInputRef}
@@ -910,6 +983,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
             />
             <button
               type="button"
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => { void handleEnableSmartTitle(); }}
               aria-label={t('sessions.sidebar.session.rename.smartTitle')}
               title={t('sessions.sidebar.session.rename.smartTitle')}
@@ -919,6 +993,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
             </button>
             <button
               type="submit"
+              onMouseDown={(event) => event.preventDefault()}
               aria-label={t('sessions.sidebar.session.rename.save')}
               title={t('sessions.sidebar.session.rename.save')}
               className="shrink-0 text-muted-foreground hover:text-foreground"
@@ -932,7 +1007,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                 {hasChildren && !isPinnedContext && !isSubtaskSession ? <span className="inline-flex items-center justify-center flex-shrink-0">{isExpanded ? <Icon name="arrow-down-s" className="h-3 w-3" /> : <Icon name="arrow-right-s" className="h-3 w-3" />}</span> : null}
                 <span className="flex-shrink-0">{sessionUpdatedLabel}</span>
                 {hasSecondaryProjectLabel ? <span className="truncate">{secondaryMeta?.projectLabel}</span> : null}
-                {hasSecondaryBranchLabel ? <span className="inline-flex min-w-0 items-center gap-0.5"><Icon name="git-branch" className="h-3 w-3 flex-shrink-0" /><span className="truncate">{secondaryMeta?.branchLabel}</span></span> : null}
+                {secondaryBranchLabel ? <span className="inline-flex min-w-0 items-center gap-0.5"><Icon name="git-branch" className="h-3 w-3 flex-shrink-0" /><span className="truncate">{secondaryBranchLabel}</span></span> : null}
               </div>
             </div>
           ) : null}
@@ -951,12 +1026,45 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   // Selected rows still show the unread dot. Completion must not look already
   // read just because this session is the one open in the transcript.
   const showUnreadStatus = !hasPendingQuestion && !isStreaming && needsAttention;
-  const showStatusMarker = hasPendingQuestion || isStreaming || showUnreadStatus;
+  // Task-view card (t3-style): header = project icon + name on the left and ONE
+  // small status slot on the right (waiting chip, "Running 3m", or the time);
+  // then the title, then the branch. Ready is unlabeled; unread cards add an
+  // inline dot before the project name and a bolder title, never a trailing marker.
+  // In-flight titles recede.
+  // Nothing on the row repeats the status.
+  const isCardRow = Boolean(secondaryMeta?.card);
+  const isSlimRow = Boolean(secondaryMeta?.slim);
+  const cardWaiting = hasPendingQuestion || pendingPermissionCount > 0;
+  const cardWorking = !cardWaiting && isStreaming;
+  // Receding is for idle in-flight rows only; a selected row must never read
+  // dimmer than an unselected one.
+  const rowIsEmphasized = isActive || isRowSelected;
+  const cardUnread = isCardRow && showUnreadStatus;
+  const showStatusMarker = !isCardRow && (hasPendingQuestion || isStreaming || showUnreadStatus);
+  const cardStatusLabel = t(hasPendingQuestion
+    ? 'sessions.sidebar.session.status.questionRequired'
+    : 'sessions.sidebar.session.status.permissionRequired');
+  const runStartedAt = secondaryMeta?.runStartedAt ?? null;
+  const cardStatusSlot = cardWaiting
+    ? (
+        <span className="inline-flex items-center gap-1 text-[10px] font-medium leading-none text-status-warning" aria-label={cardStatusLabel} title={cardStatusLabel}>
+          <Icon name={hasPendingQuestion ? 'question' : 'shield'} className="h-3 w-3" />
+          <span>{cardStatusLabel}</span>
+        </span>
+      )
+    : cardWorking
+      ? <TaskRunningStatus startedAt={runStartedAt} />
+      : <span className={cn('text-[10px] leading-none tabular-nums', rowIsEmphasized ? 'text-foreground/70' : 'text-muted-foreground/70')}>{sessionCompactUpdatedLabel}</span>;
   // Trailing status owns a shrink-0 gutter on the right (same idea as hover
   // action padding): question tip while awaiting input, context-style ring
   // while busy, slightly larger info dot when unread. Hide when row actions
   // take over so the two never fight for the same edge.
   const hideTrailingStatusOnActionReveal = !alwaysShowActions || isVSCode;
+  // The card's top-right status slot yields to the action icons, same as the
+  // trailing marker on regular rows.
+  const cardStatusHiddenClass = hideTrailingStatusOnActionReveal
+    ? cn('group-hover:invisible group-focus-within:invisible', isSessionMenuOpen && 'invisible')
+    : isSessionMenuOpen ? 'invisible' : '';
   const statusMarkerContent = hasPendingQuestion
     ? (
         <span
@@ -1052,6 +1160,22 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     SubContent: React.ElementType;
   }) => (
     <>
+      <Item onClick={() => togglePinnedSession(session.id)} className="[&>svg]:mr-1">
+        {isPinnedSession ? <Icon name="unpin" className="mr-1 h-4 w-4" /> : <Icon name="pushpin" className="mr-1 h-4 w-4" />}
+        {isPinnedSession ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin')}
+      </Item>
+      {!isSubtaskSession ? (
+        <Item onClick={() => {
+          if (unseenCount > 0) {
+            markSessionViewed(session.id);
+          } else {
+            void markSessionUnread(session.id, sessionDirectory || undefined).catch(() => toast.error(t('sessions.sidebar.session.menu.markUnreadFailed')));
+          }
+        }} className="[&>svg]:mr-1">
+          <Icon name={unseenCount > 0 ? 'mail-open' : 'mail'} className="mr-1 h-4 w-4" />
+          {unseenCount > 0 ? t('sessions.sidebar.session.menu.markRead') : t('sessions.sidebar.session.menu.markUnread')}
+        </Item>
+      ) : null}
       <Item
         onClick={() => {
           // Defer rename until dropdown close transition completes.
@@ -1063,10 +1187,6 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
       >
         <Icon name="pencil-ai" className="mr-1 h-4 w-4" />
         {t('sessions.sidebar.session.menu.rename')}
-      </Item>
-      <Item onClick={() => togglePinnedSession(session.id)} className="[&>svg]:mr-1">
-        {isPinnedSession ? <Icon name="unpin" className="mr-1 h-4 w-4" /> : <Icon name="pushpin" className="mr-1 h-4 w-4" />}
-        {isPinnedSession ? t('sessions.sidebar.session.menu.unpin') : t('sessions.sidebar.session.menu.pin')}
       </Item>
       {isSessionSharingAvailable() && !resolvedSession.share ? (
         <Item onClick={() => handleShareSession(resolvedSession)} className="[&>svg]:mr-1">
@@ -1131,7 +1251,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                 </Item>
                 {currentFolderId ? (
                   <Item onClick={() => { removeSessionFromFolder(sessionDirectory, session.id); }} className="text-destructive focus:text-destructive">
-                    <Icon name="close" className="mr-1 h-4 w-4" />
+                    <Icon name="close" className="mr-1 h-4 w-4 text-inherit" />
                     {t('sessions.sidebar.folders.removeFromFolder')}
                   </Item>
                 ) : null}
@@ -1154,10 +1274,22 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
 
       <Separator />
       {!archivedBucket ? (
-        <Item className="[&>svg]:mr-1" onClick={() => handleDeleteSession(session, { archivedBucket })}>
-          <Icon name="inbox-archive" className="mr-1 h-4 w-4" />
-          {t('sessions.sidebar.bulkActions.archive')}
-        </Item>
+        archiveSettlesInPlace && isSettledSession ? (
+          <Item className="[&>svg]:mr-1" onClick={() => setSessionSettled?.(session.id, false)}>
+            <Icon name="undo-2" className="mr-1 h-4 w-4" />
+            {t('sessions.sidebar.session.menu.unsettle')}
+          </Item>
+        ) : (
+          <Item
+            className="[&>svg]:mr-1"
+            onClick={() => (archiveSettlesInPlace && setSessionSettled
+              ? setSessionSettled(session.id, true)
+              : handleDeleteSession(session, { archivedBucket }))}
+          >
+            <Icon name="inbox-archive" className="mr-1 h-4 w-4" />
+            {t('sessions.sidebar.bulkActions.archive')}
+          </Item>
+        )
       ) : null}
       <Item className="text-destructive/80 focus:text-destructive/80 [&>svg]:mr-1" onClick={() => handleDeleteSession(session, { archivedBucket, hardDelete: true })}>
         <Icon name="delete-bin" className="mr-1 h-4 w-4 text-inherit" />
@@ -1166,9 +1298,9 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     </>
   );
 
-  const contextMenuContent = (
+  const contextMenuContent = contextMenuAnchor === null ? null : (
     <ContextMenu.Portal>
-      <ContextMenu.Positioner className="app-region-no-drag z-50">
+      <ContextMenu.Positioner anchor={contextMenuAnchor} className="app-region-no-drag z-50">
         <ContextMenu.Popup
           data-slot="dropdown-menu-content"
           finalFocus={() => (renamingFolderId || editingIdRef.current) ? false : true}
@@ -1216,11 +1348,10 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   return (
     <React.Fragment key={session.id}>
       <DraggableSessionRow sessionId={session.id} sessionDirectory={sessionDirectory ?? null} sessionTitle={sessionTitle}>
-        <ContextMenu.Root open={isContextMenuOpen} onOpenChange={handleContextMenuOpenChange} onOpenChangeComplete={handleMenuOpenChangeComplete}>
-          <ContextMenu.Trigger
-            render={
-              <div
+              <SessionRowLayout
                 ref={rowElementRef}
+                active={isActive}
+                selected={isRowSelected}
                 data-session-row={session.id}
                 data-session-scope={sessionDirectory ?? ''}
                 data-session-focus-scope={renderContext}
@@ -1229,31 +1360,30 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                 data-session-archived={archivedBucket ? '1' : '0'}
                 data-session-depth={depth}
                 onClick={handleRowBackgroundClick}
-                onMouseLeave={handleRowMouseLeave}
+                onPointerEnter={handleRowPointerEnter}
+                onFocus={handleRowFocus}
+                {...sessionRowContextMenuTriggerProps(setContextMenuAnchor)}
+                data-popup-open={isContextMenuOpen ? '' : undefined}
                 className={cn(
                   // Full-width chip; nest indent lives on the inner content row
                   // so ContextMenu render-prop merges cannot drop paddingLeft.
-                  'group relative my-0.5 flex cursor-pointer items-center rounded-lg py-1.5 pr-2',
                   // Codex-style: inset neutral chip — never theme/primary tint.
                   isActive && !isRowSelected && SIDEBAR_ROW_ACTIVE_CLASS,
                   isRowSelected && SIDEBAR_ROW_ACTIVE_CLASS,
                   !isActive && !isRowSelected && SIDEBAR_ROW_HOVER_CLASS,
+                  isSlimRow && 'py-1',
                 )}
-              />
-            }
-          >
+              >
           {subsessionChevron}
-          <div
-            className="flex min-w-0 flex-1 items-center"
-            style={{ paddingLeft: getSidebarRowPaddingLeft(depth) }}
-          >
+          <SessionRowContent depth={depth}>
           <div className="flex min-w-0 flex-1 items-center">
               {/* Inherit sidebar TooltipProvider — no delayDuration here, so
                   Base UI grouping can hand the hover card between rows. */}
-              <Tooltip>
+              <Tooltip onOpenChange={setHoverDetailsOpen}>
                 <TooltipTrigger asChild>
-                  <button
+                  <SessionRowTitle
                     type="button"
+                    data-session-title
                     onPointerDown={handleRowPointerDown}
                     onPointerUp={handleRowPointerEnd}
                     onPointerCancel={handleRowPointerEnd}
@@ -1263,22 +1393,38 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                     onClick={handleTitleClick}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
-                      handleSessionDoubleClick(session.id, sessionTitle);
+                      if (!mobileVariant && canUseElectronDesktopIPC()) {
+                        handleOpenMiniChatWindow();
+                      }
                     }}
                     className={cn(
                       // No padding transition: busy ring / unread dot must snap away
                       // the moment hover reveals actions (no slide-with-padding).
-                      'relative flex min-w-0 flex-1 cursor-pointer flex-col gap-0 overflow-hidden rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 text-foreground select-none has-[[data-sidebar-shortcut-number]]:!pr-0',
                       isTouchPressed && 'bg-[color-mix(in_srgb,var(--surface-foreground)_8%,transparent)]',
-                      alwaysShowActions
-                        ? (isVSCode ? revealPaddingClass : alwaysActionPaddingClass)
-                        : revealPaddingClass,
+                      isCardRow && 'gap-0.5',
+                      !isCardRow && actionPaddingClass,
                     )}
                   >
+                    {isCardRow ? (
+                      // Actions sit over the top-right status slot, so only this
+                      // header line makes room for them; title and branch keep full width.
+                      <div className={cn('flex h-5 w-full min-w-0 items-center gap-1 overflow-hidden', actionPaddingClass)}>
+                        <TaskProjectBadge project={secondaryMeta?.project} />
+                        {cardUnread && !cardWaiting ? <TaskUnreadDot /> : null}
+                        <span className={cn('min-w-0 flex-1 truncate text-xs leading-4', rowIsEmphasized ? 'text-foreground/80' : 'text-muted-foreground')}>
+                          {secondaryMeta?.projectLabel}
+                        </span>
+                        <span className={cn('shrink-0', cardStatusHiddenClass)}>{cardStatusSlot}</span>
+                      </div>
+                    ) : null}
                     <div className="flex w-full items-center min-w-0 flex-1 gap-1 overflow-hidden">
+                      {isSlimRow ? <TaskProjectBadge project={secondaryMeta?.project} /> : null}
                       <div
                         className={cn(
-                          'block min-w-0 flex-1 truncate typography-ui-label font-normal text-foreground',
+                          'block min-w-0 flex-1 truncate text-foreground',
+                          isSlimRow ? 'typography-meta' : isCardRow ? 'text-[0.8125rem]' : 'typography-ui-label',
+                          isSlimRow && !rowIsEmphasized && 'text-muted-foreground',
+                          cardUnread ? 'font-medium' : 'font-normal',
                           isTitleGenerating && 'animate-text-shimmer',
                         )}
                         aria-busy={isTitleGenerating || undefined}
@@ -1290,8 +1436,11 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                           {sessionChangeCounts}
                         </span>
                       ) : null}
+                      {isSlimRow ? (
+                        <span className={cn('shrink-0 text-[10px] leading-none tabular-nums text-muted-foreground/70', cardStatusHiddenClass)}>{sessionCompactUpdatedLabel}</span>
+                      ) : null}
                       {isAssistantSession ? <Icon name="ai-agent" className="size-3 shrink-0 text-muted-foreground" aria-label="Assistant" /> : null}
-                      {pendingPermissionCount > 0 ? (
+                      {pendingPermissionCount > 0 && !isCardRow ? (
                         <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-1 py-0.5 text-[0.7rem] text-destructive flex-shrink-0" title={t('sessions.sidebar.session.status.permissionRequired')} aria-label={t('sessions.sidebar.session.status.permissionRequired')}>
                           <Icon name="shield" className="h-3 w-3" />
                           <span className="leading-none">{pendingPermissionCount}</span>
@@ -1319,7 +1468,79 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                       ) : null}
                       {shortcutNumber ? <SessionShortcutHint number={shortcutNumber} /> : null}
                     </div>
-                  </button>
+                    {!isCardRow && !isSlimRow && !isVSCode ? (() => {
+                       if (isPinnedContext) {
+                         const pinnedProjectLabel = secondaryMeta?.projectLabel?.trim() || null;
+                         const pinnedBranchLabel = secondaryBranchLabel?.trim() || null;
+                        if (!pinnedProjectLabel && !pinnedBranchLabel) return null;
+                        const pinnedMetaTitle = [pinnedProjectLabel, pinnedBranchLabel].filter(Boolean).join(' · ');
+                        return (
+                          <div
+                            data-session-pinned-meta
+                            className="mt-0.5 flex w-full min-w-0 items-center gap-1.5 overflow-hidden text-[10px] leading-3.5 text-muted-foreground/70"
+                            title={pinnedMetaTitle}
+                          >
+                            {pinnedProjectLabel ? (
+                              <span className="inline-flex min-w-0 max-w-[55%] shrink-0 items-center gap-1">
+                                <Icon name="folder" className="size-2.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate">
+                                  {renderHighlightedText(pinnedProjectLabel, normalizedSessionSearchQuery)}
+                                </span>
+                              </span>
+                            ) : null}
+                            {pinnedBranchLabel ? (
+                              <span className="inline-flex min-w-0 flex-1 items-center gap-1">
+                                <Icon name="git-branch" className="size-2.5 shrink-0" aria-hidden="true" />
+                                <span className="min-w-0 flex-1 truncate">
+                                  {renderHighlightedText(pinnedBranchLabel, normalizedSessionSearchQuery)}
+                                </span>
+                              </span>
+                            ) : null}
+                          </div>
+                        );
+                      }
+                      if (!worktreeFooterLabel) return null;
+                      return (
+                        <div
+                          data-session-worktree-footer
+                          className="mt-0.5 flex w-full min-w-0 items-center gap-1 overflow-hidden text-[10px] leading-3.5 text-muted-foreground/70"
+                          title={worktreeFooterLabel}
+                        >
+                          <Icon name="git-branch" className="size-2.5 shrink-0" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate">
+                            {renderHighlightedText(worktreeFooterLabel, normalizedSessionSearchQuery)}
+                          </span>
+                        </div>
+                      );
+                    })() : null}
+                    {isCardRow ? (
+                      <div className={cn('flex h-4 w-full min-w-0 items-center gap-1 overflow-hidden text-[10px] leading-4', rowIsEmphasized ? 'text-foreground/60' : 'text-muted-foreground/60')}>
+                         {secondaryBranchLabel ? (
+                          <>
+                            <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+                              <Icon name="git-branch" className="size-2.5" />
+                            </span>
+                             <span className="min-w-0 flex-1 truncate">{secondaryBranchLabel}</span>
+                          </>
+                         ) : !checkoutBranch && secondaryMeta?.branchState === 'loading' ? (
+                          <>
+                            <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+                              <Icon name="git-branch" className="size-2.5" />
+                            </span>
+                            <span className="min-w-0 flex-1 animate-pulse truncate">{t('common.loading')}</span>
+                          </>
+                        ) : secondaryMeta?.pathLabel ? (
+                          <>
+                            <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+                              <Icon name="folder-open" className="size-2.5" />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{secondaryMeta.pathLabel}</span>
+                          </>
+                        ) : <span className="flex-1" />}
+                        {isPinnedSession ? <Icon name="pushpin-2-fill" className="size-2.5 shrink-0" aria-label={t('sessions.sidebar.session.actions.pinned')} /> : null}
+                      </div>
+                    ) : null}
+                  </SessionRowTitle>
                 </TooltipTrigger>
                 {/* VS Code already shows project context via workspace headers, so
                     the per-row metadata card is redundant noise there.
@@ -1330,36 +1551,28 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                   side="right"
                   align="start"
                   sideOffset={8}
-                  className="w-64 max-w-[min(16rem,calc(100vw-2rem))] px-3 py-2.5 text-left shadow-md"
+                  className="w-72 max-w-[min(18rem,calc(100vw-2rem))] px-3 py-2.5 text-left shadow-md"
                 >
-                  <div className="flex flex-col gap-1.5 text-left">
-                    <div className="flex items-start justify-between gap-3">
-                      {/* Hover card title: wrap (no truncate) so the full session name stays readable. */}
-                      <div className="min-w-0 flex-1 break-words typography-ui-label font-medium text-foreground">
-                        {sessionTitle}
-                      </div>
-                      <div className="flex-shrink-0 typography-meta text-muted-foreground">
-                        {sessionCompactUpdatedLabel}
-                      </div>
-                    </div>
-                    {hasSecondaryProjectLabel ? (
-                      <div className="flex min-w-0 items-center gap-1.5 typography-meta text-muted-foreground">
-                        <Icon name="folder-open" className="h-3.5 w-3.5 flex-shrink-0" />
-                        <span className="truncate">{secondaryMeta?.projectLabel}</span>
-                      </div>
-                    ) : null}
-                    {hasSecondaryBranchLabel ? (
-                      <div className="flex min-w-0 items-center gap-1.5 typography-meta text-muted-foreground">
-                        <Icon name="git-branch" className="h-3.5 w-3.5 flex-shrink-0" />
-                        <span className="truncate">{secondaryMeta?.branchLabel}</span>
-                      </div>
-                    ) : null}
-                  </div>
+                  {/* Hover card title: wrap (no truncate) so the full session name stays readable. */}
+                  {hoverDetailsOpen ? (
+                    <SessionHoverDetails
+                      session={resolvedSession}
+                      title={sessionTitle}
+                      time={sessionCompactUpdatedLabel}
+                      projectLabel={secondaryMeta?.projectLabel}
+                      project={secondaryMeta?.project}
+                      projectId={projectId}
+                      indexedWorkspaceId={readSessionWorkspaceId(session)}
+                       branch={checkoutBranch ?? worktree?.branch ?? secondaryBranchLabel}
+                       worktree={worktree}
+                      directory={sessionDirectory}
+                    />
+                  ) : null}
                 </TooltipContent>
                 ) : null}
               </Tooltip>
           </div>
-          </div>
+          </SessionRowContent>
 
           {streamingIndicator && !mobileVariant ? (
             <div className={cn('absolute top-1/2 -translate-y-1/2 z-10', isMinimalMode ? 'right-0' : 'right-[30px]')}>
@@ -1367,7 +1580,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
             </div>
           ) : null}
 
-          <div className={cn(
+          <SessionRowActions visible={isSessionMenuOpen || (alwaysShowActions && !isVSCode)} className={cn(
             // Instant show/hide with the trailing status marker — no opacity fade.
             'absolute right-1 top-1/2 z-10 flex -translate-y-1/2 items-center gap-1 transition-none group-has-[[data-sidebar-shortcut-number]]:hidden',
             isSessionMenuOpen
@@ -1375,10 +1588,13 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
               : (alwaysShowActions && !isVSCode)
                 ? 'opacity-100'
                 : cn('opacity-0', revealOnHoverClass),
+            // Card rows: pinned to the top-right corner over the status slot.
+            isCardRow && 'top-1.5 translate-y-0',
           )}>
             {/* No fade veil — title button reserves pr on hover so icons own their space. */}
             {showQuickPinAction ? (
               <QuickSessionAction
+                tooltip={actionTooltipsArmed}
                 pinned={isPinnedSession}
                 pinLabel={t(isPinnedSession ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin')}
                 buttonSizeClass={actionButtonSizeClass}
@@ -1389,8 +1605,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
               />
             ) : null}
             {showQuickUnpinAction ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
+              <RowActionTooltip enabled={actionTooltipsArmed} label={t('sessions.sidebar.session.actions.pinned')}>
                   <button
                     type="button"
                     className={cn(
@@ -1405,15 +1620,10 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                   >
                     <Icon name="pushpin-2-fill" className={actionIconSizeClass} />
                   </button>
-                </TooltipTrigger>
-                <TooltipContent side="top" sideOffset={4} className="rounded-md px-1.5 py-0.5 typography-micro">
-                  {t('sessions.sidebar.session.actions.pinned')}
-                </TooltipContent>
-              </Tooltip>
+              </RowActionTooltip>
             ) : null}
             {showOpenInEditorAction ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
+              <RowActionTooltip enabled={actionTooltipsArmed} label={t('sessions.sidebar.session.actions.openInEditor')}>
                   <button
                     type="button"
                     className={cn(
@@ -1428,14 +1638,12 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                   >
                     <Icon name="external-link" className={actionIconSizeClass} />
                   </button>
-                </TooltipTrigger>
-                <TooltipContent side="top" sideOffset={4} className="rounded-md px-1.5 py-0.5 typography-micro">
-                  {t('sessions.sidebar.session.actions.openInEditor')}
-                </TooltipContent>
-              </Tooltip>
+              </RowActionTooltip>
             ) : null}
             <QuickArchiveAction
-              archiveLabel={t('sessions.sidebar.bulkActions.archive')}
+              tooltip={actionTooltipsArmed}
+              archiveLabel={t(archiveSettlesInPlace && isSettledSession ? 'sessions.sidebar.session.menu.unsettle' : 'sessions.sidebar.bulkActions.archive')}
+              restore={archiveSettlesInPlace && isSettledSession}
               deleteLabel={t('sessions.sidebar.bulkActions.delete')}
               deleteOnly={archivedBucket === true}
               buttonSizeClass={actionButtonSizeClass}
@@ -1450,10 +1658,13 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
               onArchive={handleQuickArchiveClick}
               onDelete={handleQuickHardDeleteClick}
             />
-          </div>
-          </ContextMenu.Trigger>
-          {contextMenuContent}
-        </ContextMenu.Root>
+          </SessionRowActions>
+              </SessionRowLayout>
+        {contextMenuAnchor ? (
+          <SessionRowContextMenuRoot open={isContextMenuOpen} onOpenChange={handleContextMenuOpenChange} onOpenChangeComplete={handleMenuOpenChangeComplete}>
+            {contextMenuContent}
+          </SessionRowContextMenuRoot>
+        ) : null}
       </DraggableSessionRow>
       {!isPinnedContext && hasChildren && isExpanded
         ? node.children.map((child): React.ReactNode => {
@@ -1535,7 +1746,13 @@ const getNodeSessionDirectory = (node: SessionNode): string | null => {
 
 const isSecondaryMetaEqual = (prev?: SecondaryMeta | null, next?: SecondaryMeta | null): boolean => {
   return (prev?.projectLabel ?? null) === (next?.projectLabel ?? null)
-    && (prev?.branchLabel ?? null) === (next?.branchLabel ?? null);
+    && (prev?.branchLabel ?? null) === (next?.branchLabel ?? null)
+    && Boolean(prev?.card) === Boolean(next?.card)
+    && Boolean(prev?.slim) === Boolean(next?.slim)
+    && (prev?.branchState ?? null) === (next?.branchState ?? null)
+    && (prev?.pathLabel ?? null) === (next?.pathLabel ?? null)
+    && (prev?.project ?? null) === (next?.project ?? null)
+    && (prev?.runStartedAt ?? null) === (next?.runStartedAt ?? null);
 };
 
 const getMenuSessionIdFromKey = (props: Props): string | null => {
@@ -1631,7 +1848,6 @@ const areSessionNodeItemPropsEqual = (prev: Props, next: Props): boolean => {
   if ((prev.renderContext ?? 'project') !== (next.renderContext ?? 'project')) return false;
   if (prev.mobileVariant !== next.mobileVariant) return false;
   if (prev.alwaysShowActions !== next.alwaysShowActions) return false;
-  if (prev.shortcutNumber !== next.shortcutNumber) return false;
   if (prev.hasSessionSearchQuery !== next.hasSessionSearchQuery) return false;
   if (prev.normalizedSessionSearchQuery !== next.normalizedSessionSearchQuery) return false;
   if (prev.notifyOnSubtasks !== next.notifyOnSubtasks) return false;
@@ -1639,6 +1855,10 @@ const areSessionNodeItemPropsEqual = (prev: Props, next: Props): boolean => {
   if ((prev.node.session as Session & { hasChildren?: boolean }).hasChildren
     !== (next.node.session as Session & { hasChildren?: boolean }).hasChildren) return false;
   if (getNodeSessionDirectory(prev.node) !== getNodeSessionDirectory(next.node)) return false;
+  if ((prev.node.worktree?.path ?? null) !== (next.node.worktree?.path ?? null)) return false;
+  if ((prev.node.worktree?.branch ?? null) !== (next.node.worktree?.branch ?? null)) return false;
+  if ((prev.node.worktree?.name ?? null) !== (next.node.worktree?.name ?? null)) return false;
+  if ((prev.node.worktree?.label ?? null) !== (next.node.worktree?.label ?? null)) return false;
   if (!isSecondaryMetaEqual(prev.secondaryMeta, next.secondaryMeta)) return false;
 
   if (prev.liveSessionById !== next.liveSessionById
@@ -1650,6 +1870,12 @@ const areSessionNodeItemPropsEqual = (prev: Props, next: Props): boolean => {
     && hasSetMembershipChangeInNode(prev.node, next.node, prev.pinnedSessionIds, next.pinnedSessionIds, (node) => node.session.id)) {
     return false;
   }
+
+  if (prev.settledSessionIds !== next.settledSessionIds
+    && prev.settledSessionIds?.has(prev.node.session.id) !== next.settledSessionIds?.has(next.node.session.id)) {
+    return false;
+  }
+  if (prev.setSessionSettled !== next.setSessionSettled) return false;
 
   if (prev.expandedParents !== next.expandedParents && hasExpansionMembershipChange(prev, next)) {
     return false;

@@ -1,6 +1,7 @@
 import type { Message, Part } from '@/lib/opencode/v2-types';
 import type { SessionCompactionPart } from '@/sync/session-projection-api';
 import type { TurnActivityGroup, TurnActivityRecord, TurnChangedFile, TurnDiffStats, TurnGroupingContext } from '../lib/turns/types';
+import { areTurnWorkspaceChangesEqual } from '../lib/turns/workspaceTurnChanges';
 import { collectBackgroundWorkScope } from './parts/sessionBackgroundModel';
 
 type MessageRecord = {
@@ -193,6 +194,16 @@ const areTurnDiffStatsEqual = (left?: TurnDiffStats, right?: TurnDiffStats): boo
     && left.hasDiffs === right.hasDiffs;
 };
 
+const areStringListsEqual = (left?: string[], right?: string[]): boolean => {
+  if (left === right) return true;
+  if (!left || !right) return !left && !right;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+};
+
 const areTurnChangedFilesEqual = (left?: TurnChangedFile[], right?: TurnChangedFile[]): boolean => {
   if (left === right) return true;
   if (!left || !right) return !left && !right;
@@ -376,6 +387,19 @@ export const areRelevantTurnGroupingContextsEqual = (
   }
 
   if ((ownerRelevant || segmentsRelevant || left.isLastAssistantInTurn || right.isLastAssistantInTurn) && !areTurnChangedFilesEqual(left.changedFiles, right.changedFiles)) {
+    return false;
+  }
+
+  if (
+    (ownerRelevant || segmentsRelevant || left.isLastAssistantInTurn || right.isLastAssistantInTurn)
+    && (
+      left.turnDiffFromMessageId !== right.turnDiffFromMessageId
+      || left.turnDiffSignature !== right.turnDiffSignature
+      || left.turnIdleOutcome !== right.turnIdleOutcome
+      || !areStringListsEqual(left.turnDiffFiles, right.turnDiffFiles)
+      || !areTurnWorkspaceChangesEqual(left.turnWorkspaceChanges, right.turnWorkspaceChanges)
+    )
+  ) {
     return false;
   }
 

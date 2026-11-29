@@ -70,6 +70,12 @@ use a separate Yuri data directory and test WeChat account. `YURI_WEIXIN_ENABLED
 disables the channel in any environment. Merely isolating data does not bypass
 WeChat's single-entry binding restriction.
 
+Scheduled-task execution is also disabled in development and Electron dev,
+including manual runs, history/result recovery and task-state synchronization.
+The development Host does not open the scheduled-task run-history database or
+hand production results to Bots. Saved production tasks and Bot bindings are
+left unchanged; no production message is redirected into development.
+
 Enterprise Bot channels (WeCom AI Bot, Feishu and DingTalk Stream) likewise default
 to disabled in development. `YURI_CHANNELS_ENABLED=1` enables their shared runtime
 for isolated test Bots; `0` disables it in any environment. Each saved Bot's message
@@ -106,9 +112,27 @@ Hosts connected to different OpenCode databases must not share assistant watches
 curl -fsSL https://raw.githubusercontent.com/yee94/yuri/main/scripts/install.sh | bash
 ```
 
-Or install manually: `bun add -g @yuriai/web` (or npm, pnpm, yarn).
+On Linux x64/arm64 with glibc 2.36+, this installs a self-contained release:
+private Node 24, precompiled native modules, browser assets and native OpenCode.
+No system Node, npm, Python or compiler is needed. The installer requires bash,
+curl or wget, tar and a SHA-256 utility; it does not edit shell profiles or system
+Node. Alpine/musl is not supported by this distribution.
 
-> **Prerequisites:** [`opencode`](https://opencode.ai/v2/docs/) v2 CLI installed (PATH or `OPENCODE_BINARY`; 1.x versions are rejected), Node.js 22+.
+For a specific release (including beta), download its Linux CLI archive and
+checksum from GitHub Releases, or run the installer with `--version <version>`.
+Extracted archives run through `./yuri`; installer-managed releases use
+`~/.local/bin/yuri` and retain old versions under `~/.local/share/yuri/versions`.
+
+Alternatively install the npm distribution manually:
+`bun add -g @yuriai/web` (or npm, pnpm, yarn).
+That distribution still requires Node.js 22+ and a compatible OpenCode v2 CLI
+(PATH or `OPENCODE_BINARY`; missing OpenCode is downloaded automatically).
+`yuri update` on the self-contained distribution still refuses npm-based updates.
+An installer-managed Host can update itself over HTTP (Host self-update, which
+downloads the matching release archive); manually extracted archives must stop
+the Host and use the bundled `install.sh --version <version>`, or let an updated
+desktop align an SSH-managed Host on reconnect.
+See `scripts/portable/DOCUMENTATION.md` for build and verification boundaries.
 
 ## Usage
 

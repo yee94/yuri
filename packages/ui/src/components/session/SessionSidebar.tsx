@@ -8,10 +8,10 @@ import { GuiPluginTitlebarItems } from '@/components/gui-plugins/GuiPluginTitleb
 import { useI18n } from '@/lib/i18n';
 import { useDeviceInfo } from '@/lib/device';
 import { isDesktopShell } from '@/lib/desktop';
-import { formatDirectoryName, cn } from '@/lib/utils';
+import { formatDirectoryName, formatPathForDisplay, cn } from '@/lib/utils';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useNotificationStore } from '@/sync/notification-store';
-import { useAllLiveSessions } from '@/sync/sync-context';
+import { useAllLiveSessions, useSessionIdsWithPendingRequests } from '@/sync/sync-context';
 import { useAssistantCapabilityQuery } from '@/queries/assistantQueries';
 import { AssistantNavigationUnreadBadge } from '@/components/assistants/AssistantUnreadBadge';
 import { AssistantNavigationIcon } from '@/components/assistants/AssistantNavigationIcon';
@@ -22,19 +22,23 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { sortProjectEntries } from '@/lib/projectOrder';
 import { useUIStore } from '@/stores/useUIStore';
+import { updateDesktopSettings } from '@/lib/persistence';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { createInstanceScopedStorageAdapter } from '@/lib/instanceScopedStorage';
 import { isRuntimeInstanceChange, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
-import { useGitRepoStatusMap } from '@/stores/useGitStore';
+import { useGitRepoStatusMap, useGitStore } from '@/stores/useGitStore';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { isVSCodeRuntime } from '@/lib/desktop';
-import { forceRefreshProjectWorktreeCatalog } from '@/lib/worktrees/worktreeManager';
+import { formatWorktreeFooterLabel, sessionWorktreeToMetadata } from '@/lib/worktrees/sessionWorktreeMetadata';
+import { isMultiPathWorkspace } from '@/lib/workspacePaths';
 import { NewWorktreeDialog } from './NewWorktreeDialog';
-import { ScheduledTasksDialog } from './ScheduledTasksDialog';
+import { ScheduledTasksDialogHost as ScheduledTasksDialog } from './ScheduledTasksDialogHost';
 import { ArchivedSessionsDialog } from '@/components/sections/yuri/ArchivedSessionsDialog';
 import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { SidebarMaintenance } from './sidebar/SidebarMaintenance';
+import { createSidebarShortcutNumberStore, SidebarShortcutNumberContext } from './sidebar/sidebarShortcutNumbers';
 import { useSessionSidebarSections } from './sidebar/hooks/useSessionSidebarSections';
 import { useProjectSessionSelection } from './sidebar/hooks/useProjectSessionSelection';
 import { useGroupOrdering } from './sidebar/hooks/useGroupOrdering';
@@ -44,24 +48,29 @@ import { useSessionActions } from './sidebar/hooks/useSessionActions';
 import { useSidebarPersistence } from './sidebar/hooks/useSidebarPersistence';
 import { useProjectRepoStatus } from './sidebar/hooks/useProjectRepoStatus';
 import { useProjectSessionLists } from './sidebar/hooks/useProjectSessionLists';
-import { createSessionOwnershipIndex } from './sidebar/sessionOwnership';
+import { useSessionOwnershipIndex } from './sidebar/hooks/useSessionOwnershipIndex';
+import { filterOwnedSessions, filterVSCodeWorkspaceSessions } from './sidebar/sidebarSessionScope';
 import { ProjectEditDialog } from '@/components/layout/ProjectEditDialog';
+import type { ProjectIdentitySaveData } from '@/components/sections/projects/useProjectIdentityForm';
 import { UpdateDialog } from '@/components/ui/UpdateDialog';
 import { SessionGroupSection } from './sidebar/SessionGroupSection';
 import { SidebarHeader } from './sidebar/SidebarHeader';
-import { SidebarPinnedSessions } from './sidebar/SidebarPinnedSessions';
+import { SidebarPinnedSessions, type PinnedItem } from './sidebar/SidebarPinnedSessions';
+import { getSessionActivityUpdatedAt } from '@/lib/sessionActivity';
 import { SidebarDisplayModeMenu } from './sidebar/SidebarDisplayModeMenu';
 import { SidebarFooter } from './sidebar/SidebarFooter';
 import { SidebarProjectsList } from './sidebar/SidebarProjectsList';
+import { useRemoteProjectNavigation } from './sidebar/hooks/useRemoteProjectNavigation';
+import { parseRemoteProject } from '@/lib/remote-projects/types';
+import { openRemoteProjectDraft, openRemoteProjectSession } from '@/router/openRemoteProjectSession';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import { SidebarBrandMark } from '@/components/layout/SidebarBrandMark';
-import { useDesktopWindowFullscreen } from '@/hooks/useDesktopWindowFullscreen';
 import { GlobalSearchButton } from '@/components/layout/GlobalSearchButton';
 import { useSidebarBrandStore } from '@/stores/useSidebarBrandStore';
 import { SessionNodeItem } from './sidebar/SessionNodeItem';
 import type { SessionNodeRenderExtras } from './sidebar/sessionNodeItemUtils';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 import { useShallow } from 'zustand/react/shallow';
-import type { WorktreeMetadata } from '@/types/worktree';
 import type { SortableDragHandleProps } from './sidebar/sortableItems';
 import {
   BulkSessionDeleteConfirmDialog,
@@ -81,8 +90,31 @@ import {
   type SessionFocusScope,
 } from '@/stores/useSessionFocusStore';
 import { type SessionGroup, type SessionNode } from './sidebar/types';
-import { derivePinnedSessions, listInProgressHomeSessions, resolveTopSectionSecondaryMeta, PINNED_SESSION_ORDER_SCOPE } from './sidebar/pinnedSessions';
+import { derivePinnedSessions, rankByManualOrder, resolveTopSectionSecondaryMeta, PINNED_SESSION_ORDER_SCOPE } from './sidebar/pinnedSessions';
 import { usePinnedSessionIds, useTogglePinnedSession } from '@/queries/sessionIndexPinQueries';
+import { useSetSessionSettled, useSettledSessionIds, useTaskIndexMembership } from '@/queries/sessionIndexSettleQueries';
+import { unarchiveSession } from '@/sync/session-actions';
+import { SidebarViewSwitch } from './sidebar/SidebarViewSwitch';
+import { SidebarSettledShelf, SidebarTaskList } from './sidebar/SidebarTaskList';
+import { withoutRemovedRows } from './sidebar/SidebarAnimatedRows';
+import type { TaskProjectMark } from './sidebar/TaskCardParts';
+import { useRunStartTimes } from './sidebar/taskRunElapsed';
+import {
+  EMPTY_TRANSIENT_ORDER,
+  applyTransientOrder,
+  moveInTransientOrder,
+  type TransientOrder,
+  type TransientRowState,
+} from './sidebar/taskTransientOrder';
+import {
+  DEFAULT_SIDEBAR_VIEW,
+  SETTLED_SHELF_PAGE_SIZE,
+  deriveTaskBuckets,
+  taskNeedsAttention,
+  listVisibleTaskSessions,
+  parseSidebarView,
+  type SidebarView,
+} from './sidebar/taskView';
 import {
   compareSessionsByPinnedAndTime,
   normalizePath,
@@ -109,6 +141,7 @@ import {
   subscribeSessionSwitchIntent,
 } from "@/lib/sessionSwitchIntent";
 import {
+  publishRemoteSessionNavigationBridge,
   publishSessionNavigationSnapshot,
   type SessionNavigationTarget,
 } from "@/sync/session-navigation";
@@ -125,6 +158,7 @@ import {
   publishSidebarNumberedNavigation,
 } from "@/sync/sidebar-numbered-navigation";
 
+const SIDEBAR_VIEW_STORAGE_KEY = "yuri.sessions.sidebarView";
 const PROJECT_COLLAPSE_STORAGE_KEY = "yuri.sessions.projectCollapse";
 const GROUP_ORDER_STORAGE_KEY = "yuri.sessions.groupOrder";
 const GROUP_COLLAPSE_STORAGE_KEY = "yuri.sessions.groupCollapse";
@@ -138,6 +172,23 @@ const SESSION_EXPANDED_STORAGE_KEY = "yuri.sessions.expandedParents.v2";
 const LEGACY_SESSION_EXPANDED_STORAGE_KEY = "yuri.sessions.expandedParents";
 
 const instanceSafeStorage = createInstanceScopedStorageAdapter(getDeferredSafeStorage());
+
+// Task rows are rebuilt on every live update; reuse the previous PinnedItem
+// whenever none of its inputs changed so memoized rows keep their references.
+type TaskItemCacheEntry = {
+  session: Session;
+  card: boolean;
+  projectId: string | null;
+  groupDirectory: string | null;
+  projectLabel: string;
+  branchLabel: string | null;
+  branchState: 'loading' | 'no-git' | null;
+  pathLabel: string | null;
+  worktree: unknown;
+  project: TaskProjectMark | null;
+  runStartedAt: number | null;
+  item: PinnedItem;
+};
 
 const readStoredStringSet = (key: string): Set<string> => {
   try {
@@ -184,56 +235,34 @@ const readStoredStringArrayMap = (key: string): Map<string, string[]> => {
   }
 };
 
-const buildKnownSessionDirectories = (
-  projects: Array<{ path: string }>,
-  availableWorktreesByProject: Map<string, WorktreeMetadata[]>,
-  options?: { includeWorktrees?: boolean },
-): Set<string> => {
-  const directories = new Set<string>();
-  for (const project of projects) {
-    const normalized = normalizePath(project.path)?.toLowerCase();
-    if (normalized) directories.add(normalized);
-  }
-  if (options?.includeWorktrees === false) {
-    return directories;
-  }
-  for (const worktrees of availableWorktreesByProject.values()) {
-    for (const worktree of worktrees) {
-      const normalized = normalizePath(worktree.path)?.toLowerCase();
-      if (normalized) directories.add(normalized);
-    }
-  }
-  return directories;
-};
-
-const isKnownActiveSessionDirectory = (
-  session: Session,
-  knownDirectories: Set<string>,
-  options?: {
-    allowUnknownDirectory?: boolean;
-    allowEmptyDirectorySet?: boolean;
-  },
-): boolean => {
-  if (session.time?.archived) return true;
-  const directory = normalizePath(
-    resolveGlobalSessionDirectory(session),
-  )?.toLowerCase();
-  if (!directory) return options?.allowUnknownDirectory ?? true;
-  if (knownDirectories.size === 0)
-    return options?.allowEmptyDirectorySet ?? true;
-  return knownDirectories.has(directory);
-};
-
-
 const EMPTY_SUBTREE_SET: Set<string> = new Set();
 const EMPTY_PATH_LIST: string[] = [];
 const EMPTY_UNSEEN: Readonly<Record<string, number>> = {};
+
+type SidebarRenderSection = ReturnType<typeof useSessionSidebarSections>['sectionsForRender'][number];
+
+// Keyed by source section: useSessionSidebarSections keeps unchanged sections'
+// references, and this derivation must too, or one project's update re-renders
+// every project section and rebuilds every navigation target.
+const sidebarSectionsWithoutArchivedBucket = new WeakMap<SidebarRenderSection, SidebarRenderSection>();
+const withoutArchivedBucket = (section: SidebarRenderSection): SidebarRenderSection => {
+  const cached = sidebarSectionsWithoutArchivedBucket.get(section);
+  if (cached) return cached;
+  const derived = section.groups.some((group) => group.isArchivedBucket)
+    ? { ...section, groups: section.groups.filter((group) => !group.isArchivedBucket) }
+    : section;
+  sidebarSectionsWithoutArchivedBucket.set(section, derived);
+  return derived;
+};
 
 const useStableRenderCallback = <Args extends unknown[], Return>(
   handler: (...args: Args) => Return,
 ): ((...args: Args) => Return) => {
   const handlerRef = React.useRef(handler);
   handlerRef.current = handler;
+  // Consumers re-render through their own props; the ref supplies the latest
+  // handler. Shortcut numbers reach rows through SidebarShortcutNumberContext,
+  // so renumbering never invalidates every section and row.
   return React.useMemo(() => (...args: Args) => handlerRef.current(...args), []);
 };
 
@@ -315,6 +344,33 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     React.useState<BulkDeleteSessionsConfirmState>(null);
   const pinnedSessionIds = usePinnedSessionIds();
   const togglePinnedSession = useTogglePinnedSession();
+  const settledSessionIds = useSettledSessionIds();
+  const taskIndexMembership = useTaskIndexMembership();
+  const setSessionSettled = useSetSessionSettled();
+  const pendingRequestSessionIds = useSessionIdsWithPendingRequests();
+  // Persisted in the UI store (instant on refresh) and mirrored to the Host
+  // settings, so the choice survives a changed origin or another device.
+  const sidebarView = useUIStore((state) => state.sidebarView);
+  const setSidebarViewState = useUIStore((state) => state.setSidebarView);
+  React.useEffect(() => {
+    // One-time carry-over of the earlier local-only key.
+    const legacy = getDeferredSafeStorage().getItem(SIDEBAR_VIEW_STORAGE_KEY);
+    if (legacy === null) return;
+    getDeferredSafeStorage().removeItem(SIDEBAR_VIEW_STORAGE_KEY);
+    if (useUIStore.getState().sidebarView === DEFAULT_SIDEBAR_VIEW && parseSidebarView(legacy) !== DEFAULT_SIDEBAR_VIEW) {
+      setSidebarViewState(parseSidebarView(legacy));
+    }
+  }, [setSidebarViewState]);
+  const [taskShelves, setTaskShelves] = React.useState({
+    settledOpen: false,
+    settledLimit: SETTLED_SHELF_PAGE_SIZE,
+  });
+  const taskItemCacheRef = React.useRef<Map<string, TaskItemCacheEntry>>(new Map());
+  const projectMarkCacheRef = React.useRef<Map<string, TaskProjectMark>>(new Map());
+  const handleSidebarViewChange = useEvent((view: SidebarView) => {
+    setSidebarViewState(view);
+    void updateDesktopSettings({ sidebarView: view });
+  });
   const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(
     () => readStoredStringSet(GROUP_COLLAPSE_STORAGE_KEY),
   );
@@ -324,10 +380,15 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const [activeSessionByProject, setActiveSessionByProject] = React.useState<
     Map<string, string>
   >(() => readStoredStringMap(PROJECT_ACTIVE_SESSION_STORAGE_KEY));
+  const lastVisibleSidebarNavigationRef = React.useRef<{
+    pinned: readonly SessionNavigationTarget[];
+    project: readonly SessionNavigationTarget[];
+  } | null>(null);
 
   React.useEffect(() => {
     return subscribeRuntimeEndpointChanged((detail) => {
       if (!isRuntimeInstanceChange(detail)) return;
+      lastVisibleSidebarNavigationRef.current = null;
       setCollapsedGroups(readStoredStringSet(GROUP_COLLAPSE_STORAGE_KEY));
       setGroupOrderByProject(readStoredStringArrayMap(GROUP_ORDER_STORAGE_KEY));
       setActiveSessionByProject(readStoredStringMap(PROJECT_ACTIVE_SESSION_STORAGE_KEY));
@@ -345,7 +406,32 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
   const setDirectory = useDirectoryStore((state) => state.setDirectory);
 
-  const projects = useProjectsStore((state) => state.projects);
+  const allProjects = useProjectsStore((state) => state.projects);
+  const projects = React.useMemo(() => allProjects.filter((project) => !project.hostId), [allProjects]);
+  const remoteProjects = React.useMemo(() => allProjects.filter((project) => project.hostId).map(parseRemoteProject), [allProjects]);
+  const [remoteActivityItems, setRemoteActivityItems] = React.useState<Map<string, PinnedItem[]>>(() => new Map());
+  const handleRemoteActivityItems = useEvent((projectId: string, items: PinnedItem[]) => {
+    setRemoteActivityItems((previous) => {
+      if (!items.length && !previous.has(projectId)) return previous;
+      const next = new Map(previous);
+      if (items.length) next.set(projectId, items); else next.delete(projectId);
+      return next;
+    });
+  });
+  const remoteNavigation = useRemoteProjectNavigation(isVisible);
+  const [remoteTaskItems, setRemoteTaskItems] = React.useState<Map<string, PinnedItem[]>>(() => new Map());
+  const handleRemoteTaskItems = useEvent((projectId: string, items: PinnedItem[]) => {
+    setRemoteTaskItems((previous) => {
+      if (!items.length && !previous.has(projectId)) return previous;
+      const next = new Map(previous);
+      if (items.length) next.set(projectId, items); else next.delete(projectId);
+      return next;
+    });
+  });
+  const [remoteNavigationTargets, setRemoteNavigationTargets] = React.useState<Map<string, SessionNavigationTarget[]>>(new Map());
+  const handleRemoteNavigationTargets = useEvent((projectId: string, targets: SessionNavigationTarget[]) => {
+    setRemoteNavigationTargets((previous) => JSON.stringify(previous.get(projectId)) === JSON.stringify(targets) ? previous : new Map(previous).set(projectId, targets));
+  });
   const activeProjectId = useProjectsStore((state) => state.activeProjectId);
   const removeProject = useProjectsStore((state) => state.removeProject);
   const setActiveProjectIdOnly = useProjectsStore((state) => state.setActiveProjectIdOnly);
@@ -443,10 +529,16 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   // Defer the heavy sidebar memo/DOM commit so typing/send stay on the urgent
   // lane while a per-directory session wave lands. Without this, one project
   // with a large history still freezes input for a frame when the list commits.
-  const deferredGlobalActiveSessions =
+  const lateGlobalActiveSessions =
     React.useDeferredValue(globalActiveSessions);
+  const deferredGlobalActiveSessions = React.useMemo(
+    () => withoutRemovedRows(lateGlobalActiveSessions, globalActiveSessions),
+    [globalActiveSessions, lateGlobalActiveSessions],
+  );
   const archivedSessions = React.useDeferredValue(archivedSessionsRaw);
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
+  const selectedLocalSessionId = useSessionUIStore((state) => state.currentSessionId);
+  const hasRemoteSession = useSessionNavigationStore((state) => state.remoteSession !== null);
+  const currentSessionId = hasRemoteSession ? null : selectedLocalSessionId;
   const sessionFocus = useSessionFocusStore((state) => state.focus);
   const sessionSwitchIntent = React.useSyncExternalStore(
     subscribeSessionSwitchIntent,
@@ -456,6 +548,16 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const newSessionDraftOpen = useSessionUIStore((state) =>
     Boolean(state.newSessionDraft?.open),
   );
+  const draftProjectId = useSessionUIStore((state) =>
+    state.newSessionDraft?.open && !state.currentSessionId
+      ? state.newSessionDraft.selectedProjectId ?? null
+      : null,
+  );
+  const projectRevealTarget = React.useMemo(() =>
+    !mobileVariant && activeMainTab === 'chat' && draftProjectId && sessionSwitchIntent.sessionId === null
+      ? { projectId: draftProjectId, revision: sessionSwitchIntent.revision }
+      : null,
+  [mobileVariant, activeMainTab, draftProjectId, sessionSwitchIntent]);
   const setCurrentSession = useSessionUIStore(
     (state) => state.setCurrentSession,
   );
@@ -480,6 +582,12 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     typeof openNewSessionDraft
   >(
     (options) => {
+      const remote = remoteProjects.find((project) => project.id === (options?.selectedProjectId ?? useProjectsStore.getState().activeProjectId));
+      if (remote) {
+        void openRemoteProjectDraft(remote, mobileVariant).catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+        return;
+      }
+      useSessionNavigationStore.getState().clearRemoteSession();
       openNewSessionDraft(options);
       if (isVSCode) {
         window.dispatchEvent(
@@ -488,14 +596,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       }
     },
   );
-  const knownSessionDirectories = React.useMemo(
-    () =>
-      buildKnownSessionDirectories(projects, availableWorktreesByProject, {
-        includeWorktrees: !isVSCode,
-      }),
-    [availableWorktreesByProject, isVSCode, projects],
-  );
-
   const sessions = React.useMemo(() => {
     const liveById = new Map(
       liveSessions.map((session) => [session.id, session]),
@@ -515,17 +615,12 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       merged.push(session);
     });
 
-    return merged.filter((session) =>
-      isKnownActiveSessionDirectory(session, knownSessionDirectories, {
-        allowUnknownDirectory: !isVSCode,
-        allowEmptyDirectorySet: !isVSCode,
-      }),
-    );
+    return isVSCode ? filterVSCodeWorkspaceSessions(merged, projects) : merged;
   }, [
     deferredGlobalActiveSessions,
     isVSCode,
-    knownSessionDirectories,
     liveSessions,
+    projects,
   ]);
 
 
@@ -599,14 +694,13 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   }, []);
 
   const isDesktopShellRuntime = React.useMemo(() => isDesktopShell(), []);
-  const isDesktopWindowFullscreen = useDesktopWindowFullscreen();
   // Empty brand config hides the mark entirely. Desktop then keeps global search
   // next to the titlebar collapse control (web parity) and reserves no empty row.
   const hasSidebarBrand = useSidebarBrandStore(
     (state) => state.sidebarBrandName.trim().length > 0,
   );
 
-  const { isTablet } = useDeviceInfo();
+  const { isTablet, isDesktop } = useDeviceInfo();
   const alwaysShowSidebarActions = mobileVariant || isTablet;
 
   const {
@@ -682,38 +776,22 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     [projects, editingProjectDialogId],
   );
 
-  const handleSaveProjectEdit = React.useCallback(
-    (data: {
-      label: string;
-      icon: string | null;
-      color: string | null;
-      iconBackground: string | null;
-      defaultModel: string | null;
-    }) => {
-      if (!editingProjectDialogId) {
-        return;
-      }
-      updateProjectMeta(editingProjectDialogId, {
-        label: data.label,
-        icon: data.icon,
-        color: data.color,
-        iconBackground: data.iconBackground,
-        defaultModel: data.defaultModel ?? null,
-      });
-    },
-    [editingProjectDialogId, updateProjectMeta],
-  );
+  const handleSaveProjectEdit = useEvent((data: ProjectIdentitySaveData) => {
+    if (!editingProjectDialogId) return;
+    return updateProjectMeta(editingProjectDialogId, data);
+  });
 
   const openNewWorktreeDialog = React.useCallback(() => {
     setNewWorktreeDialogOpen(true);
   }, [setNewWorktreeDialogOpen]);
 
   const handleWorktreeCreated = React.useCallback(
-    (worktreePath: string, options?: { sessionId?: string }) => {
+    (worktreePath: string, options?: { sessionId?: string; remote?: boolean }) => {
       setActiveMainTab("chat");
       if (mobileVariant) {
         setSessionSwitcherOpen(false);
       }
+      if (options?.remote) return;
       if (options?.sessionId) {
         setCurrentSession(options.sessionId, worktreePath);
         return;
@@ -762,18 +840,19 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     setSettingsDialogOpen(true);
   }, [mobileVariant, setSessionSwitcherOpen, setSettingsDialogOpen]);
 
-  const handleNewTask = React.useCallback(() => {
+  const handleNewTask = useEvent(() => {
+    const remote = remoteProjects.find((project) => project.id === useProjectsStore.getState().activeProjectId);
+    if (remote) {
+      void openRemoteProjectDraft(remote, mobileVariant).catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    useSessionNavigationStore.getState().clearRemoteSession();
     setActiveMainTab("chat");
     openNewSessionDraft();
     if (mobileVariant) {
       setSessionSwitcherOpen(false);
     }
-  }, [
-    mobileVariant,
-    openNewSessionDraft,
-    setActiveMainTab,
-    setSessionSwitcherOpen,
-  ]);
+  });
 
   const handleOpenScheduledTasks = React.useCallback(() => {
     if (!mobileVariant) {
@@ -849,6 +928,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       projectId?: string | null,
       renderContext: SessionFocusScope = "project",
     ) => {
+      useSessionNavigationStore.getState().clearRemoteSession();
       const focus = {
         sessionId,
         scope: renderContext,
@@ -1076,28 +1156,11 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     const project = projects.find((entry) => entry.id === projectId);
     if (!project) return;
     void (async () => {
-      // Manual sync must re-discover worktrees first. The menu only knows the
-      // in-memory catalog; external `git worktree add` or OpenCode sessions in a
-      // new linked tree would otherwise never reach the session-index DB.
-      // Prefer this refresh's `result.worktrees` — `collectDirectoriesForProjectId`
-      // closes over a pre-await React snapshot of `availableWorktreesByProject`.
-      let worktrees: WorktreeMetadata[] = [];
-      if (!isVSCode) {
-        try {
-          const result = await forceRefreshProjectWorktreeCatalog({
-            id: project.id,
-            path: project.path,
-          });
-          worktrees = result.worktrees;
-        } catch (error) {
-          console.warn('[SessionSidebar] Worktree refresh before session sync failed:', error);
-          const projectPath = normalizePath(project.path);
-          worktrees = projectPath
-            ? (useSessionUIStore.getState().availableWorktreesByProject.get(projectPath) ?? [])
-            : [];
-        }
-      }
-      const directories = buildManualProjectSessionSyncDirectories(
+      const projectPath = normalizePath(project.path);
+      const worktrees = !isVSCode && projectPath
+        ? (useSessionUIStore.getState().availableWorktreesByProject.get(projectPath) ?? [])
+        : [];
+      const baseDirectories = buildManualProjectSessionSyncDirectories(
         project.path,
         worktrees,
         {
@@ -1106,6 +1169,14 @@ export const SessionSidebar = React.memo(function SessionSidebar({
           includeWorktrees: !isVSCode,
         },
       );
+      const directorySet = new Set(baseDirectories);
+      if (!isVSCode) {
+        for (const session of sessionOwnership.sessionsByProject.get(projectId) ?? []) {
+          const dir = normalizePath((session as Session & { directory?: string | null }).directory ?? null);
+          if (dir) directorySet.add(dir);
+        }
+      }
+      const directories = [...directorySet];
       if (directories.length === 0) return;
       await syncGlobalSessionsForDirectories(
         directories,
@@ -1263,6 +1334,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       .filter((project) => Boolean(project.normalizedPath)) as Array<{
         id: string;
         path: string;
+        paths?: string[];
         label?: string;
         normalizedPath: string;
         icon?: string;
@@ -1275,8 +1347,16 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       }>;
   }, [projects]);
 
+  const projectLabelsById = React.useMemo(
+    () => new Map(normalizedProjects.map((project) => [
+      project.id,
+      project.label?.trim() || formatDirectoryName(project.normalizedPath) || project.normalizedPath,
+    ])),
+    [normalizedProjects],
+  );
+
   const normalizedProjectPaths = React.useMemo(
-    () => normalizedProjects.map((project) => project.normalizedPath),
+    () => Array.from(new Set(normalizedProjects.map((project) => project.normalizedPath))),
     [normalizedProjects],
   );
 
@@ -1371,9 +1451,15 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     enabled: isVisible,
   });
 
-  const sessionOwnership = React.useMemo(
-    () => createSessionOwnershipIndex(sessions, normalizedProjects, availableWorktreesByProject, isVSCode, archivedSessions),
-    [archivedSessions, availableWorktreesByProject, isVSCode, normalizedProjects, sessions],
+  const sessionOwnership = useSessionOwnershipIndex(
+    sessions, normalizedProjects, availableWorktreesByProject, isVSCode, archivedSessions,
+  );
+
+  // Pinned and task rows are not bucketed by the ownership index, so scope them
+  // here: sessions no registered project, worktree or workspace member owns stay out.
+  const ownedSessions = React.useMemo(
+    () => isVSCode ? sessions : filterOwnedSessions(sessions, sessionOwnership, normalizedProjects.length > 0),
+    [isVSCode, normalizedProjects.length, sessionOwnership, sessions],
   );
 
   const { getSessionsForProject, getArchivedSessionsForProject } = useProjectSessionLists({
@@ -1559,45 +1645,33 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     if (isVSCode) {
       return [];
     }
-    return derivePinnedSessions(sessions, pinnedSessionIds, sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]);
-  }, [isVSCode, pinnedSessionIds, sessions, sessionOrderByScope]);
+    return derivePinnedSessions(ownedSessions, pinnedSessionIds, sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]);
+  }, [isVSCode, pinnedSessionIds, ownedSessions, sessionOrderByScope]);
 
   const handlePinnedSessionsReordered = useEvent((activeSessionId: string, overSessionId: string) => {
     if (editingId) return;
     void reorderSessions(
       PINNED_SESSION_ORDER_SCOPE,
-      pinnedSessions.map((session) => session.id),
+      pinnedItems.map((item) => item.node.session.id),
       activeSessionId,
       overSessionId,
       {},
     ).catch(() => toast.error(t('sessions.order.saveFailed')));
   });
 
-  // Top in-progress group mirrors mobile home: non-pinned, non-archived
-  // busy/retry or top-level-unread rows. VS Code has no global pinned group
-  // but still lifts these rows. Search hides the whole top section.
-  const inProgressSessions = React.useMemo(() => {
-    if (hasSessionSearchQuery) return [];
-    return listInProgressHomeSessions(
-      sessions,
-      pinnedSessionIds,
-      runningSessionIds,
-      unseenBySession,
-    );
-  }, [hasSessionSearchQuery, pinnedSessionIds, runningSessionIds, sessions, unseenBySession]);
-
-  const { pinnedItems, inProgressItems } = React.useMemo(() => {
+  const localPinnedItems = React.useMemo(() => {
     const toItem = (session: Session) => {
       const existing = sessionSidebarMetaById.get(session.id);
       const sessionDirectory = normalizePath(
         (session as Session & { directory?: string | null }).directory ?? null,
       );
+      const resolvedSessionWorktree = worktreeMetadata.get(session.id) ?? sessionWorktreeToMetadata(session);
       // Pinned rows stay flat — leaf node only. Subagents of pinned parents stay
       // hidden (not under the pin, not re-surfaced as project roots).
       const node: SessionNode = {
         session,
         children: [],
-        worktree: worktreeMetadata.get(session.id) ?? null,
+        worktree: resolvedSessionWorktree,
       };
       if (
         hasSessionSearchQuery
@@ -1615,7 +1689,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       const secondaryMeta = resolveTopSectionSecondaryMeta({
         projectLabel,
         owner,
-        sessionWorktree: worktreeMetadata.get(session.id) ?? null,
+        sessionWorktree: resolvedSessionWorktree,
         worktrees: project
           ? (availableWorktreesByProject.get(project.normalizedPath) ?? [])
           : [],
@@ -1634,24 +1708,18 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       };
     };
 
-    const toItems = (source: Session[]) =>
-      source
-        .map(toItem)
-        .filter(
-          (item): item is NonNullable<ReturnType<typeof toItem>> => item !== null,
-        );
-
-    return {
-      // VS Code still renders no global pinned group.
-      pinnedItems: isVSCode ? [] : toItems(pinnedSessions),
-      inProgressItems: toItems(inProgressSessions),
-    };
+    // VS Code still renders no global pinned group.
+    if (isVSCode) return [];
+    return pinnedSessions
+      .map(toItem)
+      .filter(
+        (item): item is NonNullable<ReturnType<typeof toItem>> => item !== null,
+      );
   }, [
     availableWorktreesByProject,
     filterSessionNodesForSearch,
     gitRepoStatus,
     hasSessionSearchQuery,
-    inProgressSessions,
     isVSCode,
     normalizedSessionSearchQuery,
     pinnedSessions,
@@ -1662,12 +1730,317 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     worktreeMetadata,
   ]);
 
-  const sectionsForSidebarRender = React.useMemo(() => {
-    return sectionsForRender.map((section) => ({
-      ...section,
-      groups: section.groups.filter((group) => !group.isArchivedBucket),
-    }));
-  }, [sectionsForRender]);
+  const remoteTopItems = React.useMemo(
+    () => remoteProjects.flatMap((project) => remoteActivityItems.get(project.id) ?? []),
+    [remoteProjects, remoteActivityItems]);
+  // Task-view rows published by the remote projects' feeds (pinned ones included).
+  const remoteTaskList = React.useMemo(
+    () => remoteProjects.flatMap((project) => remoteTaskItems.get(project.id) ?? []),
+    [remoteProjects, remoteTaskItems]);
+  const remoteTaskState = React.useMemo(() => {
+    const running = new Set<string>();
+    const unseen: Record<string, number> = {};
+    const sessions: Session[] = [];
+    const itemById = new Map<string, PinnedItem>();
+    for (const item of remoteTaskList) {
+      const id = item.node.session.id;
+      itemById.set(id, item);
+      if (item.pinned) continue;
+      sessions.push(item.node.session);
+      if (item.remoteStatus?.running) running.add(id);
+      if (item.remoteStatus?.unread) unseen[id] = item.remoteStatus.unread;
+    }
+    return { running, unseen, sessions, itemById };
+  }, [remoteTaskList]);
+  const pinnedItems = React.useMemo(
+    () => {
+      const remotePinned = new Map<string, PinnedItem>();
+      for (const item of [...remoteTopItems, ...remoteTaskList]) {
+        if (item.pinned && !remotePinned.has(item.node.session.id)) remotePinned.set(item.node.session.id, item);
+      }
+      return rankByManualOrder([...localPinnedItems, ...remotePinned.values()],
+        (item) => item.node.session.id, sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]);
+    },
+    [localPinnedItems, remoteTaskList, remoteTopItems, sessionOrderByScope]);
+
+  // Task view is a desktop/web surface (local and remote projects). Search keeps the
+  // project tree, which is what the search filter operates on.
+  const taskViewAvailable = !mobileVariant && !isVSCode && !hideDirectoryControls && !showOnlyMainWorkspace;
+  const taskViewActive = taskViewAvailable && sidebarView === "tasks" && !hasSessionSearchQuery;
+
+  const runStartTimes = useRunStartTimes(runningSessionIds, isVisible && taskViewAvailable);
+
+  // Dragging rows in the active list only reorders them in memory. The order
+  // holds until a moved row's state changes, then the normal ranking returns.
+  const taskRunningSessionIds = React.useMemo(
+    () => remoteTaskState.running.size ? new Set([...runningSessionIds, ...remoteTaskState.running]) : runningSessionIds,
+    [remoteTaskState.running, runningSessionIds]);
+  const taskUnseenBySession = React.useMemo(
+    () => Object.keys(remoteTaskState.unseen).length ? { ...unseenBySession, ...remoteTaskState.unseen } : unseenBySession,
+    [remoteTaskState.unseen, unseenBySession]);
+  const [taskTransientOrder, setTaskTransientOrder] = React.useState<TransientOrder>(EMPTY_TRANSIENT_ORDER);
+  const rankedTaskBuckets = React.useMemo(
+    () => taskViewActive
+      ? deriveTaskBuckets({
+          sessions: ownedSessions,
+          pinnedSessionIds,
+          settledSessionIds,
+          indexedSessionIds: taskIndexMembership?.indexedIds ?? null,
+          settledAtBySessionId: taskIndexMembership?.settledAtById,
+          runningSessionIds: taskRunningSessionIds,
+          pendingRequestSessionIds,
+          unseenBySession: taskUnseenBySession,
+          remoteSessions: remoteTaskState.sessions,
+        })
+      : null,
+    [pendingRequestSessionIds, pinnedSessionIds, remoteTaskState.sessions, ownedSessions, settledSessionIds, taskIndexMembership, taskRunningSessionIds, taskUnseenBySession, taskViewActive],
+  );
+  // Archived-shelf rows offer "move back"; project-view archives count as shelf rows too.
+  const rowSettledSessionIds = React.useMemo(() => {
+    const archived = rankedTaskBuckets?.settled.filter((session) => !settledSessionIds.has(session.id));
+    return archived?.length ? new Set([...settledSessionIds, ...archived.map((session) => session.id)]) : settledSessionIds;
+  }, [rankedTaskBuckets, settledSessionIds]);
+  const readTaskRowState = useEvent((session: Session): TransientRowState => ({
+    activityAt: getSessionActivityUpdatedAt(session),
+    running: taskRunningSessionIds.has(session.id),
+    attention: taskNeedsAttention(session.id, pendingRequestSessionIds, taskUnseenBySession),
+  }));
+  const taskBuckets = React.useMemo(() => {
+    if (!rankedTaskBuckets) return null;
+    const active = applyTransientOrder(
+      rankedTaskBuckets.active,
+      (session) => session.id,
+      readTaskRowState,
+      taskTransientOrder,
+    );
+    return active === rankedTaskBuckets.active ? rankedTaskBuckets : { ...rankedTaskBuckets, active: active as Session[] };
+  }, [rankedTaskBuckets, readTaskRowState, taskTransientOrder]);
+  const handleTaskSessionsReordered = useEvent((activeSessionId: string, overSessionId: string) => {
+    if (editingId || !taskBuckets) return;
+    const sessionsById = new Map(taskBuckets.active.map((session) => [session.id, session]));
+    const next = moveInTransientOrder(
+      taskBuckets.active.map((session) => session.id),
+      activeSessionId,
+      overSessionId,
+      (id) => {
+        const session = sessionsById.get(id);
+        return session ? readTaskRowState(session) : undefined;
+      },
+    );
+    if (next) setTaskTransientOrder(next);
+  });
+
+  const handleTaskArchiveSuccess = useEvent((
+    sessionId: string,
+    preferredId: string | null,
+    intent: ReturnType<typeof getSessionSwitchIntent>,
+  ) => {
+    if (!taskViewActive || activeMainTab !== "chat" || currentSessionId !== sessionId || getSessionSwitchIntent() !== intent) return;
+    const remaining = [...pinnedSessions, ...(taskBuckets?.active ?? [])].filter((session) => session.id !== sessionId);
+    const next = remaining.find((session) => session.id === preferredId) ?? remaining[0];
+    if (!next) {
+      cancelPendingSidebarVisualSelection();
+      syncSidebarVisualSelection(null);
+      openNewSessionDraft();
+      return;
+    }
+    const owner = sessionOwnership.bySessionId.get(next.id);
+    handleSessionSelect(
+      next.id,
+      owner?.scopeDirectory ?? normalizePath(next.directory ?? null),
+      owner?.projectId ?? null,
+      pinnedSessionIds.has(next.id) ? "pinned" : "project",
+    );
+  });
+  const handleSetTaskSessionSettled = useEvent((sessionId: string, nextSettled: boolean) => {
+    if (!nextSettled && rankedTaskBuckets?.settled.some((session) => session.id === sessionId && session.time?.archived)) {
+      void unarchiveSession(sessionId);
+      return;
+    }
+    if (!nextSettled || !taskViewActive || currentSessionId !== sessionId) {
+      setSessionSettled(sessionId, nextSettled);
+      return;
+    }
+    const ordered = [...pinnedSessions, ...(taskBuckets?.active ?? [])];
+    const index = ordered.findIndex((session) => session.id === sessionId);
+    const next = ordered[index + 1] ?? ordered[index - 1];
+    const intent = getSessionSwitchIntent();
+    setSessionSettled(sessionId, true, {
+      onSuccess: () => handleTaskArchiveSuccess(sessionId, next?.id ?? null, intent),
+    });
+  });
+  const rowSetSessionSettled = taskViewAvailable ? handleSetTaskSessionSettled : undefined;
+
+  const taskItems = React.useMemo(() => {
+    if (!taskBuckets) return null;
+    const unassignedLabel = t("sessions.sidebar.task.unassigned");
+    // Cards depend only on a project's icon identity, not on the whole entry,
+    // so a rename or reorder elsewhere keeps the previous mark (and its rows).
+    const projectMarkCache = projectMarkCacheRef.current;
+    const projectPathById = new Map(sortedProjects.map((project) => [project.id, project.normalizedPath]));
+    const projectMarkById = new Map<string, TaskProjectMark>();
+    for (const project of sortedProjects) {
+      const known = projectMarkCache.get(project.id);
+      const isMultiPath = isMultiPathWorkspace(project);
+      const mark = known
+        && known.icon === project.icon
+        && known.color === project.color
+        && known.isMultiPath === isMultiPath
+        && known.iconImage?.mime === project.iconImage?.mime
+        && known.iconImage?.updatedAt === project.iconImage?.updatedAt
+        && known.iconImage?.source === project.iconImage?.source
+        ? known
+        : { id: project.id, icon: project.icon, color: project.color, iconImage: project.iconImage, isMultiPath };
+      projectMarkCache.set(project.id, mark);
+      projectMarkById.set(project.id, mark);
+    }
+    const previous = taskItemCacheRef.current;
+    const next = new Map<string, TaskItemCacheEntry>();
+    const toTaskItem = (card: boolean) => (session: Session): PinnedItem => {
+      const remoteItem = remoteTaskState.itemById.get(session.id);
+      if (remoteItem) return remoteItem;
+      const owner = sessionOwnership.bySessionId.get(session.id);
+      const existing = sessionSidebarMetaById.get(session.id);
+      const projectId = owner?.projectId ?? existing?.projectId ?? null;
+      const groupDirectory =
+        owner?.scopeDirectory
+        ?? existing?.groupDirectory
+        ?? normalizePath((session as Session & { directory?: string | null }).directory ?? null);
+      const project = projectId ? projectMarkById.get(projectId) ?? null : null;
+      const projectLabel = (projectId && projectLabelsById.get(projectId)) || unassignedLabel;
+      const projectPath = owner ? projectPathById.get(owner.projectId) ?? null : null;
+      const projectGit = projectPath ? gitRepoStatus.get(projectPath) : undefined;
+      const sessionWorktree = existing?.node.worktree
+        ?? worktreeMetadata.get(session.id)
+        ?? sessionWorktreeToMetadata(session);
+      const rawBranch = formatWorktreeFooterLabel(sessionWorktree)
+        ?? existing?.secondaryMeta?.branchLabel
+        ?? (owner ? projectRootBranches.get(owner.projectId) : null)
+        ?? projectGit?.branch
+        ?? null;
+      const trimmedBranch = rawBranch?.trim() || null;
+      const branchLabel = trimmedBranch && trimmedBranch !== "HEAD" && trimmedBranch !== projectLabel ? trimmedBranch : null;
+      // Same third line in every state so rows never change height: a real
+      // branch, a placeholder while git resolves, or the path for non-repos.
+      const branchState: "loading" | "no-git" | null = branchLabel
+        ? null
+        : !projectPath || projectGit?.isGitRepo === false
+          ? "no-git"
+          : "loading";
+      const pathLabel = branchState === "no-git" && projectPath
+        ? formatPathForDisplay(projectPath, homeDirectory)
+        : null;
+      const worktree = sessionWorktree;
+      const runStartedAt = card ? runStartTimes.get(session.id) ?? null : null;
+      const cached = previous.get(session.id);
+      if (
+        cached
+        && cached.session === session
+        && cached.card === card
+        && cached.projectId === projectId
+        && cached.groupDirectory === groupDirectory
+        && cached.projectLabel === projectLabel
+        && cached.branchLabel === branchLabel
+        && cached.branchState === branchState
+        && cached.pathLabel === pathLabel
+        && cached.worktree === worktree
+        && cached.project === project
+        && cached.runStartedAt === runStartedAt
+      ) {
+        next.set(session.id, cached);
+        return cached.item;
+      }
+      const item: PinnedItem = {
+        node: { session, children: [], worktree },
+        projectId,
+        groupDirectory,
+        secondaryMeta: { projectLabel, branchLabel, branchState, pathLabel, card, slim: !card, project, runStartedAt },
+      };
+      next.set(session.id, { session, card, projectId, groupDirectory, projectLabel, branchLabel, branchState, pathLabel, worktree, project, runStartedAt, item });
+      return item;
+    };
+    // The Settled shelf can hold hundreds of sessions: build only the rows it
+    // is currently showing and report the full count separately.
+    const settledVisible = taskShelves.settledOpen
+      ? taskBuckets.settled.slice(0, taskShelves.settledLimit)
+      : [];
+    const result = {
+      pinned: pinnedSessions.map(toTaskItem(true)),
+      active: taskBuckets.active.map(toTaskItem(true)),
+      settled: settledVisible.map(toTaskItem(false)),
+      settledTotal: taskBuckets.settled.length,
+    };
+    taskItemCacheRef.current = next;
+    return result;
+  }, [gitRepoStatus, homeDirectory, pinnedSessions, projectLabelsById, projectRootBranches, remoteTaskState.itemById, runStartTimes, sessionOwnership, sessionSidebarMetaById, sortedProjects, t, taskBuckets, taskShelves.settledLimit, taskShelves.settledOpen, worktreeMetadata]);
+
+  // Task cards span many projects, but useProjectRepoStatus only fetches git
+  // for the active one. Request status on demand for rows still showing the
+  // branch placeholder; ensureStatus dedups in-flight and fresh fetches.
+  const { git: gitApi } = useRuntimeAPIs();
+  const ensureGitStatus = useGitStore((state) => state.ensureStatus);
+  const activeCheckoutDirectory = currentSessionId
+    ? normalizePath(liveSessionById.get(currentSessionId)?.directory
+      ?? sessionSidebarMetaById.get(currentSessionId)?.node.session.directory ?? null)
+    : null;
+  const activeProjectRoot = currentSessionId ? sessionOwnership.bySessionId.get(currentSessionId)?.projectRoot : null;
+  React.useEffect(() => {
+    if (!isVisible || isVSCode || !gitApi || !activeProjectRoot || !activeCheckoutDirectory
+      || activeCheckoutDirectory === activeProjectRoot) return;
+    void ensureGitStatus(activeCheckoutDirectory, gitApi);
+  }, [activeCheckoutDirectory, activeProjectRoot, ensureGitStatus, gitApi, isVSCode, isVisible]);
+  const loadingBranchProjectPaths = React.useMemo(() => {
+    if (!taskItems) return EMPTY_PATH_LIST;
+    const pathById = new Map(sortedProjects.map((project) => [project.id, project.normalizedPath]));
+    const paths = new Set<string>();
+    for (const list of [taskItems.pinned, taskItems.active, taskItems.settled]) {
+      for (const item of list) {
+        if (item.secondaryMeta?.branchState !== "loading" || !item.projectId) continue;
+        const path = pathById.get(item.projectId);
+        if (path) paths.add(path);
+      }
+    }
+    return paths.size ? [...paths].sort() : EMPTY_PATH_LIST;
+  }, [sortedProjects, taskItems]);
+  const loadingBranchProjectKey = loadingBranchProjectPaths.join("\0");
+  React.useEffect(() => {
+    if (!isVisible || !taskViewActive || !gitApi) return;
+    for (const path of loadingBranchProjectPaths) void ensureGitStatus(path, gitApi);
+    // Key-based: re-run only when the set of loading projects changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ensureGitStatus, gitApi, isVisible, loadingBranchProjectKey, taskViewActive]);
+
+  // The pinned section renders the same card rows as the task list; remote
+  // rows and the manual pinned order are kept as they are.
+  const pinnedSectionItems = React.useMemo(() => {
+    if (!taskItems) return pinnedItems;
+    const cardBySessionId = new Map(taskItems.pinned.map((item) => [item.node.session.id, item]));
+    return pinnedItems.map((item) => cardBySessionId.get(item.node.session.id) ?? item);
+  }, [pinnedItems, taskItems]);
+
+  const taskNavigationTargets = React.useMemo<SessionNavigationTarget[]>(() => {
+    if (!taskBuckets || !taskItems) return [];
+    const itemBySessionId = new Map(
+      [...taskItems.active, ...taskItems.settled].map((item) => [item.node.session.id, item]),
+    );
+    return listVisibleTaskSessions(taskBuckets, taskShelves).flatMap((session, visibleIndex) => {
+      const item = itemBySessionId.get(session.id);
+      if (!item) return [];
+      return [{
+        scope: "project" as const,
+        sessionId: session.id,
+        projectId: item.projectId,
+        directory:
+          normalizePath(resolveGlobalSessionDirectory(session)) ?? item.groupDirectory ?? null,
+        visibleIndex,
+      }];
+    });
+  }, [taskBuckets, taskItems, taskShelves]);
+
+  const sectionsForSidebarRender = React.useMemo(
+    () => sectionsForRender.map(withoutArchivedBucket),
+    [sectionsForRender],
+  );
 
   const navigationProjectSections = React.useMemo(() => {
     const sourceSections = hasSessionSearchQuery
@@ -1735,9 +2108,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     if (hasSessionSearchQuery) {
       return [];
     }
-    // Pinned rows first, then the unlabeled in-progress rows; both live in the
-    // top `pinned` scope (VS Code included — its pinned list is simply empty).
-    return [...pinnedItems, ...inProgressItems].map((item, visibleIndex) => {
+    // Desktop top section renders pinned rows only (no in-progress lift).
+    return pinnedItems.map((item, visibleIndex) => {
       const session = item.node.session;
       return {
         scope: "pinned",
@@ -1750,7 +2122,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
         visibleIndex,
       };
     });
-  }, [hasSessionSearchQuery, inProgressItems, pinnedItems]);
+  }, [hasSessionSearchQuery, pinnedItems]);
 
   const [visiblePinnedShortcutSessionIds, setVisiblePinnedShortcutSessionIds] =
     React.useState<readonly string[] | null>(null);
@@ -1778,23 +2150,70 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     );
   }, [pinnedNavigationTargets, visiblePinnedShortcutSessionIds]);
 
+  const sidebarNavigationTargets = React.useMemo(() => (
+    !isVisible && lastVisibleSidebarNavigationRef.current
+      ? lastVisibleSidebarNavigationRef.current
+      : {
+          pinned: visiblePinnedNavigationTargets,
+          // Mod+1…9 and next/previous session follow the layout on screen,
+          // remote projects included in their project order.
+          project: taskViewActive
+            ? taskNavigationTargets
+            : allProjects.flatMap((project) => project.hostId ? remoteNavigationTargets.get(project.id) ?? [] : visibleProjectNavigationTargets.filter((target) => target.projectId === project.id)),
+        }
+  ), [allProjects, isVisible, remoteNavigationTargets, taskNavigationTargets, taskViewActive, visiblePinnedNavigationTargets, visibleProjectNavigationTargets]);
+
+  React.useLayoutEffect(() => {
+    if (isVisible) lastVisibleSidebarNavigationRef.current = sidebarNavigationTargets;
+  }, [isVisible, sidebarNavigationTargets]);
+
   const numberedSidebarSessionTargets = React.useMemo(
     () =>
       mobileVariant
         ? []
         : buildSidebarNumberedSessionTargets({
-            pinnedTargets: visiblePinnedNavigationTargets,
-            projectTargets: visibleProjectNavigationTargets,
+            pinnedTargets: sidebarNavigationTargets.pinned,
+            projectTargets: sidebarNavigationTargets.project,
           }),
-    [
-      mobileVariant,
-      visiblePinnedNavigationTargets,
-      visibleProjectNavigationTargets,
-    ],
+    [mobileVariant, sidebarNavigationTargets],
+  );
+
+  const activateRemoteNavigationTarget = useEvent((target: SessionNavigationTarget): boolean => {
+    const remote = remoteProjects.find((project) => project.id === target.projectId);
+    if (!remote || !remoteNavigation.registry) return false;
+    const activityItem = [...(remoteActivityItems.get(remote.id) ?? []), ...(remoteTaskItems.get(remote.id) ?? [])].find((item) => item.identity === target.sessionId);
+    openRemoteProjectSession(remote, remoteNavigation.registry, activityItem?.remoteSessionId ?? target.sessionId, target.directory ?? remote.path, mobileVariant);
+    return true;
+  });
+
+  // The open remote session's row: pinned rows carry a Hub-side identity key,
+  // tree rows the raw id. Prefer the surface the user last focused.
+  const resolveRemoteNavigationCurrent = useEvent((): SessionNavigationTarget | null => {
+    const selected = useSessionNavigationStore.getState().remoteSession;
+    if (!selected?.sessionId) return null;
+    const matches = [...sidebarNavigationTargets.pinned, ...sidebarNavigationTargets.project].filter((target) => {
+      if (target.projectId !== selected.projectId) return false;
+      const items = [...(remoteActivityItems.get(selected.projectId) ?? []), ...(remoteTaskItems.get(selected.projectId) ?? [])];
+      // Task-view rows, like pinned rows, are keyed by the Hub-side identity.
+      const byIdentity = () => items.some((item) => item.identity === target.sessionId && item.remoteSessionId === selected.sessionId);
+      if (target.scope !== 'pinned') return target.sessionId === selected.sessionId || (taskViewActive && byIdentity());
+      return byIdentity();
+    });
+    const focus = useSessionFocusStore.getState().focus;
+    return matches.find((target) => focus?.scope === target.scope && focus.sessionId === target.sessionId) ?? matches[0] ?? null;
+  });
+
+  React.useLayoutEffect(
+    () => publishRemoteSessionNavigationBridge({
+      activate: activateRemoteNavigationTarget,
+      current: resolveRemoteNavigationCurrent,
+    }),
+    [activateRemoteNavigationTarget, resolveRemoteNavigationCurrent],
   );
 
   const handleNumberedSidebarSessionActivate = React.useCallback(
     (target: SessionNavigationTarget) => {
+      if (activateRemoteNavigationTarget(target)) return;
       setActiveMainTab("chat");
       setSessionSwitcherOpen(false);
       if (target.scope === "project" && target.projectId) {
@@ -1808,6 +2227,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       );
     },
     [
+      activateRemoteNavigationTarget,
       handleSessionSelect,
       setActiveMainTab,
       setActiveProjectIdOnly,
@@ -1845,31 +2265,25 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     return result;
   }, [numberedSidebarSessionTargets]);
 
-  const pinnedFocusIdentities = React.useMemo<SessionFocusIdentity[]>(() => {
-    if (!currentSessionId || hasSessionSearchQuery) {
-      return [];
-    }
+  const [shortcutNumberStore] = React.useState(() => createSidebarShortcutNumberStore(sidebarShortcutNumberByFocusKey));
+  React.useLayoutEffect(() => {
+    shortcutNumberStore.setState({ numbers: sidebarShortcutNumberByFocusKey });
+  }, [shortcutNumberStore, sidebarShortcutNumberByFocusKey]);
 
-    const identities: SessionFocusIdentity[] = [];
-    const visit = (node: SessionNode, projectId: string | null): void => {
-      if (node.session.id === currentSessionId) {
-        identities.push({
-          scope: "pinned",
-          sessionId: currentSessionId,
-          projectId,
-        });
-        return;
-      }
-      node.children.forEach((child) => visit(child, projectId));
-    };
-    pinnedItems.forEach((item) => visit(item.node, item.projectId));
-    inProgressItems.forEach((item) => visit(item.node, item.projectId));
-    return identities;
-  }, [currentSessionId, hasSessionSearchQuery, inProgressItems, pinnedItems]);
+  const pinnedFocusIdentities = React.useMemo<SessionFocusIdentity[]>(() => {
+    if (!currentSessionId) return [];
+    return pinnedNavigationTargets
+      .filter((target) => target.sessionId === currentSessionId)
+      .map(({ scope, sessionId, projectId }) => ({ scope, sessionId, projectId }));
+  }, [currentSessionId, pinnedNavigationTargets]);
 
   const projectFocusIdentities = React.useMemo<SessionFocusIdentity[]>(() => {
     if (!currentSessionId) {
       return [];
+    }
+    if (taskViewActive) {
+      const task = taskNavigationTargets.find((target) => target.sessionId === currentSessionId);
+      return task ? [{ scope: task.scope, sessionId: task.sessionId, projectId: task.projectId }] : [];
     }
     const identities: SessionFocusIdentity[] = [];
     const visit = (node: SessionNode, projectId: string): void => {
@@ -1889,19 +2303,19 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       });
     });
     return identities;
-  }, [currentSessionId, projectSections]);
+  }, [currentSessionId, projectSections, taskNavigationTargets, taskViewActive]);
 
   React.useLayoutEffect(
     () =>
       publishSessionNavigationSnapshot({
-        pinned: visiblePinnedNavigationTargets,
-        project: visibleProjectNavigationTargets,
+        pinned: sidebarNavigationTargets.pinned,
+        project: sidebarNavigationTargets.project,
       }),
-    [visiblePinnedNavigationTargets, visibleProjectNavigationTargets],
+    [sidebarNavigationTargets],
   );
 
   React.useLayoutEffect(() => {
-    if (isProjectSessionsSyncing) {
+    if (!isVisible || (!taskViewActive && isProjectSessionsSyncing)) {
       return;
     }
 
@@ -1913,20 +2327,24 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       fallbackProjectId: currentSessionId
         ? (sessionSidebarMetaById.get(currentSessionId)?.projectId ?? null)
         : null,
+      preferPinnedWithoutProject: taskViewActive,
     });
     syncSidebarVisualSelection(reconciledFocus);
   }, [
     currentSessionId,
+    isVisible,
     isProjectSessionsSyncing,
     projectFocusIdentities,
     pinnedFocusIdentities,
     sessionFocus,
     sessionSidebarMetaById,
+    taskViewActive,
   ]);
 
   // Deep links announce focus with projectId=null; resolve among already-loaded
   // navigation targets only (never invent unloaded sessions).
   const focusedProjectTarget = React.useMemo(() => {
+    if (taskViewActive) return null;
     const metaProjectId = sessionFocus?.sessionId
       ? (sessionSidebarMetaById.get(sessionFocus.sessionId)?.projectId ?? null)
       : null;
@@ -1935,7 +2353,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       projectNavigationTargets,
       metaProjectId,
     );
-  }, [projectNavigationTargets, sessionFocus, sessionSidebarMetaById]);
+  }, [projectNavigationTargets, sessionFocus, sessionSidebarMetaById, taskViewActive]);
 
   const revealedSessionSwitchRevisionRef = React.useRef<number | null>(null);
   const revealedForCurrentSessionRef = React.useRef<string | null>(null);
@@ -1953,7 +2371,13 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   // fetch more sessions from the server. Unloaded ids produce no target and
   // are ignored.
   React.useLayoutEffect(() => {
-    if (!focusedProjectTarget?.projectId) {
+    // A task-view visit ends the current reveal cycle without touching the router.
+    if (taskViewActive) {
+      revealedSessionSwitchRevisionRef.current = null;
+      revealedForCurrentSessionRef.current = null;
+      return;
+    }
+    if (!isVisible || !focusedProjectTarget?.projectId) {
       return;
     }
     const sessionId = focusedProjectTarget.sessionId;
@@ -2018,7 +2442,9 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   }, [
     currentSessionId,
     focusedProjectTarget,
+    isVisible,
     sessionSwitchIntent,
+    taskViewActive,
   ]);
 
   const renderSessionNode = useStableRenderCallback(
@@ -2044,6 +2470,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
         archivedBucket={archivedBucket}
         currentSessionId={currentSessionId}
         pinnedSessionIds={pinnedSessionIds}
+        settledSessionIds={rowSettledSessionIds}
+        setSessionSettled={rowSetSessionSettled}
         expandedParents={expandedParents}
         hasSessionSearchQuery={hasSessionSearchQuery}
         normalizedSessionSearchQuery={normalizedSessionSearchQuery}
@@ -2086,15 +2514,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
         nodeStructureKey={renderExtras?.nodeStructureKey ?? ""}
         childRenderExtrasFor={renderExtras?.childRenderExtrasFor}
         liveSessionById={liveSessionById}
-        shortcutNumber={
-          sidebarShortcutNumberByFocusKey.get(
-            getSessionFocusKey({
-              scope: renderContext,
-              sessionId: node.session.id,
-              projectId: projectId ?? null,
-            }) ?? "",
-          ) ?? null
-        }
       />
     ),
   );
@@ -2138,6 +2557,13 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     toggleCollapsedGroup(key);
   });
 
+  // Primitives, not the target object: navigation targets are rebuilt whenever
+  // any loaded session changes, and a new object with the same row would
+  // otherwise re-render every project section.
+  const focusedTargetGroupKey = focusedProjectTarget?.groupKey ?? null;
+  const focusedTargetSessionId = focusedProjectTarget?.sessionId ?? null;
+  const focusedTargetVisibleIndex = focusedProjectTarget?.visibleIndex ?? null;
+
   const renderGroupSessions = React.useMemo(
     () => (
       group: SessionGroup,
@@ -2159,6 +2585,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
           ),
         )}
         projectId={projectId}
+        projectLabel={projectId ? projectLabelsById.get(projectId) ?? null : null}
         hideGroupLabel={hideGroupLabel}
         compactBodyPadding={compactBodyPadding}
         hasSessionSearchQuery={hasSessionSearchQuery}
@@ -2197,13 +2624,13 @@ export const SessionSidebar = React.memo(function SessionSidebar({
         onReorderSessions={handleGroupReorder}
         currentSessionId={currentSessionId}
         shortcutTargetSessionId={
-          focusedProjectTarget?.groupKey === groupKey
-            ? focusedProjectTarget.sessionId
+          focusedTargetGroupKey === groupKey
+            ? focusedTargetSessionId
             : null
         }
         shortcutTargetVisibleIndex={
-          focusedProjectTarget?.groupKey === groupKey
-            ? (focusedProjectTarget.visibleIndex ?? null)
+          focusedTargetGroupKey === groupKey
+            ? focusedTargetVisibleIndex
             : null
         }
         editingId={editingId}
@@ -2220,6 +2647,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       hasSessionSearchQuery,
       normalizedSessionSearchQuery,
       groupSearchDataByGroup,
+      projectLabelsById,
       archivedLoadingDirectories,
       collectDirectoriesForProjectId,
       visibleSessionCountByGroup,
@@ -2250,7 +2678,9 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       sessionOrderActivityByScope,
       handleGroupReorder,
       currentSessionId,
-      focusedProjectTarget,
+      focusedTargetGroupKey,
+      focusedTargetSessionId,
+      focusedTargetVisibleIndex,
       editingId,
       editTitle,
       openSidebarMenuKey,
@@ -2260,6 +2690,59 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     ],
   );
 
+  const taskHeaderActions = taskViewActive ? (
+    <Button
+      variant="ghost"
+      size="xs"
+      className="-mr-0.5 size-6 p-0 text-muted-foreground"
+      aria-label={t("sessions.sidebar.header.actions.addProject")}
+      title={t("sessions.sidebar.header.actions.addProject")}
+      onClick={sessionEvents.requestDirectoryDialog}
+    >
+      <Icon name="add" className="size-4" />
+    </Button>
+  ) : null;
+  const sidebarViewSwitch = taskViewAvailable ? (
+    <SidebarViewSwitch
+      value={sidebarView}
+      onChange={handleSidebarViewChange}
+    />
+  ) : undefined;
+  const renderTaskRow = (item: PinnedItem): React.ReactNode =>
+    item.content
+      ? <React.Fragment key={item.identity ?? item.node.session.id}>{item.content}</React.Fragment>
+      : renderSessionNode(
+          item.node,
+          0,
+          item.groupDirectory,
+          item.projectId,
+          false,
+          item.secondaryMeta,
+          "project",
+        );
+  const taskContent = taskViewActive && taskItems ? (
+    <SidebarTaskList
+      items={taskItems}
+      renderTaskRow={renderTaskRow}
+      onSessionsReordered={handleTaskSessionsReordered}
+    />
+  ) : undefined;
+  const taskFooter = taskViewActive && taskItems ? (
+    <SidebarSettledShelf
+      items={taskItems}
+      open={taskShelves.settledOpen}
+      onToggle={() => setTaskShelves((shelves) => ({
+        ...shelves,
+        settledOpen: !shelves.settledOpen,
+        settledLimit: SETTLED_SHELF_PAGE_SIZE,
+      }))}
+      onShowMore={() => setTaskShelves((shelves) => ({
+        ...shelves,
+        settledLimit: shelves.settledLimit + SETTLED_SHELF_PAGE_SIZE,
+      }))}
+      renderTaskRow={renderTaskRow}
+    />
+  ) : undefined;
   const projectHeaderActions = !hideDirectoryControls ? (
     <div className="flex items-center gap-1">
       <SidebarDisplayModeMenu
@@ -2269,7 +2752,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       <Button
         variant="ghost"
         size="xs"
-        className="size-6 p-0 text-muted-foreground"
+        className="-mr-0.5 size-6 p-0 text-muted-foreground"
         aria-label={t('sessions.sidebar.header.actions.addProject')}
         title={t('sessions.sidebar.header.actions.addProject')}
         onClick={sessionEvents.requestDirectoryDialog}
@@ -2281,7 +2764,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   // Desktop brand+search sit above the scroll region so the logo never scrolls.
   // Mobile still keeps the mark inside the scrollable leading content.
   const desktopBrandHeader =
-    isDesktopShellRuntime && !isDesktopWindowFullscreen && hasSidebarBrand && !isVSCode && !hasSessionSearchQuery ? (
+    isDesktopShellRuntime && hasSidebarBrand && !isVSCode && !hasSessionSearchQuery ? (
       <div className="shrink-0 px-3">
         <div className="flex items-center justify-between">
           <SidebarBrandMark className="min-w-0 flex-1" />
@@ -2291,80 +2774,91 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     ) : null;
   // Leading action buttons stay web/desktop/mobile-only; the pinned/in-progress
   // top section also renders in VS Code (its pinned group is just empty).
+  // Desktop pins the nav rows with the logo; mobile and search keep them in the scroll body.
+  // Web desktop layout counts too — Electron shell is not required. The logo stays
+  // shell-only because the web titlebar already owns that slot.
   const showSidebarActionButtons = !isVSCode && !hasSessionSearchQuery;
-  const showPinnedTopSection =
-    !hasSessionSearchQuery && (pinnedItems.length > 0 || inProgressItems.length > 0);
+  const pinSidebarActionButtons = showSidebarActionButtons && isDesktop && !mobileVariant;
+  const showPinnedTopSection = !hasSessionSearchQuery && pinnedItems.length > 0;
+  const sidebarActionButtons = (
+    <div className="space-y-0.5 py-1">
+      <Button
+        variant="ghost"
+        size="sm"
+        className={cn(
+          "w-full justify-start px-2 font-normal",
+          mobileVariant && "h-11",
+        )}
+        onClick={handleNewTask}
+      >
+        <Icon name="chat-new" className="size-4" />
+        <span className="truncate">
+          {t("sessions.sidebar.header.actions.newSession")}
+        </span>
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        className={cn(
+          "w-full justify-start px-2 font-normal",
+          activeMainTab === "schedule" && "bg-interactive-selection text-interactive-selection-foreground",
+          mobileVariant && "h-11",
+        )}
+        onClick={handleOpenScheduledTasks}
+      >
+        <Icon name="time" className="size-4" />
+        <span className="truncate">{t("sessions.sidebar.header.actions.scheduledTasks")}</span>
+        {isVisible ? <ScheduledNavigationActivity /> : null}
+      </Button>
+      {assistantCapability.data?.supported && assistantCapability.data?.enabled ? <Button
+        variant="ghost"
+        size="sm"
+        className={cn(
+          "w-full justify-start px-2 font-normal",
+          activeMainTab === "assistant" && "bg-interactive-selection text-interactive-selection-foreground",
+          mobileVariant && "h-11",
+        )}
+        onClick={handleOpenAssistants}
+      >
+        <AssistantNavigationIcon className="size-4 shrink-0 [&[data-assistant-navigation-avatar]]:scale-125" />
+        <span className="truncate">{t("assistants.title")}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-2">
+          <AssistantNavigationUnreadBadge className="h-3.5 min-w-3.5 px-1 text-[10px]" />
+          {isVisible ? <AssistantNavigationActivity /> : null}
+        </span>
+      </Button> : null}
+      <GuiPluginTitlebarItems sidebar mobile={mobileVariant} />
+    </div>
+  );
+  // With the Tasks / Projects switch present, pinned / in-progress rows belong
+  // to the tab content, directly under the switch, instead of hanging above it.
+  const pinnedInsideTab = taskViewAvailable && !hasSessionSearchQuery;
+  const pinnedSection = showPinnedTopSection ? (
+    <SidebarPinnedSessions
+      isFirst={pinnedInsideTab}
+      hideHeader={taskViewActive}
+      items={pinnedSectionItems}
+      reorderEnabled
+      onSessionsReordered={handlePinnedSessionsReordered}
+      renderSessionNode={renderSessionNode}
+      currentSessionId={currentSessionId}
+      editingId={editingId}
+      openSidebarMenuKey={openSidebarMenuKey}
+      onVisibleSessionIdsChange={
+        handleVisiblePinnedShortcutSessionIdsChange
+      }
+    />
+  ) : null;
   const topContent =
-    showSidebarActionButtons || showPinnedTopSection ? (
+    (showSidebarActionButtons && !pinSidebarActionButtons) || (showPinnedTopSection && !pinnedInsideTab) ? (
       <>
-        {showSidebarActionButtons ? (
+        {showSidebarActionButtons && !pinSidebarActionButtons ? (
           <>
             {mobileVariant && hasSidebarBrand ? <SidebarBrandMark /> : null}
-            <div className="space-y-0.5 py-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                className={cn(
-                  "w-full justify-start px-2 font-normal",
-                  mobileVariant && "h-11",
-                )}
-                onClick={handleNewTask}
-              >
-                <Icon name="chat-new" className="size-4" />
-                <span className="truncate">
-                  {t("sessions.sidebar.header.actions.newSession")}
-                </span>
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className={cn(
-                  "w-full justify-start px-2 font-normal",
-                  activeMainTab === "schedule" && "bg-interactive-selection text-interactive-selection-foreground",
-                  mobileVariant && "h-11",
-                )}
-                onClick={handleOpenScheduledTasks}
-              >
-                <Icon name="time" className="size-4" />
-                <span className="truncate">{t("sessions.sidebar.header.actions.scheduledTasks")}</span>
-                {isVisible ? <ScheduledNavigationActivity /> : null}
-              </Button>
-              {assistantCapability.data?.supported && assistantCapability.data?.enabled ? <Button
-                variant="ghost"
-                size="sm"
-                className={cn(
-                  "w-full justify-start px-2 font-normal",
-                  activeMainTab === "assistant" && "bg-interactive-selection text-interactive-selection-foreground",
-                  mobileVariant && "h-11",
-                )}
-                onClick={handleOpenAssistants}
-              >
-                <AssistantNavigationIcon className="size-4 shrink-0 [&[data-assistant-navigation-avatar]]:scale-125" />
-                <span className="truncate">{t("assistants.title")}</span>
-                <span className="ml-auto flex shrink-0 items-center gap-2">
-                  <AssistantNavigationUnreadBadge className="h-3.5 min-w-3.5 bg-[oklch(from_var(--primary-base)_calc(l_*_0.78)_c_h)] px-1 text-[10px] text-[var(--color-white)] shadow-none" />
-                  {isVisible ? <AssistantNavigationActivity /> : null}
-                </span>
-              </Button> : null}
-              <GuiPluginTitlebarItems sidebar mobile={mobileVariant} />
-            </div>
+            {sidebarActionButtons}
           </>
         ) : null}
-        {showPinnedTopSection ? (
-          <SidebarPinnedSessions
-            items={pinnedItems}
-            reorderEnabled
-            onSessionsReordered={handlePinnedSessionsReordered}
-            inProgressItems={inProgressItems}
-            renderSessionNode={renderSessionNode}
-            currentSessionId={currentSessionId}
-            editingId={editingId}
-            openSidebarMenuKey={openSidebarMenuKey}
-            onVisibleSessionIdsChange={
-              handleVisiblePinnedShortcutSessionIdsChange
-            }
-          />
-        ) : null}
+        {pinnedInsideTab ? null : pinnedSection}
       </>
     ) : null;
   const isInlineEditing = Boolean(
@@ -2396,6 +2890,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     setBulkDeleteConfirm,
   });
   return (
+    <SidebarShortcutNumberContext.Provider value={shortcutNumberStore}>
     <div
       ref={sessionSearchContainerRef}
       className={cn(
@@ -2416,14 +2911,32 @@ export const SessionSidebar = React.memo(function SessionSidebar({
 
       {desktopBrandHeader}
 
+      {pinSidebarActionButtons ? (
+        <div className="shrink-0 px-3">{sidebarActionButtons}</div>
+      ) : null}
+
       {isVisible ? (
       <SidebarProjectsList
+        remoteProjects={remoteProjects}
+        hostRegistry={remoteNavigation.registry}
+        remoteCatalogLoading={remoteNavigation.catalog.isLoading}
+        remoteCatalogError={remoteNavigation.catalog.error?.message}
+        projectOrderIds={sortProjectEntries(allProjects, projectSortOrder).map((project) => project.id)}
+        onRemoteActivityItems={handleRemoteActivityItems}
+        onRemoteTaskItems={handleRemoteTaskItems}
+        remoteSearch={sessionSearchQuery}
+        onRemoteNavigationTargets={handleRemoteNavigationTargets}
         topContent={topContent}
-        hasLeadingSection={topContent !== null && (pinnedItems.length > 0 || inProgressItems.length > 0)}
-        headerAccessory={projectHeaderActions}
+        tabLeadingContent={pinnedInsideTab ? pinnedSection : undefined}
+        hasLeadingSection={topContent !== null && !pinnedInsideTab && pinnedItems.length > 0}
+        headerAccessory={taskViewActive ? taskHeaderActions : projectHeaderActions}
+        headerSwitch={sidebarViewSwitch}
+        taskContent={taskContent}
+        taskFooter={taskFooter}
         sectionsForRender={sectionsForSidebarRender}
         projectSections={projectSections}
         activeProjectId={activeProjectId}
+        projectRevealTarget={projectRevealTarget}
         showOnlyMainWorkspace={showOnlyMainWorkspace}
         hasSessionSearchQuery={hasSessionSearchQuery}
         emptyState={emptyState}
@@ -2529,5 +3042,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
         onConfirm={confirmBulkDelete}
       />
     </div>
+    </SidebarShortcutNumberContext.Provider>
   );
 });

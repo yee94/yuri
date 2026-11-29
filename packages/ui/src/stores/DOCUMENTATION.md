@@ -1,25 +1,62 @@
 # UI Stores
 
-## Framework-neutral Settings types
+## Remote project location ownership
 
-Quota model selection shares the import-free `lib/quota/model-selection-core.js`
-semantics with Native: an absent provider key inherits defaults, while an explicit
-empty array selects no models. `applyDefaultSelections` does not re-add models or
-write preferences for an existing empty selection. Host persistence and response
-sanitization preserve that explicit empty array.
+`useProjectsStore` projects the Query-owned `settings.hubProjectLayout` onto the
+same project array consumed by desktop and mobile. IDs are local project IDs or
+Hub remote-reference IDs, never raw directories or upstream remote project IDs.
+It retains the layout while the catalog loads, then applies mixed ordering and
+explicit true/false collapse values when references arrive. Drag, collapse and
+activity promotion persist only the dedicated layout field; remote references
+never enter local `settings.projects`. Failed writes restore confirmed layout
+without dropping projects or unrelated metadata. Instance storage remains an
+offline startup cache, not cross-client authority.
 
-Session retention selection and visibility now share the import-free
-`lib/session-retention-policy.ts` owner with the NSH client. `globalSessions.ts`
-preserves its visibility/system-ownership exports; the React cleanup hook imports
-the same recent-five/cutoff builder. Native adds live/ancestor safety at its
-controller boundary; full-catalog authority and lifecycle remain runtime-owned.
+`useSessionNavigationStore.remoteSession` owns the aggregate selection separately
+from the Hub's local `session-ui-store`. It carries the project reference, explicit
+Hub/Host/raw directory and raw session ID; a null ID denotes a remote draft. Remote
+selection never changes the global runtime endpoint or the retained local session.
 
-`lib/mcp-config-types.ts` owns the structural `McpDraft` / `McpScope` types;
-`useMcpConfigStore.ts` re-exports them for existing consumers. Pure MCP import
-helpers import the type-only owner directly, never the Zustand store.
-`lib/opencode/plugin-runtime-types.ts` similarly owns plugin inventory shapes;
-`lib/opencode/plugins.ts` preserves its existing type exports while pure plugin
-matching and Native adapters avoid the browser SDK/runtime owner.
+Context-panel, file-tab and terminal buckets accept serialized Location identities.
+Local Location keys retain their existing directory bytes. Remote keys preserve the
+Hub and Host; containment checks decode only the physical directory instead of
+normalizing the serialized key. `useEffectiveDirectory` returns a physical cwd,
+while `useEffectiveLocationKey` returns the UI bucket identity. A selected remote
+worktree uses its session location, not the parent project's root, for both APIs and
+state. Native HTML preview targets also carry the captured location.
+
+`useTerminalStore.closeTab` requires a scoped closer for a remote live terminal.
+An absent closer or failed remote close preserves the tab and reports failure;
+it never falls back to the Hub's terminal endpoint. Local close behavior remains
+unchanged. Remote filesystem/native IDE actions likewise cannot fall back to the
+Hub filesystem merely because their selected paths look local.
+
+`useTerminalStore.openShellTab` adds a transient read-only shell-log descriptor
+to the ordinary terminal tab strip, deduplicated by runtime and shell ID.
+These tabs have no PTY session, cannot spawn one, and are excluded from persisted
+terminal tabs. Closing one does not stop its shell. Query owns output; the store
+only owns tab selection and identity.
+
+## Delegated worker visibility
+
+Ordinary session visibility also excludes explicit delegated CLI workers carrying
+`metadata.yuri.worker.parentSessionID`, regardless of native `parentID`. The Host
+index/unread runtime and standalone VS Code notification gate use the same marker.
+Titles and selected agents never establish worker ownership. Removing the marker
+restores ordinary catalog eligibility on refresh without restoring old unread.
+
+`openSettingsAtItem` atomically selects a Settings page, opens its surface and
+queues a transient `settingsFocusItemId`. The sidebar logo targets
+`appearance.sidebar-brand`; the mounted Appearance input consumes the request
+after modal focus setup, scrolls into view and selects its text. Closing Settings
+or switching pages cancels pending focus. The request is never persisted and
+ordinary Settings opens do not autofocus the brand field.
+
+Native `openContextPreview`/`openContextBrowser` actions open the transient
+`mobile/useMobileHtmlPreviewStore` URL sheet. Targets carry the runtime generation,
+are not persisted, and are hidden on runtime switch. The sheet and GUI host share
+native Relay ownership through `lib/preview/mobile-html-network.ts`; this selection
+store owns no transport or credentials.
 
 Provider Settings uses two transient selections: `__add_provider__` for the
 provider grid and `__custom_provider__` for a new custom draft. Catalog refresh and
@@ -195,7 +232,9 @@ independent of the selected Host. Web and VS Code keep their existing package pa
 `downloadError` is separate from general check/apply errors, so only failed
 downloads become resumable background tasks. Downloads synchronously reject
 duplicate starts; `downloadUpdate({ resume: true })` preserves the original
-version/channel and refuses changed candidates. Ordinary explicit new downloads
+version/channel and refuses changed candidates; the background task then offers
+Dismiss (`discardInterruptedDownload`) so the stale intent can be cleared and a
+new download started from the update dialog. Ordinary explicit new downloads
 can choose a newly checked version. Dismissal preserves active/failed downloads.
 Only version/channel/client-runtime intent is stored under
 `yuri-client-update-download`; no URLs, credentials, release contents or error
@@ -414,16 +453,17 @@ surfaces stay on the current path. Markstream in-bubble node virtualization
 is off (`maxLiveNodes=0` plus batch/smooth/defer off) so TanStack remains the
 only MessageList height owner.
 
-`useSidebarBrandStore` persists the sidebar wordmark. Packaged Electron multi-window
-shares one UI origin while each window may bind a different API host, so the store
-uses transport-scoped localStorage (`createRuntimeScopedJSONStorage` in
-`runtimeScopedStorage.ts`). In-window host switches rehydrate from the new transport
-bucket. Theme localStorage keys follow the same transport-scoped helper so remote
-windows do not inherit the local theme.
+`useSidebarBrandStore` persists the sidebar wordmark per host instance (`sidebarBrandName`
+in Host `settings.json`, mirrored in instance-scoped localStorage `yuri.inst.{runtimeKey}.sidebar-brand-store`
+so SSH local-forward port changes and direct⇄relay switches never reset it). Packaged Electron
+multi-window stays isolated per host, reads legacy transport-scoped keys (`yuri.rt.*`) once to
+migrate existing installs, and resets in-memory state to default when switching in-window to a host
+with no saved brand. Theme localStorage keys remain transport-scoped (`runtimeScopedStorage.ts`) so
+remote windows do not inherit the local theme.
 
-`useModelPickerSectionsStore` persists model-picker section collapse choices for the empty-search view. `ModelPickerList` starts active-search results expanded, keeps collapse choices component-local during that search, and clears them when the search ends.
+Model picker sections are always expanded in the shared picker. Legacy section-collapse preferences are no longer read or written.
 
-`useUIStore` scopes the complete right workspace to the primary session: context-panel tabs, their order and active selection, open/expanded state, preview width, exact tool diff, and the right sidebar git/files selection. `contextPanelByDirectory` is the live directory-addressed projection consumed by existing panel actions and views, not a shared tab catalog. `syncWorkspacePanelsForSessionSwitch()` captures immutable panel references in `sessionWorkspacePanelById` (keyed by runtime plus session, bounded to 40 snapshots) and replaces the projection with the next session's complete snapshot. A session without a snapshot gets an empty closed panel; leaving a directory also clears its live tabs so Welcome/draft cannot reopen them. Pending file-navigation intents are cleared at the same boundary. Snapshots remain in-memory; persisted directory layout still provides startup continuity, and the initial selection before any snapshot exists preserves that layout. Callers that leave a real session must invoke the boundary: `setCurrentSession()` on session id change, and `openNewSessionDraft()` when clearing the current session for Welcome/draft (it does not go through `setCurrentSession`).
+`useUIStore` scopes the complete right workspace to the primary session: context-panel tabs, their order and active selection, open/expanded state, preview width, exact tool diff, and the right sidebar git/files selection. `contextPanelByDirectory` is the live directory-addressed projection consumed by existing panel actions and views, not a shared tab catalog. `syncWorkspacePanelsForSessionSwitch()` captures immutable panel references in `sessionWorkspacePanelById` (keyed by runtime plus session, bounded to 40 snapshots) and replaces the projection with the next session's complete snapshot. A session without a snapshot gets an empty closed panel; leaving a directory also clears its live tabs so Welcome/draft cannot reopen them. Pending file-navigation intents are cleared at the same boundary. Snapshots remain in-memory; persisted directory layout still provides startup continuity, and the initial selection before any snapshot exists preserves that layout. Callers that leave a real session must invoke the boundary: `setCurrentSession()` on session id change, and `openNewSessionDraft()` when clearing the current session for Welcome/draft (it does not go through `setCurrentSession`). A single store-owned session-switch intent subscription closes global model/agent pickers instantly; already-closed pickers skip the store write and persistence projection. ModelControls owns local mobile panels/tooltips and subscribes only while one is open, dismissing on intent or Activity cleanup. TextSelectionMenu uses one module-level subscription to clear the selection once and dismiss its sole visible menu; delayed selection reads reject stale intents.
 
 Exact tool patches selected from `edit`, `multiedit`, `write`, and `apply_patch` rows live in the transient `contextToolDiffByDirectory` map. Edit-style and write-style rows retain one file, while an `apply_patch` row retains every renderable file from that invocation. The persisted tab keeps only its target path, turn message, and focus line; regular diff navigation, scope changes, tab close, and runtime switches clear the transient patches.
 
@@ -511,7 +551,9 @@ valid success response but uses `staleTime: 0` so the next `ensure`/`fetchQuery`
 refetches instead of treating the empty list as infinitely fresh. Cold-start
   recovery still uses `refreshMissingCatalogs`, which re-reads the authoritative
   store and force-refreshes only missing catalogs over the network so a temporary
-  empty warm response cannot stick until a page restart. Opening a model or agent
+  empty warm response cannot stick until a page restart. A Host-confirmed missing
+  directory stops automatic catalog requests for that directory and transport;
+  directory activation and picker-open refresh can check again. Opening a model or agent
   picker always force-refreshes both catalogs in the background via
   `refreshCatalogsOnPickerOpen`. Concurrent recovery and picker-open calls each
    share one in-flight promise per transport, generation and directory. App shells own the poll via `useStartupCatalogRecovery`
@@ -637,11 +679,11 @@ manual order onto that authoritative array, even when only the cached manual
 order differs. Missing projects preserve the cache; explicit empty projects
 clear it. Local manual order is startup continuity, not a per-device override.
 
-`useSessionDisplayStore` (`projectSortOrder`) and `useMobileSessionTreeStore`
-use the same instance-scoped persist helper and rehydrate when `runtimeKey`
+`useSessionDisplayStore` (`projectSortOrder`), `useSidebarBrandStore` (`sidebarBrandName`),
+and `useMobileSessionTreeStore` use instance-scoped persistence and rehydrate when `runtimeKey`
 changes. Directory last/home caches, sidebar chrome (`yuri.sessions.*`),
 session folders, and settings mirrors in `persistence.ts` follow the
-same instance key. Theme/brand remain transport-scoped
+same instance key. Theme localStorage mirrors remain transport-scoped
 (`runtimeScopedStorage.ts`) because packaged multi-window shares an origin
 across different API hosts.
 
@@ -697,10 +739,13 @@ List labels are a fetch hint, not the archive contract; this does not add
   isolation. Global/root catalog callers keep the default exclusion. The tree
   builder attaches children only under present, visible parents and never promotes
   orphan children into roots; the option does not initiate any child requests.
-`fullCatalogSessionIds` and `fullCatalogGeneration` update only after
+`fullCatalogSessionIds` and `fullCatalogGeneration` replace the snapshot only after
 one complete active+archived catalog result; retention cleanup consumes that snapshot.
-Directory refreshes preserve it, failed catalog loads preserve the prior snapshot,
-and runtime switches clear it. Initial loading and background refreshing are separate
+Once a complete catalog exists (`fullCatalogGeneration > 0`), incremental live upserts,
+directory/archived refreshes, and local archives extend `fullCatalogSessionIds` with newly
+seen IDs (preserving the previous Set reference when no new IDs appear) and explicit
+removals prune deleted IDs, without bumping `fullCatalogGeneration`. Failed catalog loads
+preserve the prior snapshot, and runtime switches clear it. Initial loading and background refreshing are separate
 sets so an in-flight refresh never hides an existing session snapshot.
 Sidebar project headers subscribe to project-local boolean membership in those
 sets; the sidebar orchestration observes only the aggregate pending boolean for
@@ -985,6 +1030,15 @@ Expected model:
 - explicit Git actions refresh status/branches/log as needed
 - successful file-mutating tools can issue a one-shot Git refresh hint
 - no root-level background Git polling
+
+Startup worktree discovery belongs to the shared topology coordinator; MobileApp
+does not run a second all-project force-refresh sweep. `gitApiHttp` shares its
+two-slot discovery budget across batch discovery, repository checks, primary-root
+reads, and worktree listings. Single readers join in-flight batches before reading
+the runtime-scoped TTL cache. Overlapping batches reuse completed entries. Batch
+failure releases the slot before bounded single-request fallback; failed directories
+remain unknown rather than being cached as non-repositories. A runtime switch
+prevents pending discovery from launching follow-up reads on the new runtime.
 
 ### PR
 

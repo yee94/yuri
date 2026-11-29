@@ -5,9 +5,8 @@ import { useConfigStore } from '@/stores/useConfigStore';
 import { useFireworksCelebration } from '@/contexts/FireworksContext';
 import type { CommitFileEntry, GitStatus } from '@/lib/api/types';
 import { useShallow } from 'zustand/react/shallow';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { useGitmojiList } from '@/hooks/useGitmojiList';
-import { copyTextToClipboard } from '@/lib/clipboard';
+import { useProjectDirectory as useEffectiveDirectory } from '@/lib/api/useProjectRuntimeAPIs';
+import { useEffectiveWorkspaceDirectories } from '@/hooks/useEffectiveDirectory';
 import {
   useGitStore,
   useGitStatus,
@@ -16,7 +15,11 @@ import {
   useIsGitRepo,
   useGitLoadingStatus,
   useGitLoadingLog,
-} from '@/stores/useGitStore';
+  useWorkspaceGitSummary,
+} from '@/lib/api/useProjectGitStore';
+import { SortableTabsStrip, type SortableTabsStripItem } from '@/components/ui/sortable-tabs-strip';
+import { useGitmojiList } from '@/hooks/useGitmojiList';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { toast } from '@/components/ui';
@@ -37,9 +40,9 @@ import {
 } from '@/components/ui/command';
 import { Icon } from "@/components/icon/Icon";
 
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { useProjectRuntimeAPIs as useRuntimeAPIs } from '@/lib/api/useProjectRuntimeAPIs';
 import { useUIStore } from '@/stores/useUIStore';
-import { useDetectedWorktreeMetadata } from '@/hooks/useDetectedWorktreeRoot';
+import { useProjectWorktreeMetadata as useDetectedWorktreeMetadata } from '@/lib/api/useProjectWorktreeMetadata';
 import { useSessionWorktreeStore } from '@/sync/session-worktree-store';
 import { getSessionWorktreeRepairActions, getMutationBlockingReasons } from '@/sync/session-worktree-contract';
 
@@ -51,6 +54,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { BranchSelector } from './git/BranchSelector';
+import { resolveBranchRecencyMap } from '@/lib/worktrees/branchRecency';
+import { sortBranchesByRecency } from '@/lib/worktrees/branchSearch';
 import { WorktreeBranchDisplay } from './git/WorktreeBranchDisplay';
 import { SyncActions } from './git/SyncActions';
 import { StashesDialog } from './git/StashesDialog';
@@ -66,7 +71,9 @@ import { createGitIndexMutationQueue, type GitIndexMutationDirection, type GitIn
 import type { GitRemote } from '@/lib/gitApi';
 import { getRootBranch } from '@/lib/worktrees/worktreeStatus';
 import { cn } from '@/lib/utils';
-import { generateCommitMessage as generateSessionCommitMessage, getGitWorktreeBootstrapStatus } from '@/lib/gitApi';
+import { useProjectGitActions } from '@/lib/api/useProjectGitActions';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
+import { locationSessionKey } from '@/lib/remote-projects/location';
 import {
   getWorktreeBootstrapState,
   subscribeWorktreeBootstrapState,
@@ -204,12 +211,60 @@ type GitViewProps = {
 
 export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
   const { t } = useI18n();
-  const { git } = useRuntimeAPIs();
-  const currentDirectory = useEffectiveDirectory();
+  const { git, projectScope } = useRuntimeAPIs();
+  const { generateCommitMessage: generateSessionCommitMessage, getGitWorktreeBootstrapStatus } = useProjectGitActions();
+  const effectiveDirectory = useEffectiveDirectory();
+  const workspaceDirectories = useEffectiveWorkspaceDirectories();
+  const isMultiPathWorkspace = workspaceDirectories.length > 1;
+  const workspaceGitSummary = useWorkspaceGitSummary(isMultiPathWorkspace ? workspaceDirectories : []);
+  const multiRepoGitDirectories = React.useMemo(
+    () => (isMultiPathWorkspace ? workspaceGitSummary.gitEntries.map((entry) => entry.directory) : []),
+    [isMultiPathWorkspace, workspaceGitSummary.gitEntries],
+  );
+  const isMultiRepoWorkspace = multiRepoGitDirectories.length > 1;
+  const [selectedWorkspaceRepoDir, setSelectedWorkspaceRepoDir] = React.useState<string | null>(null);
+  const currentDirectory = React.useMemo(() => {
+    if (!isMultiPathWorkspace) return effectiveDirectory;
+    if (selectedWorkspaceRepoDir && workspaceDirectories.includes(selectedWorkspaceRepoDir)) {
+      return selectedWorkspaceRepoDir;
+    }
+    if (multiRepoGitDirectories.length > 0) {
+      return multiRepoGitDirectories[0];
+    }
+    return workspaceDirectories[0] ?? effectiveDirectory;
+  }, [effectiveDirectory, isMultiPathWorkspace, multiRepoGitDirectories, selectedWorkspaceRepoDir, workspaceDirectories]);
+  const workspaceRepoTabItems = React.useMemo<SortableTabsStripItem[]>(
+    () => (isMultiRepoWorkspace
+      ? workspaceGitSummary.gitEntries.map((entry) => {
+        const repoName = entry.directory.split('/').filter(Boolean).at(-1) || entry.directory;
+        const label = [
+          repoName,
+          entry.branch ? `· ${entry.branch}` : null,
+          entry.fileCount > 0 ? `(${entry.fileCount})` : null,
+        ].filter(Boolean).join(' ');
+        return {
+          id: entry.directory,
+          label,
+          title: `${entry.directory}${entry.branch ? ` (${entry.branch})` : ''}`,
+        };
+      })
+      : []),
+    [isMultiRepoWorkspace, workspaceGitSummary.gitEntries],
+  );
+  const ensureWorkspaceGitStatus = useGitStore((s) => s.ensureStatus);
+  React.useEffect(() => {
+    if (!isMultiPathWorkspace || !git) return;
+    for (const dir of workspaceDirectories) {
+      void ensureWorkspaceGitStatus(dir, git);
+    }
+  }, [ensureWorkspaceGitStatus, git, isMultiPathWorkspace, workspaceDirectories]);
   const [worktreeBootstrapStatus, setWorktreeBootstrapStatus] = React.useState<'pending' | 'ready' | 'failed' | null>(null);
   const [isWaitingForGitRefreshAfterBootstrap, setIsWaitingForGitRefreshAfterBootstrap] = React.useState(false);
-  const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
-  const newSessionDraft = useSessionUIStore((s) => s.newSessionDraft);
+  const localSessionId = useSessionUIStore((s) => s.currentSessionId);
+  const remoteSessionId = useSessionNavigationStore((s) => s.remoteSession?.sessionId ?? null);
+  const currentSessionId = projectScope ? remoteSessionId : localSessionId;
+  const localSessionDraft = useSessionUIStore((s) => s.newSessionDraft);
+  const newSessionDraft = projectScope ? null : localSessionDraft;
   const setDraftBootstrapPendingDirectory = useSessionUIStore((s) => s.setDraftBootstrapPendingDirectory);
   const worktreeMap = useSessionUIStore((s) => s.worktreeMetadata);
   const availableWorktrees = useSessionUIStore((s) => s.availableWorktrees);
@@ -235,6 +290,7 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     return undefined;
   }, [availableWorktrees, normalizedCurrentDirectory, worktreeMap]);
   const storeWorktreeMetadata = React.useMemo(() => {
+    if (projectScope) return undefined;
     if (currentSessionId) {
       return worktreeMap.get(currentSessionId) ?? inferredWorktreeMetadata;
     }
@@ -244,14 +300,14 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     }
 
     return undefined;
-  }, [currentSessionId, inferredWorktreeMetadata, newSessionDraft?.open, worktreeMap]);
+  }, [currentSessionId, inferredWorktreeMetadata, newSessionDraft?.open, worktreeMap, projectScope]);
 
   const isGitRepo = useIsGitRepo(currentDirectory ?? null);
   const status = useGitStatus(currentDirectory ?? null);
 
   // Authoritative session↔worktree attachment for repair action display
   const worktreeAttachment = useSessionWorktreeStore((s) =>
-    currentSessionId ? s.getAttachment(currentSessionId) : undefined
+    currentSessionId && !projectScope ? s.getAttachment(currentSessionId) : undefined
   );
   const repairActions = worktreeAttachment ? getSessionWorktreeRepairActions(worktreeAttachment) : [];
 
@@ -411,6 +467,12 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     }
 
     let cancelled = false;
+    if (projectScope) {
+      void getGitWorktreeBootstrapStatus(currentDirectory).then((next) => {
+        if (!cancelled) setWorktreeBootstrapStatus(next.status);
+      }).catch(() => { if (!cancelled) setWorktreeBootstrapStatus(null); });
+      return () => { cancelled = true; };
+    }
     const local = getWorktreeBootstrapState(currentDirectory);
     if (local) {
       setWorktreeBootstrapStatus(local.status);
@@ -442,7 +504,7 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
       cancelled = true;
       unsubscribe();
     };
-  }, [isActive, currentDirectory]);
+  }, [isActive, currentDirectory, projectScope, getGitWorktreeBootstrapStatus]);
 
   React.useEffect(() => {
     const previous = previousBootstrapStatusRef.current;
@@ -478,8 +540,8 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
 
   const initialSnapshot = React.useMemo(() => {
     if (!currentDirectory) return null;
-    return gitViewSnapshots.get(currentDirectory) ?? null;
-  }, [currentDirectory]);
+    return gitViewSnapshots.get(projectScope?.key ?? currentDirectory) ?? null;
+  }, [currentDirectory, projectScope]);
 
   const settingsGitmojiEnabled = useConfigStore((state) => state.settingsGitmojiEnabled);
   const [rootBranchHint, setRootBranchHint] = React.useState<string | null>(null);
@@ -493,7 +555,7 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     }
 
     let cancelled = false;
-    void getRootBranch(projectRoot)
+    void (projectScope ? git.getGitStatus(projectRoot).then((status) => status.current ?? '') : getRootBranch(projectRoot))
       .then((branch) => {
         if (cancelled) return;
         const normalized = branch.trim();
@@ -508,7 +570,7 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     return () => {
       cancelled = true;
     };
-  }, [authoritativeProjectRoot, worktreeMetadata?.projectDirectory]);
+  }, [authoritativeProjectRoot, worktreeMetadata?.projectDirectory, projectScope, git]);
 
   const [commitMessage, setCommitMessage] = React.useState(
     initialSnapshot?.commitMessage ?? ''
@@ -570,8 +632,8 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
   // Conflict state persistence key
   const conflictStorageKey = React.useMemo(() => {
     if (!currentSessionId) return null;
-    return `yuri.conflict:${currentSessionId}`;
-  }, [currentSessionId]);
+    return `yuri.conflict:${projectScope ? locationSessionKey(projectScope.location, currentSessionId) : currentSessionId}`;
+  }, [currentSessionId, projectScope]);
 
   // Save conflict state to localStorage
   const persistConflictState = React.useCallback((
@@ -721,12 +783,12 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
 
   React.useEffect(() => {
     if (!currentDirectory) return;
-    rememberSnapshot(currentDirectory, {
+    rememberSnapshot(projectScope?.key ?? currentDirectory, {
       directory: currentDirectory,
       commitMessage,
       generatedHighlights,
     });
-  }, [commitMessage, currentDirectory, generatedHighlights]);
+  }, [commitMessage, currentDirectory, generatedHighlights, projectScope?.key]);
 
   React.useEffect(() => {
     if (!isActive) return;
@@ -779,12 +841,21 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     }
 
     return sessionEvents.onGitRefreshHint((hint) => {
-      if (normalizePath(hint.directory) !== normalizePath(currentDirectory)) {
+      const normalizedHint = normalizePath(hint.directory);
+      if (isMultiPathWorkspace) {
+        const matchesWorkspace = workspaceDirectories.some((dir) => normalizePath(dir) === normalizedHint);
+        if (!matchesWorkspace) return;
+        for (const dir of workspaceDirectories) {
+          void fetchStatus(dir, git, normalizePath(dir) === normalizePath(currentDirectory) ? undefined : { silent: true });
+        }
+        return;
+      }
+      if (normalizedHint !== normalizePath(currentDirectory)) {
         return;
       }
       void fetchStatus(currentDirectory, git);
     });
-  }, [isActive, currentDirectory, fetchStatus, git]);
+  }, [isActive, currentDirectory, fetchStatus, git, isMultiPathWorkspace, workspaceDirectories]);
 
   const refreshStatusAndBranches = React.useCallback(
     async (showErrors = true) => {
@@ -1098,7 +1169,7 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     } finally {
       setIsGeneratingMessage(false);
     }
-  }, [currentDirectory, stagedChangeEntries, settingsGitmojiEnabled, gitmojiEmojis, scrollActionPanelToBottom, t]);
+  }, [currentDirectory, stagedChangeEntries, settingsGitmojiEnabled, gitmojiEmojis, scrollActionPanelToBottom, t, generateSessionCommitMessage]);
 
   const formatBlockingReason = (reason: ReturnType<typeof getMutationBlockingReasons>[number]): string => {
     if (reason.reason === 'attention') {
@@ -1213,20 +1284,33 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
     }
   };
 
+  const branchRecency = React.useMemo(
+    () => resolveBranchRecencyMap({ directory: currentDirectory, branchInfo: branches?.branches }),
+    [branches?.branches, currentDirectory],
+  );
+
   const localBranches = React.useMemo(() => {
     if (!branches?.all) return [];
-    return branches.all
-      .filter((branchName: string) => !branchName.startsWith('remotes/'))
-      .sort();
-  }, [branches]);
+    const local = branches.all.filter((branchName: string) => !branchName.startsWith('remotes/'));
+    return sortBranchesByRecency({
+      branches: local,
+      source: 'local',
+      currentBranch: status?.current ?? branches.current,
+      branchRecency,
+    });
+  }, [branchRecency, branches, status?.current]);
 
   const remoteBranches = React.useMemo(() => {
     if (!branches?.all) return [];
-    return branches.all
+    const remote = branches.all
       .filter((branchName: string) => branchName.startsWith('remotes/'))
-      .map((branchName: string) => branchName.replace(/^remotes\//, ''))
-      .sort();
-  }, [branches]);
+      .map((branchName: string) => branchName.replace(/^remotes\//, ''));
+    return sortBranchesByRecency({
+      branches: remote,
+      source: 'remote',
+      branchRecency,
+    });
+  }, [branchRecency, branches]);
 
   const effectiveRemotes = React.useMemo<GitRemote[]>(() => {
     if (remotes.length > 0) {
@@ -1543,14 +1627,16 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
 
   const handleViewChangeDiff = React.useCallback((path: string, staged: boolean) => {
     if (currentDirectory && !isMobile) {
-      openContextFileDiff(currentDirectory, path, staged);
+      const panelKey = projectScope?.key ?? effectiveDirectory ?? currentDirectory;
+      const diffDirectory = currentDirectory !== effectiveDirectory ? currentDirectory : null;
+      openContextFileDiff(panelKey, path, staged, null, diffDirectory);
       return;
     }
     navigateToDiff(path, staged);
     if (isMobile) {
       setRightSidebarOpen(false);
     }
-  }, [currentDirectory, isMobile, navigateToDiff, openContextFileDiff, setRightSidebarOpen]);
+  }, [currentDirectory, effectiveDirectory, isMobile, navigateToDiff, openContextFileDiff, setRightSidebarOpen, projectScope?.key]);
 
   const openStashes = React.useCallback(() => setIsStashesDialogOpen(true), []);
 
@@ -1855,10 +1941,10 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
   }
 
   const headerLeadingActions = status ? (
-    worktreeMetadata ? (
+    worktreeMetadata || isMultiRepoWorkspace ? (
       <WorktreeBranchDisplay
         currentBranch={status.current}
-        onRename={handleRenameBranch}
+        onRename={isMultiRepoWorkspace ? undefined : handleRenameBranch}
         iconOnly
       />
     ) : (
@@ -1867,6 +1953,7 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
         localBranches={localBranches}
         remoteBranches={remoteBranches}
         branchInfo={branches?.branches}
+        directory={currentDirectory}
         onCheckout={handleCheckoutBranch}
         onCreate={handleCreateBranch}
         remotes={effectiveRemotes}
@@ -1947,7 +2034,22 @@ export const GitView: React.FC<GitViewProps> = ({ isActive }) => {
 
       <div className="flex-1 min-h-0 overflow-hidden">
         <div className="h-full min-h-0 flex flex-col">
-          <div className={cn('min-w-0 min-h-0 h-full flex flex-col')}>
+          {isMultiRepoWorkspace ? (
+            <div
+              className="flex h-8 shrink-0 items-center border-b border-border/50 px-2"
+              data-testid="workspace-git-repo-strip"
+            >
+              <SortableTabsStrip
+                items={workspaceRepoTabItems}
+                activeId={currentDirectory ?? null}
+                onSelect={setSelectedWorkspaceRepoDir}
+                layoutMode="scrollable"
+                variant="compact"
+                className="h-6 [&_[role=tab]]:text-[11px] [&_[role=tab]]:leading-4"
+              />
+            </div>
+          ) : null}
+          <div className={cn('min-w-0 min-h-0 flex-1 flex flex-col')}>
             <ScrollableOverlay
               as={ScrollShadow}
               ref={actionPanelScrollRef}

@@ -21,6 +21,8 @@ export type MobileSessionRowModel = {
   kind?: 'session' | 'pagination';
   title: string;
   subtitle?: string;
+  /** Compact worktree branch · name footer for flat project lists. */
+  worktreeLabel?: string;
   /** Compact `+12 −3` from session.summary when those counts exist. */
   changes?: string;
   activityLabel?: string;
@@ -47,6 +49,7 @@ export type MobileSessionRowProps = {
   className?: string;
   /** Substring to wrap in `<mark>` — same helper as the desktop sidebar. */
   highlightQuery?: string;
+  subtitleSuffix?: React.ReactNode;
 };
 
 function MobileSessionRowImpl({
@@ -63,10 +66,15 @@ function MobileSessionRowImpl({
   indicator,
   className,
   highlightQuery,
+  subtitleSuffix,
 }: MobileSessionRowProps) {
   const { t } = useI18n();
   const reorderDragging = React.useContext(SessionRowDragContext);
-  const swipe = useMobileSwipeActions(session.id, () => onSelect(session), reorderDragging);
+  const running = indicator === 'running' || indicator === 'question' || indicator === 'permission';
+  const handleArchive = () => {
+    if (!running) onArchive(session);
+  };
+  const swipe = useMobileSwipeActions(session.id, () => onSelect(session), reorderDragging, !running && !session.archived ? handleArchive : undefined);
   const { offset, dragging, handleSelect, handlePointerDown, handlePointerMove,
     finishGesture, handlePointerCancel, handleContextMenu } = swipe;
 
@@ -122,7 +130,7 @@ function MobileSessionRowImpl({
           session foreground follows the finger to the left. */}
       <MobileSwipeActionRail swipe={swipe} actions={[
         { label: pinLabel, icon: session.pinned ? 'unpin' : 'pushpin', onClick: () => onPin(session) },
-        { label: t('sessions.sidebar.bulkActions.archive'), icon: 'archive', destructive: true, onClick: () => onArchive(session) },
+        ...(!running ? [{ label: t('sessions.sidebar.bulkActions.archive'), icon: 'archive' as const, destructive: true, variant: 'destructiveSolid' as const, fullSwipe: !session.archived, onClick: handleArchive }] : []),
       ]} />
 
       {/* The entire solid foreground translates as one slab, including time
@@ -165,6 +173,7 @@ function MobileSessionRowImpl({
         <button
           type="button"
           data-mobile-press-feedback="soft"
+          data-mobile-session-id={session.id}
           className="yuri-mobile-session-row-main flex min-w-0 flex-1 items-center text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--interactive-focus-ring)]"
           style={{
             paddingLeft: 16 + Math.min(depth, 4) * 12,
@@ -214,9 +223,23 @@ function MobileSessionRowImpl({
               ) : null}
               {session.archived ? <Icon name="archive" className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : null}
             </span>
-            {session.subtitle ? (
-              <span className="yuri-mobile-session-subtitle truncate text-muted-foreground">
-                {highlightQuery ? renderHighlightedText(session.subtitle, highlightQuery) : session.subtitle}
+            {session.subtitle || subtitleSuffix ? (
+              <span className="yuri-mobile-session-subtitle flex min-w-0 items-center gap-2 text-muted-foreground">
+                {session.subtitle ? <span className={cn('truncate', subtitleSuffix && 'max-w-[60%] shrink-0')}>
+                  {highlightQuery ? renderHighlightedText(session.subtitle, highlightQuery) : session.subtitle}
+                </span> : null}
+                {subtitleSuffix}
+              </span>
+            ) : session.worktreeLabel ? (
+              <span
+                data-session-worktree-footer
+                className="flex min-w-0 items-center gap-1 text-[10px] leading-3.5 text-muted-foreground/70"
+                title={session.worktreeLabel}
+              >
+                <Icon name="git-branch" className="size-2.5 shrink-0" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">
+                  {highlightQuery ? renderHighlightedText(session.worktreeLabel, highlightQuery) : session.worktreeLabel}
+                </span>
               </span>
             ) : null}
           </span>

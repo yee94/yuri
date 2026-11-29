@@ -5,6 +5,7 @@ import {
   resolveSessionDirectory,
 } from '../session-metadata/session-projection.js';
 import { extractSessionStatusUpdate } from '../opencode/session-runtime.js';
+import { isVisibleSession } from './service.js';
 
 const withDirectory = (session, directory) => {
   if (!session || typeof session !== 'object') return null;
@@ -25,7 +26,9 @@ const withDirectory = (session, directory) => {
  * @param {(sessionID: string) => void | Promise<void>} [options.onSessionDeleted]
  * @param {() => boolean} [options.isHostReady]
  *   When false, session lifecycle upserts are skipped until metadata is ready.
- * @param {(activity: {sessionID: string, directory: string, createdAt: number}) => boolean} [options.onUserActivity]
+ * @param {(sessionID: string, directory: string, activityAt: number) => void} [options.onUnindexedUserActivity]
+ *   Called when a user message targets a session the index does not hold (an old
+ *   session outside the newest-20 window); the owner adopts it asynchronously.
  */
 export const applySessionIndexEvent = (service, event, observedAt = Date.now(), options = {}) => {
   if (!service || !event || typeof event !== 'object') return false;
@@ -35,8 +38,18 @@ export const applySessionIndexEvent = (service, event, observedAt = Date.now(), 
   const projectSession = typeof options.projectSession === 'function' ? options.projectSession : null;
   const onSessionDeleted = typeof options.onSessionDeleted === 'function' ? options.onSessionDeleted : null;
   const isHostReady = typeof options.isHostReady === 'function' ? options.isHostReady : null;
+  const onUnindexedUserActivity = typeof options.onUnindexedUserActivity === 'function'
+    ? options.onUnindexedUserActivity
+    : null;
 
   const baseType = normalizeSessionEventType(payload.type);
+
+  if (baseType === 'session.metadata.updated') {
+    if (isHostReady && !isHostReady()) return false;
+    const data = payload.data ?? properties;
+    if (typeof data.sessionID !== 'string' || !data.metadata || typeof data.metadata !== 'object') return false;
+    return !isVisibleSession({ metadata: data.metadata }) ? service.remove(data.sessionID) : false;
+  }
 
   if (baseType === 'session.model.selected') {
     if (isHostReady && !isHostReady()) return false;
@@ -53,7 +66,7 @@ export const applySessionIndexEvent = (service, event, observedAt = Date.now(), 
   if (baseType === 'session.moved') {
     const data = payload.data ?? properties;
     return typeof data.sessionID === 'string' && typeof data.location?.directory === 'string'
-      ? service.move(data.sessionID, data.location.directory, typeof payload.created === 'number' ? payload.created : observedAt, payload.durable?.seq)
+      ? service.move(data.sessionID, data.location.directory, typeof payload.created === 'number' ? payload.created : observedAt, payload.durable?.seq, data.projectID)
       : false;
   }
 
@@ -121,9 +134,9 @@ export const applySessionIndexEvent = (service, event, observedAt = Date.now(), 
     if (inbox ? data.item?.type !== 'user' : info.role !== 'user') return false;
     const sessionID = inbox ? data.sessionID : info.sessionID;
     if (typeof sessionID !== 'string' || !sessionID) return false;
-    const created = inbox ? data.item.time?.created ?? payload.created : info.time?.created;
-    const createdAt = Number.isFinite(created) && created > 0 ? created : null;
-    if (options.onUserActivity) {
+    const timestamp = inbox ? data.item.time?.created ?? payload.created : info.time?.created;
+    const createdAt = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null;
+    if (typeof options.onUserActivity === 'function') {
       const messageID = inbox ? data.inboxID : info.id;
       if (createdAt === null || typeof messageID !== 'string' || !messageID) return false;
       return options.onUserActivity({
@@ -131,9 +144,11 @@ export const applySessionIndexEvent = (service, event, observedAt = Date.now(), 
         createdAt,
       });
     }
-    return createdAt === null
-      ? service.touchActivity(sessionID, observedAt)
-      : (service.touchUserActivity ?? service.touchActivity)(sessionID, createdAt);
+    const activityAt = createdAt ?? observedAt;
+    const activityChanged = service.touchActivity(sessionID, activityAt);
+    const settleCleared = service.clearSettleOverride?.(sessionID) ?? false;
+    if (!activityChanged && onUnindexedUserActivity && !service.findBySessionId?.(sessionID)) onUnindexedUserActivity(sessionID, directory, activityAt);
+    return activityChanged || settleCleared;
   }
 
   if (baseType.startsWith('session.execution.') || baseType === 'session.retry.scheduled') {

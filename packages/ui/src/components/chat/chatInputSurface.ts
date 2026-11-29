@@ -9,8 +9,17 @@ import type { Agent } from '@/lib/opencode/v2-types';
 
 export type ChatInputDeliveryTarget = { kind: 'primary' } | { kind: 'assistant'; assistantID: string };
 
+export type ChatInputModelFavorites = {
+  models: ReadonlyArray<{ providerID: string; modelID: string; variant?: string }>;
+  toggle: (providerID: string, modelID: string, variant?: string) => void;
+  reorder: (activeProviderID: string, activeModelID: string, overProviderID: string, overModelID: string) => void;
+};
+
 export type ChatInputSelection = {
+  requestCatalog?: (open: boolean) => void;
   value: { providerID?: string; modelID?: string; agent?: string; variant?: string };
+  /** Surface-owned favorites; absent surfaces use the local favorites in the UI store. */
+  favorites?: ChatInputModelFavorites;
   catalog?: {
     providers: Array<{ id: string; name?: string; models: Array<Record<string, unknown> & { id: string; name?: string }> }>;
     agents: Agent[];
@@ -112,6 +121,7 @@ export type ChatInputCommandContext = {
 };
 
 export type ChatInputDeliveryRequest = {
+  references?: readonly import('@/composer/extensions').ComposerReferenceSemantic[];
   operation: 'send' | 'create' | 'compact' | 'abort';
   surfaceID: string;
   transportIdentity: string;
@@ -119,6 +129,8 @@ export type ChatInputDeliveryRequest = {
   sessionID: string | null;
   directory: string;
   draftKey: DraftKey;
+  /** Transfer failed-send body recovery when a new session takes ownership of the draft. */
+  onDraftMoved?: (destination: DraftKey) => void;
   deliveryTarget: ChatInputDeliveryTarget;
   providerID?: string;
   modelID?: string;
@@ -157,6 +169,8 @@ export type ChatInputBackend = {
  * owns these resources and never needs the primary input-store bucket.
  */
 export type ChatInputSurfaceResources = {
+  /** Explicit durable composer owner; remote surfaces never use the Hub singleton. */
+  inputStore?: typeof import('@/sync/input-store').useInputStore;
   /** Explicit busy state for a secondary surface's send and input controls. */
   busy?: boolean;
   attachments: readonly AttachedFile[];
@@ -202,6 +216,14 @@ export type ChatInputQueueScope = {
 };
 
 type ChatInputSurfaceBase = {
+  /** Presentation role is independent of local vs explicitly scoped resource ownership. */
+  composerPresentation?: 'primary' | 'panel';
+  /** A co-mounted panel does not participate in the main composer's global controls. */
+  isolatedControls?: boolean;
+  includeSubagents?: boolean;
+  openTimeline?: () => void;
+  nativeInbox?: React.ReactNode;
+  permissionPolicy?: { enabled: boolean; saving: boolean; change: (enabled: boolean) => Promise<void> };
   surfaceID: string;
   active: boolean;
   selection: ChatInputSelection;

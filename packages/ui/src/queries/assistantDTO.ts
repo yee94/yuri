@@ -1,4 +1,5 @@
 import type { Message, Part } from '@/lib/opencode/v2-types';
+import type { AssistantAttachmentDescriptor } from '@/lib/assistant-attachment-upload';
 
 export type AssistantSource = 'composer' | 'ios-share' | 'android-share';
 export type AssistantMode = 'continuous' | 'stateless';
@@ -11,7 +12,7 @@ export type AssistantLatestMessagePreview = {
   text: string;
   fallbackKind: 'image' | 'file' | 'session' | 'assistant' | 'schedule' | null;
 };
-export type AssistantPart = { type: 'text'; text: string; synthetic?: boolean } | { type: 'file'; mime: string; url: string };
+export type AssistantPart = { type: 'text'; text: string; synthetic?: boolean } | { type: 'file'; mime: string; url: string } | AssistantAttachmentDescriptor;
 
 export interface AssistantCapabilityDTO { supported: boolean; enabled: boolean; revision: number; serverInstanceID: string | null; sharingAvailable: boolean; }
 /** Server-authoritative in-flight contact turn. Local SSE/optimistic is temporary only. */
@@ -47,6 +48,8 @@ export interface AssistantDTO {
   assignedSessionIDs: string[];
   working: boolean;
   activeContactTurn: AssistantActiveContactTurn | null;
+  /** All active turns (running + queued) in execution order; absent on older Hosts. */
+  activeContactTurns?: AssistantActiveContactTurn[];
   createdAt: number | null;
   updatedAt: number;
   tombstoneAt: number | null;
@@ -106,6 +109,7 @@ export type AssistantContactSessionCardPart = {
   title: string | null;
   status: string | null;
   branch: string | null;
+  target?: { hubId: string; hostId: string; instanceId: string };
 };
 export type AssistantContactAssistantCardPart = {
   type: 'card';
@@ -257,7 +261,16 @@ export const parseAssistantReadResponse = (payload: unknown): AssistantReadRespo
     readTip: parseAssistantReadPosition(value.readTip), revision: readInteger(value.revision),
   };
 };
-export const parseAssistantDTO = (payload: unknown): AssistantDTO => { const value = record(payload, 'assistant'); const historySessionIDs = Array.isArray(value.historySessionIDs) ? value.historySessionIDs.map((item) => string(item, 'assistant')) : []; const historySessionCount = value.historySessionCount === undefined ? historySessionIDs.length : number(value.historySessionCount, 'assistant'); if (!Number.isSafeInteger(historySessionCount) || historySessionCount < historySessionIDs.length) return invalid('assistant'); const assignedSessionIDs = Array.isArray(value.assignedSessionIDs) ? value.assignedSessionIDs.map((item) => string(item, 'assistant')) : []; const activeContactTurn = value.activeContactTurn === undefined ? null : parseActiveContactTurn(value.activeContactTurn); const working = value.working === undefined ? activeContactTurn != null : bool(value.working, 'assistant'); return { ...parseAssistantUnread(value), pinnedAt: value.pinnedAt === undefined ? undefined : nullableNumber(value.pinnedAt, 'assistant'), latestMessagePreview: parseLatestMessagePreview(value.latestMessagePreview), id: string(value.id, 'assistant'), avatarSeed: string(value.avatarSeed ?? value.id, 'assistant'), revision: number(value.revision, 'assistant'), enabled: bool(value.enabled, 'assistant'), name: string(value.name, 'assistant'), defaultPrompt: string(value.defaultPrompt, 'assistant'), workspacePath: nullableString(value.workspacePath, 'assistant'), effectiveWorkspacePath: string(value.effectiveWorkspacePath, 'assistant'), managedWorkspacePath: nullableString(value.managedWorkspacePath ?? null, 'assistant'), providerID: string(value.providerID, 'assistant'), modelID: string(value.modelID, 'assistant'), agent: nullableString(value.agent, 'assistant'), variant: nullableString(value.variant ?? null, 'assistant'), mode: enumValue(value.mode, ['continuous', 'stateless'] as const, 'assistant'), sessionID: nullableString(value.sessionID, 'assistant'), sessionGeneration: number(value.sessionGeneration, 'assistant'), historySessionIDs, historySessionCount, assignedSessionIDs, working, activeContactTurn, createdAt: nullableNumber(value.createdAt, 'assistant'), updatedAt: number(value.updatedAt, 'assistant'), tombstoneAt: nullableNumber(value.tombstoneAt, 'assistant') }; };
+const parseActiveContactTurns = (value: unknown, fallback: AssistantActiveContactTurn | null): AssistantActiveContactTurn[] => {
+  if (value === undefined) return fallback ? [fallback] : []
+  if (!Array.isArray(value)) return invalid('assistant')
+  const turns = value.map((item) => {
+    const parsed = parseActiveContactTurn(item)
+    return parsed ?? invalid('assistant')
+  })
+  return turns.length === 0 && fallback ? [fallback] : turns
+}
+export const parseAssistantDTO = (payload: unknown): AssistantDTO => { const value = record(payload, 'assistant'); const historySessionIDs = Array.isArray(value.historySessionIDs) ? value.historySessionIDs.map((item) => string(item, 'assistant')) : []; const historySessionCount = value.historySessionCount === undefined ? historySessionIDs.length : number(value.historySessionCount, 'assistant'); if (!Number.isSafeInteger(historySessionCount) || historySessionCount < historySessionIDs.length) return invalid('assistant'); const assignedSessionIDs = Array.isArray(value.assignedSessionIDs) ? value.assignedSessionIDs.map((item) => string(item, 'assistant')) : []; const activeContactTurn = value.activeContactTurn === undefined ? null : parseActiveContactTurn(value.activeContactTurn); const activeContactTurns = parseActiveContactTurns(value.activeContactTurns, activeContactTurn); const working = value.working === undefined ? (activeContactTurn != null || activeContactTurns.length > 0) : bool(value.working, 'assistant'); return { ...parseAssistantUnread(value), pinnedAt: value.pinnedAt === undefined ? undefined : nullableNumber(value.pinnedAt, 'assistant'), latestMessagePreview: parseLatestMessagePreview(value.latestMessagePreview), id: string(value.id, 'assistant'), avatarSeed: string(value.avatarSeed ?? value.id, 'assistant'), revision: number(value.revision, 'assistant'), enabled: bool(value.enabled, 'assistant'), name: string(value.name, 'assistant'), defaultPrompt: string(value.defaultPrompt, 'assistant'), workspacePath: nullableString(value.workspacePath, 'assistant'), effectiveWorkspacePath: string(value.effectiveWorkspacePath, 'assistant'), managedWorkspacePath: nullableString(value.managedWorkspacePath ?? null, 'assistant'), providerID: string(value.providerID, 'assistant'), modelID: string(value.modelID, 'assistant'), agent: nullableString(value.agent, 'assistant'), variant: nullableString(value.variant ?? null, 'assistant'), mode: enumValue(value.mode, ['continuous', 'stateless'] as const, 'assistant'), sessionID: nullableString(value.sessionID, 'assistant'), sessionGeneration: number(value.sessionGeneration, 'assistant'), historySessionIDs, historySessionCount, assignedSessionIDs, working, activeContactTurn, activeContactTurns, createdAt: nullableNumber(value.createdAt, 'assistant'), updatedAt: number(value.updatedAt, 'assistant'), tombstoneAt: nullableNumber(value.tombstoneAt, 'assistant') }; };
 export const parseAssistantSnapshotDTO = (payload: unknown): AssistantSnapshotDTO => { const value = record(payload, 'snapshot'); return { revision: number(value.revision, 'snapshot'), enabled: bool(value.enabled, 'snapshot'), assistants: Array.isArray(value.assistants) ? value.assistants.map(parseAssistantDTO) : invalid('snapshot') }; };
 export const parseSessionBinding = (payload: unknown): SessionBinding => { const value = record(payload, 'binding'); return { sessionID: nullableString(value.sessionID, 'binding'), directory: string(value.directory, 'binding'), sessionGeneration: number(value.sessionGeneration, 'binding') }; };
 export const parseCompactResponse = (payload: unknown): CompactResponse => { const value = record(payload, 'compact'); if (value.summarized !== true) return invalid('compact'); return { binding: parseSessionBinding(value.binding), summarized: true }; };
@@ -364,6 +377,16 @@ const parseContactPart = (value: unknown): AssistantContactPart => {
   if (part.type === 'card') {
     const cardType = enumValue(part.cardType, ['session', 'assistant', 'schedule'] as const, 'assistant_contact_part');
     if (cardType === 'session') {
+      let target: AssistantContactSessionCardPart['target'];
+      if (part.target !== undefined) {
+        const value = record(part.target, 'assistant_contact_part');
+        const identity = (key: string) => {
+          const result = string(value[key], 'assistant_contact_part');
+          if (!result || result !== result.trim() || result.length > 512 || Array.from(result).some((character) => character.charCodeAt(0) < 32)) return invalid('assistant_contact_part');
+          return result;
+        };
+        target = { hubId: identity('hubId'), hostId: identity('hostId'), instanceId: identity('instanceId') };
+      }
       return {
         type: 'card',
         cardType: 'session',
@@ -372,6 +395,7 @@ const parseContactPart = (value: unknown): AssistantContactPart => {
         title: nullableString(part.title ?? null, 'assistant_contact_part'),
         status: nullableString(part.status ?? null, 'assistant_contact_part'),
         branch: nullableString(part.branch ?? null, 'assistant_contact_part'),
+        ...(target ? { target } : {}),
       };
     }
     if (cardType === 'assistant') {

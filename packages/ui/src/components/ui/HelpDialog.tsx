@@ -70,6 +70,12 @@ export const HelpDialog: React.FC = () => {
           keys: '',
         },
         {
+          id: 'toggle_sidebar_view',
+          descriptionKey: "helpDialog.item.toggleSidebarView",
+          icon: "folder-tree",
+          keys: '',
+        },
+        {
           id: 'cycle_agent',
           keys: '',
           descriptionKey: "helpDialog.item.cycleAgent",
@@ -193,6 +199,12 @@ export const HelpDialog: React.FC = () => {
           keys: '',
         },
         {
+          id: 'open_browser_panel',
+          descriptionKey: 'helpDialog.item.openBrowserPanel',
+          icon: "global",
+          keys: '',
+        },
+        {
           id: 'cycle_right_sidebar_tab',
           descriptionKey: 'helpDialog.item.cycleRightSidebarTab',
           icon: "layout-right",
@@ -235,12 +247,6 @@ export const HelpDialog: React.FC = () => {
           keys: '',
         },
         {
-          id: 'toggle_bottom_panel',
-          descriptionKey: 'helpDialog.item.toggleBottomPanel',
-          icon: "window",
-          keys: '',
-        },
-        {
           id: 'toggle_terminal_expanded',
           descriptionKey: 'helpDialog.item.toggleTerminalExpanded',
           icon: "window",
@@ -279,6 +285,11 @@ export const HelpDialog: React.FC = () => {
           keys: [`${mod} + 1...9`],
           descriptionKey: "helpDialog.item.switchSession",
           icon: "layout-left",
+        },
+        {
+          keys: [`${mod} + Shift + 1...4`],
+          descriptionKey: "helpDialog.item.switchAssistant",
+          icon: "ai-agent",
         },
         {
           id: 'toggle_services_menu',

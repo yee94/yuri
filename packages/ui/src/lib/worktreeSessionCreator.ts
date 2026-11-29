@@ -25,8 +25,18 @@ import {
   resolvePendingDraftWorktreeRequest,
 } from '@/lib/worktrees/pendingDraftWorktree';
 import { waitForWorktreeBootstrap } from '@/lib/worktrees/worktreeBootstrap';
+import { createRemoteWorktreeDraft } from '@/lib/remote-projects/worktree-draft';
+import type { ProjectEntry } from '@/lib/api/types';
 
 const normalizePath = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '') || value;
+
+const captureRemoteWorktreeSelection = (project: ProjectEntry): (() => boolean) => {
+  return () => {
+    const current = useProjectsStore.getState().getActiveProject();
+    return current?.id === project.id && current?.hostId === project.hostId && current?.hubId === project.hubId
+      && current?.path === project.path;
+  };
+};
 
 /** Snapshot of live config selection after Project defaults are applied. */
 export type WorktreeSessionSelectionSnapshot = {
@@ -93,15 +103,8 @@ const resolveProjectRef = (directory: string): ProjectRef | null => {
     return null;
   }
 
-  const activeProject = useProjectsStore.getState().getActiveProject();
-  if (activeProject?.path) {
-    const activePath = normalizePath(activeProject.path);
-    if (normalized === activePath || normalized.startsWith(`${activePath}/`)) {
-      return { id: activeProject.id, path: activeProject.path };
-    }
-  }
-
   const matches = projects.filter((project) => {
+    if (project.hostId) return false;
     const projectPath = normalizePath(project.path);
     return normalized === projectPath || normalized.startsWith(`${projectPath}/`);
   });
@@ -176,7 +179,58 @@ type InstantWorktreeDraftOptions = {
   title?: string;
   /** When set, create a worktree for this existing branch instead of generating a new one. */
   existingBranch?: string;
+  projectId?: string;
   projectDirectory?: string;
+};
+
+const resolveTargetProject = (options?: {
+  projectId?: string;
+  projectDirectory?: string;
+}): { remoteProject: ProjectEntry | null; localProjectRef: ProjectRef | null } => {
+  const projectsState = useProjectsStore.getState();
+  const projects = projectsState.projects;
+  const activeProject = projectsState.getActiveProject();
+
+  if (options?.projectId) {
+    const byId = projects.find((project) => project.id === options.projectId) ?? null;
+    if (byId) {
+      return byId.hostId
+        ? { remoteProject: byId, localProjectRef: null }
+        : { remoteProject: null, localProjectRef: { id: byId.id, path: byId.path } };
+    }
+  }
+
+  if (activeProject?.hostId) {
+    return { remoteProject: activeProject, localProjectRef: null };
+  }
+
+  const explicitDirectory = options?.projectDirectory?.trim();
+  if (explicitDirectory) {
+    const matched = resolveProjectRef(explicitDirectory);
+    return {
+      remoteProject: null,
+      localProjectRef: matched ?? { id: explicitDirectory, path: explicitDirectory },
+    };
+  }
+
+  const draft = useSessionUIStore.getState()?.newSessionDraft;
+  if (draft?.open && draft.selectedProjectId) {
+    const draftProject = projects.find((project) => project.id === draft.selectedProjectId) ?? null;
+    if (draftProject) {
+      return draftProject.hostId
+        ? { remoteProject: draftProject, localProjectRef: null }
+        : { remoteProject: null, localProjectRef: { id: draftProject.id, path: draftProject.path } };
+    }
+  }
+
+  if (activeProject?.path) {
+    return {
+      remoteProject: null,
+      localProjectRef: resolveProjectRef(activeProject.path) ?? { id: activeProject.id, path: activeProject.path },
+    };
+  }
+
+  return { remoteProject: null, localProjectRef: null };
 };
 
 const slugifyWorktreeName = (value: string): string => {
@@ -195,20 +249,26 @@ const createInstantWorktreeDraft = async (options?: InstantWorktreeDraftOptions)
     return null;
   }
 
-  const activeProject = useProjectsStore.getState().getActiveProject();
-  const projectDirectory = options?.projectDirectory?.trim() || activeProject?.path;
-  if (!projectDirectory) {
-    toast.error('No active project', {
-      description: 'Please select a project first.',
-    });
-    return null;
+  const { remoteProject, localProjectRef: projectRef } = resolveTargetProject(options);
+  if (remoteProject) {
+    isCreatingWorktreeSession = true;
+    const isSelected = captureRemoteWorktreeSelection(remoteProject);
+    try {
+      const existingBranch = options?.existingBranch?.trim().replace(/^remotes\//, '');
+      const name = existingBranch ? slugifyWorktreeName(existingBranch) : generateBranchName();
+      const result = await createRemoteWorktreeDraft(remoteProject, {
+        mode: existingBranch ? 'existing' : 'new', worktreeName: name,
+        ...(existingBranch ? { existingBranch } : { branchName: name }),
+      }, { ...options, isSelected });
+      return result.path;
+    } catch (error) {
+      toast.error('Failed to create worktree', { description: error instanceof Error ? error.message : String(error) });
+      return null;
+    } finally {
+      isCreatingWorktreeSession = false;
+    }
   }
 
-  const projectRef = resolveProjectRef(projectDirectory) ?? (
-    activeProject?.path
-      ? { id: activeProject.id, path: activeProject.path }
-      : null
-  );
   if (!projectRef) {
     toast.error('No active project', {
       description: 'Please select a project first.',
@@ -218,9 +278,13 @@ const createInstantWorktreeDraft = async (options?: InstantWorktreeDraftOptions)
 
   let isGitRepo = false;
   try {
-    isGitRepo = await checkIsGitRepository(projectRef.path);
-  } catch {
-    // Ignore errors, treat as not a git repo
+    isGitRepo = await checkIsGitRepository(projectRef.path, { fresh: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to verify Git repository.';
+    toast.error('Failed to check Git repository', {
+      description: message,
+    });
+    return null;
   }
 
   if (!isGitRepo) {
@@ -347,6 +411,7 @@ export async function createWorktreeDraft(options?: { initialPrompt?: string; ti
  */
 export async function createWorktreeDraftForBranch(options: {
   branch: string;
+  projectId?: string;
   projectDirectory?: string;
   initialPrompt?: string;
   title?: string;
@@ -357,6 +422,7 @@ export async function createWorktreeDraftForBranch(options: {
   }
   return createInstantWorktreeDraft({
     existingBranch: branch,
+    projectId: options.projectId,
     projectDirectory: options.projectDirectory,
     initialPrompt: options.initialPrompt,
     title: options.title,
@@ -390,6 +456,24 @@ export async function createWorktreeSessionForNewBranch(
   isCreatingWorktreeSession = true;
 
   try {
+    const activeProject = useProjectsStore.getState().getActiveProject();
+    if (activeProject?.hostId) {
+      const isSelected = captureRemoteWorktreeSelection(activeProject);
+      try {
+        if (!preferredBranchName.trim()) throw new Error('Branch name is required');
+        const result = await createRemoteWorktreeDraft(activeProject, {
+          mode: 'new', branchName: preferredBranchName.trim(), worktreeName: options?.worktreeName || preferredBranchName.trim(),
+          startRef: startPoint?.trim() || 'HEAD',
+          setUpstream: options?.setUpstream, upstreamRemote: options?.upstreamRemote, upstreamBranch: options?.upstreamBranch,
+          ensureRemoteName: options?.ensureRemoteName, ensureRemoteUrl: options?.ensureRemoteUrl,
+        }, { createSession: true, isSelected, kind: options?.kind, createdFromBranch: options?.createdFromBranch });
+        if (!result.id) throw new Error('Could not create a remote session for the worktree');
+        return { id: result.id, branch: result.branch, path: result.path };
+      } catch (error) {
+        toast.error('Failed to create worktree', { description: error instanceof Error ? error.message : String(error) });
+        return null;
+      }
+    }
     const start = startPoint?.trim() || 'HEAD';
     const base = preferredBranchName?.trim();
     if (!base) {
@@ -405,9 +489,13 @@ export async function createWorktreeSessionForNewBranch(
 
     let isGitRepo = false;
     try {
-      isGitRepo = await checkIsGitRepository(projectRef.path);
-    } catch {
-      // ignore
+      isGitRepo = await checkIsGitRepository(projectRef.path, { fresh: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to verify Git repository.';
+      toast.error('Failed to check Git repository', {
+        description: message,
+      });
+      return null;
     }
 
     if (!isGitRepo) {
@@ -440,10 +528,12 @@ export async function createWorktreeSessionForNewBranch(
         kind,
       };
 
-      await waitForWorktreeBootstrapIfEnabled(projectRef, metadata.path);
+      await waitForWorktreeBootstrapIfEnabled(projectRef, metadata.worktreeRoot ?? metadata.path);
 
       const sessionStore = useSessionUIStore.getState();
-      const session = await sessionStore.createSession(undefined, metadata.path);
+      const { buildSessionWorktreeMetadataPatch } = await import('@/lib/worktrees/sessionWorktreeMetadata');
+      const worktreeMetadataPatch = buildSessionWorktreeMetadataPatch(createdMetadata, projectRef);
+      const session = await sessionStore.createSession(undefined, metadata.path, null, worktreeMetadataPatch);
       if (!session) {
         await removeProjectWorktree(projectRef, metadata, { deleteLocalBranch: true }).catch(() => undefined);
         throw new Error('Could not create a session for the worktree.');

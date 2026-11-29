@@ -3,6 +3,30 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 const eventListeners = new Map();
 let documentRestricted = false;
 
+let quitHint = null;
+let quitHintTimer = null;
+ipcRenderer.on('yuri:quit-hint', (_event, payload) => {
+  clearTimeout(quitHintTimer);
+  quitHint?.remove();
+  quitHint = null;
+  if (!payload || !document.body) return;
+
+  const hint = document.createElement('div');
+  hint.dataset.yuriQuitHint = '';
+  hint.setAttribute('role', 'status');
+  hint.setAttribute('popover', 'manual');
+  hint.className = 'yuri-mobile-overlay-surface yuri-popup-surface';
+  hint.style.cssText = 'position:fixed;inset:0;margin:auto;width:max-content;max-width:calc(100vw - 48px);height:max-content;padding:16px 24px;border-radius:16px;font:500 20px/1.5 system-ui;text-align:center;pointer-events:none;user-select:none;';
+  hint.textContent = payload.message;
+  document.body.append(hint);
+  hint.showPopover();
+  quitHint = hint;
+  quitHintTimer = setTimeout(() => {
+    hint.remove();
+    if (quitHint === hint) quitHint = null;
+  }, payload.duration);
+});
+
 const readArgValue = (name) => {
   const prefix = `${name}=`;
   const entry = process.argv.find((value) => typeof value === 'string' && value.startsWith(prefix));
@@ -232,6 +256,48 @@ ipcRenderer.on('yuri:emit', (_evt, payload) => {
   dispatchNativeEvent(event, payload.detail);
 });
 
+// Session-link probes ask whether this window's runtime knows a session id.
+// Requests that arrive before the app registers its handler wait for it; main
+// times out windows that never answer.
+let sessionLinkProbeHandler = null;
+const queuedSessionLinkProbes = [];
+
+const answerSessionLinkProbe = async (request) => {
+  let result;
+  try {
+    result = await sessionLinkProbeHandler(request.sessionId);
+  } catch {
+    result = null;
+  }
+  const found = result?.status === 'found' && typeof result.directory === 'string';
+  ipcRenderer.send('yuri:session-link:probe-result', {
+    requestId: request.requestId,
+    status: found ? 'found' : result?.status === 'not-found' ? 'not-found' : 'error',
+    ...(found ? { directory: result.directory } : {}),
+  });
+};
+
+if (process.isMainFrame) {
+  ipcRenderer.on('yuri:session-link:probe', (_event, request) => {
+    if (typeof request?.requestId !== 'string' || typeof request.sessionId !== 'string') return;
+    if (sessionLinkProbeHandler) void answerSessionLinkProbe(request);
+    else queuedSessionLinkProbes.push(request);
+  });
+}
+
+const sessionLinksApi = process.isMainFrame
+  ? {
+      handleProbe: (handler) => {
+        if (typeof handler !== 'function') return () => {};
+        sessionLinkProbeHandler = handler;
+        for (const request of queuedSessionLinkProbes.splice(0)) void answerSessionLinkProbe(request);
+        return () => {
+          if (sessionLinkProbeHandler === handler) sessionLinkProbeHandler = null;
+        };
+      },
+    }
+  : undefined;
+
 // Virtual image asset bridge — local packaged/HMR UI only. Main still re-checks
 // isLocalSender; remote pages must not see these methods.
 const virtualAssetApi = isLocalPage
@@ -286,6 +352,11 @@ contextBridge.exposeInMainWorld('__YURI_DESKTOP__', {
   applicationId: readArgValue('--yuri-application-id'),
   shellApiVersion: 2,
   isDocumentRestricted: () => documentRestricted,
+  sessionLinks: sessionLinksApi,
+  menuShortcuts: process.isMainFrame ? {
+    claim: (combos) => ipcRenderer.invoke('yuri:menu-shortcuts:claim', combos),
+    fallback: (combo) => ipcRenderer.invoke('yuri:menu-shortcuts:fallback', combo),
+  } : undefined,
   guiPlugins: isLocalPage && process.isMainFrame ? {
     request: async (action, input) => {
       const reply = await ipcRenderer.invoke('yuri:gui-plugin', action, input);
@@ -324,4 +395,14 @@ contextBridge.exposeInMainWorld('__YURI_DESKTOP__', {
   imageCache: imageCacheApi,
   // Relay Preview iframe origin (http://127.0.0.1:<ephemeral>). Local page only.
   previewGateway: previewGatewayApi,
+  browserRelay: isLocalPage && process.isMainFrame ? {
+    start: () => ipcRenderer.invoke('yuri:browser-relay:start'),
+    write: (scope, data) => ipcRenderer.invoke('yuri:browser-relay:write', { scope, data }),
+    stop: (scope) => ipcRenderer.invoke('yuri:browser-relay:stop', { scope }),
+    subscribe: (handler) => {
+      const listener = (_event, payload) => handler(payload);
+      ipcRenderer.on('yuri:browser-relay:data', listener);
+      return () => ipcRenderer.removeListener('yuri:browser-relay:data', listener);
+    },
+  } : undefined,
 });

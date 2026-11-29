@@ -574,22 +574,16 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['color', 'appearance', 'project metadata'],
   },
   {
+    id: 'projects.default-model',
+    page: 'projects',
+    titleKey: 'settings.yuri.defaults.field.defaultModel',
+    keywords: ['model', 'new chat', 'project default'],
+  },
+  {
     id: 'projects.icon',
     page: 'projects',
     titleKey: 'settings.projects.page.field.projectIcon',
     keywords: ['icon', 'favicon', 'upload', 'project metadata'],
-  },
-  {
-    id: 'projects.worktree',
-    page: 'projects',
-    titleKey: 'settings.projects.page.section.worktree',
-    keywords: ['worktree', 'branch', 'repository'],
-  },
-  {
-    id: 'projects.worktree.setup.wait',
-    page: 'projects',
-    titleKey: 'settings.yuri.worktrees.setup.waitForCommands',
-    keywords: ['worktree', 'setup commands', 'bootstrap', 'wait'],
   },
   {
     id: 'remote-instances.client-auth',
@@ -761,12 +755,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['add', 'plugin', 'npm', 'path', 'file'],
   },
   {
-    id: 'plugins.updateAll',
-    page: 'plugins',
-    titleKey: 'settings.plugins.sidebar.actions.updateAll',
-    keywords: ['update', 'upgrade', 'all', 'plugin'],
-  },
-  {
     id: 'plugins.spec',
     page: 'plugins',
     titleKey: 'settings.plugins.page.field.spec',
@@ -876,7 +864,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     page: 'shortcuts',
     titleKey: 'settings.yuri.keyboardShortcuts.title',
     descriptionKey: 'settings.yuri.keyboardShortcuts.tooltip',
-    keywords: ['keyboard', 'hotkeys', 'bindings'],
+    keywords: ['keyboard', 'hotkeys', 'bindings', 'keybinding', 'shortcut', 'conflict', '快捷键', '冲突'],
   },
   {
     id: 'voice.playback',

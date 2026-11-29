@@ -1,4 +1,5 @@
 import { ensureOutsideFileGrantForDesktop } from '@/lib/outsideFileGrants';
+import type { HostRuntimeEntry } from '@/lib/remote-projects/registry';
 import {
   getRelativeFilePath,
   isFilePathWithinDirectory,
@@ -6,6 +7,7 @@ import {
   toAbsoluteFilePath,
 } from '@/lib/path-utils';
 import { useUIStore, type ContextPanelFileNotice } from '@/stores/useUIStore';
+import { resolveWorkspaceFileTarget } from './lib/turns/workspaceTurnChanges';
 
 export type TurnChangedFileOpenTarget =
   | { kind: 'diff'; path: string }
@@ -14,7 +16,18 @@ export type TurnChangedFileOpenTarget =
 export const resolveTurnChangedFileOpenTarget = (
   directory: string,
   filePath: string,
+  workspaceDirectories?: readonly string[],
 ): TurnChangedFileOpenTarget => {
+  if (workspaceDirectories && workspaceDirectories.length > 1) {
+    const resolved = resolveWorkspaceFileTarget(filePath, directory, workspaceDirectories);
+    if (resolved) {
+      return {
+        kind: 'diff',
+        path: resolved.displayPath,
+      };
+    }
+  }
+
   const absolutePath = toAbsoluteFilePath(directory, filePath) || normalizeFilePath(filePath);
   if (!absolutePath) {
     return { kind: 'diff', path: filePath };
@@ -36,23 +49,27 @@ export const resolveTurnChangedFileOpenTarget = (
 };
 
 export const openTurnChangedFilePreview = (args: {
+  scope?: HostRuntimeEntry;
   directory: string;
+  workspaceDirectories?: readonly string[];
   filePath: string;
   turnMessageId?: string | null;
   sessionId?: string | null;
   mobile?: boolean;
 }): void => {
   const store = useUIStore.getState();
-  const target = resolveTurnChangedFileOpenTarget(args.directory, args.filePath);
+  const stateKey = args.scope?.key ?? args.directory;
+  const target = resolveTurnChangedFileOpenTarget(args.directory, args.filePath, args.workspaceDirectories);
 
   if (target.kind === 'file') {
     const open = () => {
-      store.openContextFile(args.directory, target.path, { fileNotice: target.notice });
+      store.openContextFile(stateKey, target.path, { fileNotice: target.notice });
       if (args.mobile) {
         store.setRightSidebarOpen(false);
       }
     };
-    void ensureOutsideFileGrantForDesktop(target.path, args.directory).then(open);
+    if (args.scope) open();
+    else void ensureOutsideFileGrantForDesktop(target.path, args.directory).then(open);
     return;
   }
 
@@ -63,7 +80,7 @@ export const openTurnChangedFilePreview = (args: {
   }
 
   store.openContextDiff(
-    args.directory,
+    stateKey,
     target.path,
     false,
     'turn',

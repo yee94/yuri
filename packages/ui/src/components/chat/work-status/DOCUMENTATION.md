@@ -1,5 +1,33 @@
 # Work-status column
 
+## Remote Projects
+
+The desktop column preserves all built-in rows for Remote Projects. `ChatView`
+selects the explicit remote session and raw cwd, never the retained Hub session.
+Layout, Git-open and child-chat-open state uses the full Location key; filesystem
+and SDK requests retain the raw cwd (including Windows backslashes).
+`useRemoteWorkStatus` shares `getRemoteChatOwner` with the main/panel chat, retaining
+one content lease rather than creating a second repository or reading Hub child
+stores. Todos use the remote transcript and its revert boundary, including empty
+writes; local persisted todos/worktree attachments are not remote fallbacks.
+Project metadata is matched by Hub/Host; worktrees, Git and child titles/status
+come from captured Host APIs. Child live-status events refresh only the scoped
+status snapshot, never child messages. Ready/reconnect demand refreshes the
+visible status resources. Failed queries retain their last successful rows and
+expose a retry action. GUI widgets still come from the Hub's window-level inventory;
+the slot injects the displayed remote session and captured Host scope without
+loading remote GUI code or changing the window's primary session/client.
+Status membership shares `remoteSessionActiveQueryOptions` with chat and uses
+the captured Host's real v2 `session.active`, not the disabled legacy status stub.
+Unknown/unsupported responses fail visibly rather than inventing idle children.
+Hidden/inactive columns release their observers; token events do not refetch
+status, worktrees or child catalogs. `WorkStatus.remote.test.tsx` mounts the real
+ChatView/Panel/Compact/Todos under the real Host provider and registry, including
+same-path/ID Host isolation, live child status, empty todos, late responses,
+real GUI widget mounting/cleanup, shared lease counts and
+50-parent-update/100-token request and plugin-remount guards. This is mounted
+client evidence, not native/Relay network acceptance.
+
 A short column beside the transcript. It is not a card and not a context-panel
 surface. It occupies its final width as soon as a session is selected or the
 first-prompt draft enters its establishing/submitting transcript state. Message
@@ -105,8 +133,29 @@ the same shared frosted popup material, fine outline and compact shadow as the
 Changed files popup. The `yuri-popup-surface` modifier keeps elevation below the
 larger picker dialog; reduced transparency restores an opaque elevated fill.
 Inline mode stays transparent and borderless.
-The header uses `WorkStatusToggle` with `settings-2`. In popup mode, a single click
+The desktop chat header uses `WorkStatusToggle` with `settings-2`, including for a
+selected Remote Project session. In popup mode, a single click
 both enables a previously disabled preference and opens the popup; subsequent
 clicks close/reopen it. Inline mode keeps its preference toggle behavior.
 The global Escape capture closes this popup before either preview dismissal or
 double-Escape abort priming, including while the conversation is running.
+
+## Background shells
+
+The subagent disclosure is the column's background-task disclosure: when the
+displayed session has running agent shells it also lists them, counted together
+with running subagents (e.g. `3 working`, group label "Background tasks").
+Expanded rows share the same working group. The list comes from the
+authoritative running-shell inventory (`useRunningSessionShells`, backed by
+`getSessionShellActivity`), filtered to the displayed session; user-entered
+`background` shells are excluded by that inventory. Rows resolve the command with
+`shell.get`. Opening a row opens/selects a read-only shell tab in the bottom
+Terminal dock. The tab uses the existing Ghostty viewport, preserving ANSI color,
+bold and scrollback; it never creates a PTY or sends input. Reopening the same
+runtime/shell selects the existing tab. Query owns cursor-based output, with a
+1 MB buffer and polling only while the tab is visible. Status is read before
+output so exit drains the final page; failures preserve output and show an error.
+Closing a tab stops observation, not the process; Stop explicitly calls
+`shell.remove`. Shell tabs are transient and excluded from PTY persistence.
+Remote Projects intentionally show no shell rows: the remote column does not
+read the local Hub shell inventory.

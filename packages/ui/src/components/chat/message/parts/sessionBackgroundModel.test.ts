@@ -5,12 +5,14 @@ import {
     collectBackgroundCompletions,
     hasSettledBackgroundRunningHint,
     isBackgroundRunningToolPart,
+    isBackgroundShellToolPart,
     isBlockingForegroundToolPart,
     moveSessionBlockingWorkToBackground,
     projectSessionBackgroundFromMessages,
     readBackgroundWorkIdentity,
     resolveBackgroundToolActivity,
 } from './sessionBackgroundModel';
+import { isToolPartSettled } from './toolRenderUtils';
 import {
     isBackgroundableToolName,
     isShellToolName,
@@ -115,6 +117,27 @@ describe('blocking vs background-running tool parts', () => {
         });
     });
 
+    test('background shells count as settled tools; foreground shells and subagents do not', () => {
+        expect(isBackgroundShellToolPart(officialShellBackgroundPart)).toBe(true);
+        expect(isToolPartSettled(officialShellBackgroundPart)).toBe(true);
+        expect(isBackgroundShellToolPart({
+            type: 'tool',
+            tool: 'shell',
+            id: 'prt_launching',
+            state: { status: 'running', input: { command: 'sleep 9', background: true } },
+        })).toBe(true);
+        expect(isToolPartSettled({
+            type: 'tool',
+            tool: 'shell',
+            id: 'prt_launching',
+            state: { status: 'running', input: { command: 'sleep 9', background: true } },
+        })).toBe(true);
+        const foreground = { type: 'tool', tool: 'shell', id: 'prt_fg', state: { status: 'running', input: { command: 'ls' } } };
+        expect(isBackgroundShellToolPart(foreground)).toBe(false);
+        expect(isToolPartSettled(foreground)).toBe(false);
+        expect(isBackgroundShellToolPart(officialSubagentBackgroundPart)).toBe(false);
+    });
+
     test('shell completion notice ends background-running despite historical metadata.running', () => {
         const noticeText = '<shell id="sh_official_1" state="completed" command="npm run build">\nbuild ok\n</shell>';
         expect(parseShellNotification(noticeText)).toEqual({
@@ -211,6 +234,22 @@ describe('blocking vs background-running tool parts', () => {
 });
 
 describe('projectSessionBackgroundFromMessages', () => {
+    test('a running report overrides period-completed metadata and an earlier terminal report', () => {
+        const completed = {
+            role: 'user',
+            parts: [{ type: 'text', text: '<subagent sessionID="ses_child_bg" state="completed">Earlier round</subagent>' }],
+        };
+        const running = {
+            role: 'user',
+            metadata: { source: 'subagent', childID: 'ses_child_bg', state: 'completed' },
+            parts: [{ type: 'text', text: '<subagent sessionID="ses_child_bg" state="running">Background work still running</subagent>' }],
+        };
+        const messages = [{ role: 'assistant', parts: [officialSubagentBackgroundPart] }, completed, running];
+        expect(collectBackgroundCompletions(messages).byChildSessionID.has('ses_child_bg')).toBe(false);
+        expect(projectSessionBackgroundFromMessages(messages).backgroundTasks.map(task => task.id)).toEqual(['ses_child_bg']);
+        expect(projectSessionBackgroundFromMessages([...messages, completed]).backgroundTasks).toEqual([]);
+    });
+
     test('projects blocking and background tasks; completion notices clear background entries', () => {
         const messages = [
             {

@@ -6,8 +6,12 @@ import { useEvent } from '@reactuses/core'
 import { AssistantSessionComposer } from './AssistantSessionComposer'
 import { Button } from '@/components/ui/button'
 import { uploadAssistantAttachment, type AssistantAttachmentDescriptor } from '@/lib/assistant-attachment-upload'
+import { getAssistantAttachmentBlob } from '@/lib/assistant-attachment-cache'
+import { subscribeRuntimeAuthGeneration } from '@/lib/runtime-auth'
+import { toast } from '@/components/ui'
 import { AssistantContactAttachment } from './AssistantContactAttachment'
 import { ContactUserMessagePart } from './ContactUserMessagePart'
+import { ContactMessageBubble } from './ContactMessageBubble'
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer'
 import { useRuntimeTransportIdentity } from '@/components/chat/imageSource'
 import type { ToolPopupContent } from '@/components/chat/message/types'
@@ -17,6 +21,8 @@ import { useI18n } from '@/lib/i18n'
 import { subscribeYuriEvents, type YuriEvent } from '@/lib/yuriEvents'
 import { createUuid } from '@/lib/uuid'
 import { cn } from '@/lib/utils'
+import { resolveAssistantAvatar } from '@/lib/assistant-avatar/recipe'
+import { assistantAvatarMessageColors } from '@/lib/assistant-avatar/palette'
 import { donateNativeAssistantInteraction } from '@/apps/MobileShareBridge'
 import { useUIStore } from '@/stores/useUIStore'
 import {
@@ -31,6 +37,7 @@ import {
 } from '@/queries/assistantQueries'
 import { AssistantAPIError } from '@/queries/assistantDTO'
 import { getAssistantPresentation } from './assistantPresentation'
+import { findLateReplyOrigin, getQueuedContactTurnIDs } from './contactTurnProvenance'
 import {
   admitContactTurnPreview,
   applyContactBubbleDelta,
@@ -57,7 +64,7 @@ import { AssistantScheduleCard } from './AssistantScheduleCard'
 import { needsScheduleCardDetails } from './scheduleCardPresentation'
 import { AssistantSessionCard } from './AssistantSessionCard'
 import { AssistantWorkingAvatar } from './AssistantWorkingAvatar'
-import { createContactTimeFormatter, getContactTimeSeparators } from './contactMessageTime'
+import { createContactDateFormatter, getContactTimeSeparators } from './contactMessageTime'
 import { useAssistantContactWorkingStore } from './assistantWorking'
 import { useAssistantContactAutoFollow } from './useAssistantContactAutoFollow'
 import {
@@ -98,6 +105,7 @@ type AssistantConversationSurfaceProps = {
   warning?: string | null
   active: boolean
   overlayHeader?: boolean
+  overlayComposer?: boolean
 }
 
 /**
@@ -116,6 +124,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
   warning,
   active,
   overlayHeader = false,
+  overlayComposer = false,
 }) => {
   const { t, locale } = useI18n()
   const transportIdentity = useRuntimeTransportIdentity()
@@ -128,6 +137,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
     ? getLoadedAssistantReadPosition(assistant, contactQuery.data) : null
   const presentation = getAssistantPresentation(assistant.name)
   const displayName = presentation.displayName || assistant.name
+  const userMessageColors = assistantAvatarMessageColors(resolveAssistantAvatar(assistant.avatarSeed ?? assistant.id).color)
   const peerName = (fromAssistantID: string | null, fromAssistantName: string | null) => {
     const live = fromAssistantID
       ? snapshotQuery.data?.assistants.find((item) => item.id === fromAssistantID)
@@ -164,19 +174,60 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
   // Shared image/mermaid preview — same ToolOutputDialog contract as ChatMessage.
   const [popupContent, setPopupContent] = React.useState<ToolPopupContent>({ open: false, title: '', content: '' })
   const setImagePreviewOpen = useUIStore((state) => state.setImagePreviewOpen)
+  const attachmentPreview = React.useRef<{ controller: AbortController; url?: string } | null>(null)
+  const clearAttachmentPreview = useEvent(() => {
+    const preview = attachmentPreview.current
+    attachmentPreview.current = null
+    preview?.controller.abort()
+    if (preview?.url) URL.revokeObjectURL(preview.url)
+  })
   const handleShowPopup = useEvent((content: ToolPopupContent) => {
     // Only viewer-capable content opens here; the contact surface has no tool popups.
     if (content.image || content.mermaid || content.video) {
+      clearAttachmentPreview()
       setPopupContent(content)
       setImagePreviewOpen(true)
     }
   })
   const handlePopupChange = useEvent((open: boolean) => {
+    if (!open) clearAttachmentPreview()
     setPopupContent((prev) => ({ ...prev, open }))
     setImagePreviewOpen(open)
   })
-  // The dialog unmounts with this surface, so release the global overlay flag here.
-  React.useEffect(() => () => { setImagePreviewOpen(false) }, [setImagePreviewOpen])
+  const openAttachmentImage = useEvent(async (descriptor: AssistantAttachmentDescriptor, previewSource: HTMLImageElement) => {
+    if (!active || attachmentPreview.current) return
+    const controller = new AbortController()
+    attachmentPreview.current = { controller }
+    try {
+      const blob = await getAssistantAttachmentBlob(assistant.id, descriptor, { signal: controller.signal })
+      const preview = attachmentPreview.current
+      if (controller.signal.aborted || preview?.controller !== controller) return
+      // Native thumbnail URLs are single-consumer. The viewer needs a reusable URL
+      // for its image, transitions, and save action.
+      const url = URL.createObjectURL(blob)
+      preview.url = url
+      const filename = descriptor.filename || t('assistants.contact.attachment.image')
+      const { mime: mimeType, size } = descriptor
+      setPopupContent({ open: true, title: filename, content: '', previewSource,
+        metadata: { tool: 'image-preview', filename, mime: mimeType }, image: { url, filename, mimeType, size } })
+      setImagePreviewOpen(true)
+    } catch {
+      if (controller.signal.aborted) return
+      clearAttachmentPreview()
+      toast.error(t('assistants.contact.attachment.loadFailed'))
+    }
+  })
+  React.useLayoutEffect(() => {
+    // The open preview belongs to the previous contact's transcript.
+    handlePopupChange(false)
+    const unsubscribe = subscribeRuntimeAuthGeneration(() => handlePopupChange(false))
+    return () => {
+      // The dialog unmounts with this surface, so release the global overlay flag here.
+      unsubscribe()
+      clearAttachmentPreview()
+      setImagePreviewOpen(false)
+    }
+  }, [active, assistant.id, transportIdentity, clearAttachmentPreview, handlePopupChange, setImagePreviewOpen])
   React.useEffect(() => {
     uploadedRef.current.clear()
     retrySendsRef.current.clear()
@@ -217,6 +268,41 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
   while (latestMessageIndex >= 0 && isContactError(visibleMessages[latestMessageIndex])) latestMessageIndex -= 1
   const transcript = visibleMessages.filter((message, index) => !isContactError(message) || index > latestMessageIndex)
   const timeSeparators = getContactTimeSeparators(transcript)
+  const groupScope = `${transportIdentity}:${assistant.id}`
+  const committedGroupsRef = React.useRef<{ scope: string; keys: Map<string, string> } | null>(null)
+  const previousGroupKeys = committedGroupsRef.current?.scope === groupScope ? committedGroupsRef.current.keys : null
+  const contactGroups: Array<{ key: string; rows: Array<{ message: AssistantContactMessage; index: number }> }> = []
+  const assignedGroupKeys = new Set<string>()
+  const nextGroupKeys = new Map<string, string>()
+  for (const [index, message] of transcript.entries()) {
+    const lastGroup = contactGroups.at(-1)
+    const previous = lastGroup?.rows.at(-1)?.message
+    const rowKey = contactRenderKey(message)
+    if (lastGroup && previous && message.role !== 'user' && message.role === previous.role
+      && message.turnID === previous.turnID && message.fromAssistantID === previous.fromAssistantID
+      && !isContactError(message) && !isContactError(previous)) {
+      lastGroup.rows.push({ message, index })
+    } else {
+      const previousKey = previousGroupKeys?.get(rowKey)
+      const key = previousKey && !assignedGroupKeys.has(previousKey) ? previousKey : rowKey
+      contactGroups.push({ key, rows: [{ message, index }] })
+      assignedGroupKeys.add(key)
+    }
+    nextGroupKeys.set(rowKey, contactGroups.at(-1)!.key)
+  }
+  // Reuse a surviving member's group key when a page prepends the card that
+  // precedes its reply. The existing bubble DOM and reading anchor stay mounted.
+  for (const group of contactGroups) {
+    if (group.rows.some(({ message }) => previousGroupKeys?.get(contactRenderKey(message)) === group.key)) continue
+    const survivingKey = group.rows.map(({ message }) => previousGroupKeys?.get(contactRenderKey(message)))
+      .find((key) => key && !assignedGroupKeys.has(key))
+    if (!survivingKey) continue
+    assignedGroupKeys.delete(group.key)
+    group.key = survivingKey
+    assignedGroupKeys.add(survivingKey)
+    for (const { message } of group.rows) nextGroupKeys.set(contactRenderKey(message), survivingKey)
+  }
+  React.useLayoutEffect(() => { committedGroupsRef.current = { scope: groupScope, keys: nextGroupKeys } })
   const reducedMotion = useReducedMotion()
   const entryScope = `${transportIdentity}:${assistant.id}`
   const committedEntryRef = React.useRef<{ scope: string; ready: boolean; lastID: string | null } | null>(null)
@@ -237,14 +323,17 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
   })
   const today = new Date().toDateString()
   const todayLabel = t('common.date.today')
-  const formatMessageTime = React.useMemo(
-    () => createContactTimeFormatter(locale, todayLabel, new Date(today)),
-    [locale, todayLabel, today],
+  const yesterdayLabel = t('common.date.yesterday')
+  const formatMessageDate = React.useMemo(
+    () => createContactDateFormatter(locale, todayLabel, yesterdayLabel, new Date(today)),
+    [locale, todayLabel, yesterdayLabel, today],
   )
+  const bubbleTime = React.useMemo(() => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), [locale])
   const sending = contactOptimisticSending(scopedOptimisticTurns)
   const processing = contactTurnPreviewWorking(scopedTurnPreviews)
   // Server working is authoritative across remount; local preview is temporary.
   const serverWorking = Boolean(assistant.working || assistant.activeContactTurn)
+  const queuedTurnIDs = getQueuedContactTurnIDs(assistant.activeContactTurns, assistant.activeContactTurn)
   // Domain snapshot revision only — never the per-assistant config revision.
   const snapshotRevision = snapshotQuery.data?.revision ?? null
   const streamingTextLength = scopedTurnPreviews.reduce((total, preview) => (
@@ -264,27 +353,27 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
     } catch { /* Query retains the loaded transcript and exposes the retry state. */ }
     finally { pageFlightRef.current = false }
   })
+  const composerRef = React.useRef<HTMLElement | null>(null)
   const { scrollRef, contentRef, preparePrepend, followLatest } = useAssistantContactAutoFollow({
     active,
     assistantID: assistant.id,
     contentRevision: `${transcript[0]?.messageID}:${transcript.length}:${streamingTextLength}:${contactQuery.isFetchingPreviousPage}:${contactQuery.hasPreviousPage}:${contactQuery.isFillingMessageGap}`,
     onLoadEarlier: () => { void loadEarlier(true) },
+    overlayComposerRef: overlayComposer ? composerRef : undefined,
   })
   const surfaceRef = React.useRef<HTMLDivElement | null>(null)
-  const composerRef = React.useRef<HTMLElement | null>(null)
-  const pendingSendFlightRef = React.useRef<{ messageID: string; source: ContactSendFlightSource } | null>(null)
+  const pendingSendFlightRef = React.useRef<{ messageID: string; source: ContactSendFlightSource; ready: boolean } | null>(null)
   // The morph owns the flown row's entrance; the generic append fade must not also run.
   const flownMessageIDRef = React.useRef<string | null>(null)
   const stopSendFlightRef = React.useRef<(() => void) | null>(null)
-  const [sendFlight, setSendFlight] = React.useState<{ scope: string; messageID: string } | null>(null)
+  const [sendFlight, setSendFlight] = React.useState<{ scope: string; messageID: string; phase: 'scrolling' | 'flying' } | null>(null)
   const captureSendFlightSource = (): ContactSendFlightSource | null => {
-    const surface = composerRef.current?.querySelector<HTMLElement>('[data-assistant-contact-composer-surface]')
-    const field = surface?.querySelector('textarea')
-    return surface && field ? captureContactSendFlightSource(surface, field, !isMobile) : null
+    const field = composerRef.current?.querySelector<HTMLElement>('[data-assistant-contact-composer-surface]')?.querySelector('textarea')
+    return field ? captureContactSendFlightSource(field) : null
   }
   React.useLayoutEffect(() => {
     const pending = pendingSendFlightRef.current
-    if (!pending) return
+    if (!pending?.ready || !active) return
     pendingSendFlightRef.current = null
     const row = Array.from(surfaceRef.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [])
       .find((node) => node.dataset.messageId === pending.messageID)
@@ -308,10 +397,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
     admissionRevisionByTurnIDRef.current = new Map()
     setOptimisticTurns((current) => scopeContactOptimisticTurns(current, assistant.id))
     setTurnPreviews((current) => scopeContactTurnPreviews(current, assistant.id))
-    // The open preview belongs to the previous contact's transcript.
-    setPopupContent({ open: false, title: '', content: '' })
-    setImagePreviewOpen(false)
-  }, [assistant.id, setImagePreviewOpen])
+  }, [assistant.id])
 
   React.useEffect(() => {
     for (const message of messages) {
@@ -401,9 +487,6 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
       result.attachments.forEach((attachment) => URL.revokeObjectURL(attachment.url))
       return
     }
-    if (result.skippedTooLarge > 0) {
-      setSendError(t('assistants.contact.attachment.tooLarge'))
-    }
     if (result.attachments.length === 0) return
     setAttachments((current) => mergeContactComposerAttachments(current, result.attachments))
   })
@@ -448,11 +531,24 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
     // A retry reuses its mounted row; only a fresh text bubble morphs out of the field.
     // Voice sends never painted their text in the field, so there is nothing to morph.
     const flightSource = textOnly && voiceText === undefined && !retryID && active && !reducedMotion ? captureSendFlightSource() : null
-    pendingSendFlightRef.current = flightSource ? { messageID: begun.messageID, source: flightSource } : null
-    setSendFlight(flightSource ? { scope: entryScope, messageID: begun.messageID } : null)
+    stopSendFlightRef.current?.()
+    stopSendFlightRef.current = null
+    const pendingFlight = flightSource ? { messageID: begun.messageID, source: flightSource, ready: false } : null
+    pendingSendFlightRef.current = pendingFlight
+    setSendFlight(flightSource ? { scope: entryScope, messageID: begun.messageID, phase: 'scrolling' } : null)
     flownMessageIDRef.current = flightSource ? begun.messageID : flownMessageIDRef.current
     if (!retryID) {
-      followLatest(flightSource ? { duration: CONTACT_SEND_FLIGHT_DURATION_S, ease: CONTACT_SEND_FLIGHT_VERTICAL_EASE } : undefined)
+      followLatest(
+        flightSource ? { duration: CONTACT_SEND_FLIGHT_DURATION_S, ease: CONTACT_SEND_FLIGHT_VERTICAL_EASE } : undefined,
+        pendingFlight ? (reachedBottom) => {
+          if (pendingSendFlightRef.current !== pendingFlight) return
+          if (!reachedBottom) pendingSendFlightRef.current = null
+          else pendingFlight.ready = true
+          setSendFlight((current) => current?.messageID === begun.messageID
+            ? reachedBottom ? { ...current, phase: 'flying' } : null
+            : current)
+        } : undefined,
+      )
       setDraft((current) => current === text ? '' : current)
       setAttachments((current) => current.filter((attachment) => !staged.includes(attachment)))
     }
@@ -536,7 +632,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
   const optimisticByID = new Map(scopedOptimisticTurns.map((turn) => [turn.messageID, turn]))
 
   return (
-    <div ref={surfaceRef} className="flex min-h-0 flex-1 flex-col bg-background">
+    <div ref={surfaceRef} className="yuri-contact-conversation flex min-h-0 flex-1 flex-col bg-transparent" data-contact-layout={isMobile ? 'mobile' : 'desktop'} data-composer-overlay={overlayComposer || undefined}>
       <div
         ref={scrollRef}
         className={cn(
@@ -591,7 +687,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
             <p className="mt-2 max-w-xs typography-ui leading-6 text-muted-foreground/80">{t('assistants.contact.empty')}</p>
           </div>
         ) : (
-          <div ref={contentRef} className="relative mx-auto flex w-full max-w-[42rem] flex-col pb-12" data-assistant-contact-content="">
+          <div ref={contentRef} className="relative mx-auto flex w-full flex-col pb-28" data-assistant-contact-content="">
             {contactQuery.isPending ? <p role="status" className="py-3 text-center typography-micro text-muted-foreground">{t('common.loading')}</p> : null}
             {contactQuery.hasPreviousPage || contactQuery.hasMessageGap ? <div className="mb-3 flex flex-col items-center gap-1" data-assistant-contact-pagination="" aria-busy={contactQuery.isFetchingPreviousPage || contactQuery.isFillingMessageGap}>
               {contactQuery.previousPageError ? <p role="alert" className="typography-micro text-[var(--status-error)]">{t('chat.history.loadOlderFailed')}</p> : null}
@@ -600,33 +696,58 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                 {t(contactQuery.isFetchingPreviousPage || contactQuery.isFillingMessageGap ? 'chat.history.loadingMore' : contactQuery.previousPageError || contactQuery.hasMessageGap ? 'chat.history.retry' : 'chat.history.loadOlder')}
               </Button>
             </div> : null}
-            {transcript.map((message, messageIndex) => {
+            {contactGroups.map((group) => {
+              const first = group.rows[0].message
+              const incoming = first.role !== 'user' && !isContactError(first)
+              const groupSender = first.role === 'peer' && first.fromAssistantID
+                ? snapshotQuery.data?.assistants.find((item) => item.id === first.fromAssistantID)
+                : assistant
+              const groupSenderName = first.role === 'peer' ? peerName(first.fromAssistantID, first.fromAssistantName) : displayName
+              return <div key={`${entryScope}:${group.key}`} className={cn('relative flex w-full', !timeSeparators.has(first.messageID) && (incoming ? 'mt-4 first:mt-0' : 'mt-6 first:mt-0'))} data-assistant-contact-group="">
+                {incoming ? <div className={cn('sticky bottom-2 flex shrink-0 self-end justify-center pb-0.5', isMobile ? 'mr-2.5 w-9' : 'mr-2 w-8')} data-assistant-contact-avatar-rail="">
+                  <AssistantWorkingAvatar
+                    name={groupSender?.id || first.fromAssistantID || assistant.id}
+                    avatarSeed={groupSender?.avatarSeed ?? (first.fromAssistantID ? undefined : assistant.avatarSeed)}
+                    size={32}
+                    label={groupSenderName}
+                    working={active ? Boolean(groupSender?.working || groupSender?.activeContactTurn) : undefined}
+                    showWorkingDot={false}
+                    followPointer={false}
+                  />
+                </div> : null}
+                <div className="min-w-0 flex-1">
+                {group.rows.map(({ message, index: messageIndex }) => {
               const renderKey = `${entryScope}:${contactRenderKey(message)}`
               const previousMessage = messageIndex > 0 ? transcript[messageIndex - 1] : null
+              const nextMessage = transcript[messageIndex + 1]
               const separatorTimestamp = timeSeparators.get(message.messageID)
               const hasTimeSeparator = separatorTimestamp !== undefined
               const timeSeparator = hasTimeSeparator ? (
-                <div className="flex w-full justify-center px-4 pt-7 pb-4 first:pt-1" data-assistant-contact-time="">
+                 <div className="flex justify-center px-4 py-4" data-assistant-contact-time="">
                   <time dateTime={new Date(separatorTimestamp).toISOString()} className="text-[11px] font-normal leading-4 tabular-nums text-muted-foreground/70">
-                    {formatMessageTime(separatorTimestamp)}
+                    {formatMessageDate(separatorTimestamp)}
                   </time>
                 </div>
               ) : null
               const isUser = message.role === 'user'
               const isPeer = message.role === 'peer'
+              const sameSender = (other: AssistantContactMessage | null | undefined) => other
+                && !isContactError(other)
+                && other.role === message.role
+                && other.turnID === message.turnID
+                && other.fromAssistantID === message.fromAssistantID
+              const joinedBefore = Boolean(!hasTimeSeparator && sameSender(previousMessage))
+              const joinedAfter = Boolean(nextMessage && !timeSeparators.has(nextMessage.messageID) && sameSender(nextMessage))
               const sameAssistantRun = message.role === 'assistant'
                 && !hasTimeSeparator
                 && previousMessage?.role === 'assistant'
                 && previousMessage.turnID === message.turnID
-              const startsTurn = previousMessage?.turnID !== message.turnID
-              const showAvatar = !isUser && (isPeer || !sameAssistantRun)
               const senderName = isPeer ? peerName(message.fromAssistantID, message.fromAssistantName) : displayName
-              const sender = isPeer && message.fromAssistantID
-                ? snapshotQuery.data?.assistants.find((item) => item.id === message.fromAssistantID)
-                : assistant
               const optimistic = optimisticByID.get(message.messageID)
               const preview = previewByTurnID.get(message.turnID)
               const failedPreviewRow = message.status === 'failed' && message.messageID.endsWith(':preview:failed')
+              const isQueuedUserTurn = isUser && !optimistic && queuedTurnIDs.has(message.turnID)
+              const lateReplyOrigin = !sameAssistantRun ? findLateReplyOrigin(transcript, messageIndex) : null
               const userPart = (content: React.ReactNode, key: string) => isUser ? (
                 <ContactUserMessagePart key={key} failedTurn={active ? optimistic : undefined} retryDisabled={sending} onRetry={retrySend}>{content}</ContactUserMessagePart>
               ) : content
@@ -658,31 +779,14 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                   className={cn(
                     'flex w-full',
                     isUser ? 'justify-end' : 'justify-start',
-                    hasTimeSeparator ? 'mt-0' : startsTurn ? 'mt-6 first:mt-0' : sameAssistantRun ? 'mt-1.5' : 'mt-3',
+                    hasTimeSeparator ? 'mt-0' : joinedBefore ? 'mt-2' : 'mt-4 first:mt-0',
                   )}
                   data-assistant-contact-role={message.role}
                   data-assistant-contact-turn-status={optimistic?.status ?? message.status}
                   data-assistant-contact-run-start={message.role === 'assistant' && !sameAssistantRun ? '' : undefined}
                 >
-                  {!isUser ? (
-                    <div className="mr-2.5 flex w-9 shrink-0 justify-center pt-0.5">
-                      {showAvatar ? (
-                        <AssistantWorkingAvatar
-                          name={sender?.id || message.fromAssistantID || assistant.id}
-                          avatarSeed={sender?.avatarSeed ?? (message.fromAssistantID ? undefined : assistant.avatarSeed)}
-                          size={32}
-                          label={senderName}
-                          working={active ? Boolean(sender?.working || sender?.activeContactTurn) : undefined}
-                          showWorkingDot={false}
-                          followPointer={false}
-                        />
-                      ) : (
-                        <span className="size-8" aria-hidden />
-                      )}
-                    </div>
-                  ) : null}
                   <div className={cn(
-                    'relative flex min-w-0 flex-col gap-1.5',
+                    'relative flex min-w-0 flex-col gap-2',
                     isUser ? 'max-w-[min(82%,30rem)] items-end' : 'max-w-[min(84%,34rem)] items-start',
                   )}>
                     {isPeer ? (
@@ -690,9 +794,19 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                         {t('assistants.contact.peer.from', { name: senderName })}
                       </span>
                     ) : null}
+                    {lateReplyOrigin ? (
+                      <span
+                        data-assistant-contact-reply-to={lateReplyOrigin.turnID}
+                        className="mb-0.5 max-w-full truncate px-1 typography-micro text-muted-foreground/75"
+                      >
+                        {lateReplyOrigin.hasText
+                          ? t('assistants.contact.turn.replyTo', { excerpt: lateReplyOrigin.excerpt })
+                          : t('assistants.contact.turn.replyToAttachment')}
+                      </span>
+                    ) : null}
                     {message.parts.map((part, index) => {
                       if (part.type === 'card' && part.cardType === 'session') {
-                        return <AssistantSessionCard key={`${renderKey}:card:${index}`} card={part} />
+                        return <AssistantSessionCard key={`${renderKey}:card:${index}:${JSON.stringify([part.target ?? null, part.directory, part.sessionID])}`} card={part} />
                       }
                       if (part.type === 'card' && part.cardType === 'assistant') {
                         return <AssistantAssistantCard key={`${renderKey}:card:${index}`} card={part} assistant={snapshotQuery.data?.assistants.find((item) => item.id === part.assistantID)} active={active} />
@@ -701,7 +815,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                         return <AssistantScheduleCard key={`${renderKey}:card:${index}`} card={part} task={scheduledTasksByProject.get(part.projectID)?.get(part.taskID)} />
                       }
                       if (part.type === 'file') {
-                        return userPart(<AssistantContactAttachment key={`${renderKey}:file:${index}`} assistantID={assistant.id} part={part} onShowPopup={handleShowPopup} />, `${renderKey}:file:${index}`)
+                        return userPart(<AssistantContactAttachment key={`${renderKey}:file:${index}`} assistantID={assistant.id} part={part} onShowPopup={handleShowPopup} onOpenImage={openAttachmentImage} />, `${renderKey}:file:${index}`)
                       }
                       if (part.type === 'text' && isInternalSettleText(part.text)) {
                         // Legacy yuri.settle.* markers: card status already shows outcome.
@@ -713,24 +827,18 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                         // ambiguous Markdown keep the ordinary text-bubble spacing.
                         const imageOnly = useMarkdown && /^!\[(?:\\.|[^\]\\\n])*\]\(\s*(?:<[^>\n]+>|[^\s()]+)(?:\s+"[^"\n]*")?\s*\)$/.test(part.text.trim())
                         return userPart((
-                          <div
+                          <ContactMessageBubble
                             key={`${renderKey}:text:${index}`}
-                            aria-label={isPeer ? t('assistants.contact.peer.aria', { name: senderName }) : undefined}
-                            data-assistant-contact-text=""
-                            data-assistant-contact-media={imageOnly || undefined}
-                            className={cn(
-                              'min-w-0 max-w-full [overflow-wrap:anywhere] rounded-[1.35rem] typography-markdown leading-6',
-                              isMobile && !imageOnly && 'touch-manipulation [-webkit-user-select:all] [user-select:all]',
-                              imageOnly ? 'p-0' : 'px-4 py-2.5',
-                              useMarkdown ? null : 'whitespace-pre-wrap',
-                              imageOnly
-                                ? 'text-foreground'
-                                : isUser
-                                ? 'rounded-[1.15rem] rounded-br-lg bg-[var(--primary-base)]/90 text-[var(--primary-foreground)]'
-                                : isPeer
-                                  ? 'rounded-[1.25rem] border border-dashed border-border/50 bg-[var(--surface-muted)]/70 text-foreground'
-                                  : 'bg-[var(--surface-muted)] text-foreground',
-                            )}
+                            label={isPeer ? t('assistants.contact.peer.aria', { name: senderName }) : undefined}
+                            outgoing={isUser}
+                            joinedBefore={joinedBefore}
+                            joinedAfter={joinedAfter}
+                            createdAt={message.createdAt}
+                            time={bubbleTime.format(message.createdAt)}
+                            mobile={isMobile}
+                            media={imageOnly}
+                            colors={isUser ? userMessageColors : undefined}
+                            hidden={active && sendFlight?.scope === entryScope && sendFlight.messageID === message.messageID}
                           >
                             {useMarkdown ? (
                               <MarkdownRenderer
@@ -740,17 +848,24 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                                 isStreaming={message.status === 'streaming'}
                                 variant="assistant"
                                 enableFileReferences={false}
+                                openLinksExternally
                                 onShowPopup={handleShowPopup}
                                 className="w-full min-w-0 [overflow-wrap:anywhere]"
                               />
                             ) : part.text}
-                          </div>
+                          </ContactMessageBubble>
                         ), `${renderKey}:text:${index}`)
                       }
                       return null
                     })}
-                    {optimistic?.status === 'sending' ? (
-                      <p className="absolute right-1 top-full mt-1 typography-micro text-muted-foreground/75">{t('assistants.contact.sending')}</p>
+                    {isQueuedUserTurn ? (
+                      <span
+                        role="status"
+                        data-assistant-contact-queued=""
+                        className="px-1 typography-micro text-muted-foreground/75"
+                      >
+                        {t('assistants.contact.turn.queued')}
+                      </span>
                     ) : null}
                     {readPosition?.messageID === message.messageID ? <AssistantReadMarker
                       key={`${transportIdentity}:${assistant.id}:${readPosition.generation}:${readPosition.ordinal}`}
@@ -761,8 +876,11 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                 </motion.div>
                 </React.Fragment>
               )
+                })}
+                </div>
+              </div>
             })}
-            <div className="pointer-events-none absolute bottom-1 left-[2.875rem] flex h-10 items-center" data-assistant-contact-status-slot="">
+            <div className="pointer-events-none absolute bottom-12 left-[var(--contact-avatar-gutter)] flex h-9 items-end" data-assistant-contact-status-slot="">
               {!sending && sendFlight?.scope !== entryScope && (processing || serverWorking) ? (
                 <motion.div
                   role="status"
@@ -773,7 +891,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
                   className="relative inline-flex h-9 origin-bottom-left items-center gap-1 rounded-[1.35rem] bg-[var(--surface-muted)] px-4 text-muted-foreground/70"
                   data-assistant-contact-processing=""
                 >
-                  <div className="absolute -left-[2.875rem] top-0.5 flex w-9 justify-center" data-assistant-contact-processing-avatar="">
+                  <div className={cn('absolute -left-[var(--contact-avatar-gutter)] top-0.5 flex justify-center', isMobile ? 'w-9' : 'w-8')} data-assistant-contact-processing-avatar="">
                     <AssistantWorkingAvatar
                       name={assistant.id}
                       avatarSeed={assistant.avatarSeed}
@@ -795,7 +913,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
       </div>
       <footer
         ref={composerRef}
-        className="relative z-10 shrink-0 bg-background pt-1"
+        className="relative z-10 shrink-0 bg-transparent pt-1"
         data-assistant-contact-composer=""
       >
         {sendError ? (
@@ -810,7 +928,7 @@ export const AssistantConversationSurface: React.FC<AssistantConversationSurface
           onDragOver={handleDragOver}
           onDrop={handleDrop}
         >
-          <div className="chat-input-column relative overflow-visible">
+          <div className="relative overflow-visible" data-contact-composer-column="">
             <AssistantSessionComposer
               key={`${transportIdentity}:${assistant.id}`}
               active={active}

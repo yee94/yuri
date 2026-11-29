@@ -1,60 +1,64 @@
 import React from 'react';
-import { WorktreeSectionContent } from '@/components/sections/yuri/WorktreeSectionContent';
-import { ProjectActionsSection } from '@/components/sections/projects/ProjectActionsSection';
+import { useEvent } from '@reactuses/core';
+import { toast } from '@/components/ui';
 import { ProjectIdentityFields } from '@/components/sections/projects/ProjectIdentityFields';
+import { WorkspacePathsSection } from '@/components/sections/projects/WorkspacePathsSection';
 import {
   useProjectIdentityForm,
   type ProjectIdentitySaveData,
 } from '@/components/sections/projects/useProjectIdentityForm';
 import { useProjectIdentityAutoSave } from '@/components/sections/projects/useProjectIdentityAutoSave';
 import type { ProjectEntry } from '@/lib/api/types';
+import { getWorkspaceDisplayLabel } from '@/lib/workspacePaths';
+import { isVSCodeRuntime } from '@/lib/desktop';
 import { useI18n } from '@/lib/i18n';
 
 type ProjectSettingsPanelProps = {
   project: ProjectEntry | null;
   onIdentitySave: (data: ProjectIdentitySaveData) => void | Promise<void>;
+  storedIconPreview?: React.ReactNode;
+  readOnly?: boolean;
 };
 
 export const ProjectSettingsPanel: React.FC<ProjectSettingsPanelProps> = ({
   project,
   onIdentitySave,
+  storedIconPreview,
+  readOnly = false,
 }) => {
   const { t } = useI18n();
   const form = useProjectIdentityForm(project);
 
-  const projectRef = React.useMemo(() => {
-    if (!project) {
-      return null;
+  useProjectIdentityAutoSave(form, onIdentitySave, !readOnly);
+
+  const selectIcon = useEvent(async (icon: string | null) => {
+    if (!project || readOnly || form.isUploadingIcon || form.isRemovingCustomIcon || form.isDiscoveringIcon) return;
+    form.clearPendingUploadIcon();
+    form.setPendingRemoveImageIcon(false);
+    try {
+      await onIdentitySave({ icon, ...(project.iconImage ? { iconImage: null } : {}) });
+    } catch {
+      toast.error(t('settings.projects.page.toast.saveFailed'));
     }
-    return { id: project.id, path: project.path };
-  }, [project]);
+  });
 
-  const handleIdentitySave = React.useCallback(async (data: ProjectIdentitySaveData) => {
-    await onIdentitySave(data);
-  }, [onIdentitySave]);
-
-  useProjectIdentityAutoSave(form, handleIdentitySave);
-
-  if (!project || !projectRef) {
+  if (!project) {
     return null;
   }
 
-  const headerLabel = project.path.split(/[\\/]/).filter(Boolean).at(-1) ?? t('settings.projects.page.title.default');
-
+  const headerLabel = getWorkspaceDisplayLabel(project) || t('settings.projects.page.title.default');
   return (
     <div className="yuri-settings-section-stack">
-      <div className="px-1">
+      <div className="min-w-0 pr-6">
         <h2 className="typography-ui-header font-semibold text-foreground truncate">
           {headerLabel}
         </h2>
-        <p className="typography-meta text-muted-foreground truncate" title={project.path}>
-          {project.path}
-        </p>
+        {project.hostId ? <p className="typography-meta text-muted-foreground truncate" title={project.path}>{project.path}</p> : null}
       </div>
 
-      <ProjectIdentityFields form={form} />
-      <ProjectActionsSection projectRef={projectRef} />
-      <WorktreeSectionContent projectRef={projectRef} />
+      <ProjectIdentityFields form={form} onSelectIcon={selectIcon} showDefaultModel={!project.hostId} storedIconPreview={storedIconPreview} readOnly={readOnly} />
+      {/* A remote workspace edits its directories on its own Host; remote single-path projects have none to edit. */}
+      {(!project.hostId || Array.isArray(project.paths)) && !isVSCodeRuntime() ? <WorkspacePathsSection key={project.id} project={project} readOnly={readOnly} /> : null}
     </div>
   );
 };

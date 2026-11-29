@@ -86,6 +86,7 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
           expiresAt: normalizeTimestamp(client.expiresAt),
           clientKind: normalizeOptionalString(client.clientKind),
           dedupeKey: normalizeOptionalString(client.dedupeKey),
+          ...(client.labelRenamed === true ? { labelRenamed: true } : {}),
           usesRelay: client.usesRelay === true,
           relayUrl: client.usesRelay === true ? normalizeOptionalString(client.relayUrl) : null,
           lastTransport: client.lastTransport === 'relay' || client.lastTransport === 'direct' ? client.lastTransport : null,
@@ -170,6 +171,7 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
     return withStoreMutation(async () => {
       const store = await readStore();
       const normalizedDedupeKey = normalizeOptionalString(dedupeKey);
+      const previousIds = normalizedDedupeKey ? store.clients.map((entry) => entry.id) : [];
       const token = generateToken();
       const client = {
         id: generateId(),
@@ -192,6 +194,10 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
       };
       if (normalizedDedupeKey) {
         const sameConnection = (entry) => entry.usesRelay === client.usesRelay && entry.relayUrl === client.relayUrl;
+        // A user-chosen name belongs to the device, not to the token: re-minting
+        // (reconnect, update) replaces the record but must keep that name.
+        const renamed = store.clients.filter((entry) => sameConnection(entry)
+          && entry.dedupeKey === normalizedDedupeKey && entry.labelRenamed === true).at(-1);
         store.clients = store.clients.filter((entry) => !(sameConnection(entry) && entry.dedupeKey === normalizedDedupeKey));
         // Migrate pre-clientKind desktop tokens: a deduped, kind-tagged mint
         // supersedes legacy records with the same label that carry neither a
@@ -201,9 +207,18 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
           store.clients = store.clients.filter((entry) =>
             !(sameConnection(entry) && entry.label === client.label && !entry.clientKind && !entry.dedupeKey));
         }
+        if (renamed) {
+          client.label = renamed.label;
+          client.labelRenamed = true;
+        }
       }
       store.clients.push(client);
       await writeStore(store);
+      for (const id of previousIds) if (!store.clients.some((entry) => entry.id === id)) {
+        for (const listener of revocationListeners) {
+          try { listener(id); } catch { /* Replacement credentials revoke old active resources independently. */ }
+        }
+      }
       return { client: publicClient(client), token };
     });
   };
@@ -217,11 +232,13 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
       const client = store.clients.find((entry) => entry.id === id);
       if (!client) return null;
       client.label = label.trim();
+      client.labelRenamed = true;
       await writeStore(store);
       return publicClient(client);
     });
   };
 
+  const revocationListeners = new Set();
   const revokeClient = async (id) => {
     if (typeof id !== 'string' || id.trim().length === 0) {
       return { revoked: false };
@@ -232,6 +249,9 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
       if (!client) return { revoked: false };
       if (!client.revokedAt) client.revokedAt = nowIso();
       await writeStore(store);
+      for (const listener of revocationListeners) {
+        try { listener(id); } catch { /* Revocation must remain durable even if a consumer has already stopped. */ }
+      }
       return { revoked: true, client: publicClient(client) };
     });
   };
@@ -277,7 +297,17 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
     });
   };
 
+  // In-process desktop owner only; this is not an HTTP authentication grant.
+  const ensureDesktopLocalClientToken = async (token) => {
+    const authenticated = await authenticateBearerToken(token);
+    if (authenticated?.client.clientKind === 'desktop-local' && !authenticated.client.usesRelay) return token;
+    const issued = await createClient({ label: 'Yuri Desktop', clientKind: 'desktop-local', dedupeKey: 'desktop-local' });
+    return issued.token;
+  };
+
   return {
+    subscribeRevocation(listener) { revocationListeners.add(listener); return () => revocationListeners.delete(listener); },
+    ensureDesktopLocalClientToken,
     authenticateBearerToken,
     createClient,
     listClients,

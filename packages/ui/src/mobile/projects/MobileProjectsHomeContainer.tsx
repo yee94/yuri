@@ -3,7 +3,7 @@ import type { Session } from '@/lib/opencode/v2-types';
 import { useEvent } from '@reactuses/core';
 import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
 import { buildSessionActivitySnapshot } from '@/components/session/sidebar/sessionSortableOrder';
-import { PINNED_SESSION_ORDER_SCOPE } from '@/components/session/sidebar/pinnedSessions';
+import { PINNED_SESSION_ORDER_SCOPE, rankByManualOrder } from '@/components/session/sidebar/pinnedSessions';
 
 import { Icon } from '@/components/icon/Icon';
 import { NewWorktreeDialog } from '@/components/session/NewWorktreeDialog';
@@ -19,18 +19,30 @@ import { useI18n } from '@/lib/i18n';
 import { deleteSessionsWithUndo, showArchivedSessionsUndoToast } from '@/lib/sessionMutationUndo';
 import { useMobileSessionTreeStore } from '@/stores/useMobileSessionTreeStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useRemoteProjectNavigation } from '@/components/session/sidebar/hooks/useRemoteProjectNavigation';
+import { RemoteProjectSection } from '@/components/session/sidebar/RemoteProjectSection';
+import type { PinnedItem } from '@/components/session/sidebar/SidebarPinnedSessions';
+import { getSessionActivityUpdatedAt } from '@/lib/sessionActivity';
+import { sortProjectEntries } from '@/lib/projectOrder';
+import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
+import { parseRemoteProject } from '@/lib/remote-projects/types';
+import { openRemoteProjectDraft } from '@/router/openRemoteProjectSession';
 import { usePinnedSessionIds, useTogglePinnedSession } from '@/queries/sessionIndexPinQueries';
-import { syncGlobalSessionsForDirectories, useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
-import { getRuntimeGeneration } from '@/lib/runtime-switch';
+import { useSetSessionSettled } from '@/queries/sessionIndexSettleQueries';
+import { SETTLED_SHELF_PAGE_SIZE, type SidebarView } from '@/components/session/sidebar/taskView';
+import { refreshGlobalSessionsForDirectories, syncGlobalSessionsForDirectories } from '@/stores/useGlobalSessionsStore';
+import { prefetchSessionTranscript } from '@/sync/session-actions';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { isSessionSharingAvailable } from '@/sync/session-sharing-availability';
-import { useLiveSessionStatus } from '@/sync/sync-context';
+import { useLiveSessionStatus, useSessionActivity } from '@/sync/sync-context';
+import { getSyncChildStores } from '@/sync/sync-refs';
+import { getSessionActivityReader } from '@/sync/session-activity';
 import { useSync } from '@/sync/use-sync';
-import { forceRefreshProjectWorktreeCatalog } from '@/lib/worktrees/worktreeManager';
 import { normalizePath } from '@/lib/pathNormalization';
 import type { WorktreeMetadata } from '@/types/worktree';
 
 import { useMobileNavigationStore } from '../useMobileNavigationStore';
+import { useSessionReadMenuAction } from '../useSessionReadMenuAction';
 
 import {
   MobileProjectsHome,
@@ -44,6 +56,7 @@ import {
   type MobileRowActionCallbacks,
   type MobileRowActionTarget,
 } from './MobileRowActionsSheet';
+import { useMobileTaskViewModel, type MobileTaskStatus } from './useMobileTaskViewModel';
 import {
   getParentId,
   getSessionDirectory,
@@ -58,6 +71,8 @@ import {
 } from './mobileProjectsHomeContainerState';
 
 export type MobileProjectsHomeContainerProps = {
+  homeView: SidebarView;
+  onHomeViewChange: (view: SidebarView) => void;
   onOpenChat: (args: { sessionId: string; directory: string | null }) => void;
   onAddProject: () => void;
   /** Optional override for the header new-session button; defaults to opening
@@ -75,6 +90,8 @@ export type MobileProjectsHomeContainerProps = {
  * Presentational classes stay in MobileProjectsHome; this only maps stores and callbacks.
  */
 export function MobileProjectsHomeContainer({
+  homeView,
+  onHomeViewChange,
   onOpenChat,
   onAddProject,
   onNewSession,
@@ -88,6 +105,24 @@ export function MobileProjectsHomeContainer({
   const { git } = useRuntimeAPIs();
   const sharingAvailable = isSessionSharingAvailable();
   const model = useMobileProjectsHomeModel();
+  const [remoteActivityItems, setRemoteActivityItems] = React.useState<Map<string, PinnedItem[]>>(() => new Map());
+  const [remoteTaskItems, setRemoteTaskItems] = React.useState<Map<string, PinnedItem[]>>(() => new Map());
+  const handleRemoteTaskItems = useEvent((projectId: string, items: PinnedItem[]) => {
+    setRemoteTaskItems((previous) => {
+      if (!items.length && !previous.has(projectId)) return previous;
+      const next = new Map(previous);
+      if (items.length) next.set(projectId, items); else next.delete(projectId);
+      return next;
+    });
+  });
+  const handleRemoteActivityItems = useEvent((projectId: string, items: PinnedItem[]) => {
+    setRemoteActivityItems((previous) => {
+      if (!items.length && !previous.has(projectId)) return previous;
+      const next = new Map(previous);
+      if (items.length) next.set(projectId, items); else next.delete(projectId);
+      return next;
+    });
+  });
   const handleReorderSessions = useEvent((scope: string, ids: string[], activeId: string, overId: string) => {
     const store = useSessionFoldersStore.getState();
     const scopeKey = scope === PINNED_SESSION_ORDER_SCOPE ? scope : normalizePath(scope);
@@ -104,6 +139,17 @@ export function MobileProjectsHomeContainer({
   const setProjectExpanded = useMobileSessionTreeStore((state) => state.setProjectExpanded);
   const setWorktreeExpanded = useMobileSessionTreeStore((state) => state.setWorktreeExpanded);
   const togglePinnedSession = useTogglePinnedSession();
+  const setSessionSettled = useSetSessionSettled();
+  const [taskStatus, setTaskStatus] = React.useState<MobileTaskStatus>('active');
+  const [settledLimit, setSettledLimit] = React.useState(SETTLED_SHELF_PAGE_SIZE);
+  const handleTaskStatusChange = useEvent((status: MobileTaskStatus) => {
+    setTaskStatus(status);
+    setSettledLimit(SETTLED_SHELF_PAGE_SIZE);
+  });
+  const handleShowMoreSettled = useEvent(() => setSettledLimit((limit) => limit + SETTLED_SHELF_PAGE_SIZE));
+  const handleRestoreTask = useEvent((sessionId: string) => {
+    setSessionSettled(sessionId, false);
+  });
   const pinnedSessionIds = usePinnedSessionIds();
   const archiveSessions = useSessionUIStore((state) => state.archiveSessions);
   const updateSessionTitle = useSessionUIStore((state) => state.updateSessionTitle);
@@ -114,6 +160,23 @@ export function MobileProjectsHomeContainer({
   const openDraft = useMobileNavigationStore((state) => state.openDraft);
   const openSession = useMobileNavigationStore((state) => state.openSession);
   const projects = useProjectsStore((state) => state.projects);
+  const projectSortOrder = useSessionDisplayStore((state) => state.projectSortOrder);
+  const remoteNavigation = useRemoteProjectNavigation();
+  const remoteProjects = React.useMemo(() => projects.filter((project) => project.hostId).map(parseRemoteProject), [projects]);
+  const remoteTasks = React.useMemo(() => remoteProjects.flatMap((project) => remoteTaskItems.get(project.id) ?? []), [remoteProjects, remoteTaskItems]);
+  const taskModel = useMobileTaskViewModel(model, { enabled: homeView === 'tasks', status: taskStatus, settledLimit, remoteTasks });
+  const remoteTopItems = React.useMemo(() => remoteProjects.flatMap((project) => remoteActivityItems.get(project.id) ?? []).map((item) => ({
+    pinned: Boolean(item.pinned), time: getSessionActivityUpdatedAt(item.node.session),
+    session: { id: item.identity!, title: item.node.session.title || '', content: item.content },
+  })), [remoteProjects, remoteActivityItems]);
+  const pinnedOrder = useSessionFoldersStore((state) => state.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]);
+  const pinnedSessions = React.useMemo(() => rankByManualOrder(
+    [...model.pinnedSessions, ...remoteTopItems.filter((entry) => entry.pinned).map((entry) => entry.session)], (session) => session.id, pinnedOrder),
+  [model.pinnedSessions, remoteTopItems, pinnedOrder]);
+  const inProgressSessions = React.useMemo(() => [
+    ...model.inProgressSessions.map((session) => ({ session, time: model.sessionById.get(session.id) ? getSessionActivityUpdatedAt(model.sessionById.get(session.id)!) : 0 })),
+    ...remoteTopItems.filter((entry) => !entry.pinned),
+  ].sort((a, b) => b.time - a.time).map((entry) => entry.session), [model.inProgressSessions, model.sessionById, remoteTopItems]);
   const setActiveProjectIdOnly = useProjectsStore((state) => state.setActiveProjectIdOnly);
   const removeProject = useProjectsStore((state) => state.removeProject);
   const sync = useSync();
@@ -144,9 +207,15 @@ export function MobileProjectsHomeContainer({
   const actionSessionId = actionTarget?.kind === 'session' ? actionTarget.session.id : '';
   const actionSessionStatus = useLiveSessionStatus(actionSessionId);
   const isActionSessionBusy = actionSessionStatus?.type === 'busy' || actionSessionStatus?.type === 'retry';
+  const isActionSessionRunning = useSessionActivity(actionSessionId);
   const actionSessionDirectory = actionTarget?.kind === 'session'
     ? getSessionDirectory(actionTarget.session)
     : '';
+  const { unread: actionSessionUnread, onToggleRead } = useSessionReadMenuAction(
+    actionTarget?.kind === 'session' ? actionTarget.session : null,
+    actionSessionDirectory,
+    isActionSessionRunning,
+  );
   const isActionTranscriptRefreshing = Boolean(actionSessionId) && refreshingSessionId === actionSessionId;
   const refreshTranscriptDisabled = !actionSessionDirectory || isActionTranscriptRefreshing || isActionSessionBusy;
 
@@ -192,6 +261,33 @@ export function MobileProjectsHomeContainer({
     onOpenChat({ sessionId: session.id, directory });
   });
 
+  // Finger-down warm-up for cold sessions. The short hold lets a scroll (which
+  // ends in pointercancel) cancel it, so only presses that stay put prefetch.
+  const prefetchTimerRef = React.useRef<number | null>(null);
+  const cancelPrefetch = useEvent(() => {
+    if (prefetchTimerRef.current === null) return;
+    window.clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = null;
+  });
+  const handleRowPointerDown = useEvent((event: React.PointerEvent<HTMLElement>) => {
+    cancelPrefetch();
+    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+    const element = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-mobile-session-id]');
+    const sessionId = element?.dataset.mobileSessionId;
+    const raw = sessionId ? model.sessionById.get(sessionId) : undefined;
+    if (!sessionId || !raw || isPaginationNodeId(sessionId)) return;
+    const directory = getSessionDirectory(raw) || null;
+    prefetchTimerRef.current = window.setTimeout(() => {
+      prefetchTimerRef.current = null;
+      prefetchSessionTranscript(sessionId, directory);
+    }, 60);
+  });
+  React.useEffect(() => cancelPrefetch, [cancelPrefetch]);
+
+  const handleSelectTask = useEvent((sessionId: string) => {
+    handleSelectSession({ id: sessionId, title: '' });
+  });
+
   const handlePinSession = useEvent((session: MobileSessionTreeNode) => {
     if (isPaginationNodeId(session.id)) return;
     togglePinnedSession(session.id);
@@ -199,6 +295,22 @@ export function MobileProjectsHomeContainer({
 
   const handleArchiveSession = useEvent(async (session: MobileSessionTreeNode) => {
     if (isPaginationNodeId(session.id)) return;
+    if (getSessionActivityReader(getSyncChildStores()).read().has(session.id)) return;
+    if (homeView === 'tasks') {
+      const wasPinned = pinnedSessionIds.has(session.id);
+      if (wasPinned) togglePinnedSession(session.id);
+      setSessionSettled(session.id, true);
+      toast.success(t('sessions.sidebar.session.archive.success'), {
+        action: {
+          label: t('sessions.sidebar.undo'),
+          onClick: () => {
+            setSessionSettled(session.id, false);
+            if (wasPinned) togglePinnedSession(session.id);
+          },
+        },
+      });
+      return;
+    }
     const ids = collectSessionTreeIds(session.id);
     const { archivedIds, failedIds } = await archiveSessions(ids);
     if (archivedIds.length > 0) {
@@ -250,6 +362,10 @@ export function MobileProjectsHomeContainer({
     setActionsOpen(true);
   });
 
+  const handleOpenTaskActions = useEvent((sessionId: string) => {
+    handleOpenSessionActions({ id: sessionId, title: '' });
+  });
+
   const handleToggleProject = useEvent((project: MobileProjectHomeItem) => {
     setProjectExpanded(project.id, !project.expanded);
   });
@@ -271,6 +387,11 @@ export function MobileProjectsHomeContainer({
   });
 
   const handleNewSession = useEvent(() => {
+    const project = useProjectsStore.getState().getActiveProject();
+    if (project?.hostId) {
+      void openRemoteProjectDraft(parseRemoteProject(project), true).catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+      return;
+    }
     if (onNewSession) {
       onNewSession();
       return;
@@ -354,23 +475,48 @@ export function MobileProjectsHomeContainer({
 
   const handleSyncProjectSessions = useEvent((project: ProjectMeta) => {
     void (async () => {
-      let worktrees = project.worktrees;
-      try {
-        const result = await forceRefreshProjectWorktreeCatalog({
-          id: project.id,
-          path: project.path,
-        });
-        worktrees = result.worktrees;
-      } catch (error) {
-        console.warn('[MobileProjectsHome] Worktree refresh before session sync failed:', error);
-        worktrees = useSessionUIStore.getState().availableWorktreesByProject.get(project.path) ?? project.worktrees;
+      const directories = new Set<string>([project.path]);
+      const knownWorktrees = useSessionUIStore.getState().availableWorktreesByProject.get(project.path) ?? project.worktrees;
+      for (const worktree of knownWorktrees) {
+        const dir = normalizePath(worktree.path);
+        if (dir) directories.add(dir);
+      }
+      for (const session of model.ownership.sessionsByProject.get(project.id) ?? []) {
+        const dir = normalizePath((session as { directory?: string | null }).directory ?? null);
+        if (dir) directories.add(dir);
       }
       await syncGlobalSessionsForDirectories(
-        [project.path, ...worktrees.map((worktree) => worktree.path)],
+        [...directories],
         model.allSessions,
       );
     })();
   });
+
+  // Background→foreground: the event stream may have missed session-index tips
+  // while the app was suspended, so pull authoritative snapshots for every local
+  // project root and its worktrees. Failures keep the previous list.
+  const handleSystemResume = useEvent(() => {
+    const worktreeCatalog = useSessionUIStore.getState().availableWorktreesByProject;
+    const directories = new Set<string>();
+    for (const project of useProjectsStore.getState().projects) {
+      if (project.hostId) continue;
+      const root = normalizePath(project.path);
+      if (!root) continue;
+      directories.add(root);
+      const worktrees = worktreeCatalog.get(project.path) ?? [];
+      for (const worktree of worktrees) {
+        const directory = normalizePath(worktree.path);
+        if (directory) directories.add(directory);
+      }
+    }
+    if (directories.size === 0) return;
+    void refreshGlobalSessionsForDirectories(directories, model.allSessions).catch(() => undefined);
+  });
+
+  React.useEffect(() => {
+    window.addEventListener('yuri:system-resume', handleSystemResume);
+    return () => window.removeEventListener('yuri:system-resume', handleSystemResume);
+  }, [handleSystemResume]);
 
   const handleWorktreeCreated = useEvent((worktreePath: string, options?: { sessionId?: string }) => {
     const projectId = worktreeDialogProjectId;
@@ -478,6 +624,7 @@ export function MobileProjectsHomeContainer({
         title: actionTarget.session.title?.trim() || t('mobile.sessions.untitled'),
         pinned: pinnedSessionIds.has(actionTarget.session.id),
         shared: Boolean(actionTarget.session.share?.url),
+        unread: actionSessionUnread,
       };
     }
     if (actionTarget.kind === 'project') {
@@ -491,7 +638,7 @@ export function MobileProjectsHomeContainer({
       kind: 'worktree',
       title: actionTarget.worktreeName,
     };
-  }, [actionTarget, pinnedSessionIds, t]);
+  }, [actionTarget, actionSessionUnread, pinnedSessionIds, t]);
 
   const sheetActions: MobileRowActionCallbacks = React.useMemo(() => {
     if (!actionTarget) return {};
@@ -503,6 +650,7 @@ export function MobileProjectsHomeContainer({
           setRenamingSession(session);
         },
         onTogglePin: () => togglePinnedSession(session.id),
+        onToggleRead,
         onShare: sharingAvailable && !session.share?.url
           ? () => {
               void handleShareFromMenu(session);
@@ -519,7 +667,7 @@ export function MobileProjectsHomeContainer({
             }
           : undefined,
         onRefreshTranscript: handleRefreshTranscript,
-        onArchive: () => {
+        onArchive: isActionSessionRunning ? undefined : () => {
           void handleArchiveSession({
             id: session.id,
             title: session.title?.trim() || t('mobile.sessions.untitled'),
@@ -562,6 +710,8 @@ export function MobileProjectsHomeContainer({
     handleSyncProjectSessions,
     handleShareFromMenu,
     handleUnshareFromMenu,
+    onToggleRead,
+    isActionSessionRunning,
     resolveWorktreeMetadata,
     sharingAvailable,
     startSessionDraftForDirectory,
@@ -592,14 +742,25 @@ export function MobileProjectsHomeContainer({
 
   return (
     <>
+      <div
+        className="contents"
+        onPointerDownCapture={handleRowPointerDown}
+        onPointerMoveCapture={cancelPrefetch}
+        onPointerCancelCapture={cancelPrefetch}
+      >
+      {homeView === 'tasks' && taskStatus !== 'archived' && remoteNavigation.registry ? remoteProjects.map((project) => (
+        <RemoteProjectSection key={project.id} project={project} registry={remoteNavigation.registry!}
+          mobile reorderEnabled={false} onTaskItems={handleRemoteTaskItems} />
+      )) : null}
       <MobileProjectsHome
+        remoteProjects={remoteProjects}
+        hostRegistry={remoteNavigation.registry}
+        projectOrderIds={sortProjectEntries(projects, projectSortOrder).map((project) => project.id)}
+        renderRemoteProject={remoteNavigation.registry ? (project) => <RemoteProjectSection project={project} registry={remoteNavigation.registry!} mobile reorderEnabled={false} onActivityItems={handleRemoteActivityItems} /> : undefined}
         className={className}
         projects={model.projects}
-        pinnedSessions={model.pinnedSessions}
-        inProgressSessions={model.inProgressSessions}
-        catalogIncomplete={model.catalogIncomplete}
-        catalogRetrying={catalogRetrying}
-        onRetryCatalog={handleRetryCatalog}
+        pinnedSessions={pinnedSessions}
+        inProgressSessions={inProgressSessions}
         onAddProject={onAddProject}
         onNewSession={handleNewSession}
         onScanQr={onScanQr}
@@ -619,7 +780,19 @@ export function MobileProjectsHomeContainer({
         }}
         onOpenSessionActions={handleOpenSessionActions}
         onReorderSessions={handleReorderSessions}
+        task={{
+          view: homeView,
+          onViewChange: onHomeViewChange,
+          model: taskModel,
+          status: taskStatus,
+          onStatusChange: handleTaskStatusChange,
+          onShowMoreSettled: handleShowMoreSettled,
+          onSelectTask: handleSelectTask,
+          onOpenTaskActions: handleOpenTaskActions,
+          onRestoreTask: handleRestoreTask,
+        }}
       />
+      </div>
 
       <MobileRowActionsSheet
         open={actionsOpen}

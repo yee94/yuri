@@ -3,6 +3,34 @@
 ## Purpose
 This module provides OpenCode server integration utilities for the web server runtime, including configuration management and provider authentication.
 
+## Hub-only project layout and discovery
+
+Production settings routes receive a synchronous SQLite projection from the
+current Remote Host store. Full settings and both bootstrap variants expose
+read-only `hasRemoteProjects:boolean`; clients cannot persist or override it.
+Bootstrap excludes layout and project/Host contents. The projection creates no
+upstream IO, timer or subscription. Reference changes invalidate through the
+existing safe `yuri:project-order-changed` global event.
+
+Full GET/PUT `/api/config/settings` exposes `hubProjectLayout`:
+`{hubId:string, order:string[], collapsed:Record<string,boolean>}`. IDs identify
+local projects or current-Hub remote references, never remote paths or remote
+project IDs. Missing layout reads as current Hub + empty order/map. A foreign
+Hub layout is not projected; writes with the wrong Hub ID return 409. Malformed
+shape/capacity returns 400 before commit. Each list/map is bounded to 10,000
+entries and each ID to 512 characters.
+
+The existing settings write lock reads strict disk state and merges incoming
+order first, then omitted previous order entries; collapse merges by key (false
+explicitly expands). This is layout only, not collection replacement: omitted
+projects/references are never removed. Local filesystem validation is not run
+on layout IDs and no layout is written upstream. Concurrent saves serialize;
+failed or unchanged saves emit no order tip, and failed writes preserve the
+previous atomic settings file. Existing local `projects` update validation is
+unchanged. After a changed commit, existing `yuri:project-order-changed` prompts
+other clients to fetch current settings. A write may contain only layout; do not
+serialize remote paths into `projects`.
+
 OpenCode upstream calls are V2-only: startup/readiness probes use `/api/info`
 without a legacy health fallback. Both Host SSE entrypoints forward upstream
 to `/api/event`; the Host-owned global WebSocket route is unchanged. Status
@@ -10,6 +38,12 @@ diagnostics use provider/location/session-active V2 routes and location query
 encoding, not removed V1 endpoints.
 
 ## Entrypoints and structure
+- `v2-client.js` retains default Hub-local runtime write admission. Its internal
+  `executionAdmission: 'target-yuri-proxy'` option requires an explicit scoped
+  transport and delegates admission to an authenticated target Yuri proxy, never
+  to a guessed OpenCode endpoint. `../remote-hosts/task-client.js` is the shared
+  official SDK factory for that boundary; Assistant and bound-project helpers use
+  it instead of copying SDK requests or inheriting the Hub's runtime contract.
 - `feature-routes-runtime.js` registers the Host-owned history importer before
   the generic proxy, using the official client, project registry and session
   index. Its domain contract is in `../history-import/DOCUMENTATION.md`.
@@ -33,6 +67,7 @@ encoding, not removed V1 endpoints.
   connection shortcuts to exclude themselves without changing management lists.
 - `plugins.js`: config entries and plugin-directory files are inventory, not compatibility checks. They do not synthesize `compatibility` or `compatible` fields; Settings uses the OpenCode runtime inventory for actual load status and errors.
   - Host user-scope plugin creation (including the setup tour) supplies `$schema: "https://opencode.ai/config.json"` and `lsp: true` when absent in its target config. Existing explicit values win. Project-scope writes do not introduce global defaults. The tour is not exposed in standalone VS Code.
+  - `PUT /api/config/plugins` is the tour's config-only save: validate unversioned npm package names, keep existing user-layer pins and options, atomically append missing entries, and return `204` once persisted. It does not enumerate projects, inspect plugin files, query npm, or request activation. An identical retry needs no write.
   - Reads native V2 `plugins` (strings or `{ package, options }`) with legacy `plugin`/tuple fallback. A native array, including an empty one, wins within each document. Entry mutations write only `plugins`, convert retained legacy tuples, and remove the shadowed legacy key in the touched source file. Options, ordering, unrelated configuration and JSONC comments are preserved through the shared atomic config writer; malformed entries or write failures do not replace the original file. Web, Electron and mobile use this host implementation; VS Code mirrors the same persistence contract.
 - `session-directory-runtime.js`: Host-side physical directory identity for session index/list/detail/live projection. Uses a runtime-scoped, bounded 256-entry cache (60s success / 5s failed resolution), cleared when the upstream URL changes. Local directory lists use session pages and physical-directory filtering to include legacy symlink sessions without mixing worktrees; they never request `/location` to discover project identity. Startup backfill reads one global session stream rather than one stream per project. One request reads one page and preserves opaque cursors; consumers must follow continuations even after filtered-empty pages. Non-loopback upstreams keep their own path namespace.
 - `packages/web/server/lib/opencode/index.js`: public entrypoint (currently baseline placeholder).
@@ -47,7 +82,7 @@ encoding, not removed V1 endpoints.
 - `packages/web/server/lib/opencode/v1-migration-gate.js`: pure V1→v2 migration admission gate (`GET /api/experimental/migration/v1` → whether transcript may be fetched).
 - `packages/web/server/lib/opencode/managed-capabilities-runtime.js`: managed-child scheduled-task resources, config injection, rotating bridge identity, and bridge authorization.
 - `packages/web/server/lib/opencode/env-runtime.js`: OpenCode CLI/binary resolution and shell environment runtime.
-- `packages/web/server/lib/opencode/ensure-cli.js`: detect local `opencode` version and install the latest stable official V2 into the Yuri data dir when no usable CLI exists. Registry lookup failures remain errors; verified cached installations can be reused offline. Never uses a packaged/bundled binary.
+- `packages/web/server/lib/opencode/ensure-cli.js`: detect local `opencode` version and install the latest stable official V2 into the Yuri data dir when no usable CLI exists. Registry lookup failures remain errors; verified cached installations can be reused offline. The self-contained Linux launcher's PATH supplies its native OpenCode as an ordinary discovered CLI; explicit settings/environment selection still wins.
 - `packages/web/server/lib/opencode/upgrade-screen.js`: startup gate for the running OpenCode below `2.0.20`. Client/schema dependencies accept compatible 2.x updates; fresh installations and required upgrades resolve latest stable 2.x at installation time. The compatible execution floor is independently `2.0.20` (credential API). An unreadable running version is unavailable even when the local CLI is compatible. `POST /api/opencode/install-required` upgrades the selected shared global CLI in place; other supported local installations use the owned-cache installer. Global upgrades do not persist a binary override, so subsequent launches still follow shell discovery. Success requires the running service to meet both the floor and selected target. External services are not replaced; compatible newer shared services are not automatically downgraded. Failure restores binary selection and reports `upgraded: false`, without claiming process or package-manager rollback.
 - `packages/web/server/lib/opencode/env-config.js`: OpenCode-related environment variable parsing and validation (host/port/hostname).
 - `packages/web/server/lib/opencode/hmr-state-runtime.js`: HMR-persistent runtime state initialization, auth-state bootstrap, and HMR sync helpers.
@@ -84,9 +119,19 @@ encoding, not removed V1 endpoints.
   - Missing theme preferences use `carbonfox-light` / `cursor-dark`, matching the shared UI defaults. Existing per-variant IDs and legacy explicitly selected theme IDs remain authoritative; changing the default does not rewrite a user's saved theme.
   - Project registry order and `projectSortOrder` are shared Host authority. After a successful changed write, `onProjectOrderChanged` emits `yuri:project-order-changed` on the existing Yuri SSE channel. Clients GET settings on initial mount, tip, and reconnect. Unchanged and failed writes emit no tip; older settings without a sort mode use `manual`.
 - `packages/web/server/lib/opencode/settings-helpers.js`: Settings payload sanitization/format helpers runtime for response shaping and persisted merge prep.
+  - GUI command shortcut overrides use `gui-plugin:` + a JSON tuple of plugin/local command IDs. Keys up to 1024 characters retain their complete identity; oversized plugin keys are omitted rather than truncated into another command's mapping. Existing built-in keys and explicit `__unassigned__` values retain their settings contract.
 - `packages/web/server/lib/opencode/settings-normalization-runtime.js`: path/settings normalization and sanitization helpers runtime used by settings/routes/config wiring.
 - `packages/web/server/lib/opencode/theme-runtime.js`: custom theme JSON validation and theme directory loading runtime for settings utility routes.
 - `packages/web/server/lib/opencode/proxy.js`: OpenCode API/SSE forwarding and readiness-gate route registration.
+  - After the existing UI/tunnel authentication middleware, the proxy checks
+    browser provenance against the existing `isRequestOriginAllowed` policy.
+    Only approved origins have Fetch Metadata removed from the upstream copy:
+    those headers describe browser → Yuri, not Yuri → OpenCode. Origin, the
+    original request headers, Yuri credential validation and managed upstream
+    authentication are unchanged. Session/message reads, SSE, GUI bundle reads
+    and the generic proxy share this rule. Missing/failed approval leaves metadata
+    intact, so unknown browser origins retain upstream cross-site rejection. No
+    service CORS configuration or origin allowlist is expanded.
 - `npm-registry.js`: plugin package lookup used by `GET /api/config/plugins/registry`. It asks the user's own `npm view` first (run in the project directory, so scope registries, auth tokens and mirrors from `.npmrc` apply as they do for `npm install`) and falls back to a direct request to the public registry only when the CLI is unavailable; a CLI 404 is final. Results are cached per name and directory. The latest release's top-level package.json `icon` is returned as `icon` only when it is an `https://` URL or `data:image/` URI of at most ~1.5 MB; nested icon fields are not read or used as fallbacks.
 - `plugin-icon.js` owns the shared icon sanitizer and optional local package metadata read for Web/Electron/mobile and VS Code. Registry `path-ok` includes the nearest package manifest's top-level `icon` for directories or built entry files. Search stops at the first manifest, root or 32 parents; malformed, unreadable or >2 MiB manifests omit artwork without changing path status. No server-side image fetch occurs. Settings → Plugins renders package artwork directly; GUI sidebar/titlebar entries use official `IconName` without package-image substitution.
 
@@ -527,11 +572,17 @@ When adding or changing Host HTTP APIs that mobile/desktop clients reach over Pr
    - `GET /api/passkeys`
    - `DELETE /api/passkeys/:id`
    - `POST /api/auth/reset`
-     - `POST /api/client-auth/pairing/sessions`: accepts an optional `relayUrl` when Relay is included. An owner UI session, local `desktop-local` shell, or paired `desktop` operator may select a custom endpoint, including through Relay. Other client kinds cannot create pairing sessions. Canonical form is `ws://`/`wss://` scheme/host/path: userinfo is rejected (HTTP 400); query and fragment are stripped and are not part of endpoint identity. The Host adds a new endpoint without replacing existing endpoints before returning the pairing-v2 Relay candidate; an `YURI_RELAY_URL` override stays authoritative. The remote-host dialog permits custom endpoint editing unless that override locks it; remote selections are not saved as local-host preferences.
+      - `POST /api/client-auth/pairing/sessions`: accepts an optional `relayUrl` when Relay is included. An owner UI session, local `desktop-local` shell, or paired `desktop` operator may select a custom endpoint, including through Relay. Other client kinds cannot create pairing sessions. Canonical form is `ws://`/`wss://` scheme/host/path: userinfo is rejected (HTTP 400); query and fragment are stripped and are not part of endpoint identity. The Host adds a new endpoint without replacing existing endpoints before returning the pairing-v2 Relay candidate. Saved endpoint configuration has priority over the environment. Remote selections are not saved as local-host preferences.
     - `GET /api/client-auth/pairing/transports`: returns direct transport availability. `relayAvailable` is true for desktop and SSH-managed remote hosts (`YURI_RUNTIME=desktop|ssh-remote`); local `dev` / `web` / ordinary CLI servers report false and omit Relay URL fields so the create-device dialog never defaults to Anywhere or probes the relay.
    - `GET /connect`
    - `POST /api/system/probe-url`
-   - `app.use('/api', ...)` auth/tunnel guard
+    - `app.use('/api', ...)` auth/tunnel guard
+      - The scheduled-task and remote-connection session bridges admit only
+        loopback POST without Origin and with the shared OpenCode service Basic
+        credential. Browser/session/bearer/Relay auth cannot enter these paths.
+        Each bridge then verifies the admitted session's Host binding; the remote
+        connection bridge also requires the injected local Electron adapter.
+        See `../gui-customization/DOCUMENTATION.md` for operations and limits.
 - `registerSettingsUtilityRoutes(app, dependencies)`: registers small settings utility endpoints:
    - `GET /api/config/themes`
    - `POST /api/config/reload`

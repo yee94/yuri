@@ -2,12 +2,13 @@ import React from 'react';
 import type { Part } from '@/lib/opencode/v2-types';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
 import type { StreamPhase, ToolPopupContent } from '../types';
-import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeHandler } from '@/hooks/useChatAutoFollow';
 import { useStreamingTextThrottle } from '../../hooks/useStreamingTextThrottle';
 import { resolveAssistantDisplayText, shouldRenderAssistantText } from './assistantTextVisibility';
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
 import { GeneratedJsonResultCard } from './GeneratedJsonResultCard';
 import { parseGeneratedJsonResult } from './generatedJsonResult';
+import { searchPartKey } from '../../lib/transcriptSearch';
 import {
     emitStreamingHapticEvent,
     evaluateVisiblePartHaptic,
@@ -30,7 +31,7 @@ interface AssistantTextPartProps {
      */
     allowSortedFinalStreaming?: boolean;
     hasStreamingHapticLifecycle?: boolean;
-    onContentChange?: (reason?: ContentChangeReason, messageId?: string) => void;
+    onContentChange?: ContentChangeHandler;
     onShowPopup?: (content: ToolPopupContent) => void;
 }
 
@@ -120,6 +121,7 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
             <div
                 className={`group/assistant-text relative break-words ${chatRenderMode === 'live' ? 'my-1' : ''}`}
                 key={part.id || `${messageId}-text`}
+                data-transcript-search-part={searchPartKey(messageId, part.id)}
             >
                 <GeneratedJsonResultCard result={generatedResult} />
             </div>
@@ -130,6 +132,7 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
         <div
             className={`group/assistant-text relative break-words ${chatRenderMode === 'live' ? 'my-1' : ''}`}
             key={part.id || `${messageId}-text`}
+            data-transcript-search-part={searchPartKey(messageId, part.id)}
             data-speech-content={part.type === 'text' ? 'true' : undefined}
         >
             <MarkdownRenderer

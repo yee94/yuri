@@ -12,6 +12,10 @@ type SidebarSectionHeaderProps = {
   onToggle?: () => void;
   expanded?: boolean;
   className?: string;
+  /** Replaces the text label (e.g. the Tasks / Projects view switch). */
+  titleSlot?: React.ReactNode;
+  /** Small icon shown before a collapsible title. */
+  leadingIcon?: React.ReactNode;
 };
 
 /**
@@ -25,6 +29,8 @@ export function SidebarSectionHeader({
   onToggle,
   expanded,
   className,
+  titleSlot,
+  leadingIcon,
 }: SidebarSectionHeaderProps) {
   const titleClassName = 'typography-micro font-normal tracking-wide text-muted-foreground/80';
 
@@ -32,17 +38,22 @@ export function SidebarSectionHeader({
     <div
       className={cn(
         'group/section flex w-full items-center gap-1 px-2',
-        isFirst ? 'pt-1 pb-1' : 'pt-4 pb-1',
+        // The view switch is a 28px control, not a micro label: tighter top gap,
+        // a little more room before the first row.
+        titleSlot ? (isFirst ? 'pt-1 pb-1.5' : 'pt-3 pb-1.5') : isFirst ? 'pt-1 pb-1' : 'pt-4 pb-1',
         className,
       )}
     >
-      {onToggle ? (
+      {titleSlot ? (
+        <div className="flex min-w-0 flex-1 items-center">{titleSlot}</div>
+      ) : onToggle ? (
         <button
           type="button"
           onClick={onToggle}
           className="group/toggle flex min-w-0 flex-1 items-center gap-1 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
           aria-expanded={expanded}
         >
+          {leadingIcon}
           <span className={titleClassName}>{title}</span>
           <Icon
             name={expanded ? 'arrow-down-s' : 'arrow-right-s'}

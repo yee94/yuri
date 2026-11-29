@@ -3,6 +3,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { applySessionIndexEvent } from './event-ingest.js';
 
 describe('session index event ingest', () => {
+  it('removes an indexed CLI worker on authoritative metadata updates without deleting its conversation', () => {
+    const service = { remove: vi.fn(() => true), upsertAndReportChange: vi.fn() };
+    const event = { payload: { type: 'session.metadata.updated', data: {
+      sessionID: 'worker', metadata: { yuri: { worker: { parentSessionID: 'root' } } },
+    } } };
+    expect(applySessionIndexEvent(service, event, 30, { isHostReady: () => false })).toBe(false);
+    expect(service.remove).not.toHaveBeenCalled();
+    expect(applySessionIndexEvent(service, event, 30)).toBe(true);
+    expect(service.remove).toHaveBeenCalledWith('worker');
+    expect(service.upsertAndReportChange).not.toHaveBeenCalled();
+    service.remove.mockClear();
+    expect(applySessionIndexEvent(service, { payload: { type: 'session.metadata.updated', data: {
+      sessionID: 'ordinary', metadata: { yuri: { worker: { parentSessionID: '' } } },
+    } } }, 30)).toBe(false);
+    expect(service.remove).not.toHaveBeenCalled();
+  });
   it('ingests native model selection through the existing-row mutation and respects Host readiness', () => {
     const service = { updateModel: vi.fn(() => true) };
     const model = { providerID: 'p', id: 'model', variant: 'high' };
@@ -33,12 +49,42 @@ describe('session index event ingest', () => {
     expect(service.updateStatus).toHaveBeenLastCalledWith('ses_native', 'idle', 20);
     expect(service.touchActivity).toHaveBeenLastCalledWith('ses_native', 20);
   });
+  it('clears a settle override only on user input, not on assistant completion', () => {
+    const service = { touchActivity: vi.fn(() => false), updateStatus: vi.fn(() => false), clearSettleOverride: vi.fn(() => true) };
+    const user = { payload: { type: 'message.updated', properties: { info: { role: 'user', sessionID: 'ses_a', time: { created: 5 } } } } };
+    const assistant = { payload: { type: 'message.updated', properties: { info: { role: 'assistant', sessionID: 'ses_a' } } } };
+    expect(applySessionIndexEvent(service, assistant, 30)).toBe(false);
+    expect(service.clearSettleOverride).not.toHaveBeenCalled();
+    expect(applySessionIndexEvent(service, user, 30)).toBe(true);
+    expect(service.clearSettleOverride).toHaveBeenCalledWith('ses_a');
+    service.clearSettleOverride.mockClear();
+    expect(applySessionIndexEvent(service, { payload: { type: 'session.idle', properties: { sessionID: 'ses_a' } } }, 30)).toBe(false);
+    expect(service.clearSettleOverride).not.toHaveBeenCalled();
+  });
+  it('hands user input for a session the index does not hold to the adopter, once per event', () => {
+    const adopt = vi.fn();
+    const service = { touchActivity: vi.fn(() => false), findBySessionId: vi.fn(() => null), clearSettleOverride: vi.fn(() => false) };
+    const user = { directory: '/repo', payload: { type: 'message.updated', properties: { info: { role: 'user', sessionID: 'ses_old', time: { created: 5 } } } } };
+    applySessionIndexEvent(service, user, 30, { onUnindexedUserActivity: adopt });
+    expect(adopt).toHaveBeenCalledWith('ses_old', '/repo', 5);
+    adopt.mockClear();
+    applySessionIndexEvent(service, { directory: '/repo', payload: { type: 'session.inbox.enqueued', data: { sessionID: 'ses_old', item: { type: 'user', time: { created: 7 } } } } }, 30, { onUnindexedUserActivity: adopt });
+    expect(adopt).toHaveBeenCalledWith('ses_old', '/repo', 7);
+  });
+  it('does not adopt a session the index already holds, or assistant messages', () => {
+    const adopt = vi.fn();
+    const service = { touchActivity: vi.fn(() => false), findBySessionId: vi.fn(() => ({ id: 'ses_held' })), clearSettleOverride: vi.fn(() => false) };
+    const user = { payload: { type: 'message.updated', properties: { info: { role: 'user', sessionID: 'ses_held', time: { created: 5 } } } } };
+    applySessionIndexEvent(service, user, 30, { onUnindexedUserActivity: adopt });
+    applySessionIndexEvent({ ...service, findBySessionId: () => null }, { payload: { type: 'message.updated', properties: { info: { role: 'assistant', sessionID: 'ses_old' } } } }, 30, { onUnindexedUserActivity: adopt });
+    expect(adopt).not.toHaveBeenCalled();
+  });
   it('takes moved ownership from native data rather than the old event envelope directory', () => {
     const service = { move: vi.fn(() => true) };
     expect(applySessionIndexEvent(service, { directory: '/old', payload: {
       type: 'session.moved', created: 20, data: { sessionID: 'ses_move', location: { directory: '/new' }, projectID: 'project' },
     } }, 30)).toBe(true);
-    expect(service.move).toHaveBeenCalledWith('ses_move', '/new', 20, undefined);
+    expect(service.move).toHaveBeenCalledWith('ses_move', '/new', 20, undefined, 'project');
   });
   it('writes session summaries, user activity, and status to the service', () => {
     const service = {

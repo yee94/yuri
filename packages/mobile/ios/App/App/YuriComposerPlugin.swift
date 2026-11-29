@@ -345,6 +345,13 @@ class YuriComposerPlugin: CAPPlugin, CAPBridgedPlugin, YuriComposerViewDelegate 
             }
             keyboardObservers.append(token)
         }
+        // Background is an actual lifecycle boundary; keyboard presentation
+        // notifications alone cannot distinguish it from input-view reloads.
+        keyboardObservers.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.composerView?.blurInput()
+        })
     }
 
     private func applyKeyboard(_ notification: Notification) {
@@ -361,7 +368,7 @@ class YuriComposerPlugin: CAPPlugin, CAPBridgedPlugin, YuriComposerViewDelegate 
         }
         let overlap = Self.keyboardOverlap(endFrame: notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, host: host)
         let gap = Self.bottomGap(
-            sessionOpen: keyboardSessionOpen,
+            sessionOpen: keyboardSessionOpen && composer.ownsKeyboard,
             overlap: overlap,
             windowSafeBottom: host.window?.safeAreaInsets.bottom ?? host.safeAreaInsets.bottom
         )

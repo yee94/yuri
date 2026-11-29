@@ -62,6 +62,14 @@ describe('scoreModelSearch', () => {
     expect(scoreModelSearch('Claude Sonnet', 'A', 'claude', { recencyRank: 9 })).toBe(base);
     expect(scoreModelSearch('Claude Sonnet', 'A', 'claude', { favorite: true })).toBeGreaterThan(base);
   });
+
+  test('a recently used substring hit outranks an unused prefix hit but not an exact name', () => {
+    const recentSubstring = scoreModelSearch('Sonnet Claude Lite', 'Cursor', 'claude', { recencyRank: 0 });
+    const unusedPrefix = scoreModelSearch('Claude Opus', 'Anthropic', 'claude');
+    const unusedExact = scoreModelSearch('Claude', 'Anthropic', 'claude');
+    expect(recentSubstring).toBeGreaterThan(unusedPrefix);
+    expect(unusedExact).toBeGreaterThan(unusedPrefix);
+  });
 });
 
 describe('provider/model ID search', () => {
@@ -87,5 +95,14 @@ describe('provider/model ID search', () => {
   test('scores an ID-only hit above zero', () => {
     expect(scoreModelSearch('Claude Sonnet 5.5', 'Claude Code', 'vpsus sonnet', { searchText: text })).toBeGreaterThan(0);
     expect(scoreModelSearch('Claude Sonnet 5.5', 'Claude Code', 'vpsus sonnet')).toBe(0);
+  });
+});
+
+describe('selected provider boost', () => {
+  test('is smaller than a one-step recency gap and ranks same-provider hits first', () => {
+    const base = scoreModelSearch('Claude Opus', 'A', 'claude');
+    const boosted = scoreModelSearch('Claude Opus', 'A', 'claude', { selectedProvider: true });
+    expect(boosted).toBeGreaterThan(base);
+    expect(boosted - base).toBeLessThan(8);
   });
 });

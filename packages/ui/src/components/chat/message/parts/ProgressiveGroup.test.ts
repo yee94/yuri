@@ -15,6 +15,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const progressiveGroupSource = readFileSync(join(__dirname, 'ProgressiveGroup.tsx'), 'utf-8');
 const formatActivityDurationSource = readFileSync(join(__dirname, 'formatActivityDuration.ts'), 'utf-8');
 const messageBodySource = readFileSync(join(__dirname, '../MessageBody.tsx'), 'utf-8');
+const turnChangesCardSource = readFileSync(join(__dirname, '../TurnChangesCard.tsx'), 'utf-8');
 const messageListSource = readFileSync(join(__dirname, '../../MessageList.tsx'), 'utf-8');
 const turnItemSource = readFileSync(join(__dirname, '../../components/TurnItem.tsx'), 'utf-8');
 const turnAssistantHeaderSource = readFileSync(join(__dirname, '../../components/TurnAssistantHeader.tsx'), 'utf-8');
@@ -42,7 +43,7 @@ describe('progressive activity presentation', () => {
         // other non-context static tools: one call per tool-static-group row
         expect(progressiveGroupSource).toContain("rows.push({ type: 'tool-static-group', toolName, activities: [activity] });");
         // explore + used tools (read/glob/grep/list/edit/bash/custom): one process fold
-        expect(progressiveGroupSource).toContain('if (isProcessGroupTool(toolName))');
+        expect(progressiveGroupSource).toContain('if (isProcessGroupTool(toolName) && !isBackgroundShellToolPart(toolPart))');
         expect(progressiveGroupSource).toContain('collectConsecutiveProcessTools');
         expect(progressiveGroupSource).toContain("type: 'tool-context-group'");
         expect(progressiveGroupSource).toContain('hasProcessSuccessor');
@@ -162,7 +163,8 @@ describe('progressive activity presentation', () => {
         expect(simplifiedChinese).toContain("'chat.usedGroup.used': '运行了'");
         expect(simplifiedChinese).toContain("'chat.usedGroup.editPlural': '{count} 次编辑'");
         expect(simplifiedChinese).toContain("'chat.usedGroup.commandPlural': '{count} 次命令'");
-        expect(simplifiedChinese).toContain("'chat.skillGroup.summaryOverflow': '{names} 等{count}个'");
+        expect(simplifiedChinese).toContain("'chat.skillGroup.summaryOverflow': '{names} 等 {total} 个'");
+        expect(traditionalChinese).toContain("'chat.skillGroup.summaryOverflow': '{names} 等 {total} 個'");
         expect(traditionalChinese).toContain("'chat.activity.title': '處理詳情'");
         expect(traditionalChinese).toContain("'chat.activity.compacting': '正在壓縮'");
         expect(traditionalChinese).toContain("'chat.assistantStatus.compacting': '正在壓縮中'");
@@ -247,7 +249,7 @@ describe('progressive activity presentation', () => {
         expect(activityHeaderSource).toContain("'ml-auto inline-flex max-w-[min(14rem,55%)] shrink-0 items-center'");
         expect(activityHeaderSource).not.toContain('flex-1');
         expect(activityHeaderSource).toContain('ml-auto');
-        expect(progressiveGroupSource).toContain("isMobile && 'pr-0'");
+        expect(progressiveGroupSource).toContain("isMobile && (isElapsedHeader ? 'pr-2' : 'pr-0')");
         expect(progressiveGroupSource.match(/aria-expanded=\{effectivelyExpanded\}/g)).toHaveLength(1);
         expect(progressiveGroupSource).toContain("? t('chat.activity.collapseAria')");
         expect(progressiveGroupSource).toContain(": t('chat.activity.expandAria')}");
@@ -361,8 +363,9 @@ describe('progressive activity presentation', () => {
         expect(progressiveGroupSource).toContain('const disclosureLockedOpen = isActive;');
         expect(progressiveGroupSource).toContain('const effectivelyExpanded = disclosureLockedOpen || isExpanded;');
         expect(progressiveGroupSource).toContain('if (disclosureLockedOpen) {\n            return;\n        }');
-        expect(progressiveGroupSource).toContain("className={disclosureLockedOpen ? undefined : 'relative ml-2 pl-3'}");
-        expect(progressiveGroupSource).toContain('{!disclosureLockedOpen ? (');
+        expect(progressiveGroupSource).not.toContain('relative ml-2 pl-3');
+        expect(progressiveGroupSource).not.toContain('pointer-events-none absolute left-0 top-px bottom-0 w-px');
+        expect(progressiveGroupSource).not.toContain("disclosureLockedOpen ? undefined : 'ml-5'");
         expect(progressiveGroupSource).toContain('aria-disabled={disclosureLockedOpen || undefined}');
     });
 
@@ -380,8 +383,8 @@ describe('progressive activity presentation', () => {
         expect(progressiveGroupSource).toContain("isMobile ? 'typography-meta h-5' : 'typography-ui-label h-5 font-semibold'");
         expect(progressiveGroupSource).toContain('displayedTaskAvatarSeeds.slice(0, isMobile ? 2 : 3)');
         // Agents and chevron align right, opposite the status/duration.
-        // Mobile pr-0 flushes chevron; desktop keeps chip px-2 for symmetric hover wash.
-        expect(progressiveGroupSource).toContain("isMobile && 'pr-0'");
+        // Mobile elapsed summaries keep an inset; trailing chevrons remain flush.
+        expect(progressiveGroupSource).toContain("isMobile && (isElapsedHeader ? 'pr-2' : 'pr-0')");
         expect(progressiveGroupSource).toContain("'ml-auto inline-flex max-w-[min(14rem,55%)] shrink-0 items-center'");
         expect(progressiveGroupSource).toContain("isMobile && '-mr-0.5'");
         expect(progressiveGroupSource).not.toContain('ring-foreground');
@@ -508,33 +511,30 @@ describe('progressive activity presentation', () => {
 
     test('turn changes preview carries historical turn identity across desktop and dedicated mobile', () => {
         // File row passes the clicked path so mobile expands that file; header opens the whole turn.
-        expect(messageBodySource).toContain('mobileActions.openTurnDiff(turnId, diffSessionId, file);');
-        expect(messageBodySource).toContain('mobileActions.openTurnDiff(turnId, diffSessionId);');
-        expect(messageBodySource).toContain("dedupeKey: `turn-diff:${diffSessionId || 'session'}:${turnId}`");
-        expect(messageBodySource).toContain("diffScope: 'turn'");
-        expect(messageBodySource).toContain('const diffSessionId = sessionSurface.sessionId;');
+        expect(turnChangesCardSource).toContain('const targetTurnMessageId = turnDiffFromMessageId || turnId;');
+        expect(turnChangesCardSource).toContain('mobileActions.openTurnDiff(targetTurnMessageId, diffSessionId, file);');
+        expect(turnChangesCardSource).toContain('mobileActions.openTurnDiff(targetTurnMessageId, diffSessionId);');
+        expect(turnChangesCardSource).toContain("dedupeKey: `turn-diff:${diffSessionId || 'session'}:${targetTurnMessageId}`");
+        expect(turnChangesCardSource).toContain("diffScope: 'turn'");
+        expect(turnChangesCardSource).toContain('const diffSessionId = sessionSurface.sessionId || sessionId || null;');
         expect(messageBodySource).toContain('fileCount={turnGroupingContext.diffStats.files}');
+        expect(messageBodySource).toContain('turnDiffFromMessageId={turnGroupingContext.turnDiffFromMessageId}');
         expect(messageBodySource).toContain('isLatestTurn={turnGroupingContext.isLatestTurn}');
         expect(messageBodySource).toContain('&& !hasAuthoritativeChangesMarker');
     });
 
-    test('turn changes preview uses a lightweight bordered card with tokenized interactive rows', () => {
-        expect(messageBodySource).toContain('data-turn-changes-preview="true"');
-        expect(messageBodySource).toContain('data-message-action-group="true"');
-        expect(messageBodySource).toContain("const TURN_CHANGES_ROW_CLASS =");
-        expect(messageBodySource).toContain("const TURN_CHANGES_ROW_DESKTOP_CLASS = 'h-7 gap-1.5';");
-        expect(messageBodySource).toContain("const TURN_CHANGES_ROW_MOBILE_CLASS = 'h-6 gap-1';");
-        expect(messageBodySource).toContain('mt-4 flex min-w-0 flex-col rounded-[var(--radius-lg)] border bg-muted/20');
+    test('turn changes preview uses a lightweight card with tokenized interactive rows', () => {
+        expect(turnChangesCardSource).toContain('data-turn-changes-preview="true"');
+        expect(turnChangesCardSource).toContain('data-message-action-group="true"');
+        expect(turnChangesCardSource).toContain('rounded-[var(--radius-xl)] bg-[color-mix(in_srgb,var(--surface-foreground)_5.5%,var(--surface-background))]');
         // L1 thin list renders per-file rows under the count header, no async list load.
-        expect(messageBodySource).toContain('data-turn-change-file="true"');
+        expect(turnChangesCardSource).toContain('data-turn-change-file="true"');
         expect(messageBodySource).toContain('changedFiles={turnGroupingContext.changedFiles}');
         expect(messageBodySource).not.toContain('useSessionTurnChangesQuery');
-        expect(messageBodySource).toContain('TURN_CHANGES_ROW_CLASS');
-        expect(messageBodySource).toContain('TURN_CHANGES_ROW_DESKTOP_CLASS');
-        expect(messageBodySource).toContain('TURN_CHANGES_ROW_MOBILE_CLASS');
-        expect(messageBodySource).toContain("t('chat.changedFiles.title')");
-        expect(messageBodySource).not.toContain('mt-4 rounded-xl border border-border/50 bg-muted/15 p-3');
-        expect(messageBodySource).not.toContain('gap-1.5 sm:grid-cols-2');
-        expect(messageBodySource).not.toContain('rounded-lg border border-border/30 bg-muted/30');
+        expect(turnChangesCardSource).not.toContain('useSessionTurnChangesQuery');
+        expect(turnChangesCardSource).toContain("t('chat.changedFiles.editedFilesSingle'");
+        expect(turnChangesCardSource).not.toContain('mt-4 rounded-xl border border-border/50 bg-muted/15 p-3');
+        expect(turnChangesCardSource).not.toContain('gap-1.5 sm:grid-cols-2');
+        expect(turnChangesCardSource).not.toContain('rounded-lg border border-border/30 bg-muted/30');
     });
 });

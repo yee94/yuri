@@ -38,11 +38,15 @@ vi.mock('./assistant/MobileAssistantTab', () => ({ MobileAssistantTab: () => nul
 vi.mock('./scheduled/MobileScheduledTab', () => ({ MobileScheduledTab: () => null }));
 vi.mock('./settings/MobileSettingsTab', () => ({ MobileSettingsTab: () => null }));
 vi.mock('@/components/assistants/AssistantView', () => ({ AssistantView: () => null }));
+// The side conversation body has its own tests (BtwPanel.test.tsx); this file only checks navigation.
+vi.mock('@/components/layout/BtwPanel', () => ({ BtwPanel: () => <div data-btw-composer><textarea /></div> }));
 
 import { MobilePhoneShell } from './MobilePhoneShell';
 import { isPhoneBtwScopeOpen, pushPhoneBtw, useMobileNavigationStore } from './useMobileNavigationStore';
 import { mobileBackNavigationCoordinator } from './mobileBackNavigation';
 import { resetSessionBtwStoreForRuntimeSwitch, useSessionBtwStore } from '@/stores/useSessionBtwStore';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -65,6 +69,7 @@ describe('phone /btw page', () => {
     api.generateSessionAside.mockImplementation(() => new Promise(() => {}));
     resetSessionBtwStoreForRuntimeSwitch();
     useMobileNavigationStore.getState().reset();
+    useSessionUIStore.setState({ currentSessionId: null });
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
@@ -85,11 +90,70 @@ describe('phone /btw page', () => {
     expect(pushPhoneBtw(target)).toBe(false);
   });
 
+  test('projects the claimed session before the draft navigation mirror catches up', async () => {
+    useMobileNavigationStore.setState({ secondary: { kind: 'draft' } });
+    const projected: { authoritative: string | null; sessionId: string; viewKey: string }[] = [];
+    await act(async () => root.render(<MobilePhoneShell
+      onAddProject={() => undefined}
+      onEnableAssistants={() => undefined}
+      renderChat={(chat) => {
+        const authoritative = useSessionUIStore.getState().currentSessionId;
+        projected.push({ authoritative, sessionId: chat.sessionId, viewKey: chat.viewKey });
+        return authoritative && !chat.sessionId ? null : <textarea />;
+      }}
+    />));
+    const textarea = host.querySelector('textarea');
+    expect(textarea).not.toBeNull();
+    await act(async () => useSessionUIStore.setState({ currentSessionId: 'claimed-session' }));
+    expect(projected.filter((chat) => chat.authoritative === 'claimed-session')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ sessionId: 'claimed-session', viewKey: 'chat-primary' })]),
+    );
+    expect(projected.some((chat) => chat.authoritative === 'claimed-session' && !chat.sessionId)).toBe(false);
+    expect(host.querySelector('textarea')).toBe(textarea);
+  });
+
+  test('remote chat secondary never materializes the retained Hub session, and Back only clears the remote bridge', async () => {
+    useSessionUIStore.setState({ currentSessionId: 'hub-session' });
+    const localSelect = vi.spyOn(useSessionUIStore.getState(), 'setCurrentSession');
+    useSessionNavigationStore.getState().openRemoteSession({ id: 'remote-project', hostId: 'remote-host', path: '/remote' }, { hubId: 'hub', hostId: 'remote-host', directory: '/remote' }, 'same-id');
+    useMobileNavigationStore.getState().openRemoteProject();
+    await act(async () => renderShell());
+    expect(useMobileNavigationStore.getState().secondary).toEqual({ kind: 'draft' });
+    expect(useSessionNavigationStore.getState().remoteSession?.sessionId).toBe('same-id');
+    expect(localSelect).not.toHaveBeenCalled();
+    await act(async () => { expect(systemBack?.()).toBe(true); });
+    expect(useSessionNavigationStore.getState().remoteSession).toBeNull();
+    expect(useSessionUIStore.getState().currentSessionId).toBe('hub-session');
+    expect(localSelect).not.toHaveBeenCalled();
+    localSelect.mockRestore();
+  });
+
+  test('remote parent Back invokes the Host callback without inserting the parent into the local navigation mirror', async () => {
+    useSessionUIStore.setState({ currentSessionId: 'hub-session' });
+    const localSelect = vi.spyOn(useSessionUIStore.getState(), 'setCurrentSession');
+    const location = { hubId: 'hub', hostId: 'remote-host', directory: '/remote' };
+    const project = { id: 'remote-project', hostId: 'remote-host', path: '/remote' };
+    useSessionNavigationStore.getState().openRemoteSession(project, location, 'remote-child');
+    useMobileNavigationStore.getState().openRemoteProject();
+    const onSelect = vi.fn(() => useSessionNavigationStore.getState().openRemoteSession(project, location, 'remote-parent'));
+    await act(async () => root.render(<MobilePhoneShell onAddProject={() => {}} onEnableAssistants={() => {}}
+      parentSessionTarget={{ id: 'remote-parent', directory: '/remote', onSelect }} registerSecondaryBackHandler={registerBack}
+      renderChat={() => <div data-remote-chat />} />));
+    await act(async () => { expect(systemBack?.()).toBe(true); });
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(useSessionNavigationStore.getState().remoteSession?.sessionId).toBe('remote-parent');
+    expect(useMobileNavigationStore.getState().secondary).toEqual({ kind: 'draft' });
+    expect(useSessionUIStore.getState().currentSessionId).toBe('hub-session');
+    expect(localSelect).not.toHaveBeenCalled();
+    localSelect.mockRestore();
+  });
+
   test.each(['header', 'system', 'gesture'] as const)('pushes above the chat page; %s Back returns and clears the side conversation', async (backKind) => {
     await act(async () => renderShell());
     await act(async () => { useMobileNavigationStore.getState().openSession(target); });
     const chat = host.querySelector<HTMLElement>('[data-chat-active]')!;
     await act(async () => { expect(pushPhoneBtw(target)).toBe(true); });
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     const pages = host.querySelectorAll<HTMLElement>('[data-mobile-secondary-page]');
     expect(pages).toHaveLength(2);

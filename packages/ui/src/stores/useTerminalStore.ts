@@ -3,6 +3,7 @@ import { devtools, persist, createJSONStorage } from 'zustand/middleware';
 
 import { closeTerminal } from '@/lib/terminalApi';
 import { getSafeSessionStorage } from '@/stores/utils/safeStorage';
+import { normalizeLocationStateKey, parseLocationKey } from '@/lib/remote-projects/location';
 
 export interface TerminalChunk {
   id: number;
@@ -13,6 +14,7 @@ export type TerminalTabLifecycle = 'idle' | 'running' | 'exited';
 
 export type TerminalTab = {
   id: string;
+  shellLog?: { id: string; directory: string; transport: string };
   terminalSessionId: string | null;
   lifecycle: TerminalTabLifecycle;
   label: string;
@@ -52,10 +54,11 @@ interface TerminalStore {
   getActiveTab: (directory: string) => TerminalTab | undefined;
 
   createTab: (directory: string) => string;
+  openShellTab: (directory: string, shell: NonNullable<TerminalTab['shellLog']>, label: string) => string;
   setActiveTab: (directory: string, tabId: string) => void;
   setTabLabel: (directory: string, tabId: string, label: string) => void;
   setTabIconKey: (directory: string, tabId: string, iconKey: string | null) => void;
-  closeTab: (directory: string, tabId: string) => Promise<void>;
+  closeTab: (directory: string, tabId: string, closeSession?: (sessionId: string) => Promise<void>) => Promise<void>;
 
   setTabSessionId: (directory: string, tabId: string, sessionId: string | null) => void;
   setTabLifecycle: (directory: string, tabId: string, lifecycle: TerminalTabLifecycle) => void;
@@ -99,6 +102,7 @@ const tabIdNumber = (tabId: string): number | null => {
 };
 
 function normalizeDirectory(dir: string): string {
+  if (dir.startsWith('yuri-remote-location:')) return normalizeLocationStateKey(dir);
   let normalized = dir.trim();
   while (normalized.length > 1 && normalized.endsWith('/')) {
     normalized = normalized.slice(0, -1);
@@ -169,6 +173,25 @@ export const useTerminalStore = create<TerminalStore>()(
           const activeId = entry.activeTabId;
           if (!activeId) return entry.tabs[0];
           return entry.tabs.find((t) => t.id === activeId) ?? entry.tabs[0];
+        },
+
+        openShellTab: (directory, shell, label) => {
+          const key = normalizeDirectory(directory);
+          const existing = get().sessions.get(key)?.tabs.find((tab) =>
+            tab.shellLog?.id === shell.id && tab.shellLog.transport === shell.transport);
+          if (existing) {
+            get().setActiveTab(key, existing.id);
+            return existing.id;
+          }
+          const id = `tab-${get().nextTabId}`;
+          set((state) => {
+            const sessions = new Map(state.sessions);
+            const previous = sessions.get(key);
+            const tab = { ...createEmptyTab(id, label), shellLog: shell };
+            sessions.set(key, { tabs: [...(previous?.tabs ?? []), tab], activeTabId: id });
+            return { sessions, nextTabId: state.nextTabId + 1 };
+          });
+          return id;
         },
 
         createTab: (directory: string) => {
@@ -293,7 +316,7 @@ export const useTerminalStore = create<TerminalStore>()(
           });
         },
 
-        closeTab: async (directory: string, tabId: string) => {
+        closeTab: async (directory: string, tabId: string, closeSession?: (sessionId: string) => Promise<void>) => {
           const key = normalizeDirectory(directory);
           const entry = get().sessions.get(key);
           const tab = entry?.tabs.find((t) => t.id === tabId);
@@ -301,8 +324,10 @@ export const useTerminalStore = create<TerminalStore>()(
 
           if (sessionId) {
             try {
-              await closeTerminal(sessionId);
-            } catch {
+              if (parseLocationKey(key, 'local').hostId && !closeSession) throw new Error('Remote terminal close requires its Host transport');
+              await (closeSession ?? closeTerminal)(sessionId);
+            } catch (error) {
+              if (parseLocationKey(key, 'local').hostId) throw error;
               // ignore
             }
           }
@@ -627,7 +652,7 @@ export const useTerminalStore = create<TerminalStore>()(
             directory,
             {
               activeTabId: dirState.activeTabId,
-              tabs: dirState.tabs.map((tab) => ({
+              tabs: dirState.tabs.filter((tab) => !tab.shellLog).map((tab) => ({
                 id: tab.id,
                 label: tab.label,
                 iconKey: tab.iconKey,
@@ -660,6 +685,10 @@ export const useTerminalStore = create<TerminalStore>()(
             if (typeof directory !== 'string' || !isRecord(rawState)) {
               continue;
             }
+            let identity = directory;
+            try {
+              if (directory.startsWith('yuri-remote-location:')) identity = normalizeLocationStateKey(directory);
+            } catch { continue; }
 
             const rawTabs = Array.isArray(rawState.tabs) ? (rawState.tabs as unknown[]) : [];
             const tabs: TerminalTab[] = [];
@@ -713,7 +742,7 @@ export const useTerminalStore = create<TerminalStore>()(
               typeof rawState.activeTabId === 'string' ? (rawState.activeTabId as string) : null;
             const activeExists = activeTabId ? tabs.some((t) => t.id === activeTabId) : false;
 
-            sessions.set(directory, {
+            sessions.set(identity, {
               tabs,
               activeTabId: activeExists ? activeTabId : tabs[0].id,
             });

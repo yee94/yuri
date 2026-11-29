@@ -2,25 +2,28 @@ import React from 'react';
 
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useTerminalStore } from '@/stores/useTerminalStore';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useEffectiveDirectory, useEffectiveWorkspaceDirectories } from '@/hooks/useEffectiveDirectory';
 import { type TerminalStreamEvent } from '@/lib/api/types';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { useFontPreferences } from '@/hooks/useFontPreferences';
 import { CODE_FONT_OPTION_MAP, DEFAULT_MONO_FONT } from '@/lib/fontOptions';
 import { convertThemeToXterm } from '@/lib/terminalTheme';
 import { TerminalViewport, type TerminalController } from '@/components/terminal/TerminalViewport';
+import { ShellLogViewport } from '@/components/terminal/ShellLogViewport';
 import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
 import { Button } from '@/components/ui/button';
 import { SortableTabsStrip } from '@/components/ui/sortable-tabs-strip';
 import { Icon } from "@/components/icon/Icon";
 import { useDeviceInfo } from '@/lib/device';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { useProjectRuntimeAPIs as useRuntimeAPIs } from '@/lib/api/useProjectRuntimeAPIs';
 import { primeTerminalInputTransport } from '@/lib/terminalApi';
 import { extractTerminalPreviewUrl, isTerminalPreviewUrlAvailable } from '@/lib/terminalPreview';
 import { useI18n } from '@/lib/i18n';
 import { PROJECT_ACTION_ICON_MAP, type ProjectActionIconKey } from '@/lib/projectActions';
 import { isDesktopShell } from '@/lib/desktop';
+import { locationKey } from '@/lib/remote-projects/location';
+import { probeProjectPreviewUrl } from '@/lib/preview/project-preview';
 
 type Modifier = 'ctrl' | 'cmd';
 type MobileKey =
@@ -88,7 +91,7 @@ const getSequenceForKey = (key: MobileKey, modifier: Modifier | null): string | 
 
 export const TerminalView: React.FC = () => {
     const { t } = useI18n();
-    const { terminal, runtime } = useRuntimeAPIs();
+    const { terminal, runtime, projectScope } = useRuntimeAPIs();
     const { currentTheme } = useThemeSystem();
     const { monoFont } = useFontPreferences();
     const terminalFontSize = useUIStore(state => state.terminalFontSize);
@@ -100,19 +103,34 @@ export const TerminalView: React.FC = () => {
     // Tabs are supported for web + desktop runtimes, including mobile (not VSCode).
     const enableTabs = runtime.platform !== 'vscode';
     const showTerminalQuickKeysOnDesktop = useUIStore((state) => state.showTerminalQuickKeysOnDesktop);
-    const showQuickKeys = !isDesktopShell() && (isTouchTerminal || showTerminalQuickKeysOnDesktop);
+    const allowQuickKeys = !isDesktopShell() && (isTouchTerminal || showTerminalQuickKeysOnDesktop);
 
     const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
     const newSessionDraft = useSessionUIStore((s) => s.newSessionDraft);
-    const hasActiveContext = currentSessionId !== null || newSessionDraft?.open === true;
+    const hasActiveContext = Boolean(projectScope) || currentSessionId !== null || newSessionDraft?.open === true;
 
-    const effectiveDirectory = useEffectiveDirectory() ?? null;
+    const baseLocalDirectory = useEffectiveDirectory() ?? null;
+    const workspaceDirectories = useEffectiveWorkspaceDirectories();
+    const isMultiPathWorkspace = !projectScope && workspaceDirectories.length > 1;
+    const [selectedTerminalWorkspaceDir, setSelectedTerminalWorkspaceDir] = React.useState<string | null>(null);
+    const localDirectory = React.useMemo(() => {
+        if (!isMultiPathWorkspace) return baseLocalDirectory;
+        if (selectedTerminalWorkspaceDir && workspaceDirectories.includes(selectedTerminalWorkspaceDir)) {
+            return selectedTerminalWorkspaceDir;
+        }
+        return workspaceDirectories[0] ?? baseLocalDirectory;
+    }, [baseLocalDirectory, isMultiPathWorkspace, selectedTerminalWorkspaceDir, workspaceDirectories]);
+    const physicalDirectory = localDirectory ?? projectScope?.location.directory ?? null;
+    const effectiveDirectory = projectScope ? locationKey({ ...projectScope.location, directory: physicalDirectory ?? projectScope.location.directory }) : physicalDirectory;
     const terminalSessions = useTerminalStore((s) => s.sessions);
     const terminalHydrated = useTerminalStore((s) => s.hasHydrated);
     const ensureDirectory = useTerminalStore((s) => s.ensureDirectory);
     const createTab = useTerminalStore((s) => s.createTab);
     const setActiveTab = useTerminalStore((s) => s.setActiveTab);
-    const closeTab = useTerminalStore((s) => s.closeTab);
+    const storeCloseTab = useTerminalStore((s) => s.closeTab);
+    const closeTab = React.useMemo(() => projectScope ? async (directory: string, tabId: string) => {
+        await storeCloseTab(directory, tabId, terminal.close);
+    } : storeCloseTab, [projectScope, terminal, storeCloseTab]);
     const setTabSessionId = useTerminalStore((s) => s.setTabSessionId);
     const setTabLifecycle = useTerminalStore((s) => s.setTabLifecycle);
     const setConnecting = useTerminalStore((s) => s.setConnecting);
@@ -151,13 +169,15 @@ export const TerminalView: React.FC = () => {
                 return <Icon name={tabIconName} className="h-4 w-4" />;
             })(),
             id: tab.id,
-            label: tab.label,
+            label: tab.shellLog ? 'Agent Shell' : tab.label,
             title: tab.label,
             closeLabel: t('terminalView.tabs.closeTabTitle'),
         }));
     }, [directoryTerminalState?.tabs, t]);
 
     const terminalSessionId = activeTab?.terminalSessionId ?? null;
+    const shellLog = activeTab?.shellLog;
+    const showQuickKeys = allowQuickKeys && !shellLog;
     const terminalLifecycle = activeTab?.lifecycle ?? 'idle';
     const bufferChunks = activeTab?.bufferChunks ?? [];
     const isConnecting = activeTab?.isConnecting ?? false;
@@ -246,8 +266,8 @@ export const TerminalView: React.FC = () => {
             return;
         }
 
-        primeTerminalInputTransport();
-    }, [isTerminalVisible, runtime.platform]);
+        if (!projectScope) primeTerminalInputTransport();
+    }, [isTerminalVisible, runtime.platform, projectScope]);
 
     React.useEffect(() => {
         if (isTerminalVisible) {
@@ -299,6 +319,10 @@ export const TerminalView: React.FC = () => {
         },
         [disconnectStream]
     );
+    React.useEffect(() => {
+        disconnectStream();
+        return disconnectStream;
+    }, [terminal, disconnectStream]);
 
     const scanTerminalPreviewOutput = React.useCallback(
         (directory: string, tabId: string, data: string) => {
@@ -324,7 +348,7 @@ export const TerminalView: React.FC = () => {
 
             const probeGeneration = previewProbeGenerationRef.current;
             pendingPreviewProbeUrlsRef.current.add(candidate);
-            void isTerminalPreviewUrlAvailable(candidate).then((available) => {
+            void (projectScope ? probeProjectPreviewUrl(projectScope, candidate) : isTerminalPreviewUrlAvailable(candidate)).then((available) => {
                 pendingPreviewProbeUrlsRef.current.delete(candidate);
                 if (!available || previewProbeGenerationRef.current !== probeGeneration) {
                     return;
@@ -338,7 +362,7 @@ export const TerminalView: React.FC = () => {
                 setTabPreviewUrl(directory, tabId, candidate, { locked: false, autoOpened: false });
             });
         },
-        [setTabPreviewUrl]
+        [setTabPreviewUrl, projectScope]
     );
 
     const startStream = React.useCallback(
@@ -529,6 +553,7 @@ export const TerminalView: React.FC = () => {
             }
 
             const tab = state.tabs.find((t) => t.id === tabId) ?? state.tabs[0];
+            if (tab?.shellLog) return;
             const existingTerminalId = tab?.terminalSessionId ?? null;
             const tabLifecycle = tab?.lifecycle ?? 'idle';
             const isActionTab = Boolean(tab?.label?.startsWith('Action:'));
@@ -561,7 +586,7 @@ export const TerminalView: React.FC = () => {
             setConnecting(directory, tabId, true);
             try {
                 const session = await terminal.createSession({
-                    cwd: directory,
+                    cwd: physicalDirectory ?? '',
                     cols: size?.cols,
                     rows: size?.rows,
                 });
@@ -611,6 +636,7 @@ export const TerminalView: React.FC = () => {
     }, [
         hasActiveContext,
         effectiveDirectory,
+        physicalDirectory,
         terminalSessionId,
         terminalLifecycle,
         activeTabId,
@@ -703,6 +729,7 @@ export const TerminalView: React.FC = () => {
         enableTabs,
         hasOpenedTerminalViewport,
         terminalHydrated,
+        terminal,
     ]);
 
     React.useEffect(() => {
@@ -1191,6 +1218,30 @@ export const TerminalView: React.FC = () => {
             data-terminal-view="true"
             className="flex h-full flex-col overflow-hidden bg-[var(--surface-background)]"
         >
+            {isMultiPathWorkspace ? (
+                <div
+                    className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/40 px-3 py-1"
+                    data-testid="workspace-terminal-root-strip"
+                >
+                    {workspaceDirectories.map((memberDir) => {
+                        const selected = memberDir === localDirectory;
+                        const folderName = memberDir.split('/').filter(Boolean).at(-1) || memberDir;
+                        return (
+                            <Button
+                                key={memberDir}
+                                variant="chip"
+                                size="xs"
+                                aria-pressed={selected}
+                                onClick={() => setSelectedTerminalWorkspaceDir(memberDir)}
+                                title={memberDir}
+                                className="max-w-full px-2"
+                            >
+                                <span className="truncate">{folderName}</span>
+                            </Button>
+                        );
+                    })}
+                </div>
+            ) : null}
             <div className={cn('app-region-no-drag sticky top-0 z-20 shrink-0 bg-[var(--surface-background)] text-xs', isTouchTerminal ? 'px-3 py-1.5' : 'pl-3 pr-1.5 py-1')}>
                 {enableTabs && directoryTerminalState ? (
                     <div className="flex items-center gap-2 pl-1 pr-1">
@@ -1281,7 +1332,8 @@ export const TerminalView: React.FC = () => {
                 className="relative flex-1 overflow-hidden"
                 style={{ backgroundColor: xtermTheme.background }}
             >
-                <div className="h-full w-full box-border pl-4 pr-1.5 pt-3 pb-4">
+                {shellLog ? (isTerminalVisible ? <ShellLogViewport key={activeTabId} shell={shellLog}
+                    theme={xtermTheme} fontFamily={resolvedFontStack} fontSize={terminalFontSize} /> : null) : <div className="h-full w-full box-border pl-4 pr-1.5 pt-3 pb-4">
                     {shouldRenderViewport ? (
                         <TerminalViewport
                             key={terminalViewportKey}
@@ -1300,8 +1352,8 @@ export const TerminalView: React.FC = () => {
                             isVisible={isTerminalVisible}
                         />
                     ) : null}
-                </div>
-                {!isReconnectPending && connectionError && (
+                </div>}
+                {!shellLog && !isReconnectPending && connectionError && (
                     <div className="absolute inset-x-0 bottom-0 bg-[var(--status-error-background)] px-3 py-2 text-xs text-[var(--status-error-foreground)] flex items-center justify-between gap-2">
                         <span>{connectionError}</span>
                         {isFatalError && isMobile && (

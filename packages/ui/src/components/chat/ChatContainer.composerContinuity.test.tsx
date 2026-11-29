@@ -5,6 +5,8 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { ComposerFoot, DraftComposerFoot } from './ComposerFoot';
+import { ChatSessionFoot, ChatSessionFrame } from './ChatSessionFrame';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -21,7 +23,7 @@ const visit = (node: ts.Node) => {
         && node.initializer && ts.isArrowFunction(node.initializer) && ts.isBlock(node.initializer.body)) {
         const statements = node.initializer.body.statements;
         const start = statements.findIndex((statement) => ts.isIfStatement(statement)
-            && statement.expression.getText(ast) === 'hasSessionHistoryLoadError');
+            && statement.expression.getText(ast) === '!currentSessionId && !draftOpen');
         branches = statements.slice(start).map((statement) => statement.getText(ast)).join('\n');
     }
     ts.forEachChild(node, visit);
@@ -42,6 +44,7 @@ const compiled = ts.transpileModule(`const renderBranch = () => { ${branches} };
 }).outputText;
 const createRender = new Function(...bindings, `${compiled}\nreturn renderBranch;`);
 const Empty = () => null;
+const Passthrough = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
 const Composer = () => <textarea defaultValue="loading draft" autoFocus />;
 const host = document.createElement('div');
 let root: ReturnType<typeof createRoot>;
@@ -58,15 +61,31 @@ const render = async (overrides: Record<string, unknown>) => {
     const scope: Record<string, unknown> = {
         React, cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
         currentSessionId: 'session', isMobile: false, isDesktopExpandedInput: false,
+        draftOpen: false, draftSubmitting: false, draftEstablishing: false,
+        useCompactDraftLayout: true, newSessionDraft: { draftID: 'draft' },
+        DraftPresetChips: Empty, renderDraftTitle: (title: string) => title, BusyDots: Empty,
         hasSessionHistoryLoadError: false, isSessionHydrating: false, sessionIsWorking: false,
         renderedViewportMessages: [{}], HYDRATING_SKELETON_ITEMS: [],
         timelineController: { historySignals: {} }, navigation: {},
         promptAvailability: {}, ChatInput: Composer,
         t: (key: string) => key,
-        ChatViewport: Empty, Skeleton: Empty, DesktopComposerEdgeFade: Empty,
+        ChatViewport: Empty, Skeleton: Empty, DesktopComposerEdgeFade: Empty, ComposerFoot, DraftComposerFoot,
         TimelineDialog: Empty, TranscriptScrollControls: Empty,
+        TranscriptSearch: Passthrough,
         ChatEmptyState: Empty, Icon: Empty, Button: Empty,
+        MobileBackgroundWorkBar: Empty,
+        ChatSessionFrame, ChatSessionFoot, ChatTranscript: Empty, ChatSessionScrollControls: Empty, ChatSessionTimelineDialog: Empty,
         ...overrides,
+    };
+    // The shared shell owns the swap scope ref and the scroll wiring; the frame only reads these fields.
+    scope.shell = {
+        composerSwapScopeRef: React.createRef<HTMLDivElement>(), isMobile: scope.isMobile,
+        scrollRef: { current: null }, messageListRef: { current: null },
+        timeline: { historySignals: {}, handleHistoryScroll: () => undefined }, navigation: {},
+        follow: { notifyContentChange: () => undefined, getAnimationHandlers: () => ({}), isFollowingProgrammatically: false },
+        scrollViewportOnSend: () => undefined, resumeToLatestInstant: () => undefined,
+        handleLoadOlderClick: () => undefined, handlePromptNavigatorSelect: () => undefined,
+        ...(overrides.shell as object | undefined),
     };
     const RenderBranch = createRender(...Array.from(bindings, (key) => scope[key]));
     // Keep the parent component identity stable across the production branch transition.
@@ -74,6 +93,29 @@ const render = async (overrides: Record<string, unknown>) => {
 };
 
 describe('session loading composer continuity', () => {
+    test.each([
+        { isMobile: true, isDesktopExpandedInput: false, useCompactDraftLayout: true },
+        { isMobile: false, isDesktopExpandedInput: false, useCompactDraftLayout: false },
+        { isMobile: false, isDesktopExpandedInput: true, useCompactDraftLayout: false },
+    ])('preserves the focused input from draft through first send ($isMobile, $isDesktopExpandedInput)', async (layout) => {
+        const draft = { ...layout, currentSessionId: null, draftOpen: true };
+        await render(draft);
+        const textarea = host.querySelector('textarea')!;
+        textarea.focus();
+        for (const state of [
+            { ...draft, draftEstablishing: true },
+            draft,
+            { ...draft, draftEstablishing: true, draftPendingMessage: { info: { id: 'message' }, parts: [] } },
+            { ...draft, draftSubmitting: true, draftPendingMessage: { info: { id: 'message' }, parts: [] } },
+            { ...layout, sessionIsWorking: true },
+        ]) {
+            await render(state);
+            expect(host.querySelector('textarea')).toBe(textarea);
+            expect(document.activeElement).toBe(textarea);
+            expect(textarea.closest('.invisible')).toBeNull();
+        }
+    });
+
     test.each([
         { isMobile: false, isDesktopExpandedInput: false },
         { isMobile: true, isDesktopExpandedInput: false },

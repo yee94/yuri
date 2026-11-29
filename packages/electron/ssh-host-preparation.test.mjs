@@ -36,7 +36,7 @@ describe('stored SSH relay authorization', () => {
   });
 });
 
-const fixture = (ssh = true, packaged = true, local = true, paired = false) => {
+const fixture = (ssh = true, packaged = true, local = true, paired = false, application = local, sourceHostId = null) => {
   let host = { id: 'ssh-test', url: 'http://127.0.0.1:4000', clientToken: 'old-test-token',
     ...(paired ? { relay: { serverId: 'fixture', relayUrl: 'wss://relay.example', hostEncPubJwk: {} } } : {}) };
   let finish;
@@ -50,10 +50,12 @@ const fixture = (ssh = true, packaged = true, local = true, paired = false) => {
   const createWindow = vi.fn();
   const context = vm.createContext({
     URL,
-    browserWindow: { webContents: {} },
+    browserWindow: { webContents: {}, isDestroyed: () => false },
+    desktopWindowHostId: () => sourceHostId,
     isLocalSender: () => local,
+    isLocalUiSender: () => application,
     readDesktopHostsConfig: () => ({ hosts: [host], defaultHostId: host.id }),
-    sshManager: { readInstances: () => ({ instances: ssh ? [{ id: host.id }] : [] }), connect },
+    sshManager: { readInstances: () => ({ instances: ssh ? [{ id: host.id }] : [] }), ensureConnected: connect },
     LOCAL_HOST_ID: 'local',
     state: { localUiOrigin: 'http://localhost:5173', sidecarUrl: 'http://localhost:3000', unreachableHosts: new Set() },
     shouldUsePackagedUi: () => packaged,
@@ -71,7 +73,7 @@ const fixture = (ssh = true, packaged = true, local = true, paired = false) => {
 
 describe('SSH preparation before opening desktop windows', () => {
   for (const packaged of [false, true]) {
-    for (const command of ['desktop_new_window', 'desktop_new_window_for_host', 'desktop_new_window_at_url']) {
+    for (const command of ['desktop_new_window_for_host', 'desktop_new_window_at_url']) {
       it(`${command} waits for preparation and fresh runtime (${packaged ? 'bundled' : 'HMR'})`, async () => {
         const f = fixture(true, packaged);
         const pending = f.invoke(command, { hostId: 'ssh-test', url: 'http://127.0.0.1:4000', clientToken: 'old-test-token' });
@@ -80,7 +82,7 @@ describe('SSH preparation before opening desktop windows', () => {
         f.finish();
         await pending;
         expect(f.createWindow).toHaveBeenCalledWith(
-          packaged ? 'yuri-ui://app/index.html' : 'http://127.0.0.1:5000',
+          packaged ? 'yuri-ui://app/index.html' : 'http://localhost:5173',
           expect.objectContaining({ apiBaseUrl: 'http://127.0.0.1:5000', clientToken: 'new-test-token' }),
         );
       });
@@ -94,6 +96,13 @@ describe('SSH preparation before opening desktop windows', () => {
       });
     }
   }
+
+  it.each([null, 'local', 'ssh-test'])('a plain new window opens on the local Host regardless of source window or default (source=%s)', async (sourceHostId) => {
+    const f = fixture(true, true, true, true, true, sourceHostId);
+    await f.invoke('desktop_new_window');
+    expect(f.connect).not.toHaveBeenCalled();
+    expect(f.createWindow).toHaveBeenCalledExactlyOnceWith('yuri-ui://app/index.html', { apiBaseUrl: 'http://localhost:3000', clientToken: '', requestHeaders: {} });
+  });
 
   it('leaves non-SSH hosts on their ordinary connection path', async () => {
     const f = fixture(false);
@@ -116,12 +125,21 @@ describe('SSH preparation before opening desktop windows', () => {
     expect(f.createWindow).not.toHaveBeenCalled();
   });
 
+  it.each(['desktop_host_prepare', 'desktop_new_window_for_host'])('%s connects a saved SSH host from the client-owned remote window', async (command) => {
+    const f = fixture(true, true, false, false, true);
+    const pending = f.invoke(command, { hostId: 'ssh-test' });
+    expect(f.connect).toHaveBeenCalledExactlyOnceWith('ssh-test');
+    f.finish();
+    await pending;
+  });
+
   it('resolves a paired host in a window-only document without invoking SSH', async () => {
     const host = { id: 'paired-ssh', relay: { serverId: 'fixture' } };
     const connect = vi.fn();
     const context = vm.createContext({
       readDesktopHostsConfig: () => ({ hosts: [host] }), isLocalSender: () => false,
-      sshManager: { readInstances: () => ({ instances: [{ id: host.id }] }), connect },
+      isLocalUiSender: () => false,
+      sshManager: { readInstances: () => ({ instances: [{ id: host.id }] }), ensureConnected: connect },
     });
     vm.runInContext(`${prepareSource}\nglobalThis.prepare = prepareDesktopHost;`, context);
     await expect(context.prepare(host.id, { webContents: {} })).resolves.toEqual(host);
@@ -168,7 +186,7 @@ describe('SSH preparation before opening desktop windows', () => {
     await expect(pending).resolves.toMatchObject({ url: 'http://127.0.0.1:5000', clientToken: 'new-test-token' });
   });
 
-  it.each(['desktop_host_prepare', 'desktop_new_window_for_host', 'desktop_new_window', 'desktop_new_window_at_url'])('%s retains SSH initialization for an explicit local entry even with Relay pairing', async (command) => {
+  it.each(['desktop_host_prepare', 'desktop_new_window_for_host', 'desktop_new_window_at_url'])('%s retains SSH initialization for an explicit local entry even with Relay pairing', async (command) => {
     const f = fixture(true, true, true, true);
     const pending = f.invoke(command, { hostId: 'ssh-test', url: 'http://127.0.0.1:4000' });
     expect(f.connect).toHaveBeenCalledExactlyOnceWith('ssh-test');

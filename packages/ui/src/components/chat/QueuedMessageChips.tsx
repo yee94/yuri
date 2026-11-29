@@ -20,6 +20,20 @@ import { getPendingAdmissionsForScope, getQueueForScope, legacyQueueScope, queue
 import { isSessionInboxChip, type SessionComposerPendingItem, type SessionInboxChip } from '@/sync/session-inbox-overlay';
 import { draftKeyString, type DraftKey } from '@/sync/input-draft-types';
 import { editSessionInboxIntoDraft } from '@/sync/session-inbox-edit';
+import { captureTextSendFlightSource } from '@/components/assistants/contactSendFlight';
+import { registerUserSendFlight } from '@/lib/userSendAnimation';
+
+// Queued and steered sends fly from their chip into the transcript row. A stable
+// module-level ref callback does nothing on mount; on the chip's way out it
+// records the text frame, and the flight aspect takes it from there.
+const captureQueuedChipFlight = (node: HTMLSpanElement | null) => {
+    if (!node) return;
+    return () => {
+        const messageID = node.dataset.yuriQueueMessageId;
+        const source = messageID ? captureTextSendFlightSource(node) : null;
+        if (messageID && source) registerUserSendFlight(messageID, source);
+    };
+};
 import { useMessageQueueServerScope } from '@/sync/use-message-queue-server';
 import { MessageQueueServerError, type MessageQueueItem } from '@/lib/message-queue-server';
 import { isMessageQueuePendingAdmissionItem, type MessageQueueServerDisplayItem, type MessageQueueServerMutationResult, type MessageQueueServerRuntimeCapture } from '@/sync/message-queue-server-runtime';
@@ -36,6 +50,7 @@ import { MessageReferenceChip } from './MessageReferenceChip';
 import { canEditQueuedMessage, canRemoveQueuedMessage, canSendQueuedMessage, canSendServerQueuedMessage, buildQueuedMessagePreviewParts, isLegacyQueueItemDispatchPending, isServerQueueItemActiveAttempt, isServerQueueItemDispatchPending, legacyQueueEditRestoreSource, mergeQueuedMessageScopes, projectServerQueueChipItems, queueModeAllowsMutations, queuedMessagePreviewLine, reorderServerQueueItems, resolveQueuedMessagePreviewText, selectCommittedSendShadows, selectPendingServerQueueOperations, SERVER_QUEUE_SEND_PENDING_TIMEOUT_MS, serverQueueEditInput, serverQueueItemMutationInput, type ServerQueueCommittedSendShadow, type ServerQueueOperationIdentity, type ServerQueueOperationKind } from './queuedMessageChipsState';
 import { isQueueItemSendPendingByAbortOptimistic, subscribeQueueAbortOptimistic, getQueueAbortOptimisticRevision } from '@/sync/queue-abort-optimistic';
 import { enqueueServerQueueScopeMutation, type ServerQueueScopeMutationFlights } from './queueAdmission';
+import { toChip, type SessionInboxOverlayItem } from '@/sync/session-inbox-overlay';
 
 type BoundQueueScope = Extract<QueueScope, { state: 'bound' }> & {
     deliveryTarget: QueueDeliveryTarget;
@@ -85,12 +100,11 @@ interface QueuedMessageChipProps {
     inboxEditable: boolean;
     onEdit: (message: ChipMessage) => void | Promise<void>;
     onSend: (message: ChipMessage) => void | Promise<void>;
-    onQueue?: (message: ChipMessage) => void;
     onRemove: (message: ChipMessage) => void;
     compactionBarrier?: boolean;
 }
 
-const QueuedMessageChip = memo(({ message, server, frozen, hasDispatchLock, pendingOperationKinds, sendPendingTimedOut, abortSendPending, steering, isMobile, inboxEditable, onEdit, onSend, onQueue, onRemove, compactionBarrier = false }: QueuedMessageChipProps) => {
+const QueuedMessageChip = memo(({ message, server, frozen, hasDispatchLock, pendingOperationKinds, sendPendingTimedOut, abortSendPending, steering, isMobile, inboxEditable, onEdit, onSend, onRemove, compactionBarrier = false }: QueuedMessageChipProps) => {
     const { t } = useI18n();
     const inboxChip = isSessionInboxChip(message);
     const inboxSend = useMutation({ mutationFn: async () => { await onSend(message); } });
@@ -119,7 +133,6 @@ const QueuedMessageChip = memo(({ message, server, frozen, hasDispatchLock, pend
         : !clientMutationBlocked && !sendPending && (server
             ? canSendServerQueuedMessage(message as MessageQueueServerDisplayItem, hasDispatchLock, { allowManualDispatchRetry: sendPendingTimedOut })
             : canSendQueuedMessage(message as QueuedMessage, hasDispatchLock));
-    const canQueueInbox = inboxChip && !frozen && message.delivery === 'steer' && !waitingForCompaction;
     const recovery = legacyMessage?.failure?.recovery;
     const visibleContent = resolveQueuedMessagePreviewText(message);
     const visibleAttachments = pendingAdmission || inboxChip ? undefined : recovery?.attachments ?? ('attachments' in message ? message.attachments : undefined);
@@ -136,6 +149,8 @@ const QueuedMessageChip = memo(({ message, server, frozen, hasDispatchLock, pend
         attachments: visibleAttachments,
         composerDocument: visibleComposerDocument,
     }), [visibleAttachments, visibleComposerDocument, visibleContent]);
+
+    const flightMessageID = 'messageID' in message ? message.messageID : undefined;
 
     const removeAction = (
         <button
@@ -187,7 +202,7 @@ const QueuedMessageChip = memo(({ message, server, frozen, hasDispatchLock, pend
                 <Icon name={reorderPending ? 'loader-4' : 'draggable'} className={cn(isMobile ? 'size-3' : 'size-3.5', reorderPending && 'animate-spin')} aria-hidden="true" />
             </button>
             {isMobile ? removeAction : null}
-            <span className={cn(
+            <span ref={captureQueuedChipFlight} data-yuri-queue-message-id={flightMessageID} className={cn(
                 // items-baseline keeps chip labels on the same line as plain text
                 // ("hey"). MessageReferenceChip exposes its label baseline
                 // (icon is a separate 1em well), matching sent-message rendering.
@@ -290,28 +305,6 @@ const QueuedMessageChip = memo(({ message, server, frozen, hasDispatchLock, pend
                                 {t('chat.queuedMessage.send')}
                             </span>
                         </button>
-                        {canQueueInbox ? (
-                            <button
-                                type="button"
-                                onClick={() => onQueue?.(message)}
-                                disabled={!canQueueInbox}
-                                aria-label={t('chat.queuedMessage.title')}
-                                className={cn(
-                                    'inline-flex items-center bg-transparent text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
-                                    isMobile ? 'h-7 gap-1.5 px-0 text-[11px]' : 'h-6 gap-1 px-0.5',
-                                )}
-                            >
-                                <Icon
-                                    name="time"
-                                    weight="medium"
-                                    className={cn(isMobile ? 'size-3' : 'size-3.5')}
-                                    aria-hidden="true"
-                                />
-                                <span className={isMobile ? 'font-medium leading-none' : 'font-normal text-[length:calc(var(--text-ui-label)-1px)]'}>
-                                    {t('chat.queuedMessage.title')}
-                                </span>
-                            </button>
-                        ) : null}
                     </>
                 )}
                 {!isMobile && !pendingAdmission ? removeAction : null}
@@ -344,7 +337,6 @@ interface QueuedMessageChipsProps {
     /** Remove a client-only pending chip (restoring content is caller-owned). */
     onRemoveClientPending?: (requestID: string) => void;
     onSteerClientPending?: (inboxID: string) => void | Promise<void>;
-    onQueueClientPending?: (inboxID: string) => void;
     /** Message ids admitted by Cmd+Enter steer. They show steering copy before delivery flips. */
     steeringMessageIDs?: ReadonlySet<string>;
     compactionBarrier?: boolean;
@@ -361,6 +353,57 @@ const EMPTY_LEGACY_DISPLAY: Array<QueuedMessage | QueuePendingAdmissionItem> = [
 const EMPTY_PENDING_CLIENT: readonly SessionComposerPendingItem[] = [];
 const EMPTY_PENDING_OPERATION_KINDS: ReadonlySet<ServerQueueOperationKind> = new Set();
 const EMPTY_STEERING_MESSAGE_IDS: ReadonlySet<string> = new Set();
+
+function QueueCard({ isMobile, children }: { isMobile: boolean; children: React.ReactNode }) {
+    return <div className={cn('yuri-composer-queue relative z-0 -mb-5 w-full', isMobile ? 'px-2' : 'px-4')}>
+        <div data-yuri-queue-card="" className={cn(
+            // Match composer palette; dark queue sits behind the brighter input. PC radius = chat input 1.5rem.
+            'overflow-hidden border border-[color-mix(in_srgb,var(--interactive-border)_50%,transparent)] bg-[var(--surface-background)] text-foreground dark:border-transparent dark:bg-[color-mix(in_srgb,var(--surface-background),var(--surface-foreground)_4%)]',
+            isMobile ? 'rounded-[1.25rem]' : 'rounded-3xl',
+        )}>
+            <div data-yuri-queue-card-body="" className={cn('flex flex-col',
+                // Match composer footer left inset.
+                isMobile ? 'px-1.5 py-1' : 'gap-0.5 px-3 py-1',
+            )}>{children}</div>
+            <div data-yuri-queue-composer-overlap="" aria-hidden="true" className={isMobile ? 'h-4' : 'h-5'} />
+        </div>
+    </div>;
+}
+
+/** Native Host inbox uses the mature queue row without mounting any Hub queue owner. */
+export const NativeSessionInboxChips = memo(({ items, readOnly = false, onAction }: {
+    items: readonly SessionInboxOverlayItem[];
+    readOnly?: boolean;
+    onAction: (action: 'edit' | 'steer' | 'queue' | 'cancel', id: string) => Promise<unknown>;
+}) => {
+    const isMobile = useUIStore((state) => state.isMobile);
+    if (!items.length) return null;
+    return <QueueCard isMobile={isMobile}>
+                <DndContext><SortableContext items={items.map((item) => item.id)} strategy={verticalListSortingStrategy}>
+                    {items.map((item) => <NativeInboxRow key={item.id} item={item} readOnly={readOnly} isMobile={isMobile} onAction={onAction} />)}
+                </SortableContext></DndContext>
+    </QueueCard>;
+});
+
+function NativeInboxRow({ item, readOnly, isMobile, onAction }: {
+    item: SessionInboxOverlayItem; readOnly: boolean; isMobile: boolean;
+    onAction: (action: 'edit' | 'steer' | 'queue' | 'cancel', id: string) => Promise<unknown>;
+}) {
+    const { t } = useI18n();
+    const operation = useMutation({ mutationFn: (action: 'edit' | 'steer' | 'queue' | 'cancel') => onAction(action, item.id),
+        onError: (error) => toast.error(t('chat.chatInput.toast.messageSendFailed'), { description: error instanceof Error ? error.message : String(error) }) });
+    const references = React.useMemo(() => [
+        ...(Array.isArray(item.payload.agents) ? item.payload.agents.flatMap((agent) => agent && typeof agent.name === 'string' ? [`@${agent.name}`] : []) : []),
+        ...(Array.isArray(item.payload.skills) ? item.payload.skills.flatMap((skill) => skill && typeof skill.id === 'string' ? [`[skill:${skill.id}]`] : []) : []),
+    ], [item]);
+    return <div data-native-inbox-id={item.id}>
+        <QueuedMessageChip message={toChip(item)} server={false} frozen={readOnly || operation.isPending} hasDispatchLock={false}
+            pendingOperationKinds={EMPTY_PENDING_OPERATION_KINDS} sendPendingTimedOut={false} abortSendPending={false} steering={false}
+            isMobile={isMobile} inboxEditable={!readOnly} onEdit={async () => { await operation.mutateAsync('edit'); }} onSend={async () => { await operation.mutateAsync('steer'); }}
+            onRemove={() => operation.mutate('cancel')} />
+        {references.length ? <div className="px-6 typography-meta text-muted-foreground">{references.join(' ')}</div> : null}
+    </div>;
+}
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const selectQueuedMessagesForScope = (
@@ -400,7 +443,7 @@ export const queuedMessageItemScope = (message: QueuedMessage, scope: BoundQueue
     return queueScopeKey(owner) === queueScopeKey(scope) ? scope : null;
 };
 
-export const QueuedMessageChips = memo(({ onEditMessage, onSendMessage, onEditCommitted, draftKey, scope: queueScope, draftTarget, clientPendingItems = EMPTY_PENDING_CLIENT, onRemoveClientPending, onSteerClientPending, onQueueClientPending, compactionBarrier = false, steeringMessageIDs = EMPTY_STEERING_MESSAGE_IDS, trailing }: QueuedMessageChipsProps) => {
+export const QueuedMessageChips = memo(({ onEditMessage, onSendMessage, onEditCommitted, draftKey, scope: queueScope, draftTarget, clientPendingItems = EMPTY_PENDING_CLIENT, onRemoveClientPending, onSteerClientPending, compactionBarrier = false, steeringMessageIDs = EMPTY_STEERING_MESSAGE_IDS, trailing }: QueuedMessageChipsProps) => {
     const { t } = useI18n();
     const isMobile = useUIStore((state) => state.isMobile);
     const serverQueue = useMessageQueueServerScope({
@@ -827,13 +870,6 @@ export const QueuedMessageChips = memo(({ onEditMessage, onSendMessage, onEditCo
         onSendMessage(retryID);
     });
 
-    const handleQueueInbox = useEvent((message: ChipMessage) => {
-        if (compactionBarrier) return;
-        if (isSessionInboxChip(message)) {
-            onQueueClientPending?.(message.queueItemID);
-        }
-    });
-
     const handleRemove = useEvent((message: ChipMessage) => {
         if (isSessionInboxChip(message)) {
             onRemoveClientPending?.(message.requestID);
@@ -882,28 +918,7 @@ export const QueuedMessageChips = memo(({ onEditMessage, onSendMessage, onEditCo
     }
 
     return (
-        <div className={cn(
-            'yuri-composer-queue relative z-0 -mb-5 w-full',
-            isMobile ? 'px-2' : 'px-4',
-        )}>
-            <div
-                data-yuri-queue-card=""
-                className={cn(
-                    // Match composer palette; dark queue sits behind the brighter input. PC radius = chat input 1.5rem.
-                    'overflow-hidden border border-[color-mix(in_srgb,var(--interactive-border)_50%,transparent)] bg-[var(--surface-background)] text-foreground dark:border-transparent dark:bg-[color-mix(in_srgb,var(--surface-background),var(--surface-foreground)_4%)]',
-                    isMobile ? 'rounded-[1.25rem]' : 'rounded-3xl',
-                )}
-            >
-                <div
-                    data-yuri-queue-card-body=""
-                    className={cn(
-                        'flex flex-col',
-                        isMobile
-                            // Match composer footer left inset.
-                            ? 'px-1.5 py-1'
-                            : 'gap-0.5 px-3 py-1',
-                    )}
-                >
+        <QueueCard isMobile={isMobile}>
                     {hasQueueSurface ? (
                         <DndContext
                             sensors={sensors}
@@ -932,7 +947,6 @@ export const QueuedMessageChips = memo(({ onEditMessage, onSendMessage, onEditCo
                                         inboxEditable={Boolean(queueScope && draftTarget)}
                                         onEdit={handleEdit}
                                         onSend={handleSend}
-                                        onQueue={handleQueueInbox}
                                         onRemove={handleRemove}
                                         compactionBarrier={compactionBarrier}
                                     />
@@ -952,14 +966,7 @@ export const QueuedMessageChips = memo(({ onEditMessage, onSendMessage, onEditCo
                             {trailing}
                         </>
                     ) : null}
-                </div>
-                <div
-                    data-yuri-queue-composer-overlap=""
-                    aria-hidden="true"
-                    className={isMobile ? 'h-4' : 'h-5'}
-                />
-            </div>
-        </div>
+        </QueueCard>
     );
 });
 

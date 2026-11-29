@@ -37,6 +37,16 @@ describe('resolveImageSource', () => {
       source: 'assets/My%20Photo.png',
       path: '/workspace/project/assets/My Photo.png',
     });
+    expect(resolveImageSource('./assets/photo.png?raw=1#hero', '/workspace/project/docs')).toEqual({
+      kind: 'runtime-file',
+      source: './assets/photo.png?raw=1#hero',
+      path: '/workspace/project/docs/assets/photo.png',
+    });
+    expect(resolveImageSource('../shared/diagram.svg#dark', '/workspace/project/docs')).toEqual({
+      kind: 'runtime-file',
+      source: '../shared/diagram.svg#dark',
+      path: '/workspace/project/shared/diagram.svg',
+    });
   });
 
   test('normalizes POSIX and Windows file URLs', () => {
@@ -134,7 +144,8 @@ describe('image source contracts', () => {
     expect(helperSource).toContain('needsRuntimeImageStream(resolved)');
     expect(helperSource).toContain('const usesRuntimeFileSource = needsRuntimeImageStream(resolved)');
     expect(helperSource).toContain('controller.abort()');
-    expect(helperSource).toContain('acquireRuntimeImage(resolved.path, controller.signal, intent)');
+    expect(helperSource).toContain('acquireRuntimeImage(resolved.path, controller.signal, intent, scope)');
+    expect(helperSource).toContain('const scope = runtime?.entry.location.hostId ? runtime.entry : undefined');
     expect(helperSource).toContain('lease.release()');
   });
 
@@ -176,7 +187,8 @@ describe('image source contracts', () => {
     expect(decorateSource).not.toContain('isRelayTransport(ctx.imageTransportIdentity)');
     const decorateImagesStart = decorateSource.indexOf('export const decorateMarkdownImages');
     const imageScanStart = decorateSource.indexOf('root.querySelectorAll<HTMLImageElement>(MARKDOWN_IMAGE_SELECTOR)', decorateImagesStart);
-    expect(decorateSource.indexOf('if (!ctx.imagePreviewEnabled)', decorateImagesStart)).toBeLessThan(imageScanStart);
+    expect(imageScanStart).toBeGreaterThan(decorateImagesStart);
+    expect(decorateSource.indexOf('if (!needsRuntimeImageStream(resolved))', imageScanStart)).toBeGreaterThan(imageScanStart);
     expect(decorateSource).toContain("'focus-visible:outline-[var(--interactive-focus-ring)]'");
     expect(decorateSource).toContain("'rounded-xl'");
     expect(decorateSource).toContain("'border-border/80'");
@@ -206,7 +218,7 @@ describe('image source contracts', () => {
     expect(rendererSource).toContain('image: { url: selectedSource');
     expect(rendererSource).toContain('state.release?.()');
     expect(rendererSource).toContain('lease.release()');
-    expect(rendererSource).toContain('acquireMarkdownImage(resolved.path, controller.signal)');
+    expect(rendererSource).toContain('acquireMarkdownImage(resolved.path, controller.signal, scope)');
     expect(rendererSource).toContain('latest.release = lease.release');
     expect(rendererSource).toContain('state.controller?.abort()');
   });

@@ -1,6 +1,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { queryClient } from '@/lib/queryRuntime';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useUIStore } from '@/stores/useUIStore';
 import { setActiveChatInputSurface } from '@/components/chat/activeChatInputSurface';
@@ -42,6 +44,10 @@ afterEach(async () => {
 afterAll(() => vi.unstubAllGlobals());
 
 function Harness({ withRail }: { withRail: boolean }) {
+  return <QueryClientProvider client={queryClient}><Keys withRail={withRail} /></QueryClientProvider>;
+}
+
+function Keys({ withRail }: { withRail: boolean }) {
   useKeyboardShortcuts();
   return <>
     <textarea data-chat-input="true" />
@@ -115,6 +121,24 @@ test('Escape inside the prompt rail stays with the rail', async () => {
   await pressEscape(rail);
   expect(useSessionUIStore.getState().abortPromptSessionId).toBeNull();
   expect(mocks.abort).not.toHaveBeenCalled();
+});
+
+test('Escape in the panel composer does not arm or interrupt the primary session', async () => {
+  const { textarea } = await mountSwitchedConversation();
+  const panel = document.createElement('form');
+  panel.dataset.panelComposer = 'true';
+  const panelInput = document.createElement('textarea');
+  panel.append(panelInput);
+  document.body.append(panel);
+  panelInput.focus();
+  await pressEscape(panelInput);
+  await pressEscape(panelInput);
+  expect(useSessionUIStore.getState().abortPromptSessionId).toBeNull();
+  expect(mocks.abort).not.toHaveBeenCalled();
+  textarea.focus();
+  await pressEscape(textarea);
+  await pressEscape(textarea);
+  expect(mocks.abort).toHaveBeenCalledExactlyOnceWith('session-after');
 });
 
 test('Escape closes prompt navigation before a fresh double Escape can abort', async () => {

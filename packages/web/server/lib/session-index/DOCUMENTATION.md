@@ -41,9 +41,22 @@ Explicit directory lists fetch session pages without initializing an upstream
 Location and retain only records whose physical directory matches the request.
 This discovers old aliases outside the index without admitting sibling worktrees.
 Opaque next/previous cursors stay upstream-owned; filtered short/empty pages with
-a continuation are partial, not exhausted. The existing five-page sync budget and
-`hasMore` partial-result contract still apply. Explicit remote upstreams retain
+a continuation are partial, not exhausted. When a five-page physical scan cannot
+fill the recent head, one bounded exact-directory read recovers canonical history
+without scanning unrelated projects again. Its rows merge with known aliases;
+coverage remains partial (`hasMore`) and does not advance the full-sync clock.
+An error or insufficient coverage with no visible candidates cannot clear the
+previous index. Explicit remote upstreams retain
 their directory query behavior; extension-only VS Code has no Host identity layer.
+
+Within one explicit-directory sync batch, the local physical-directory adapter
+shares identical raw upstream pages before filtering each directory independently.
+It retains at most five pages / 4 MiB of UTF-8 payload; over-budget pages are fetched
+normally, never truncated. URL, cursors and auth headers are part of page identity.
+Failures and aborted reads are not reusable success. Idle, interactive preemption,
+external index changes, runtime switch and stop discard the batch, so subsequent
+refreshes cannot reuse an earlier batch's snapshot. This does not change the single
+global 30-day startup backfill or any pagination/partial-result budget.
 
 Native `session.renamed` updates the existing runtime-scoped summary's title and
 update clock directly, publishing through the normal index revision path. It
@@ -60,12 +73,21 @@ development index without changing settings or authentication storage.
 Rows are partitioned by a runtime key derived from the desktop
 `apiBaseUrl` (Electron falls back to the local sidecar URL so the key stays
 stable between server listen and window activation).
+Pin/unpin updates the independent pin record and summary `pinned_at` in one
+transaction. A failed second write rolls both back; reopening cannot resurrect
+a partially cleared pin from legacy summary backfill.
 `service.js` exclusively owns the WAL database and stores at most the
 newest 20 root-session summaries per runtime and directory. It also retains the
 minimal session `model: { providerID, id, variant? }` reference (each string is
-bounded to 512 characters), never messages, attachments, permissions, provider
-configuration, or model catalog metadata. Missing/invalid model fields in light
-refreshes preserve the prior reference. Model columns are added transactionally
+bounded to 512 characters), optional `worktree_json` (`metadata.yuri.worktree`
+binding `{ projectId?, projectDirectory, worktreeRoot, path, branch?, name?, relativePath? }`),
+optional `workspace_id` (`metadata.yuri.workspaceId`), and optional
+`project_id` (OpenCode `session.projectID`, also taken from native
+`session.moved`; the `model_project_ref_v2` 30-day backfill pass fills it on
+already indexed rows),
+never messages, attachments, permissions, provider
+configuration, or model catalog metadata. Missing/invalid model, worktree, or workspace fields in light
+refreshes preserve the prior reference. Model, worktree, and workspace columns are added transactionally
 without clearing existing summaries, pins or historical synchronization markers.
 Native `session.model.selected` updates only an existing runtime-scoped model
 reference, not activity, directory recency or session ordering. Persisted event
@@ -87,7 +109,10 @@ the index excludes them from every snapshot and clears prior summaries when a
   coding workers the Assistant subscribed to),
   `metadata.yuri.scheduledTask.taskID`,
   `metadata.yuri.smallModel.purpose`, or
-  `metadata.yuri.llm.purpose`. Metadata remains the ownership/isolation signal;
+   `metadata.yuri.llm.purpose`, or `metadata.yuri.worker.parentSessionID`.
+   Native `session.metadata.updated` removes newly hidden summaries and pins
+   immediately; ordinary metadata-only updates do not fabricate partial rows.
+   Metadata remains the ownership/isolation signal;
   reserved title tags are a separate background-list exclusion rule.
 `time.archived` is archive state (Host authority via
   `metadata.yuri.archive.archivedAt` when present — see
@@ -108,33 +133,35 @@ Pin and unpin use `POST` / `DELETE`
 Snapshots include `pinnedSessionIds` plus `time.pinned` on any matching
 summary row.
 
-### Task-view settlement
+## Settled state
 
-`session_settle` holds runtime-scoped `settled` / `active` overrides;
-`session_settle_baseline` records the runtime's first observation. Both tables
-are added in place without backfilling session rows. Snapshots advertise
-`supportsTaskSettle` and project `time.settled` independently of `time.archived`:
-an override wins; otherwise activity before the baseline is settled, and later
-activity settles after the default seven-day cooldown. Live running/blocking
-state remains a client overlay.
+"Settled" (已搁置) is a task-view shelf, independent of archive: it never writes
+`metadata.yuri.archive`, never removes the summary and never clears the pin.
+Two tables sit beside `session_pin` and, like it, are not dropped by a schema
+rebuild: `session_settle` (per runtime and session, override `settled` or `active`
+plus the write time) and `session_settle_baseline` (one timestamp per runtime,
+written once when the runtime is first observed, at service open or first
+snapshot). No rows are backfilled.
 
-`POST` / `DELETE /api/yuri/session-index/session/:id/settle` write the respective
-override, then publish the existing index revision tip. The plain POST
-preserves pin membership; NSH may opt into `?unpin=true` to settle and unpin
-atomically. Neither path updates archive metadata. The next newer authored
-message or inbox enqueue expires the override in the same transaction as its
-activity update; assistant completions do not expire it. Archive/delete removes
-the override.
+Snapshot rows expose `time.settled` (a timestamp) only when settled. Projection
+order: an override wins (`settled` → settled, `active` → not settled); with no
+override, a session whose `activity_updated_at` predates the baseline is settled,
+and a later one is settled once idle for the cooldown (default 7 days, clamped to
+1..90 through `getSettleAfterDays`). The clock is read at snapshot time, so there is
+no server timer. The projection ignores live state on purpose: the client overlays
+running sessions and pending questions/permissions, and a stale persisted `busy`
+must not keep an old session active.
 
-The Host accepts user `message.updated` with a message creation time and native
-`session.inbox.enqueued` for user items with an enqueue time. For an in-window
-summary it updates activity directly; for an out-of-window session it reads the
-exact OpenCode record, checks session, directory and runtime identity, then
-applies Host metadata. The user activity time participates in the newest-20
-admission decision without rewriting the session's update time. Repeated events
-for the same session share an in-flight lookup. Failed lookups leave both the
-index and task override intact. True archive restoration uses the separate
-metadata commit path described in `../session-metadata/DOCUMENTATION.md`.
+`POST` / `DELETE` `/api/yuri/session-index/session/:id/settle` write the `settled`
+and `active` overrides, then `publishChange()`. Manual un-settle therefore holds the
+session active until its next real activity. A user `message.updated` or user
+`session.inbox.enqueued` event clears the override in `event-ingest.js`; assistant
+completion and idle events do not. A UI send into a settled session also patches its
+cached snapshot and issues the `DELETE` without waiting, so the shelf updates immediately
+and the published change supersedes any older in-flight snapshot GET.
+`remove` (delete or archive) drops the override.
+For Remote Projects the state lives only in the Hub's index, following the pin
+precedent.
 
 List snapshots (`GET /api/yuri/session-index` and the `POST /sync`
 response body) share one Host projection: committed Host metadata is merged,
@@ -154,6 +181,14 @@ completion events advance the separate `activity_updated_at` ordering field,
 while session status transitions update `status` and `status_changed_at`.
 Renderer event handling never performs these index writes and assistant
 streaming events never change session ordering.
+A user message for a session the index does not hold (an old session outside the
+newest-20 window, or one resumed from history) is handed to
+`adopt-unindexed-session.js`: it reads the session upstream, applies the Host
+projection, lifts its clock to the message time so the retention bound accepts it,
+writes the row and publishes a change. Concurrent messages share one read, a failed
+read is retried by the next message, and a row written live meanwhile wins. Without
+this the task view (which only lists indexed idle sessions) and recency ordering
+would drop such a session as soon as its run ends.
 Native creation projects the event's session identity, location, parent, metadata
 and creation clock before the Host metadata overlay. User inbox enqueue advances
 activity; native execution/retry events update status, and successful completion

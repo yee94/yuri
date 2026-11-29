@@ -1,6 +1,9 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'vitest';
 
-import { rankBranchesForQuery, sortBranchesByRecency } from './branchSearch';
+import {
+  rankBranchesForQuery,
+  sortBranchesByRecency,
+} from './branchSearch';
 
 describe('rankBranchesForQuery', () => {
   test('ranks exact origin/master first instead of alphabetical noise', () => {

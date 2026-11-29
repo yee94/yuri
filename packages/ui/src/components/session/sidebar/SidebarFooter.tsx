@@ -33,6 +33,7 @@ function SidebarUpdateButton({ onOpenUpdate, hideDownload }: { onOpenUpdate: () 
   const downloading = useUpdateStore((state) => state.downloading);
   const downloaded = useUpdateStore((state) => state.downloaded);
   const error = useUpdateStore((state) => state.error);
+  const downloadError = useUpdateStore((state) => state.downloadError);
   // Read the action at call time so the mutation never captures a stale store.
   const restartToUpdate = useUpdateStore((state) => state.restartToUpdate);
   const percent = useUpdateStore((state) => state.progress?.total
@@ -65,26 +66,23 @@ function SidebarUpdateButton({ onOpenUpdate, hideDownload }: { onOpenUpdate: () 
         ? t('sessions.sidebar.footer.actions.restartUpdate')
         : t('sessions.sidebar.footer.actions.update'));
 
-  if (hideDownload && downloading) return null;
+  if (hideDownload && (downloading || (downloadError && !downloaded))) return null;
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
           type="button"
-          variant={downloaded ? "default" : "ghost"}
-          size={downloaded ? "xs" : "icon"}
-          className={downloaded ? "ml-auto min-w-0 shrink gap-1.5 disabled:opacity-100" : `ml-auto ${footerIconButtonClassName} disabled:opacity-100`}
+          variant="ghost"
+          size="icon"
+          className={`${footerIconButtonClassName} disabled:opacity-100`}
           onClick={handleClick}
           disabled={restarting}
           aria-busy={restarting || undefined}
           aria-label={updateLabel}
         >
           {downloaded ? (
-            <>
-              <Icon name="restart" className={`size-3.5 ${restarting ? 'motion-safe:animate-spin' : ''}`} />
-              <span className="truncate">{t(restarting ? 'updateDialog.status.updating' : 'sessions.sidebar.footer.actions.restartUpdate')}</span>
-            </>
+            <Icon name="restart" className={`${footerIconClassName} ${restarting ? 'motion-safe:animate-spin' : ''}`} />
           ) : downloading ? (
             <svg
               viewBox="0 0 18 18"
@@ -166,8 +164,10 @@ export function SidebarFooter({
           </Tooltip>
         </>
       ) : null}
-      {showRuntimeButtons ? <SidebarBackgroundTasks /> : null}
-      {showUpdateButton && onOpenUpdate ? <SidebarUpdateButton onOpenUpdate={onOpenUpdate} hideDownload={showRuntimeButtons} /> : null}
+      <div className="ml-auto flex min-w-0 items-center gap-1">
+        {showRuntimeButtons ? <SidebarBackgroundTasks compactWithRestart={Boolean(showUpdateButton && onOpenUpdate)} /> : null}
+        {showUpdateButton && onOpenUpdate ? <SidebarUpdateButton onOpenUpdate={onOpenUpdate} hideDownload={showRuntimeButtons} /> : null}
+      </div>
     </div>
   );
 }

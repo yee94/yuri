@@ -36,7 +36,7 @@ export type SessionBackgroundProjection = {
 };
 
 /** Terminal facts projected from synthetic completion notices / metadata. */
-export type BackgroundCompletionState = ShellNotificationState | SubagentNotificationState;
+export type BackgroundCompletionState = ShellNotificationState | Exclude<SubagentNotificationState, 'running'>;
 
 export type BackgroundCompletionIndex = {
     /** shellID / jobID / tag id → terminal state */
@@ -184,7 +184,8 @@ export const collectBackgroundCompletions = (
             }
             const subNotice = parseSubagentNotification(text);
             if (subNotice) {
-                rememberChild(subNotice.sessionID, subNotice.state);
+                if (subNotice.state === 'running') byChildSessionID.delete(subNotice.sessionID);
+                else rememberChild(subNotice.sessionID, subNotice.state);
             }
         }
     }
@@ -207,6 +208,19 @@ export const hasSettledBackgroundRunningHint = (part: unknown): boolean => {
     const metadata = toolMetadataOf(toolPart);
     return readTaskStatusFromRecord(metadata) === 'running'
         || readTaskStatusFromRecord(toolStateOf(toolPart)) === 'running';
+};
+
+/**
+ * A shell that was launched in, or moved to, the background. It no longer
+ * blocks the turn, so it must behave like a completed tool for process-group
+ * merging and the live "what is it doing" status.
+ */
+export const isBackgroundShellToolPart = (part: unknown): boolean => {
+    if (!part || typeof part !== 'object') return false;
+    const toolPart = part as ToolLikePart;
+    if (toolPart.type !== undefined && toolPart.type !== 'tool') return false;
+    if (!isShellToolName(toolNameOf(toolPart))) return false;
+    return toolInputOf(toolPart)?.background === true || hasSettledBackgroundRunningHint(part);
 };
 
 /** @deprecated Prefer hasSettledBackgroundRunningHint + resolveBackgroundToolActivity. */

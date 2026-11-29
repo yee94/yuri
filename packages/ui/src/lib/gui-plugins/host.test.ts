@@ -7,10 +7,10 @@ import { NativeGuiSession } from './native';
 import type { NativeGuiBridge } from './native-types';
 
 const hosts: GuiPluginHost[] = [];
-function host(focusFile?: (path: string, directory: string) => Promise<void>, openPage?: (key: string) => boolean) {
+function host(focusFile?: (path: string, directory: string) => Promise<void>, openPage?: (key: string) => boolean, mobileNetworkRequired = false) {
     const files: FilesAPI = { listDirectory: vi.fn(async () => ({ directory: '/work', entries: [] })), search: vi.fn(async () => []), createDirectory: vi.fn(), readFile: vi.fn(async (path) => ({ path, content: path })) };
     const rpc = vi.fn();
-    const result = new GuiPluginHost({ client: { rpc } as unknown as OpenCodeClient, files, queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }), storage: localStorage, transport: 'test-runtime', locale: 'en', mode: 'dark', narrow: false, focusFile, openPage });
+    const result = new GuiPluginHost({ client: { rpc } as unknown as OpenCodeClient, files, queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }), storage: localStorage, transport: 'test-runtime', locale: 'en', mode: 'dark', narrow: false, focusFile, openPage, mobileNetworkRequired });
     hosts.push(result);
     return result;
 }
@@ -18,6 +18,84 @@ const bundle = (setup: string, revision = '1', declarations = ''): PluginGuiBund
 afterEach(() => { for (const item of hosts.splice(0)) item.dispose(); localStorage.clear(); document.body.replaceChildren(); });
 
 describe('GUI plugin host with the actual official Solid SDK', () => {
+    it('publishes hidden and unbound shortcut commands, with responsive scope, priority and enabled state', () => {
+        const value = host();
+        const calls = { count: 0 };
+        Reflect.set(globalThis, '__shortcutCalls', calls);
+        try {
+            value.install('keys', bundle(`
+                const enabled = S.createSignal(true);
+                const priority = S.createSignal(5);
+                ctx.add(G.Command, () => ({ id:'board', title:'Board', bind:'mod+m', hidden:true,
+                    enabled:enabled[0](), priority:priority[0](), scope:'.board', editable:true,
+                    run(){ globalThis.__shortcutCalls.count++; } }));
+                ctx.add(G.Command, { id:'unbound', title:'Unbound', run(){} });
+                ctx.add(G.Command, { id:'disable', title:'Disable', run(){enabled[1](false)} });
+                ctx.add(G.Command, { id:'priority', title:'Priority', run(){priority[1](10)} });
+            `));
+            expect(value.getSnapshot().commands.some((command) => command.key === 'keys.board')).toBe(false);
+            expect(value.getCommandShortcuts().find((command) => command.commandId === 'board')).toMatchObject({
+                pluginId: 'keys', defaultCombo: 'mod+m', priority: 5, scope: '.board', editable: true,
+            });
+            expect(value.getCommandShortcuts().find((command) => command.commandId === 'unbound')?.defaultCombo).toBe('');
+            expect(value.runShortcutCommand('keys', 'board')).toBe(true);
+            expect(calls.count).toBe(1);
+            value.runCommand('keys.priority');
+            expect(value.getCommandShortcuts().find((command) => command.commandId === 'board')?.priority).toBe(10);
+            value.runCommand('keys.disable');
+            expect(value.getCommandShortcuts().some((command) => command.commandId === 'board')).toBe(false);
+            expect(value.runShortcutCommand('keys', 'board')).toBe(false);
+            expect(calls.count).toBe(1);
+        } finally { Reflect.deleteProperty(globalThis, '__shortcutCalls'); }
+    });
+    it('keeps command metadata stable across 50 unrelated session changes and invokes the latest command', () => {
+        const value = host();
+        value.install('stable', bundle(`ctx.add(G.Command, {id:'run',title:'Run',bind:'mod+m',run(){return false}});`));
+        const commands = value.getCommandShortcuts();
+        for (let index = 0; index < 50; index++) value.setSession({ id: String(index), directory: '/work' });
+        expect(value.getCommandShortcuts()).toBe(commands);
+        expect(value.runShortcutCommand('stable', 'run')).toBe(false);
+        expect(value.runCommand('stable.run')).toBeUndefined();
+        value.install('stable', bundle(`ctx.add(G.Command, {id:'run',title:'Run',bind:'mod+x',run(){}});`, '2'));
+        expect(value.getCommandShortcuts()[0].defaultCombo).toBe('mod+x');
+        value.uninstall('stable');
+        expect(value.getCommandShortcuts()).toEqual([]);
+        expect(value.runShortcutCommand('stable', 'run')).toBe(false);
+    });
+    it('isolates invalid priority/scope and removes failed shortcuts without blocking other plugins', () => {
+        const value = host();
+        value.install('healthy', bundle(`ctx.add(G.Command,{id:'run',title:'Run',bind:'mod+m',run(){}})`));
+        for (const [id, fields] of [['priority', 'priority:Infinity'], ['scope', "scope:'['"], ['binding', 'bind:42'], ['scope-type', 'scope:42']]) {
+            value.install(id, bundle(`ctx.add(G.Command,{id:'run',title:'Run',bind:'mod+m',${fields},run(){}})`));
+            expect(value.getSnapshot().plugins.find((plugin) => plugin.id === id)?.status).toBe('failed');
+        }
+        value.install('throws', bundle(`ctx.add(G.Command,{id:'run',title:'Run',bind:'mod+x',run(){throw new Error('failed command')}})`));
+        value.runShortcutCommand('throws', 'run');
+        expect(value.getCommandShortcuts().map((command) => command.pluginId)).toEqual(['healthy']);
+    });
+    it('uses tuple identities and owner-local lookup for dotted command/plugin IDs', () => {
+        const value = host();
+        value.install('one.two', bundle(`ctx.add(G.Command,{id:'run',title:'First',run(){return false}})`));
+        value.install('one', bundle(`ctx.add(G.Command,{id:'two.run',title:'Second',run(){}})`));
+        const commands = value.getCommandShortcuts();
+        expect(commands[0].id).not.toBe(commands[1].id);
+        expect(value.runShortcutCommand('one.two', 'run')).toBe(false);
+        expect(value.runShortcutCommand('one', 'two.run')).toBe(true);
+    });
+    it('blocks even CJS evaluation until the required mobile network is ready', () => {
+        const value = host(undefined, undefined, true);
+        const input = bundle(`document.body.dataset.guiSetup = 'yes'`);
+        input.code = `document.body.dataset.guiEvaluated = 'yes'; ${input.code}`;
+        expect(() => value.install('mobile', input)).toThrow('Mobile plugin Relay is not ready');
+        expect(document.body.dataset.guiEvaluated).toBeUndefined();
+        expect(document.body.dataset.guiSetup).toBeUndefined();
+        value.setMobilePageNetworkReady(true);
+        value.install('mobile', input);
+        expect(document.body.dataset.guiEvaluated).toBe('yes');
+        expect(document.body.dataset.guiSetup).toBe('yes');
+        delete document.body.dataset.guiEvaluated;
+        delete document.body.dataset.guiSetup;
+    });
     it('allows React development prop inspection without touching private capability proxies', () => {
         const value = host();
         value.install('inspection', bundle(''));
@@ -108,7 +186,7 @@ describe('GUI plugin host with the actual official Solid SDK', () => {
         } finally { Reflect.deleteProperty(globalThis, '__guiPageCounts'); }
     });
 
-    it('isolates page ids, replaces mounts, rejects reserved contracts and keeps mobile inactive', () => {
+    it('isolates page ids, replaces mounts, rejects reserved contracts and gates mobile mounts on the network', () => {
         const open = vi.fn(() => true);
         const value = host(undefined, open);
         const code = bundle(`
@@ -126,12 +204,20 @@ describe('GUI plugin host with the actual official Solid SDK', () => {
         expect(node.children).toHaveLength(0);
         value.setAppearance({ locale: 'en', mode: 'dark', narrow: true });
         value.runCommand('one.open');
-        value.mountPage(second.key, node);
+        expect(() => value.mountPage(second.key, node)).toThrow('Mobile page Relay is not ready');
         expect(node.children).toHaveLength(0);
         expect(open).not.toHaveBeenCalled();
-        value.setAppearance({ locale: 'en', mode: 'dark', narrow: false });
+        value.setMobilePageNetworkReady(true);
         value.runCommand('one.open');
         expect(open).toHaveBeenCalledExactlyOnceWith(second.key);
+        const stopMobile = value.mountPage(second.key, node);
+        expect(node.children).toHaveLength(1);
+        stopMobile();
+        value.setMobilePageNetworkReady(false);
+        expect(() => value.mountPage(second.key, node)).toThrow('Mobile page Relay is not ready');
+        value.setAppearance({ locale: 'en', mode: 'dark', narrow: false });
+        value.runCommand('one.open');
+        expect(open).toHaveBeenCalledTimes(2);
         value.install('invalid', bundle(`ctx.add(G.Registry.define('yuri.page'),{id:'bad',title:'Bad'})`));
         expect(value.getSnapshot().plugins.find((p)=>p.id==='invalid')?.status).toBe('failed');
         value.install('reserved', bundle(`ctx.provide(G.Contract.define('yuri.pages'),{})`));
@@ -193,6 +279,27 @@ describe('GUI plugin host with the actual official Solid SDK', () => {
             value.runTitlebarItem(item.key);
             expect(counts.runs).toBe(1);
         } finally { Reflect.deleteProperty(globalThis, '__guiTitlebarCounts'); }
+    });
+
+    it('publishes self-contained titlebar images, reacts to icon changes and isolates invalid artwork', () => {
+        const value = host();
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z"/></svg>';
+        const png = 'data:image/png;base64,iVBORw0KGgo=';
+        value.install('images', bundle(`
+            const [icon,setIcon]=S.createSignal(${JSON.stringify(svg)});
+            ctx.add(G.TitlebarItem,()=>({id:'image',label:'Image',icon:icon(),run(){}}));
+            ctx.add(G.TitlebarItem,{id:'invalid',label:'Invalid',icon:'data:text/html;base64,PHNjcmlwdC8+'});
+            ctx.add(G.TitlebarItem,{id:'named',label:'Named',icon:'globe'});
+            ctx.add(G.Command,{id:'change',title:'Change',run(){setIcon(${JSON.stringify(png)})}});
+        `));
+        expect(value.getSnapshot().plugins[0].status).toBe('active');
+        expect(value.getSnapshot().titlebarItems.map((item) => item.icon)).toEqual([
+            `data:image/svg+xml,${encodeURIComponent(svg)}`, undefined, 'globe',
+        ]);
+        value.runCommand('images.change');
+        expect(value.getSnapshot().titlebarItems[0].icon).toBe(png);
+        value.uninstall('images');
+        expect(value.getSnapshot().titlebarItems).toEqual([]);
     });
 
     it('isolates titlebar IDs and action failures, and replaces stale actions on reload', async () => {

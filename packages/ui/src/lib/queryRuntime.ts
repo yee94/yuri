@@ -60,6 +60,9 @@ export const queryKeys = {
     branches: (directory: string | null | undefined, transport = getRuntimeTransportIdentity()): readonly [string, 'git', 'branches', string | null] => [transport, 'git', 'branches', normalizeQueryDirectory(directory)],
     remotes: (directory: string | null | undefined, transport = getRuntimeTransportIdentity()): readonly [string, 'git', 'remotes', string | null] => [transport, 'git', 'remotes', normalizeQueryDirectory(directory)],
   },
+  openCodeProjects: {
+    roots: (projectIds: readonly string[], transport = getRuntimeTransportIdentity()): readonly [string, 'openCodeProjects', 'roots', ...string[]] => [transport, 'openCodeProjects', 'roots', ...projectIds],
+  },
   sessionIndex: {
     snapshot: (transport = getRuntimeTransportIdentity()): readonly [string, 'sessionIndex', 'snapshot'] => [transport, 'sessionIndex', 'snapshot'],
   },
@@ -92,10 +95,32 @@ export const queryKeys = {
       sessionID,
     ],
   },
+  workStatusShell: {
+    info: (
+      directory: string,
+      shellID: string,
+      transport = getRuntimeTransportIdentity(),
+    ): readonly [string, 'workStatusShell', 'info', string, string] => [transport, 'workStatusShell', 'info', normalizeQueryDirectory(directory) ?? '', shellID],
+  },
   sessionStatus: {
     snapshot: (directory: string, transport = getRuntimeTransportIdentity()): readonly [string, 'sessionStatus', 'snapshot', string | null] => [transport, 'sessionStatus', 'snapshot', normalizeQueryDirectory(directory)],
   },
   sessionTurnChanges: {
+    turn: (
+      directory: string | null | undefined,
+      sessionID: string,
+      fromMessageID: string,
+      snapshotSignature: string | undefined,
+      transport = getRuntimeTransportIdentity(),
+    ): readonly [string, 'sessionTurnChanges', 'turn', string | null, string, string, string] => [
+      transport,
+      'sessionTurnChanges',
+      'turn',
+      normalizeQueryDirectory(directory),
+      sessionID,
+      fromMessageID,
+      snapshotSignature ?? '',
+    ],
     file: (
       directory: string | null | undefined,
       sessionID: string,

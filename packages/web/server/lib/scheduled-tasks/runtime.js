@@ -3,6 +3,7 @@ import { DateTime } from 'luxon';
 import parser from 'cron-parser';
 import { makeOpenCodeV2Client } from '../opencode/v2-client.js';
 import { getNativeSessionGoal } from '../opencode/native-goal.js';
+import { readSessionFamilyActivity } from '../notifications/family-completion-gate.js';
 import { buildScheduledTaskMetadata } from '../session-metadata/system-session.js';
 import { SCHEDULED_SLOT_CLAIMED_CODE } from './run-history-store.js';
 import {
@@ -389,6 +390,24 @@ const isSessionNotFoundError = (error) => {
   return Number(error.status ?? error.statusCode ?? error.response?.status) === 404;
 };
 
+const isSessionFamilyBusy = async (client, sessionID, requestOptions) => {
+  const activeMap = await client.session.active(requestOptions);
+  if (!activeMap || typeof activeMap !== 'object' || Array.isArray(activeMap)) {
+    throw new Error('Unknown session activity');
+  }
+  if (Object.prototype.hasOwnProperty.call(activeMap, sessionID)) return true;
+  const { activeRoots } = await readSessionFamilyActivity({
+    loadActiveSessionIds: () => Object.keys(activeMap),
+    loadParent: async (id) => {
+      if (id === sessionID) return null;
+      const session = await client.session.get({ sessionID: id }, requestOptions);
+      if (!session || session.id !== id || session.error) throw new Error('Unknown session ancestry');
+      return session.parentID ?? null;
+    },
+  });
+  return activeRoots.has(sessionID);
+};
+
 const snapshotSessionOutcome = async ({
   client,
   sessionID,
@@ -398,21 +417,12 @@ const snapshotSessionOutcome = async ({
 }) => {
   const requestOptions = signal ? { signal } : undefined;
 
-  if (typeof client?.session?.active === 'function') {
-    try {
-      const activeMap = await client.session.active(requestOptions);
-      if (!(activeMap && typeof activeMap === 'object' && !Array.isArray(activeMap))) {
-        // Malformed active payload is unknown — never idle-success.
-        return { outcome: 'busy' };
-      }
-      if (Object.prototype.hasOwnProperty.call(activeMap, sessionID)) {
-        return { outcome: 'busy' };
-      }
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      // active failure = unknown; do not fall through to message.list success.
-      return { outcome: 'busy' };
-    }
+  try {
+    if (await isSessionFamilyBusy(client, sessionID, requestOptions)) return { outcome: 'busy' };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    // Activity or ancestry failure stays unknown, never idle-success.
+    return { outcome: 'busy' };
   }
 
   if (goalEnabled) {
@@ -495,6 +505,9 @@ const parseSessionEventPhase = (event) => {
   return { phase: '', sessionID };
 };
 
+export const isScheduledTasksRuntimeEnabled = (env = process.env) => env.NODE_ENV !== 'development'
+  && !['1', 'true'].includes(String(env.YURI_ELECTRON_DEV ?? '').trim().toLowerCase());
+
 export const createScheduledTasksRuntime = (deps) => {
   const {
     projectConfigRuntime,
@@ -505,6 +518,7 @@ export const createScheduledTasksRuntime = (deps) => {
     emitTaskRunEvent,
     notifyTaskRun,
     runHistoryStore = null,
+    env = process.env,
     logger = console,
     maxGlobalConcurrency = DEFAULT_GLOBAL_CONCURRENCY,
     maxProjectConcurrency = DEFAULT_PROJECT_CONCURRENCY,
@@ -520,6 +534,26 @@ export const createScheduledTasksRuntime = (deps) => {
      */
     onSystemSessionPersisted = null,
   } = deps;
+
+  if (!isScheduledTasksRuntimeEnabled(env)) {
+    const disabled = () => { throw new Error('Scheduled tasks are disabled in development.'); };
+    return {
+      start: async () => {},
+      stop: () => {},
+      syncAllProjects: async () => {},
+      syncProject: async () => disabled(),
+      runNow: async () => ({ ok: false, disabled: true, error: 'Scheduled tasks are disabled in development.' }),
+      observeSessionEvent: async () => {},
+      setTaskResultHandler: () => () => {},
+      getStatus: () => ({
+        disabled: true,
+        hasEnabledScheduledTasks: false,
+        hasRunningScheduledTasks: false,
+        enabledScheduledTasksCount: 0,
+        runningScheduledTasksCount: 0,
+      }),
+    };
+  }
 
   let started = false;
   let historyRecoveryController = null;
@@ -807,6 +841,33 @@ export const createScheduledTasksRuntime = (deps) => {
     }
   };
 
+  // Reuse falls back to a new session when the previous one is gone or still busy; goal runs always start fresh.
+  const resolveReusableSession = async ({ client, task, signal }) => {
+    const candidate = task.state?.lastSessionId;
+    if (!task.execution.reuseSession || task.execution.goalEnabled || typeof candidate !== 'string' || !candidate) {
+      return null;
+    }
+    const requestOptions = signal ? { signal } : undefined;
+    try {
+      const session = await client.session.get({ sessionID: candidate }, requestOptions);
+      if (!session || session.id !== candidate || session.error) return null;
+      return (await isSessionFamilyBusy(client, candidate, requestOptions)) === false ? candidate : null;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return null;
+    }
+  };
+
+  const readTailMessageID = async (client, sessionID, requestOptions) => {
+    try {
+      const messages = await listLatestMessages(client, sessionID, requestOptions);
+      return readMessageInfo(messages?.[0])?.id ?? null;
+    } catch (error) {
+      if (requestOptions?.signal?.aborted) throw error;
+      return null;
+    }
+  };
+
   const runSessionPrompt = async ({ client, sessionID, projectPath, task, signal }) => {
     signal?.throwIfAborted?.();
     const requestOptions = signal ? { signal } : undefined;
@@ -833,6 +894,7 @@ export const createScheduledTasksRuntime = (deps) => {
     signal,
     projectPath,
     goalEnabled,
+    baselineMessageID = null,
   }) => {
     const requestOptions = signal ? { signal } : undefined;
     let emptyIdleProbes = 0;
@@ -841,16 +903,10 @@ export const createScheduledTasksRuntime = (deps) => {
       signal?.throwIfAborted?.();
 
       let sessionBusy = null;
-      if (typeof client?.session?.active === 'function') {
-        try {
-          const activeMap = await client.session.active(requestOptions);
-          if (activeMap && typeof activeMap === 'object' && !Array.isArray(activeMap)) {
-            sessionBusy = Object.prototype.hasOwnProperty.call(activeMap, sessionID);
-          }
-          // Malformed / thrown active stays null → unknown, keep polling.
-        } catch (error) {
-          if (signal?.aborted) throw error;
-        }
+      try {
+        sessionBusy = await isSessionFamilyBusy(client, sessionID, requestOptions);
+      } catch (error) {
+        if (signal?.aborted) throw error;
       }
 
       if (sessionBusy !== false) {
@@ -871,7 +927,11 @@ export const createScheduledTasksRuntime = (deps) => {
       try {
         const messages = await listLatestMessages(client, sessionID, requestOptions);
         if (messages) {
-          const classified = classifyMessageTail(messages, executionErrorsBySession.get(sessionID));
+          // A reused session still ends with the previous run's turn until the new prompt lands.
+          const staleTail = baselineMessageID !== null && readMessageInfo(messages[0])?.id === baselineMessageID;
+          const classified = staleTail
+            ? { outcome: 'awaiting_assistant' }
+            : classifyMessageTail(messages, executionErrorsBySession.get(sessionID));
           if (classified.outcome === 'success' || classified.outcome === 'error') {
             return classified;
           }
@@ -1010,24 +1070,31 @@ export const createScheduledTasksRuntime = (deps) => {
     };
 
     try {
-      const isolationMetadata = buildScheduledTaskMetadata({
-        projectID,
-        taskID: task.id,
-        runID,
-        name: task.name,
-      });
-      const session = await delivery.createSession({
-        client,
-        input: buildSessionCreateInput(task, projectPath, title, isolationMetadata),
-        signal,
-        deadlineMs: createPhaseDeadlineMs,
-        sleep,
-      });
-      sessionID = session?.id;
-      if (!sessionID) {
-        throw new Error('failed to create session; creation outcome unknown');
+      const reusedSessionID = await resolveReusableSession({ client, task, signal });
+      let baselineMessageID = null;
+      if (reusedSessionID) {
+        sessionID = reusedSessionID;
+        baselineMessageID = await readTailMessageID(client, sessionID, signal ? { signal } : undefined);
+      } else {
+        const isolationMetadata = buildScheduledTaskMetadata({
+          projectID,
+          taskID: task.id,
+          runID,
+          name: task.name,
+        });
+        const session = await delivery.createSession({
+          client,
+          input: buildSessionCreateInput(task, projectPath, title, isolationMetadata),
+          signal,
+          deadlineMs: createPhaseDeadlineMs,
+          sleep,
+        });
+        sessionID = session?.id;
+        if (!sessionID) {
+          throw new Error('failed to create session; creation outcome unknown');
+        }
+        await persistScheduledTaskIsolation(sessionID, projectPath, isolationMetadata);
       }
-      await persistScheduledTaskIsolation(sessionID, projectPath, isolationMetadata);
 
       if (signal) {
         if (signal.aborted) {
@@ -1095,6 +1162,7 @@ export const createScheduledTasksRuntime = (deps) => {
         signal,
         projectPath,
         goalEnabled: task.execution.goalEnabled || /^\/goal\b/i.test(task.execution.prompt.trim()),
+        baselineMessageID,
       });
 
       const finishedAt = Date.now();
@@ -1824,7 +1892,18 @@ export const createScheduledTasksRuntime = (deps) => {
       updateInMemoryTask(projectID, stateResult.task);
     }
 
-    if (stateResult.task) emitContinuationStatus(projectID, taskID, sessionID, snapshot.outcome);
+    if (stateResult.task) {
+      try {
+        runHistoryStore?.syncSessionOutcome?.(sessionID, { status: snapshot.outcome, error: snapshot.error });
+      } catch (error) {
+        logger.warn?.('[ScheduledTasks] failed to sync continuation history', {
+          projectID,
+          taskID,
+          error: safeErrorMessage(error),
+        });
+      }
+      emitContinuationStatus(projectID, taskID, sessionID, snapshot.outcome);
+    }
   };
 
   const observeSessionEvent = (event) => {

@@ -14,20 +14,28 @@ import { createWorktreeSession } from '@/lib/worktreeSessionCreator';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { canUseElectronDesktopIPC, invokeDesktop, isVSCodeRuntime } from '@/lib/desktop';
 import { showOpenCodeStatus } from '@/lib/openCodeStatus';
+import { updateDesktopSettings } from '@/lib/persistence';
 import { eventMatchesShortcut, eventMatchesZoomShortcut, getEffectiveShortcutCombo, getEffectiveShortcutCombos, normalizeCombo } from '@/lib/shortcuts';
 import { readEmbeddedThemeSearchParams } from '@/contexts/theme-embedded-bootstrap';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import { getActiveChatInputSurface, isChatComposerMainTab } from '@/components/chat/activeChatInputSurface';
 import { createChatInputControllerWiring } from '@/components/chat/chatInputSurfaceWiring';
 import { getCycledPrimaryAgentName } from '@/components/chat/mobileControlsUtils';
 import { navigateAdjacentSession } from '@/sync/session-navigation';
+import { readSettledSessionIds, useSetSessionSettled } from '@/queries/sessionIndexSettleQueries';
+import { showArchivedSessionsUndoToast } from '@/lib/sessionMutationUndo';
 import { resetWebviewZoom, zoomWebviewIn, zoomWebviewOut } from '@/lib/webviewZoom';
 import { resolveEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { locationKey } from '@/lib/remote-projects/location';
 import { opencodeClient } from '@/lib/opencode/client';
 import { toast } from '@/components/ui';
 import { useI18n } from '@/lib/i18n';
+import { useGuiPluginKeyboardShortcuts } from './useGuiPluginKeyboardShortcuts';
 import { activateSidebarNumberedSession } from '@/sync/sidebar-numbered-navigation';
+import { requestBrowserAddressFocus } from '@/components/layout/browserAddressFocus';
+import { activateNumberedAssistant, NUMBERED_ASSISTANT_SLOTS } from '@/components/assistants/assistantNumberedNavigation';
 import {
   closeActiveTerminalTab,
   createAndActivateTerminalTab,
@@ -62,7 +70,7 @@ const handleCloseContextPanelTabOrWindow = (): boolean => {
     return false;
   }
 
-  const directory = resolveEffectiveDirectory();
+  const directory = resolveShortcutLocationKey();
   if (directory && closeActiveContextPanelTab(directory)) {
     return true;
   }
@@ -92,6 +100,14 @@ type LeaderCompactDependencies = {
     directory?: string | null,
   ) => Promise<unknown>;
   onCompactFailed: (error?: unknown) => void;
+};
+
+const resolveShortcutLocationKey = (): string | undefined => {
+  const directory = resolveEffectiveDirectory();
+  const project = useProjectsStore.getState().getActiveProject();
+  if (!project?.hostId) return directory;
+  if (!project.hubId || !directory) return undefined;
+  return locationKey({ hubId: project.hubId, hostId: project.hostId, directory });
 };
 
 export const canAbortActiveComposerShortcut = ({
@@ -153,6 +169,8 @@ export const executeLeaderCompact = async ({
 
 export const useKeyboardShortcuts = () => {
   const { t } = useI18n();
+  const setSessionSettled = useSetSessionSettled();
+  const { match: matchPluginShortcut, run: runPluginShortcut } = useGuiPluginKeyboardShortcuts();
   const openNewSessionDraft = useSessionUIStore((s) => s.openNewSessionDraft);
   const armAbortPrompt = useSessionUIStore((s) => s.armAbortPrompt);
   const clearAbortPrompt = useSessionUIStore((s) => s.clearAbortPrompt);
@@ -175,7 +193,6 @@ export const useKeyboardShortcuts = () => {
   const setTimelineDialogOpen = useUIStore((s) => s.setTimelineDialogOpen);
   const togglePromptNavigatorPanel = useUIStore((s) => s.togglePromptNavigatorPanel);
   const setPromptNavigatorPanelOpen = useUIStore((s) => s.setPromptNavigatorPanelOpen);
-  const toggleExpandedInput = useUIStore((s) => s.toggleExpandedInput);
   const shortcutOverrides = useUIStore((s) => s.shortcutOverrides);
   const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
   const activeProject = useProjectsStore((s) => s.getActiveProject());
@@ -228,6 +245,22 @@ export const useKeyboardShortcuts = () => {
   React.useEffect(() => {
     const combo = (actionId: string) => getEffectiveShortcutCombo(actionId, shortcutOverrides);
     const combos = (actionId: string) => getEffectiveShortcutCombos(actionId, shortcutOverrides);
+    const openRemoteDraft = (): boolean => {
+      const project = useProjectsStore.getState().getActiveProject();
+      if (!project?.hostId) return false;
+      setActiveMainTab('chat');
+      setSessionSwitcherOpen(false);
+      if (!project.hubId) {
+        toast.error(t('remoteProjects.host-unavailable'));
+        return true;
+      }
+      const selected = useSessionNavigationStore.getState().remoteSession;
+      const location = selected?.projectId === project.id && selected.location.hubId === project.hubId
+        && selected.location.hostId === project.hostId ? selected.location
+        : { hubId: project.hubId, hostId: project.hostId, directory: project.path };
+      useSessionNavigationStore.getState().openRemoteSession(project, location, null);
+      return true;
+    };
     const isTerminalEventTarget = (target: EventTarget | null) => {
       if (!(target instanceof Element)) {
         return false;
@@ -266,7 +299,7 @@ export const useKeyboardShortcuts = () => {
 
     const restoreChatInputFocus = () => {
       window.requestAnimationFrame(() => {
-        document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]')?.focus({ preventScroll: true });
+        document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]:not([data-panel-composer] *)')?.focus({ preventScroll: true });
       });
     };
 
@@ -419,6 +452,7 @@ export const useKeyboardShortcuts = () => {
           e.stopImmediatePropagation();
           consumeLeaderTextInput();
           clearLeaderKey();
+          if (openRemoteDraft()) return;
           const surface = getActiveChatInputSurface();
           const wiring = surface ? createChatInputControllerWiring(surface) : null;
           if (wiring) {
@@ -442,6 +476,23 @@ export const useKeyboardShortcuts = () => {
           return;
         }
 
+        if ((key === 'p' || key === 'b') && canRunChatChord) {
+          const sessionState = useSessionUIStore.getState();
+          const onNewSessionDraft = Boolean(sessionState.newSessionDraft?.open || !sessionState.currentSessionId);
+          if (onNewSessionDraft) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            consumeLeaderTextInput();
+            clearLeaderKey();
+            const eventName = key === 'p' ? 'yuri:open-draft-project-picker' : 'yuri:open-draft-branch-picker';
+            window.requestAnimationFrame(() => {
+              window.dispatchEvent(new CustomEvent(eventName));
+            });
+            return;
+          }
+        }
+
         // Unknown follow-up: consume the key so it does not land in the input, then exit.
         e.preventDefault();
         e.stopPropagation();
@@ -452,7 +503,7 @@ export const useKeyboardShortcuts = () => {
         return;
       }
 
-      if (!leaderCombo || !eventMatchesShortcut(e, leaderCombo)) {
+      if (!leaderCombo || !eventMatchesShortcut(e, leaderCombo) || matchPluginShortcut(e)) {
         return;
       }
 
@@ -497,7 +548,7 @@ export const useKeyboardShortcuts = () => {
 
       // VS Code-style terminal tab ops only apply outside the VS Code host runtime.
       if (!isVSCodeRuntime() && eventMatchesShortcut(e, combo('new_terminal_tab'))) {
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (!directory || !createAndActivateTerminalTab(directory)) {
           return;
         }
@@ -508,7 +559,7 @@ export const useKeyboardShortcuts = () => {
       }
 
       if (!isVSCodeRuntime() && eventMatchesShortcut(e, combo('previous_terminal_tab'))) {
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (!directory || !switchTerminalTab(directory, -1)) {
           return;
         }
@@ -519,7 +570,7 @@ export const useKeyboardShortcuts = () => {
       }
 
       if (!isVSCodeRuntime() && eventMatchesShortcut(e, combo('next_terminal_tab'))) {
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (!directory || !switchTerminalTab(directory, 1)) {
           return;
         }
@@ -530,7 +581,7 @@ export const useKeyboardShortcuts = () => {
       }
 
       if (eventMatchesShortcut(e, combo('close_context_panel_tab'))) {
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (!directory) {
           return;
         }
@@ -553,18 +604,7 @@ export const useKeyboardShortcuts = () => {
         return;
       }
 
-      if (eventMatchesShortcut(e, combo('toggle_terminal'))) {
-        const { isMobile } = useUIStore.getState();
-        if (isMobile) {
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        toggleBottomTerminal();
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('toggle_bottom_panel'))) {
+      if (combos('toggle_terminal').some((shortcut) => eventMatchesShortcut(e, shortcut))) {
         const { isMobile } = useUIStore.getState();
         if (isMobile) {
           return;
@@ -654,6 +694,8 @@ export const useKeyboardShortcuts = () => {
       if (e.isComposing || e.keyCode === 229) {
         return;
       }
+
+      if (runPluginShortcut(e)) return;
 
       // The terminal capture handler owns Cmd/Ctrl+W before Ghostty consumes it.
       if (eventMatchesShortcut(e, combo('close_context_panel_tab'))) {
@@ -748,6 +790,12 @@ export const useKeyboardShortcuts = () => {
 
       if (canUseElectronDesktopIPC() && eventMatchesShortcut(e, combo('new_mini_chat'))) {
         e.preventDefault();
+        if (useProjectsStore.getState().getActiveProject()?.hostId) {
+          toast.error(t('miniChat.unavailable.title'), {
+            description: t('remoteProjects.miniChatUnsupportedReason'),
+          });
+          return;
+        }
         void invokeDesktop('desktop_open_draft_mini_chat_window', {
           directory: currentDirectory || activeProject?.path || '',
           projectId: activeProject?.id ?? null,
@@ -771,7 +819,7 @@ export const useKeyboardShortcuts = () => {
           return;
         }
 
-        openNewSessionDraft();
+        if (!openRemoteDraft()) openNewSessionDraft();
         return;
       }
 
@@ -839,7 +887,7 @@ export const useKeyboardShortcuts = () => {
 
       if (eventMatchesShortcut(e, combo('focus_input'))) {
         e.preventDefault();
-        const textarea = document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]');
+        const textarea = document.querySelector<HTMLTextAreaElement>('textarea[data-chat-input="true"]:not([data-panel-composer] *)');
         textarea?.focus();
         return;
       }
@@ -907,7 +955,7 @@ export const useKeyboardShortcuts = () => {
           return;
         }
         e.preventDefault();
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (directory) toggleContextPanel(directory);
         return;
       }
@@ -918,7 +966,7 @@ export const useKeyboardShortcuts = () => {
           return;
         }
         e.preventDefault();
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (directory) useUIStore.getState().openContextPanel(directory);
         setRightSidebarOpen(true);
         setRightSidebarTab('git');
@@ -931,10 +979,24 @@ export const useKeyboardShortcuts = () => {
           return;
         }
         e.preventDefault();
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (directory) useUIStore.getState().openContextPanel(directory);
         setRightSidebarOpen(true);
         setRightSidebarTab('files');
+        return;
+      }
+
+      if (eventMatchesShortcut(e, combo('open_browser_panel'))) {
+        if (useUIStore.getState().isMobile) {
+          return;
+        }
+        const directory = resolveShortcutLocationKey();
+        if (!directory) {
+          return;
+        }
+        e.preventDefault();
+        useUIStore.getState().openContextBrowser(directory);
+        requestBrowserAddressFocus();
         return;
       }
 
@@ -952,7 +1014,7 @@ export const useKeyboardShortcuts = () => {
         const nextTab = tabs[(currentIndex + 1) % tabs.length];
 
         e.preventDefault();
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (directory) useUIStore.getState().openContextPanel(directory);
         setRightSidebarOpen(true);
         setRightSidebarTab(nextTab);
@@ -974,6 +1036,32 @@ export const useKeyboardShortcuts = () => {
         );
       };
 
+      const archiveCurrentSession = async (sessionId: string) => {
+        // The settle below is only this shortcut's side effect; failure and undo restore it.
+        const settledByShortcut = !readSettledSessionIds().has(sessionId);
+        // Move off the session first so the adjacent target is resolved while it is still listed.
+        if (!navigateSession(1) && !navigateSession(-1)) {
+          openNewSessionDraft();
+        }
+        // Both writes are optimistic and start in the same tick, so the row leaves the
+        // task and project views together with the session switch instead of after the round trip.
+        if (settledByShortcut) setSessionSettled(sessionId, true);
+        const archived = await sessionActions.archiveSession(sessionId);
+        if (!archived) {
+          if (settledByShortcut) setSessionSettled(sessionId, false);
+          toast.error(t('sessions.sidebar.session.archive.error'));
+          return;
+        }
+        showArchivedSessionsUndoToast({
+          sessionIds: [sessionId],
+          message: t('sessions.sidebar.session.archive.success'),
+          undoLabel: t('sessions.sidebar.undo'),
+          settingsLabel: t('settings.yuri.archivedSessions.actions.view'),
+          undoFailedMessage: t('sessions.sidebar.session.archive.undoFailed'),
+          onUndo: settledByShortcut ? () => setSessionSettled(sessionId, false) : undefined,
+        });
+      };
+
       if (combos('previous_session').some((shortcut) => eventMatchesShortcut(e, shortcut))) {
         e.preventDefault();
         navigateSession(-1);
@@ -983,6 +1071,17 @@ export const useKeyboardShortcuts = () => {
       if (combos('next_session').some((shortcut) => eventMatchesShortcut(e, shortcut))) {
         e.preventDefault();
         navigateSession(1);
+        return;
+      }
+
+      if (eventMatchesShortcut(e, combo('archive_session'))) {
+        const sessionId = useSessionUIStore.getState().currentSessionId;
+        if (!sessionId || useUIStore.getState().activeMainTab !== 'chat') {
+          return;
+        }
+        // Also overrides the native "delete to line start" when the composer has focus.
+        e.preventDefault();
+        void archiveCurrentSession(sessionId);
         return;
       }
 
@@ -996,7 +1095,17 @@ export const useKeyboardShortcuts = () => {
         return;
       }
 
-      if (eventMatchesShortcut(e, combo('toggle_terminal'))) {
+      for (let slotNumber = 1; slotNumber <= NUMBERED_ASSISTANT_SLOTS; slotNumber += 1) {
+        if (!eventMatchesShortcut(e, combo(`switch_assistant_${slotNumber}`))) {
+          continue;
+        }
+        if (!isMobile && activateNumberedAssistant(slotNumber)) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      if (combos('toggle_terminal').some((shortcut) => eventMatchesShortcut(e, shortcut))) {
         const { isMobile } = useUIStore.getState();
         if (isMobile) {
           return;
@@ -1011,21 +1120,11 @@ export const useKeyboardShortcuts = () => {
         if (isMobile || isVSCodeRuntime()) {
           return;
         }
-        const directory = resolveEffectiveDirectory();
+        const directory = resolveShortcutLocationKey();
         if (!directory || !openAndCreateTerminalTab(directory)) {
           return;
         }
         e.preventDefault();
-        return;
-      }
-
-      if (eventMatchesShortcut(e, combo('toggle_bottom_panel'))) {
-        const { isMobile } = useUIStore.getState();
-        if (isMobile) {
-          return;
-        }
-        e.preventDefault();
-        toggleBottomTerminal();
         return;
       }
 
@@ -1089,7 +1188,7 @@ export const useKeyboardShortcuts = () => {
           isSessionSwitcherOpen,
           isAboutDialogOpen,
           activeMainTab,
-          favoriteModels,
+          favoriteModels: storedFavoriteModels,
           addRecentModel,
         } = useUIStore.getState();
 
@@ -1099,6 +1198,8 @@ export const useKeyboardShortcuts = () => {
 
         const hasOverlay = isCommandPaletteOpen || isHelpDialogOpen || isSessionSwitcherOpen || isAboutDialogOpen;
         const isComposerActive = isChatComposerMainTab(activeMainTab);
+        const surface = getActiveChatInputSurface();
+        const favoriteModels = surface?.selection.favorites?.models ?? storedFavoriteModels;
 
         if (hasOverlay || !isComposerActive || favoriteModels.length === 0) {
           return;
@@ -1108,7 +1209,6 @@ export const useKeyboardShortcuts = () => {
 
         const len = favoriteModels.length;
         const delta = eventMatchesShortcut(e, combo('cycle_favorite_model_forward')) ? 1 : -1;
-        const surface = getActiveChatInputSurface();
         if (surface?.selection.change) {
           const currentProviderId = surface.selection.value.providerID;
           const currentModelId = surface.selection.value.modelID;
@@ -1116,7 +1216,9 @@ export const useKeyboardShortcuts = () => {
             (f) => f.providerID === currentProviderId && f.modelID === currentModelId,
           );
           const next = favoriteModels[(currentIdx + delta + len) % len];
-          const providers = useConfigStore.getState().providers;
+          const providers = surface.selection.favorites && surface.selection.catalog
+            ? surface.selection.catalog.providers
+            : useConfigStore.getState().providers;
           const provider = providers.find((entry) => entry.id === next.providerID);
           const model = provider?.models?.find((entry) => entry.id === next.modelID) as { variants?: Record<string, unknown> } | undefined;
           const availableVariants = model?.variants ? Object.keys(model.variants) : [];
@@ -1159,12 +1261,16 @@ export const useKeyboardShortcuts = () => {
         return;
       }
 
-      if (eventMatchesShortcut(e, combo('expand_input'))) {
-        if (isMobile) {
+      if (eventMatchesShortcut(e, combo('toggle_sidebar_view'))) {
+        const { isMobile: isMobileRuntime, sidebarView, setSidebarView, setSidebarOpen } = useUIStore.getState();
+        if (isMobileRuntime || isVSCodeRuntime()) {
           return;
         }
         e.preventDefault();
-        toggleExpandedInput();
+        const nextView = sidebarView === 'tasks' ? 'projects' : 'tasks';
+        setSidebarOpen(true);
+        setSidebarView(nextView);
+        void updateDesktopSettings({ sidebarView: nextView });
         return;
       }
 
@@ -1209,7 +1315,7 @@ export const useKeyboardShortcuts = () => {
           workStatusOverlayOpen,
         } = useUIStore.getState();
 
-        if (isInsideDialog || isInsideTerminal || hasDropdownInteraction) {
+         if (isInsideDialog || isInsideTerminal || hasDropdownInteraction || target?.closest('[data-panel-composer="true"]')) {
           resetAbortPriming();
           return;
         }
@@ -1342,7 +1448,6 @@ export const useKeyboardShortcuts = () => {
     setTimelineDialogOpen,
     togglePromptNavigatorPanel,
     setPromptNavigatorPanelOpen,
-    toggleExpandedInput,
     setThemeMode,
     working,
     armAbortPrompt,
@@ -1354,6 +1459,8 @@ export const useKeyboardShortcuts = () => {
     activeProject?.id,
     activeProject?.path,
     shortcutOverrides,
+    matchPluginShortcut,
+    runPluginShortcut,
     t,
   ]);
 

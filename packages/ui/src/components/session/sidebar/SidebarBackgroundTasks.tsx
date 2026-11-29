@@ -10,10 +10,13 @@ import { dismissImport, importJobsQueryOptions, resumeImport } from '@/queries/h
 import { resumeSessionContentIndex, sessionContentIndexStatusOptions } from '@/queries/sessionContentSearchQueries';
 import { hostUpdateQueryOptions, isHostUpdateActive, resumeHostUpdate } from '@/queries/hostUpdateQueries';
 import { refreshProjectOrderSnapshot } from '@/queries/projectOrderQueries';
+import { useSshBackgroundUpdate } from '@/queries/sshBackgroundUpdateQueries';
+import { desktopSshRetryBackgroundUpdate } from '@/lib/desktopSsh';
+import { toast } from '@/components/ui/toast';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 
 type Task = { id: string; label: string; detail: string; completed: number; total: number; stale: boolean; bytes?: boolean; hideCounts?: boolean;
-  failed?: boolean; failures?: number; resume?: () => Promise<unknown>; dismiss?: () => Promise<unknown> };
+  failed?: boolean; failures?: number; resume?: () => Promise<unknown>; resumeAsRetry?: boolean; dismiss?: () => Promise<unknown>; dismissOnError?: string };
 
 function TaskRing({ task }: { task: Task }) {
   const value = task.total > 0 ? Math.min(99, Math.floor(Math.max(0, task.completed) / task.total * 100)) : undefined;
@@ -33,7 +36,7 @@ function TaskDetails({ task }: { task: Task }) {
   const mutation = useMutation({ mutationFn: async (action: 'resume' | 'dismiss') => {
     try { await (action === 'dismiss' ? task.dismiss?.() : task.resume?.()); }
     finally { flight.current = false; }
-  }, onError: (_error, action) => { if (action === 'resume' && task.dismiss) setRemoving(true); }, retry: false });
+  }, onError: (error, action) => { if (action === 'resume' && task.dismiss && (!task.dismissOnError || error.message === task.dismissOnError)) setRemoving(true); }, retry: false });
   const number = (value: number) => new Intl.NumberFormat(locale).format(value);
   const megabytes = (value: number) => new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value / 1_000_000);
   const progress = task.total > 0 ? Math.min(100, Math.max(0, task.completed / task.total * 100)) : undefined;
@@ -62,24 +65,27 @@ function TaskDetails({ task }: { task: Task }) {
       flight.current = true;
       mutation.mutate(removing ? 'dismiss' : 'resume');
     }}>{t(removing ? mutation.isPending ? 'backgroundTasks.removing' : 'backgroundTasks.dismiss'
-      : mutation.isPending ? 'backgroundTasks.resuming' : 'backgroundTasks.resume')}</Button>}
+      : task.resumeAsRetry ? mutation.isPending ? 'backgroundTasks.retrying' : 'backgroundTasks.retry'
+        : mutation.isPending ? 'backgroundTasks.resuming' : 'backgroundTasks.resume')}</Button>}
     {task.stale && <p className="col-span-2 col-start-2 typography-micro text-muted-foreground">{t('backgroundTasks.progressUnavailable')}</p>}
     {mutation.isError && <p role="alert" className="col-span-2 col-start-2 typography-micro text-[var(--status-error)]">{t(mutation.variables === 'dismiss' ? 'backgroundTasks.dismissFailed' : mutation.error.message === 'update_plan_changed' ? 'backgroundTasks.updateChanged'
       : mutation.error.message === 'resume_request_missing' ? 'backgroundTasks.originalSelectionMissing' : 'backgroundTasks.resumeFailed')}</p>}
   </div>;
 }
 
-export const SidebarBackgroundTasks = React.memo(function SidebarBackgroundTasks() {
+export const SidebarBackgroundTasks = React.memo(function SidebarBackgroundTasks({ compactWithRestart = false }: { compactWithRestart?: boolean }) {
   const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeGeneration, getRuntimeGeneration);
-  return <RuntimeBackgroundTasks key={`${getRuntimeTransportIdentity()}:${generation}`} />;
+  return <RuntimeBackgroundTasks key={`${getRuntimeTransportIdentity()}:${generation}`} compactWithRestart={compactWithRestart} />;
 });
 
-function RuntimeBackgroundTasks() {
+function RuntimeBackgroundTasks({ compactWithRestart }: { compactWithRestart: boolean }) {
   const { t, locale } = useI18n();
   const [opened, setOpened] = React.useState(false);
   const downloading = useUpdateStore((state) => state.downloading);
+  const downloaded = useUpdateStore((state) => state.downloaded);
   const downloadError = useUpdateStore((state) => state.downloadError);
   const downloadVersion = useUpdateStore((state) => state.downloadVersion);
+  const updateVersion = useUpdateStore((state) => state.info?.version);
   const downloadCompleted = useUpdateStore((state) => state.progress?.downloaded ?? 0);
   const downloadTotal = useUpdateStore((state) => state.progress?.total ?? 0);
   const transport = getRuntimeTransportIdentity();
@@ -90,6 +96,13 @@ function RuntimeBackgroundTasks() {
     refetchInterval: (query) => query.state.data === null ? false : query.state.data?.phase === 'indexing' || query.state.data?.phase === 'pending' ? 3000 : 15_000 });
   const update = useQuery({ ...hostUpdateQueryOptions(transport, generation),
     refetchInterval: (query) => isHostUpdateActive(query.state.data?.operation) ? 2000 : query.state.error?.message === 'host_update_unsupported' ? false : 15_000 });
+  const sshUpdate = useSshBackgroundUpdate(transport, (failure) => {
+    toast.error(t('backgroundTasks.remoteUpdateFailedToast', { to: failure.to }), {
+      id: `ssh-update:${failure.hostId}:${failure.to}`,
+      description: failure.error,
+      action: { label: t('backgroundTasks.retry'), onClick: () => { void desktopSshRetryBackgroundUpdate(failure.hostId).catch(() => {}); } },
+    });
+  });
   const observed = React.useRef(new Set<string>());
   React.useEffect(() => {
     if (!jobs.data || jobs.isError) return;
@@ -114,23 +127,33 @@ function RuntimeBackgroundTasks() {
     completed: downloadCompleted, total: downloadTotal, stale: false, bytes: true, failed: Boolean(downloadError), resume: async () => {
       await useUpdateStore.getState().downloadUpdate({ resume: true });
       if (useUpdateStore.getState().downloadError) throw new Error(useUpdateStore.getState().downloadError!);
-    } });
+    }, dismiss: async () => useUpdateStore.getState().discardInterruptedDownload(), dismissOnError: 'update_plan_changed' });
   const operation = update.data?.operation;
-  if (operation && (isHostUpdateActive(operation) || operation.status === 'failed') && !((downloading || downloadError) && operation.version === downloadVersion && isDesktopLocalOriginActive())) tasks.push({
+  const snapshot = update.data;
+  const failedPlanGone = operation?.status === 'failed' && !!snapshot && !snapshot.checkError && snapshot.update !== undefined && snapshot.channel === operation.channel
+    && (snapshot.update?.version !== operation.version || snapshot.update.kind !== operation.kind);
+  if (operation && !failedPlanGone && (isHostUpdateActive(operation) || operation.status === 'failed') && !((downloading || downloadError || (downloaded && isHostUpdateActive(operation))) && operation.version === (downloadVersion ?? updateVersion) && isDesktopLocalOriginActive())) tasks.push({
     id: operation.id, label: t('backgroundTasks.download'), detail: `${t(operation.status === 'failed' ? 'backgroundTasks.downloadFailed'
       : operation.status === 'installing' ? 'updateDialog.status.installingUpdate' : operation.status === 'restarting' ? 'updateDialog.status.serverRestarting'
         : operation.status === 'checking' ? 'updateDialog.status.updating' : 'updateDialog.status.downloading')} · ${operation.version}`,
     completed: operation.progress ?? 0, total: operation.progress == null ? 0 : 100, stale: update.isError, hideCounts: true,
     failed: operation.status === 'failed', resume: () => resumeHostUpdate(operation, transport, generation),
   });
+  if (sshUpdate) {
+    const retry = () => desktopSshRetryBackgroundUpdate(sshUpdate.hostId);
+    tasks.push({ id: `ssh-update:${sshUpdate.hostId}`, label: t('backgroundTasks.remoteUpdate'),
+      detail: t(sshUpdate.state === 'failed' ? 'backgroundTasks.remoteUpdateFailed' : 'backgroundTasks.remoteUpdateRunning', { from: sshUpdate.from, to: sshUpdate.to }),
+      completed: 0, total: 0, stale: false, hideCounts: true, failed: sshUpdate.state === 'failed', resume: retry, resumeAsRetry: true });
+  }
   if (!tasks.length && !opened) return null;
   const number = (value: number) => new Intl.NumberFormat(locale).format(value);
   return <Popover.Root open={opened} onOpenChange={setOpened}>
-    <div className={`ml-auto w-fit min-w-0 shrink text-muted-foreground/60 ${tasks.length ? '' : 'invisible'}`} data-sidebar-background-tasks={tasks.length ? '' : undefined}>
-      <Popover.Trigger render={<Button variant="ghost" size="xs" aria-label={t('backgroundTasks.title')}
-        className="max-w-full gap-2 text-[10px] font-normal text-muted-foreground/60" />}>
+    <div className={`w-fit min-w-0 shrink text-muted-foreground/60 ${tasks.length ? '' : 'invisible'}`} data-sidebar-background-tasks={tasks.length ? '' : undefined}>
+      <Popover.Trigger render={<Button variant="ghost" size={compactWithRestart && downloaded && tasks.length === 1 ? 'icon' : 'xs'} aria-label={t('backgroundTasks.title')}
+        title={compactWithRestart && downloaded ? (tasks.length === 1 ? tasks[0].label : t('backgroundTasks.title')) : undefined}
+        className={`max-w-full gap-2 text-[10px] font-normal text-muted-foreground/60 ${compactWithRestart && downloaded && tasks.length === 1 ? 'size-7 rounded-md' : ''}`} />}>
           {tasks.map((task) => <TaskRing key={task.id} task={task} />)}
-          {tasks.length === 1 && <span className="truncate">{tasks[0].label}</span>}
+          {tasks.length === 1 && !(compactWithRestart && downloaded) && <span className="truncate">{tasks[0].label}</span>}
       </Popover.Trigger>
     </div>
     <Popover.Portal>

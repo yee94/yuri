@@ -1,11 +1,19 @@
 import '@/lib/brand-storage-bootstrap';
 import React from 'react';
+import { FileTreeChildren, useSingleToggleExpansion } from '@/components/layout/FileTreeChildren';
+import { BULK_INITIAL_ROWS, INITIAL_ROWS, ProgressiveRows } from '@/components/layout/ProgressiveRows';
 import { GuiFileLinkBridge } from '@/components/gui-plugins/GuiFileLinkBridge';
+import { ProjectFilePreview } from '@/components/preview/ProjectFilePreview';
 import { LoadingImage } from '@/components/ui/LoadingImage';
 import { ImageLoadingPlaceholder } from '@/components/ui/ImageLoadingPlaceholder';
 import { useEvent } from '@reactuses/core';
 import { runtimeFetch } from '@/lib/runtime-fetch';
-import { directFileResource, readRuntimeFile } from '@/lib/runtime-file-resource';
+import { acquireRuntimeImage, directFileResource, readRuntimeFile, readRuntimeFileBlob } from '@/lib/runtime-file-resource';
+import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
+import { queryClient } from '@/lib/queryRuntime';
+import { fileSearchQueryOptions } from '@/queries/fileQueries';
+import { useHostRuntime } from '@/contexts/HostRuntimeProvider';
+import { locationKey } from '@/lib/remote-projects/location';
 
 import { toast } from '@/components/ui';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -32,6 +40,14 @@ import { CodeMirrorEditor } from '@/components/ui/CodeMirrorEditor';
 import { PreviewToggleButton } from './PreviewToggleButton';
 import { BinaryFileFallback } from './BinaryFileFallback';
 import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import {
+  applyMarkdownScrollAnchorToCodeMirror,
+  applyMarkdownScrollAnchorToPreview,
+  captureCodeMirrorScrollAnchor,
+  captureMarkdownPreviewScrollAnchor,
+  type MarkdownScrollAnchor,
+} from '@/lib/markdownScrollSync';
+import { stripLeadingFrontmatter } from '@/lib/markdown/frontmatter';
 import type { ToolPopupContent } from '@/components/chat/message/types';
 import { attachmentCitationDisplay } from '@/composer/inline-visual';
 import { languageByExtension, loadLanguageByExtension } from '@/lib/codemirror/languageByExtension';
@@ -53,12 +69,11 @@ import { useDeviceInfo } from '@/lib/device';
 import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import { cn, getModifierLabel, getRevealLabelKey, hasModifier } from '@/lib/utils';
 import { getLanguageFromExtension, getImageMimeType, isDrawioFile, isHtmlFile, isImageFile, isPdfFile } from '@/lib/toolHelpers';
-import { acquireRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken, subscribeRuntimeUrlAuthToken } from '@/lib/runtime-auth';
-import { getRuntimeApiBaseUrl, getRuntimeTransportIdentity } from '@/lib/runtime-switch';
-import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
+import { getRuntimeAuthGeneration, refreshRuntimeUrlAuthToken, subscribeRuntimeAuthGeneration } from '@/lib/runtime-auth';
+import { getRuntimeApiBaseUrl, getRuntimeGeneration, getRuntimeTransportIdentity, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { getOutsideFileGrant } from '@/lib/outsideFileGrants';
 import { DiagramEditor } from '@/components/diagram';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { useProjectRuntimeAPIs as useRuntimeAPIs } from '@/lib/api/useProjectRuntimeAPIs';
 import { EditorView } from '@codemirror/view';
 import type { Extension } from '@codemirror/state';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
@@ -73,11 +88,12 @@ import { collectExpandableDirectoryPaths, collectUnexpandedDirectoryPaths, isFil
 import { useFilesViewShowGitignored } from '@/lib/filesViewShowGitignored';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { FilePreviewError } from '@/components/ui/FilePreviewError';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useProjectDirectory as useEffectiveDirectory } from '@/lib/api/useProjectRuntimeAPIs';
 import { useInputStore } from '@/sync/input-store';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Icon } from "@/components/icon/Icon";
-import { useMessageTTS } from '@/hooks/useMessageTTS';
+import { ReadAloudButton } from '@/components/dictation/ReadAloudButton';
+import { SpeechFollowButton, useSpeechScrollFollow } from '@/components/dictation/useSpeechScrollFollow';
 import { ensurePierreThemeRegistered } from '@/lib/shiki/appThemeRegistry';
 import { getDefaultTheme } from '@/lib/theme/themes';
 import { isDesktopLocalOriginActive, openDesktopFileInApp, openDesktopPath } from '@/lib/desktop';
@@ -366,7 +382,7 @@ const getFileIcon = (filePath: string, extension?: string): React.ReactNode => {
 const isMarkdownFile = (path: string): boolean => {
   if (!path) return false;
   const ext = path.toLowerCase().split('.').pop();
-  return ext === 'md' || ext === 'markdown';
+  return ext === 'md' || ext === 'mdx' || ext === 'markdown';
 };
 
 interface FileRowProps {
@@ -516,7 +532,7 @@ const FileRow: React.FC<FileRowProps> = ({
             onClick={(e: React.MouseEvent) => { e.stopPropagation(); onOpenDialog('delete', node); }}
             className="text-destructive focus:text-destructive"
           >
-            <Icon name="delete-bin" className="mr-2 size-4" /> {t('sidebarFilesTree.menu.delete')}
+            <Icon name="delete-bin" className="mr-2 size-4 text-inherit" /> {t('sidebarFilesTree.menu.delete')}
           </Item>
         </>
       )}
@@ -681,64 +697,76 @@ export const shouldPollSelectedFile = (
 ): boolean => isActive && Boolean(selectedPath) && loadedPath === selectedPath;
 
 /**
- * Keeps a token-bearing asset preview (image/HTML/PDF) authenticated. While
- * `assetKey` is set this registers an active url-token consumer (so runtime-auth
- * proactively refreshes the shared token before it expires) and subscribes to
- * token replacements, bumping `nonce` so the iframe/img remounts with the fresh
- * token — but only when the token actually changed, not on every interval.
+ * Resolves and freezes an authenticated direct browser asset URL (image/PDF)
+ * once per asset identity and runtime/auth generation. Routine background
+ * `yuri_url_token` rotations must NOT remount or mutate the URL of an already
+ * loaded image/PDF, otherwise reading state (e.g. PDF page/scroll position)
+ * resets every 45 seconds.
  */
-const useAssetAuthRefresh = (
+const useDirectAssetUrl = (
   assetKey: string,
+  buildUrl: () => string,
   setFileError: React.Dispatch<React.SetStateAction<string | null>>,
   errorFallback: string,
-): { readyKey: string; nonce: number } => {
-  const [readyKey, setReadyKey] = React.useState('');
-  const [nonce, setNonce] = React.useState(0);
+): { ready: boolean; url: string } => {
+  const runtimeGeneration = React.useSyncExternalStore(
+    subscribeRuntimeEndpointChanged,
+    getRuntimeGeneration,
+    getRuntimeGeneration,
+  );
+  const authGeneration = React.useSyncExternalStore(
+    subscribeRuntimeAuthGeneration,
+    getRuntimeAuthGeneration,
+    getRuntimeAuthGeneration,
+  );
+  const effectiveKey = assetKey ? `${runtimeGeneration}|${authGeneration}|${assetKey}` : '';
+  const buildUrlEvent = useEvent(buildUrl);
+  const [resolved, setResolved] = React.useState<{ key: string; url: string }>({ key: '', url: '' });
 
   React.useEffect(() => {
-    if (!assetKey) {
-      setReadyKey('');
+    if (!effectiveKey) {
+      setResolved({ key: '', url: '' });
       return;
     }
 
     let cancelled = false;
-    setReadyKey('');
+    setResolved({ key: '', url: '' });
     const apiBaseUrl = getRuntimeApiBaseUrl();
-    const release = acquireRuntimeUrlAuthToken(apiBaseUrl);
 
     void refreshRuntimeUrlAuthToken(apiBaseUrl)
       .then((token) => {
         if (cancelled || !token) return;
-        setReadyKey(assetKey);
+        setResolved({ key: effectiveKey, url: buildUrlEvent() });
         setFileError(null);
       })
       .catch((error) => {
         if (cancelled) return;
         setFileError(error instanceof Error ? error.message : errorFallback);
-        setReadyKey(assetKey);
+        setResolved({ key: effectiveKey, url: '' });
       });
-
-    const unsubscribe = subscribeRuntimeUrlAuthToken(() => {
-      if (cancelled) return;
-      // Token was refreshed underneath us — remount the asset with the fresh URL.
-      setReadyKey(assetKey);
-      setNonce((n) => n + 1);
-      setFileError(null);
-    });
 
     return () => {
       cancelled = true;
-      release();
-      unsubscribe();
     };
-  }, [assetKey, setFileError, errorFallback]);
+  }, [effectiveKey, setFileError, errorFallback, buildUrlEvent]);
 
-  return { readyKey, nonce };
+  const ready = Boolean(effectiveKey && resolved.key === effectiveKey);
+  return { ready, url: ready ? resolved.url : '' };
 };
 
-export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = true, targetPath }) => {
+export const FilesView: React.FC<FilesViewProps> = (props) => {
+  const host = useHostRuntime();
+  if (!host?.entry.location.hostId) return <FilesViewContent {...props} />;
+  return <div className="flex h-full min-h-0 flex-col">
+    <div className="min-h-0 flex-1"><FilesViewContent key={host.entry.key} {...props} /></div>
+  </div>;
+};
+
+const FilesViewContent: React.FC<FilesViewProps> = ({ mode = 'full', isActive = true, targetPath }) => {
   const { t } = useI18n();
-  const { files, runtime } = useRuntimeAPIs();
+  const { files, runtime, projectScope } = useRuntimeAPIs();
+  // Relay hosts are reachable only through the runtimeFetch tunnel, so browser-owned asset URLs cannot load there.
+  const readsImageBytes = runtime.isDesktop || Boolean(projectScope) || isRelayModeActive();
   const { currentTheme, availableThemes, lightThemeId, darkThemeId } = useThemeSystem();
   const { isMobile, isTablet, screenWidth } = useDeviceInfo({ includeScreenWidth: true });
   const alwaysShowActions = isMobile || isTablet;
@@ -746,7 +774,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
   const showGitignored = useFilesViewShowGitignored();
 
   const currentDirectory = useEffectiveDirectory() ?? '';
-  const root = normalizePath(currentDirectory.trim());
+  const root = projectScope ? currentDirectory : normalizePath(currentDirectory.trim());
   const showEditorTabsRow = isMobile || mode !== 'editor-only';
   const suppressFileLoadingIndicator = mode === 'editor-only' && !isMobile;
   const searchFiles = useFileSearchStore((state) => state.searchFiles);
@@ -821,16 +849,24 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
   }, [lightTheme, darkTheme]);
 
   const EMPTY_PATHS: string[] = React.useMemo(() => [], []);
-  const openPaths = useFilesViewTabsStore((state) => (root ? (state.byRoot[root]?.openPaths ?? EMPTY_PATHS) : EMPTY_PATHS));
-  const selectedPath = useFilesViewTabsStore((state) => (root ? (state.byRoot[root]?.selectedPath ?? null) : null));
-  const expandedPaths = useFilesViewTabsStore((state) => (root ? (state.byRoot[root]?.expandedPaths ?? EMPTY_PATHS) : EMPTY_PATHS));
-  const addOpenPath = useFilesViewTabsStore((state) => state.addOpenPath);
-  const removeOpenPath = useFilesViewTabsStore((state) => state.removeOpenPath);
-  const removeOpenPathsByPrefix = useFilesViewTabsStore((state) => state.removeOpenPathsByPrefix);
-  const removeExpandedPathsByPrefix = useFilesViewTabsStore((state) => state.removeExpandedPathsByPrefix);
-  const setSelectedPath = useFilesViewTabsStore((state) => state.setSelectedPath);
-  const toggleExpandedPath = useFilesViewTabsStore((state) => state.toggleExpandedPath);
-  const expandPaths = useFilesViewTabsStore((state) => state.expandPaths);
+  const tabsRoot = projectScope ? locationKey({ ...projectScope.location, directory: root || projectScope.location.directory }) : root;
+  const openPaths = useFilesViewTabsStore((state) => (tabsRoot ? (state.byRoot[tabsRoot]?.openPaths ?? EMPTY_PATHS) : EMPTY_PATHS));
+  const selectedPath = useFilesViewTabsStore((state) => (tabsRoot ? (state.byRoot[tabsRoot]?.selectedPath ?? null) : null));
+  const expandedPaths = useFilesViewTabsStore((state) => (tabsRoot ? (state.byRoot[tabsRoot]?.expandedPaths ?? EMPTY_PATHS) : EMPTY_PATHS));
+  const tabActions = React.useMemo(() => {
+    const state = useFilesViewTabsStore.getState();
+    if (!projectScope) return state;
+    return {
+      addOpenPath: (_root: string, path: string, options?: { allowOutsideRoot?: boolean }) => state.addOpenPath(tabsRoot, path, options),
+      removeOpenPath: (_root: string, path: string) => state.removeOpenPath(tabsRoot, path),
+      removeOpenPathsByPrefix: (_root: string, path: string) => state.removeOpenPathsByPrefix(tabsRoot, path),
+      removeExpandedPathsByPrefix: (_root: string, path: string) => state.removeExpandedPathsByPrefix(tabsRoot, path),
+      setSelectedPath: (_root: string, path: string | null, options?: { allowOutsideRoot?: boolean }) => state.setSelectedPath(tabsRoot, path, options),
+      toggleExpandedPath: (_root: string, path: string) => state.toggleExpandedPath(tabsRoot, path),
+      expandPaths: (_root: string, paths: string[]) => state.expandPaths(tabsRoot, paths),
+    };
+  }, [projectScope, tabsRoot]);
+  const { addOpenPath, removeOpenPath, removeOpenPathsByPrefix, removeExpandedPathsByPrefix, setSelectedPath, toggleExpandedPath, expandPaths } = tabActions;
 
   const toFileNode = React.useCallback((path: string): FileNode => {
     const normalized = normalizePath(path);
@@ -919,7 +955,13 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
   const [searching, setSearching] = React.useState(false);
 
   const [fileContent, setFileContent] = React.useState<string>('');
-  const { isPlaying: isTTSPlaying, play: playTTS, stop: stopTTS } = useMessageTTS();
+  const [markdownScrollContainer, setMarkdownScrollContainer] = React.useState<HTMLElement | null>(null);
+  const [fullscreenMarkdownScrollContainer, setFullscreenMarkdownScrollContainer] = React.useState<HTMLElement | null>(null);
+  const pendingMdScrollRestoreRef = React.useRef<{
+    path: string;
+    targetMode: PreviewViewMode;
+    anchor: MarkdownScrollAnchor;
+  } | null>(null);
   const [fileLoading, setFileLoading] = React.useState(false);
   const [fileError, setFileError] = React.useState<string | null>(null);
   const [desktopImageSrc, setDesktopImageSrc] = React.useState<string>('');
@@ -995,8 +1037,8 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
   const loadOpenInApps = useOpenInAppsStore((state) => state.loadInstalledApps);
 
   React.useEffect(() => {
-    initializeOpenInApps();
-  }, [initializeOpenInApps]);
+    if (!projectScope) initializeOpenInApps();
+  }, [initializeOpenInApps, projectScope]);
 
   const handleRevealPath = React.useCallback((targetPath: string) => {
     if (!files.revealPath) return;
@@ -1006,7 +1048,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
   }, [files, t]);
 
   const handleOpenInApp = React.useCallback(async (app: { id: string; appName: string }) => {
-    if (!selectedFile?.path) {
+    if (projectScope || !selectedFile?.path) {
       return;
     }
 
@@ -1028,7 +1070,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
       }
     }
     toast.error(t('filesView.toast.openInAppFailed', { app: app.appName }));
-  }, [root, selectedFile?.path, t]);
+  }, [root, selectedFile?.path, t, projectScope]);
 
   const handleOpenDialog = React.useCallback((type: 'createFile' | 'createFolder' | 'rename' | 'delete', data: { path: string; name?: string; type?: 'file' | 'directory' }) => {
     setActiveDialog(type);
@@ -1544,11 +1586,18 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     let cancelled = false;
     setSearching(true);
 
-    searchFiles(currentDirectory, trimmedQuery, 150, {
+    const results = projectScope ? queryClient.fetchQuery(fileSearchQueryOptions(files, {
+      scope: projectScope, directory: currentDirectory, query: trimmedQuery, maxResults: 150,
+      includeHidden: showHidden, respectGitignore: !showGitignored,
+    })).then((hits) => hits.map((hit) => ({
+      path: hit.path, name: hit.path.split(/[\\/]/).pop() ?? hit.path,
+      extension: hit.path.split('.').pop(), relativePath: getDisplayPath(root, hit.path),
+    }))) : searchFiles(currentDirectory, trimmedQuery, 150, {
       includeHidden: showHidden,
       respectGitignore: !showGitignored,
       type: 'file',
-    })
+    });
+    results
       .then((hits) => {
         if (cancelled) {
           return;
@@ -1580,7 +1629,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     return () => {
       cancelled = true;
     };
-  }, [currentDirectory, debouncedSearchQuery, searchFiles, showHidden, showGitignored]);
+  }, [currentDirectory, debouncedSearchQuery, searchFiles, showHidden, showGitignored, projectScope, files, root]);
 
   const readFile = React.useCallback(async (path: string, options?: { allowOutsideWorkspace?: boolean; outsideFileGrant?: string; optional?: boolean }): Promise<string> => {
     if (files.readFile) {
@@ -1791,7 +1840,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!hasModifier(e)) {
+      if (!hasModifier(e) || (e.metaKey && e.ctrlKey)) {
         return;
       }
 
@@ -1837,7 +1886,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     activeFileLoadIdRef.current = loadId;
     const isCurrentLoad = () => {
       if (!root) return false;
-      const rootState = useFilesViewTabsStore.getState().byRoot[root];
+      const rootState = useFilesViewTabsStore.getState().byRoot[tabsRoot];
       const currentPath = boundTargetPath ?? rootState?.selectedPath ?? rootState?.openPaths[0] ?? null;
       return activeFileLoadIdRef.current === loadId && currentPath === node.path && transport === getRuntimeTransportIdentity();
     };
@@ -1860,7 +1909,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     }
 
     // Desktop: binary images are loaded via readFileBinary (data URL).
-    if (runtime.isDesktop && selectedIsImage && !isSvg) {
+    if (readsImageBytes && selectedIsImage && !isSvg) {
       setFileContent('');
       setDraftContent('');
       setFileLoading(true);
@@ -1868,7 +1917,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     }
 
     // Web: binary images should not be read as utf8.
-    if (!runtime.isDesktop && selectedIsImage && !isSvg) {
+    if (!readsImageBytes && selectedIsImage && !isSvg) {
       setFileContent('');
       setDraftContent('');
       setLoadedFilePath(node.path);
@@ -1913,8 +1962,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
           return;
         }
         const editorContent = normalizeEditorLineEndings(content);
-        if (backgroundRefresh && isHtmlFile(node.path) && editorContent !== fileContent
-          && !runtime.isVSCode && !isRelayModeActive()) {
+        if (backgroundRefresh && isHtmlFile(node.path) && editorContent !== fileContent) {
           setHtmlDocumentRevision((revision) => revision + 1);
         }
         setBinaryFilePath(null);
@@ -2363,6 +2411,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     [expandedPaths],
   );
   const allDirectoriesExpanded = shouldCollapseFileTree(expandedPaths);
+  const animateExpansion = useSingleToggleExpansion(expandedPathSet.size);
 
   const toggleAllDirectories = React.useCallback(() => {
     if (!root) return;
@@ -2399,7 +2448,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
   function renderTree(dirPath: string, depth: number): React.ReactNode {
     const nodes = childrenByDir[dirPath] ?? [];
 
-    return nodes.map((node, index) => {
+    return <ProgressiveRows items={nodes} initialRows={animateExpansion ? INITIAL_ROWS : BULK_INITIAL_ROWS} renderItem={(node, index) => {
       const isDir = node.type === 'directory';
       const isExpanded = isDir && expandedPathSet.has(normalizePath(node.path));
       const isActive = selectedFile?.path === node.path;
@@ -2435,8 +2484,12 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
             onRevealPath={handleRevealPath}
             onOpenDialog={handleOpenDialog}
           />
-          {isDir && isExpanded && (
-            <ul className="flex flex-col gap-1 ml-3 pl-3 border-l border-border/40 relative">
+          {isDir && (
+            <FileTreeChildren
+              expanded={isExpanded && (childrenByDir[node.path] !== undefined || Boolean(loadErrorsByDir[node.path]))}
+              animate={animateExpansion}
+              className="flex flex-col gap-1 ml-3 pl-3 border-l border-border/40 relative"
+            >
               {loadErrorsByDir[node.path] ? (
                 <li className="flex items-center gap-2 px-2 py-1 typography-meta text-muted-foreground">
                   <span className="min-w-0 flex-1 truncate text-[var(--status-error)]" title={loadErrorsByDir[node.path]}>{loadErrorsByDir[node.path]}</span>
@@ -2446,12 +2499,12 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
                   </Button>
                 </li>
               ) : null}
-              {renderTree(node.path, depth + 1)}
-            </ul>
+              {isExpanded ? renderTree(node.path, depth + 1) : null}
+            </FileTreeChildren>
           )}
         </li>
       );
-    });
+    }} />;
   }
 
   const isSelectedImage = Boolean(selectedFile?.path && isImageFile(selectedFile.path));
@@ -2530,6 +2583,16 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
   const canCopyPath = Boolean(selectedFile && displaySelectedPath.length > 0);
   const canEdit = Boolean(selectedFile && !isSelectedBinary && !fileLoading && !fileError && loadedFilePath === selectedFilePath && !selectedFileIsOutsideWorkspace && !isSelectedImage && !isSelectedPdf && files.writeFile && fileContent.length <= MAX_VIEW_CHARS);
   const isMarkdown = Boolean(!isSelectedBinary && selectedFile?.path && isMarkdownFile(selectedFile.path));
+  const isMarkdownPreviewActive = Boolean(isMarkdown && mdViewMode === 'preview');
+  const markdownTtsText = React.useMemo(
+    () => (isMarkdownPreviewActive ? stripLeadingFrontmatter(fileContent) : ''),
+    [fileContent, isMarkdownPreviewActive],
+  );
+  const activeMarkdownScrollContainer = mode === 'full' && isFullscreen
+    ? fullscreenMarkdownScrollContainer
+    : markdownScrollContainer;
+  const getMarkdownSpeechTarget = useEvent(() => activeMarkdownScrollContainer);
+  useSpeechScrollFollow(activeMarkdownScrollContainer, isMarkdownPreviewActive && !fileLoading && !fileError);
   const isHtml = Boolean(!isSelectedBinary && selectedFile?.path && isHtmlFile(selectedFile.path));
   const isDrawio = Boolean(!isSelectedBinary && selectedFile?.path && isDrawioFile(selectedFile.path));
   const isTextFile = Boolean(selectedFile && !isSelectedBinary && !isSelectedImage && !isSelectedPdf);
@@ -2622,9 +2685,24 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     setTextViewMode(mode);
   }, [selectedFile?.path]);
 
-  const saveMdViewMode = React.useCallback((mode: PreviewViewMode) => {
+  const saveMdViewMode = useEvent((mode: PreviewViewMode) => {
     const selectedPath = selectedFile?.path;
     if (selectedPath) {
+      if (mode !== mdViewMode) {
+        if (mdViewMode === 'preview' && mode === 'edit' && activeMarkdownScrollContainer) {
+          pendingMdScrollRestoreRef.current = {
+            path: selectedPath,
+            targetMode: 'edit',
+            anchor: captureMarkdownPreviewScrollAnchor(activeMarkdownScrollContainer),
+          };
+        } else if (mdViewMode === 'edit' && mode === 'preview' && editorViewRef.current) {
+          pendingMdScrollRestoreRef.current = {
+            path: selectedPath,
+            targetMode: 'preview',
+            anchor: captureCodeMirrorScrollAnchor(editorViewRef.current, draftContent),
+          };
+        }
+      }
       mdViewModeByPathRef.current[selectedPath] = mode;
     }
     setMdViewMode(mode);
@@ -2633,7 +2711,66 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     } catch {
       // Ignore localStorage errors
     }
-  }, [selectedFile?.path]);
+  });
+
+  React.useEffect(() => {
+    const pending = pendingMdScrollRestoreRef.current;
+    if (!pending) return;
+
+    const currentPath = selectedFile?.path;
+    if (!currentPath || currentPath !== pending.path) {
+      pendingMdScrollRestoreRef.current = null;
+      return;
+    }
+
+    if (shouldMaskEditorForPendingNavigation || pendingFileNavigation) {
+      pendingMdScrollRestoreRef.current = null;
+      return;
+    }
+
+    if (pending.targetMode === 'preview' && mdViewMode === 'preview') {
+      const container = activeMarkdownScrollContainer;
+      if (!container) return;
+      pendingMdScrollRestoreRef.current = null;
+      let innerRafId: number | null = null;
+      const outerRafId = window.requestAnimationFrame(() => {
+        innerRafId = window.requestAnimationFrame(() => {
+          applyMarkdownScrollAnchorToPreview(container, pending.anchor);
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(outerRafId);
+        if (innerRafId !== null) window.cancelAnimationFrame(innerRafId);
+      };
+    }
+
+    if (pending.targetMode === 'edit' && mdViewMode === 'edit') {
+      const view = editorViewRef.current;
+      if (!view) return;
+      pendingMdScrollRestoreRef.current = null;
+      const contentSnapshot = draftContent;
+      let innerRafId: number | null = null;
+      const outerRafId = window.requestAnimationFrame(() => {
+        innerRafId = window.requestAnimationFrame(() => {
+          const liveView = editorViewRef.current;
+          if (!liveView) return;
+          applyMarkdownScrollAnchorToCodeMirror(liveView, contentSnapshot, pending.anchor);
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(outerRafId);
+        if (innerRafId !== null) window.cancelAnimationFrame(innerRafId);
+      };
+    }
+  }, [
+    activeMarkdownScrollContainer,
+    draftContent,
+    editorViewReadyNonce,
+    mdViewMode,
+    pendingFileNavigation,
+    selectedFile?.path,
+    shouldMaskEditorForPendingNavigation,
+  ]);
 
   const getMdViewMode = React.useCallback((): PreviewViewMode => {
     return mdViewMode;
@@ -2674,7 +2811,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
       pendingDrawioPreviewFrameRef.current = requestAnimationFrame(() => {
         pendingDrawioPreviewFrameRef.current = requestAnimationFrame(() => {
           pendingDrawioPreviewFrameRef.current = null;
-          if (root && pathAtToggle && useFilesViewTabsStore.getState().byRoot[root]?.selectedPath !== pathAtToggle) {
+          if (root && pathAtToggle && useFilesViewTabsStore.getState().byRoot[tabsRoot]?.selectedPath !== pathAtToggle) {
             return;
           }
           setDrawioRemountNonce((value) => value + 1);
@@ -2683,7 +2820,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
       });
       return;
     }
-  }, [draftContent, fileContent, root, selectedFile?.path]);
+  }, [draftContent, fileContent, root, selectedFile?.path, tabsRoot]);
 
   const saveDiagramXml = React.useCallback(async (path: string, xml: string) => {
     if (!files.writeFile || xml === diagramSavedXmlRef.current) {
@@ -3149,46 +3286,55 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     [lightTheme.metadata.id, darkTheme.metadata.id],
   );
 
-  const imageAssetAuthKey = selectedFile?.path && isSelectedImage && !runtime.isDesktop && !isSelectedSvg
+  const imageAssetAuthKey = selectedFile?.path && isSelectedImage && !readsImageBytes && !isSelectedSvg
     ? `${selectedFile.path}|${selectedFileReadOptions.allowOutsideWorkspace ? 'outside' : 'workspace'}|${selectedFileReadOptions.outsideFileGrant ?? ''}`
     : '';
 
-  const pdfAssetAuthKey = selectedFile?.path && isSelectedPdf
+  const pdfAssetAuthKey = selectedFile?.path && isSelectedPdf && !projectScope
     ? `${selectedFile.path}|${selectedFileReadOptions.allowOutsideWorkspace ? 'outside' : 'workspace'}|${selectedFileReadOptions.outsideFileGrant ?? ''}`
-    : '';
-
-  // Relay iframes cannot load host `/api/fs/serve` URLs (browser navigation
-  // bypasses the tunnel). Inline the document like VS Code does with srcDoc.
-  const htmlPreviewUsesInlineDocument = runtime.isVSCode || isRelayModeActive();
-  const htmlAssetAuthKey = selectedFile?.path && isHtml && htmlViewMode === 'preview' && !htmlPreviewUsesInlineDocument
-    ? selectedFile.path
     : '';
 
   const assetAuthErrorFallback = t('filesView.error.readFileFailed');
-  const { readyKey: imageAssetAuthReadyKey, nonce: imagePreviewNonce } =
-    useAssetAuthRefresh(imageAssetAuthKey, setFileError, assetAuthErrorFallback);
-  const { readyKey: htmlAssetAuthReadyKey, nonce: htmlPreviewNonce } =
-    useAssetAuthRefresh(htmlAssetAuthKey, setFileError, assetAuthErrorFallback);
-  const { readyKey: pdfAssetAuthReadyKey, nonce: pdfPreviewNonce } =
-    useAssetAuthRefresh(pdfAssetAuthKey, setFileError, assetAuthErrorFallback);
+  const buildDirectRawUrl = () => (selectedFile?.path
+    ? directFileResource('/api/fs/raw', {
+      path: selectedFile.path,
+      allowOutsideWorkspace: selectedFileReadOptions.allowOutsideWorkspace ? 'true' : undefined,
+      outsideFileGrant: selectedFileReadOptions.outsideFileGrant,
+      directory: root || undefined,
+    }, projectScope).url
+    : '');
+  const { ready: isDirectImageReady, url: directImageUrl } =
+    useDirectAssetUrl(imageAssetAuthKey, buildDirectRawUrl, setFileError, assetAuthErrorFallback);
+  const { ready: isDirectPdfReady, url: directPdfUrl } =
+    useDirectAssetUrl(pdfAssetAuthKey, buildDirectRawUrl, setFileError, assetAuthErrorFallback);
 
-  const isImageAssetAuthLoading = Boolean(imageAssetAuthKey && imageAssetAuthReadyKey !== imageAssetAuthKey);
-  const isHtmlAssetAuthLoading = Boolean(htmlAssetAuthKey && htmlAssetAuthReadyKey !== htmlAssetAuthKey);
-  const isPdfAssetAuthLoading = Boolean(pdfAssetAuthKey && pdfAssetAuthReadyKey !== pdfAssetAuthKey);
+  const isImageAssetAuthLoading = Boolean(imageAssetAuthKey && !isDirectImageReady);
+  const [projectPdfSource, setProjectPdfSource] = React.useState<{ key: string; url: string }>();
+  const projectPdfKey = projectScope && selectedFile?.path && isSelectedPdf ? JSON.stringify([projectScope.queryScope, selectedFile.path]) : '';
+  React.useEffect(() => {
+    if (!projectScope || !projectPdfKey || !selectedFile?.path) return;
+    const controller = new AbortController();
+    let source: string | undefined;
+    void readRuntimeFileBlob({ path: selectedFile.path, scope: projectScope, signal: controller.signal,
+      ...selectedFileReadOptions, directory: root || undefined }).then((blob) => {
+      if (controller.signal.aborted) return;
+      source = URL.createObjectURL(blob);
+      setProjectPdfSource({ key: projectPdfKey, url: source });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setFileError(error instanceof Error ? error.message : assetAuthErrorFallback);
+    });
+    return () => { controller.abort(); if (source) URL.revokeObjectURL(source); };
+  }, [projectScope, projectPdfKey, selectedFile?.path, selectedFileReadOptions, root, assetAuthErrorFallback]);
+  const isPdfAssetAuthLoading = Boolean(projectPdfKey ? projectPdfSource?.key !== projectPdfKey : pdfAssetAuthKey && !isDirectPdfReady);
 
   const imageSrc = selectedFile?.path && isSelectedImage
-    ? (runtime.isDesktop
+    ? (readsImageBytes
       ? (isSelectedSvg
         ? `data:${getImageMimeType(selectedFile.path)};utf8,${encodeURIComponent(fileContent)}`
         : desktopImageSrc)
       : (isSelectedSvg
         ? `data:${getImageMimeType(selectedFile.path)};utf8,${encodeURIComponent(fileContent)}`
-         : imageAssetAuthReadyKey === imageAssetAuthKey ? directFileResource('/api/fs/raw', {
-          path: selectedFile.path,
-          allowOutsideWorkspace: selectedFileReadOptions.allowOutsideWorkspace ? 'true' : undefined,
-          outsideFileGrant: selectedFileReadOptions.outsideFileGrant,
-          directory: root || undefined,
-         }).url : ''))
+        : directImageUrl))
     : '';
 
   const openSelectedImagePreview = useEvent((event: React.MouseEvent<HTMLButtonElement>) => {
@@ -3220,7 +3366,16 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     setImagePopup((previous) => (previous.open === open ? previous : { ...previous, open }));
   }, []);
 
-  const renderImagePreview = React.useCallback((file: FileNode, options?: { fullHeight?: boolean }) => {
+  const handleMarkdownPopup = useEvent((popup: ToolPopupContent) => {
+    setImagePopup(popup);
+  });
+
+  const selectedMarkdownDirectory = React.useMemo(
+    () => (selectedFile?.path ? getParentDirectoryPath(selectedFile.path) || root || undefined : undefined),
+    [root, selectedFile?.path],
+  );
+
+  const renderImagePreview = (file: FileNode, options?: { fullHeight?: boolean }) => {
     const alt = file.name || t('filesView.editor.imageAltFallback');
     return (
       <div className={cn('flex items-center justify-center', options?.fullHeight ? 'h-full p-4' : 'h-full p-3')}>
@@ -3232,7 +3387,6 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
           disabled={!imageSrc}
         >
           <LoadingImage
-            key={imagePreviewNonce}
             src={imageSrc}
             alt={alt}
             className={cn(
@@ -3244,33 +3398,26 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
         </button>
       </div>
     );
-  }, [imagePreviewNonce, imageSrc, openSelectedImagePreview, t]);
+  };
 
-  const pdfSrc = selectedFile?.path && isSelectedPdf && pdfAssetAuthReadyKey === pdfAssetAuthKey
-    ? directFileResource('/api/fs/raw', {
-      path: selectedFile.path,
-      allowOutsideWorkspace: selectedFileReadOptions.allowOutsideWorkspace ? 'true' : undefined,
-      outsideFileGrant: selectedFileReadOptions.outsideFileGrant,
-      directory: root || undefined,
-    }).url
-    : '';
+  const pdfSrc = projectPdfKey ? (projectPdfSource?.key === projectPdfKey ? projectPdfSource.url : '') : directPdfUrl;
 
-  const renderPdfPreview = React.useCallback((file: FileNode) => (
+  const renderPdfPreview = (file: FileNode) => (
     <div className="h-full overflow-hidden bg-[var(--surface-background)]">
       <iframe
-        key={pdfPreviewNonce}
         src={pdfSrc}
         className="h-full w-full border-0"
         title={file.name}
       />
     </div>
-  ), [pdfSrc, pdfPreviewNonce]);
+  );
 
   React.useEffect(() => {
     let cancelled = false;
+    let releaseProjectImage: (() => void) | undefined;
 
     const resolveDesktopImage = async () => {
-      if (!runtime.isDesktop || !selectedFile?.path || !isSelectedImage || isSelectedSvg) {
+      if (!readsImageBytes || !selectedFile?.path || !isSelectedImage || isSelectedSvg) {
         if (desktopImageBlobUrlRef.current) {
           URL.revokeObjectURL(desktopImageBlobUrlRef.current);
           desktopImageBlobUrlRef.current = '';
@@ -3287,7 +3434,13 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
       }
 
       const srcPromise = (async () => {
-          const response = await readRuntimeFile({ path: selectedFile.path, ...selectedFileReadOptions, directory: root || undefined, signal: imageReadController.signal });
+          if (projectScope) {
+            const lease = await acquireRuntimeImage(selectedFile.path, imageReadController.signal, 'preview', projectScope);
+            if (cancelled) { lease.release(); return ''; }
+            releaseProjectImage = lease.release;
+            return lease.url;
+          }
+          const response = await readRuntimeFile({ path: selectedFile.path, ...selectedFileReadOptions, directory: root || undefined, signal: imageReadController.signal, scope: projectScope });
           if (!response.ok) {
             throw new Error(t('filesView.error.readFileFailed'));
           }
@@ -3332,8 +3485,9 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
     return () => {
       cancelled = true;
       imageReadController.abort();
+      releaseProjectImage?.();
     };
-  }, [files, isSelectedImage, isSelectedSvg, root, runtime.isDesktop, selectedFile?.path, selectedFileReadOptions, t]);
+  }, [files, isSelectedImage, isSelectedSvg, root, readsImageBytes, selectedFile?.path, selectedFileReadOptions, t, projectScope]);
 
   React.useEffect(() => {
     return () => {
@@ -3473,7 +3627,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
           </Button>,
         ) : null}
 
-        {runtime.isDesktop && isDesktopLocalOriginActive() && <DropdownMenu onOpenChange={handleToolbarDropdownOpenChange}>
+        {!projectScope && runtime.isDesktop && isDesktopLocalOriginActive() && <DropdownMenu onOpenChange={handleToolbarDropdownOpenChange}>
           <Tooltip>
             <TooltipTrigger asChild>
               <span className="inline-flex">
@@ -3592,33 +3746,22 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
           />
         )}
 
-        {isMarkdown && getMdViewMode() === 'preview' && showMessageTTSButtons && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="size-6 p-0 text-muted-foreground opacity-65 hover:bg-transparent hover:opacity-100 focus-visible:bg-transparent active:bg-transparent"
-                aria-label={isTTSPlaying ? t('filesView.tts.stopSpeaking') : t('filesView.tts.readAloud')}
-                onClick={() => {
-                  if (isTTSPlaying) {
-                    stopTTS();
-                  } else if (fileContent.trim()) {
-                    void playTTS(fileContent);
-                  }
-                }}
-              >
-                {isTTSPlaying ? (
-                  <Icon name="stop" className="size-4 text-[color:var(--status-success)]" />
-                ) : (
-                  <Icon name="volume-up" className="size-4" />
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent sideOffset={8}>
-              {isTTSPlaying ? t('filesView.tts.stopSpeaking') : t('filesView.tts.readAloud')}
-            </TooltipContent>
-          </Tooltip>
+        {isMarkdown && getMdViewMode() === 'preview' && showMessageTTSButtons && markdownTtsText.trim() && (
+          <ReadAloudButton
+            text={markdownTtsText}
+            getTarget={getMarkdownSpeechTarget}
+            isTouchContext={isMobile}
+            readAloudLabel={t('filesView.tts.readAloud')}
+            stopSpeakingLabel={t('filesView.tts.stopSpeaking')}
+            tooltipLabel={t('filesView.tts.readAloud')}
+            tooltipSide="bottom"
+            tooltipSideOffset={8}
+            menuSide="bottom"
+            menuAlign="end"
+            buttonSize="sm"
+            buttonClassName="size-6 p-0 text-muted-foreground opacity-65 hover:bg-transparent hover:opacity-100 focus-visible:bg-transparent active:bg-transparent"
+            iconClassName="size-4"
+          />
         )}
 
         {isDrawio && (
@@ -4054,55 +4197,43 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
               />
             </div>
           ) : selectedFile && isMarkdown && getMdViewMode() === 'preview' ? (
-            <div className="h-full overflow-auto p-3">
-              {fileContent.length > 500 * 1024 && (
-                <div className="mb-3 rounded-md border border-status-warning/20 bg-status-warning/10 px-3 py-2 text-sm text-status-warning">
-                  {t('filesView.warning.largeFilePreviewLimited', { sizeKb: Math.round(fileContent.length / 1024) })}
-                </div>
-              )}
-              <ErrorBoundary
-                fallback={
-                  <div className="rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2">
-                    <div className="mb-1 font-medium text-destructive">{t('filesView.error.previewUnavailable')}</div>
-                    <div className="text-sm text-muted-foreground">
-                      {t('filesView.error.switchToEditMode')}
-                    </div>
-                  </div>
-                }
+            <div className="relative h-full">
+              <div
+                ref={setMarkdownScrollContainer}
+                className="relative h-full overflow-auto p-3"
+                data-speech-identity={`file:${selectedFile.path}`}
+                data-speech-content="true"
               >
-                <SimpleMarkdownRenderer
-                  content={fileContent}
-                  className="typography-markdown-body"
-                  stripFrontmatter
-                  enableFileReferences={false}
-                />
-              </ErrorBoundary>
+                {fileContent.length > 500 * 1024 && (
+                  <div className="mb-3 rounded-md border border-status-warning/20 bg-status-warning/10 px-3 py-2 text-sm text-status-warning">
+                    {t('filesView.warning.largeFilePreviewLimited', { sizeKb: Math.round(fileContent.length / 1024) })}
+                  </div>
+                )}
+                <ErrorBoundary
+                  fallback={
+                    <div className="rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2">
+                      <div className="mb-1 font-medium text-destructive">{t('filesView.error.previewUnavailable')}</div>
+                      <div className="text-sm text-muted-foreground">
+                        {t('filesView.error.switchToEditMode')}
+                      </div>
+                    </div>
+                  }
+                >
+                  <SimpleMarkdownRenderer
+                    content={fileContent}
+                    className="typography-markdown-body"
+                    baseDirectory={selectedMarkdownDirectory}
+                    onShowPopup={handleMarkdownPopup}
+                    stripFrontmatter
+                    enableFileReferences={false}
+                  />
+                </ErrorBoundary>
+              </div>
+              <SpeechFollowButton scrollContainer={markdownScrollContainer} />
             </div>
           ) : selectedFile && isHtml && htmlViewMode === 'preview' ? (
-            isHtmlAssetAuthLoading ? (
-              <div className="flex h-full items-center justify-center text-muted-foreground typography-ui-label">
-                {t('common.loading')}
-              </div>
-            ) : (
-            <div className="h-full overflow-hidden">
-              <iframe
-                key={`${selectedFilePath}:${htmlPreviewNonce}:${htmlDocumentRevision}`}
-                src={!htmlPreviewUsesInlineDocument && htmlAssetAuthReadyKey === htmlAssetAuthKey ? (() => {
-                  const encoded = selectedFile.path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
-                  return directFileResource(`/api/fs/serve${encoded.startsWith('/') ? encoded : `/${encoded}`}`).url;
-                })() : undefined}
-                srcDoc={htmlPreviewUsesInlineDocument ? (() => {
-                  if (!runtime.isVSCode) return fileContent;
-                  const basePath = selectedFile.path.substring(0, selectedFile.path.lastIndexOf('/') + 1);
-                  if (!basePath) return fileContent;
-                  return fileContent.replace(/<head([^>]*)>/i, `<head$1><base href="${basePath}">`);
-                })() : undefined}
-                className="w-full h-full border-none"
-                sandbox="allow-scripts allow-same-origin allow-forms"
-                title={t('filesView.editor.htmlPreviewTitle')}
-              />
-            </div>
-            )
+            <ProjectFilePreview path={selectedFile.path} directory={projectScope?.location.directory ?? root ?? ''}
+              entry={projectScope} revision={htmlDocumentRevision} />
           ) : selectedFile && canUseShikiFileView && textViewMode === 'view' ? (
             renderShikiFileView(selectedFile, draftContent)
           ) : (
@@ -4418,29 +4549,39 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
           ) : isSelectedPdf ? (
             renderPdfPreview(selectedFile)
           ) : isMarkdown && getMdViewMode() === 'preview' ? (
-            <div className="h-full overflow-auto p-4">
-              {fileContent.length > 500 * 1024 && (
-                  <div className="mb-3 rounded-md border border-status-warning/20 bg-status-warning/10 px-3 py-2 text-sm text-status-warning">
-                    {t('filesView.warning.largeFilePreviewLimited', { sizeKb: Math.round(fileContent.length / 1024) })}
-                  </div>
-                )}
-              <ErrorBoundary
-                fallback={
-                  <div className="rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2">
-                    <div className="mb-1 font-medium text-destructive">{t('filesView.error.previewUnavailable')}</div>
-                    <div className="text-sm text-muted-foreground">
-                      {t('filesView.error.switchToEditMode')}
-                    </div>
-                  </div>
-                }
+            <div className="relative h-full">
+              <div
+                ref={setFullscreenMarkdownScrollContainer}
+                className="relative h-full overflow-auto p-4"
+                data-speech-identity={`file:${selectedFile.path}`}
+                data-speech-content="true"
               >
-                <SimpleMarkdownRenderer
-                  content={fileContent}
-                  className="typography-markdown-body"
-                  stripFrontmatter
-                  enableFileReferences={false}
-                />
-              </ErrorBoundary>
+                {fileContent.length > 500 * 1024 && (
+                    <div className="mb-3 rounded-md border border-status-warning/20 bg-status-warning/10 px-3 py-2 text-sm text-status-warning">
+                      {t('filesView.warning.largeFilePreviewLimited', { sizeKb: Math.round(fileContent.length / 1024) })}
+                    </div>
+                  )}
+                <ErrorBoundary
+                  fallback={
+                    <div className="rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2">
+                      <div className="mb-1 font-medium text-destructive">{t('filesView.error.previewUnavailable')}</div>
+                      <div className="text-sm text-muted-foreground">
+                        {t('filesView.error.switchToEditMode')}
+                      </div>
+                    </div>
+                  }
+                >
+                  <SimpleMarkdownRenderer
+                    content={fileContent}
+                    className="typography-markdown-body"
+                    baseDirectory={selectedMarkdownDirectory}
+                    onShowPopup={handleMarkdownPopup}
+                    stripFrontmatter
+                    enableFileReferences={false}
+                  />
+                </ErrorBoundary>
+              </div>
+              <SpeechFollowButton scrollContainer={fullscreenMarkdownScrollContainer} />
             </div>
           ) : canUseShikiFileView && textViewMode === 'view' ? (
             renderShikiFileView(selectedFile, draftContent)
@@ -4457,6 +4598,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
                 onViewReady={(view) => {
                   editorViewRef.current = view;
                   syncEditorSelection(view);
+                  setEditorViewReadyNonce((value) => value + 1);
                   window.requestAnimationFrame(() => {
                     nudgeEditorSelectionAboveKeyboard(view);
                   });
@@ -4467,6 +4609,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', isActive = 
                   }
                   setHasEditorSelection(false);
                   setEditorSelectionPosition(null);
+                  setEditorViewReadyNonce((value) => value + 1);
                 }}
               />
               </div>

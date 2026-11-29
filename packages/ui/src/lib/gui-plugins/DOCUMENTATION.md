@@ -82,7 +82,67 @@ React 只拥有空容器；插件可返回 iframe，也可自行渲染 DOM。无
 没有宿主标题、返回按钮、加载状态或重试按钮；渲染失败时复用文件/Eficy 的
 `FilePreviewError` 居中 SVG 与文字兜底，详细诊断仍在插件设置中，
 不会回退外部浏览器。`/plugins/$pluginId/$pageId` 只包含身份，不包含配置。
-全局页只用于桌面/Web 桌面布局和 VS Code；移动端契约 inactive、不挂载页面。
+桌面/Web 桌面布局和 VS Code 保留上述全局 placement。新版 Capacitor 通过
+Projects 顶部“应用”打开图标卡片列表，并在共享手机 Sheet 中挂载同一个页面。
+卡片只来自真实 `yuri.page` 注册；入口按已启用 GUI 插件显示，加载期间在 Sheet 内提示。多个插件相同页面 ID
+按完整 host key 区分；无图标或未知图标沿用 window 回退。其他 root header 不重复放入口。
+普通 hosted mobile 的全局页仍为 unsupported，`yuri.pages` 在网络未就绪时 inactive。
+
+### Capacitor 网络生命周期
+
+HTML、插件与 Electron Browser 的鉴权、ready 校验、心跳和通道清理由
+`../gui-network/channel.ts` 统一承载；`HtmlNetworkBoundary` 统一执行前等待、
+失败重试和先卸载内容再释放的生命周期。这里的移动端适配器仅保留原生桥、
+按需连接、退避与流控；Electron 的独立 partition/SOCKS 适配归桌面 shell。
+
+**增量原则：应用自身网络保持原路。** 启动、同步、发消息、扫码配对新设备等都不经过
+插件网关；`mobile-main.tsx` 不再预装代理。只有挂载中的插件视图（`GuiPluginMount` 的
+page/panel/settings）和内置 HTML 预览（特定后缀文件、`localhost` 链接 Sheet）通过
+`MobileHtmlNetworkBoundary` 持有 `acquireMobileHtmlNetwork` 租约，此时才走 Relay。
+
+目标是**可达性**：插件视图在手机上看到的网络与 Host 一致（Host 本机、Host 内网与公网
+均从 Host 发起）。它不是插件沙箱，也不承诺零旁路。
+
+网关按需存在：租约打开时 `prepare` 绑定 loopback SOCKS 监听，`start` 把 WebView 代理指向它；
+`stop`（最后一个 owner 释放）恢复原代理配置并关闭监听，没有插件视图时不占用 socket。插件加载、CJS 求值和 setup 走原路，
+不等待租约；setup 期间的插件请求同样走原路。插件 Relay 通道在第一条插件 TCP 连接时才
+建立，空闲 60 秒后关闭。内置 HTML 需要握手返回的 Host HTTP origin，所以显式
+`connect()`，失败时显示重试；插件视图只路由出口，不等待握手。缺少新版原生桥、
+iOS 17+ 代理能力或已配对 Relay 时，对应视图显示错误与重试，不影响应用其他功能。
+
+**租约期间 Yuri 自身连接也不进入插件出口。** `start` 携带 `direct` 目标：当前 Relay
+服务器、当前 runtime 地址和已保存的 LAN 候选。这些主机在 WebView 代理层排除
+（iOS `excludedDomains`、Android `addBypassRule`），网关内再按 host:port 兜底直连。
+
+插件通道断开只关闭在途插件连接并通知 owner，不 dispose 插件、不结束租约；下一条连接以
+指数退避（1s 起、30s 封顶）重连，成功后清零。视图先移除内容再释放，最后一个 owner
+才结束插件出口。iOS 挂起会作废 loopback 监听，Android accept 循环异常也会结束监听；
+两端都会重新绑定，并把仍在租约中的代理指向新端口，回到前台不需要重启应用。
+并发 acquire 等待上次 release，旧 generation 的回调丢弃；打开失败的租约不被后续 owner
+共享。页面被权威移除会关闭，所属插件失败则保留错误页；其他插件的失败不阻碍关闭已移除页面。
+
+Projects 的「应用」入口在权威 inventory 有已启用 GUI 插件时立即显示，不等插件加载；
+点开后在 Sheet 内显示加载、失败重试或暂无应用。卡片仍只来自真实 `yuri.page` 注册。
+
+`mobile-network-wire.ts` 将**同一配对 Relay 的独立连接**交给原生 URLSession /
+OkHttp；加密仍由既有 TS tunnel client 完成。插件的 HTTP(S)/WS(S) 路径为
+loopback SOCKS → 插件 Relay 通道 → Host TCP 出口；Yuri 自身目标按上文直连。
+Android 流 ID 按 `Integer`/`Long` 两种 JSON 数字读取（Capacitor `getLong` 不接受
+`Integer`，曾导致打开确认被拒、约 23 秒一轮重试）。
+32 流、16 KiB 分块和 128 KiB/流 credit 限制在途字节，写入完成后才归还 credit。
+
+当前复用主 WebView：iOS 同 website data store、Android 同进程的其他 WebView
+请求也会受代理影响。iOS 26.5 模拟器的冷/预热 `localhost` 均通过，包括租约
+释放后的联网恢复；`127.0.0.1` 和 `[::1]` 四个用例仍旁路。创建前配置不可达代理的
+全新 nonpersistent WebView 也复现回环 IP 直连；真机行为未验证。
+网络握手 ready 不代表所有浏览器请求已经切到代理。
+内置 loopback 链接经 Host preview proxy 改写后的三个预热原生用例已通过；它只覆盖
+该入口，不能外推为任意插件直接访问 IP 也已修复。共享 HTML owner 和 URL 续期见
+`../preview/DOCUMENTATION.md`。
+尚未实现独立插件 WebView/Android 进程；WebRTC/UDP、原生
+联网、外部浏览器和代理安装前的连接不在强制覆盖范围。因此这不是“所有协议零旁路”
+的完成证明。真实 iOS 网络探针与完整边界见
+`packages/web/server/lib/gui-network/DOCUMENTATION.md`。
 
 options 只在所属插件 context 的内存中，不进入页面 snapshot/URL/持久缓存。
 同文档第三方 JS 不是安全沙箱；iframe 的认证、来源校验和跨域策略由插件拥有，
@@ -92,7 +152,7 @@ options 只在所属插件 context 的内存中，不进入页面 snapshot/URL/�
 
 | 能力 | 首批边界 |
 | --- | --- |
-| Command | 命令面板与插件管理页执行；hidden 命令可通过 `ctx.commands.run` 调用。首批不注册快捷键或 slash autocomplete |
+| Command | 命令面板、插件管理页与窗口快捷键执行；hidden 命令保留快捷键与 `ctx.commands.run`。slash autocomplete 暂不支持 |
 | TitlebarItem | 全局窗口入口，不依赖当前会话；支持响应式 label/title/icon/busy/pressed、点击与仅展示状态 |
 | LinkHandler | 匹配、存在性与打开；交给会话文件/layout 管理 |
 | Panel | `list/render`、标签与 session side/mobile 面板；保持 session/tab getter 响应性 |
@@ -106,9 +166,45 @@ options 只在所属插件 context 的内存中，不进入页面 snapshot/URL/�
 | RPC | 通过当前连接服务的官方 client 调用服务端插件契约 |
 | toast | 官方 `ctx.toast.show`，当前客户端的全局提示；支持纯文本、default/success/error/loading、duration/persistent 和 dismiss，icon/actions 明确 unsupported |
 
+### 命令快捷键
+
+官方 `Command.bind` 是默认绑定；`mod` 在 macOS Electron 对应 Command，其他平台
+对应 Ctrl，继续复用共享 matcher 的浏览器差异。Yuri 在同一 Command 对象上提供
+可选有限数值 `priority`，类型为 `Gui.Command & { priority?: number }`，不修改 SDK、
+不要求另一份命令注册。缺省为 0，可为负数；内置默认动作同为 0。
+
+- 用户在快捷键设置中显式保存的绑定优先于所有开发者 priority。其次 priority 大者
+  优先；同分内置默认动作优先；插件同分按稳定命令身份排序，不依赖 bundle 到达顺序。
+  插件可用正数覆盖内置默认动作，但不能绕过文本编辑器已消费事件、IME、终端、
+  已开始的 leader chord 或 Escape 中断等既有交互所有权。
+  Electron 的 Cmd+Q 双按退出保护仍由 shell 保留，不能被插件 priority 覆盖。
+- `hidden` 仅隐藏命令面板条目，不禁用键位。无 `bind` 的命令也可由用户分配。
+  `enabled:false`、失败、撤销、卸载、revision 替换和切 runtime 撤销旧命令；
+  执行时重新按 plugin/local command ID 检查当前实例，不调用快照里的过期闭包。
+- 保留官方 `scope` 焦点 CSS selector 与 `editable:true`。无 Ctrl/Command/Alt 的
+  绑定默认让位于输入框；显式 editable 才可接管。非法 selector/priority 失败只归所属插件。
+  `run()` 同步返回 false 放行按键；Promise 视为已接受，异步失败沿用插件失败路径。
+  按住按键不会重复执行命令。普通 DOM 按钮/输入框可先消费事件。
+- `getCommandShortcuts()` 发布独立不可变元数据，含 hidden、不含 disabled；无关 session
+  变动保留引用。React 只订阅 host 身份和这个稳定快照，按键路径只查预编译 key bucket。
+  bucket 包含实际修饰键，因此输入普通 `p` 不扫描绑定到 `mod+p` 的命令。
+  无可用插件命令时不编译命令表；无原生绑定时不安装额外焦点监听、不发送菜单 claim。
+  原生未声明绑定的窗口按键也不解析、不调用菜单 API；解绑后恢复同一空闲路径。
+  原有 palette snapshot、静默预加载与命令错误归属不变，不因快捷键触发额外下载或轮询。
+- 持久化设置键为 `gui-plugin:` + `JSON.stringify([pluginId, localCommandId])`，
+  不与内置动作混名，也不受 ID 中句点/冒号影响；使用已有 shortcutOverrides。
+  设置页可覆盖、解除绑定、恢复默认，确认覆盖时清理全部冲突动作及其默认 aliases。
+- Web、Electron、VS Code、hosted/Capacitor mobile 的真实 DOM 硬件键盘事件共用此分发；
+  浏览器/编辑器/OS 在送达页面前保留的按键不能被插件保证覆盖。原生 iOS 输入控件、
+  跨域 iframe、Electron webview 与操作系统全局快捷键不在窗口 DOM 分发范围。
+  Electron 原生菜单让位由 shell 的按窗口窄桥实现，需要新版安装包；不是原生插件 main 权限。
+  `ctx.keybinds` 和 slash autocomplete 仍不在本次支持范围。
+
 本地 Electron 支持 `main`、`ctx.main(Ipc)`、`ctx.use(Ipc)`、schema 编解码、每窗口 state/events、调用取消及 `os` 限制；其他运行时仍拒绝 native IPC、main-only 和带 `os` 限制的定义。未支持 `WebContentsView`/embeds、server sources、slots、原生菜单及其他未实现 Host API。访问未支持能力必须产生可见错误，不能用空对象或成功 no-op 冒充支持。
 
 `TitlebarItem` 通过 snapshot 的 `titlebarItems` 交给 React 叶子入口，不挂载 Solid 视图，不主动请求加载，也不增加网络/轮询。注册顺序保持不变，内部 key 按插件 ID 与 item ID 元组编码，避免跨插件同名或含冒号 ID 的碰撞。`runTitlebarItem` 在点击时读取最新贡献并检查 busy 与插件生命周期；撤销、失败、替换、停用和切 runtime 清除旧入口。无会话时仍可运行；无 `run` 时仅展示状态。locale 和 Solid accessor/getter 更新字段，不因普通会话切换重跑注册 accessor。
+
+Yuri 在同一个 `TitlebarItem.icon` 字符串上扩展原始 SVG、SVG Data URI（百分号编码/Base64）及 PNG/JPEG/GIF/WebP/AVIF/ICO Base64 Data URI，内置名称和别名保持兼容；不新增 Registry 或资源引用。`titlebar-icon.ts` 在发布 snapshot 前统一规范化，输入最多 2 MiB 字符，SVG 复用 `validateGuiSvg` 的 16 KiB UTF-8 静态校验；图片非法只清除该 icon，不使插件或其他贡献失败。React 用 `img` 渲染自包含图片，加载失败保留入口文字，变更图片字符串可重试。外部 URL、本地路径和裸 Base64 不作为图片加载；所有共享 UI 运行时使用同一逻辑，无网络和原生权限变化。上游 SDK 仍是 `IconName`，该图片字符串能力仅属于 Yuri；内置 skill 说明窄字段类型断言与可移植性边界。
 
 入口不扩大权限：本地 Electron 插件复用既有 main/IPC lease，Web、VS Code、hosted/Capacitor mobile 和远程窗口仅支持窗口动作；调用 native IPC 仍明确 unsupported。需要本机配置或 Electron shell 的插件应自行处理拒绝，不能由宿主推测 URL 或绕过 native gate。
 
@@ -189,6 +285,14 @@ React 将撤销/恢复合并成一次提交时留下已经清空的旧容器。
 每次 mount 的 session/directory 来自显示该列的调用者，与窗口主会话分离；
 project/worktree 使用内置行相同的归属解析。props 包含只读的 session、directory、
 runtimeId、project、worktree、git、placement、active、signal。
+Remote Project 仍使用当前窗口 inventory 的 GUI 代码、options 与插件 context，
+不加载远端 GUI、不改变 `ctx.sessions.current()`、`ctx.client` 或 screen/file。
+调用者额外传入捕获的 Host scope；远端 `runtimeId`、session.key 与 server.id
+包含 Hub/Host/Location/授权 scope revision，session.id 与 directory 保留原值，
+session.location 携带 Hub/Host 及已知 instanceId。授权 scope 替换即撤销旧挂载，
+同名会话/目录不能串用。远端引用的 server.client 明确 unsupported，不拿 Hub
+client 冒充远端 client；需要 Runmark 等独立服务数据的 widget 使用自身 options
+和注入的 session.id。此插槽仅提供只读远端身份与摘要，不新增远端 SDK/文件通道或 native 权限。
 Git 未知和缺失行数为 null，非仓库为独立状态；共享 Git store 没有向插槽提供
 refresh error，失败后保留最后快照，ready 不代表本次刷新成功。
 作用域变化、隐藏、撤销、插件停用/失败/替换及 host 销毁先终止 mount signal，

@@ -36,7 +36,7 @@ export function NativeSelect(props: NativeSelectProps) {
     }
   });
   return <View class={props.class} style={props.style}>
-    <View testID={props.testID} role="combobox" disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? undefined}
+    <View testID={props.testID} role="combobox" disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? undefined} focusStyle={props.focusStyle}
       onFocus={() => focused.set(true)} onBlur={() => focused.set(false)}
       onPress={() => { if (!props.disabled) changeOpen(!opened(), 'triggerPress'); }}>
       {props.trigger}

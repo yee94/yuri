@@ -123,6 +123,13 @@ const createCodeLineNumbers = (pre: HTMLPreElement): HTMLDivElement => {
   gutter.setAttribute('aria-hidden', 'true');
   gutter.className = 'min-w-8 shrink-0 select-none border-r border-border/50 pr-3 text-right font-mono text-[13px] text-muted-foreground/45';
 
+  // A newly inserted gutter participates in flex sizing before the two-frame
+  // wrap measurement. Its default 13px font must not stretch a 12px code body.
+  const codeStyle = window.getComputedStyle(pre.querySelector('code') ?? pre);
+  gutter.style.fontFamily = codeStyle.fontFamily;
+  gutter.style.fontSize = codeStyle.fontSize;
+  gutter.style.lineHeight = `${Number.parseFloat(codeStyle.lineHeight) || 20}px`;
+
   const text = pre.textContent ?? '';
   const lineCount = Math.max(1, text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length);
   for (let index = 1; index <= lineCount; index += 1) {
@@ -524,7 +531,7 @@ const decorateLinks = (root: HTMLElement, ctx: DecorateContext): void => {
     if (faviconUrl) {
       const favWrap = document.createElement('span');
       favWrap.className =
-        'mr-1 inline-flex size-[18px] items-center justify-center rounded border border-[var(--border)] bg-[var(--interactive-hover)] align-middle';
+        'mr-1 inline-flex size-[0.85em] items-center justify-center rounded border border-[var(--border)] bg-[var(--interactive-hover)] align-middle';
       const img = document.createElement('img');
       img.setAttribute('data-md-link-favicon', 'true');
       img.src = faviconUrl;
@@ -532,7 +539,7 @@ const decorateLinks = (root: HTMLElement, ctx: DecorateContext): void => {
       img.setAttribute('aria-hidden', 'true');
       img.loading = 'lazy';
       img.decoding = 'async';
-      img.className = 'size-3.5 rounded-sm';
+      img.className = 'size-[0.65em] rounded-sm';
       img.addEventListener('error', () => favWrap.remove(), { once: true });
       favWrap.appendChild(img);
       anchor.parentNode?.insertBefore(favWrap, anchor);
@@ -628,10 +635,6 @@ export const clearMarkdownImagePlaceholder = (image: HTMLImageElement): void => 
 };
 
 export const decorateMarkdownImages = (root: HTMLElement, ctx: DecorateContext): void => {
-  if (!ctx.imagePreviewEnabled) {
-    return;
-  }
-
   const images = root.querySelectorAll<HTMLImageElement>(MARKDOWN_IMAGE_SELECTOR);
   for (const image of Array.from(images)) {
     const source = image.getAttribute('data-md-image-source') ?? image.getAttribute('src') ?? '';
@@ -639,15 +642,25 @@ export const decorateMarkdownImages = (root: HTMLElement, ctx: DecorateContext):
     // Only host/runtime file paths need placeholders + streamed display URLs.
     // Browser-native http(s)/data/blob sources keep the direct img path.
     if (!needsRuntimeImageStream(resolved)) {
+      if (!ctx.imagePreviewEnabled) {
+        continue;
+      }
       image.setAttribute('data-md-image-source', source);
       ensureMarkdownImagePresentation(image);
       image.setAttribute('data-md-image-state', image.complete && image.naturalWidth > 0 ? 'loaded' : 'loading');
       continue;
     }
 
-    image.classList.add(...MARKDOWN_IMAGE_CLASS, ...MARKDOWN_IMAGE_INTERACTIVE_CLASS);
-    image.setAttribute('role', 'button');
-    image.setAttribute('tabindex', '0');
+    image.classList.add(...MARKDOWN_IMAGE_CLASS);
+    if (ctx.imagePreviewEnabled) {
+      image.classList.add(...MARKDOWN_IMAGE_INTERACTIVE_CLASS);
+      image.setAttribute('role', 'button');
+      image.setAttribute('tabindex', '0');
+    } else {
+      image.classList.remove(...MARKDOWN_IMAGE_INTERACTIVE_CLASS);
+      image.removeAttribute('role');
+      image.removeAttribute('tabindex');
+    }
     image.setAttribute('data-md-image-source', source);
     ensureMarkdownImagePresentation(image);
     setMarkdownImagePlaceholder(image);

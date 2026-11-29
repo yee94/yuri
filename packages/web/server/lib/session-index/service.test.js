@@ -11,14 +11,18 @@ import { registerSessionIndexRoutes } from './routes.js';
 
 const tempDirectories = [];
 
-const createService = (runtimeRef) => {
+const createService = (runtimeRef, options = {}) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-session-index-'));
   tempDirectories.push(directory);
   return createSessionIndexService({
     dbPath: path.join(directory, 'session-index.sqlite'),
     getRuntimeConfig: () => ({ apiBaseUrl: runtimeRef.value }),
+    now: () => 0,
+    ...options,
   });
 };
+
+const DAY = 24 * 60 * 60 * 1000;
 
 const session = (id, updated, directory = '/repo') => ({
   id,
@@ -471,7 +475,8 @@ describe('Electron session index', () => {
 
     service.replaceDirectory({
       directory: '/repo',
-      sessions: [assistantSession, scheduledSession, smallModelSession, llmSession, ordinary],
+      sessions: [assistantSession, scheduledSession, smallModelSession, llmSession,
+        { ...session('ses_cli_worker', 95), metadata: { yuri: { worker: { parentSessionID: 'root' } } } }, ordinary],
       cursor: null,
       hasMore: false,
     });
@@ -481,6 +486,7 @@ describe('Electron session index', () => {
     service.upsert(scheduledSession);
     service.upsert(smallModelSession);
     service.upsert(llmSession);
+    service.upsert({ ...session('ses_cli_worker', 95), metadata: { yuri: { worker: { parentSessionID: 'root' } } } });
     expect(service.snapshot().directories[0].sessions.map((item) => item.id)).toEqual(['ses_ordinary']);
     service.close();
   });
@@ -768,6 +774,126 @@ describe('Electron session index', () => {
     service.close();
   });
 
+  describe('settle projection', () => {
+    const setup = () => {
+      const clock = { value: 1000 * DAY };
+      const service = createService({ value: 'http://runtime-a.test' }, { now: () => clock.value });
+      return { clock, service };
+    };
+    const settledOf = (service, id) => service.snapshot().directories
+      .flatMap((directory) => directory.sessions).find((item) => item.id === id)?.time.settled;
+
+    it('settles sessions older than the baseline and keeps later ones active until the cooldown', () => {
+      const { clock, service } = setup();
+      service.replaceDirectory({ directory: '/repo', sessions: [session('old', clock.value - DAY)], cursor: null, hasMore: false });
+      expect(settledOf(service, 'old')).toBe(clock.value);
+
+      clock.value += DAY;
+      service.upsert(session('fresh', clock.value));
+      expect(settledOf(service, 'fresh')).toBeUndefined();
+
+      clock.value += 6 * DAY;
+      expect(settledOf(service, 'fresh')).toBeUndefined();
+      clock.value += DAY;
+      expect(settledOf(service, 'fresh')).toBe(clock.value);
+      service.close();
+    });
+
+    it('brings an old session back to active when it gets new activity', () => {
+      const { clock, service } = setup();
+      service.replaceDirectory({ directory: '/repo', sessions: [session('old', clock.value - DAY)], cursor: null, hasMore: false });
+      expect(settledOf(service, 'old')).toBeDefined();
+      clock.value += DAY;
+      service.touchActivity('old', clock.value);
+      expect(settledOf(service, 'old')).toBeUndefined();
+      service.close();
+    });
+
+    it('honors manual settle and un-settle, and clears them on user activity', () => {
+      const { clock, service } = setup();
+      service.replaceDirectory({ directory: '/repo', sessions: [session('a', clock.value + 10)], cursor: null, hasMore: false });
+      expect(settledOf(service, 'a')).toBeUndefined();
+
+      expect(service.setSettled('a')).toBe(true);
+      expect(settledOf(service, 'a')).toBe(clock.value);
+
+      clock.value += 30 * DAY;
+      expect(service.clearSettled('a')).toBe(true);
+      expect(settledOf(service, 'a')).toBeUndefined();
+      clock.value += 30 * DAY;
+      expect(settledOf(service, 'a')).toBeUndefined();
+
+      expect(service.clearSettleOverride('a')).toBe(true);
+      expect(settledOf(service, 'a')).toBeDefined();
+      expect(service.clearSettleOverride('a')).toBe(false);
+      service.close();
+    });
+
+    it('clamps the configured cooldown to 1..90 days', () => {
+      const clock = { value: 1000 * DAY };
+      let days = 0;
+      const service = createService({ value: 'http://runtime-a.test' }, { now: () => clock.value, getSettleAfterDays: () => days });
+      service.replaceDirectory({ directory: '/repo', sessions: [session('a', clock.value + 1)], cursor: null, hasMore: false });
+      clock.value += 2 * DAY;
+      expect(settledOf(service, 'a')).toBeDefined();
+      days = 1000;
+      expect(settledOf(service, 'a')).toBeUndefined();
+      clock.value += 90 * DAY;
+      expect(settledOf(service, 'a')).toBeDefined();
+      service.close();
+    });
+
+    it('never archives, unpins or fabricates archive state, and survives newest-20 eviction', () => {
+      const { clock, service } = setup();
+      service.replaceDirectory({ directory: '/repo', sessions: [session('a', clock.value + 1)], cursor: null, hasMore: false });
+      service.setPinned('a', 5);
+      service.setSettled('a');
+      const row = service.snapshot().directories[0].sessions[0];
+      expect(row.time).toMatchObject({ pinned: 5, settled: clock.value });
+      expect(row.time.archived).toBeUndefined();
+
+      const newer = Array.from({ length: 20 }, (_, index) => session(`n${index}`, clock.value + 100 - index));
+      service.replaceDirectory({ directory: '/repo', sessions: newer, cursor: null, hasMore: true, now: 3000 });
+      expect(service.snapshot().directories[0].sessions.some((item) => item.id === 'a')).toBe(false);
+      expect(service.snapshot().pinnedSessionIds).toEqual(['a']);
+      service.upsert(session('a', clock.value + 2000));
+      const restored = service.snapshot().directories[0].sessions.find((item) => item.id === 'a');
+      expect(restored?.time.settled).toBe(clock.value);
+      service.close();
+    });
+
+    it('drops the override when the session is removed', () => {
+      const { clock, service } = setup();
+      service.replaceDirectory({ directory: '/repo', sessions: [session('a', clock.value + 1)], cursor: null, hasMore: false });
+      service.setSettled('a');
+      service.remove('a');
+      service.upsert(session('a', clock.value + 5));
+      expect(settledOf(service, 'a')).toBeUndefined();
+      service.close();
+    });
+
+    it('keeps the baseline across reopen so old sessions do not reset', () => {
+      const clock = { value: 1000 * DAY };
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-session-index-'));
+      tempDirectories.push(directory);
+      const open = () => createSessionIndexService({
+        dbPath: path.join(directory, 'session-index.sqlite'),
+        getRuntimeConfig: () => ({ apiBaseUrl: 'http://runtime-a.test' }),
+        now: () => clock.value,
+      });
+      const first = open();
+      first.replaceDirectory({ directory: '/repo', sessions: [session('a', clock.value - 1)], cursor: null, hasMore: false });
+      first.snapshot();
+      first.close();
+      clock.value += DAY;
+      const second = open();
+      second.upsert(session('b', clock.value));
+      expect(settledOf(second, 'a')).toBe(1000 * DAY);
+      expect(settledOf(second, 'b')).toBeUndefined();
+      second.close();
+    });
+  });
+
   it('rescues pinned_at across replaceDirectory rebuilds', () => {
     const runtimeRef = { value: 'http://runtime-a.test' };
     const service = createService(runtimeRef);
@@ -891,6 +1017,98 @@ describe('Electron session index', () => {
 
     expect(service.clearPinned('ses_old')).toBe(true);
     expect(service.snapshot().pinnedSessionIds ?? []).toEqual([]);
+    service.close();
+  });
+
+  it('persists metadata.yuri.worktree across refreshes and projects it in snapshot and lookup', () => {
+    const runtimeRef = { value: 'http://runtime-a.test' };
+    const service = createService(runtimeRef);
+    const worktree = {
+      projectId: 'proj-web',
+      projectDirectory: '/monorepo/packages/web',
+      worktreeRoot: '/worktrees/feat-sidebar',
+      path: '/worktrees/feat-sidebar/packages/web',
+      branch: 'feat/flat-sidebar',
+      name: 'feat-sidebar',
+      relativePath: 'packages/web',
+    };
+
+    expect(service.upsert({
+      id: 'ses_wt',
+      directory: '/worktrees/feat-sidebar/packages/web',
+      title: 'Worktree session',
+      time: { created: 100, updated: 200 },
+      metadata: { yuri: { worktree } },
+    })).toBe(true);
+
+    // Subsequent light refresh without metadata.yuri.worktree must preserve stored worktree binding.
+    service.replaceDirectory({
+      directory: '/worktrees/feat-sidebar/packages/web',
+      sessions: [{ id: 'ses_wt', title: 'Worktree session updated', time: { created: 100, updated: 300 } }],
+      cursor: null,
+      hasMore: false,
+      now: 1000,
+    });
+
+    const snap = service.snapshot();
+    const indexedSession = snap.directories[0].sessions[0];
+    expect(indexedSession.metadata?.yuri?.worktree).toEqual(worktree);
+
+    const hit = service.findBySessionId('ses_wt');
+    expect(hit?.metadata?.yuri?.worktree).toEqual(worktree);
+    service.close();
+  });
+
+  it('persists metadata.yuri.workspaceId across light directory refreshes and findBySessionId', () => {
+    const runtimeRef = { value: 'http://runtime-ws.test' };
+    const service = createService(runtimeRef);
+
+    expect(service.upsert({
+      id: 'ses_ws',
+      directory: '/code/yuri',
+      title: 'Workspace session',
+      time: { created: 100, updated: 200 },
+      metadata: { yuri: { workspaceId: 'ws_combo' } },
+    })).toBe(true);
+
+    service.replaceDirectory({
+      directory: '/code/yuri',
+      sessions: [{ id: 'ses_ws', title: 'Workspace session updated', time: { created: 100, updated: 300 } }],
+      cursor: null,
+      hasMore: false,
+      now: 1000,
+    });
+
+    const snap = service.snapshot();
+    expect(snap.directories[0].sessions[0].metadata?.yuri?.workspaceId).toBe('ws_combo');
+    expect(service.findBySessionId('ses_ws')?.metadata?.yuri?.workspaceId).toBe('ws_combo');
+    service.close();
+  });
+
+  it('keeps the OpenCode projectID across refreshes and moves, and backfills it for indexed rows', () => {
+    const runtimeRef = { value: 'http://runtime-project.test' };
+    const service = createService(runtimeRef);
+
+    service.upsert({ id: 'ses_p', projectID: 'oc_tap', directory: '/code/tap', title: 'P', time: { created: 100, updated: 200 } });
+    service.replaceDirectory({
+      directory: '/code/tap',
+      sessions: [{ id: 'ses_p', title: 'P2', time: { created: 100, updated: 300 } }],
+      cursor: null, hasMore: false, now: 1000,
+    });
+    expect(service.snapshot().directories[0].sessions[0].projectID).toBe('oc_tap');
+
+    service.move('ses_p', '/wt/feature', 400, undefined, 'oc_tap');
+    const moved = service.snapshot().directories.find((entry) => entry.directory === '/wt/feature');
+    expect(moved?.sessions[0]).toMatchObject({ id: 'ses_p', projectID: 'oc_tap' });
+    expect(service.findBySessionId('ses_p')?.projectID).toBe('oc_tap');
+
+    service.upsert({ id: 'ses_legacy', directory: '/code/tap', title: 'Legacy', time: { created: 100, updated: 200 } });
+    expect(service.commitHistoryPage({
+      sessions: [{ id: 'ses_legacy', projectID: 'oc_tap', directory: '/code/tap', title: 'Legacy', time: { created: 100, updated: 200 } }],
+      progress: { done: true },
+      expectedRuntimeKey: service.getRuntimeKey(),
+    })).toBe(true);
+    expect(service.findBySessionId('ses_legacy')?.projectID).toBe('oc_tap');
     service.close();
   });
 });

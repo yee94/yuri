@@ -336,17 +336,7 @@ const projectsNavigation: ProjectsNavigation = {
   onNewSession: project => nav.push({ kind: 'new-session', project }),
   onWorktreeCreated: (project, directory) => nav.push({ kind: 'new-session', project, directory }),
   onScanQr: () => {
-    const generation = epoch();
-    void run(async () => {
-      try {
-        const scanned = await native<string>('camera.scan');
-        if (generation !== epoch() || !scanned) return;
-        const parsed = parseDirectOrPairingScan(scanned);
-        nav.push({ kind: 'connect', link: parsed.kind === 'pairing' ? parsed.link : scanned });
-      } catch (failure) {
-        if (!isCameraScanCancelled(failure)) throw failure;
-      }
-    });
+    void scanWelcomeConnection({ fromConnectedHome: true });
   },
   onSwitchInstance: id => { if (id) void run(() => switchConnection(id)); else nav.push({ kind: 'settings', route: { page: 'instances' } }); },
 };
@@ -387,17 +377,17 @@ function Hint(props: { value: string }) {
   return <Text class="text-sm text-muted-foreground py-4">{props.value}</Text>;
 }
 
-function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
-  const link = signal(props.link || ""),
-    url = signal(props.edit?.url || ""),
+function ReauthorizeConnection(props: { edit: ConnectionEditorMutation }) {
+  const link = signal(""),
+    url = signal(props.edit.url),
     password = signal(""),
     credential = signal(""),
-    label = signal(props.edit?.label || ""),
+    label = signal(props.edit.label),
     pending = signal(false),
     scanning = signal(false),
     error = signal(""),
     pasteError = signal("");
-  const advanced = signal(!!props.edit?.url);
+  const advanced = signal(!!props.edit.url);
   async function pasteLink() {
     if (pending() || scanning()) return;
     error.set("");
@@ -414,14 +404,21 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
   }
   async function scanQr() {
     if (pending() || scanning()) return;
+    const source = nav.routes().at(-1);
+    const generation = epoch();
     scanning.set(true);
     error.set("");
     pasteError.set("");
     try {
       const raw = await native<string>("camera.scan");
+      if (nav.routes().at(-1) !== source || generation !== epoch() || !raw) return;
       const parsed = parseDirectOrPairingScan(raw);
-      if (parsed.kind === "pairing") link.set(parsed.link);
-      else if (parsed.kind === "url") { advanced.set(true); url.set(parsed.url); }
+      if (parsed.kind === "pairing") await connect({ pairingLink: parsed.link, url: "" });
+      else if (parsed.kind === "url") {
+        advanced.set(true);
+        url.set(parsed.url);
+        await connect({ pairingLink: "", url: parsed.url });
+      }
       else error.set(t("mobile.connect.scan.invalid"));
     } catch (failure) {
       if (!isCameraScanCancelled(failure)) error.set(t(connectErrorKey(failure)));
@@ -429,29 +426,30 @@ function Connect(props: { link?: string; edit?: ConnectionEditorMutation }) {
       scanning.set(false);
     }
   }
-  async function connect() {
-    if (pending() || scanning()) return;
+  async function connect(scanned?: { pairingLink: string; url: string }) {
+    if (pending() || (scanning() && !scanned)) return;
     error.set("");
     pasteError.set("");
     pending.set(true);
     try {
       const snapshot = await native<ConnectionEditorSnapshot>("connection.connect", {
-        ...(props.edit ? { id: props.edit.id, version: props.edit.version } : {}),
-        pairingLink: link(),
-        url: url(),
-        password: password(),
-        token: credential(),
+        id: props.edit.id,
+        version: props.edit.version,
+        pairingLink: scanned?.pairingLink ?? link(),
+        url: scanned?.url ?? url(),
+        password: scanned ? "" : password(),
+        token: scanned ? "" : credential(),
         label: label(),
       });
       snapshot.connections = connectionSnapshotFrom(snapshot).connections;
       link.set("");
       password.set("");
       credential.set("");
-      if (!props.edit || snapshot.runtimeInvalidated === true) {
+      if (snapshot.runtimeInvalidated === true) {
         await loadConnections({ forceReconnect: true });
         await refresh();
       } else app.connections.set(snapshot.connections);
-      if (props.edit && snapshot.runtimeInvalidated !== true) nav.pop(2); else nav.popToRoot();
+      if (snapshot.runtimeInvalidated !== true) nav.pop(2); else nav.popToRoot();
     } catch (failure) {
       error.set(t(connectErrorKey(failure)));
     } finally {
@@ -2105,6 +2103,7 @@ const RECOVERY_DELAY_MS = 8000;
 const welcomeController = createWelcomeUiController();
 const welcomeBusy = signal(false);
 const canScanQr = signal(false);
+let welcomeScanInFlight = false;
 const welcomeError = signal<string | null>(null);
 const pendingPasswordTarget = signal<{ id: string; url: string; label: string } | null>(null);
 const recoveryElapsed = signal(false);
@@ -2188,6 +2187,33 @@ async function connectDirectFromWelcome(target: { id?: string; url: string; labe
   }
 }
 
+async function scanWelcomeConnection(options?: { fromConnectedHome: boolean }) {
+  if (welcomeBusy() || welcomeScanInFlight || !canScanQr()) return;
+  const route = nav.routes().at(-1);
+  const generation = epoch();
+  const current = () => generation === epoch() && nav.routes().at(-1) === route;
+  welcomeScanInFlight = true;
+  welcomeError.set(null);
+  try {
+    const scanned = await native<string>("camera.scan");
+    if (!current() || !scanned) return;
+    const parsed = parseDirectOrPairingScan(scanned);
+    if (parsed.kind === 'pairing') await redeemFromWelcome(parsed.link);
+    else if (parsed.kind === 'url') await connectDirectFromWelcome({ url: parsed.url, label: parsed.url });
+    else welcomeError.set(t('mobile.connect.scan.invalid'));
+    if (options?.fromConnectedHome && current() && pendingPasswordTarget()) {
+      nav.push({ kind: 'connect' });
+    }
+  } catch (failure) {
+    if (current() && !isCameraScanCancelled(failure)) welcomeError.set(t(connectErrorKey(failure)));
+  } finally {
+    welcomeScanInFlight = false;
+    if (options?.fromConnectedHome && current() && welcomeError()) {
+      report(new Error(welcomeError()!));
+    }
+  }
+}
+
 const welcomeSharedProps: MobileConnectionWelcomeProps = {
   controller: welcomeController,
   canScanQr,
@@ -2204,23 +2230,7 @@ const welcomeSharedProps: MobileConnectionWelcomeProps = {
       void disconnectConnection().catch(() => {});
     }
   },
-  onScanQr: async () => {
-    try {
-      const scanned = await native<string>("camera.scan");
-      const parsed = parseDirectOrPairingScan(scanned);
-      if (parsed.kind === 'pairing') {
-        await redeemFromWelcome(parsed.link);
-      } else if (parsed.kind === 'url') {
-        await connectDirectFromWelcome({ url: parsed.url, label: parsed.url });
-      } else {
-        welcomeError.set(t('mobile.connect.scan.invalid'));
-      }
-    } catch (failure) {
-      if (!isCameraScanCancelled(failure)) {
-        welcomeError.set(t(connectErrorKey(failure)));
-      }
-    }
-  },
+  onScanQr: scanWelcomeConnection,
   onRedeemPairing: redeemFromWelcome,
   onConnectSaved: async saved => {
     if (welcomeBusy()) return;
@@ -2295,6 +2305,19 @@ const welcomeSharedProps: MobileConnectionWelcomeProps = {
     }
   },
 };
+
+function AddConnectionPage(props: { route: Extract<Route, { kind: 'connect' }> }) {
+  const controller = createWelcomeUiController();
+  if (props.route.link) {
+    controller.pairingLink.set(props.route.link);
+    controller.panel.set('more');
+  }
+  const visible = () => nav.routes().at(-1) === props.route;
+  cleanup(() => { pendingPasswordTarget.set(null); });
+  return <NavPage title={t('mobile.connect.welcome.title')} headerBackTitle="" class="flex-1 bg-background">
+    <MobileConnectionWelcome {...welcomeSharedProps} controller={controller} visible={visible} />
+  </NavPage>;
+}
 
 function Home() {
   const tabBarHeight = signal(0);
@@ -2568,7 +2591,9 @@ export function YuriNativeApp(props: { startupFeedback?: JSX.Element; startupFee
       <NavStack state={nav} class="flex-1">
         {(route) => {
           if (route.kind === "root") return <Home />;
-          if (route.kind === "connect") return <Connect link={route.link} edit={route.edit} />;
+          if (route.kind === "connect") return route.edit
+            ? <ReauthorizeConnection edit={route.edit} />
+            : <AddConnectionPage route={route} />;
           if (route.kind === 'connection-editor') return <ConnectionEditorPage route={route} />;
           if (route.kind === "project")
             return <ProjectDetail project={route.project} initialCreateWorktree={route.createWorktree} {...projectsNavigation} active={nav.routes().at(-1) === route} />;

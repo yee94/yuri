@@ -10,6 +10,7 @@ const harness = vi.hoisted(() => ({
   files: { readFile: vi.fn(), listDirectory: vi.fn(), statFile: vi.fn(), writeFile: vi.fn(), downloadFile: vi.fn() },
   runtime: { isDesktop: false, isVSCode: false },
   local: false,
+  machineLocal: false,
   pluginPreview: false,
   themeDark: false,
   openDesktopPath: vi.fn(),
@@ -18,12 +19,23 @@ const harness = vi.hoisted(() => ({
   t: (key: string) => key,
   resizeObservers: new Map<Element, ResizeObserverCallback>(),
   explorerRenders: 0,
+  filePreview: vi.fn(),
+  relay: false,
+  readRuntimeFile: vi.fn(),
 }));
+
+vi.mock('@/lib/relay/runtime-tunnel', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/relay/runtime-tunnel')>(),
+  isRelayModeActive: () => harness.relay,
+}));
+
+vi.mock('@/lib/preview/project-file-preview', () => ({ resolveProjectFilePreview: (...args: unknown[]) => harness.filePreview(...args) }));
 
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: harness.t }) }));
 vi.mock('@/lib/desktop', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/desktop')>(),
   isDesktopLocalOriginActive: () => harness.local,
+  isDesktopLocalMachineRuntime: async () => harness.local || harness.machineLocal,
   openDesktopPath: harness.openDesktopPath,
 }));
 vi.mock('@/components/gui-plugins/GuiFileLinkBridge', () => ({
@@ -37,6 +49,7 @@ vi.mock('@/lib/runtime-fetch', () => ({ runtimeFetch: vi.fn(async () => new Resp
 vi.mock('@/lib/runtime-file-resource', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/runtime-file-resource')>(),
   directFileResource: () => ({ url: 'about:blank' }),
+  readRuntimeFile: (...args: unknown[]) => harness.readRuntimeFile(...args),
 }));
 vi.mock('@/lib/runtime-auth', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/runtime-auth')>(),
@@ -48,7 +61,7 @@ vi.mock('@/stores/useOpenInAppsStore', () => ({
   useOpenInAppsStore: (selector: (state: unknown) => unknown) => selector({ availableApps: harness.empty, initialize: harness.noop }),
 }));
 vi.mock('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => harness }));
-vi.mock('@/hooks/useEffectiveDirectory', () => ({ useEffectiveDirectory: () => '/repo' }));
+vi.mock('@/hooks/useEffectiveDirectory', () => ({ useEffectiveDirectory: () => '/repo', useEffectiveLocationKey: () => '/repo', useEffectiveWorkspaceDirectories: () => ['/repo'] }));
 vi.mock('@/lib/device', () => ({ useDeviceInfo: () => ({ isMobile: false, isTablet: false, screenWidth: 1400 }) }));
 vi.mock('@/contexts/useThemeSystem', async () => {
   const { getDefaultTheme } = await import('@/lib/theme/themes');
@@ -60,11 +73,19 @@ vi.mock('@/contexts/useThemeSystem', async () => {
 vi.mock('@/lib/shiki/appThemeRegistry', () => ({ ensurePierreThemeRegistered: harness.noop, getResolvedShikiTheme: () => 'light' }));
 vi.mock('@/lib/codemirror/shikiHighlight', () => ({ shikiHighlightExtension: () => [] }));
 vi.mock('@/lib/codemirror/languageByExtension', () => ({ languageByExtension: () => [], loadLanguageByExtension: async () => [] }));
-vi.mock('@/stores/useGitStore', () => ({ useGitStatus: () => null, useGitStore: (selector: (state: unknown) => unknown) => selector({ ensureStatus: harness.noop }) }));
+vi.mock('@/stores/useGitStore', () => ({ useGitStatus: () => null, useGitStore: (selector: (state: unknown) => unknown) => selector({ directories: new Map(), ensureStatus: harness.noop }) }));
 vi.mock('@/components/views/GitView', () => ({ GitView: ({ isActive }: { isActive: boolean }) => <div data-testid="git-view" data-active={isActive} /> }));
 vi.mock('@/hooks/useMessageTTS', () => ({ useMessageTTS: () => ({ isPlaying: false, play: harness.noop, stop: harness.noop }) }));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({
-  SimpleMarkdownRenderer: ({ content }: { content: string }) => <article data-testid="markdown-preview">{content}</article>,
+  SimpleMarkdownRenderer: ({ content, baseDirectory, onShowPopup }: { content: string; baseDirectory?: string; onShowPopup?: unknown }) => (
+    <article
+      data-testid="markdown-preview"
+      data-base-directory={baseDirectory ?? ''}
+      data-has-popup={onShowPopup ? 'true' : 'false'}
+    >
+      {content}
+    </article>
+  ),
 }));
 vi.mock('@/components/diagram', () => ({ DiagramEditor: () => null }));
 vi.mock('@/components/views/DiffView', () => ({ DiffView: () => null }));
@@ -161,10 +182,14 @@ beforeEach(() => {
     }
   });
   harness.files.readFile.mockReset();
+  harness.filePreview.mockReset().mockImplementation(async () => ({ src: `about:blank#file-target-${harness.filePreview.mock.calls.length}`, expiresAt: Date.now() + 30 * 60_000, release: vi.fn(async () => {}) }));
   harness.runtime.isDesktop = false;
   harness.runtime.isVSCode = false;
   harness.local = false;
+  harness.machineLocal = false;
   harness.pluginPreview = false;
+  harness.relay = false;
+  harness.readRuntimeFile.mockReset();
   harness.themeDark = false;
   harness.openDesktopPath.mockReset().mockResolvedValue(true);
   harness.files.downloadFile.mockReset().mockResolvedValue(undefined);
@@ -242,7 +267,49 @@ test.each(['collapsed', 'expanded'] as const)('Markdown %s preview controls use 
   expect(toggle.getAttribute('aria-label')).toBe('filesView.editor.switchToPreviewMode');
 });
 
+test.each([
+  { relay: false, expected: 'about:blank' },
+  { relay: true, expected: 'blob:relay-image' },
+])('web API adapter image preview reads bytes through the runtime tunnel only in Relay ($relay)', async ({ relay, expected }) => {
+  harness.relay = relay;
+  harness.readRuntimeFile.mockResolvedValue(new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })));
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:relay-image');
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  await open('/repo/shot.png');
+  await act(async () => reactRoot.render(<FilePanel />));
+  await act(async () => { await Promise.resolve(); });
+  expect(host.querySelector('img')?.getAttribute('src')).toBe(expected);
+  expect(harness.readRuntimeFile).toHaveBeenCalledTimes(relay ? 1 : 0);
+});
+
 describe('binary file fallback', () => {
+  test('Electron using the web API adapter still offers system open for a local binary', async () => {
+    // Electron uses createWebAPIs(), whose runtime.isDesktop is false.
+    harness.runtime.isDesktop = false;
+    harness.local = true;
+    harness.files.statFile.mockResolvedValue({ path: '/repo/video.mp4', isFile: true, size: 50, isBinary: true });
+    await open('/repo/video.mp4');
+    await act(async () => reactRoot.render(<FilePanel />));
+    expect(host.textContent).toContain('filesView.binary.openSystemApp');
+    await clickButton('filesView.binary.openSystemApp');
+    expect(harness.openDesktopPath).toHaveBeenCalledWith('/repo/video.mp4');
+  });
+
+  test.each([true, false])('web API adapter uses the native LAN machine verdict (%s)', async (machineLocal) => {
+    harness.machineLocal = machineLocal;
+    harness.files.statFile.mockResolvedValue({ path: '/repo/video.mp4', isFile: true, size: 50, isBinary: true });
+    await open('/repo/video.mp4');
+    await act(async () => reactRoot.render(<FilePanel />));
+    expect(host.textContent?.includes('filesView.binary.openSystemApp')).toBe(machineLocal);
+    expect(harness.openDesktopPath).not.toHaveBeenCalled();
+    if (machineLocal) {
+      await clickButton('filesView.binary.openSystemApp');
+      expect(harness.openDesktopPath).toHaveBeenCalledWith('/repo/video.mp4');
+    }
+    await clickButton('sidebarFilesTree.menu.save');
+    expect(harness.files.downloadFile).toHaveBeenCalledWith('/repo/video.mp4');
+  });
+
   test.each(['/repo/installer.dmg', '/repo/data.unknown', '/repo/binary.md'])('does not read or edit authoritative binary %s', async (path) => {
     harness.files.statFile.mockImplementation(async (requested: string) => ({ path: requested, isFile: true, size: 9_000_000, isBinary: true }));
     await open(path);
@@ -368,7 +435,7 @@ describe('background file preview refresh', () => {
     expect(harness.files.readFile).toHaveBeenCalledTimes(4);
   });
 
-  test.each([false, true])('HTML preview keeps its iframe for metadata-only updates (inline %s)', async (inline) => {
+  test.each([false, true])('HTML preview keeps its iframe for metadata-only updates (VS Code %s)', async (inline) => {
     const path = '/repo/report.html';
     const content = '<!doctype html><html><body>Document</body></html>';
     harness.runtime.isVSCode = inline;
@@ -403,7 +470,7 @@ describe('background file preview refresh', () => {
     expect(input.value).toBe('reader choice');
   });
 
-  test.each([false, true])('HTML still loads genuinely changed source after the background read (inline %s)', async (inline) => {
+  test.each([false, true])('HTML still loads genuinely changed source after the background read (VS Code %s)', async (inline) => {
     const path = '/repo/report.html';
     harness.runtime.isVSCode = inline;
     harness.files.readFile.mockResolvedValue({ content: '<html><body>Original</body></html>' });
@@ -414,13 +481,25 @@ describe('background file preview refresh', () => {
     const updated = '<html><body>Changed document</body></html>';
     await act(async () => read.resolve({ content: updated }));
     const refreshed = host.querySelector<HTMLIFrameElement>('iframe[title="filesView.editor.htmlPreviewTitle"]')!;
-    if (inline) {
-      expect(refreshed).toBe(iframe);
-      expect(refreshed.getAttribute('srcdoc')).toContain('Changed document');
-    } else {
-      expect(refreshed).not.toBe(iframe);
-      expect(refreshed.getAttribute('src')).toBe(iframe.getAttribute('src'));
+    expect(refreshed).not.toBe(iframe);
+    expect(refreshed.getAttribute('src')).not.toBe(iframe.getAttribute('src'));
+    expect(refreshed.getAttribute('srcdoc')).toBeNull();
+    expect(harness.filePreview).toHaveBeenCalledTimes(2);
+    const original = await harness.filePreview.mock.results[0].value;
+    expect(original.release).toHaveBeenCalled();
+  });
+
+  test('PDF preview keeps its iframe mounted and URL frozen across URL-token rotations and unrelated rerenders', async () => {
+    const path = '/repo/manual.pdf';
+    await startPreview(path, 'editor-only');
+    const iframe = host.querySelector<HTMLIFrameElement>('iframe[title="manual.pdf"]')!;
+    expect(iframe).not.toBeNull();
+    const initialSrc = iframe.getAttribute('src');
+    for (let i = 0; i < 5; i++) {
+      await act(async () => reactRoot.render(<FilesView mode="editor-only" targetPath={path} />));
     }
+    expect(host.querySelector('iframe[title="manual.pdf"]')).toBe(iframe);
+    expect(iframe.getAttribute('src')).toBe(initialSrc);
   });
 
   test('a failed background read keeps the last successful preview instead of clearing it', async () => {
@@ -532,6 +611,27 @@ describe('file reference failure lifecycle', () => {
     expect(composer.value).toBe('unsent draft');
     expect(host.querySelector('[data-testid="draft"]')).toBe(editor);
     expect(activeFilePath()).toBe('/repo/A.ts');
+  });
+
+  test.each([1200, 0])('closing the last expanded preview tab restores the mounted conversation with measured workspace width %s', async (measuredWidth) => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+    harness.files.readFile.mockResolvedValue({ content: 'file content' });
+    await open('/repo/A.ts');
+    await act(async () => reactRoot.render(<ChatWorkspace header={<header>Session</header>}><textarea data-composer defaultValue="unsent draft" /></ChatWorkspace>));
+    const main = host.querySelector<HTMLElement>('[data-primary-chat]')!;
+    const composer = host.querySelector<HTMLTextAreaElement>('[data-composer]')!;
+    await clickButton('contextPanel.actions.expandPanel');
+    expect(main.style.display).toBe('none');
+    const workspace = host.querySelector<HTMLElement>('[data-chat-area]')!;
+    await act(async () => harness.resizeObservers.get(workspace)?.([
+      { contentRect: { width: measuredWidth } } as ResizeObserverEntry,
+    ], {} as ResizeObserver));
+    await clickButton('contextPanel.tab.closeTabAria');
+    expect(useUIStore.getState().contextPanelByDirectory['/repo']).toMatchObject({ isOpen: false, tabs: [] });
+    expect(main.style.display).not.toBe('none');
+    expect(main.inert).toBe(false);
+    expect(host.querySelector('[data-composer]')).toBe(composer);
+    expect(composer.value).toBe('unsent draft');
   });
 
   test('drag fullscreen and button fullscreen share layout, restore controls and preserve drafts without per-move store writes', async () => {
@@ -795,9 +895,17 @@ describe('file reference failure lifecycle', () => {
     expect(panel.querySelector('aside')?.classList.contains('[--layout-chrome-divider:color-mix(in_srgb,var(--surface-foreground)_8%,var(--background))]')).toBe(true);
     expect(panel.querySelector('[aria-label="layout.rightSidebar.git"]')?.getAttribute('aria-pressed')).toBe('true');
     const buttonGroup = panel.querySelector('[role="group"]')!;
-    expect(buttonGroup.classList.contains('divide-x')).toBe(true);
-    expect(buttonGroup.classList.contains('overflow-hidden')).toBe(true);
-    expect([...buttonGroup.querySelectorAll('button')].every((button) => button.classList.contains('!rounded-none'))).toBe(true);
+    for (const token of ['h-7', 'rounded-md', 'border', 'border-border/40', 'divide-x', 'divide-border/40', 'overflow-hidden']) {
+      expect(buttonGroup.classList.contains(token)).toBe(true);
+    }
+    expect(buttonGroup.classList.contains('gap-1')).toBe(false);
+    expect(buttonGroup.className).not.toContain('bg-');
+    for (const button of buttonGroup.querySelectorAll('button')) {
+      for (const token of ['h-full', 'w-7', '!rounded-none', 'hover:bg-interactive-hover', 'focus-visible:ring-inset']) {
+        expect(button.classList.contains(token)).toBe(true);
+      }
+      expect(button.classList.contains('border')).toBe(false);
+    }
     await clickButton('contextPanel.actions.toggleFileTree');
     expect(panel.querySelector('[data-testid="sidebar-explorer"]')).not.toBeNull();
     expect(useUIStore.getState().rightSidebarTab).toBe('files');
@@ -1179,5 +1287,16 @@ describe('ContextPanel writable file navigation', () => {
     expect(activeFilePath()).toBe('/repo/B.ts');
     expect(host.querySelector('[data-testid="editor"]')?.textContent).toBe('recovered-B');
     expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test('passes the markdown file parent directory and popup handler into SimpleMarkdownRenderer for relative image preview', async () => {
+    window.localStorage.setItem('yuri:files:md-viewer-mode', 'preview');
+    harness.files.readFile.mockResolvedValue({ content: '# Guide\n\n![diagram](./assets/diagram.png)' });
+    useUIStore.getState().openContextFile('/repo', '/repo/docs/guide/README.md');
+    await act(async () => reactRoot.render(<ContextPanel directory="/repo" />));
+    const preview = host.querySelector('[data-testid="markdown-preview"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.getAttribute('data-base-directory')).toBe('/repo/docs/guide');
+    expect(preview?.getAttribute('data-has-popup')).toBe('true');
   });
 });

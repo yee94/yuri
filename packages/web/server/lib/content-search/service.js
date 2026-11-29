@@ -1,13 +1,14 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { stripSystemReminders } from '../opencode/system-reminder.js';
 
 export function projectSearchRecord({ info, parts = [] }) {
   const role = info?.clientRole ?? info?.role;
   if (role !== 'user' && role !== 'assistant') return null;
   if (role === 'assistant' && !info.finish && !info.time?.completed) return null;
   let text = parts.filter((part) => part.type === 'text' && !part.synthetic && !part.ignored && !part.slim)
-    .map((part) => typeof part.text === 'string' ? part.text : '').join('\n').trim();
+    .map((part) => typeof part.text === 'string' ? stripSystemReminders(part.text) : '').join('\n').trim();
   if (!text) return null;
   if (role === 'assistant' && text.length > 2048) text = text.slice(0, 1024) + '\n' + text.slice(-1023);
   return { info: { id: info.id, role, time: { created: Number(info.time?.created) || 0 }, finish: role === 'assistant' ? info.finish || 'stop' : undefined }, parts: [{ type: 'text', text }] };
@@ -38,6 +39,11 @@ export function createContentSearchService({ dbPath }) {
   }
   if (!db.prepare('PRAGMA table_info(search_coverage)').all().some((column) => column.name === 'event_identity_repaired')) {
     db.exec('ALTER TABLE search_coverage ADD COLUMN event_identity_repaired INTEGER NOT NULL DEFAULT 0');
+  }
+  if (db.pragma('user_version', { simple: true }) < 1) {
+    // Background/system sessions used to be indexed; one catalog reconciliation purges them.
+    db.exec('UPDATE search_coverage SET event_identity_repaired=0');
+    db.pragma('user_version = 1');
   }
   const remove = db.prepare('DELETE FROM search_message WHERE runtime=? AND session=?');
   const write = db.prepare('INSERT INTO search_message(runtime,session,message,role,created,body) VALUES(?,?,?,?,?,?)');

@@ -1,17 +1,37 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useUIStore } from '@/stores/useUIStore';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
+import * as worktreeCreator from '@/lib/worktreeSessionCreator';
+import { locationKey } from '@/lib/remote-projects/location';
+import { useTerminalStore } from '@/stores/useTerminalStore';
 import { setActiveChatInputSurface } from '@/components/chat/activeChatInputSurface';
+import { subscribeBrowserAddressFocus } from '@/components/layout/browserAddressFocus';
+import { useAssistantUIStore } from '@/stores/useAssistantUIStore';
+import { assistantSnapshotQueryOptions } from '@/queries/assistantQueries';
+import { queryClient } from '@/lib/queryRuntime';
+import { getRuntimeTransportIdentity } from '@/lib/runtime-switch';
+import { getSessionSwitchIntent } from '@/lib/sessionSwitchIntent';
 import type { ChatInputSurface } from '@/components/chat/chatInputSurface';
 import { useKeyboardShortcuts } from './useKeyboardShortcuts';
 
 const mocks = vi.hoisted(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { headers: { 'Content-Type': 'application/json' } })));
-  return { cycle: vi.fn() };
+  return { cycle: vi.fn(), ipc: vi.fn(), error: vi.fn() };
 });
+vi.mock('@/lib/desktop', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/desktop')>(),
+  canUseElectronDesktopIPC: () => true,
+  invokeDesktop: mocks.ipc,
+}));
+vi.mock('@/components/ui', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui')>(), toast: { error: mocks.error },
+}));
 vi.mock('@/lib/i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/i18n')>(),
   useI18n: () => ({ t: (key: string) => key }),
@@ -40,10 +60,15 @@ const surface: ChatInputSurface = {
 let root: Root;
 let textarea: HTMLTextAreaElement;
 function Harness() {
+  return <QueryClientProvider client={queryClient}><Keys /></QueryClientProvider>;
+}
+function Keys() {
   useKeyboardShortcuts();
   return <textarea data-chat-input="true" />;
 }
 beforeEach(async () => {
+  useProjectsStore.setState({ projects: [], activeProjectId: null });
+  useSessionNavigationStore.setState({ remoteSession: null });
   useUIStore.setState({ ...useUIStore.getInitialState(), activeMainTab: 'chat', shortcutOverrides: {} });
   useSessionUIStore.setState({ ...useSessionUIStore.getInitialState(), currentSessionId: 'session-input' });
   setActiveChatInputSurface(surface);
@@ -60,6 +85,8 @@ afterEach(async () => {
   document.body.innerHTML = '';
   vi.restoreAllMocks();
   mocks.cycle.mockClear();
+  mocks.ipc.mockClear();
+  mocks.error.mockClear();
 });
 afterAll(() => vi.unstubAllGlobals());
 
@@ -104,4 +131,138 @@ test('a Tab consumed by the input never cycles again in the global listener', as
   textarea.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
   await press({ key: 'Tab', code: 'Tab' });
   expect(mocks.cycle).not.toHaveBeenCalled();
+});
+
+test('Command+E reopens the sidebar and switches views without navigating the focused conversation', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  await act(async () => useUIStore.setState({ sidebarView: 'projects', isSidebarOpen: false }));
+  const intent = getSessionSwitchIntent();
+  for (const sidebarView of ['tasks', 'projects']) {
+    expect((await press({ key: 'e', code: 'KeyE', metaKey: true })).defaultPrevented).toBe(true);
+    expect(useUIStore.getState()).toMatchObject({ sidebarView, isSidebarOpen: true, activeMainTab: 'chat' });
+    expect(useSessionUIStore.getState().currentSessionId).toBe('session-input');
+    expect(getSessionSwitchIntent()).toBe(intent);
+  }
+});
+
+async function selectRemote(hubId: string | undefined = 'hub') {
+  const project = { id: 'ref-b', path: '/remote', hostId: 'b', hubId, addedAt: 1, lastOpenedAt: 1 };
+  await act(async () => useProjectsStore.setState({ projects: [project], activeProjectId: project.id }));
+  return project;
+}
+
+test.each(['new_chat', 'leader'] as const)('%s opens a remote worktree draft despite retained local session and mounted local surface', async (shortcut) => {
+  const project = await selectRemote();
+  useSessionNavigationStore.getState().openRemoteSession(project, { hubId: 'hub', hostId: 'b', directory: '/remote-worktree' }, 'same-id');
+  const localDraft = vi.spyOn(useSessionUIStore.getState(), 'openNewSessionDraft');
+  if (shortcut === 'leader') {
+    await press({ key: 'x', ctrlKey: true });
+    await press({ key: 'n' });
+  } else {
+    await act(async () => useUIStore.getState().setShortcutOverride('new_chat', 'ctrl+n'));
+    await press({ key: 'n', ctrlKey: true });
+  }
+  expect(useSessionNavigationStore.getState().remoteSession).toMatchObject({ projectId: 'ref-b', sessionId: null,
+    location: { hubId: 'hub', hostId: 'b', directory: '/remote-worktree' } });
+  expect(localDraft).not.toHaveBeenCalled();
+  expect(useSessionUIStore.getState().currentSessionId).toBe('session-input');
+  expect(mocks.ipc).not.toHaveBeenCalled();
+});
+
+test('remote MiniChat rejects with an explicit Host reason and never calls local IPC', async () => {
+  await selectRemote();
+  await act(async () => useUIStore.getState().setShortcutOverride('new_mini_chat', 'ctrl+shift+n'));
+  expect((await press({ key: 'n', ctrlKey: true, shiftKey: true })).defaultPrevented).toBe(true);
+  expect(mocks.ipc).not.toHaveBeenCalled();
+  expect(mocks.error.mock.calls[0][1].description).toBe('remoteProjects.miniChatUnsupportedReason');
+});
+
+test('new chat without a mounted surface still goes to the selected remote project root', async () => {
+  await selectRemote();
+  setActiveChatInputSurface(null);
+  await act(async () => useUIStore.getState().setShortcutOverride('new_chat', 'ctrl+n'));
+  const localDraft = vi.spyOn(useSessionUIStore.getState(), 'openNewSessionDraft');
+  await press({ key: 'n', ctrlKey: true });
+  expect(useSessionNavigationStore.getState().remoteSession).toMatchObject({ sessionId: null,
+    location: { hubId: 'hub', hostId: 'b', directory: '/remote' } });
+  expect(localDraft).not.toHaveBeenCalled();
+});
+
+test('missing remote Hub identity fails closed rather than opening a local draft', async () => {
+  await selectRemote('');
+  await act(async () => useUIStore.getState().setShortcutOverride('new_chat', 'ctrl+n'));
+  const localDraft = vi.spyOn(useSessionUIStore.getState(), 'openNewSessionDraft');
+  await press({ key: 'n', ctrlKey: true });
+  expect(useSessionNavigationStore.getState().remoteSession).toBeNull();
+  expect(localDraft).not.toHaveBeenCalled();
+  expect(mocks.error).toHaveBeenCalledWith('remoteProjects.host-unavailable');
+});
+
+test('worktree shortcut reaches the production worktree entrypoint, not a Hub draft', async () => {
+  await selectRemote();
+  await act(async () => useUIStore.getState().setShortcutOverride('new_chat_worktree', 'ctrl+alt+shift+w'));
+  const create = vi.spyOn(worktreeCreator, 'createWorktreeSession').mockResolvedValue('/remote-worktree');
+  const localDraft = vi.spyOn(useSessionUIStore.getState(), 'openNewSessionDraft');
+  expect((await press({ key: 'w', ctrlKey: true, altKey: true, shiftKey: true })).defaultPrevented).toBe(true);
+  expect(create).toHaveBeenCalledOnce();
+  expect(localDraft).not.toHaveBeenCalled();
+  expect(mocks.ipc).not.toHaveBeenCalled();
+});
+
+test('close panel shortcut uses the remote worktree Location key and never falls through to closing the window', async () => {
+  const project = await selectRemote();
+  const location = { hubId: 'hub', hostId: 'b', directory: '/remote-worktree' };
+  useSessionNavigationStore.getState().openRemoteSession(project, location, 'remote-session');
+  const close = vi.spyOn(useUIStore.getState(), 'closeActiveContextPanelTab').mockReturnValue(true);
+  await act(async () => useUIStore.getState().setShortcutOverride('close_context_panel_tab', 'ctrl+w'));
+  await press({ key: 'w', ctrlKey: true });
+  expect(close).toHaveBeenCalledWith(locationKey(location));
+  expect(mocks.ipc).not.toHaveBeenCalled();
+});
+
+test('new terminal shortcut indexes tabs by remote Location, not the physical path shared with Hub', async () => {
+  const project = await selectRemote();
+  const location = { hubId: 'hub', hostId: 'b', directory: '/remote' };
+  useSessionNavigationStore.getState().openRemoteSession(project, location, null);
+  useTerminalStore.setState({ sessions: new Map() });
+  await act(async () => useUIStore.getState().setShortcutOverride('open_new_terminal', 'ctrl+alt+shift+t'));
+  await press({ key: 't', ctrlKey: true, altKey: true, shiftKey: true });
+  expect(useTerminalStore.getState().getDirectoryState(locationKey(location))?.tabs).toHaveLength(1);
+  expect(useTerminalStore.getState().getDirectoryState('/remote')).toBeUndefined();
+});
+
+test('browser shortcut opens the Browser tab for the remote Location and focuses its address bar', async () => {
+  const project = await selectRemote();
+  const location = { hubId: 'hub', hostId: 'b', directory: '/remote' };
+  useSessionNavigationStore.getState().openRemoteSession(project, location, null);
+  const address = document.createElement('input');
+  document.body.appendChild(address);
+  const unsubscribe = subscribeBrowserAddressFocus(() => address);
+
+  expect((await press({ key: 'l', ctrlKey: true })).defaultPrevented).toBe(true);
+
+  const panel = useUIStore.getState().contextPanelByDirectory[locationKey(location)];
+  expect(panel?.tabs.map((tab) => tab.mode)).toEqual(['browser']);
+  expect(panel?.activeTabId).toBe(panel?.tabs[0].id);
+  expect(document.activeElement).toBe(address);
+  unsubscribe();
+});
+
+test('assistant shortcuts open the numbered contact and leave empty slots alone', async () => {
+  const contact = (id: string, createdAt: number) => ({ id, latestMessagePreview: { createdAt } });
+  queryClient.setQueryData(assistantSnapshotQueryOptions().queryKey, {
+    revision: 1, enabled: true, assistants: [contact('older', 10), contact('newer', 20)],
+  });
+  const selected = () => useAssistantUIStore.getState().assistantByTransport[getRuntimeTransportIdentity()];
+
+  expect((await press({ key: '@', ctrlKey: true, shiftKey: true })).defaultPrevented).toBe(true);
+  expect(useUIStore.getState().activeMainTab).toBe('assistant');
+  expect(selected()).toBe('older');
+
+  expect((await press({ key: '!', ctrlKey: true, shiftKey: true })).defaultPrevented).toBe(true);
+  expect(selected()).toBe('newer');
+
+  expect((await press({ key: '#', ctrlKey: true, shiftKey: true })).defaultPrevented).toBe(false);
+  expect(selected()).toBe('newer');
+  queryClient.clear();
 });

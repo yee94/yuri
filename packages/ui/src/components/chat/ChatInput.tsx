@@ -1,4 +1,9 @@
 import React from 'react';
+import { useHostRuntime, useRemoteHost } from '@/contexts/HostRuntimeProvider';
+import { locationSessionKey } from '@/lib/remote-projects/location';
+import type { HostRuntimeRegistry } from '@/lib/remote-projects/registry';
+import { RemoteHostIndicator } from '@/components/session/RemoteHostIndicator';
+import { supportsRemoteProjects } from '@/queries/remoteProjectQueries';
 import { useEvent, useEventListener, useResizeObserver } from '@reactuses/core';
 import { isCapacitorApp } from '@/lib/platform';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
@@ -7,6 +12,7 @@ import { isMobileOverlayFocusRestoreSuppressed } from '@/lib/mobileOverlayFocusR
 import { canUseNativeMediaPick, pickNativeMediaFiles, NATIVE_MEDIA_PICK_LIMIT, usesAndroidAttachPickSheet } from '@/lib/native-media-pick';
 import { MobileAttachPickSheet } from './MobileAttachPickSheet';
 import { NativeIosComposerBridge } from './useNativeIosComposer';
+import { useComposerSelection } from '@/composer/use-composer-selection';
 import { useIosNativeUiEnabled } from '@/lib/iosNativeUi';
 import { applyNativeComposerAccessoryVar, canUseNativeIosComposer, getNativeIosComposerPlugin, handoffNativeComposerSendToWeb, resolveComposerInsertCaret } from '@/lib/native-ios-composer';
 import { ComposerDictation } from '@/components/dictation/ComposerDictation';
@@ -89,7 +95,7 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Kbd } from '@/components/ui/kbd';
 import { COMPOSER_ICON_HOVER_CLASS, SELECTOR_CHIP_HOVER_CLASS } from '@/components/chat/message/parts/toolRowChrome';
 import { Input } from '@/components/ui/input';
 import { MobileResizableSheet } from '@/components/ui/MobileResizableSheet';
@@ -107,15 +113,26 @@ import { opencodeClient } from '@/lib/opencode/client';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { PROJECT_COLOR_MAP, PROJECT_ICON_MAP, ProjectIconImage } from '@/lib/projectMeta';
 import { useGitBranchLabel, useGitBranches, useGitStore, useIsGitRepo } from '@/stores/useGitStore';
+import {
+    useGitStore as useProjectGitStore,
+    useIsGitRepo as useProjectIsGitRepo,
+    useWorkspaceGitSummary as useProjectWorkspaceGitSummary,
+} from '@/lib/api/useProjectGitStore';
+import { createProjectGitAPI } from '@/lib/gitApiProject';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { queryClient } from '@/lib/queryRuntime';
-import { readInstalledSkillsSnapshot, useInstalledSkillsQuery } from '@/queries/installedSkillsQueries';
+import { installedSkillsQueryOptions, readInstalledSkillsSnapshot, useInstalledSkillsQuery } from '@/queries/installedSkillsQueries';
+import { rawAgentsQueryOptions } from '@/queries/configCatalogQueries';
+import { ensureRemoteComposerSessions, readRemoteComposerSessionTitle } from '@/queries/remoteComposerQueries';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCommandsQuery } from '@/queries/commandQueries';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useEffectiveDirectory, useEffectiveWorkspaceDirectories } from '@/hooks/useEffectiveDirectory';
+import { isBlankWorkspace, isMultiPathWorkspace, getWorkspacePaths } from '@/lib/workspacePaths';
 import { normalizeDirectoryKey } from '@/lib/pathNormalization';
 import { buildSessionTargetOptions } from '@/sync/session-worktree-contract';
 import { DraftSessionBranchSelector } from './DraftSessionBranchSelector';
+import { DraftWorkspaceDirectories } from './DraftWorkspaceDirectories';
 import { resolveDraftSessionBranchLabel } from './draftSessionBranchLabel';
 import { hasExtractableGitChangedFiles } from './changedFiles';
 import { useI18n } from '@/lib/i18n';
@@ -183,6 +200,8 @@ import {
     shouldConsumeRootAttachmentsOnSubmit,
 } from './chat-input-recovery';
 import { shouldOptimisticPrimarySend } from './optimisticPrimarySend';
+import { captureContactSendFlightSource } from '@/components/assistants/contactSendFlight';
+import { registerUserSendFlight } from '@/lib/userSendAnimation';
 import { resolveStagedEditBlurDisarm } from './stagedMessageEditDisarm';
 import {
     composerSendPhase,
@@ -193,8 +212,8 @@ import {
     type ComposerSendPhase,
 } from '@/sync/composer-send-manager';
 import { drainEstablishingFollowUps } from '@/sync/composer-send-drain';
-import { getInboxTerminal, updateInboxOverlayDelivery, useSessionInboxOverlayStore, toChip as toInboxChip, EMPTY_INBOX_CHIPS } from '@/sync/session-inbox-overlay';
-import { cancelUnpromotedInboxItem, queueSessionInbox, steerSessionInbox } from '@/sync/session-prompt-api';
+import { getInboxTerminal, useSessionInboxOverlayStore, toChip as toInboxChip, EMPTY_INBOX_CHIPS } from '@/sync/session-inbox-overlay';
+import { cancelUnpromotedInboxItem, steerSessionInbox } from '@/sync/session-prompt-api';
 import { canPromoteInboxItem, useSessionCompactionBarrierStore } from '@/sync/session-compaction-api';
 import { runQueueMessageFireAndForget } from './queueMessageFireAndForget';
 import { resolveFollowUpEnterAction } from './followUpShortcut';
@@ -245,7 +264,9 @@ import { queueModeAllowsMutations, shouldRemoveQueueItemAfterEditCommit } from '
 const COMPOSER_TEXT_LAYOUT_CLASS = 'box-border w-full whitespace-pre-wrap break-words px-3 typography-markdown [font-family:inherit] [font-style:inherit] [font-weight:inherit] leading-[inherit] tracking-[inherit] md:typography-ui-label';
 const ToolOutputDialog = lazyWithChunkRecovery(() => import('./message/ToolOutputDialog'));
 const EMPTY_QUEUE: QueueItem[] = [];
+const EMPTY_WORKSPACE_DIRECTORIES: string[] = [];
 const EMPTY_INLINE_DRAFTS: InlineCommentDraft[] = [];
+const ignoreExpandedInput = () => {};
 const EMPTY_PROVIDERS: Array<{ id: string; name?: string; models: Array<Record<string, unknown> & { id: string; name?: string }> }> = [];
 const FILE_MENTION_TOKEN = /^@[^\s]+$/;
 const shouldEnableComposerSlashDirectoryQueries = ({
@@ -399,7 +420,7 @@ const normalizePath = (value?: string | null): string | null => {
 };
 
 const getProjectDisplayLabel = (project: { label?: string; path: string }): string => {
-    return formatDirectoryName(project.path);
+    return project.label?.trim() || formatDirectoryName(project.path);
 };
 
 const renderDraftTitle = (title: string, projectLabel: string | null): React.ReactNode => {
@@ -510,6 +531,7 @@ const collectDroppedFiles = (dataTransfer: DataTransfer | null | undefined): Fil
 const renderProjectLabelWithIcon = (project: {
     id: string;
     path: string;
+    paths?: string[];
     label?: string;
     icon?: string | null;
     color?: string | null;
@@ -518,11 +540,12 @@ const renderProjectLabelWithIcon = (project: {
 }) => {
     const iconName = project.icon ? PROJECT_ICON_MAP[project.icon] : null;
     const iconColor = project.color ? PROJECT_COLOR_MAP[project.color] : undefined;
-    const fallback = <Icon name={iconName ?? 'folder'} className="h-3.5 w-3.5" style={iconColor ? { color: iconColor } : undefined} />;
+    const defaultIcon = isMultiPathWorkspace(project) ? 'folders' : 'folder';
+    const fallback = <Icon name={iconName ?? defaultIcon} className="h-3.5 w-3.5" style={iconColor ? { color: iconColor } : undefined} />;
     return (
         <span className="inline-flex min-w-0 items-center gap-1.5">
             <span
-                className="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden text-muted-foreground"
+                className="relative top-px flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden text-muted-foreground"
             >
                 {project.iconImage ? <ProjectIconImage project={project} className="size-full object-contain" fallback={fallback} /> : fallback}
             </span>
@@ -717,33 +740,63 @@ RevertedMessageDock.displayName = 'RevertedMessageDock';
 const ATTACHMENT_EXPANSION_MENU_ENABLED = false;
 
 // Keep catalog enumeration inside the popup's presence boundary, not on each keystroke.
-function DraftProjectItems({ projects, query, renderLabel, onSelect, selectedId }: {
+function DraftProjectItems({
+    projects,
+    query,
+    renderLabel,
+    onSelect,
+    selectedId,
+    highlightedIndex,
+    onHighlightIndex,
+    itemRefs,
+    dense,
+}: {
     projects: ReturnType<typeof useProjectsStore.getState>['projects'];
     query: string;
     renderLabel: (project: ReturnType<typeof useProjectsStore.getState>['projects'][number]) => React.ReactNode;
     onSelect?: (id: string) => void;
     selectedId?: string;
+    highlightedIndex?: number;
+    onHighlightIndex?: (index: number) => void;
+    itemRefs?: React.MutableRefObject<Array<HTMLElement | null>>;
+    dense?: boolean;
 }) {
     return projects.filter((project) => (
         matchesModelSearch(getProjectDisplayLabel(project), query)
         || matchesModelSearch(project.path, query)
-    )).map((project) => onSelect ? (
-        <button
-            key={project.id}
-            type="button"
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-2.5 text-left typography-ui-label hover:bg-[var(--interactive-hover)]"
-            onClick={() => onSelect(project.id)}
-        >
-            <span className="min-w-0 flex-1">{renderLabel(project)}</span>
-            {project.id === selectedId ? (
-                <Icon name="check" className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-            ) : null}
-        </button>
-    ) : (
-        <SelectItem key={project.id} value={project.id} className="max-w-[24rem] truncate">
-            {renderLabel(project)}
-        </SelectItem>
-    ));
+    )).map((project, index) => {
+        const isHighlighted = highlightedIndex === index;
+        const isSelected = project.id === selectedId;
+        return (
+            <button
+                key={project.id}
+                ref={(el) => { if (itemRefs) itemRefs.current[index] = el; }}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                data-draft-project-item={project.id}
+                data-selected={isHighlighted ? 'true' : undefined}
+                onMouseEnter={() => onHighlightIndex?.(index)}
+                className={cn(
+                    dense
+                        ? 'flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[0.8125rem] leading-[1.125rem] text-foreground outline-none select-none transition-colors'
+                        : 'flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-2.5 text-left typography-ui-label hover:bg-[var(--interactive-hover)]',
+                    dense && (isHighlighted
+                        ? 'bg-interactive-selection text-interactive-selection-foreground'
+                        : 'hover:bg-interactive-hover/50'),
+                )}
+                onClick={() => onSelect?.(project.id)}
+            >
+                <span className="min-w-0 flex-1 truncate">{renderLabel(project)}</span>
+                {isSelected ? (
+                    <Icon
+                        name="check"
+                        className={cn('flex-shrink-0', dense ? 'size-3.5 text-primary' : 'h-4 w-4 text-muted-foreground')}
+                    />
+                ) : null}
+            </button>
+        );
+    });
 }
 
 type ComposerAttachmentControlsProps = {
@@ -962,7 +1015,6 @@ type ComposerActionButtonsProps = {
     footerIconButtonClass: string;
     stopFooterIconButtonClass?: string;
     compactCircleButtonClass?: string;
-    sendIconSizeClass: string;
     stopIconSizeClass: string;
     canSend: boolean;
     canAbort: boolean;
@@ -987,7 +1039,6 @@ const ComposerActionButtons = React.memo(function ComposerActionButtons(props: C
         footerIconButtonClass,
         stopFooterIconButtonClass,
         compactCircleButtonClass,
-        sendIconSizeClass,
         stopIconSizeClass,
         canSend,
         canAbort: sessionCanAbort,
@@ -1044,13 +1095,12 @@ const ComposerActionButtons = React.memo(function ComposerActionButtons(props: C
         : (stopFooterIconButtonClass ?? footerIconButtonClass);
     const circleGlyphClass = stopIconSizeClass;
     const showStop = canAbort && (!isMobile || !hasContent);
-    const showSendCircle = !showStop && (!actionAvailability.sendDisabled || inFlight);
 
     const sendButton = (
         <button
             type={isMobile ? 'button' : 'submit'}
             data-composer-send="true"
-            data-composer-circle={showSendCircle ? 'true' : undefined}
+            data-composer-circle="true"
             disabled={actionAvailability.sendDisabled}
             aria-busy={inFlight || undefined}
             {...keepKeyboardFocusProps}
@@ -1061,23 +1111,12 @@ const ComposerActionButtons = React.memo(function ComposerActionButtons(props: C
                 event.preventDefault();
                 onPrimaryAction();
             }}
-            className={cn(
-                showSendCircle ? circleButtonClass : footerIconButtonClass,
-                showSendCircle
-                    ? undefined
-                    : actionAvailability.sendDisabled
-                        ? actionAvailability.disabledClass
-                        : 'text-primary hover:text-primary',
-            )}
+            className={cn(circleButtonClass, 'disabled:opacity-50')}
             aria-label={sendInFlight || (!showStop && inFlight)
                 ? t(queueInFlight ? 'chat.chatInput.actions.queuingMessageAria' : 'chat.chatInput.actions.sendingMessageAria')
                 : t('chat.chatInput.actions.sendMessageAria')}
         >
-            {showSendCircle ? (
-                <SendCircleIcon className={circleGlyphClass} spinning={Boolean(inFlight && !showStop)} />
-            ) : (
-                <Icon name="send-plane-2" className={sendIconSizeClass} />
-            )}
+            <SendCircleIcon className={circleGlyphClass} spinning={Boolean(inFlight && !showStop)} />
         </button>
     );
 
@@ -1091,14 +1130,13 @@ const ComposerActionButtons = React.memo(function ComposerActionButtons(props: C
     // Keep the floating control visible while queue admission is in flight even
     // after the composer cleared, so the user sees an immediate "queuing" state.
     const showFloatingSend = !isMobile && !compact && (hasContent || queueInFlight);
-    const floatingSendReady = !actionAvailability.sendDisabled && !queueInFlight;
     return (
         <div className={cn('relative z-30 overflow-visible', compact && 'h-full')}>
             {showFloatingSend ? (
                 <button
                     type="button"
                     data-composer-send="true"
-                    data-composer-circle={floatingSendReady || queueInFlight ? 'true' : undefined}
+                    data-composer-circle="true"
                     disabled={actionAvailability.sendDisabled || queueInFlight}
                     aria-busy={queueInFlight || undefined}
                     {...keepKeyboardFocusProps}
@@ -1108,19 +1146,12 @@ const ComposerActionButtons = React.memo(function ComposerActionButtons(props: C
                         onPrimaryAction();
                     }}
                     className={cn(
-                        floatingSendReady || queueInFlight ? circleButtonClass : footerIconButtonClass,
-                        'absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-1',
-                        floatingSendReady || queueInFlight
-                            ? undefined
-                            : actionAvailability.disabledClass,
+                        circleButtonClass,
+                        'absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-1 disabled:opacity-50',
                     )}
                     aria-label={primaryAria}
                 >
-                    {floatingSendReady || queueInFlight ? (
-                        <SendCircleIcon className={circleGlyphClass} spinning={queueInFlight} />
-                    ) : (
-                        <Icon name="send-plane-2" className={sendIconSizeClass} />
-                    )}
+                    <SendCircleIcon className={circleGlyphClass} spinning={queueInFlight} />
                 </button>
             ) : null}
             <button
@@ -1145,7 +1176,6 @@ const ComposerActionButtons = React.memo(function ComposerActionButtons(props: C
     && prev.footerIconButtonClass === next.footerIconButtonClass
     && prev.stopFooterIconButtonClass === next.stopFooterIconButtonClass
     && prev.compactCircleButtonClass === next.compactCircleButtonClass
-    && prev.sendIconSizeClass === next.sendIconSizeClass
     && prev.stopIconSizeClass === next.stopIconSizeClass
     && prev.canSend === next.canSend
     && prev.canAbort === next.canAbort
@@ -1200,6 +1230,7 @@ interface ChatInputProps {
     onScrollToBottom?: () => void;
     submissionBlocked?: boolean;
     surface?: ChatInputSurface;
+    foregroundActive?: boolean;
 }
 
 type AutocompleteOverlayPosition = {
@@ -1227,8 +1258,11 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     onScrollToBottom,
     submissionBlocked = false,
     surface: surfaceProp,
+    foregroundActive,
 }) => {
     const { t, locale } = useI18n();
+    const hostRuntime = useHostRuntime();
+    const remoteQueryClient = useQueryClient();
     const iosNativeUiEnabled = useIosNativeUiEnabled();
     const [attachmentPopup, setAttachmentPopup] = React.useState<ToolPopupContent>({
         open: false,
@@ -1277,6 +1311,11 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const [mobileDraftPickerQuery, setMobileDraftPickerQuery] = React.useState('');
     const [desktopDraftProjectQuery, setDesktopDraftProjectQuery] = React.useState('');
     const [desktopDraftProjectPickerOpen, setDesktopDraftProjectPickerOpen] = React.useState(false);
+    const [desktopDraftProjectActiveIndex, setDesktopDraftProjectActiveIndex] = React.useState(0);
+    const desktopDraftProjectInputRef = React.useRef<HTMLInputElement | null>(null);
+    const desktopDraftProjectScrollRef = React.useRef<HTMLDivElement | null>(null);
+    const desktopDraftProjectItemRefs = React.useRef<Array<HTMLElement | null>>([]);
+    const desktopDraftPickerHandoffRef = React.useRef(false);
     // True while ANY MobileOverlayPanel is open (sessions sheet, model/agent
     // panels, pickers...).
     const [mobileOverlayHostBusy, setMobileOverlayHostBusy] = React.useState(false);
@@ -1684,7 +1723,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             },
             sendQueued: (request) => dispatchQueuedMessage(request.sessionID ?? '', { delivery: request.options?.delivery === 'steer' ? 'steer' : undefined, queueItemID: request.queueItemID, manual: request.manual, scope: request.queueScope ? { state: 'bound', ...request.queueScope } : undefined }),
             create: async () => openNewSessionDraftForActiveLayout(),
-            compact: async (request) => opencodeClient.summarizeSession(request.sessionID ?? '', request.providerID ?? '', request.modelID ?? '', request.directory),
+            compact: async (request) => (hostRuntime?.entry.service() ?? opencodeClient).summarizeSession(request.sessionID ?? '', request.providerID ?? '', request.modelID ?? '', request.directory),
             abort: (request) => {
                 if (request.sessionID) promoteQueueHeadOnAbort(request.sessionID);
                 return sessionActions.abortCurrentOperation(request.sessionID ?? '');
@@ -1706,6 +1745,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     // Publish the mounted composer so global shortcuts (Ctrl+X chords, etc.)
     // target the same surface as the visible session UI — including Assistant.
     React.useLayoutEffect(() => {
+        if (surface.isolatedControls) return;
         if (!surface.active) {
             clearActiveChatInputSurface(surface.surfaceID);
             return;
@@ -1724,6 +1764,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const newSessionDraftOpen = surface.kind === 'secondary' ? surface.commands!.hasNewDraft : primaryNewSessionDraftOpen;
     const surfaceHasNewDraft = newSessionDraftOpen;
     const currentDirectory = surface.directory ?? primaryDirectory;
+    const composerSessionDirectory = surface.isolatedControls ? currentDirectory : currentSessionDirectoryForSync ?? currentDirectory;
     const draftKey = surface.draftKey ?? primaryDraftKey;
     // Command availability is supplied explicitly to CommandAutocomplete via
     // the surface command context. Primary surfaces derive hasMessages and
@@ -1756,6 +1797,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const activeProjectId = useProjectsStore((state) => state.activeProjectId);
     const setActiveProjectIdOnly = useProjectsStore((state) => state.setActiveProjectIdOnly);
     const permissionAutoAcceptEnabled = React.useMemo(() => {
+        if (surface.permissionPolicy) return surface.permissionPolicy.enabled;
+        if (hostRuntime?.entry.location.hostId) return false;
         if (!currentSessionId) {
             return newSessionDraft.permissionAutoAcceptEnabled === true;
         }
@@ -1765,7 +1808,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             sessionById: getAllSyncSessionMap(),
             sessionID: currentSessionId,
         } as never);
-    }, [currentSessionId, newSessionDraft.permissionAutoAcceptEnabled, permissionAutoAccept]);
+    }, [currentSessionId, newSessionDraft.permissionAutoAcceptEnabled, permissionAutoAccept, surface.permissionPolicy, hostRuntime]);
     // Secondary/assistant composers already carry their scoped agent catalog and
     // selection. Reusing EMPTY_AGENTS + undefined here forced the permission
     // auto-accept control to stay visible even when the selected agent has a
@@ -1774,18 +1817,24 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const currentAgentName = surface.kind === 'secondary'
         ? surface.selection.value.agent
         : primaryAgentName;
-    const configuredAgents = surface.kind === 'secondary'
+    const configuredAgents = React.useMemo(() => surface.kind === 'secondary'
         ? resolveComposerVisibleAgents(surface.selection.catalog?.agents)
-        : primaryConfiguredAgents;
-    const showPermissionAutoAcceptControl = isVSCodeRuntime()
-        || shouldShowPermissionAutoAcceptControl(configuredAgents, currentAgentName);
+        : primaryConfiguredAgents, [surface.kind, surface.selection.catalog?.agents, primaryConfiguredAgents]);
+    const showPermissionAutoAcceptControl = React.useMemo(() => (!hostRuntime?.entry.location.hostId || Boolean(surface.permissionPolicy)) && (isVSCodeRuntime()
+        || shouldShowPermissionAutoAcceptControl(configuredAgents, currentAgentName)), [hostRuntime, surface.permissionPolicy, configuredAgents, currentAgentName]);
     const handlePermissionAutoAcceptToggleFailed = useEvent(() => {
         toast.error(t('chat.chatInput.toast.togglePermissionAutoAcceptFailed'));
     });
+    const changePermissionPolicy = useEvent((id: string, enabled: boolean) => surface.permissionPolicy
+        ? surface.permissionPolicy.change(enabled) : setSessionAutoAccept(id, enabled));
 
     const selectionValue = surface.selection.value;
     const selectionChange = surface.selection.change;
     const selectionCatalog = surface.selection.catalog;
+    const [panelModelOpen, setPanelModelOpen] = React.useState<boolean>(false);
+    const panelModelPicker = React.useMemo(() => surface.isolatedControls
+        ? { open: panelModelOpen, setOpen: setPanelModelOpen }
+        : undefined, [surface.isolatedControls, panelModelOpen]);
     const handleModelControlsSelectionChange = useEvent(async (selection: { providerID: string; modelID: string; agent: string | null; variant?: string }) => {
         if (!selectionChange) throw new Error('chat-input-surface-selection-readonly');
         await selectionChange({ ...selection, agent: selection.agent ?? undefined, variant: selection.variant });
@@ -1798,9 +1847,13 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             variant: selectionValue.variant,
         },
         onChange: handleModelControlsSelectionChange,
+        requestCatalog: surface.selection?.requestCatalog,
+        favorites: surface.selection?.favorites,
         disabled: !surface.active,
         catalog: selectionCatalog,
-    }), [selectionCatalog, handleModelControlsSelectionChange, selectionValue.agent, selectionValue.modelID, selectionValue.providerID, selectionValue.variant, surface.active]);
+        panelModelPicker,
+        includeSubagents: surface.includeSubagents,
+    }), [selectionCatalog, handleModelControlsSelectionChange, selectionValue.agent, selectionValue.modelID, selectionValue.providerID, selectionValue.variant, surface.active, surface.selection?.requestCatalog, surface.selection?.favorites, panelModelPicker, surface.includeSubagents]);
 
     // Session switch drops a previous conversation's user-pick hold and restore key.
     React.useEffect(() => {
@@ -1960,10 +2013,13 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const inputBarOffset = useUIStore((state) => state.inputBarOffset);
     const persistChatDraft = useUIStore((state) => state.persistChatDraft);
     const inputSpellcheckEnabled = useUIStore((state) => state.inputSpellcheckEnabled);
-    const isExpandedInput = useUIStore((state) => state.isExpandedInput);
-    const setExpandedInput = useUIStore((state) => state.setExpandedInput);
+    const isExpandedInput = useUIStore((state) => !surface.isolatedControls && state.isExpandedInput);
+    const setExpandedInput = useUIStore((state) => surface.isolatedControls ? ignoreExpandedInput : state.setExpandedInput);
     const setTimelineDialogOpen = useUIStore((state) => state.setTimelineDialogOpen);
-    const composer = useComposerController({ draftKey, sessionTitles, persistenceEnabled: persistChatDraft });
+    const scopedSessionTitles = React.useMemo(() => hostRuntime?.entry.location.hostId ? {
+        get: (id: string) => readRemoteComposerSessionTitle(remoteQueryClient, hostRuntime.registry, hostRuntime.entry, id),
+    } : sessionTitles, [hostRuntime, remoteQueryClient]);
+    const composer = useComposerController({ draftKey, sessionTitles: scopedSessionTitles, persistenceEnabled: persistChatDraft, store: surface.resources?.inputStore });
     const composerDocument = composer.document;
     const message = composerDocument.text;
     const { replacePlainDocument, replaceProgrammaticText, applyBrowserEdit, insertReference, deleteReference, enterHistoryPreview, exitHistoryPreview, captureSubmission, recoverSubmission, confirmedFileMentions, mentions: composerMentions } = composer;
@@ -2027,26 +2083,67 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     );
     const { currentTheme } = useThemeSystem();
     const chatSearchDirectory = useChatSearchDirectory();
-    const isGitRepo = useIsGitRepo(currentDirectory);
-    const currentGitStatus = useGitStore((state) =>
+    const hostScopeForGit = hostRuntime?.entry.location.hostId ? hostRuntime.entry : undefined;
+    const projectGit = React.useMemo(
+        () => (hostScopeForGit ? createProjectGitAPI(hostScopeForGit) : runtimeGit),
+        [hostScopeForGit, runtimeGit],
+    );
+    const workspaceDirectories = useEffectiveWorkspaceDirectories();
+    const workspaceDirectoriesForChanges = workspaceDirectories.length > 1 ? workspaceDirectories : null;
+    const isGitRepo = useProjectIsGitRepo(currentDirectory);
+    const currentGitStatus = useProjectGitStore((state) =>
         currentDirectory ? state.directories.get(currentDirectory)?.status ?? null : null,
     );
-    const ensureGitStatus = useGitStore((state) => state.ensureStatus);
+    const ensureProjectGitStatus = useProjectGitStore((state) => state.ensureStatus);
+    const fetchProjectGitStatus = useProjectGitStore((state) => state.fetchStatus);
     const fetchGitStatus = useGitStore((state) => state.fetchStatus);
     const [showAbortStatus, setShowAbortStatus] = React.useState(false);
     const composerHighlightRef = React.useRef<HTMLDivElement | null>(null);
     React.useEffect(() => {
-        if (!currentDirectory || !runtimeGit) return;
-        void ensureGitStatus(currentDirectory, runtimeGit);
-    }, [currentDirectory, runtimeGit, ensureGitStatus]);
+        if (!projectGit) return;
+        if (workspaceDirectoriesForChanges) {
+            for (const dir of workspaceDirectoriesForChanges) {
+                void ensureProjectGitStatus(dir, projectGit);
+            }
+            return;
+        }
+        if (!currentDirectory) return;
+        void ensureProjectGitStatus(currentDirectory, projectGit);
+    }, [currentDirectory, ensureProjectGitStatus, projectGit, workspaceDirectoriesForChanges]);
 
     React.useEffect(() => {
-        if (!currentDirectory || !runtimeGit) return;
+        if (!projectGit) return;
+        const trackedDirs = workspaceDirectoriesForChanges ?? (currentDirectory ? [currentDirectory] : []);
+        if (trackedDirs.length === 0) return;
+        const normalizedTracked = new Set(trackedDirs.map((dir) => normalizePath(dir)));
         return sessionEvents.onGitRefreshHint((hint) => {
-            if (normalizePath(hint.directory) !== normalizePath(currentDirectory)) return;
-            void fetchGitStatus(currentDirectory, runtimeGit);
+            const normalizedHint = normalizePath(hint.directory);
+            if (!normalizedHint || !normalizedTracked.has(normalizedHint)) return;
+            for (const dir of trackedDirs) {
+                void fetchProjectGitStatus(dir, projectGit, normalizePath(dir) === normalizedHint ? undefined : { silent: true });
+            }
         });
-    }, [currentDirectory, runtimeGit, fetchGitStatus]);
+    }, [currentDirectory, fetchProjectGitStatus, projectGit, workspaceDirectoriesForChanges]);
+
+    React.useEffect(() => {
+        const hostId = hostRuntime?.entry.location.hostId;
+        if (!hostId || !projectGit || !workspaceDirectoriesForChanges) return;
+        const trackedDirs = workspaceDirectoriesForChanges;
+        const normalizedTracked = new Set(trackedDirs.map((dir) => normalizePath(dir)));
+        return hostRuntime.registry.subscribeEvents(hostId, (event) => {
+            const type = (event.payload as { type?: string } | undefined)?.type ?? '';
+            if (
+                type === 'vcs.branch.updated'
+                || type.startsWith('worktree.')
+                || /^session\.(execution\.(succeeded|failed|interrupted)|idle)$/.test(type)
+            ) {
+                if (event.directory && !normalizedTracked.has(normalizePath(event.directory))) return;
+                for (const dir of trackedDirs) {
+                    void fetchProjectGitStatus(dir, projectGit, { silent: true });
+                }
+            }
+        });
+    }, [fetchProjectGitStatus, hostRuntime, projectGit, workspaceDirectoriesForChanges]);
 
     const isDesktopExpanded = isExpandedInput && !isMobile;
     // Mobile fullscreen composer (entered via the drag handle's swipe-up).
@@ -2173,7 +2270,11 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         });
     }, [inputMode, message, sendableAttachedFiles]);
 
-    const nativeComposerOwnedInput = iosNativeUiEnabled && canUseNativeIosComposer(isMobile) && surface.kind === 'primary';
+    const nativeComposerOwnedInput = iosNativeUiEnabled && canUseNativeIosComposer(isMobile)
+        && surface.active && foregroundActive !== false
+        && (surface.composerPresentation ?? surface.kind) === 'primary';
+    const supersedeSelectionRestore = useComposerSelection({ draftKey, text: message, textareaRef,
+        enabled: !nativeComposerOwnedInput, store: surface.resources?.inputStore });
     const { globallyEnabled: dictationEnabled, enabled: holdToTalkEnabled, hint: dictationHint,
         onHintChange: setDictationHint } = useHoldToTalkInput({ available: isMobile && !nativeComposerOwnedInput });
     const speechPlaceholder = t(dictationHint === 'recording' ? 'chat.dictation.releaseSend' : dictationHint === 'cancelling' ? 'chat.dictation.releaseCancel' : dictationHint === 'editing' ? 'chat.dictation.releaseEdit' : dictationHint === 'processing' ? 'chat.dictation.processing' : 'chat.dictation.inputPlaceholder');
@@ -2245,11 +2346,13 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         } : null;
     }, [controllerWiring]);
     const serverQueue = useMessageQueueServerScope({
-        transportIdentity: currentQueueScope?.transportIdentity ?? '',
-        directory: currentQueueScope?.directory ?? '',
-        sessionID: currentQueueScope?.sessionID ?? '',
+        transportIdentity: hostRuntime?.entry.location.hostId ? '' : currentQueueScope?.transportIdentity ?? '',
+        directory: hostRuntime?.entry.location.hostId ? '' : currentQueueScope?.directory ?? '',
+        sessionID: hostRuntime?.entry.location.hostId ? '' : currentQueueScope?.sessionID ?? '',
     });
-    const legacyQueue = React.useMemo(() => currentSessionId ? legacyQueueScope(currentSessionId) : null, [currentSessionId]);
+    const usesNativeInbox = surface.nativeInbox != null;
+    const legacyQueue = React.useMemo(() => currentSessionId && !hostRuntime?.entry.location.hostId && !usesNativeInbox
+        ? legacyQueueScope(currentSessionId) : null, [currentSessionId, hostRuntime, usesNativeInbox]);
     const boundQueuedMessages = useMessageQueueStore(
         React.useMemo(
             () => (state: ReturnType<typeof useMessageQueueStore.getState>) => {
@@ -2368,7 +2471,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         markComposerActionGesture();
         setMobileControlsPanel(panel);
         textareaRef.current?.blur();
-        void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'chatInput:mobilePanel' });
+        if (surface.selection.requestCatalog) surface.selection.requestCatalog(Boolean(panel));
+        else void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'chatInput:mobilePanel' });
     });
 
     // Consume pending input text (e.g., from revert action)
@@ -2396,14 +2500,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         }, 0);
     }, [pendingInput, consumePendingInput, replacePlainDocument, applyProgrammaticEdit]);
 
-    const composerQuoteScope = composerQuoteKey(currentSessionId, newSessionDraft.draftID);
+    const composerQuoteScope = composerQuoteKey(hostRuntime?.entry.location.hostId && currentSessionId ? locationSessionKey(hostRuntime.entry.location, currentSessionId) : currentSessionId, newSessionDraft.draftID);
     const composerQuotes = useComposerQuoteStore(selectComposerQuotes(composerQuoteScope));
     const hasContent = message.trim().length > 0 || sendableAttachedFiles.length > 0 || hasDrafts || composerQuotes.length > 0;
     const isBtwCommand = surface.kind === 'primary' && getLocalChatCommand(message, inputMode) === 'btw';
     const hasQueuedMessages = serverQueue.mode === 'server'
         ? serverQueue.items.length > 0
         : queuedMessages.length > 0 || legacyPendingAdmissions.length > 0;
-    const queueFrozen = !isBtwCommand && !queueModeAllowsMutations(serverQueue.mode);
+    const queueFrozen = !hostRuntime?.entry.location.hostId && !surface.nativeInbox && !isBtwCommand && !queueModeAllowsMutations(serverQueue.mode);
     const canSend = hasContent || hasQueuedMessages;
 
     const stagedEditMessageId = useSessionUIStore(
@@ -2494,8 +2598,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     // selector mints a fresh array per read and trips "Maximum update depth".
     const inboxOverlayItems = useSessionInboxOverlayStore(
         React.useMemo(() => (state: ReturnType<typeof useSessionInboxOverlayStore.getState>) => (
-            currentSessionId ? state.bySession[currentSessionId] : undefined
-        ), [currentSessionId]),
+            currentSessionId && !usesNativeInbox ? state.bySession[currentSessionId] : undefined
+        ), [currentSessionId, usesNativeInbox]),
     );
     const inboxOverlayChips = React.useMemo(
         () => {
@@ -2615,6 +2719,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     // Flush/runtime/scope/config/compile/admit failures unstage and restore via
     // submission capture; committed admits keep the empty composer.
     const handleQueueMessage = useEvent(async () => {
+        if (hostRuntime?.entry.location.hostId || surface.nativeInbox) { await handleSubmit({ delivery: 'queue' }); return; }
         if (!surface.active) return;
         if (isSubmissionInFlight()) return;
         // Sent-message replacement owns a direct submit, never queue admission.
@@ -3046,7 +3151,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const handleSubmit = useEvent(async (options?: SubmitOptions) => {
         if (!surface.active) return;
         if (submissionBlocked) return;
-        if (!options?.queuedOnly) {
+        if (!options?.queuedOnly && !hostRuntime?.entry.location.hostId) {
             const snapshot = options?.presetText == null ? getCurrentInputSnapshot() : null;
             if (submitBtwCommand({
                 text: options?.presetText ?? snapshot?.message ?? '',
@@ -3105,6 +3210,93 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             ? 'queue'
             : requestedDelivery === 'steer' && sessionIsRunning ? 'steer' : undefined;
 
+        // Remote primary chat uses the shared editor but owns admission end to end.
+        // Never enter primary question recovery, local commands or Hub queue staging.
+        if (hostRuntime?.entry.location.hostId) {
+            if (requestedCommandName === 'timeline' && inputMode !== 'shell') {
+                if (surface.openTimeline) surface.openTimeline();
+                else useUIStore.getState().setTimelineDialogOpen(true);
+                replacePlainDocument('');
+                return;
+            }
+            if (isModelCommand) {
+                if (isMobile) handleOpenMobilePanel('model');
+                else if (surface.isolatedControls) setPanelModelOpen(true);
+                else useUIStore.getState().setModelSelectorOpen(true);
+                return;
+            }
+            if (submitBtwCommand({ text: logicalInputMessage, inputMode,
+                scope: currentSessionId && !surface.commands?.hasNewDraft ? { sessionId: currentSessionId, directory: hostRuntime.entry.location.directory, host: hostRuntime.entry } : null,
+                hasReferences: Boolean(inputSnapshot.document.references.length || composerMentions.length), allowed: !surface.commands?.hasNewDraft,
+                ask: useSessionBtwStore.getState().ask, clearText: () => replacePlainDocument(''),
+                open: () => { if (currentSessionId) openSessionBtw({ sessionId: currentSessionId, directory: hostRuntime.entry.location.directory, host: hostRuntime.entry }); },
+                notify: (reason) => toast.error(t(`chat.btw.${reason}`)),
+            })) return;
+            if (!inputSnapshot.hasContent || !draftKey || submissionBlocked || queuedOnly) return;
+            if (!beginSubmissionFlight('send')) return;
+            const remoteInputStore = surfaceResources.inputStore ?? useInputStore;
+            const remoteCapture = submissionCapture
+                ?? (getCurrentInputSnapshot().message === inputSnapshot.message ? captureSubmission() : null);
+            let recoveryKey = draftKey;
+            let restoreBody = false;
+            try {
+                const entry = hostRuntime.entry;
+                const sendSelection = { ...surface.selection.value };
+                const quotes = composerQuoteScope ? (useComposerQuoteStore.getState().quotesByKey[composerQuoteScope] ?? []) : [];
+                const remoteInlineDrafts = [...surfaceResources.inlineDrafts].sort((a, b) => a.createdAt - b.createdAt);
+                const syntheticAtSubmit = surfaceResources.getDraft(draftKey)?.syntheticParts ?? [];
+                const syntheticIDs = new Set(syntheticAtSubmit.map((part) => part.partID));
+                const syntheticViews = remoteInputStore.getState().getDraftAttachmentViews(draftKey);
+                restoreBody = Boolean(remoteCapture && replacePlainDocument(''));
+                entry.sdk();
+                const [sendAgents, sendSkills, sendSessions] = await Promise.all([
+                    logicalInputMessage.includes('@') ? remoteQueryClient.ensureQueryData(rawAgentsQueryOptions(entry.location.directory, undefined, entry)) : Promise.resolve([]),
+                    remoteQueryClient.ensureQueryData(installedSkillsQueryOptions(entry.location.directory, undefined, entry)),
+                    logicalInputMessage.includes('@') ? ensureRemoteComposerSessions(remoteQueryClient, hostRuntime.registry, entry) : Promise.resolve([]),
+                ]);
+                entry.sdk();
+                const compiled = compileChatComposerDelivery({ plan: directPlan, agents: sendAgents, installedSkillNames: new Set(sendSkills.map((skill) => skill.name)), sessions: sendSessions,
+                    directory: hostRuntime.entry.location.directory, root: hostRuntime.entry.location.directory,
+                    confirmedFilePaths: confirmedFileMentions.map((mention) => mention.path),
+                    confirmedDirectoryPaths: confirmedFileMentions.filter((mention) => mention.kind === 'directory').map((mention) => mention.path),
+                    citationAttachments: sendableAttachedFiles });
+                const attachments = dedupeDeliveryAttachments([...sanitizeAttachmentsForSend(sendableAttachedFiles), ...compiled.attachments]);
+                const text = appendInlineComments(messageWithComposerQuotes(quotes, compiled.text), remoteInlineDrafts);
+                const parts = buildSyntheticDeliveryParts(syntheticAtSubmit.map((part) => ({
+                    ...part, attachments: part.attachments.flatMap((attachment) => {
+                        const view = syntheticViews.find((file) => file.id === attachment.attachmentID);
+                        if (!view) throw new Error('Remote synthetic attachment bytes unavailable');
+                        return [view];
+                    }),
+                })));
+                await surface.selection.flush();
+                await surface.backend.send({
+                    operation: 'send', surfaceID: surface.surfaceID,
+                    sessionID: surface.commands?.hasNewDraft ? null : surface.sessionID,
+                    directory: hostRuntime.entry.location.directory, draftKey,
+                    onDraftMoved: (destination) => { recoveryKey = destination; },
+                    transportIdentity: surface.transportIdentity, runtimeGeneration: surface.runtimeGeneration,
+                    deliveryTarget: surface.deliveryTarget, ...sendSelection,
+                    text, attachments, parts, inputMode, references: compiled.semantics, agentMention: compiled.agent,
+                    options: { delivery: options?.delivery ?? (sessionIsRunning ? 'queue' : 'steer'), messageID: ascendingId('msg') },
+                });
+                restoreBody = false;
+                for (const attachment of attachments) await surfaceResources.removeAttachment(attachment.id);
+                for (const draft of remoteInlineDrafts) surfaceResources.removeInlineDraft(draft.id);
+                remoteInputStore.getState().consumeDraftSyntheticParts(draftKey, (part) => !syntheticIDs.has(part.partID));
+                if (composerQuoteScope) useComposerQuoteStore.getState().clear(composerQuoteScope);
+                scrollToBottom?.();
+            } catch (error) {
+                if (restoreBody && remoteCapture && isQueueAdmissionRuntimeCurrent(remoteCapture.runtime, remoteInputStore.getState().captureDraftRuntime())) {
+                    recoverSubmission({ ...remoteCapture, key: recoveryKey, keyID: draftKeyString(recoveryKey) });
+                }
+                toast.error(t('chat.chatInput.toast.messageSendFailed'), { description: error instanceof Error ? error.message : String(error) });
+            } finally {
+                endSubmissionFlight();
+            }
+            return;
+        }
+
         // Policy is resolved before model routing, queue admission, and every
         // resource-consuming local command. Rejection retains the full draft.
         if (requestedCommandName && !isCommandAllowedForSubmission(requestedCommandName, (command) => isChatInputCommandAllowed(surface, {
@@ -3122,13 +3314,15 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
             if (isMobile) {
                 handleOpenMobilePanel('model');
+            } else if (surface.isolatedControls) {
+                setPanelModelOpen(true);
             } else {
                 useUIStore.getState().setModelSelectorOpen(true);
                 void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'chatInput:modelCommand' });
             }
             return;
         }
-        const routeThroughQueue = !nativeGoal && !replacingMessage && !steerAfterAdmit && shouldRouteComposerThroughQueue({
+        const routeThroughQueue = !surface.nativeInbox && !nativeGoal && !replacingMessage && !steerAfterAdmit && shouldRouteComposerThroughQueue({
             hasQueuedMessages, sessionIsRunning, queuedOnly, delivery,
         });
         if (!queuedOnly && localCommand && localCommand !== 'model') {
@@ -3276,6 +3470,26 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             useComposerQuoteStore.getState().restore(composerQuoteScope, quotesAtSubmit);
             quotesClearedForSubmit = false;
         };
+        // Primary sends fly a plain-text stand-in from the composer into the new
+        // user bubble; reference/mention chips travel as their visible labels.
+        // Capture before the draft clears; the native iOS field has no DOM frame.
+        const sendFlightSource = clearedComposerBeforeDispatch
+            && !replacingMessage
+            && !nativeComposerOwnedInput
+            && shouldOptimisticPrimarySend({
+                surfaceKind: surface.kind,
+                currentSessionId,
+                queuedOnly,
+                delivery,
+                resourcePolicy,
+                inputMode,
+                localCommand,
+                nativeGoal,
+            })
+            && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+            && textareaRef.current
+            ? captureContactSendFlightSource(textareaRef.current)
+            : null;
         if (clearedComposerBeforeDispatch) {
             replacePlainDocument('');
             if (quotesRideAlong && composerQuoteScope) {
@@ -3345,6 +3559,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     modelID: optimisticConfig.modelID,
                     agent: optimisticConfig.agent,
                     variant: optimisticConfig.variant,
+                    onMessageID: sendFlightSource
+                        ? (messageID) => registerUserSendFlight(messageID, sendFlightSource)
+                        : undefined,
                     files: rootAttachments.map((attachment) => ({
                         type: 'file' as const,
                         mime: attachment.mimeType,
@@ -3829,7 +4046,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 return;
             }
             else if (commandName === 'timeline' && currentSessionId && sessionSurfaceActions.timeline) {
-                setTimelineDialogOpen(true);
+                if (surface.openTimeline) surface.openTimeline();
+                else setTimelineDialogOpen(true);
                 return;
             }
             else if (commandName === 'reload' && isVSCodeRuntime()) {
@@ -4231,6 +4449,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
     // Send matches Enter. Default follow-up is queue; Cmd/Ctrl+Enter is the steer shortcut.
     const handlePrimaryAction = useEvent(() => {
+        if (hostRuntime?.entry.location.hostId && !surface.isolatedControls) { void handleSubmit(); return; }
         if (getLocalChatCommand(getCurrentInputSnapshot().message, inputMode) === 'btw') {
             void handleSubmit();
             return;
@@ -4252,6 +4471,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             canQueue: Boolean(canQueue),
             queueUsable: Boolean(queueUsable),
             primary: surface.kind === 'primary',
+            nativeInbox: surface.isolatedControls && Boolean(surface.nativeInbox),
             sessionIsRunning,
         });
         if (followUpAction.kind === 'queue') {
@@ -4758,6 +4978,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 canQueue: Boolean(canQueue),
                 queueUsable: Boolean(queueUsable),
                 primary: surface.kind === 'primary',
+                nativeInbox: surface.isolatedControls && Boolean(surface.nativeInbox),
                 sessionIsRunning,
             });
             if (followUpAction.kind === 'queue') {
@@ -4971,6 +5192,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     });
 
     const commitBrowserTextChange = useEvent((nextText: string, selectionStart: number, selectionEnd: number, inputSource: FileMentionAutocompleteInputSource = 'manual', insertedText?: string) => {
+        supersedeSelectionRestore();
         // Hand-typed complete slash commands paint as chips. Promote compact
         // `/undo` source text to the reserved-slot form (`/\u2003undo`) so icon
         // spacing matches autocomplete selection. Skip during IME composition
@@ -5530,20 +5752,27 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         restoreWebComposerFocus();
     });
 
-    const handleSessionSelect = useEvent((session: { id: string; title?: string }) => {
+    const isCurrentMentionOwner = useEvent((entry: typeof hostRuntime, key: typeof draftKey) => entry === hostRuntime && key === draftKey);
+    const handleSessionSelect = useEvent((session: { id: string; title?: string; directory?: string }) => {
         if (pendingSessionReferenceRef.current) return;
         pendingSessionReferenceRef.current = true;
+        const capturedHost = hostRuntime;
+        const capturedDraft = draftKey;
         void (async () => {
             try {
-                const sessionDirectory = useSessionUIStore.getState().getAuthoritativeDirectoryForSession(session.id);
+                const remoteEntry = capturedHost?.entry.location.hostId ? capturedHost.entry : undefined;
+                const sessionDirectory = remoteEntry ? session.directory : useSessionUIStore.getState().getAuthoritativeDirectoryForSession(session.id);
                 if (!sessionDirectory) {
                     toast.error(t('chat.chatInput.toast.sessionReferenceLoadFailed'));
                     return;
                 }
 
-                await ensureSessionRenderable(session.id, { directory: sessionDirectory });
+                const remoteSession = remoteEntry ? await remoteEntry.service().getSession(session.id, sessionDirectory) : undefined;
+                if (remoteEntry) remoteEntry.sdk();
+                else await ensureSessionRenderable(session.id, { directory: sessionDirectory });
+                if (!isCurrentMentionOwner(capturedHost, capturedDraft)) return;
 
-                if (!resolveMaterializedSessionDirectory(session.id, sessionDirectory)) {
+                if (!remoteEntry && !resolveMaterializedSessionDirectory(session.id, sessionDirectory)) {
                     toast.error(t('chat.chatInput.toast.sessionReferenceLoadFailed'));
                     return;
                 }
@@ -5551,7 +5780,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 // Background prefetch: page the referenced transcript fully into the cache so
                 // send-time inlining usually carries content. Failure is non-fatal — the send
                 // boundary's session-mention instruction embeds a read-only retrieval recipe.
-                if (!isMobile && !isCapacitorApp() && !isMobileSurfaceRuntime()) {
+                if (!remoteEntry && !isMobile && !isCapacitorApp() && !isMobileSurfaceRuntime()) {
                     void ensureSessionMentionTranscripts([{ type: 'session', sessionId: session.id }], sessionDirectory).catch(() => undefined);
                 }
 
@@ -5564,13 +5793,15 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 );
                 const textBeforeCursor = document.text.substring(0, cursorPosition);
                 const lastAtSymbol = textBeforeCursor.lastIndexOf('@');
-                const sessionTitle = getAllSyncSessionMap().get(session.id)?.title || session.title || session.id;
+                const sessionTitle = (remoteEntry ? remoteSession?.title : getAllSyncSessionMap().get(session.id)?.title) || session.title || session.id;
                 const mentionStart = range?.start ?? (lastAtSymbol !== -1 ? lastAtSymbol : cursorPosition);
                 const mentionEnd = range?.end ?? cursorPosition;
                 const sessionReference: Omit<SessionComposerReference, 'start' | 'end'> = {
                     id: `session:${session.id}:${createUuid()}`,
                     kind: 'session',
                     sessionId: session.id,
+                    directory: sessionDirectory,
+                    ...(remoteEntry?.location.instanceId ? { target: { hubId: remoteEntry.location.hubId, hostId: remoteEntry.location.hostId!, instanceId: remoteEntry.location.instanceId } } : {}),
                     display: composerTriggerIconDisplay({ trigger: '@', icon: 'chat-thread', label: sessionTitle }),
                 };
                 const inserted = insertReference(mentionStart, mentionEnd, sessionReference, { inlineBoundaries: true, padDocumentEdges: true });
@@ -5941,6 +6172,25 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         };
         focusAtEnd();
         window.requestAnimationFrame(focusAtEnd);
+        if (!placeCaretAtEnd || !isMobile) return;
+        // The picker hand-off is not a user gesture, so focus({ preventScroll })
+        // alone leaves the expanded composer parked behind the rising keyboard.
+        // Reveal it once the keyboard has mostly risen, and again after it settles.
+        const reveal = () => {
+            const textarea = resolveComposerTextarea(textareaRef);
+            if (!textarea || document.activeElement !== textarea) return;
+            (textarea.closest('form') ?? textarea).scrollIntoView({ block: 'end' });
+        };
+        if (mobileOverlayRevealEarlyTimerRef.current !== null) window.clearTimeout(mobileOverlayRevealEarlyTimerRef.current);
+        if (mobileOverlayRevealLateTimerRef.current !== null) window.clearTimeout(mobileOverlayRevealLateTimerRef.current);
+        mobileOverlayRevealEarlyTimerRef.current = window.setTimeout(() => {
+            mobileOverlayRevealEarlyTimerRef.current = null;
+            reveal();
+        }, 300);
+        mobileOverlayRevealLateTimerRef.current = window.setTimeout(() => {
+            mobileOverlayRevealLateTimerRef.current = null;
+            reveal();
+        }, 650);
     });
 
     const attachFiles = useEvent(async (files: FileList | File[]) => {
@@ -6057,15 +6307,22 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
     const footerGapClass = 'gap-x-1.5 gap-y-0';
     const isVSCode = isVSCodeRuntime();
-    // Establishing reuses ChatInput under an `invisible` foot for geometry only.
-    // `.yuri-mobile-composer-reveal { visibility: visible }` would otherwise punch
-    // project/branch chips through that hide — drop the selectors until claim.
+    // Submission has claimed the target; keep the composer mounted but remove
+    // project/branch selectors until the real session takes ownership.
     const showDraftTargetSelectors = surface.kind === 'primary'
         && surfaceHasNewDraft
         && !isVSCode
         && !draftBusy;
 
     const selectedDraftProject = React.useMemo(() => {
+        const remoteLocation = hostRuntime?.entry.location;
+        if (remoteLocation?.hostId) {
+            const activeRemote = projects.find((project) => project.id === activeProjectId
+                && project.hostId === remoteLocation.hostId && project.hubId === remoteLocation.hubId);
+            return activeRemote ?? projects.find((project) => project.hostId === remoteLocation.hostId
+                && project.hubId === remoteLocation.hubId
+                && normalizeDirectoryKey(project.path) === normalizeDirectoryKey(remoteLocation.directory)) ?? null;
+        }
         const explicit = newSessionDraft?.selectedProjectId
             ? projects.find((project) => project.id === newSessionDraft.selectedProjectId) ?? null
             : null;
@@ -6081,13 +6338,17 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         }
 
         return projects[0] ?? null;
-    }, [activeProjectId, newSessionDraft?.selectedProjectId, projects]);
+    }, [activeProjectId, newSessionDraft?.selectedProjectId, projects, hostRuntime?.entry.location]);
 
     const selectedDraftProjectPath = React.useMemo(
         () => normalizePath(selectedDraftProject?.path ?? null),
         [selectedDraftProject?.path],
     );
-    const draftProjectLabel = selectedDraftProject ? getProjectDisplayLabel(selectedDraftProject) : null;
+    const draftProjectLabel = selectedDraftProject ? getProjectDisplayLabel(selectedDraftProject)
+        : hostRuntime?.entry.location.hostId ? formatDirectoryName(hostRuntime.entry.location.directory, null) : null;
+    const selectedDraftWorkspacePaths = React.useMemo(() => getWorkspacePaths(selectedDraftProject), [selectedDraftProject]);
+    const isDraftBlankWorkspace = isBlankWorkspace(selectedDraftProject);
+    const isDraftMultiPathWorkspace = selectedDraftWorkspacePaths.length > 1;
 
     const selectedDraftProjectBranches = useGitBranches(selectedDraftProjectPath);
     const selectedDraftProjectBranchesFetchedAt = useGitStore(
@@ -6099,15 +6360,15 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const [isDiscoveringDraftBranches, setIsDiscoveringDraftBranches] = React.useState(false);
 
     React.useEffect(() => {
-        if (!showDraftTargetSelectors || !selectedDraftProjectPath || !runtimeGit || selectedDraftProjectIsGitRepo !== null) {
+        if (!showDraftTargetSelectors || isDraftMultiPathWorkspace || !selectedDraftProjectPath || !runtimeGit || selectedDraftProjectIsGitRepo !== null) {
             return;
         }
 
         void fetchGitStatus(selectedDraftProjectPath, runtimeGit, { silent: true });
-    }, [fetchGitStatus, runtimeGit, selectedDraftProjectIsGitRepo, selectedDraftProjectPath, showDraftTargetSelectors]);
+    }, [fetchGitStatus, isDraftMultiPathWorkspace, runtimeGit, selectedDraftProjectIsGitRepo, selectedDraftProjectPath, showDraftTargetSelectors]);
 
     React.useEffect(() => {
-        if (!showDraftTargetSelectors || !selectedDraftProjectPath || !selectedDraftProject || !runtimeGit || selectedDraftProjectIsGitRepo !== true) {
+        if (!showDraftTargetSelectors || isDraftMultiPathWorkspace || !selectedDraftProjectPath || !selectedDraftProject || !runtimeGit || selectedDraftProjectIsGitRepo !== true) {
             setIsDiscoveringDraftBranches(false);
             return;
         }
@@ -6139,7 +6400,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [fetchBranches, runtimeGit, selectedDraftProject, selectedDraftProjectBranchesFetchedAt, hasDraftBranchList, selectedDraftProjectIsGitRepo, selectedDraftProjectPath, showDraftTargetSelectors]);
+    }, [fetchBranches, isDraftMultiPathWorkspace, runtimeGit, selectedDraftProject, selectedDraftProjectBranchesFetchedAt, hasDraftBranchList, selectedDraftProjectIsGitRepo, selectedDraftProjectPath, showDraftTargetSelectors]);
 
     // Prefer the branches Query current, then fall back to status.current from
     // fetchGitStatus (often available sooner on mobile cold start).
@@ -6242,17 +6503,28 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
     const chatSurfaceMode = useChatSurfaceMode();
     const isMiniChatSurface = chatSurfaceMode === 'mini-chat';
+    const workspaceGitSummaryForChanges = useProjectWorkspaceGitSummary(
+        (!isMiniChatSurface && workspaceDirectoriesForChanges) || EMPTY_WORKSPACE_DIRECTORIES,
+    );
 
     const hasPendingChanges = React.useMemo(() => {
         if (isMiniChatSurface) {
             return false;
+        }
+        if (workspaceDirectoriesForChanges) {
+            if (!workspaceGitSummaryForChanges.isAnyGitRepo || !workspaceGitSummaryForChanges.hasChanges) {
+                return false;
+            }
+            return workspaceGitSummaryForChanges.gitEntries.some(
+                (entry) => Boolean(entry.status && !entry.status.isClean && hasExtractableGitChangedFiles(entry.status.files)),
+            );
         }
         if (isGitRepo !== true || !currentGitStatus || currentGitStatus.isClean) {
             return false;
         }
         // 短路谓词：超大变更集下避免为布尔值构造全量 GitChangedFile 数组。
         return hasExtractableGitChangedFiles(currentGitStatus.files);
-    }, [currentGitStatus, isGitRepo, isMiniChatSurface]);
+    }, [currentGitStatus, isGitRepo, isMiniChatSurface, workspaceDirectoriesForChanges, workspaceGitSummaryForChanges.gitEntries, workspaceGitSummaryForChanges.hasChanges, workspaceGitSummaryForChanges.isAnyGitRepo]);
 
     const selectedDraftBranchIsKnown = React.useMemo(() => {
         if (!selectedDraftDirectory) {
@@ -6293,6 +6565,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     ]);
 
     const shouldShowDraftBranchSelector = React.useMemo(() => {
+        if (isDraftBlankWorkspace || isDraftMultiPathWorkspace) {
+            return false;
+        }
         if (selectedDraftProjectIsGitRepo !== true) {
             return false;
         }
@@ -6303,7 +6578,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             return true;
         }
         return worktreeBranchOptions.length > 0;
-    }, [isDiscoveringDraftBranches, projectRootBranchOption, selectedDraftProjectIsGitRepo, worktreeBranchOptions.length]);
+    }, [isDiscoveringDraftBranches, isDraftBlankWorkspace, isDraftMultiPathWorkspace, projectRootBranchOption, selectedDraftProjectIsGitRepo, worktreeBranchOptions.length]);
 
     const handleDraftProjectChange = useEvent((projectId: string) => {
         const draft = useSessionUIStore.getState().newSessionDraft;
@@ -6325,7 +6600,142 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         }, { force: true });
     });
 
+    React.useEffect(() => {
+        if (!desktopDraftProjectPickerOpen) return;
+        setDesktopDraftProjectActiveIndex(0);
+        const frame = window.requestAnimationFrame(() => {
+            desktopDraftProjectInputRef.current?.focus();
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [desktopDraftProjectPickerOpen]);
+
+    useEventListener('yuri:open-draft-project-picker', () => {
+        if (!showDraftTargetSelectors) return;
+        if (isMobile) {
+            setMobileDraftPicker('project');
+            return;
+        }
+        if (selectedDraftProject) {
+            setDesktopDraftProjectPickerOpen(true);
+            return;
+        }
+        sessionEvents.requestDirectoryDialog();
+    }, typeof window !== 'undefined' ? window : undefined);
+
+    const resolveDraftPickerFinalFocus = useEvent(() => {
+        if (desktopDraftPickerHandoffRef.current) {
+            desktopDraftPickerHandoffRef.current = false;
+            return false;
+        }
+        return textareaRef.current ?? false;
+    });
+
+    const openDraftBranchPickerFromProject = useEvent(() => {
+        if (!selectedDraftProject || !shouldShowDraftBranchSelector) return;
+        desktopDraftPickerHandoffRef.current = true;
+        setDesktopDraftProjectPickerOpen(false);
+        setDesktopDraftProjectQuery('');
+        window.requestAnimationFrame(() => {
+            window.dispatchEvent(new CustomEvent('yuri:open-draft-branch-picker'));
+        });
+    });
+
+    const openDraftProjectPickerFromBranch = useEvent(() => {
+        if (!selectedDraftProject) return;
+        desktopDraftPickerHandoffRef.current = true;
+        setDesktopDraftProjectPickerOpen(true);
+    });
+
+    const handleDesktopDraftProjectSelect = useEvent((projectId: string) => {
+        handleDraftProjectChange(projectId);
+        setDesktopDraftProjectPickerOpen(false);
+        setDesktopDraftProjectQuery('');
+    });
+
+    const handleDesktopDraftProjectKeyDown = useEvent((event: React.KeyboardEvent) => {
+        event.stopPropagation();
+        const targetInput = event.target instanceof HTMLInputElement ? event.target : null;
+
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            setDesktopDraftProjectPickerOpen(false);
+            return;
+        }
+        if (event.key === 'ArrowRight') {
+            const atEnd = !targetInput
+                || targetInput.value.length === 0
+                || (targetInput.selectionStart === targetInput.value.length
+                    && targetInput.selectionEnd === targetInput.value.length);
+            if (atEnd && selectedDraftProject && shouldShowDraftBranchSelector) {
+                event.preventDefault();
+                openDraftBranchPickerFromProject();
+            }
+            return;
+        }
+        if (
+            event.key !== 'ArrowDown'
+            && event.key !== 'ArrowUp'
+            && event.key !== 'Tab'
+            && event.key !== 'Enter'
+        ) {
+            return;
+        }
+        const matchingProjects = projects.filter((project) => (
+            matchesModelSearch(getProjectDisplayLabel(project), desktopDraftProjectQuery)
+            || matchesModelSearch(project.path, desktopDraftProjectQuery)
+        ));
+        const totalItems = matchingProjects.length + 1; // +1 for "New project" footer action
+        if (event.key === 'ArrowDown' || (event.key === 'Tab' && !event.shiftKey)) {
+            event.preventDefault();
+            const nextIndex = (desktopDraftProjectActiveIndex + 1) % totalItems;
+            setDesktopDraftProjectActiveIndex(nextIndex);
+            window.requestAnimationFrame(() => {
+                const container = desktopDraftProjectScrollRef.current;
+                const item = desktopDraftProjectItemRefs.current[nextIndex];
+                if (!container || !item) return;
+                const containerRect = container.getBoundingClientRect();
+                const itemRect = item.getBoundingClientRect();
+                if (itemRect.top < containerRect.top) container.scrollTop += itemRect.top - containerRect.top - 4;
+                else if (itemRect.bottom > containerRect.bottom) container.scrollTop += itemRect.bottom - containerRect.bottom + 4;
+            });
+            return;
+        }
+        if (event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey)) {
+            event.preventDefault();
+            const nextIndex = (desktopDraftProjectActiveIndex - 1 + totalItems) % totalItems;
+            setDesktopDraftProjectActiveIndex(nextIndex);
+            window.requestAnimationFrame(() => {
+                const container = desktopDraftProjectScrollRef.current;
+                const item = desktopDraftProjectItemRefs.current[nextIndex];
+                if (!container || !item) return;
+                const containerRect = container.getBoundingClientRect();
+                const itemRect = item.getBoundingClientRect();
+                if (itemRect.top < containerRect.top) container.scrollTop += itemRect.top - containerRect.top - 4;
+                else if (itemRect.bottom > containerRect.bottom) container.scrollTop += itemRect.bottom - containerRect.bottom + 4;
+            });
+            return;
+        }
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            const clampedIndex = Math.max(0, Math.min(desktopDraftProjectActiveIndex, totalItems - 1));
+            if (clampedIndex < matchingProjects.length) {
+                const chosen = matchingProjects[clampedIndex];
+                if (chosen) {
+                    handleDraftProjectChange(chosen.id);
+                }
+                setDesktopDraftProjectPickerOpen(false);
+                setDesktopDraftProjectQuery('');
+            } else {
+                desktopDraftPickerHandoffRef.current = true;
+                setDesktopDraftProjectPickerOpen(false);
+                setDesktopDraftProjectQuery('');
+                window.requestAnimationFrame(() => sessionEvents.requestDirectoryDialog());
+            }
+        }
+    });
+
     const handleDraftDirectoryChange = useEvent((directory: string) => {
+        if (isDraftMultiPathWorkspace) return;
         const draft = useSessionUIStore.getState().newSessionDraft;
         // Only block while worktree creation is still in-flight. bootstrap /
         // preserve locks protect against automatic resets, not explicit picks.
@@ -6342,7 +6752,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     });
 
     React.useEffect(() => {
-        if (!showDraftTargetSelectors || !selectedDraftProject || !selectedDraftDirectory) {
+        if (!showDraftTargetSelectors || isDraftMultiPathWorkspace || !selectedDraftProject || !selectedDraftDirectory) {
             return;
         }
         if (newSessionDraft?.pendingWorktreeRequestId || newSessionDraft?.bootstrapPendingDirectory || newSessionDraft?.preserveDirectoryOverride) {
@@ -6356,7 +6766,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             projectId: selectedDraftProject.id,
             directoryOverride: selectedDraftProject.path,
         });
-    }, [draftBranchItems, newSessionDraft?.bootstrapPendingDirectory, newSessionDraft?.pendingWorktreeRequestId, newSessionDraft?.preserveDirectoryOverride, selectedDraftDirectory, selectedDraftProject, setNewSessionDraftTarget, showDraftTargetSelectors]);
+    }, [draftBranchItems, isDraftMultiPathWorkspace, newSessionDraft?.bootstrapPendingDirectory, newSessionDraft?.pendingWorktreeRequestId, newSessionDraft?.preserveDirectoryOverride, selectedDraftDirectory, selectedDraftProject, setNewSessionDraftTarget, showDraftTargetSelectors]);
 
     const openMobileAttachSheet = useEvent(() => {
         // Mark the sheet open BEFORE blur so overlay-busy is true when the
@@ -6439,6 +6849,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     });
     const nativeIosComposerActive = nativeComposerOwnedInput;
     const nativeIosComposerBridge = nativeIosComposerActive ? React.createElement(NativeIosComposerBridge, {
+        key: draftKey ? draftKeyString(draftKey) : surface.surfaceID,
         enabled: nativeComposerOwnedInput,
         isMobile,
         text: message,
@@ -6504,12 +6915,12 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 }
             }
         },
-        onSend: (text) => {
+        onSend: (text, isCurrent) => {
             if (textareaRef.current) textareaRef.current.value = text;
             handoffNativeComposerSendToWeb({
                 text,
                 applyDocument: applyProgrammaticEdit,
-                submit: handlePrimaryAction,
+                submit: () => { if (isCurrent()) handlePrimaryAction(); },
             });
         },
         onAbort: handleAbort,
@@ -6731,6 +7142,19 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     // their own keyboard handling; Capacitor uses native chrome choreography.
     const composerFormRef = React.useRef<HTMLFormElement | null>(null);
 
+    const reservesDesktopComposerSpace = !isMobile && surface.kind === 'primary' && Boolean(currentSessionId) && !isComposerExpanded;
+    React.useLayoutEffect(() => {
+        if (!reservesDesktopComposerSpace) return;
+        const form = composerFormRef.current;
+        if (!form) return;
+        const height = form.offsetHeight;
+        if (height <= 0) return;
+        // Keep the transcript viewport fixed; composer content grows upward
+        // into its existing tail spacing instead of shrinking the chat again.
+        form.style.height = `${height}px`;
+        return () => { form.style.height = ''; };
+    }, [currentSessionId, reservesDesktopComposerSpace]);
+
     // Freeze the initial input/chrome reservation. Only Changes / TODO / queue
     // resize it afterwards; typing and height-handle motion stay local.
     const publishesComposerOccupancy = isMobile && surface.kind === 'primary' && !nativeIosComposerActive;
@@ -6930,7 +7354,6 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                                 footerIconButtonClass={footerIconButtonClass}
                                 stopFooterIconButtonClass={stopFooterIconButtonClass}
                                 compactCircleButtonClass={compactCircleButtonClass}
-                                sendIconSizeClass={sendIconSizeClass}
                                 stopIconSizeClass={stopIconSizeClass}
                                 canSend={canSend}
                                 canAbort={canAbort}
@@ -6978,18 +7401,18 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                             draftOpen={newSessionDraftOpen}
                             draftEnabled={newSessionDraft.permissionAutoAcceptEnabled === true}
                             enabled={permissionAutoAcceptEnabled}
-                            saving={currentSessionId ? permissionAutoAcceptSaving : false}
+                            saving={surface.permissionPolicy?.saving ?? (currentSessionId ? permissionAutoAcceptSaving : false)}
                             footerIconButtonClass={footerIconButtonClass}
                             iconSizeClass={iconSizeClass}
                             onSetDraftEnabled={setDraftPermissionAutoAcceptEnabled}
-                            onSetSessionEnabled={setSessionAutoAccept}
+                            onSetSessionEnabled={changePermissionPolicy}
                             onOpenSessionFirst={openNewSessionDraftForActiveLayout}
                             onToggleFailed={handlePermissionAutoAcceptToggleFailed}
                         />
                     ) : null}
                     <SessionGoalButton
                         sessionId={currentSessionId}
-                        directory={currentSessionDirectoryForSync ?? currentDirectory}
+                        directory={composerSessionDirectory}
                         draftOpen={newSessionDraftOpen}
                     />
                     <SessionGoalObjectiveCounter length={message.length} />
@@ -7013,7 +7436,6 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         isMobile={isMobile}
                         footerIconButtonClass={footerIconButtonClass}
                         stopFooterIconButtonClass={stopFooterIconButtonClass}
-                        sendIconSizeClass={sendIconSizeClass}
                         stopIconSizeClass={stopIconSizeClass}
                         canSend={canSend}
                         canAbort={canAbort}
@@ -7056,14 +7478,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         footerIconButtonClass={footerIconButtonClass}
                         iconSizeClass={iconSizeClass}
                         onSetDraftEnabled={setDraftPermissionAutoAcceptEnabled}
-                        onSetSessionEnabled={setSessionAutoAccept}
+                        onSetSessionEnabled={changePermissionPolicy}
                         onOpenSessionFirst={openNewSessionDraftForActiveLayout}
                         onToggleFailed={handlePermissionAutoAcceptToggleFailed}
                     />
                 ) : null}
                 <SessionGoalButton
                     sessionId={currentSessionId}
-                    directory={currentSessionDirectoryForSync ?? currentDirectory}
+                    directory={composerSessionDirectory}
                     draftOpen={newSessionDraftOpen}
                 />
                 <SessionGoalObjectiveCounter length={message.length} />
@@ -7091,7 +7513,6 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     isMobile={isMobile}
                     footerIconButtonClass={footerIconButtonClass}
                     stopFooterIconButtonClass={stopFooterIconButtonClass}
-                    sendIconSizeClass={sendIconSizeClass}
                     stopIconSizeClass={stopIconSizeClass}
                     canSend={canSend}
                     canAbort={canAbort}
@@ -7147,7 +7568,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
     // Gate trailing so an empty SessionGoalRow (no goal / disabled) does not keep
     // the queue shell open with only the composer-overlap spacer.
-    const sessionGoalDirectory = currentSessionDirectoryForSync ?? currentDirectory;
+    const sessionGoalDirectory = composerSessionDirectory;
     const sessionRecoveryDirectory = surface.kind === 'secondary' ? surface.directory : currentSessionDirectoryForSync;
     const { goal: sessionGoal, enabled: sessionGoalEnabled } = useSessionGoal(currentSessionId ?? '', sessionGoalDirectory);
     const sessionGoalLeading = currentSessionId && sessionGoalEnabled && sessionGoal
@@ -7158,7 +7579,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             />
         )
         : null;
-    const queuedMessageSurface = (
+    const queuedMessageSurface = surface.nativeInbox ?? (hostRuntime?.entry.location.hostId ? null : (
         <QueuedMessageChips
             onEditMessage={handleQueuedMessageEdit}
             onSendMessage={handleQueuedMessageSend}
@@ -7195,17 +7616,6 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         toast.error(t('chat.chatInput.toast.messageSendFailed'));
                     });
             }}
-            onQueueClientPending={(inboxID) => {
-                if (!currentSessionId) return;
-                const directory = currentSessionDirectoryForSync ?? currentDirectory ?? '';
-                void queueSessionInbox({ sessionID: currentSessionId, inboxID, directory })
-                    .then(() => {
-                        updateInboxOverlayDelivery(currentSessionId, inboxID, 'queue');
-                    })
-                    .catch(() => {
-                        toast.error(t('chat.chatInput.toast.messageSendFailed'));
-                    });
-            }}
             onRemoveClientPending={(requestID) => {
                 const removed = useComposerSendStore.getState().removeEstablishingFollowUp(requestID);
                 if (!removed) {
@@ -7231,7 +7641,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             }}
             trailing={sessionGoalLeading}
         />
-    );
+    ));
 
     return (
         <>
@@ -7239,6 +7649,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         {surface.kind === 'primary' && currentSessionId ? <BtwComposerSurface scope={{ sessionId: currentSessionId, directory: currentDirectory }} active={surface.active} mobile={isMobile} /> : null}
         <form
             ref={composerFormRef}
+            data-panel-composer={surface.isolatedControls || undefined}
             onSubmit={(e) => { e.preventDefault(); handlePrimaryAction(); }}
             onPointerDownCapture={(event) => {
                 if (!isMobile) return;
@@ -7246,6 +7657,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             }}
             className={cn(
                 "relative w-full pt-0 pb-4",
+                reservesDesktopComposerSpace && 'flex flex-col justify-end [&>.chat-input-column]:shrink-0',
                 isDesktopExpanded && 'flex h-full min-h-0 flex-col pt-4',
                 isMobileExpanded && 'flex h-full min-h-0 flex-col pt-1',
                 isMobile && 'bottom-safe-area yuri-mobile-composer'
@@ -7258,7 +7670,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 ? { marginBottom: `${inputBarOffset}px` }
                 : undefined}
         >
-            {surfaceHasNewDraft && !isDesktopExpanded && !isMobile && !isVSCode && !isMiniChatSurface ? (
+            {surfaceHasNewDraft && !draftBusy && !isDesktopExpanded && !isMobile && !isVSCode && !isMiniChatSurface ? (
                 <div className="chat-input-column mb-7 text-center">
                     <h1 className="text-balance text-2xl font-normal tracking-tight text-foreground md:text-3xl">
                         {renderDraftTitle(
@@ -7461,7 +7873,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 )}
                 <RevertedMessageDock
                     sessionId={currentSessionId}
-                    directory={currentSessionDirectoryForSync ?? currentDirectory}
+                    directory={composerSessionDirectory}
                 />
                 <div className={isMobile ? 'relative yuri-mobile-composer-stack' : 'contents'}>
                 <div className={isMobile ? 'yuri-mobile-composer-expanded-layer' : 'contents'}>
@@ -7485,13 +7897,18 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     insideInputColumn
                     showPendingChanges={!newSessionDraftOpen && hasPendingChanges}
                 />
+                {hostRuntime?.entry.location.hostId && surfaceHasNewDraft && !isVSCode && !draftBusy ? <div className="mb-1.5 flex min-w-0 items-center gap-1.5 px-0.5 typography-micro font-medium text-foreground/80">
+                    <span className="inline-flex h-6 min-w-0 items-center gap-1.5 px-1.5">
+                        <Icon name="folder" className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate">{draftProjectLabel || formatDirectoryName(hostRuntime.entry.location.directory, null)}</span>
+                        <RemoteHostIndicator registry={hostRuntime.registry} hostId={hostRuntime.entry.location.hostId} nameOnlyTip />
+                    </span>
+                </div> : null}
                 {!isMobile && showDraftTargetSelectors ? (
                     <div className="mb-1.5 flex min-w-0 items-center gap-1.5 px-0.5">
                         {selectedDraftProject ? (
-                            <Select
-                                value={selectedDraftProject.id}
+                            <DropdownMenu
                                 open={desktopDraftProjectPickerOpen}
-                                onValueChange={handleDraftProjectChange}
                                 onOpenChange={(open) => {
                                     setDesktopDraftProjectPickerOpen(open);
                                     if (!open) {
@@ -7499,7 +7916,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                                     }
                                 }}
                             >
-                                <SelectTrigger asChild size="sm">
+                                <DropdownMenuTrigger asChild>
                                     <button
                                         type="button"
                                         className={cn(
@@ -7507,44 +7924,104 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                                             SELECTOR_CHIP_HOVER_CLASS,
                                         )}
                                     >
-                                        <SelectValue>
-                                            {renderProjectLabelWithIcon(selectedDraftProject)}
-                                        </SelectValue>
+                                        {renderProjectLabelWithIcon(selectedDraftProject)}
                                         <Icon
                                             name="arrow-down-s"
                                             className="pointer-events-none absolute right-1 size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[popup-open]:opacity-100"
                                             aria-hidden="true"
                                         />
                                     </button>
-                                </SelectTrigger>
-                                <SelectContent fitContent>
-                                    <Input
-                                        autoFocus
-                                        value={desktopDraftProjectQuery}
-                                        onChange={(event) => setDesktopDraftProjectQuery(event.target.value)}
-                                        onKeyDown={(event) => event.stopPropagation()}
-                                        placeholder={t('chat.chatInput.draftPicker.searchProjects')}
-                                        className="mb-1 h-8 min-w-56"
-                                    />
-                                    <DraftProjectItems projects={projects} query={desktopDraftProjectQuery} renderLabel={renderProjectLabelWithIcon} />
-                                    {/* Fixed footer action: replace the removed sidebar "add project" toolbar button. */}
-                                    <SelectSeparator />
-                                    <button
-                                        type="button"
-                                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left typography-ui-label text-foreground hover:bg-interactive-hover"
-                                        onPointerDown={(event) => { event.stopPropagation(); }}
-                                        onClick={(event) => {
-                                            event.preventDefault();
-                                            event.stopPropagation();
-                                            setDesktopDraftProjectPickerOpen(false);
-                                            requestAnimationFrame(() => sessionEvents.requestDirectoryDialog());
-                                        }}
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent
+                                    align="start"
+                                    finalFocus={resolveDraftPickerFinalFocus}
+                                    onKeyDown={handleDesktopDraftProjectKeyDown}
+                                    className="yuri-composer-picker flex max-h-[60vh] w-[min(320px,calc(100vw-2rem))] flex-col p-0"
+                                >
+                                    <div className="model-picker-search-area">
+                                        <div className="relative">
+                                            <Icon
+                                                name="search"
+                                                className="pointer-events-none absolute left-0 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                                            />
+                                            <Input
+                                                ref={desktopDraftProjectInputRef}
+                                                autoFocus
+                                                value={desktopDraftProjectQuery}
+                                                onChange={(event) => {
+                                                    setDesktopDraftProjectQuery(event.target.value);
+                                                    setDesktopDraftProjectActiveIndex(0);
+                                                }}
+                                                placeholder={t('chat.chatInput.draftPicker.searchProjects')}
+                                                className="model-picker-search h-6 pl-7"
+                                            />
+                                        </div>
+                                    </div>
+                                    <ScrollableOverlay
+                                        ref={desktopDraftProjectScrollRef}
+                                        outerClassName="max-h-[min(320px,calc(60vh-6rem))] min-h-0 flex-1 overflow-x-hidden"
+                                        className="overlay-scrollbar-target--no-gutter"
+                                        scrollbarClassName="overlay-scrollbar--flush overlay-scrollbar--dense overlay-scrollbar--zero"
+                                        disableHorizontal
                                     >
-                                        <Icon name="folder-add" className="h-4 w-4 shrink-0 text-muted-foreground" />
-                                        <span>{t('chat.chatInput.draftPicker.newProject')}</span>
-                                    </button>
-                                </SelectContent>
-                            </Select>
+                                        <div role="listbox" className="model-picker-list flex flex-col gap-0.5">
+                                            <DraftProjectItems
+                                                projects={projects}
+                                                query={desktopDraftProjectQuery}
+                                                renderLabel={renderProjectLabelWithIcon}
+                                                selectedId={selectedDraftProject.id}
+                                                onSelect={handleDesktopDraftProjectSelect}
+                                                highlightedIndex={desktopDraftProjectActiveIndex}
+                                                onHighlightIndex={setDesktopDraftProjectActiveIndex}
+                                                itemRefs={desktopDraftProjectItemRefs}
+                                                dense
+                                            />
+                                        </div>
+                                    </ScrollableOverlay>
+                                    {/* Fixed footer action: replace the removed sidebar "add project" toolbar button. */}
+                                    <div className="composer-picker-actions">
+                                        <button
+                                            type="button"
+                                            role="menuitem"
+                                            className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-interactive-hover/50 hover:text-foreground"
+                                            onPointerDown={(event) => { event.stopPropagation(); }}
+                                            onClick={(event) => {
+                                                event.preventDefault();
+                                                event.stopPropagation();
+                                                desktopDraftPickerHandoffRef.current = true;
+                                                setDesktopDraftProjectPickerOpen(false);
+                                                requestAnimationFrame(() => sessionEvents.requestDirectoryDialog());
+                                            }}
+                                        >
+                                            <Icon name="folder-add" className="size-3.5 shrink-0" />
+                                            <span>{t('chat.chatInput.draftPicker.newProject')}</span>
+                                        </button>
+                                    </div>
+                                    <div className="model-picker-footer flex shrink-0 items-center gap-3 text-muted-foreground">
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <Kbd variant="hint">
+                                                <Icon name="arrow-up" className="size-2.5" />
+                                                <Icon name="arrow-down" className="size-2.5" />
+                                            </Kbd>
+                                            {t('directoryExplorerDialog.footer.navigate')}
+                                        </span>
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <Kbd variant="hint">
+                                                <Icon name="corner-down-left" className="size-2.5" />
+                                            </Kbd>
+                                            {t('directoryExplorerDialog.footer.select')}
+                                        </span>
+                                        {shouldShowDraftBranchSelector ? (
+                                            <span className="inline-flex items-center gap-1.5">
+                                                <Kbd variant="hint">
+                                                    <Icon name="arrow-right" className="size-2.5" />
+                                                </Kbd>
+                                                {t('chat.leaderKey.action.branch')}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
                         ) : (
                             <button
                                 type="button"
@@ -7567,8 +8044,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                                 projectRootOption={projectRootBranchOption}
                                 worktreeOptions={worktreeBranchOptions}
                                 onSelectDirectory={handleDraftDirectoryChange}
+                                onNavigatePrevPicker={openDraftProjectPickerFromBranch}
+                                finalFocus={resolveDraftPickerFinalFocus}
                             />
-                        ) : null}
+                        ) : isDraftMultiPathWorkspace ? <DraftWorkspaceDirectories directories={selectedDraftWorkspacePaths} /> : null}
                     </div>
                 ) : null}
                 {isMobile && showDraftTargetSelectors ? (
@@ -7608,7 +8087,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                                 maxWidthClassName="max-w-[50%]"
                                 presentation="mobile-sheet"
                             />
-                        ) : null}
+                        ) : isDraftMultiPathWorkspace ? <DraftWorkspaceDirectories directories={selectedDraftWorkspacePaths} /> : null}
                     </div>
                 ) : null}
                 {surface.active && currentSessionId && sessionRecoveryDirectory ? (
@@ -7741,6 +8220,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                             }
                         },
                         onSelect: (event) => {
+                            supersedeSelectionRestore();
                             const textarea = event.currentTarget;
                             const selectionStart = textarea.selectionStart ?? 0;
                             const selectionEnd = textarea.selectionEnd ?? selectionStart;
@@ -7769,6 +8249,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                             updateAutocompleteOverlayPosition();
                         },
                         onFocus: () => {
+                            supersedeSelectionRestore();
                             if (!isMobile) return;
                             // Footer action just ran (attach / agent / model / …):
                             // drop accidental focus so we never open the IME as
@@ -7819,7 +8300,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         rows: 1,
                     }}
                 >
-                    <LeaderKeyHint />
+                    <LeaderKeyHint
+                        showProjectAction={showDraftTargetSelectors}
+                        showBranchAction={Boolean(showDraftTargetSelectors && selectedDraftProject && shouldShowDraftBranchSelector)}
+                    />
                     {mobileComposerSnapVisible ? (
                         <MobileComposerHeightHandle
                             inputRef={textareaRef}
@@ -7879,6 +8363,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
                         <FileMentionAutocomplete
                             ref={mentionRef}
+                            currentSessionId={surface.sessionID}
                             searchQuery={mentionQuery}
                             onFileSelect={handleFileSelect}
                             onAgentSelect={handleAgentSelect}
@@ -7963,7 +8448,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     />
                 ) : null}
             </div>
-            {newSessionDraftOpen && !isDesktopExpanded && !isMobile && !isVSCode && !isMiniChatSurface ? (
+            {newSessionDraftOpen && !draftBusy && !isDesktopExpanded && !isMobile && !isVSCode && !isMiniChatSurface ? (
                 <DraftPresetChips onSubmit={submitPresetPrompt} className="chat-input-column mt-4" />
             ) : null}
         </form>
@@ -8172,10 +8657,19 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     );
 };
 
+const RemoteChatInput: React.FC<ChatInputProps & { registry: HostRuntimeRegistry; hostId: string }> = ({ registry, hostId, ...props }) => {
+    const host = useRemoteHost(registry, hostId);
+    const supported = supportsRemoteProjects();
+    const blocked = !supported || host?.state !== 'connected';
+    return <ChatInputRuntime {...props} submissionBlocked={props.submissionBlocked || blocked} />;
+};
+
 const ChatInputComponent: React.FC<ChatInputProps> = (props) => {
     const contextSurface = useChatInputSurfaceContext();
+    const hostRuntime = useHostRuntime();
     const surface = props.surface ?? contextSurface;
     if (surface && !surface.active) return null;
+    if (hostRuntime?.entry.location.hostId) return <RemoteChatInput {...props} surface={surface ?? undefined} registry={hostRuntime.registry} hostId={hostRuntime.entry.location.hostId} />;
     return <ChatInputRuntime {...props} surface={surface ?? undefined} />;
 };
 

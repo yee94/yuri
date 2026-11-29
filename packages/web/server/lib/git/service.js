@@ -1975,14 +1975,32 @@ export async function setLocalIdentity(directory, profile) {
 // of this threshold.
 const GIT_STATUS_DIFF_STATS_MAX_FILES = 2000;
 
+const resolveRepositorySubpath = (repoRoot, directoryPath) => {
+  if (!repoRoot || !directoryPath) return '';
+  const canonicalize = (target) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return path.resolve(target);
+    }
+  };
+  const raw = path.relative(canonicalize(repoRoot), canonicalize(directoryPath));
+  if (!raw || raw === '.' || raw.startsWith('..') || path.isAbsolute(raw)) return '';
+  return raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+};
+
 export async function getStatus(directory, options = {}) {
   const lightMode = options.mode === 'light';
 
   try {
     const { directoryPath, repoRoot, git } = await createRepositoryGitContext(directory);
+    const scopedSubpath = options.scope === 'repo' ? '' : resolveRepositorySubpath(repoRoot, directoryPath);
+    const pathspecArgs = scopedSubpath ? ['--', scopedSubpath] : [];
 
-    // Use -uall to show all untracked files individually, not just directories
-    const status = await git.status(['-uall']);
+    // Use -uall to show all untracked files individually, not just directories.
+    // When directory is a subdirectory inside a monorepo, pathspec scopes status
+    // and diffStats to that subdirectory so unrelated sibling packages stay isolated.
+    const status = await git.status(['-uall', ...pathspecArgs]);
 
     // Oversized change sets: skip numstat + new-file stats the same way light
     // mode does. Two full-tree `git diff --numstat` passes over a huge working
@@ -1997,8 +2015,8 @@ export async function getStatus(directory, options = {}) {
     const [stagedStatsRaw, workingStatsRaw] = skipDiffStats
       ? ['', '']
       : await Promise.all([
-          git.raw(['diff', '--cached', '--numstat']).catch(() => ''),
-          git.raw(['diff', '--numstat']).catch(() => ''),
+          git.raw(['diff', '--cached', '--numstat', ...pathspecArgs]).catch(() => ''),
+          git.raw(['diff', '--numstat', ...pathspecArgs]).catch(() => ''),
         ]);
 
     const diffStatsMap = new Map();
@@ -2267,6 +2285,11 @@ export async function getDiff(directory, { path: filePath, staged = false, conte
 
     if (fileContext) {
       args.push('--', fileContext.repoPath);
+    } else {
+      const scopedSubpath = resolveRepositorySubpath(repoRoot, directoryPath);
+      if (scopedSubpath) {
+        args.push('--', scopedSubpath);
+      }
     }
 
     const diff = await git.raw(args);
@@ -3231,6 +3254,52 @@ export async function commit(directory, message, options = {}) {
   });
 }
 
+const parseRefCommitterDates = (raw) => {
+  const timestamps = new Map();
+  if (typeof raw !== 'string' || !raw) return timestamps;
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line) continue;
+    const tabIndex = line.indexOf('\t');
+    if (tabIndex <= 0) continue;
+    const refName = line.slice(0, tabIndex).trim();
+    const seconds = Number(line.slice(tabIndex + 1).trim());
+    if (!refName || !Number.isFinite(seconds) || seconds <= 0) continue;
+    const ms = Math.trunc(seconds * 1000);
+    if (refName.startsWith('refs/heads/')) {
+      const name = refName.slice('refs/heads/'.length);
+      if (name) timestamps.set(name, Math.max(timestamps.get(name) ?? 0, ms));
+    } else if (refName.startsWith('refs/remotes/')) {
+      const remoteName = refName.slice('refs/remotes/'.length);
+      if (remoteName && !remoteName.endsWith('/HEAD')) {
+        const key = `remotes/${remoteName}`;
+        timestamps.set(key, Math.max(timestamps.get(key) ?? 0, ms));
+      }
+    }
+  }
+  return timestamps;
+};
+
+const parseReflogCheckoutDates = (raw) => {
+  const timestamps = new Map();
+  if (typeof raw !== 'string' || !raw) return timestamps;
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line) continue;
+    const tabIndex = line.indexOf('\t');
+    if (tabIndex <= 0) continue;
+    const seconds = Number(line.slice(0, tabIndex).trim());
+    const subject = line.slice(tabIndex + 1).trim();
+    if (!Number.isFinite(seconds) || seconds <= 0 || !subject) continue;
+    const match = subject.match(/^checkout: moving from (.+?) to (.+)$/);
+    if (!match) continue;
+    const ms = Math.trunc(seconds * 1000);
+    const target = match[2]?.trim();
+    if (target && !/^[0-9a-f]{7,40}$/i.test(target)) {
+      timestamps.set(target, Math.max(timestamps.get(target) ?? 0, ms));
+    }
+  }
+  return timestamps;
+};
+
 export async function getBranches(directory) {
   try {
     const { git } = await createRepositoryGitContext(directory);
@@ -3241,10 +3310,31 @@ export async function getBranches(directory) {
     // refs; startup must not wait on ls-remote or hide refs when a remote is offline.
     const filteredAll = result.all.filter(branch => !(branch.startsWith('remotes/') && branch.endsWith('/HEAD')));
 
+    // Local-only recency enrichment (commit date + recent local checkouts) so
+    // large repositories can rank recently used branches first without touching remotes.
+    const [refDatesRaw, reflogRaw] = await Promise.all([
+      git.raw(['for-each-ref', '--format=%(refname)%09%(committerdate:unix)', 'refs/heads', 'refs/remotes']).catch(() => ''),
+      git.raw(['reflog', '-n', '100', '--format=%ct%x09%gs']).catch(() => ''),
+    ]);
+    const refDates = parseRefCommitterDates(refDatesRaw);
+    const checkoutDates = parseReflogCheckoutDates(reflogRaw);
+    const enrichedBranches = { ...(result.branches || {}) };
+    for (const branchName of filteredAll) {
+      const commitTs = refDates.get(branchName) ?? 0;
+      const checkoutTs = checkoutDates.get(branchName) ?? 0;
+      const lastUsedAt = Math.max(commitTs, checkoutTs);
+      if (lastUsedAt > 0) {
+        const existing = enrichedBranches[branchName];
+        if (existing) {
+          enrichedBranches[branchName] = { ...existing, lastUsedAt };
+        }
+      }
+    }
+
     return {
       all: filteredAll,
       current,
-      branches: result.branches
+      branches: enrichedBranches
     };
   } catch (error) {
     if (isNotGitRepositoryError(error)) {
@@ -3374,8 +3464,14 @@ export async function resetToCommit(directory, hash, mode, force = false) {
 
 export async function getWorktrees(directory) {
   const directoryPath = normalizeDirectoryPath(directory);
-  if (!directoryPath || !fs.existsSync(directoryPath)) {
+  if (!directoryPath) {
     return [];
+  }
+  try {
+    fs.statSync(directoryPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return [];
+    throw error;
   }
   try {
     const directoryGit = await createGit(directoryPath);
@@ -3392,8 +3488,8 @@ export async function getWorktrees(directory) {
       path: entry.worktree,
     }));
   } catch (error) {
-    console.warn('Failed to list worktrees, returning empty list:', error?.message || error);
-    return [];
+    if (isNotGitRepositoryError(error)) return [];
+    throw error;
   }
 }
 

@@ -17,7 +17,9 @@ import { fetchForkBoundary, resolveNativeForkBoundary } from './session-fork-bou
 import { toast } from "sonner"
 import { formatMessage, useI18nStore } from "@/lib/i18n"
 import { clearSessionInterruptAcknowledgement, runSessionInterrupt } from "./session-interrupt"
-import { useSessionUIStore, type ForkTransitionStage, type MessageEditSnapshot } from "./session-ui-store"
+import { resolveNewSessionWorkspaceId, useSessionUIStore, type ForkTransitionStage, type MessageEditSnapshot } from "./session-ui-store"
+import { useProjectsStore } from "@/stores/useProjectsStore"
+import { resolveProjectForDirectory } from "@/lib/projectResolution"
 import { useInputStore } from "./input-store"
 import type { ChildStoreManager } from "./child-store"
 import { computeSubtreeIds } from "./scoped-blocking-requests"
@@ -648,6 +650,15 @@ function getGlobalSessionSnapshot(sessionId: string): Session | null {
   return [...global.activeSessions, ...global.archivedSessions].find((session) => session.id === sessionId) ?? null
 }
 
+function findLiveStoreSession(sessionId: string): Session | null {
+  if (!_childStores) return null
+  for (const store of _childStores.children.values()) {
+    const found = store.getState().session.find((session) => session.id === sessionId)
+    if (found) return found
+  }
+  return null
+}
+
 function restoreGlobalSessionSnapshot(session: Session | null): void {
   if (!session) return
   useGlobalSessionsStore.getState().upsertSession(session)
@@ -985,6 +996,22 @@ function getRequestReplyClient(
 // Session CRUD
 // ---------------------------------------------------------------------------
 
+/** Adds `yuri.workspaceId` when the caller did not record ownership itself. */
+function withOwningProjectMetadata(
+  metadata: Record<string, unknown> | undefined,
+  directory: string | null | undefined,
+): Record<string, unknown> | undefined {
+  const yuri = metadata?.yuri
+  const yuriRecord = yuri && typeof yuri === "object" && !Array.isArray(yuri) ? yuri as Record<string, unknown> : undefined
+  if (yuriRecord?.workspaceId || yuriRecord?.worktree) return metadata
+  const { projects, activeProjectId } = useProjectsStore.getState()
+  const localProjects = projects.filter((project) => !project.hostId)
+  const workspaceId = resolveNewSessionWorkspaceId(localProjects.find((project) => project.id === activeProjectId), directory, false)
+    ?? resolveNewSessionWorkspaceId(resolveProjectForDirectory(localProjects, directory ?? null), directory, false)
+  if (!workspaceId) return metadata
+  return { ...metadata, yuri: { ...yuriRecord, workspaceId } }
+}
+
 export async function createSession(
   title?: string,
   directoryOverride?: string | null,
@@ -992,11 +1019,12 @@ export async function createSession(
   metadata?: Record<string, unknown>,
 ): Promise<Session | null> {
   try {
+    const directory = directoryOverride ?? dir()
     const session = await opencodeClient.createSession({
       title,
       parentID: parentID ?? undefined,
-      metadata,
-    }, directoryOverride ?? dir())
+      metadata: withOwningProjectMetadata(metadata, directory),
+    }, directory)
 
     // Point of no return: session exists server-side. Post-processing
     // failures below (routing, selection, upsert) must not be treated as
@@ -1079,7 +1107,7 @@ function cleanupSessionWorktreeMetadata(sessionId: string): void {
 }
 
 /** Soft-delete undo window. Hard delete only hits the server after this delay. */
-export const SESSION_DELETE_UNDO_MS = 10_000
+export const SESSION_DELETE_UNDO_MS = 5_000
 
 type PendingDeleteEntry = {
   sessionId: string
@@ -1355,6 +1383,14 @@ export async function unarchiveSession(sessionId: string): Promise<boolean> {
     }
     return false
   }
+}
+
+/** A real user send revives an archived session; the send itself never waits on this. */
+export function unarchiveSessionOnSend(sessionId: string): void {
+  // Archived lists load per directory, so the open session may only be in its live store.
+  const archived = (getGlobalSessionSnapshot(sessionId) ?? findLiveStoreSession(sessionId))?.time?.archived
+  if (typeof archived !== "number" || archived <= 0) return
+  void unarchiveSession(sessionId)
 }
 
 export async function updateSessionTitle(sessionId: string, title: string): Promise<void> {
@@ -2239,13 +2275,13 @@ export async function ensureSentUserMessagePresence(input: {
 
 const interruptFlights = new WeakMap<DirectoryStoreApi, Map<string, { current: () => boolean; promise: Promise<void> }>>()
 
-export function abortCurrentOperation(sessionId: string): Promise<void> {
+export function abortCurrentOperation(sessionId: string, directoryHint?: string): Promise<void> {
   // The abort must carry the SESSION'S directory, not the active UI directory:
   // OpenCode routes the request to the per-directory instance, and an abort
   // sent to the wrong instance cancels nothing while still returning 200 true
   // (the "stop button does nothing" report — sessions in another project/
   // worktree than the UI's current directory could never be aborted).
-  const { store, directory } = dirStoreForSession(sessionId)
+  const { store, directory } = dirStoreForSession(sessionId, directoryHint)
   const transport = captureRuntimeTransport()
   const children = _childStores
   const executionVersion = store.getState().session_execution_version?.[sessionId] ?? 0
@@ -3463,6 +3499,29 @@ export async function fetchMessagesForSession(
   })
   FETCH_MESSAGES_LOADING.set(loadingKey, trackedRequest)
   return trackedRequest
+}
+
+const SESSION_PREFETCH_INFLIGHT = new Set<string>()
+
+/**
+ * Warm the initial transcript tail for a session the user is about to open
+ * (finger down on its row). Cold sessions only: a cached transcript is left to
+ * the normal open path. Writes only the transcript repository; selection,
+ * viewed state and project/directory switching stay with setCurrentSession.
+ */
+export function prefetchSessionTranscript(sessionID: string, directory?: string | null): void {
+  const resolvedDir = movedSessionDirectory(sessionID) ?? directory ?? null
+  if (!resolvedDir || !_sdk || !_childStores) return
+  const repository = getTranscriptRepository()
+  if (!repository) return
+  const scope = transcriptScope(resolvedDir, sessionID)
+  if (repository.hasSession?.(scope) ?? repository.getTranscript(scope).messageOrder.length > 0) return
+  const key = JSON.stringify([getRuntimeTransportIdentity(), getRuntimeGeneration(), resolvedDir, sessionID])
+  if (SESSION_PREFETCH_INFLIGHT.has(key)) return
+  SESSION_PREFETCH_INFLIGHT.add(key)
+  void ensureTranscriptInitial(resolvedDir, sessionID)
+    .catch(() => undefined)
+    .finally(() => SESSION_PREFETCH_INFLIGHT.delete(key))
 }
 
 async function fetchMessagesForSessionInternal(

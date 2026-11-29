@@ -116,6 +116,21 @@ gh workflow run release.yml --repo yee94/yuri --ref <release-branch> \
 
 此路径保留桌面、Android、npm、Relay 与正常 Release 发布，跳过整个 `mobile-native-targets` job（包括 OTA bundle、nativeTargets 与部署）。iOS 仍由原生变更计划决定。不要另行推送 `v*` tag，以免触发不带该输入的第二次发布；Release 的 tag 由 CI 按本次 `github.sha` 创建。默认 tag 发布仍包含同版本 OTA。对于 OpenCode 2 预览分支，使用该分支的实际 ref，不合并到稳定发布分支。
 
+### OTA 源站不可用时自动跳过
+
+EdgeOne 构建要从 Vercel 源站（`YURI_OTA_BASE_URL`）镜像全部 OTA 产物，源站不可用时两端都无法发布新 OTA。`release.yml` 在 `mobile-native-targets` 之前先运行 `ota-origin-check`，探测本通道的 `/ota/channels/<channel>.json`；非 2xx（如 Vercel 额度用尽返回 402）时输出 warning 并跳过 `mobile-native-targets`，安装包、npm 与 Relay 照常发布，Release 不因此失败。源站恢复后，在该次 run 中重跑 `Check OTA origin availability` job，依赖它的 OTA job 会随之重跑；不要为补发 OTA 重新推送同版本 tag。
+
+### 明确不发布 TestFlight
+
+用户明确要求跳过 iOS / TestFlight 时（例如稳定版只发桌面与 Android），同样通过 `workflow_dispatch` 传入 `skip_ios=true`：
+
+```bash
+gh workflow run release.yml --repo yee94/yuri --ref main \
+  -f version="$VERSION" -f dry_run=false -f skip_ios=true
+```
+
+`skip_ios=true` 会让 `mobile-release` 不构建、不上传 iOS，也不发布外测组，其余桌面、Android、npm、Relay 与同版本 OTA 照常发布。不要另行推送 `v*` tag；同一版本只走这一次入口。
+
 ### 默认 tag 发布
 
 tag 是正式发布的标准入口。精确推送当前 tag，避免把本地历史 tag 一并推送：
@@ -127,7 +142,13 @@ git push origin "v$VERSION"
 
 `release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。同版本 web bundle 由 `mobile-native-targets` 写入 OTA。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
 
-npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。SSH 远程预装与 `scripts/install.sh` 安装的都是 `@yuriai/web`。完整 `v*` 仍会同时发布 `@yuriai/web` 与 `@yuriai/relay-server` 以及 Relay Docker；只发 Relay 时改用 `relay/v*`（见下文）。
+npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。Linux 的 `scripts/install.sh` 和新建 SSH 连接默认使用自包含 CLI 发行包；显式保存的 npm/bun 安装选择保持原行为。完整 `v*` 仍会同时发布 `@yuriai/web` 与 `@yuriai/relay-server` 以及 Relay Docker；只发 Relay 时改用 `relay/v*`（见下文）。
+
+Linux 双架构 job 还通过 `packages/web/scripts/portable/Dockerfile` 在 Debian 12 上构建
+`yuri-<version>-linux-{x64,arm64}.tar.gz` 及对应 `.sha256`。包内含独立 Node 24、
+预编译模块、GCC 运行库、Web 资源和原生 OpenCode。导出前必须在没有系统
+Node/npm/Python/编译器的 slim 容器中通过原生模块、PTY、启动/停止和 HTTP 验收。
+要求 glibc 2.36+，暂不提供 musl 版；不能用 AppImage 替代无桌面 Linux CLI。
 
 ### Beta / prerelease
 
@@ -145,8 +166,9 @@ npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权�
 1. 使用 `X.Y.Z-beta.N`（或其它 semver prerelease）形式；禁止把 beta 内容打成无后缀的 `X.Y.Z`。
 2. 依赖 `release.yml`：含 `-` 的版本创建/发布 GitHub Release 时设置 `prerelease: true`，从而**不会**成为 `/releases/latest`。
 3. 依赖 finalize-release **跳过** `deploy/update-service/release-manifest.json` 写入；`write-release-manifest.mjs` 对 prerelease 直接 exit 0。Agent 不得手工把该 manifest 改成 beta 版本并推送。
-4. Electron 与移动端共用 OTA 的 beta/stable 频道；稳定壳默认 stable，用户显式打开 beta 开关才订阅 beta，关闭后可确认回退同主版本 stable。
-5. beta `v*` 是否上传 iOS 由 plan mode 决定：`mode: native`（需要原生壳）**必须**上传 iOS 到 TestFlight 内测；`mode: ota`（常规 web-only beta）**不构建、不上传 iOS**。**禁止**把 prerelease 构建关联到已有外测组或提交 Beta App Review（外测组仅稳定版）。iOS 上传失败只影响内测可见性，重跑 `--failed` 即可；桌面 / APK / npm 不受影响。
+4. 官网下载区只展示最新**正式版**：`site/assets/downloads.js` 的 `resolveRelease` 跳过 prerelease、draft 与 `mobile-*/v*` OTA tag，CI 的 `sync-downloads.mjs` 在没有正式版时失败而不回退到 beta，外部用户不会从官网下载到 beta。
+5. Electron 与移动端共用 OTA 的 beta/stable 频道；稳定壳默认 stable，用户显式打开 beta 开关才订阅 beta，关闭后可确认回退同主版本 stable。
+6. beta `v*` 是否上传 iOS 由 plan mode 决定：`mode: native`（需要原生壳）**必须**上传 iOS 到 TestFlight 内测；`mode: ota`（常规 web-only beta）**不构建、不上传 iOS**。**禁止**把 prerelease 构建关联到已有外测组或提交 Beta App Review（外测组仅稳定版）。iOS 上传失败只影响内测可见性，重跑 `--failed` 即可；桌面 / APK / npm 不受影响。
 
 **发布时禁止**
 
@@ -248,7 +270,7 @@ gh workflow run release.yml --repo yee94/yuri --ref main \
   -f version=0.1.0 -f resume_run_id=40268802312
 ```
 
-恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的成功记录；稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。任何构建、签名或上传失败都不能绕过。复用原始 build number 和现有安装包，跳过重新构建及 npm/IPA 上传，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产并校验恰好 13 个产物。旧运行保留真实失败记录，新恢复运行必须通过；不移动原 tag。
+恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的成功记录；稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。任何构建、签名或上传失败都不能绕过。复用原始 build number 和现有安装包，跳过重新构建及 npm/IPA 上传，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产并校验恰好 17 个产物（含自包含 Linux CLI 与校验和）。旧运行保留真实失败记录，新恢复运行必须通过；不移动原 tag。
 
 同一入口也可恢复 GitHub Release 已公开、但 `finalize-release` 的 `Deploy update service to Vercel` 失败的运行：必须有原运行发布 Release 成功的步骤记录，且唯一失败步骤为该部署。无需撤回 Release、移动 tag 或重复上传 IPA。修复 workflow 后从 `main` 传入原 `resume_run_id`；直接 rerun 旧运行不会加载新的 workflow。稳定版 finalize job 显式安装 Bun 1.3.14，供 Vercel 按 `bun.lock` 打包 Node Functions 时使用，即使更新服务自身没有包依赖也不能省略。
 
@@ -334,7 +356,7 @@ tag push 会包含 mobile-release。手动触发时使用 `release_scope=all`。
 
 ### `finalize-release` / `Verify complete release asset inventory` 失败
 
-`finalize-release` 要求 Draft Release **恰好 13 个**资产（mac DMG/ZIP、Windows EXE、两种架构 Linux AppImage、四份 `full*.yml` 全量更新清单，加上 `app-release.aab` / `app-release.apk` 与当前 `run_number` 的版本化 Android 两个文件），且 Android 版本化文件名必须匹配**当前这次** workflow 的 `github.run_number`：
+`finalize-release` 要求 Draft Release **恰好 17 个**资产（mac DMG/ZIP、Windows EXE、两种架构 Linux AppImage、自包含 Linux CLI 两份 tar.gz 及两份 SHA-256、四份 `full*.yml` 全量更新清单，加上 `app-release.aab` / `app-release.apk` 与当前 `run_number` 的版本化 Android 两个文件），且 Android 版本化文件名必须匹配**当前这次** workflow 的 `github.run_number`：
 
 - `Yuri-$VERSION-$RUN_NUMBER-android.aab`
 - `Yuri-$VERSION-$RUN_NUMBER-android.apk`
@@ -368,7 +390,7 @@ Expected exactly 16 release assets, found 18: ... Yuri-1.16.32-72-android.aab, .
    gh api -X DELETE "repos/yee94/yuri/releases/assets/<asset-id>"
    ```
 
-3. 清理后资产数应为 13，再只重跑失败的 `finalize-release`（不必整条 Release 全量重跑）：
+3. 当前发布清理后资产数应为 17（引入自包含 Linux CLI 之前的历史发布为 13），再只重跑失败的 `finalize-release`（不必整条 Release 全量重跑）：
 
    ```bash
    gh run rerun <run-id> --repo yee94/yuri --failed
@@ -437,9 +459,9 @@ OTA tag 会创建 **GitHub prerelease**（`mobile-beta/v…` 或 `mobile-stable/
 
 ### 客户端可检测性验证（detectability probe）
 
-每次 OTA 发布部署后，CI 会用 `scripts/mobile-ota/verify-detectability.mjs` 对 **Vercel 与 EdgeOne 两个客户端入口** 探活 `POST /v1/mobile/update/check`，任一失败即让发布 fail（带 ~3 分钟边缘缓存重试）。脚本先断言**双 fixture**（新式版本门 / 存量无门），再打线上。设备优先打 EdgeOne，只探 Vercel 会漏掉国内入口的 resolver 回归。
+每次 OTA 发布部署后，CI 会用 `scripts/mobile-ota/verify-detectability.mjs` 对 **EdgeOne** 探活 `POST /v1/mobile/update/check`，失败即让发布 fail（带 ~3 分钟边缘缓存重试）。脚本先断言**双 fixture**（新式版本门 / 存量无门），再打线上。设备优先打 EdgeOne，只探 Vercel 会漏掉国内入口的 resolver 回归。
 
-此前还必须通过 `verify-distribution.mjs --snapshot <本次快照> --base <origin>`：两入口都下载并逐字节校验所有保留的移动端/桌面 ZIP（含回滚、其他主版本和加密包），并验证 Range 续传。EdgeOne 加 `--require-local`，要求新的 `/ota-distribution.json` 与实际文件一致且无 `x-ota-proxy`。旧代理即使能检查更新、下载成功也不能冒充本地完整分发。EdgeOne 构建等待最多约 7.5 分钟重试（不含传输耗时），未完成让发布失败。
+此前还必须通过 `verify-distribution.mjs --snapshot <本次快照> --base <origin>`：EdgeOne 下载并逐字节校验所有保留的移动端/桌面 ZIP（含回滚、其他主版本和加密包），并验证 Range 续传。EdgeOne 加 `--require-local`，要求新的 `/ota-distribution.json` 与实际文件一致且无 `x-ota-proxy`。旧代理即使能检查更新、下载成功也不能冒充本地完整分发。EdgeOne 构建等待最多约 7.5 分钟重试（不含传输耗时），未完成让发布失败。
 
 **Fixture A**（manifest 带 `minShellReleaseVersion: "1.18.3"`，active `1.18.3-beta.2`）：
 
@@ -499,7 +521,7 @@ node scripts/mobile-release-plan.mjs --json
 3. `mobile-beta-ota.yml`（Shared Desktop and Mobile OTA Release）：
    - `release-plan`：从 tag 推导 `CHANNEL`（`mobile-beta/` → beta，`mobile-stable/` → stable）与 `VERSION`；再次校验资格；非 ota 则失败并提示改用 `v*`。
    - `build-ota`：`bun run --cwd packages/mobile build`（web 构建 + prepare，**不含** `cap sync`）→ `@capgo/cli bundle zip` → 可选 `CAPGO_PRIVATE_KEY_V2` 加密 → 24 MiB 上限 → `scripts/mobile-ota/assemble-snapshot.mjs --channel $CHANNEL`。默认灰度：双通道均 `100`（可 `workflow_dispatch` 覆盖 `rollout_percent`）。
-   - `deploy`：对 `deploy/update-service` 做 Vercel pull / `vercel build --prod` / 将 **完整** snapshot 的 `ota/` 覆盖进 `.vercel/output/static/ota/` / `vercel deploy --prebuilt --prod`；再提交清单触发 EdgeOne 构建完整静态快照，通过两入口完整下载、Range 和客户端可检测性门禁。
+   - `deploy`：先把 ZIP 上传到 GitHub `ota-bundles`，再提交同一快照的清单触发 EdgeOne 构建。EdgeOne 验证通过后，若 `YURI_OTA_WRITE_VERCEL=true`，CI 另行写入并验证 Vercel；镜像失败不阻塞发布。
    - `archive`：GitHub **prerelease** 挂 zip 与对应 channel json。
 
 端点契约见 `deploy/update-service/README.md`（`/ota/channels/{beta,stable}.json`、`/ota/bundles/<id>.zip`、`POST /v1/mobile/update/check`）。仓库内种子：`deploy/update-service/ota/channels/beta.json` 与 `stable.json`。
@@ -513,7 +535,9 @@ Vercel/EdgeOne 部署会 **整包替换** 静态输出。因此每次 assemble /
 
 OTA release 与 rollout 共用 concurrency group `mobile-ota-production`（`cancel-in-progress: false`），串行化所有生产 OTA 部署，避免 beta/stable 交错部署时用过期镜像覆盖新近写入的另一通道。
 
-稳定版 `finalize-release` 更新服务部署也共用该锁：先用 `rollout.mjs --action snapshot --out <dir>` 原样保留线上两通道、所有主版本和引用的移动端/桌面 ZIP，再覆盖进 Vercel prebuilt 输出。该动作不改变 generation、灰度或原生目标；任一引用包缺失都必须中止。禁止仅从 git 源码直接部署更新服务，仓库不保存 ZIP，整包替换会删掉仍被线上清单引用的包。后续同版本 OTA 部署从 `main` 读取已发布的稳定 feed，避免 release tag 内的旧 feed 覆盖新版本。
+稳定版 `finalize-release` 共用该锁。显式跳过 OTA 时，EdgeOne 仍刷新稳定版检查清单，保留当前 OTA 状态。配置 `YURI_OTA_WRITE_VERCEL=true` 可同时维护 Vercel；未配置时不需要 Vercel 凭据。
+
+**OTA ZIP 不再放在 Vercel**：GitHub prerelease `ota-bundles` 存放内容寻址 ZIP。CI 从 EdgeOne 读当前发布状态；迁移前的 ZIP 在 GitHub 返回 404 时从 EdgeOne 现有静态文件补齐。
 
 ### 灰度 / 暂停 / 回滚 / 跨通道 promote
 
@@ -528,7 +552,7 @@ GitHub Actions → **Shared Desktop and Mobile OTA Rollout**（`mobile-beta-roll
 | `set-min-shell-release-version` | 设置或清除 `activeBundle.minShellReleaseVersion`（传空字符串清除）。端内「一键 OTA」vs「跳转重装」的版本门 |
 | `set-min-native-build` | **DEPRECATED**。设置 `activeBundle.platforms.<platform>.minNativeBuild`（可升可降）。服务端判定已不再读取该字段；仅保留用于修复线上存量 manifest |
 | `promote-channel` | 将 `--from`（通常 beta）已验证的 activeBundle **原样**拷到 `--to`（通常 stable），仅换 `rolloutSalt` / `rolloutPercent`（默认 100）；内容寻址 zip 可复用 |
-| `refresh-distribution` | 原样保留线上版本、generation、灰度、原生目标和全部引用包，重部署 Vercel 并强制触发 EdgeOne 完整构建；用于补齐已发布版本、重试失败镜像，不重发 App |
+| `refresh-distribution` | 保留线上版本、generation、灰度、原生目标及引用包，重新构建 EdgeOne；按配置选写 Vercel，无须重发 App |
 
 本地等价（写出 snapshot，再由 CI/人工部署）：
 
@@ -549,23 +573,23 @@ node scripts/mobile-ota/rollout.mjs --action promote-channel --from beta --to st
 - 无密钥时走明文 zip，`checksum` 为 **纯 64 位 hex（无 `sha256:` 前缀）**——原生插件按字面值比较自身摘要，带前缀会导致下载校验失败。脚本会自动剥掉输入的前缀。
 - 检查端点对加密 bundle 同时返回 `session_key` 与 `sessionKey` 两个键：Android 解析 `sessionKey`，iOS 解析 `session_key`。
 - 回滚加密 bundle 属于已知限制：回滚 zip 只能携带明文摘要，配置了公钥的壳无法校验，会自动回退到上一个成功 bundle。
-- zip **必须 < 24 MiB**；超限失败并提示迁移 COS。CI 部署 Vercel（权威源）后，`scripts/mobile-ota/commit-edgeone-manifests.sh` 把两个 channel manifest 提交到 `main` 触发 EdgeOne Git 构建；ZIP 不进 git。提交失败让 job fail，要求 `main` 允许 `github-actions[bot]` 直推。
-- EdgeOne 使用 `YURI_UPDATE_OTA_FULL_SNAPSHOT=1`，构建阶段从 Vercel 取两通道、所有主版本 active/rollback 的移动端/桌面 ZIP 及最新 CHANGELOG，流式校验 ID/大小/摘要后输出完整 `dist/`。最多三个并行 ZIP 传输，同一包只取一次。源不可达、缺包、损坏或构建中清单变化必须失败，保留旧完整部署，不上线半份资源。
+- zip **必须 < 24 MiB**。CI 上传 ZIP 后，`scripts/mobile-ota/commit-edgeone-manifests.sh` 把两个 channel manifest 提交到 `main` 并触发 EdgeOne 构建。ZIP 不进 git。
+- EdgeOne 用 Git checkout 的两通道清单和 CHANGELOG，从 GitHub 获取所有主版本的 active/rollback ZIP，验证后输出完整 `dist/`。构建失败时保留旧部署。
 - EdgeOne **刻意输出** `ota/bundles/` 和 `CHANGELOG.md` 覆盖旧代理；check 和 Capgo 接口只读本地，完整下载和 Range 续传均由静态服务处理，不再运行时回源 Vercel。旧白名单代理仅兼容不在当前保留快照内的历史路径，不能通过新发布门禁。用户原来的 EdgeOne 下载域名和路径不变，不需重装 App。
-- 仅改清单/下载分发可用 `refresh-distribution` 为已经发布的版本补齐资源。EdgeOne 失败时 Vercel 保留新权威快照、EdgeOne 继续提供旧完整快照；修复构建环境或源站后重试该动作，不改变版本与 generation。暂停/回滚仍要等 EdgeOne Git 部署成功，分发验证通过后才能声明两入口生效。
+- 仅改清单/下载分发可用 `refresh-distribution`，重试 EdgeOne 或补写可选的 Vercel 镜像，无须改变版本或 generation。
 
 ### 通道隔离保证
 
-- OTA 只写 `/ota/channels/{beta,stable}.json` 与 `/ota/bundles/*`，不修改 `release-manifest.json` 或 `/desktop/latest*.yml`。
+- OTA 只写 `/ota/channels/{beta,stable}.json`、EdgeOne `/ota/bundles/*` 与 `ota-bundles` Release 资产，不修改 `release-manifest.json` 或 `/desktop/latest*.yml`。
 - `mobile-beta/*` / `mobile-stable/*` GitHub Release 始终 `prerelease: true`，不会成为 Latest。
 - 拉取线上 manifest 时：HTTP **404** 可从 generation 0 起步（并仍镜像另一通道）；**5xx / 其它错误必须中止**，禁止静默清空线上通道。
 
 ### 灾难恢复
 
-若 `finalize-release` 已发布 Release、但后续 OTA 因旧包 `404` 失败，先检查上一次完整 Vercel 部署的相同内容寻址 URL。确认全部引用包完整后恢复该部署，再只重跑原 Release 的失败 job；不要重复 npm / IPA 上传、移动 tag 或清空回滚记录。最后重新核验两个入口的稳定 feed、beta/stable OTA 与可检测性。
+若 Release 已发布、但 OTA 因旧包 `404` 失败，检查该内容寻址 ZIP 是否存在于 GitHub 或当前 EdgeOne 静态部署。补齐 ZIP 后重试 OTA，不要移动 tag 或清空回滚记录。
 
 使用 `vercel rollback` 后，Vercel 会暂停生产域名的自动分配。新快照构建成功并不代表自定义域名已经切换；先检查新部署的独立 URL，再用 `vercel promote <新部署 URL> --yes` 恢复域名与后续自动发布。若旧 tag 的 OTA job 把稳定 feed 覆盖为旧版，用当前 `main` 的 feed 构建更新服务，并原样覆盖最新完整 OTA 快照后再部署；不要重发安装包或改变已发布 tag。
 
 1. GitHub prerelease `mobile-beta/v…` / `mobile-stable/v…` 上的 zip + channel json 可重新 assemble / 手动 overlay。
 2. `mobile-beta-rollout.yml` → `rollback` 将上一 generation 的 bundle 重新激活（内容寻址 zip 会从生产拉回 snapshot）。
-3. 若 Vercel 部署把旧 bundle 冲掉，assemble/rollout 脚本都会把 **双通道** active + rollback zip 重新拉进 snapshot 再 deploy。
+3. 若 GitHub 缺少旧 bundle，检查当前 EdgeOne 静态副本是否仍完整。

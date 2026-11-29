@@ -185,6 +185,8 @@ export interface GitBranchDetails {
   tracking?: string;
   ahead?: number;
   behind?: number;
+  /** Unix timestamp (ms) of the branch's latest commit or local checkout activity. */
+  lastUsedAt?: number;
 }
 
 export interface GitBranch {
@@ -628,6 +630,17 @@ export interface FilesAPI {
 export interface ProjectEntry {
   id: string;
   path: string;
+  /**
+   * User-attached directories for a Workspace (0..N, primary first).
+   * Omitted on legacy single-path projects (treated as `[path]`).
+   * `[]` represents a 0-path blank workspace whose `path` is a Host-managed backing dir.
+   */
+  paths?: string[];
+  hostId?: string;
+  hubId?: string;
+  instanceId?: string;
+  remoteProjectId?: string;
+  remoteState?: 'ok' | 'remote-removed' | 'host-unavailable';
   label?: string;
   icon?: string | null;
   iconImage?: {
@@ -678,6 +691,7 @@ export interface SettingsPayload {
   showExpandedBashTools?: boolean;
   showSubagentTaskDetails?: boolean;
   chatRenderMode?: 'sorted' | 'live';
+  sidebarView?: 'tasks' | 'projects';
   messageStreamTransport?: 'auto' | 'ws' | 'sse';
   activityRenderMode?: 'collapsed' | 'summary';
   showSplitAssistantMessageActions?: boolean;
@@ -699,6 +713,7 @@ export interface SettingsPayload {
   gitProviderId?: string;
   gitModelId?: string;
   pwaAppName?: string;
+  sidebarBrandName?: string;
   mobileKeyboardMode?: 'native' | 'resize-content';
   draftStarters?: DraftStarterRef[];
   draftStartersCraftGoalAdded?: boolean;
@@ -746,6 +761,9 @@ export interface NotificationPayload {
   tag?: string;
   kind?: string;
   sessionId?: string;
+  instanceId?: string;
+  hostId?: string;
+  hubId?: string;
   assistantID?: string;
   directory?: string;
   requireHidden?: boolean;

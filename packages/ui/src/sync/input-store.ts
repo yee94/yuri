@@ -121,6 +121,7 @@ export type InputDraftServices = {
   /** Supplies independent IDs for attachment identity and blob locators. */
   createID?: () => string
   persistenceEnabled?: boolean
+  allowUnavailableAttachmentStorage?: boolean
   /** Returns the active transport lifetime identity for stale-work rejection. */
   runtimeCapture?: () => InputDraftRuntimeCapture
 }
@@ -240,7 +241,10 @@ export const createInputStore = (services: InputDraftServices = {}) => {
   const repository = services.repository ?? createInputDraftMetadataRepository(sink)
   const coordinator = services.coordinator ?? createInputDraftMetadataPersistenceCoordinator(sink)
   const blobStore = services.blobStore ?? createInputDraftBlobStore()
-  const durability = services.durability ?? createInputDraftDurabilityCoordinator(blobStore, coordinator, { enabled: services.persistenceEnabled ?? true })
+  const durability = services.durability ?? createInputDraftDurabilityCoordinator(blobStore, coordinator, {
+    enabled: services.persistenceEnabled ?? true,
+    allowUnavailableAttachmentStorage: services.allowUnavailableAttachmentStorage,
+  })
   const keyEpoch = new Map<string, number>()
   const hydrateEpoch = new Map<string, number>()
   const attachmentHydrateEpoch = new Map<string, number>()
@@ -1172,7 +1176,11 @@ export const createInputStore = (services: InputDraftServices = {}) => {
     }
     const snapshot = migrated.value
     if (!seeded) {
-      seedPromise ??= durability.seed(snapshot).finally(() => { seedPromise = undefined })
+      seedPromise ??= durability.seed(snapshot).then((result) => {
+        // The coordinator's durable baseline survives a stale hydration caller.
+        if (result.status === "committed") seeded = true
+        return result
+      }).finally(() => { seedPromise = undefined })
       let result: InputDraftDurabilityResult
       try {
         result = await seedPromise
@@ -1184,7 +1192,6 @@ export const createInputStore = (services: InputDraftServices = {}) => {
         set((state) => ({ draftHydration: { ...state.draftHydration, ...Object.fromEntries(knownIDs.map((id) => [id, "degraded" as const])) } }))
         return false
       }
-      if (result.status === "committed") seeded = true
     }
     const state = get()
     const drafts = { ...state.drafts }

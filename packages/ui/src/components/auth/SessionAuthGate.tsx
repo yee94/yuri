@@ -15,9 +15,13 @@ import { YuriLogo } from '@/components/ui/YuriLogo';
 import { Icon } from "@/components/icon/Icon";
 import { useI18n } from '@/lib/i18n';
 import { runtimeFetch } from '@/lib/runtime-fetch';
-import { getRuntimeExtraHeadersSync } from '@/lib/runtime-auth';
-import { getActiveRelayDescriptor, getRuntimeApiBaseUrl, getRuntimeKey, isRuntimeEndpointIdentityChange, subscribeRuntimeEndpointChanged, switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { desktopHostsGet, desktopHostsSet, getDesktopHostApiUrl, normalizeHostUrl } from '@/lib/desktopHosts';
+import { observeRuntimeSession } from '@/lib/runtime-session-recovery';
+import { activateRelayTunnel, deactivateRelayTunnel, getActiveRelayTunnel } from '@/lib/relay/runtime-tunnel';
+import { getRuntimeAuthGeneration, getRuntimeExtraHeadersSync } from '@/lib/runtime-auth';
+import { getActiveRelayDescriptor, getRuntimeApiBaseUrl, getRuntimeGeneration, getRuntimeKey, isRuntimeEndpointIdentityChange, subscribeRuntimeEndpointChanged, switchRuntimeEndpoint } from '@/lib/runtime-switch';
+import { desktopHostsGet, desktopHostsSet, desktopOpenLocalHostSettings, getDesktopHostApiUrl, isPairedDesktopHost, normalizeHostUrl } from '@/lib/desktopHosts';
+import { listenDesktopSshStatus } from '@/lib/desktopSsh';
+import { findBoundDesktopSshHost, resolveActiveDesktopHostId, resyncDesktopSshHostRuntime, type DesktopSshHostResync } from '@/lib/desktopSshHostRuntime';
 import { resolveStatusCheckFailureState, type GateState } from './sessionAuthGateState';
 import {
   authenticateWithPasskey,
@@ -40,6 +44,9 @@ const STATUS_CHECK_ENDPOINT = '/auth/session';
 // answers (200/401/429) are never retried.
 const TRANSIENT_RETRY_MAX_ATTEMPTS = 4;
 const TRANSIENT_RETRY_BASE_DELAY_MS = 1_500;
+// Bounded shell re-mints for a rejected SSH host token before settling on the
+// reconnect screen; reset whenever the session authenticates.
+const SSH_RESYNC_MAX_ATTEMPTS = 2;
 const TRUST_DEVICE_STORAGE_KEY = 'yuri.uiAuth.trustDevice';
 const LOCAL_DESKTOP_CLIENT_KIND = 'desktop-local';
 const LOCAL_DESKTOP_CLIENT_DEDUPE_KEY = 'desktop-local';
@@ -161,6 +168,18 @@ const issueDesktopClientToken = async (): Promise<string> => {
 
 const shouldUseDesktopShellPasswordLogin = (): boolean => {
   return isDesktopShell() && !isLocalDesktopRuntime();
+};
+
+const activePairedDesktopHost = async () => {
+  if (!isDesktopShell()) return null;
+  const runtimeKey = getRuntimeKey();
+  const hostId = resolveActiveDesktopHostId();
+  if (!hostId) return null;
+  const config = await desktopHostsGet().catch(() => null);
+  if (getRuntimeKey() !== runtimeKey || !config) return undefined;
+  const host = config?.hosts.find((item) => item.id === hostId);
+  if (!host) return undefined;
+  return host && isPairedDesktopHost(host) ? host : null;
 };
 
 type DesktopPasswordLoginResult = {
@@ -287,14 +306,14 @@ const ErrorScreen: React.FC<ErrorScreenProps> = ({ onRetry, errorType = 'network
       <div className="flex flex-col items-center gap-6 text-center">
         <div className="space-y-2">
           <h1 className="typography-ui-header font-semibold text-destructive">
-            {isRateLimit ? t('sessionAuth.error.rateLimitTitle') : t('sessionAuth.error.networkTitle')}
+            {isRateLimit ? t('sessionAuth.error.rateLimitTitle') : errorType === 'relay-auth' ? t('sessionAuth.error.relayAuthTitle') : t('sessionAuth.error.networkTitle')}
           </h1>
           <p className="typography-meta text-muted-foreground max-w-xs">
             {isRateLimit
               ? (minutes > 1
                 ? t('sessionAuth.error.rateLimitDescriptionPlural', { minutes })
                 : t('sessionAuth.error.rateLimitDescriptionSingle', { minutes }))
-              : t('sessionAuth.error.networkDescription')}
+              : errorType === 'relay-auth' ? t('sessionAuth.error.relayAuthDescription') : t('sessionAuth.error.networkDescription')}
           </p>
         </div>
         <Button type="button" onClick={onRetry} className="w-full max-w-xs">
@@ -312,7 +331,7 @@ interface SessionAuthGateProps {
 
 interface ErrorScreenProps {
   onRetry: () => void;
-  errorType?: 'network' | 'rate-limit';
+  errorType?: 'network' | 'rate-limit' | 'relay-auth';
   retryAfter?: number;
   children?: React.ReactNode;
 }
@@ -338,6 +357,9 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
   const [settingsReady, setSettingsReady] = React.useState(skipAuth);
   const passwordInputRef = React.useRef<HTMLInputElement | null>(null);
   const hasResyncedRef = React.useRef(skipAuth);
+  const statusCheckSequenceRef = React.useRef(0);
+
+  React.useEffect(() => () => { statusCheckSequenceRef.current += 1; }, []);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') {
@@ -351,12 +373,17 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
       return defaultPasskeyStatus;
     }
 
+    const runtimeKey = getRuntimeKey();
+    const runtimeGeneration = getRuntimeGeneration();
+    const authGeneration = getRuntimeAuthGeneration();
+    const isCurrent = () => runtimeKey === getRuntimeKey() && runtimeGeneration === getRuntimeGeneration()
+      && authGeneration === getRuntimeAuthGeneration();
     try {
       const nextStatus = await fetchPasskeyStatus();
-      setPasskeyStatus(nextStatus);
+      if (isCurrent()) setPasskeyStatus(nextStatus);
       return nextStatus;
     } catch {
-      setPasskeyStatus(defaultPasskeyStatus);
+      if (isCurrent()) setPasskeyStatus(defaultPasskeyStatus);
       return defaultPasskeyStatus;
     }
   }, [skipAuth]);
@@ -397,7 +424,9 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
   const transientRetryAttemptRef = React.useRef(0);
   const transientRetryTimerRef = React.useRef<number | null>(null);
   const checkStatusRef = React.useRef<(() => Promise<void>) | null>(null);
-
+  const sshResyncAttemptRef = React.useRef(0);
+  const [sshHostLabel, setSshHostLabel] = React.useState('');
+  const [sshReconnect, setSshReconnect] = React.useState<'idle' | 'reconnecting' | 'failed'>('idle');
   const clearTransientRetry = React.useCallback(() => {
     if (transientRetryTimerRef.current !== null) {
       window.clearTimeout(transientRetryTimerRef.current);
@@ -425,29 +454,84 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
 
   React.useEffect(() => clearTransientRetry, [clearTransientRetry]);
 
-  const checkStatus = React.useCallback(async () => {
+  const checkStatus = React.useCallback(async (confirmedResponse?: Response) => {
     if (skipAuth) {
       setState('authenticated');
       return;
     }
 
-    setState((prev) => (prev === 'authenticated' ? prev : 'pending'));
+    const sequence = ++statusCheckSequenceRef.current;
+    const runtimeKey = getRuntimeKey();
+    const runtimeGeneration = getRuntimeGeneration();
+    const authGeneration = getRuntimeAuthGeneration();
+    const isCurrent = () => sequence === statusCheckSequenceRef.current && runtimeKey === getRuntimeKey()
+      && runtimeGeneration === getRuntimeGeneration() && authGeneration === getRuntimeAuthGeneration();
+    const relay = isDesktopShell() ? getActiveRelayTunnel() : null;
+    if (relay?.getStatus().failureCode === 'relay_authentication_rejected') {
+      resetTransientRetry();
+      setState('relay-auth-error');
+      return;
+    }
+    // Keep the SSH reconnect page on screen while a manual reconnect runs.
+    setState((prev) => (prev === 'authenticated' || prev === 'ssh-expired' ? prev : 'pending'));
     try {
       const [response, latestPasskeyStatus] = await Promise.all([
-        fetchSessionStatus(),
-        refreshPasskeyStatus(),
+        confirmedResponse ?? fetchSessionStatus(),
+        confirmedResponse ? defaultPasskeyStatus : refreshPasskeyStatus(),
       ]);
       const responseText = await response.text();
+      if (!isCurrent()) return;
 
         if (response.ok) {
           resetTransientRetry();
+          sshResyncAttemptRef.current = 0;
           setState('authenticated');
           setIsTunnelLocked(false);
           setErrorMessage('');
           setRetryAfter(undefined);
           return;
         }
-        if (response.status === 401) {
+        if (response.status === 401 || (response.status === 403 && (relay || isDesktopShell()))) {
+          if (!relay && isDesktopShell()) {
+            // SSH hosts carry an ephemeral remote UI password the user never
+            // sees: a rejected token means a reconnect superseded it, so follow
+            // the stored token (re-minting through the shell a bounded number
+            // of times) instead of showing a password prompt nobody can answer.
+            const refresh = sshResyncAttemptRef.current < SSH_RESYNC_MAX_ATTEMPTS;
+            if (refresh) sshResyncAttemptRef.current += 1;
+            const resync = await resyncDesktopSshHostRuntime({ refresh }).catch((): DesktopSshHostResync => 'not-ssh');
+            if (resync === 'switched') {
+              await checkStatusRef.current?.();
+              return;
+            }
+            if (resync !== 'not-ssh') {
+              if (!isCurrent()) return;
+              resetTransientRetry();
+              setIsTunnelLocked(false);
+              setRetryAfter(undefined);
+              setState('ssh-expired');
+              return;
+            }
+          }
+          const host = relay ? true : await activePairedDesktopHost();
+          if (!isCurrent()) return;
+          if (host === undefined) {
+            resetTransientRetry();
+            setState('error');
+            return;
+          }
+          if (host) {
+            resetTransientRetry();
+            setIsTunnelLocked(false);
+            setState('pairing-expired');
+            setRetryAfter(undefined);
+            return;
+          }
+          if (response.status === 403) {
+            if (scheduleTransientRetry()) return;
+            setState('error');
+            return;
+          }
           let data: { tunnelLocked?: boolean; debug?: { hasRefreshToken: boolean; message: string } } = {};
           try {
             data = JSON.parse(responseText);
@@ -456,7 +540,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
           }
           resetTransientRetry();
           setIsTunnelLocked(data.tunnelLocked === true);
-          setPasskeyStatus(latestPasskeyStatus);
+          if (!confirmedResponse) setPasskeyStatus(latestPasskeyStatus);
           setState('locked');
           setRetryAfter(undefined);
           return;
@@ -480,7 +564,21 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
       setState('error');
       setIsTunnelLocked(false);
     } catch (error) {
+      if (!isCurrent()) return;
       console.warn('Failed to check session status:', error);
+      if (relay?.getStatus().failureCode === 'relay_authentication_rejected') {
+        resetTransientRetry();
+        setState('relay-auth-error');
+        return;
+      }
+      const pairedHost = relay ? true : await activePairedDesktopHost();
+      if (!isCurrent()) return;
+      if (pairedHost || pairedHost === undefined) {
+        if (scheduleTransientRetry()) return;
+        setState('error');
+        setIsTunnelLocked(false);
+        return;
+      }
       if (resolveStatusCheckFailureState({ shouldUseDesktopShellPasswordLogin: shouldUseDesktopShellPasswordLogin() }) === 'locked') {
         setState('locked');
         setRetryAfter(undefined);
@@ -505,6 +603,54 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
     }
     void checkStatus();
   }, [checkStatus, skipAuth]);
+
+  React.useEffect(() => {
+    if (skipAuth || state !== 'authenticated') return;
+    return observeRuntimeSession((rejection) => {
+      if (rejection.kind === 'relay-authentication') {
+        statusCheckSequenceRef.current += 1;
+        resetTransientRetry();
+        setState('relay-auth-error');
+      } else {
+        void checkStatus(rejection.response);
+      }
+    }, { desktop: isDesktopShell() });
+  }, [checkStatus, resetTransientRetry, skipAuth, state]);
+
+  // An SSH (re)connect mints a replacement token that revokes the previous one.
+  // Follow it as soon as the tunnel reports ready so bound windows never 401.
+  React.useEffect(() => {
+    if (skipAuth || !isDesktopShell()) return;
+    let disposed = false;
+    let unlisten: (() => Promise<void>) | null = null;
+    void listenDesktopSshStatus((status) => {
+      if (status.phase !== 'ready') return;
+      void resyncDesktopSshHostRuntime({ hostId: status.id }).then((result) => {
+        if (!disposed && result === 'switched') void checkStatusRef.current?.();
+      }).catch(() => undefined);
+    }).then((stop) => {
+      if (disposed) void stop();
+      else unlisten = stop;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      void unlisten?.();
+    };
+  }, [skipAuth]);
+
+  React.useEffect(() => {
+    if (state !== 'ssh-expired') {
+      setSshReconnect('idle');
+      return;
+    }
+    let disposed = false;
+    void findBoundDesktopSshHost().then((host) => {
+      if (!disposed) setSshHostLabel(host?.label ?? '');
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+    };
+  }, [state]);
 
   // The startup splash lives outside the React root so App can retain it while
   // session startup is in progress. When authentication blocks App from
@@ -557,7 +703,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
   }, [checkStatus, resetTransientRetry, skipAuth]);
 
   React.useEffect(() => {
-    if (!skipAuth && state === 'locked') {
+    if (!skipAuth && (state === 'locked' || state === 'pairing-expired' || state === 'ssh-expired')) {
       hasResyncedRef.current = false;
       setSettingsReady(false);
     }
@@ -846,6 +992,81 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
 
   if (state === 'rate-limited') {
     return <ErrorScreen onRetry={() => void checkStatus()} errorType="rate-limit" retryAfter={retryAfter} />;
+  }
+
+  if (state === 'pairing-expired') {
+    return (
+      <AuthShell>
+        <div className="flex w-full max-w-xs flex-col items-center gap-6 text-center">
+          <Icon name="computer" className="size-8 text-muted-foreground" />
+          <div className="space-y-2">
+            <h1 className="text-xl font-semibold">{t('mobile.connect.pairing.expired')}</h1>
+            <p className="typography-meta text-muted-foreground">{t('desktopHostSwitcher.pairing.reconnectHint')}</p>
+          </div>
+          <Button type="button" className="w-full" onClick={() => { void desktopOpenLocalHostSettings().catch(() => toast.error(t('sessionAuth.error.networkTitle'))); }}>
+            {t('settings.remoteInstances.openLocalManager')}
+          </Button>
+          <DesktopHostSwitcherInline />
+        </div>
+      </AuthShell>
+    );
+  }
+
+  if (state === 'ssh-expired') {
+    const reconnecting = sshReconnect === 'reconnecting';
+    return (
+      <AuthShell>
+        <div className="flex w-full max-w-xs flex-col items-center gap-6 text-center">
+          <Icon name="computer" className="size-8 text-muted-foreground" />
+          <div className="space-y-2">
+            <h1 className="text-xl font-semibold">
+              {sshHostLabel
+                ? t('sessionAuth.sshExpired.titleWithHost', { name: sshHostLabel })
+                : t('sessionAuth.sshExpired.title')}
+            </h1>
+            <p className="typography-meta text-muted-foreground">{t('sessionAuth.sshExpired.description')}</p>
+          </div>
+          <div className="flex w-full flex-col gap-2">
+            <Button type="button" className="w-full" disabled={reconnecting} onClick={() => {
+              sshResyncAttemptRef.current = 0;
+              resetTransientRetry();
+              setSshReconnect('reconnecting');
+              void checkStatus().finally(() => {
+                setSshReconnect((prev) => (prev === 'reconnecting' ? 'failed' : prev));
+              });
+            }}>
+              {reconnecting && <Icon name="loader-4" className="h-4 w-4 animate-spin" />}
+              {reconnecting ? t('sessionAuth.sshExpired.reconnecting') : t('sessionAuth.sshExpired.reconnect')}
+            </Button>
+            {sshReconnect === 'failed' && (
+              <p role="alert" className="typography-meta text-destructive">{t('sessionAuth.sshExpired.failed')}</p>
+            )}
+            <Button type="button" variant="outline" className="w-full" disabled={reconnecting} onClick={() => {
+              void desktopOpenLocalHostSettings().catch(() => toast.error(t('sessionAuth.error.networkTitle')));
+            }}>
+              {t('settings.remoteInstances.openLocalManager')}
+            </Button>
+          </div>
+          <DesktopHostSwitcherInline />
+        </div>
+      </AuthShell>
+    );
+  }
+
+  if (state === 'relay-auth-error') {
+    return (
+      <ErrorScreen errorType="relay-auth" onRetry={() => {
+        const descriptor = getActiveRelayDescriptor();
+        if (descriptor) {
+          deactivateRelayTunnel();
+          activateRelayTunnel(descriptor);
+        }
+        resetTransientRetry();
+        void checkStatus();
+      }}>
+        {showHostSwitcher && <DesktopHostSwitcherInline />}
+      </ErrorScreen>
+    );
   }
 
   if (state === 'locked') {

@@ -5,6 +5,17 @@ import { assistantContractFixtures } from '../../../web/server/lib/assistants/co
 import { createScheduleCardPart } from '../../../web/server/lib/assistants/cards.js';
 import { AssistantAPIError, parseAssistantCapabilityDTO, parseAssistantContactCardAdmission, parseAssistantContactPage, parseAssistantContactPeerAdmission, parseAssistantHistoryPage, parseCompactResponse, parseMessageAdmission, parseSessionBinding, parseShareOperation, parseAssistantSnapshotDTO } from './assistantDTO';
 describe('Assistant DTO parsing', () => {
+  test('round-trips remote card targets and rejects malformed present targets instead of making them local', () => {
+    const target = { hubId: 'hub', hostId: 'host', instanceId: 'instance' };
+    const card = { type: 'card', cardType: 'session', sessionID: 'same', directory: '/repo', title: 'Remote', status: 'busy', branch: null, target };
+    const parse = (value: unknown) => parseAssistantContactCardAdmission({ admitted: true, messageID: 'm', card: value }).card;
+    expect(parse(JSON.parse(JSON.stringify(card)))).toEqual(card);
+    const { target: _target, ...local } = card;
+    expect(parse(local)).toEqual(local);
+    for (const invalid of [null, {}, { ...target, instanceId: '' }, { ...target, hubId: ' hub' }, { hostId: 'host' }]) {
+      expect(() => parse({ ...card, target: invalid })).toThrow(AssistantAPIError);
+    }
+  });
   test('preserves nullable pin timestamps and distinguishes legacy Hosts without pin support', () => {
     const parse = (pinnedAt: unknown) => parseAssistantSnapshotDTO({ revision: 1, enabled: true, assistants: [{ ...assistantContractFixtures.assistant, pinnedAt }] }).assistants[0];
     expect(parse(123).pinnedAt).toBe(123);
@@ -66,6 +77,36 @@ describe('Assistant DTO parsing', () => {
       status: 'running',
       admittedAt: 99,
     });
+    expect(withActive?.activeContactTurns).toEqual([
+      {
+        turnID: 'turn_1',
+        messageID: 'turn_1',
+        status: 'running',
+        admittedAt: 99,
+      },
+    ]);
+    const withQueue = parseAssistantSnapshotDTO({
+      revision: 2,
+      enabled: true,
+      assistants: [{
+        ...assistantContractFixtures.assistant,
+        working: true,
+        activeContactTurn: { turnID: 'turn_1', messageID: 'turn_1', status: 'running', admittedAt: 10 },
+        activeContactTurns: [
+          { turnID: 'turn_1', messageID: 'turn_1', status: 'running', admittedAt: 10 },
+          { turnID: 'turn_2', messageID: 'turn_2', status: 'queued', admittedAt: 20 },
+        ],
+      }],
+    }).assistants[0];
+    expect(withQueue?.activeContactTurns).toEqual([
+      { turnID: 'turn_1', messageID: 'turn_1', status: 'running', admittedAt: 10 },
+      { turnID: 'turn_2', messageID: 'turn_2', status: 'queued', admittedAt: 20 },
+    ]);
+    expect(() => parseAssistantSnapshotDTO({
+      revision: 3,
+      enabled: true,
+      assistants: [{ ...assistantContractFixtures.assistant, activeContactTurns: [null] }],
+    })).toThrow(AssistantAPIError);
     expect('skillRoots' in snapshot.assistants[0]).toBe(false);
     expect(binding.directory).toBe('/workspace');
     expect(compact.binding.sessionID).toBe('ses_fixture');

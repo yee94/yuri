@@ -1,6 +1,7 @@
 import React from 'react';
 import { useEvent, useEventListener, useResizeObserver } from '@reactuses/core';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useIsWorktreeRemoving } from '@/lib/worktrees/worktreeRemovalState';
 import type { Session } from '@/lib/opencode/v2-types';
 
 // Archived buckets routinely grow into the hundreds/thousands; virtualize
@@ -22,6 +23,7 @@ import { sessionEvents } from '@/lib/sessionEvents';
 import type { MainTab } from '@/stores/useUIStore';
 import { SessionFolderItem } from '../SessionFolderItem';
 import { DroppableFolderWrapper, SessionFolderDndScope } from './sessionFolderDnd';
+import { SidebarAnimatedRow, SidebarAnimatedRows } from './SidebarAnimatedRows';
 import type { SortableDragHandleProps } from './sortableItems';
 import type { GroupSearchData, SessionGroup, SessionNode } from './types';
 import { getSidebarRowPaddingLeft, isBranchDifferentFromLabel, normalizePath, renderHighlightedText, SIDEBAR_MUTED_HINT_CLASS, SIDEBAR_ROW_HOVER_CLASS } from './utils';
@@ -57,10 +59,17 @@ type DeleteFolderConfirm = {
 } | null;
 
 type Props = {
+  onVisibleSessions?: (groupKey: string, sessions: Session[]) => void;
+  source?: {
+    folders: SessionFolder[];
+    pagination?: { hasMore: boolean; loadingMore?: boolean };
+    actionsDisabled?: boolean;
+  };
   group: SessionGroup;
   groupKey: string;
   isArchivedLoading?: boolean;
   projectId?: string | null;
+  projectLabel?: string | null;
   hideGroupLabel?: boolean;
   hasSessionSearchQuery: boolean;
   normalizedSessionSearchQuery: string;
@@ -245,6 +254,8 @@ const collectGroupSessions = (nodes: SessionNode[]): Session[] => {
 };
 
 const areGroupPropsEqual = (prev: Props, next: Props): boolean => {
+  if (prev.source !== next.source) return false;
+  if (prev.onVisibleSessions !== next.onVisibleSessions) return false;
   // Bail on Object.is for the props that drive the most work: the group
   // itself, its key, and the group-level chrome. These change rarely and
   // any change should force a re-render of this group.
@@ -252,6 +263,7 @@ const areGroupPropsEqual = (prev: Props, next: Props): boolean => {
   if (prev.groupKey !== next.groupKey) return false;
   if (prev.isArchivedLoading !== next.isArchivedLoading) return false;
   if (prev.projectId !== next.projectId) return false;
+  if (prev.projectLabel !== next.projectLabel) return false;
   if (prev.hideGroupLabel !== next.hideGroupLabel) return false;
   if (prev.compactBodyPadding !== next.compactBodyPadding) return false;
   if (prev.groupSearchDataByGroup.get(prev.group) !== next.groupSearchDataByGroup.get(next.group)) return false;
@@ -363,6 +375,7 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
     groupKey,
     isArchivedLoading = false,
     projectId,
+    projectLabel,
     hideGroupLabel,
     hasSessionSearchQuery,
     normalizedSessionSearchQuery,
@@ -410,6 +423,7 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
     alwaysVisibleSessionIds,
   } = props;
 
+  const isWorktreeRemoving = useIsWorktreeRemoving(group.worktree?.worktreeRoot ?? group.worktree?.path);
   const folderScopeKey = group.folderScopeKey ?? normalizePath(group.directory ?? null);
   const compareSessionNodes = React.useMemo(() => createSessionNodeComparator(
     group.sessions,
@@ -420,13 +434,15 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
 
   const searchData = hasSessionSearchQuery ? groupSearchDataByGroup.get(group) : null;
   const displayMode = useSessionDisplayStore((state) => state.displayMode);
-  const scopeFolders = useSessionFoldersStore((state) => folderScopeKey ? state.foldersMap[folderScopeKey] ?? EMPTY_FOLDERS : EMPTY_FOLDERS);
+  const localFolders = useSessionFoldersStore((state) => !props.source && folderScopeKey ? state.foldersMap[folderScopeKey] ?? EMPTY_FOLDERS : EMPTY_FOLDERS);
+  const scopeFolders = props.source?.folders ?? localFolders;
   // VS Code always uses the expanded layout (see SessionNodeItem).
   const isMinimalMode = displayMode === 'minimal' && !isVSCodeRuntime();
   const paginationDirectory = group.isArchivedBucket ? null : normalizePath(group.directory ?? null);
-  const sessionPagination = useGlobalSessionsStore((state) => (
-    paginationDirectory ? state.activePaginationByDirectory.get(paginationDirectory) : undefined
+  const localPagination = useGlobalSessionsStore((state) => (
+    !props.source && paginationDirectory ? state.activePaginationByDirectory.get(paginationDirectory) : undefined
   ));
+  const sessionPagination = props.source ? props.source.pagination : localPagination;
   const isCollapsed = hasSessionSearchQuery ? false : collapsedGroups.has(groupKey);
   const maxVisible = getDefaultProjectGroupVisibleCount();
   const nonArchivedVisibleCount = Math.max(maxVisible, visibleSessionCount ?? maxVisible);
@@ -605,6 +621,14 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
     hasSessionSearchQuery,
   }), [allFoldersForGroup, collapsedFolderIds, hasSessionSearchQuery, visibleSessions]);
   const hasRemoteSessions = sessionPagination?.hasMore === true;
+  const { onVisibleSessions } = props;
+  React.useLayoutEffect(() => {
+    onVisibleSessions?.(groupKey, isCollapsed && !hideGroupLabel ? [] : visibleSortableSessionOrder.sessionIds.flatMap((id) => {
+      const node = nodeBySessionId.get(id);
+      return node ? [node.session] : [];
+    }));
+  }, [onVisibleSessions, groupKey, isCollapsed, hideGroupLabel, visibleSortableSessionOrder, nodeBySessionId]);
+  React.useEffect(() => () => onVisibleSessions?.(groupKey, []), [onVisibleSessions, groupKey]);
   const isLoadingRemoteSessions = sessionPagination?.loadingMore === true;
   // At the default page only More is offered. After the user (or navigation
   // auto-reveal) expands past that page, Fewer stays available even when
@@ -842,10 +866,10 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
 
   const groupSessionSecondaryMeta = React.useMemo(
     () => ({
-      projectLabel: !group.isMain ? group.label : null,
+      projectLabel: projectLabel ?? null,
       branchLabel: group.branch && group.branch !== 'HEAD' ? group.branch : null,
     }),
-    [group.branch, group.isMain, group.label],
+    [group.branch, projectLabel],
   );
 
   if (hasSessionSearchQuery && !groupMatchesSearch && rootFolders.length === 0 && ungroupedSessions.length === 0) {
@@ -869,6 +893,8 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
       <DroppableFolderWrapper key={folder.id} folderId={folder.id}>
         {(droppableRef, isDropTarget) => (
           <SessionFolderItem
+            allowNestedSubfolders={Boolean(props.source)}
+            actionsDisabled={props.source?.actionsDisabled || Boolean(props.source && group.isArchivedBucket)}
             folder={folder}
             sessions={nodes}
             subFolderItems={subFolderItems}
@@ -878,6 +904,7 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
               if (folderScopeKey) renameFolder(folderScopeKey, folder.id, name);
             }}
             onDelete={() => {
+              if (props.source && group.isArchivedBucket) return;
               if (group.isArchivedBucket) {
                 // Delete sessions in the folder
                 // Empty folders are auto-hidden by useArchivedAutoFolders
@@ -940,16 +967,13 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
               if (mobileVariant) setSessionSwitcherOpen(false);
               openNewSessionDraft({ directoryOverride: group.directory, targetFolderId: folder.id });
             }}
-            onNewSubFolder={depth === 0 ? () => {
+            onNewSubFolder={depth === 0 || props.source ? () => {
               if (!folderScopeKey) return;
               createFolderAndStartRename(folderScopeKey, folder.id);
             } : undefined}
             hideActions={false}
             archivedBucket={group.isArchivedBucket === true}
-            sessionSecondaryMeta={{
-              projectLabel: folder.name,
-              branchLabel: group.branch && group.branch !== 'HEAD' ? group.branch : null,
-            }}
+            sessionSecondaryMeta={groupSessionSecondaryMeta}
           />
         )}
       </DroppableFolderWrapper>
@@ -1055,13 +1079,19 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
           )}
         </div>
       ) : (
-        visibleSessions.map((node) => renderSessionNode(node, contentDepth, group.directory, projectId, group.isArchivedBucket === true, groupSessionSecondaryMeta, 'project', {
-          subtreeContainsActive,
-          subtreeContainsEditing,
-          menuOpenSessionId,
-          nodeStructureKey: resolveNodeStructureKey(node),
-          childRenderExtrasFor,
-        }))
+        <SidebarAnimatedRows>
+          {visibleSessions.map((node) => (
+            <SidebarAnimatedRow key={node.session.id}>
+              {renderSessionNode(node, contentDepth, group.directory, projectId, group.isArchivedBucket === true, groupSessionSecondaryMeta, 'project', {
+                subtreeContainsActive,
+                subtreeContainsEditing,
+                menuOpenSessionId,
+                nodeStructureKey: resolveNodeStructureKey(node),
+                childRenderExtrasFor,
+              })}
+            </SidebarAnimatedRow>
+          ))}
+        </SidebarAnimatedRows>
       )}
       {totalSessions === 0 && allFoldersForGroup.length === 0 ? (
         <div
@@ -1204,7 +1234,7 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
             ) : null}
           </div>
         </div>
-        {group.isArchivedBucket && allGroupSessions.length > 0 ? (
+        {!props.source && group.isArchivedBucket && allGroupSessions.length > 0 ? (
           <div className={cn('absolute right-0.5 top-1/2 -translate-y-1/2 z-10 transition-opacity', alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover/gh:opacity-100 group-focus-within/gh:opacity-100')}>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1227,24 +1257,29 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
             </Tooltip>
           </div>
         ) : null}
-        {group.directory && !group.isMain && group.worktree ? (
-          <div className={cn('absolute right-7 top-1/2 -translate-y-1/2 z-10 transition-opacity', alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover/gh:opacity-100 group-focus-within/gh:opacity-100')}>
+        {!props.source && group.directory && !group.isMain && group.worktree ? (
+          <div className={cn('absolute right-7 top-1/2 -translate-y-1/2 z-10 transition-opacity', alwaysShowActions || isWorktreeRemoving ? 'opacity-100' : 'opacity-0 group-hover/gh:opacity-100 group-focus-within/gh:opacity-100')}>
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  disabled={isWorktreeRemoving}
+                  aria-busy={isWorktreeRemoving || undefined}
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (isWorktreeRemoving) return;
                     sessionEvents.requestDelete({
                       sessions: allGroupSessions,
                       mode: 'worktree',
                       worktree: group.worktree,
                     });
                   }}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-destructive hover:bg-interactive-hover/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-destructive hover:bg-interactive-hover/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:pointer-events-none disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
                   aria-label={t('sessions.sidebar.group.actions.deleteGroupAria', { label: group.label })}
                 >
-                  <Icon name="delete-bin" className="h-4 w-4" />
+                  {isWorktreeRemoving
+                    ? <Icon name="loader-4" className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    : <Icon name="delete-bin" className="h-4 w-4" />}
                 </button>
               </TooltipTrigger>
               <TooltipContent side="bottom" sideOffset={4}><p>{t('sessions.sidebar.group.actions.deleteWorktree')}</p></TooltipContent>
@@ -1252,20 +1287,22 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
           </div>
         ) : null}
         {group.directory ? (
-          <div className={cn('absolute right-0.5 top-1/2 -translate-y-1/2 z-10 transition-opacity', alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover/gh:opacity-100 group-focus-within/gh:opacity-100')}>
+          <div className={cn('absolute right-0.5 top-1/2 -translate-y-1/2 z-10 transition-opacity', alwaysShowActions || isWorktreeRemoving ? 'opacity-100' : 'opacity-0 group-hover/gh:opacity-100 group-focus-within/gh:opacity-100')}>
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (isWorktreeRemoving) return;
                     if (projectId && projectId !== activeProjectId) setActiveProjectIdOnly(projectId);
                     setActiveMainTab('chat');
                     if (mobileVariant) setSessionSwitcherOpen(false);
                     openNewSessionDraft({ directoryOverride: group.directory });
                   }}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-interactive-hover/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-interactive-hover/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:pointer-events-none disabled:opacity-40"
                   aria-label={t('sessions.sidebar.group.actions.newDraftInGroupAria', { label: group.label })}
+                  disabled={props.source?.actionsDisabled || isWorktreeRemoving}
                  >
                    <Icon name="add" className="h-4 w-4" />
                  </button>

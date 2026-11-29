@@ -32,6 +32,13 @@
     --ui-regular-font-weight: 400;
     --voice-active-fill: #38CD80;
     --voice-active-foreground: white;
+    /* sRGB source for screenshot RGB #CF6A58 in Rec2020/sRGB-transfer,
+       calibrated like --voice-active-fill; never derive from the theme accent. */
+    --assistant-unread-fill: #F95252;
+    --assistant-unread-foreground: white;
+    --session-unread-fill: oklch(0.62 0.2 255);
+    --solid-destructive-background: oklch(0.58 0.23 27);
+    --solid-destructive-foreground: white;
     --yuri-scrollbar-thumb: oklch(0.32 0.03 50 / 0.4);
     --yuri-scrollbar-thumb-hover: oklch(0.32 0.03 50 / 0.6);
     /* User density setting (useUIStore.applyPadding writes this name).
@@ -264,12 +271,12 @@
   }
 
   /* Remove focus rings globally (except inputs/textareas/dropdowns/selects) */
-  *:focus:not(input):not(textarea):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]) {
+  *:focus:not(input):not(textarea):not(.yuri-mobile-floating-action):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]) {
     outline: none !important;
     box-shadow: none !important;
   }
 
-  *:focus-visible:not(input):not(textarea):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]) {
+  *:focus-visible:not(input):not(textarea):not(.yuri-mobile-floating-action):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]) {
     outline: none !important;
     box-shadow: none !important;
   }
@@ -489,6 +496,27 @@
     5% { opacity: 0.6; transform: scaleX(1); }
     25% { opacity: 0.45; transform: scaleX(1); }
     100% { opacity: 0; transform: scaleX(0.9); }
+  }
+
+  /* Sidebar Tasks (left) / Projects (right) switch: the new view slides in from the side of its
+     switch segment. Opacity + translateX only, so it stays on the compositor. */
+  @media (prefers-reduced-motion: no-preference) {
+    .yuri-sidebar-view-enter-from-right {
+      animation: yuri-sidebar-view-from-right 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .yuri-sidebar-view-enter-from-left {
+      animation: yuri-sidebar-view-from-left 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+  }
+
+  @keyframes yuri-sidebar-view-from-right {
+    from { opacity: 0; transform: translateX(28px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  @keyframes yuri-sidebar-view-from-left {
+    from { opacity: 0; transform: translateX(-28px); }
+    to { opacity: 1; transform: none; }
   }
 
   /* Agent color variants - each maps to theme colors */

@@ -10,11 +10,12 @@ export function nativeDensityScale(padding = 100): number { return Math.sqrt(pad
 
 export function nativeLayoutDensity(padding = 100) {
   const scale = nativeDensityScale(padding);
+  // Mobile Settings uses literal rem tokens except the row minimum, which opts into --padding-scale.
+  const settingsPage = { paddingHorizontal: 18, paddingTop: 12 * scale, paddingBottom: 24, gap: 20 };
   return {
     scale,
     pages: {
-      // Web Settings workspace variables are literal rem custom properties.
-      settings: { paddingHorizontal: 18, paddingTop: 12 * scale, paddingBottom: 24, gap: 20 },
+      settings: settingsPage,
       settingsEntity: { paddingHorizontal: 18 + 12 * scale, paddingTop: 12 * scale, paddingBottom: 12 * scale, gap: 20 },
       settingsHome: { paddingHorizontal: 18, paddingTop: 16, gap: 20 },
       editor: { paddingHorizontal: 18, paddingTop: 16 * scale, paddingBottom: 24, gap: 20 },
@@ -61,6 +62,19 @@ export function nativeLayoutDensity(padding = 100) {
       'gap-3': { gap: 12 * scale }, 'gap-4': { gap: 16 * scale },
     },
     settings: {
+      page: { ...settingsPage, paddingTop: 12 },
+      group: { gap: 8 },
+      groupCaption: { paddingHorizontal: 8 },
+      groupMaterial: { borderRadius: 16, borderWidth: 1 },
+      row: { minHeight: Math.max(36, 52 * scale), paddingHorizontal: 14, paddingVertical: 11, gap: 8 },
+      rowColumns: { gap: 10 },
+      rowCopy: { gap: 2, maxWidth: 320 },
+      rowValue: { gap: 8, maxWidth: 320 },
+      dividerWidth: 1,
+      control: { minHeight: 36, paddingHorizontal: 8, borderRadius: 10, gap: 8 },
+      multiline: { minHeight: 160, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
+      switchTrack: { padding: 3, gap: 2, borderRadius: 10 },
+      switchOption: { minWidth: 44, minHeight: 36, paddingHorizontal: 8, borderRadius: 7 },
       section: { gap: 8 * scale }, label: { paddingHorizontal: 4 * scale },
       card: { padding: 16 * scale, gap: 12 * scale },
       field: { minHeight: Math.max(44, 48 * scale), paddingHorizontal: 12 * scale, paddingVertical: 12 * scale },

@@ -292,7 +292,11 @@ export const createSettingsRuntime = (deps) => {
     const nextProjects = [];
 
     for (const project of projects) {
-      const canonicalId = createProjectIdFromPath(project.path);
+      const keepExplicitWorkspaceId = typeof project.id === 'string' && (
+        project.id.startsWith('ws_')
+        || (Array.isArray(project.paths) && project.paths.length !== 1)
+      );
+      const canonicalId = keepExplicitWorkspaceId ? project.id : createProjectIdFromPath(project.path);
       const nextId = canonicalId || project.id;
       projectIdMap.set(project.id, nextId);
       if (nextId !== project.id) {
@@ -347,7 +351,7 @@ export const createSettingsRuntime = (deps) => {
     const orphanFiles = entries
       .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
       .map((entry) => entry.name.replace(/\.json$/, ''))
-      .filter((id) => id && !id.startsWith('path_') && !canonicalIds.has(id));
+      .filter((id) => id && !id.startsWith('path_') && !id.startsWith('ws_') && !canonicalIds.has(id));
 
     if (orphanFiles.length === 0) return;
 
@@ -833,10 +837,11 @@ export const createSettingsRuntime = (deps) => {
 
   const persistSettings = async (changes) => runPersistedWrite(async () => {
     const updateCurrent = typeof changes === 'function';
-    const stored = updateCurrent
+    const strictRead = updateCurrent || Object.hasOwn(changes || {}, 'hubProjectLayout');
+    const stored = strictRead
       ? await readSettingsFromDiskStrict()
       : await readSettingsFromDisk();
-    if (updateCurrent && Array.isArray(stored)) throw new Error('Settings file is malformed (array payload)');
+    if (strictRead && Array.isArray(stored)) throw new Error('Settings file is malformed (array payload)');
     const { settings: current } = await migrateSettingsFromLegacyLastDirectory(stored);
     if (typeof changes === 'function') changes = await changes(current);
     // Log field names only — changes can carry credentials (UI password,
@@ -888,7 +893,8 @@ export const createSettingsRuntime = (deps) => {
 
     await writeSettingsToDiskUnlocked(next);
     if (JSON.stringify(stored.projects) !== JSON.stringify(next.projects)
-      || stored.projectSortOrder !== next.projectSortOrder) {
+      || stored.projectSortOrder !== next.projectSortOrder
+      || JSON.stringify(stored.hubProjectLayout) !== JSON.stringify(next.hubProjectLayout)) {
       onProjectOrderChanged?.();
     }
     return formatSettingsResponse(next);

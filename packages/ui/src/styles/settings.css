@@ -338,10 +338,25 @@
 
 .yuri-settings-workspace
   [data-settings-value]
-  .yuri-settings-inline-value > :is(div, span) {
+  .yuri-settings-inline-value > :is(div, span):not([role="img"]) {
   flex: 0 1 auto !important;
   justify-content: flex-end;
   text-align: right;
+}
+
+.yuri-settings-workspace .yuri-settings-summary-model .yuri-settings-split-row-control {
+  flex-wrap: wrap;
+}
+
+.yuri-settings-workspace .yuri-settings-summary-model .yuri-settings-inline-value {
+  height: auto !important;
+  flex-basis: 16rem;
+}
+
+.yuri-settings-workspace .yuri-settings-summary-model .yuri-settings-inline-value span.truncate {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .yuri-settings-workspace .yuri-settings-group-row
@@ -506,6 +521,12 @@
 /* Agent mode chips (主 Agent / 子 Agent / 全部) need a wider value column on
    desktop so the three options stay on one row. */
 .yuri-settings-workspace-desktop .yuri-settings-agents-mode-row {
+  --yuri-settings-desktop-value-max-width: 18rem;
+}
+
+/* Keybinding rows hold several keycaps plus hover actions, so they need a
+   wider value column than ordinary Settings values. */
+.yuri-settings-workspace-desktop .yuri-settings-shortcut-row {
   --yuri-settings-desktop-value-max-width: 18rem;
 }
 

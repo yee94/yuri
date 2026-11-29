@@ -280,7 +280,7 @@ Chat 直接消费唯一 canonical appearance 的 `messageStreamTransport`，未�
 
 队列取消未获权威确认前，不允许将编辑项重新发送。草稿恢复失败与写入失败分开重试，保留当前输入。Git status 失败不等于干净仓库；展开刷新失败保留前次列表，关闭时不构造每文件行。
 
-原生凭据只存于当前设备 Keychain；扫码/深链只填充待确认连接，不自动兑换。HTTP redirect 不转发 Authorization。配对兑换的一次性 secret 不写普通 Storage、日志或仓库。
+原生凭据只存于当前设备 Keychain。与移动 Web 一致，主动扫码读到配对码或直连地址后立即发起连接，仅在 Host 要求密码时显示密码输入；粘贴链接仍需用户提交。首次启动收到配对深链时直接兑换，已有连接上的外部配对深链进入欢迎页的链接弹层确认。HTTP redirect 不转发 Authorization。配对兑换的一次性 secret 不写普通 Storage、日志或仓库。
 
 ## 完整验收范围与当前缺口
 

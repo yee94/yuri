@@ -1,19 +1,23 @@
 import React from 'react';
 import { useEvent, useEventListener, useInterval, useIsomorphicLayoutEffect, useResizeObserver, useUnmount } from '@reactuses/core';
 import type { Part } from '@/lib/opencode/v2-types';
-import { defaultRangeExtractor, elementScroll, useVirtualizer as useTanstackVirtualizer, type ReactVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
+import { elementScroll, useVirtualizer as useTanstackVirtualizer, type ReactVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { getSpeechTarget, subscribeSpeechTracking } from '@/lib/voice/speech-tracking';
 import { isAssistantSessionDivider } from './hostedSessionHistory';
 import { useI18n } from '@/lib/i18n';
 import { CompactionDisclosureContext, createCompactionDisclosureStore } from './message/compactionDisclosureState';
+import { TranscriptSearchContext } from './TranscriptSearchContext';
+import { findTranscriptTextRanges, searchPartKey } from './lib/transcriptSearch';
 
 import ChatMessage from './ChatMessage';
 import { computeAssistantTps } from './message/assistantTps';
 import { StatusRowContainer } from './StatusRowContainer';
 import { areOptionalRenderRelevantMessagesEqual, areRelevantTurnGroupingContextsEqual, areRenderRelevantMessagesEqual } from './message/renderCompare';
 import TurnItem from './components/TurnItem';
-import type { AnimationHandlers, ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { AnimationHandlers, ContentChangeReason, ContentChangeDetail, ContentChangeHandler } from '@/hooks/useChatAutoFollow';
 import type { ChatMessageEntry, TurnRecord, TurnGroupingContext } from './lib/turns/types';
+import { useEffectiveWorkspaceDirectories } from '@/hooks/useEffectiveDirectory';
+import { normalizeFilePath } from '@/lib/path-utils';
 import { useTurnRecords } from './hooks/useTurnRecords';
 import { applyRetryOverlay } from './lib/turns/applyRetryOverlay';
 import { buildLiveStreamingEntry } from './lib/turns/streamingTailEntry';
@@ -31,7 +35,7 @@ import { useSessionParts } from '@/sync/sync-context';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { scheduleAfterPaintTask } from '@/lib/afterPaintTaskQueue';
 import { useRenderPhaseCallback } from '@/hooks/useRenderPhaseCallback';
-import { getInitialHistoryOverscan, getNextHistoryOverscan } from './lib/historyOverscan';
+import { getHistoryRenderRange, getInitialHistoryOverscan, getNextHistoryOverscan } from './lib/historyOverscan';
 import { DeferredToolHydrationProvider } from './message/parts/DeferredToolHydrationProvider';
 import {
     applyAuthoritativeTaskSessionIdToSubtaskParts,
@@ -661,7 +665,7 @@ interface MessageListProps {
         confirmedAt?: number;
         fallbackTimestamp?: number;
     } | null;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
+    onMessageContentChange: ContentChangeHandler;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
     isLoadingOlder: boolean;
     scrollToBottom?: () => void;
@@ -692,6 +696,7 @@ export interface MessageListHandle {
     isHistoryVirtualized: () => boolean;
     scrollToBottom: (options?: { behavior?: ScrollBehavior; reveal?: boolean }) => boolean;
     cancelScroll: () => void;
+    scrollToOffset: (offset: number) => boolean;
 }
 
 type RenderEntry =
@@ -757,7 +762,7 @@ interface MessageRowProps {
     activeStreamingPhase?: StreamPhase | null;
     animateUserOnMount?: boolean;
     onUserAnimationConsumed?: (messageId: string) => void;
-    onContentChange: (reason?: ContentChangeReason) => void;
+    onContentChange: ContentChangeHandler;
     animationHandlers: AnimationHandlers;
     scrollToBottom?: () => void;
 }
@@ -855,7 +860,7 @@ interface TurnBlockProps {
     turnUiStates: Map<string, TurnUiState>;
     onToggleTurnGroup: (turnId: string, defaultExpanded: boolean) => void;
     chatRenderMode: 'sorted' | 'live';
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
+    onMessageContentChange: ContentChangeHandler;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
     scrollToBottom?: () => void;
     stickyUserHeader?: boolean;
@@ -908,13 +913,12 @@ const TurnBlock = React.memo(({
         pendingHeaderStateRef.current = { turnId: turn.turnId, shown: false };
     }
     const storedTurnUiState = turnUiStates.get(turn.turnId);
-    // Gate raw message-active through presentation so only the live last turn
-    // while the session is working defaults open; idle/historical actives settle.
-    // Header chrome (Working vs Processed) uses this demotion.
-    const activityPresentationForDefault = resolveTurnActivityPresentation({
+    // A turn observed live keeps its reasoning presentation across step-status
+    // gaps until its own terminal signal arrives. Cold idle/history still settles.
+    const activityPresentation = resolveTurnActivityPresentation({
         completionDisposition: turn.completionDisposition,
         isLastTurn,
-        sessionIsWorking,
+        sessionIsWorking: sessionIsWorking || preserveActiveTurnGap,
         durationMs: turn.durationMs,
     });
     // Expansion must NOT follow sessionIsWorking demotion. Between tool steps
@@ -927,7 +931,7 @@ const TurnBlock = React.memo(({
     const expansionDisposition = resolveActivityExpansionDisposition({
         isLastTurn,
         turnCompletionDisposition: turn.completionDisposition,
-        headerPresentationDisposition: activityPresentationForDefault.completionDisposition,
+        headerPresentationDisposition: activityPresentation.completionDisposition,
         hasAssistantMessages: turn.assistantMessages.length > 0,
     });
     const defaultExpandedForTurn = resolveTurnActivityExpandedByDefault({
@@ -1069,10 +1073,15 @@ const TurnBlock = React.memo(({
             activityPresentationKind: turn.activityPresentationKind,
             diffStats: turn.diffStats,
             changedFiles: turn.changedFiles,
+            turnDiffFromMessageId: turn.turnDiffFromMessageId,
+            turnDiffFiles: turn.turnDiffFiles,
+            turnWorkspaceChanges: turn.turnWorkspaceChanges,
+            turnDiffSignature: turn.turnDiffSignature,
+            turnIdleOutcome: turn.turnIdleOutcome,
             userMessageCreatedAt: typeof userCreatedAt === 'number' ? userCreatedAt : undefined,
             userMessageVariant,
         };
-    }, [turn.activityPresentationKind, turn.assistantMessages, turn.changedFiles, turn.diffStats, turn.hasReasoning, turn.hasTools, turn.headerMessageId, turn.summaryText, turn.turnId, turn.userMessage?.info, visibleActivityParts, visibleActivitySegments]);
+    }, [turn.activityPresentationKind, turn.assistantMessages, turn.changedFiles, turn.diffStats, turn.hasReasoning, turn.hasTools, turn.headerMessageId, turn.summaryText, turn.turnDiffFiles, turn.turnDiffFromMessageId, turn.turnDiffSignature, turn.turnId, turn.turnIdleOutcome, turn.turnWorkspaceChanges, turn.userMessage?.info, visibleActivityParts, visibleActivitySegments]);
 
     // Called by `TurnAssistantBlock` during its render, so it must see this
     // render's values. Through `useEvent` it saw the previous render's, and a
@@ -1112,12 +1121,6 @@ const TurnBlock = React.memo(({
                     : undefined));
         const nextMessage = undefined;
 
-        const activityPresentation = resolveTurnActivityPresentation({
-            completionDisposition: turn.completionDisposition,
-            isLastTurn,
-            sessionIsWorking,
-            durationMs: turn.durationMs,
-        });
         const turnGroupingContext = isAssistantMessage
             ? {
                 turnId: turn.turnId,
@@ -1152,6 +1155,11 @@ const TurnBlock = React.memo(({
                     headerMessageId: turnGroupingContextBase.headerMessageId,
                     diffStats: turnGroupingContextBase.diffStats,
                     changedFiles: turnGroupingContextBase.changedFiles,
+                    turnDiffFromMessageId: turnGroupingContextBase.turnDiffFromMessageId,
+                    turnDiffFiles: turnGroupingContextBase.turnDiffFiles,
+                    turnWorkspaceChanges: turnGroupingContextBase.turnWorkspaceChanges,
+                    turnDiffSignature: turnGroupingContextBase.turnDiffSignature,
+                    turnIdleOutcome: turnGroupingContextBase.turnIdleOutcome,
                     userMessageCreatedAt: turnGroupingContextBase.userMessageCreatedAt,
                     userMessageVariant: turnGroupingContextBase.userMessageVariant,
                     isGroupExpanded: activityExpanded,
@@ -1253,7 +1261,7 @@ interface UngroupedMessageRowProps {
     message: ChatMessageEntry;
     previousMessage?: ChatMessageEntry;
     nextMessage?: ChatMessageEntry;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
+    onMessageContentChange: ContentChangeHandler;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
     scrollToBottom?: () => void;
     shouldAnimateUserMessage: (message: ChatMessageEntry) => boolean;
@@ -1309,7 +1317,7 @@ UngroupedMessageRow.displayName = 'UngroupedMessageRow';
 interface MessageListEntryProps {
     entry: RenderEntry;
     hydrateMarkdown?: boolean;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
+    onMessageContentChange: ContentChangeHandler;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
     scrollToBottom?: () => void;
     stickyUserHeader?: boolean;
@@ -1396,7 +1404,7 @@ type StaticHistoryListProps = {
     scrollRef?: React.RefObject<HTMLDivElement | null>;
     registerTanstackVirtualizer?: (virtualizer: TanstackVirtualizerInstance | null) => void;
     virtualizerKey: string;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
+    onMessageContentChange: ContentChangeHandler;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
     scrollToBottom?: () => void;
     stickyUserHeader: boolean;
@@ -1637,7 +1645,12 @@ const StaticHistoryList = React.memo(({ entries, historyAnchorToken, engine, con
         estimateSize: () => estimatedEntrySizeRef.current,
         overscan: historyOverscan,
         rangeExtractor: (range) => {
-            const indexes = defaultRangeExtractor(range);
+            const indexes = getHistoryRenderRange(
+                range,
+                tanstackVirtualizer.measurementsCache,
+                tanstackVirtualizer.scrollOffset,
+                tanstackVirtualizer.scrollRect?.height,
+            );
             return speakingIndex >= 0 && !indexes.includes(speakingIndex)
                 ? [...indexes, speakingIndex].sort((left, right) => left - right) : indexes;
         },
@@ -2077,7 +2090,7 @@ StaticHistoryList.displayName = 'StaticHistoryList';
  */
 const TailEntry = React.memo<{
     entry: RenderEntry;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
+    onMessageContentChange: ContentChangeHandler;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
     scrollToBottom?: () => void;
     stickyUserHeader: boolean;
@@ -2101,9 +2114,10 @@ TailEntry.displayName = 'TailEntry';
 const StreamingTailContent: React.FC<{
     entries: RenderEntry[];
     directory?: string;
+    workspaceDirectories?: readonly string[];
     /** Session scope for repository-narrowed parts subscription (Ticket 02). */
     sessionId?: string | null;
-    onMessageContentChange: (reason?: ContentChangeReason) => void;
+    onMessageContentChange: ContentChangeHandler;
     getAnimationHandlers: (messageId: string) => AnimationHandlers;
     scrollToBottom?: () => void;
     stickyUserHeader: boolean;
@@ -2120,6 +2134,7 @@ const StreamingTailContent: React.FC<{
 }> = ({
     entries,
     directory,
+    workspaceDirectories,
     sessionId,
     onMessageContentChange,
     getAnimationHandlers,
@@ -2154,8 +2169,10 @@ const StreamingTailContent: React.FC<{
             liveParts,
             showTextJustificationActivity: chatRenderMode === 'sorted',
             showTurnChangedFiles,
+            sessionDirectory: directory,
+            workspaceDirectories,
         });
-    }, [activeStreamingMessageId, chatRenderMode, entries, newestIndex, liveParts, showTurnChangedFiles]);
+    }, [activeStreamingMessageId, chatRenderMode, directory, entries, newestIndex, liveParts, showTurnChangedFiles, workspaceDirectories]);
 
     return (
         <>
@@ -2218,6 +2235,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     const activityRenderMode = useUIStore((state) => state.activityRenderMode);
     const showTurnChangedFiles = useUIStore((state) => state.showTurnChangedFiles);
     const [turnUiStates, setTurnUiStates] = React.useState<Map<string, TurnUiState>>(() => new Map());
+    const searchTarget = React.useContext(TranscriptSearchContext);
     const [turnUiSessionKey, setTurnUiSessionKey] = React.useState(domainSessionKey);
     if (turnUiSessionKey !== domainSessionKey) {
         setTurnUiSessionKey(domainSessionKey);
@@ -2358,8 +2376,20 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     // React parents, rebuilding Markdown and losing row-local UI state.
     const liveTailActive = sessionIsWorking || Boolean(activeStreamingMessageId);
 
+    const effectiveWorkspaceDirectories = useEffectiveWorkspaceDirectories();
+    const workspaceDirectories = React.useMemo(() => {
+        if (effectiveWorkspaceDirectories.length <= 1) return effectiveWorkspaceDirectories;
+        if (!directory) return effectiveWorkspaceDirectories;
+        const normalizedDir = normalizeFilePath(directory);
+        return effectiveWorkspaceDirectories.some((candidate) => normalizeFilePath(candidate) === normalizedDir)
+            ? effectiveWorkspaceDirectories
+            : [];
+    }, [directory, effectiveWorkspaceDirectories]);
+
     const { projection, streamingTurns } = useTurnRecords(displayMessages, {
         sessionKey: domainSessionKey,
+        sessionDirectory: directory,
+        workspaceDirectories,
         // Activity is the original ordered prefix, never a regrouping by type.
         showTextJustificationActivity: chatRenderMode === 'sorted',
         showTurnChangedFiles,
@@ -2450,12 +2480,12 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     });
     const tanstackPinStyle = mergeMarkdownPinRevealStyle(undefined, tanstackPinHidden);
 
-    const stableHistoryContentChange = useEvent((reason?: ContentChangeReason) => {
-        onMessageContentChange(reason);
+    const stableHistoryContentChange = useEvent((reason?: ContentChangeReason, detail?: ContentChangeDetail) => {
+        onMessageContentChange(reason, detail);
     });
 
-    const stableTailContentChange = useEvent((reason?: ContentChangeReason) => {
-        onMessageContentChange(reason);
+    const stableTailContentChange = useEvent((reason?: ContentChangeReason, detail?: ContentChangeDetail) => {
+        onMessageContentChange(reason, detail);
     });
 
     const currentUserOrder = React.useMemo(() => {
@@ -2527,6 +2557,17 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         });
         return indexMap;
     }, [allEntries]);
+    const getSearchMessageIndex = useEvent((messageId: string) => messageIndexMap.get(messageId));
+
+    const searchTurnUiStates = React.useMemo(() => {
+        if (!searchTarget) return turnUiStates;
+        const index = messageIndexMap.get(searchTarget.messageId);
+        const entry = index === undefined ? undefined : allEntries[index];
+        if (entry?.kind !== 'turn') return turnUiStates;
+        const next = new Map(turnUiStates);
+        next.set(entry.turn.turnId, { isExpanded: true });
+        return next;
+    }, [allEntries, messageIndexMap, searchTarget, turnUiStates]);
 
     const findMessageElement = useEvent((messageId: string): HTMLElement | null => {
         const container = resolveScrollContainer();
@@ -2571,6 +2612,72 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         container.scrollTo({ top, behavior });
         return true;
     });
+
+    React.useEffect(() => {
+        if (!searchTarget) return;
+        const container = resolveScrollContainer();
+        if (!container) return;
+        const key = searchPartKey(searchTarget.messageId, searchTarget.partId);
+        const highlights = globalThis.CSS?.highlights;
+        let positioned = false;
+        let cancelled = false;
+        let frame = 0;
+        const update = () => {
+            frame = 0;
+            if (cancelled) return;
+            const roots = container.querySelectorAll<HTMLElement>('[data-transcript-search-part]');
+            const ranges: Range[] = [];
+            let activeRange: Range | undefined;
+            for (const root of roots) {
+                const matches = findTranscriptTextRanges(root, searchTarget.query);
+                ranges.push(...matches);
+                if (root.dataset.transcriptSearchPart === key) activeRange = matches[searchTarget.occurrence];
+            }
+            if (highlights && typeof Highlight !== 'undefined') {
+                highlights.set('yuri-transcript-find', new Highlight(...ranges));
+                const activeHighlight = new Highlight(...(activeRange ? [activeRange] : []));
+                activeHighlight.priority = 1;
+                highlights.set('yuri-transcript-find-active', activeHighlight);
+            }
+            if (positioned || !activeRange) return;
+            const rect = activeRange.getBoundingClientRect();
+            if (!rect.height) return;
+            // Keep the existing list as the only scroll owner. Stop index correction
+            // before refining from the virtual row to the mounted text range.
+            tanstackVirtualizerRef.current?.cancelScroll();
+            const viewport = container.getBoundingClientRect();
+            container.scrollTo({ top: container.scrollTop + rect.top - viewport.top - container.clientHeight / 2, behavior: 'auto' });
+            positioned = true;
+        };
+        const scheduleUpdate = () => {
+            if (!frame && !cancelled) frame = requestAnimationFrame(update);
+        };
+        const cancelPositioning = () => { positioned = true; };
+        cancelViewportAnchorHold();
+        const index = getSearchMessageIndex(searchTarget.messageId);
+        if (index !== undefined && !Array.from(container.querySelectorAll<HTMLElement>('[data-transcript-search-part]'))
+            .some((root) => root.dataset.transcriptSearchPart === key)) {
+            scrollHistoryIndexIntoView(index, 'auto');
+        }
+        // Observe only while find is active. This rebuilds ranges after virtual
+        // rows recycle or Markdown hydrates, without changing React-owned DOM.
+        const observer = new MutationObserver(scheduleUpdate);
+        observer.observe(container, { childList: true, characterData: true, subtree: true });
+        container.addEventListener('wheel', cancelPositioning, { passive: true });
+        container.addEventListener('touchstart', cancelPositioning, { passive: true });
+        container.addEventListener('pointerdown', cancelPositioning, { passive: true });
+        scheduleUpdate();
+        return () => {
+            cancelled = true;
+            observer.disconnect();
+            if (frame) cancelAnimationFrame(frame);
+            container.removeEventListener('wheel', cancelPositioning);
+            container.removeEventListener('touchstart', cancelPositioning);
+            container.removeEventListener('pointerdown', cancelPositioning);
+            highlights?.delete('yuri-transcript-find');
+            highlights?.delete('yuri-transcript-find-active');
+        };
+    }, [searchTarget, cancelViewportAnchorHold, resolveScrollContainer, scrollHistoryIndexIntoView, getSearchMessageIndex]);
 
     React.useEffect(() => {
         if (!ref) {
@@ -2782,6 +2889,11 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                 cancelViewportAnchorHold();
                 tanstackVirtualizerRef.current?.cancelScroll();
             },
+            scrollToOffset: (offset: number) => {
+                if (!shouldVirtualizeHistory || historyEntries.length === 0 || !tanstackVirtualizerRef.current) return false;
+                tanstackVirtualizerRef.current.scrollToOffset(offset, { behavior: 'auto' });
+                return true;
+            },
             scrollToBottom: ({ behavior = 'auto', reveal = true } = {}) => {
                 if (reveal) setPinRevealGeneration((current) => current + 1);
                 if (shouldVirtualizeHistory && historyEntries.length > 0 && tanstackVirtualizerRef.current) {
@@ -2839,7 +2951,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                                     scrollToBottom={stableScrollToBottom}
                                     stickyUserHeader={stickyUserHeader}
                                     activityRenderMode={activityRenderMode}
-                                    turnUiStates={turnUiStates}
+                                    turnUiStates={searchTurnUiStates}
                                     onToggleTurnGroup={toggleTurnGroup}
                                     chatRenderMode={chatRenderMode}
                                     shouldAnimateUserMessage={shouldAnimateUserMessage}
@@ -2857,6 +2969,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                         <StreamingTailContent
                             entries={trailingStreamingEntries}
                             directory={directory}
+                            workspaceDirectories={workspaceDirectories}
                             sessionId={domainSessionKey}
                             onMessageContentChange={stableTailContentChange}
                             getAnimationHandlers={stableGetAnimationHandlers}
@@ -2864,7 +2977,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
                             stickyUserHeader={stickyUserHeader}
                             sessionIsWorking={sessionIsWorking}
                             activityRenderMode={activityRenderMode}
-                            turnUiStates={turnUiStates}
+                            turnUiStates={searchTurnUiStates}
                             onToggleTurnGroup={toggleTurnGroup}
                             chatRenderMode={chatRenderMode}
                             showTurnChangedFiles={showTurnChangedFiles}

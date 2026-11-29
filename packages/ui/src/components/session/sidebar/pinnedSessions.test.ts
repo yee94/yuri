@@ -7,6 +7,7 @@ import type { Session } from '@/lib/opencode/v2-types';
 import {
   derivePinnedSessions,
   listInProgressHomeSessions,
+  rankByManualOrder,
   resolveTopSectionSecondaryMeta,
 } from './pinnedSessions';
 import type { DirectoryOwner } from './sessionOwnership';
@@ -74,6 +75,16 @@ describe('derivePinnedSessions', () => {
   });
 });
 
+describe('rankByManualOrder', () => {
+  test('mixes local and remote identities by the saved order and keeps unranked items last in input order', () => {
+    const items = [{ id: 'local-a' }, { id: 'remote:h:/p:r1' }, { id: 'local-b' }, { id: 'remote:h:/p:r2' }];
+    const order = ['remote:h:/p:r2', 'local-a', 'gone'];
+    expect(rankByManualOrder(items, (item) => item.id, order).map((item) => item.id))
+      .toEqual(['remote:h:/p:r2', 'local-a', 'remote:h:/p:r1', 'local-b']);
+    expect(rankByManualOrder(items, (item) => item.id).map((item) => item.id)).toEqual(items.map((item) => item.id));
+  });
+});
+
 describe('listInProgressHomeSessions', () => {
   test('keeps pinned sessions out and orders running plus unread by activity', () => {
     const active = listInProgressHomeSessions(
@@ -109,11 +120,11 @@ describe('listInProgressHomeSessions', () => {
   });
 });
 
-describe('SessionSidebar pinned/in-progress top section contract', () => {
-  test('sidebar derives in-progress rows and passes them to the top section', () => {
-    expect(sidebarSource).toContain('listInProgressHomeSessions');
-    expect(sidebarSource).toContain('inProgressItems=');
+describe('SessionSidebar pinned top section contract', () => {
+  test('sidebar renders pinned rows in the top section without lifting in-progress rows', () => {
+    expect(sidebarSource).toContain('derivePinnedSessions');
     expect(sidebarSource).toContain('resolveTopSectionSecondaryMeta');
+    expect(sidebarSource).not.toContain('inProgressItems=');
   });
 });
 

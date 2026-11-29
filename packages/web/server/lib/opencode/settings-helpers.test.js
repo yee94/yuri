@@ -39,20 +39,25 @@ const createTestHelpersWithRealSanitizers = () => {
 };
 
 describe('settings helpers', () => {
-  it('round-trips retention actions without accepting unknown cleanup modes', () => {
+  it('merges Hub-only layout without replacing projects, references or omitted collapse entries', () => {
     const helpers = createTestHelpers();
-    for (const sessionRetentionAction of ['archive', 'delete']) {
-      const saved = helpers.sanitizeSettingsUpdate({ sessionRetentionAction, autoDeleteEnabled: false, autoDeleteAfterDays: 30 });
-      expect(helpers.formatSettingsResponse(saved)).toMatchObject({ sessionRetentionAction, autoDeleteEnabled: false, autoDeleteAfterDays: 30 });
+    const current = { projects: [{ id: 'local', path: '/local' }],
+      hubProjectLayout: { hubId: 'hub-a', order: ['local', 'remote-a', 'remote-b'], collapsed: { 'remote-a': true, 'remote-b': true } } };
+    const changes = helpers.sanitizeSettingsUpdate({ hasRemoteProjects: true,
+      hubProjectLayout: { hubId: 'hub-a', order: ['remote-b', 'remote-b'], collapsed: { 'remote-a': false } } });
+    expect(changes).not.toHaveProperty('hasRemoteProjects');
+    const merged = helpers.mergePersistedSettings(current, changes);
+    expect(merged.projects).toEqual(current.projects);
+    expect(merged.hubProjectLayout).toEqual({ hubId: 'hub-a', order: ['remote-b', 'local', 'remote-a'],
+      collapsed: { 'remote-a': false, 'remote-b': true } });
+    expect(helpers.mergePersistedSettings(current, { hubProjectLayout: { hubId: 'hub-b', order: [], collapsed: {} } }).hubProjectLayout)
+      .toEqual({ hubId: 'hub-b', order: [], collapsed: {} });
+    for (const layout of [null, [], {}, { hubId: 'a', order: [], collapsed: [] },
+      { hubId: 'a', order: [null], collapsed: {} }, { hubId: 'a', order: [], collapsed: { x: 'true' } }]) {
+      expect(() => helpers.sanitizeSettingsUpdate({ hubProjectLayout: layout })).toThrow('Invalid Hub project layout');
     }
-    for (const sessionRetentionAction of ['', 'remove', null, [], {}, true]) expect(helpers.sanitizeSettingsUpdate({ sessionRetentionAction })).not.toHaveProperty('sessionRetentionAction');
-  });
-  it('preserves an explicit empty provider model selection through settings read-back', () => {
-    const helpers = createTestHelpers();
-    for (const usageSelectedModels of [{ gemini: [] }, { gemini: [], other: ['kept'] }]) {
-      expect(helpers.formatSettingsResponse(helpers.sanitizeSettingsUpdate({ usageSelectedModels }))).toMatchObject({ usageSelectedModels });
-    }
-    expect(helpers.sanitizeSettingsUpdate({ usageSelectedModels: { invalid: 'not-an-array', filtered: [null, 2, ''] } })).not.toHaveProperty('usageSelectedModels');
+    expect(helpers.projectBootstrapSettingsResponse({ hasRemoteProjects: false, hubProjectLayout: current.hubProjectLayout }))
+      .toEqual({ schemaVersion: 1, hasRemoteProjects: false });
   });
   it('ignores retired editor toolbar preferences in updates and stored settings', () => {
     const helpers = createTestHelpers();
@@ -94,6 +99,17 @@ describe('settings helpers', () => {
     }
     for (const projectSortOrder of [undefined, null, 'unknown', {}, []]) {
       expect(helpers.sanitizeSettingsUpdate({ projectSortOrder })).not.toHaveProperty('projectSortOrder');
+    }
+  });
+
+  it('persists sidebarBrandName including explicit empty strings and truncates to 64 chars', () => {
+    const helpers = createTestHelpers();
+    expect(helpers.formatSettingsResponse(helpers.sanitizeSettingsUpdate({ sidebarBrandName: '开发机!' })).sidebarBrandName).toBe('开发机!');
+    expect(helpers.formatSettingsResponse(helpers.sanitizeSettingsUpdate({ sidebarBrandName: '' })).sidebarBrandName).toBe('');
+    const longName = 'A'.repeat(80);
+    expect(helpers.formatSettingsResponse(helpers.sanitizeSettingsUpdate({ sidebarBrandName: longName })).sidebarBrandName).toBe('A'.repeat(64));
+    for (const invalid of [undefined, null, 123, {}, []]) {
+      expect(helpers.sanitizeSettingsUpdate({ sidebarBrandName: invalid })).not.toHaveProperty('sidebarBrandName');
     }
   });
   it('persists summary AI configuration while withholding its API token from responses', () => {
@@ -274,6 +290,16 @@ describe('settings helpers', () => {
       shortcutOverrides: {},
     });
   });
+  it('round-trips qualified GUI command identities without truncating colliding prefixes', () => {
+    const helpers = createTestHelpers();
+    const prefix = `gui-plugin:${JSON.stringify(['package-name'.repeat(15), 'first'])}`;
+    const second = `gui-plugin:${JSON.stringify(['package-name'.repeat(15), 'second'])}`;
+    const shortcutOverrides = { [prefix]: 'mod+m', [second]: '__unassigned__', open_settings: 'mod+comma' };
+    expect(helpers.sanitizeSettingsUpdate({ shortcutOverrides })).toEqual({ shortcutOverrides });
+    expect(helpers.sanitizeSettingsUpdate({
+      shortcutOverrides: { [`gui-plugin:${'a'.repeat(1024)}`]: 'mod+m', ...shortcutOverrides },
+    })).toEqual({ shortcutOverrides });
+  });
 
   it('accepts OpenCode update notification preference as a persisted shared setting', () => {
     const helpers = createTestHelpers();
@@ -319,6 +345,14 @@ describe('settings helpers', () => {
 
     const response = helpers.formatSettingsResponse({});
     expect(response.collapsibleThinkingBlocks).toBe(true);
+  });
+
+  it('accepts only known sidebar views', () => {
+    const helpers = createTestHelpers();
+    expect(helpers.sanitizeSettingsUpdate({ sidebarView: ' tasks ' }).sidebarView).toBe('tasks');
+    expect(helpers.sanitizeSettingsUpdate({ sidebarView: 'projects' }).sidebarView).toBe('projects');
+    expect(helpers.sanitizeSettingsUpdate({ sidebarView: 'kanban' }).sidebarView).toBeUndefined();
+    expect(helpers.sanitizeSettingsUpdate({ sidebarView: 1 }).sidebarView).toBeUndefined();
   });
 
   it('projects the bounded bootstrap settings allowlist', () => {

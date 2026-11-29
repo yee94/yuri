@@ -1,10 +1,11 @@
+import { useHostRuntime } from '@/contexts/HostRuntimeProvider';
 import React from 'react';
 import { useEvent } from '@reactuses/core';
 import { cn } from '@/lib/utils';
 import type { TurnActivityPresentationKind, TurnActivityRecord as TurnActivityPart, TurnCompletionDisposition } from '../../lib/turns/types';
 import type { Part, ToolPart as ToolPartType } from '@/lib/opencode/v2-types';
 import type { StreamPhase } from '../types';
-import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
+import type { ContentChangeHandler } from '@/hooks/useChatAutoFollow';
 import type { ToolPopupContent } from '../types';
 import ToolPart from './ToolPart';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
@@ -16,6 +17,7 @@ import { ContextToolGroup, ProcessDiffTotals } from './ContextToolGroup';
 import { aggregateToolPartLineDiffTotals } from './toolDiffUtils';
 import { SkillToolGroup } from './SkillToolGroup';
 import { collectConsecutiveProcessTools, hasProcessSuccessor } from './processToolGrouping';
+import { isBackgroundShellToolPart } from './sessionBackgroundModel';
 import { collectConsecutiveSkillTools, getSkillNameFromToolPart } from './skillToolGrouping';
 import { LatticeOrb } from './LatticeOrb';
 import { extractTextContent } from '../partUtils';
@@ -69,7 +71,7 @@ interface ProgressiveGroupProps {
     expandedTools: Set<string>;
     onToggleTool: (toolId: string) => void;
     onShowPopup: (content: ToolPopupContent) => void;
-    onContentChange?: (reason?: ContentChangeReason) => void;
+    onContentChange?: ContentChangeHandler;
     streamPhase: StreamPhase;
     showHeader: boolean;
     renderJustificationActions?: (activity: TurnActivityPart) => React.ReactNode;
@@ -428,7 +430,7 @@ interface ExpandableToolRowProps {
     isMobile: boolean;
     onToggleTool: (toolId: string) => void;
     onShowPopup: (content: ToolPopupContent) => void;
-    onContentChange?: (reason?: ContentChangeReason) => void;
+    onContentChange?: ContentChangeHandler;
 }
 
 const ExpandableToolRow: React.FC<ExpandableToolRowProps> = ({
@@ -539,17 +541,17 @@ const aggregateRows = (parts: TurnActivityPart[]): AggregatedRow[] => {
         const toolPart = activity.part as ToolPartType;
         const toolName = toolPart.tool?.toLowerCase() ?? '';
 
-        if (isProcessGroupTool(toolName)) {
+        if (isProcessGroupTool(toolName) && !isBackgroundShellToolPart(toolPart)) {
             const grouped = collectConsecutiveProcessTools(parts, i, (item) => {
                 const tool = item.part as ToolPartType;
-                return tool.tool;
+                return isBackgroundShellToolPart(tool) ? '' : tool.tool;
             });
             rows.push({
                 type: 'tool-context-group',
                 activities: grouped.items,
                 hasFollowingOtherType: hasProcessSuccessor(parts, grouped.end, (item) => ({
                     kind: item.kind,
-                    toolName: (item.part as ToolPartType).tool,
+                    toolName: isBackgroundShellToolPart(item.part) ? '' : (item.part as ToolPartType).tool,
                 })),
             });
             i = grouped.end;
@@ -643,6 +645,8 @@ const StaticToolRowInner: React.FC<{
     const icon = getToolIcon(toolName);
     const isReadGroup = toolName.toLowerCase() === 'read';
     const runtime = React.useContext(RuntimeAPIContext);
+    const hostRuntime = useHostRuntime();
+    const hostScope = hostRuntime?.entry.location.hostId ? hostRuntime.entry : undefined;
     const mobileActions = useMobileAppActions();
     const fallbackDirectory = useDirectoryStore((state) => state.currentDirectory);
     const sessionSurface = useSessionSurface();
@@ -706,12 +710,12 @@ const StaticToolRowInner: React.FC<{
             return;
         }
 
-        if (runtime?.editor) {
+        if (!hostScope && runtime?.editor) {
             void runtime.editor.openFile(absolutePath, offset);
             return;
         }
 
-        if (!isFilePathWithinDirectory(absolutePath, currentDirectory)) {
+        if (!hostScope && !isFilePathWithinDirectory(absolutePath, currentDirectory)) {
             void ensureOutsideFileGrantForDesktop(absolutePath, currentDirectory).then(() => {
                 const uiStore = useUIStore.getState();
                 const contextDirectory = currentDirectory || getDirectoryForFilePath(currentDirectory, absolutePath);
@@ -725,7 +729,7 @@ const StaticToolRowInner: React.FC<{
         }
 
         const uiStore = useUIStore.getState();
-        const contextDirectory = getDirectoryForFilePath(currentDirectory, absolutePath);
+        const contextDirectory = hostScope?.key ?? getDirectoryForFilePath(currentDirectory, absolutePath);
         if (offset && Number.isFinite(offset)) {
             uiStore.openContextFileAtLine(contextDirectory, absolutePath, Math.max(1, Math.trunc(offset)), 1);
             return;
@@ -746,13 +750,13 @@ const StaticToolRowInner: React.FC<{
                 return;
             }
             const uiStore = useUIStore.getState();
-            const contextDirectory = currentDirectory || getDirectoryForFilePath('', absolutePath);
+            const contextDirectory = hostScope?.key ?? (currentDirectory || getDirectoryForFilePath('', absolutePath));
             uiStore.openContextFile(contextDirectory, absolutePath);
         };
 
         // Skill files are commonly outside the active workspace; mint a grant
         // first so the right-hand FilesView can read them without a 403.
-        if (currentDirectory && !isFilePathWithinDirectory(absolutePath, currentDirectory)) {
+        if (!hostScope && currentDirectory && !isFilePathWithinDirectory(absolutePath, currentDirectory)) {
             void ensureOutsideFileGrantForDesktop(absolutePath, currentDirectory).then(openInContext);
             return;
         }
@@ -911,7 +915,7 @@ export const StaticToolRow = React.memo(StaticToolRowInner, (prev, next) => {
  */
 const InlineReasoningBlock = React.memo(({ activity, onContentChange, streamPhase }: {
     activity: TurnActivityPart;
-    onContentChange?: (reason?: ContentChangeReason) => void;
+    onContentChange?: ContentChangeHandler;
     streamPhase: StreamPhase;
 }) => {
     return (
@@ -929,7 +933,7 @@ const InlineReasoningBlock = React.memo(({ activity, onContentChange, streamPhas
  */
 const InlineJustificationBlock = React.memo(({ activity, onContentChange, onShowPopup, actions, streamPhase }: {
     activity: TurnActivityPart;
-    onContentChange?: (reason?: ContentChangeReason) => void;
+    onContentChange?: ContentChangeHandler;
     onShowPopup?: (content: ToolPopupContent) => void;
     actions?: React.ReactNode;
     streamPhase: StreamPhase;
@@ -1348,9 +1352,9 @@ const ProgressiveGroup: React.FC<ProgressiveGroupProps> = ({
                             // Locked-open live headers are not a disclosure control — drop chip hover/cursor.
                             !disclosureLockedOpen && TOOL_ROW_INTERACTIVE_CHROME_CLASS,
                             disclosureLockedOpen && `yuri-tool-row -mx-2 ${TOOL_ROW_CHIP_GEOMETRY_CLASS} cursor-default`,
-                            // Mobile only: drop chip pr so the chevron has no dead trailing slot.
+                            // Mobile trailing chevrons need no dead slot; elapsed summaries retain the content inset.
                             // Desktop keeps px-2 so hover wash padding matches left (symmetric rounded chip).
-                            isMobile && 'pr-0',
+                            isMobile && (isElapsedHeader ? 'pr-2' : 'pr-0'),
                         )}
                         data-mobile-press-feedback={disclosureLockedOpen ? undefined : 'soft'}
                         onClick={disclosureLockedOpen ? undefined : handleToggle}
@@ -1379,7 +1383,7 @@ const ProgressiveGroup: React.FC<ProgressiveGroupProps> = ({
                                     : activityStatusLabel}
                                 <Icon
                                     name={effectivelyExpanded ? 'arrow-down-s' : 'arrow-right-s'}
-                                    className="size-3.5 shrink-0 opacity-0 group-hover/tool:opacity-70 group-focus-visible/tool:opacity-70"
+                                    className="size-3.5 shrink-0 opacity-70"
                                 />
                             </span>
                         ) : <><span
@@ -1465,14 +1469,7 @@ const ProgressiveGroup: React.FC<ProgressiveGroupProps> = ({
                     </span>
                     </button> : null}
                 {shouldShowRowsContainer ? (
-                    <div className={disclosureLockedOpen ? undefined : 'relative ml-2 pl-3'}>
-                        {!disclosureLockedOpen ? (
-                            <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute left-0 top-px bottom-0 w-px opacity-40"
-                                style={{ backgroundColor: 'var(--tools-border)' }}
-                            />
-                        ) : null}
+                    <div>
                         {previewHiddenCount > 0 ? (
                             <button
                                 type="button"
@@ -1489,7 +1486,6 @@ const ProgressiveGroup: React.FC<ProgressiveGroupProps> = ({
                     <div
                         className={cn(
                             'typography-meta flex min-h-9 items-center gap-2 px-2 text-muted-foreground',
-                            disclosureLockedOpen ? undefined : 'ml-5',
                             hasMaterializationError && 'text-[var(--status-error)]',
                         )}
                         role={hasMaterializationError ? 'alert' : 'status'}

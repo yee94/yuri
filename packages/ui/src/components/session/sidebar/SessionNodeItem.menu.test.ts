@@ -23,7 +23,7 @@ describe('SessionNodeItem session menu', () => {
   })
 
   test('context menus keep the shared popup material unobscured', () => {
-    const menu = source.slice(source.indexOf('const contextMenuContent = ('), source.indexOf('<React.Fragment key={session.id}>'));
+    const menu = source.slice(source.indexOf('const contextMenuContent = '), source.indexOf('<React.Fragment key={session.id}>'));
     expect(menu).toContain('dropdownMenuPopupClass');
     expect(menu.match(/yuri-session-context-menu/g)).toHaveLength(2);
     expect(menu).not.toContain('backgroundColor:');
@@ -33,6 +33,12 @@ describe('SessionNodeItem session menu', () => {
     expect(source).toContain("t('sessions.sidebar.session.menu.refreshTranscript')")
     expect(source).toContain('sync.refreshSessionTranscript')
     expect(source).toContain('disabled={!sessionDirectory || isTranscriptRefreshing}')
+  })
+
+  test('right-click menu exposes the shared unread action for root conversations', () => {
+    expect(source).toContain("t('sessions.sidebar.session.menu.markUnread')")
+    expect(source).toContain('markSessionUnread(session.id, sessionDirectory || undefined)')
+    expect(source).toContain("t('sessions.sidebar.session.menu.markUnreadFailed')")
   })
 
   test('shows session change counts next to the title when summary has them', () => {

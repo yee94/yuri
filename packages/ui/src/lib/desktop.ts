@@ -77,6 +77,8 @@ export type DesktopSettings = {
   desktopMinimizeToTrayEnabled?: boolean;
   desktopUiPassword?: string;
   projects?: ProjectEntry[];
+  hasRemoteProjects?: boolean;
+  hubProjectLayout?: { hubId: string; order: string[]; collapsed: Record<string, boolean> };
   projectSortOrder?: 'manual' | 'a-z' | 'z-a' | 'date-added' | 'recent';
   activeProjectId?: string;
   securityScopedBookmarks?: string[];
@@ -116,6 +118,7 @@ export type DesktopSettings = {
   usageDisplayMode?: 'usage' | 'remaining';
   usageShowPredValues?: boolean;
   usageDropdownProviders?: string[];
+  usageProviderOrder?: string[];
   magpieUsageUrl?: string;
   magpieHiddenProviders?: string[];
   usageSelectedModels?: Record<string, string[]>;  // Map of providerId -> selected model names
@@ -156,6 +159,7 @@ export type DesktopSettings = {
   gitProviderId?: string;
   gitModelId?: string;
   pwaAppName?: string;
+  sidebarBrandName?: string;
   pwaOrientation?: 'system' | 'portrait' | 'landscape';
   mobileKeyboardMode?: MobileKeyboardMode;
   desktopWindowControlsPosition?: DesktopWindowControlsPosition;
@@ -170,6 +174,7 @@ export type DesktopSettings = {
   timeFormatPreference?: 'auto' | '12h' | '24h';
   weekStartPreference?: 'auto' | 'sunday' | 'monday';
   chatRenderMode?: 'sorted' | 'live';
+  sidebarView?: 'tasks' | 'projects';
   messageStreamTransport?: 'auto' | 'ws' | 'sse';
   activityRenderMode?: 'collapsed' | 'summary';
   userMessageRenderingMode?: 'markdown' | 'plain';
@@ -192,6 +197,7 @@ export type DesktopSettings = {
   favoriteModels?: Array<{ providerID: string; modelID: string; variant?: string }>;
   hiddenModels?: Array<{ providerID: string; modelID: string }>;
   collapsedModelProviders?: string[];
+  providerOrder?: string[];
   recentModels?: Array<{ providerID: string; modelID: string; variant?: string }>;
   recentAgents?: string[];
   recentEfforts?: Record<string, string[]>;
@@ -225,8 +231,24 @@ export type DesktopSettings = {
   draftStartersCraftGoalAdded?: boolean;
 };
 
+export type DesktopMenuShortcutsBridge = {
+  claim(combos: string[]): Promise<void>;
+  fallback(combo: string): Promise<boolean>;
+};
+
+export type DesktopSessionLinkProbeResult =
+  | { status: 'found'; directory: string }
+  | { status: 'not-found' };
+
+export type DesktopSessionLinksBridge = {
+  /** Answer main-process probes; a rejected handler reports "could not check". */
+  handleProbe(handler: (sessionId: string) => Promise<DesktopSessionLinkProbeResult>): () => void;
+};
+
 type DesktopBridgeGlobal = {
   isDocumentRestricted?: () => boolean;
+  sessionLinks?: DesktopSessionLinksBridge;
+  menuShortcuts?: DesktopMenuShortcutsBridge;
   viewExport?: DesktopViewExportBridge;
   guiPlugins?: NativeGuiBridge;
   invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -321,6 +343,14 @@ export const getDesktopGuiPluginWindowBridge = (): NativeGuiBridge | undefined =
 /** Device-owned export stays available when the app connects to a remote runtime. */
 export const getDesktopViewExportBridge = (): DesktopViewExportBridge | undefined =>
   isElectronShell() ? getDesktopBridge()?.viewExport : undefined;
+
+/** Optional installer-owned window capability; absent on other runtimes and old shells. */
+export const getDesktopMenuShortcutsBridge = (): DesktopMenuShortcutsBridge | undefined =>
+  isElectronShell() ? getDesktopBridge()?.menuShortcuts : undefined;
+
+/** Optional installer-owned window capability; absent on other runtimes and old shells. */
+export const getDesktopSessionLinksBridge = (): DesktopSessionLinksBridge | undefined =>
+  isElectronShell() ? getDesktopBridge()?.sessionLinks : undefined;
 
 export const invokeDesktop = async <T = unknown>(command: string, args?: Record<string, unknown>): Promise<T | null> => {
   const bridge = getDesktopBridge();
@@ -878,8 +908,22 @@ export const getDesktopLanAddress = async (): Promise<string | null> => {
   }
 };
 
+/**
+ * True when the window's active server runs on this machine, including when the
+ * desktop reaches its own server through a LAN address. Authority is the main process.
+ */
+export const isDesktopLocalMachineRuntime = async (): Promise<boolean> => {
+  if (!hasDesktopInvoke()) return false;
+  if (isDesktopLocalOriginActive()) return true;
+  try {
+    return await invokeDesktop<boolean>('desktop_runtime_is_local_machine') === true;
+  } catch {
+    return false;
+  }
+};
+
 export const openDesktopPath = async (path: string, app?: string | null): Promise<boolean> => {
-  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
+  if (!await isDesktopLocalMachineRuntime()) {
     return false;
   }
 
@@ -915,6 +959,15 @@ export const isDesktopBinaryPath = async (path: string): Promise<boolean | null>
     return typeof result === 'boolean' ? result : null;
   } catch {
     return null;
+  }
+};
+
+export const isDesktopDirectoryPath = async (path: string): Promise<boolean> => {
+  if (!hasDesktopInvoke() || !isDesktopLocalOriginActive() || !path.trim()) return false;
+  try {
+    return await invokeDesktop<boolean>('desktop_is_directory_path', { path: path.trim() }) === true;
+  } catch {
+    return false;
   }
 };
 
@@ -1032,6 +1085,8 @@ export const openDesktopFileInApp = async (
 
 export type InstalledDesktopAppInfo = {
   name: string;
+  appName?: string;
+  label?: string;
   iconDataUrl?: string | null;
 };
 
@@ -1078,9 +1133,11 @@ export const fetchDesktopInstalledApps = async (
     const installedApps = payload.apps
       .filter((entry) => entry && typeof entry === 'object')
       .map((entry) => {
-        const record = entry as { name?: unknown; iconDataUrl?: unknown };
+        const record = entry as { name?: unknown; appName?: unknown; label?: unknown; iconDataUrl?: unknown };
         return {
           name: typeof record.name === 'string' ? record.name : '',
+          appName: typeof record.appName === 'string' ? record.appName : undefined,
+          label: typeof record.label === 'string' ? record.label : undefined,
           iconDataUrl: typeof record.iconDataUrl === 'string' ? record.iconDataUrl : null,
         };
       })

@@ -1,4 +1,4 @@
-import { scoreByFuzzyQuery, scoreTextAgainstQuery } from '../search/fuzzySearch';
+import { scoreTextAgainstQuery } from '@/lib/search/fuzzySearch';
 
 export const DEFAULT_BRANCH_RENDER_LIMIT = 100;
 
@@ -269,18 +269,9 @@ export function rankBranchesForQuery(args: {
     recency: number;
   }> = [];
 
-  const fuzzyFallbackCandidates: Array<{
-    branch: string;
-    source: 'local' | 'remote';
-    texts: string[];
-  }> = [];
-
   for (const branch of orderedLocal) {
     const textScore = scoreBranchMatch(branch, 'local', queryLower, tokens, compactQuery);
-    if (textScore === null) {
-      fuzzyFallbackCandidates.push({ branch, source: 'local', texts: [branch] });
-      continue;
-    }
+    if (textScore === null) continue;
     localMatched.add(branch);
     const recency = lookupRecency(branch, 'local', branchRecency);
     const currentBonus = currentBranch && branch === currentBranch ? 0.04 : 0;
@@ -296,15 +287,7 @@ export function rankBranchesForQuery(args: {
 
   for (const branch of orderedRemote) {
     const textScore = scoreBranchMatch(branch, 'remote', queryLower, tokens, compactQuery);
-    if (textScore === null) {
-      const shortName = stripRemotePrefix(branch);
-      fuzzyFallbackCandidates.push({
-        branch,
-        source: 'remote',
-        texts: shortName !== branch ? [branch, shortName] : [branch],
-      });
-      continue;
-    }
+    if (textScore === null) continue;
     remoteMatched.add(branch);
     const recency = lookupRecency(branch, 'remote', branchRecency);
     const score = textScore - computeRecencyBoost(recency, nowMs);
@@ -315,25 +298,6 @@ export function rankBranchesForQuery(args: {
       score,
       recency,
     });
-  }
-
-  if (fuzzyFallbackCandidates.length > 0 && tokens.length === 1) {
-    const fuzzyHits = scoreByFuzzyQuery(fuzzyFallbackCandidates, normalizedQuery, (entry) => entry.texts);
-    for (const hit of fuzzyHits) {
-      const { branch, source } = hit.item;
-      if (source === 'local') localMatched.add(branch);
-      else remoteMatched.add(branch);
-      const recency = lookupRecency(branch, source, branchRecency);
-      const currentBonus = source === 'local' && currentBranch && branch === currentBranch ? 0.04 : 0;
-      const textScore = Math.max(1.5, hit.score);
-      scored.push({
-        label: branch,
-        value: source === 'remote' ? `remotes/${branch}` : branch,
-        source,
-        score: textScore - computeRecencyBoost(recency, nowMs) - currentBonus,
-        recency,
-      });
-    }
   }
 
   scored.sort((a, b) => {

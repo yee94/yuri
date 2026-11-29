@@ -85,7 +85,7 @@ describe.each(['source', 'prebundled'])('external runtime provider bridge (%s)',
   it('rejects model overrides that could inject context', async () => {
     const { input, model, requests, run } = await fixture({ role: 'assistant', content: 'unused' });
     model.body = { messages: [{ role: 'system', content: 'foreign' }] };
-    await expect(run(input)).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(run(input)).rejects.toMatchObject({ code: 'invalid_model_options' });
     expect(requests).toHaveLength(0);
   });
 
@@ -148,7 +148,51 @@ describe.each(['source', 'prebundled'])('external runtime provider bridge (%s)',
   });
 
   it('fails explicitly when the external runtime services are unavailable', async () => {
-    await expect(Effect.runPromise(generateBridgeResponse({}))).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(Effect.runPromise(generateBridgeResponse({}))).rejects.toMatchObject({ code: 'runtime_incompatible' });
+  });
+
+  it('waits boundedly when a cold-started Location has not yet populated its model catalog', async () => {
+    const { input, resolve, requests, runEffect } = await fixture({ role: 'assistant', content: 'cold-start-ok' });
+    const original = resolve.getMockImplementation();
+    let calls = 0;
+    resolve.mockImplementation(ref => {
+      calls += 1;
+      if (calls < 3) return Effect.succeed(undefined);
+      return original(ref);
+    });
+    const result = await runEffect(generateBridgeResponse(input, { resolveRetry: { initialDelayMs: 5, maxWaitMs: 100 } }));
+    expect(result).toMatchObject({ text: 'cold-start-ok' });
+    expect(calls).toBe(3);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('reports model_not_found distinctly after bounded cold-start wait expires', async () => {
+    const { input, resolve, runEffect } = await fixture({ role: 'assistant', content: 'unused' });
+    resolve.mockImplementation(() => Effect.succeed(undefined));
+    await expect(runEffect(generateBridgeResponse(input, { resolveRetry: { initialDelayMs: 5, maxWaitMs: 20 } }))).rejects.toMatchObject({
+      code: 'model_not_found',
+      message: expect.stringContaining('fixture/fixture'),
+    });
+  });
+
+  it('maps runtime_incompatible, model_not_found, and invalid_model_options to distinct RPC errors', async () => {
+    let handlers;
+    await Effect.runPromise(bridge.effect({ rpc: { register: (_definition, value) => { handlers = value; return Effect.void; } } }));
+    const error = (type, message, data) => ({ type, message, data });
+    const { input, model, runEffect } = await fixture({ role: 'assistant', content: 'unused' });
+
+    await expect(Effect.runPromise(handlers.generate(input, { error }))).rejects.toEqual({
+      type: 'runtime_incompatible',
+      message: 'External OpenCode clean inference runtime is unavailable or incompatible',
+      data: {},
+    });
+
+    model.body = { messages: [{ role: 'system', content: 'foreign' }] };
+    await expect(runEffect(handlers.generate(input, { error }))).rejects.toEqual({
+      type: 'invalid_model_options',
+      message: 'Model configuration overrides reserved inference request fields',
+      data: { providerID: 'fixture', modelID: 'fixture' },
+    });
   });
 
   it('normalizes a model wrapper from a separately bundled host SDK', async () => {
@@ -164,6 +208,55 @@ describe.each(['source', 'prebundled'])('external runtime provider bridge (%s)',
       return { ...value, model: host };
     })));
     expect(await run(input)).toMatchObject({ text: 'host model' });
+  });
+
+  it('adapts 2.2.6 flat host options at every route boundary', async () => {
+    const { input, resolve, headers, requests, run } = await fixture({ role: 'assistant', content: 'host 2.2.6' });
+    const original = resolve.getMockImplementation();
+    const boundaries = [];
+    resolve.mockImplementation(ref => original(ref).pipe(Effect.map(value => {
+      const legacy = value.model;
+      const { defaults, ...route } = legacy.route;
+      const host = { ...legacy, defaults: undefined, route, options: { maxTokens: 4096, temperature: 0.2, providerOptions: { fixture: { enabled: true } },
+        headers: { 'provider-header': 'retained' }, timeout: { headers: 5000, chunk: false }, http: { body: { provider_marker: true } } } };
+      // The actual 2.2.6 boundary has no route.defaults and consumes flat fields.
+      // Translate back only inside the fixture's 2.2.1 transport implementation.
+      const check = (name, request) => {
+        boundaries.push(name);
+        expect(request.model).toBe(host);
+        expect(request.maxTokens).toBe(64);
+        expect(request.temperature).toBe(0.2);
+        expect(request.providerOptions).toEqual({ fixture: { enabled: true } });
+        expect(request.headers).toMatchObject({ 'x-opencode-session': input.cacheKey, 'provider-header': 'retained' });
+        expect(request.timeout).toMatchObject({ headers: 5000, chunk: false });
+        expect(request.generation).toBeUndefined();
+        expect(request.http.headers).toBeUndefined();
+        return { ...request, model: legacy, generation: { maxTokens: request.maxTokens, temperature: request.temperature },
+          http: { ...request.http, headers: request.headers, headerTimeout: request.timeout.headers, chunkTimeout: request.timeout.chunk } };
+      };
+      route.headers = ({ request }) => { check('headers', request); return { 'route-header': 'retained' }; };
+      route.body = { ...route.body, from: request => legacy.route.body.from(check('body', request)) };
+      route.prepareTransport = (body, request, options) => legacy.route.prepareTransport(body, check('prepare', request), options);
+      route.streamPrepared = (prepared, request, runtime, options) => legacy.route.streamPrepared(prepared, check('stream', request), runtime, options);
+      return { ...value, model: host };
+    })));
+    expect(await run({ ...input, maxOutputTokens: 64 })).toMatchObject({ text: 'host 2.2.6' });
+    expect(boundaries).toEqual(['headers', 'body', 'prepare', 'stream']);
+    expect(requests[0]).toMatchObject({ messages: input.messages, temperature: 0.2, provider_marker: true });
+    expect(headers[0]['provider-header']).toBe('retained');
+    expect(headers[0]['route-header']).toBe('retained');
+  });
+
+  it.each(['model', 'route'])('rejects context injection in 2.2.6 %s options', async (owner) => {
+    const { input, resolve, run } = await fixture({ role: 'assistant', content: 'unused' });
+    const original = resolve.getMockImplementation();
+    resolve.mockImplementation(ref => original(ref).pipe(Effect.map(value => {
+      const host = { ...value.model, route: { ...value.model.route } };
+      delete host.route.defaults;
+      (owner === 'model' ? host : host.route).options = { http: { body: { messages: [] } } };
+      return { ...value, model: host };
+    })));
+    await expect(run(input)).rejects.toMatchObject({ code: 'invalid_model_options' });
   });
 
   it('preserves interruption instead of converting cancellation into a provider error', async () => {

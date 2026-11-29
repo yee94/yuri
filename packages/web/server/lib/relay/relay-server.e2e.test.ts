@@ -243,8 +243,8 @@ const startOrigin = async (options: { recoveryEvents?: boolean; serverId?: strin
     void (async () => {
       const res = addResponseAdapter(rawRes);
       const pathname = new URL(req.url ?? '/', 'http://origin').pathname;
-      if (pathname === '/api/client-auth/connection/candidates') {
-        connectionRoutes(req, rawRes);
+      if (pathname === '/health' && req.method === 'GET') {
+        res.json({ status: 'ok' });
         return;
       }
       if (pathname === '/fixture-event') {
@@ -763,15 +763,14 @@ describe('private relay compiled-process boundary', () => {
     });
 
     await eventually(() => host!.getStatus().state === 'connected' && client!.getStatus().state === 'connected', 'host and TypeScript client did not connect');
-    const discoveryPath = '/api/client-auth/connection/candidates';
-    expect((await client.fetch(discoveryPath)).status).toBe(403);
-    expect((await client.fetch(discoveryPath, { headers: { authorization: 'Bearer ssh-token' } })).status).toBe(403);
-    const discovery = await client.fetch(discoveryPath, { headers: { authorization: 'Bearer client-token' } });
-    expect(discovery.status).toBe(200);
-    expect(await discovery.json()).toMatchObject({ serverId: identity.serverId, trustedHttpsOrigin: 'https://host.fixture.invalid:8443' });
-    origin.setClientRevoked(true);
-    expect((await client.fetch(discoveryPath, { headers: { authorization: 'Bearer client-token' } })).status).toBe(403);
-    origin.setClientRevoked(false);
+    // 0.2.31 mobile checks health without a bearer before redeeming its pairing.
+    const health = await client.fetch('/health');
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ status: 'ok' });
+    expect(health.headers.get('set-cookie')).toBeNull();
+    for (const route of ['/auth/session', '/api/e2e/initialization']) {
+      expect((await client.fetch(route)).status).toBe(403);
+    }
     const directSsh = await fetch(`http://127.0.0.1:${origin.port}/auth/url-token`, {
       method: 'POST', headers: { authorization: 'Bearer ssh-token' },
     });

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { Session } from '@/lib/opencode/v2-types';
+import type { ProjectEntry } from '@/lib/api/types';
 
 import {
   getMobileSessionDefaultVisibleCount,
@@ -18,6 +19,7 @@ import {
 } from '@/stores/useGlobalSessionsStore';
 import { useMobileSessionTreeStore } from '@/stores/useMobileSessionTreeStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { sortProjectEntries } from '@/lib/projectOrder';
 import { getSessionActivityUpdatedAt } from '@/lib/sessionActivity';
@@ -38,9 +40,12 @@ import {
   PINNED_SESSION_ORDER_SCOPE,
   listInProgressHomeSessions,
 } from '@/components/session/sidebar/pinnedSessions';
-import { createSessionOwnershipIndex } from '@/components/session/sidebar/sessionOwnership';
+import type { createSessionOwnershipIndex } from '@/components/session/sidebar/sessionOwnership';
+import { useSessionOwnershipIndex } from '@/components/session/sidebar/hooks/useSessionOwnershipIndex';
 import { selectVisibleSessions } from '@/components/session/sidebar/sessionNavigationModel';
 import { buildSessionTree } from '@/components/session/sidebar/sessionTree';
+import { formatWorktreeFooterLabel, sessionWorktreeToMetadata } from '@/lib/worktrees/sessionWorktreeMetadata';
+import { isMultiPathWorkspace } from '@/lib/workspacePaths';
 import type { WorktreeMetadata } from '@/types/worktree';
 
 import type {
@@ -109,6 +114,23 @@ const getSessionTimestamp = (session: Session): number => {
   return Number.isFinite(value) && value > 0 ? value : 0;
 };
 
+// Constructing Intl.DateTimeFormat per row dominated home-model rebuilds.
+const shortDateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
+/** Same short relative labels as MobileSessionsSheet. */
+const formatRelativeShort = (timestamp: number): string => {
+  if (timestamp <= 0) return '';
+  const diffMs = Date.now() - timestamp;
+  if (diffMs < 60_000) return 'now';
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  return shortDateFormat.format(timestamp);
+};
+
 const isSessionArchived = (session: Session): boolean => {
   const archived = session.time?.archived;
   return typeof archived === 'number' && archived > 0;
@@ -118,7 +140,9 @@ type ProjectMeta = {
   id: string;
   label: string;
   path: string;
+  paths?: string[];
   icon?: string | null;
+  iconImage?: ProjectEntry['iconImage'];
   worktrees: WorktreeMetadata[];
 };
 
@@ -138,7 +162,7 @@ type ProjectNode = {
   latestActivity: number;
 };
 
-const findExactWorktreeMatch = (
+export const findExactWorktreeMatch = (
   project: ProjectMeta,
   normalizedDirectory: string,
 ): WorktreeMetadata | null => (
@@ -174,6 +198,7 @@ export type MobileProjectsHomeModel = {
   sessionById: Map<string, Session>;
   projectMetaById: Map<string, ProjectMeta>;
   allSessions: Session[];
+  ownership: ReturnType<typeof createSessionOwnershipIndex>;
   /** True when project has secondary worktrees (affects page size). */
   projectHasWorktrees: (projectId: string) => boolean;
   getBucketRootCount: (projectId: string, bucketKey: string) => number;
@@ -199,13 +224,16 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
   const sessionIndexSyncByDirectory = useGlobalSessionsStore((state) => state.sessionIndexSyncByDirectory);
   const registryProjects = useProjectsStore((state) => state.projects);
   const projectSortOrder = useSessionDisplayStore((state) => state.projectSortOrder);
-  const projects = React.useMemo(() => sortProjectEntries(registryProjects, projectSortOrder), [registryProjects, projectSortOrder]);
+  const projects = React.useMemo(() => sortProjectEntries(registryProjects.filter((project) => !project.hostId), projectSortOrder), [registryProjects, projectSortOrder]);
   const activeProjectId = useProjectsStore((state) => state.activeProjectId);
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
+  const localSessionId = useSessionUIStore((state) => state.currentSessionId);
+  const hasRemoteSession = useSessionNavigationStore((state) => state.remoteSession !== null);
+  const currentSessionId = hasRemoteSession ? null : localSessionId;
   // Authoritative worktree catalog is owned by MobileApp (connect-time enumeration into
   // session-ui-store). Do not re-probe git/worktrees here — that was an unbounded cold-start cost.
   const worktreesByProject = useSessionUIStore((state) => state.availableWorktreesByProject);
+  const worktreeMetadata = useSessionUIStore((state) => state.worktreeMetadata);
   const worktreeOrderByProject = useWorktreeOrderStore((state) => state.orderByProject);
   const pinnedSessionIds = usePinnedSessionIds();
   const projectExpandedMap = useMobileSessionTreeStore((state) => state.projectExpanded);
@@ -227,7 +255,9 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
           id: project.id,
           label: getProjectLabel(path, project.label),
           path,
+          paths: project.paths,
           icon: project.icon,
+          iconImage: project.iconImage,
           worktrees: orderWorktrees(
             worktreeOrderByProject[project.id],
             worktreesByProject.get(path) ?? [],
@@ -254,15 +284,11 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     return merged;
   }, [globalActiveSessions, liveSessions]);
 
-  const ownership = React.useMemo(
-    () => createSessionOwnershipIndex(
-      sessions,
-      projectsMeta.map((project) => ({ id: project.id, normalizedPath: project.path })),
-      worktreesByProject,
-      false,
-    ),
-    [projectsMeta, sessions, worktreesByProject],
+  const ownershipProjects = React.useMemo(
+    () => projectsMeta.map((project) => ({ id: project.id, normalizedPath: project.path, paths: project.paths })),
+    [projectsMeta],
   );
+  const ownership = useSessionOwnershipIndex(sessions, ownershipProjects, worktreesByProject, false);
 
   const projectNodes = React.useMemo<ProjectNode[]>(() => {
     const nodes: ProjectNode[] = projectsMeta.map((project) => ({
@@ -297,7 +323,6 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
 
     for (const node of nodes) {
       ensureBucket(node, node.project.path, null);
-      for (const worktree of node.project.worktrees) ensureBucket(node, worktree.path, worktree);
     }
 
     for (const session of sessions) {
@@ -305,12 +330,10 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
       if (!owner) continue;
       const node = nodesById.get(owner.projectId);
       if (!node) continue;
-      const matchedWorktree = owner.kind === 'worktree'
-        ? findExactWorktreeMatch(node.project, owner.scopeDirectory)
-        : null;
-      const bucket = matchedWorktree
-        ? ensureBucket(node, matchedWorktree.path, matchedWorktree)
-        : ensureBucket(node, node.project.path, null);
+      // Flat mobile project list: all sessions for this project (root + linked
+      // worktrees) list directly under the single main bucket; worktree context
+      // renders as a compact per-session footer.
+      const bucket = ensureBucket(node, node.project.path, null);
       bucket.sessions.push(session);
     }
 
@@ -362,9 +385,11 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
       const owner = ownership.bySessionId.get(session.id);
       const project = owner ? projectById.get(owner.projectId) : undefined;
       if (!project) return [];
-      const worktree = owner?.kind === 'worktree'
-        ? findExactWorktreeMatch(project, owner.scopeDirectory)
-        : null;
+      const worktree = worktreeMetadata.get(session.id)
+        ?? sessionWorktreeToMetadata(session)
+        ?? (owner?.kind === 'worktree'
+          ? findExactWorktreeMatch(project, owner.scopeDirectory)
+          : null);
       const next: MobileSessionTreeNode = {
         id: session.id,
         directory: getSessionDirectory(session),
@@ -408,6 +433,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     sessions,
     t,
     unseenBySession,
+    worktreeMetadata,
   ]);
 
   const bucketIndex = React.useMemo(() => {
@@ -439,7 +465,9 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
       const defaultVisible = getMobileSessionDefaultVisibleCount();
       const iconName: IconName | undefined = node.project.icon
         ? PROJECT_ICON_MAP[node.project.icon]
-        : undefined;
+        : isMultiPathWorkspace(node.project)
+          ? 'folders'
+          : undefined;
 
       const worktrees: MobileWorktreeGroup[] = node.buckets.map((bucket) => {
         const expandKey = `${node.project.id}::${bucket.key}`;
@@ -467,10 +495,20 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
           const unseen = unseenBySession[session.id] ?? 0;
           // Subagents are filtered out of roots; keep unread only for top-level rows.
           const unread = unseen > 0 && !parentId;
+          const sessionDirectory = getSessionDirectory(session) || bucket.path;
+          const sessionWorktree = worktreeMetadata.get(session.id)
+            ?? sessionWorktreeToMetadata(session)
+            ?? (sessionDirectory && sessionDirectory !== node.project.path
+              ? findExactWorktreeMatch(node.project, sessionDirectory)
+              : null);
+          const worktreeLabel = sessionWorktree && normalizePath(sessionWorktree.path) !== node.project.path
+            ? (formatWorktreeFooterLabel(sessionWorktree) ?? undefined)
+            : undefined;
           const next: MobileSessionTreeNode = {
             id: session.id,
-            directory: bucket.path,
+            directory: sessionDirectory,
             title: session.title?.trim() || t('mobile.sessions.untitled'),
+            worktreeLabel,
             changes: formatSessionChangeCounts(readSessionChangeSummary(session)) ?? undefined,
             activityLabel: formatRelativeShort(getSessionTimestamp(session)) || undefined,
             unread,
@@ -554,6 +592,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
         name: node.project.label,
         path: node.project.path,
         icon: iconName,
+        iconImage: node.project.iconImage,
         sessionCount: node.totalSessions,
         sessionCountPartial: node.buckets.some(bucket => activePaginationByDirectory.get(normalizePath(bucket.path))?.hasMore === true
           || !!sessionIndexSyncByDirectory.get(normalizePath(bucket.path))?.incomplete),
@@ -580,6 +619,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     unseenBySession,
     visibleCountByBucket,
     worktreeExpandedMap,
+    worktreeMetadata,
   ]);
 
   const projectHasWorktrees = (projectId: string): boolean => {
@@ -657,6 +697,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     sessionById,
     projectMetaById,
     allSessions: sessions,
+    ownership,
     projectHasWorktrees,
     getBucketRootCount,
     getBucketVisibleCount,

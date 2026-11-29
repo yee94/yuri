@@ -1,9 +1,18 @@
+import { normalizeFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
 import { isCompactionCommandMessage } from '../messageDisplayNormalization';
 import { isSessionCompactionCard } from '../../../../sync/session-compaction';
 import { countContinuationToolParts, hasConfirmedFinalBody } from './assistantMessageLifecycle';
 import { projectTurnActivity } from './projectTurnActivity';
 import { projectTurnIndexes } from './projectTurnIndexes';
 import { projectTurnChangedFiles, projectTurnDiffStats, projectTurnSummary } from './projectTurnSummary';
+import {
+    areTurnWorkspaceChangesEqual,
+    buildWorkspaceRepoLabels,
+    collectTurnWorkspaceToolChanges,
+    mergeTurnWorkspaceFileChanges,
+    prefixWorkspaceFilePath,
+    type TurnWorkspaceFileChange,
+} from './workspaceTurnChanges';
 import type {
     ChatMessageEntry,
     TurnActivityPresentationKind,
@@ -236,6 +245,8 @@ interface ProjectTurnRecordsOptions {
     previousProjection?: TurnProjectionResult | null;
     showTextJustificationActivity: boolean;
     showTurnChangedFiles: boolean;
+    sessionDirectory?: string | null;
+    workspaceDirectories?: readonly string[];
 }
 
 const DEFAULT_OPTIONS: ProjectTurnRecordsOptions = {
@@ -372,6 +383,357 @@ const hydrateStableTurnRecords = (
  * response on the following turn. A turn abandoned mid-stream therefore keeps
  * ticking until the next turn is answered, which is the narrower failure.
  */
+const areStringArraysEqual = (left?: string[], right?: string[]): boolean => {
+    if (left === right) return true;
+    if (!left || !right) return !left && !right;
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+};
+
+const readTurnIdleMarker = (turn: TurnRecord): { id?: string; outcome: 'succeeded' | 'failed' | 'interrupted' } | undefined => {
+    for (let index = turn.messages.length - 1; index >= 0; index -= 1) {
+        const marker = turn.messages[index]?.message.info.turnIdle;
+        if (marker && (marker.outcome === 'succeeded' || marker.outcome === 'failed' || marker.outcome === 'interrupted')) {
+            return marker;
+        }
+    }
+    return undefined;
+};
+
+const readTurnLeadingIdleMarker = (turn: TurnRecord): { id?: string; outcome: 'succeeded' | 'failed' | 'interrupted' } | undefined => {
+    const marker = turn.messages[0]?.message.info.precededByTurnIdle;
+    if (marker && (marker.outcome === 'succeeded' || marker.outcome === 'failed' || marker.outcome === 'interrupted')) {
+        return marker;
+    }
+    return undefined;
+};
+
+const collectTurnSnapshotFiles = (turn: TurnRecord): { files: string[]; tokens: string[] } => {
+    const files: string[] = [];
+    const tokens: string[] = [];
+    for (const assistant of turn.assistantMessages) {
+        const snapshot = assistant.info.snapshot;
+        if (!snapshot) continue;
+        if (snapshot.start) tokens.push(`s:${snapshot.start}`);
+        if (snapshot.end) tokens.push(`e:${snapshot.end}`);
+        if (Array.isArray(snapshot.files)) {
+            for (const file of snapshot.files) {
+                if (typeof file === 'string' && file.length > 0) {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    return { files, tokens };
+};
+
+// The hydrated turn keeps assistantMessages by reference across unchanged transcript
+// frames. Keep one workspace scope per array; discarded history can be collected.
+const workspaceEditsByMessages = new WeakMap<ChatMessageEntry[], {
+    scope: string;
+    edits: TurnWorkspaceFileChange[];
+}>();
+
+/**
+ * OpenCode v2 turn-diff attribution across execution cycles.
+ *
+ * Mirrors OpenCode's Timeline projection with two attribution safeguards:
+ * - Everything between two `idle` markers belongs to one execution cycle,
+ *   including prompts steered/queued while busy (`from` stays the opening user
+ *   message ID).
+ * - Within an execution cycle, the diff card attaches to the **last turn that
+ *   actually edited files** (`lastFileEditTurnIndex`) rather than a trailing
+ *   read-only Q&A turn that touched zero files.
+ * - Page-boundary `precededByTurnIdle` markers close the preceding turn before
+ *   starting the next turn so edits never leak across a paginated boundary.
+ * - Running or shutdown-interrupted turns have no `idle` marker and emit no card.
+ * - User-interrupted / permission-rejected turns carry `idle(interrupted)` and
+ *   emit a card whenever steps already wrote files.
+ * - Sessions predating `idle` markers fall back to per-turn settled attribution.
+ */
+const applyV2TurnDiffProjection = (
+    turns: TurnRecord[],
+    showTurnChangedFiles: boolean,
+    sessionDirectory?: string | null,
+    workspaceDirectories?: readonly string[],
+): TurnRecord[] => {
+    if (turns.length === 0) return turns;
+
+    const normalizedWorkspaceDirs: string[] = [];
+    const seenWorkspaceDirs = new Set<string>();
+    for (const dir of showTurnChangedFiles && workspaceDirectories && workspaceDirectories.length > 1 ? workspaceDirectories : []) {
+        const normalized = normalizeFilePath(dir);
+        if (!normalized || seenWorkspaceDirs.has(normalized)) continue;
+        seenWorkspaceDirs.add(normalized);
+        normalizedWorkspaceDirs.push(normalized);
+    }
+    const primaryDir = normalizeFilePath(sessionDirectory) || normalizedWorkspaceDirs[0] || '';
+    const isMultiPath = showTurnChangedFiles && normalizedWorkspaceDirs.length > 1 && Boolean(primaryDir);
+    const workspaceScope = isMultiPath ? JSON.stringify([primaryDir, normalizedWorkspaceDirs]) : '';
+    const repoLabels = isMultiPath
+        ? buildWorkspaceRepoLabels([primaryDir, ...normalizedWorkspaceDirs])
+        : null;
+
+    const leadingIdleMarkers = turns.map(readTurnLeadingIdleMarker);
+    const idleMarkers = turns.map(readTurnIdleMarker);
+    const hasIdleMarkers = idleMarkers.some(Boolean) || leadingIdleMarkers.some(Boolean);
+
+    type PlannedTurnDiff = {
+        turnIdleOutcome?: 'succeeded' | 'failed' | 'interrupted';
+        turnDiffFromMessageId?: string;
+        turnDiffFiles?: string[];
+        turnWorkspaceChanges?: TurnWorkspaceFileChange[];
+        hasPrimarySnapshotFiles?: boolean;
+        turnDiffSignature?: string;
+    };
+
+    const planned: PlannedTurnDiff[] = turns.map((_, index) => ({
+        turnIdleOutcome: idleMarkers[index]?.outcome,
+    }));
+
+    let execution: {
+        opener: string;
+        files: Set<string>;
+        tokens: string[];
+        workspaceChanges?: TurnWorkspaceFileChange[];
+        lastFileEditTurnIndex: number;
+    } | undefined;
+
+    const closeExecution = (
+        idle: { id?: string; outcome: 'succeeded' | 'failed' | 'interrupted' } | undefined,
+        fallbackTurnIndex: number,
+    ) => {
+        if (showTurnChangedFiles && execution && (execution.files.size > 0 || execution.workspaceChanges?.length)) {
+            const targetIndex = execution.lastFileEditTurnIndex >= 0
+                ? execution.lastFileEditTurnIndex
+                : fallbackTurnIndex;
+            const target = planned[targetIndex];
+            if (target) {
+                const primaryAbsolutePaths = new Set<string>();
+                const formattedPrimaryFiles: string[] = [];
+                for (const file of execution.files) {
+                    const abs = primaryDir ? toAbsoluteFilePath(primaryDir, file) : '';
+                    if (abs) primaryAbsolutePaths.add(abs);
+                    formattedPrimaryFiles.push(
+                        isMultiPath && repoLabels && primaryDir
+                            ? prefixWorkspaceFilePath(file, primaryDir, repoLabels)
+                            : file,
+                    );
+                }
+
+                const secondaryList = primaryAbsolutePaths.size > 0
+                    ? execution.workspaceChanges?.filter((entry) => !primaryAbsolutePaths.has(entry.absolutePath))
+                    : execution.workspaceChanges;
+
+                const files = [...new Set([
+                    ...formattedPrimaryFiles,
+                    ...(secondaryList?.map((entry) => entry.file) ?? []),
+                ])].sort();
+
+                target.turnDiffFromMessageId = execution.opener;
+                target.turnDiffFiles = files;
+                target.turnWorkspaceChanges = secondaryList?.length ? secondaryList : undefined;
+                target.hasPrimarySnapshotFiles = execution.files.size > 0;
+                target.turnDiffSignature = [
+                    idle ? (idle.id ?? idle.outcome) : undefined,
+                    ...execution.tokens,
+                    ...[...execution.files].sort(),
+                ].filter(Boolean).join('|');
+                if (idle && !target.turnIdleOutcome) {
+                    target.turnIdleOutcome = idle.outcome;
+                }
+            }
+        }
+        execution = undefined;
+    };
+
+    for (let index = 0; index < turns.length; index += 1) {
+        const leadingIdle = leadingIdleMarkers[index];
+        if (leadingIdle && execution) {
+            if (index > 0 && !planned[index - 1]?.turnIdleOutcome) {
+                planned[index - 1]!.turnIdleOutcome = leadingIdle.outcome;
+            }
+            closeExecution(leadingIdle, index - 1);
+        }
+
+        const turn = turns[index]!;
+        const idle = idleMarkers[index];
+        const snapshot = collectTurnSnapshotFiles(turn);
+        if (turn.userMessageId) {
+            if (!execution || !hasIdleMarkers) {
+                execution = {
+                    opener: turn.userMessageId,
+                    files: new Set<string>(),
+                    tokens: [],
+                    lastFileEditTurnIndex: -1,
+                };
+            }
+        }
+
+        if (execution) {
+            if (snapshot.files.length > 0) {
+                for (const file of snapshot.files) execution.files.add(file);
+                execution.lastFileEditTurnIndex = index;
+            }
+            if (isMultiPath && turn.assistantMessages.length > 0) {
+                let cached = workspaceEditsByMessages.get(turn.assistantMessages);
+                if (cached?.scope !== workspaceScope) {
+                    cached = {
+                        scope: workspaceScope,
+                        edits: collectTurnWorkspaceToolChanges(turn.assistantMessages, primaryDir, normalizedWorkspaceDirs),
+                    };
+                    workspaceEditsByMessages.set(turn.assistantMessages, cached);
+                }
+                if (cached.edits.length > 0) {
+                    if (execution.workspaceChanges) {
+                        const merged = new Map<string, TurnWorkspaceFileChange>();
+                        mergeTurnWorkspaceFileChanges(merged, execution.workspaceChanges);
+                        mergeTurnWorkspaceFileChanges(merged, cached.edits);
+                        execution.workspaceChanges = [...merged.values()].sort((a, b) => a.file.localeCompare(b.file));
+                    } else {
+                        execution.workspaceChanges = cached.edits;
+                    }
+                    execution.lastFileEditTurnIndex = index;
+                }
+            }
+            for (const token of snapshot.tokens) execution.tokens.push(token);
+        }
+
+        if (idle) {
+            closeExecution(idle, index);
+        } else if (!hasIdleMarkers) {
+            if (turn.completionDisposition !== 'active') {
+                closeExecution(undefined, index);
+            } else {
+                execution = undefined;
+            }
+        }
+    }
+
+    let changed = false;
+    const nextTurns = turns.map((turn, index) => {
+        const plan = planned[index]!;
+        const legacyDiffStats = turn.userMessage ? projectTurnDiffStats(turn.userMessage) : undefined;
+        const legacyChangedFiles = showTurnChangedFiles && turn.userMessage
+            ? projectTurnChangedFiles(turn.userMessage)
+            : undefined;
+        const isLegacyV1Turn = Boolean(legacyDiffStats) && !plan.hasPrimarySnapshotFiles;
+
+        const nextTurnIdleOutcome = plan.turnIdleOutcome;
+        const nextTurnWorkspaceChanges = plan.turnWorkspaceChanges;
+        const nextTurnDiffFromMessageId = isLegacyV1Turn ? undefined : plan.turnDiffFromMessageId;
+        const nextTurnDiffFiles = isLegacyV1Turn ? undefined : plan.turnDiffFiles;
+        const nextTurnDiffSignature = isLegacyV1Turn ? undefined : plan.turnDiffSignature;
+
+        let nextChangedFiles = legacyChangedFiles;
+        let nextDiffStats = legacyDiffStats;
+
+        if (isLegacyV1Turn && nextTurnWorkspaceChanges && nextTurnWorkspaceChanges.length > 0) {
+            const legacyAbs = new Set<string>();
+            for (const item of legacyChangedFiles ?? []) {
+                const abs = primaryDir ? toAbsoluteFilePath(primaryDir, item.file) : '';
+                if (abs) legacyAbs.add(abs);
+            }
+            const extraSecondary = nextTurnWorkspaceChanges.filter((item) => !legacyAbs.has(item.absolutePath));
+            if (extraSecondary.length > 0) {
+                const formattedLegacy = (legacyChangedFiles ?? []).map((item) => ({
+                    ...item,
+                    file: isMultiPath && repoLabels && primaryDir
+                        ? prefixWorkspaceFilePath(item.file, primaryDir, repoLabels)
+                        : item.file,
+                }));
+                nextChangedFiles = [
+                    ...formattedLegacy,
+                    ...extraSecondary.map((item) => ({
+                        file: item.file,
+                        additions: item.additions,
+                        deletions: item.deletions,
+                    })),
+                ].sort((a, b) => a.file.localeCompare(b.file));
+                let extraAdditions = 0;
+                let extraDeletions = 0;
+                for (const item of extraSecondary) {
+                    extraAdditions += item.additions;
+                    extraDeletions += item.deletions;
+                }
+                nextDiffStats = {
+                    additions: (legacyDiffStats?.additions ?? 0) + extraAdditions,
+                    deletions: (legacyDiffStats?.deletions ?? 0) + extraDeletions,
+                    files: (legacyDiffStats?.files ?? 0) + extraSecondary.length,
+                    hasDiffs: true,
+                };
+            }
+        } else if (!legacyDiffStats && nextTurnDiffFiles && nextTurnDiffFiles.length > 0) {
+            const onlySecondary = !plan.hasPrimarySnapshotFiles && Boolean(nextTurnWorkspaceChanges?.length);
+            let secondaryAdditions = 0;
+            let secondaryDeletions = 0;
+            if (onlySecondary && nextTurnWorkspaceChanges) {
+                for (const item of nextTurnWorkspaceChanges) {
+                    secondaryAdditions += item.additions;
+                    secondaryDeletions += item.deletions;
+                }
+            }
+            nextDiffStats = {
+                additions: onlySecondary ? secondaryAdditions : 0,
+                deletions: onlySecondary ? secondaryDeletions : 0,
+                files: nextTurnDiffFiles.length,
+                hasDiffs: true,
+            };
+        }
+
+        const diffStatsUnchanged = (turn.diffStats === nextDiffStats)
+            || Boolean(
+                turn.diffStats
+                && nextDiffStats
+                && turn.diffStats.additions === nextDiffStats.additions
+                && turn.diffStats.deletions === nextDiffStats.deletions
+                && turn.diffStats.files === nextDiffStats.files
+                && turn.diffStats.hasDiffs === nextDiffStats.hasDiffs,
+            );
+        const changedFilesUnchanged = (turn.changedFiles === nextChangedFiles)
+            || Boolean(
+                turn.changedFiles
+                && nextChangedFiles
+                && turn.changedFiles.length === nextChangedFiles.length
+                && turn.changedFiles.every((item, idx) => {
+                    const other = nextChangedFiles[idx]!;
+                    return item.file === other.file
+                        && item.additions === other.additions
+                        && item.deletions === other.deletions;
+                }),
+            );
+
+        if (
+            turn.turnIdleOutcome === nextTurnIdleOutcome
+            && turn.turnDiffFromMessageId === nextTurnDiffFromMessageId
+            && turn.turnDiffSignature === nextTurnDiffSignature
+            && areStringArraysEqual(turn.turnDiffFiles, nextTurnDiffFiles)
+            && areTurnWorkspaceChangesEqual(turn.turnWorkspaceChanges, nextTurnWorkspaceChanges)
+            && diffStatsUnchanged
+            && changedFilesUnchanged
+        ) {
+            return turn;
+        }
+
+        changed = true;
+        return {
+            ...turn,
+            turnIdleOutcome: nextTurnIdleOutcome,
+            turnDiffFromMessageId: nextTurnDiffFromMessageId,
+            turnDiffFiles: nextTurnDiffFiles,
+            turnWorkspaceChanges: nextTurnWorkspaceChanges,
+            turnDiffSignature: nextTurnDiffSignature,
+            diffStats: diffStatsUnchanged ? turn.diffStats : nextDiffStats,
+            changedFiles: changedFilesUnchanged ? turn.changedFiles : nextChangedFiles,
+        };
+    });
+
+    return changed ? nextTurns : turns;
+};
+
 const settleHistoricalActiveTurns = (turns: TurnRecord[]): TurnRecord[] => {
     if (turns.length <= 1) {
         return turns;
@@ -531,8 +893,22 @@ export const projectTurnRecords = (
         }
     }
 
-    const stableTurns = settleHistoricalActiveTurns(
-        hydrateStableTurnRecords(turns, effectiveOptions),
+    // A leading native notice can own legacy replies, but a notice alone is
+    // not a user turn. Otherwise its empty TurnItem inserts a 32px history gap.
+    const contentTurns = turns.filter((turn) => {
+        if (!turn.userMessage || !isNativeSyntheticNotice(turn.userMessage) || turn.assistantMessages.length > 0) {
+            return true;
+        }
+        for (const record of turn.messages) groupedMessageIds.delete(record.messageId);
+        return false;
+    });
+    const stableTurns = applyV2TurnDiffProjection(
+        settleHistoricalActiveTurns(
+            hydrateStableTurnRecords(contentTurns, effectiveOptions),
+        ),
+        effectiveOptions.showTurnChangedFiles,
+        effectiveOptions.sessionDirectory,
+        effectiveOptions.workspaceDirectories,
     );
     const projection = projectTurnIndexes(stableTurns);
     const ungroupedMessageIds = new Set<string>();

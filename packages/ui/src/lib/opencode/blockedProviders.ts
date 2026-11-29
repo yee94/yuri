@@ -1,6 +1,6 @@
 /**
- * OpenCode providers that are temporarily disabled or superseded cleanly
- * across client model/provider catalogs.
+ * Built-in OpenCode provider IDs that Yuri must never surface or select.
+ * Note: `opencode-go` is a separate provider and remains allowed.
  */
 export const BLOCKED_PROVIDER_IDS = new Set<string>(['opencode']);
 

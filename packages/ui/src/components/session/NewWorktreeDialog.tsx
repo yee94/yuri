@@ -27,13 +27,13 @@ import {
 } from '@/components/ui/command';
 import { cn } from '@/lib/utils';
 import { useProjectsStore } from '@/stores/useProjectsStore';
-import { useGitHubAuthQuery } from '@/queries/githubAuthQueries';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSelectionStore } from '@/sync/selection-store';
 import * as sessionActions from '@/sync/session-actions';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { validateWorktreeCreate, createWorktree } from '@/lib/worktrees/worktreeManager';
+import { buildSessionWorktreeMetadataPatch } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { resolveRootTrackingRemote, withWorktreeUpstreamDefaults } from '@/lib/worktrees/worktreeCreate';
 import { waitForWorktreeBootstrap } from '@/lib/worktrees/worktreeBootstrap';
 import { getWorktreeSetupCommands, getWorktreeSetupWaitEnabled } from '@/lib/yuriConfig';
@@ -42,14 +42,26 @@ import { generateBranchSlug } from '@/lib/git/branchNameGenerator';
 import { normalizeBranchName, slugifyWorktreeName } from '@/lib/worktrees/worktreeNames';
 import { renderMagicPrompt } from '@/lib/magicPrompts';
 import { parseModelIdentifier } from '@/lib/modelIdentifier';
-import { rankBranchesForQuery } from '@/lib/worktrees/branchSearch';
+import {
+  DEFAULT_BRANCH_RENDER_LIMIT,
+  rankBranchesForQuery,
+  sortBranchesByRecency,
+} from '@/lib/worktrees/branchSearch';
+import { recordRecentBranchUsage, resolveBranchRecencyMap } from '@/lib/worktrees/branchRecency';
 import {
   LAST_WORKTREE_SOURCE_BRANCH_KEY,
   resolveWorktreeSourceBranchPreference,
   resolveWorktreeSourceBranchToPersist,
 } from '@/lib/worktrees/worktreeSourceBranchPreference';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { useGitBranchesQuery } from '@/queries/gitBranchQueries';
+import { useProjectRuntimeAPIs } from '@/lib/api/useProjectRuntimeAPIs';
+import { useGitBranches, useGitStore } from '@/lib/api/useProjectGitStore';
+import { useHostRuntime } from '@/contexts/HostRuntimeProvider';
+import { useQuery } from '@tanstack/react-query';
+import { queryClient } from '@/lib/queryRuntime';
+import { useWorktreeGitHub, sendRemoteWorktreeContext } from './worktreeDialogRemote';
+import { WorktreeProjectBoundary } from './WorktreeProjectBoundary';
+import { createRemoteWorktreeDraft } from '@/lib/remote-projects/worktree-draft';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import { GitHubIntegrationDialog } from './GitHubIntegrationDialog';
 import { SortableTabsStrip } from '@/components/ui/sortable-tabs-strip';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
@@ -198,7 +210,7 @@ const resolvePrWorktreeConfig = (pr: GitHubPullRequestSummary, localBranches: st
 interface NewWorktreeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onWorktreeCreated?: (worktreePath: string, options?: { sessionId?: string }) => void;
+  onWorktreeCreated?: (worktreePath: string, options?: { sessionId?: string; remote?: boolean }) => void;
   projectId?: string | null;
 }
 
@@ -219,17 +231,24 @@ const buildPullRequestContextText = (payload: GitHubPullRequestContextResult) =>
   return `GitHub pull request context (JSON)\n${JSON.stringify(payload, null, 2)}`;
 };
 
-export function NewWorktreeDialog({
+export function NewWorktreeDialog(props: NewWorktreeDialogProps) {
+  const project = useProjectsStore((state) => resolveWorktreeDialogProject(state.projects, state.activeProjectId, props.projectId));
+  return <WorktreeProjectBoundary project={project} open={props.open} onClose={() => props.onOpenChange(false)}><NewWorktreeDialogContent key={project?.id} {...props} /></WorktreeProjectBoundary>;
+}
+
+function NewWorktreeDialogContent({
   open,
   onOpenChange,
   onWorktreeCreated,
   projectId,
 }: NewWorktreeDialogProps) {
   const { t } = useI18n();
-  const { github, git } = useRuntimeAPIs();
+  const { git } = useProjectRuntimeAPIs();
+  const host = useHostRuntime();
+  const entry = host?.entry.location.hostId ? host.entry : undefined;
+  const { github, auth: githubAuthQuery } = useWorktreeGitHub(entry, open);
   const isMobile = useUIStore((state) => state.isMobile);
   const mobileSheetId = React.useId();
-  const githubAuthQuery = useGitHubAuthQuery();
   const githubAuthStatus = githubAuthQuery.data ?? null;
   const githubAuthChecked = githubAuthQuery.isFetched;
   const activeProject = useProjectsStore((state) => {
@@ -239,7 +258,7 @@ export function NewWorktreeDialog({
   const projectDirectory = activeProject?.path ?? null;
   const projectRef: ProjectRef | null = React.useMemo(() => {
     if (projectDirectory && activeProject) {
-      return { id: activeProject.id, path: projectDirectory };
+      return { id: activeProject.id, path: projectDirectory, hostId: activeProject.hostId, hubId: activeProject.hubId };
     }
     return null;
   }, [activeProject, projectDirectory]);
@@ -263,35 +282,49 @@ export function NewWorktreeDialog({
     worktreeName: '',
   });
   
-  // Query owns cached data and refresh failure together; a failure is not an empty catalog.
-  const branchesQuery = useGitBranchesQuery(projectDirectory, git, open);
-  const branches = branchesQuery.data;
-  const isLoadingBranches = branchesQuery.isFetching;
-  const branchReadError = branchesQuery.error;
+  // Use cached branches from Git store (instant if already fetched)
+  const branches = useGitBranches(projectDirectory);
+  const isLoadingBranches = useGitStore((state) => projectDirectory ? state.directories.get(projectDirectory)?.isLoadingBranches ?? false : false);
+  const fetchBranches = useGitStore((state) => state.fetchBranches);
 
-  // Compute local and remote branch lists (same pattern as GitView)
+  const branchRecency = React.useMemo(
+    () => (open ? resolveBranchRecencyMap({ directory: projectDirectory, branchInfo: branches?.branches }) : undefined),
+    [branches?.branches, open, projectDirectory],
+  );
+
+  // Compute local and remote branch lists ordered by recency
   const localBranches = React.useMemo(() => {
     if (!branches?.all) return [];
-    return branches.all
-      .filter((branchName: string) => !branchName.startsWith('remotes/'))
-      .sort();
-  }, [branches]);
+    const local = branches.all.filter((branchName: string) => !branchName.startsWith('remotes/'));
+    return sortBranchesByRecency({
+      branches: local,
+      source: 'local',
+      currentBranch: branches.current,
+      branchRecency,
+    });
+  }, [branchRecency, branches]);
   
   const remoteBranches = React.useMemo(() => {
     if (!branches?.all) return [];
-    return branches.all
+    const remote = branches.all
       .filter((branchName: string) => branchName.startsWith('remotes/'))
-      .map((branchName: string) => branchName.replace(/^remotes\//, ''))
-      .sort();
-  }, [branches]);
+      .map((branchName: string) => branchName.replace(/^remotes\//, ''));
+    return sortBranchesByRecency({
+      branches: remote,
+      source: 'remote',
+      branchRecency,
+    });
+  }, [branchRecency, branches]);
   
   // Get existing worktrees for the current project to avoid conflicts
   const availableWorktreesByProject = useSessionUIStore((state) => state.availableWorktreesByProject);
+  const remoteWorktrees = useQuery({ queryKey: [...(entry?.queryScope ?? ['local']), 'worktree-dialog', 'worktrees'],
+    enabled: Boolean(entry && open && projectDirectory), queryFn: () => git.listGitWorktrees(projectDirectory!), staleTime: 30_000, gcTime: Infinity }, queryClient);
   const existingWorktreeNames = React.useMemo(() => {
     if (!projectDirectory) return new Set<string>();
-    const worktrees = availableWorktreesByProject.get(projectDirectory) ?? [];
+    const worktrees = entry ? remoteWorktrees.data ?? [] : availableWorktreesByProject.get(projectDirectory) ?? [];
     return new Set(worktrees.map(wt => wt.name));
-  }, [availableWorktreesByProject, projectDirectory]);
+  }, [availableWorktreesByProject, projectDirectory, entry, remoteWorktrees.data]);
   
   // Generate a unique slug that doesn't conflict with existing worktrees
   const generateUniqueSlug = React.useCallback((maxAttempts = 10): string => {
@@ -357,20 +390,36 @@ export function NewWorktreeDialog({
   }, [findScrollableContainer, resetScrollToTop]);
 
   const existingBranchRankedGroups = React.useMemo(() => {
-    return rankBranchesForQuery({
+    const ranked = rankBranchesForQuery({
       localBranches,
       remoteBranches,
       query: existingBranchQuery,
+      currentBranch: branches?.current,
+      branchRecency,
     });
-  }, [localBranches, remoteBranches, existingBranchQuery]);
+    const searching = existingBranchQuery.trim().length > 0;
+    return {
+      matching: ranked.matching.slice(0, DEFAULT_BRANCH_RENDER_LIMIT),
+      otherLocal: searching ? [] : ranked.otherLocal.slice(0, DEFAULT_BRANCH_RENDER_LIMIT),
+      otherRemote: searching ? [] : ranked.otherRemote.slice(0, DEFAULT_BRANCH_RENDER_LIMIT),
+    };
+  }, [branchRecency, branches?.current, localBranches, remoteBranches, existingBranchQuery]);
 
   const sourceBranchRankedGroups = React.useMemo(() => {
-    return rankBranchesForQuery({
+    const ranked = rankBranchesForQuery({
       localBranches,
       remoteBranches,
       query: sourceBranchQuery,
+      currentBranch: branches?.current,
+      branchRecency,
     });
-  }, [localBranches, remoteBranches, sourceBranchQuery]);
+    const searching = sourceBranchQuery.trim().length > 0;
+    return {
+      matching: ranked.matching.slice(0, DEFAULT_BRANCH_RENDER_LIMIT),
+      otherLocal: searching ? [] : ranked.otherLocal.slice(0, DEFAULT_BRANCH_RENDER_LIMIT),
+      otherRemote: searching ? [] : ranked.otherRemote.slice(0, DEFAULT_BRANCH_RENDER_LIMIT),
+    };
+  }, [branchRecency, branches?.current, localBranches, remoteBranches, sourceBranchQuery]);
 
   const hasExistingBranchQuery = existingBranchQuery.trim().length > 0;
   const hasSourceBranchQuery = sourceBranchQuery.trim().length > 0;
@@ -615,7 +664,7 @@ export function NewWorktreeDialog({
 
     const loadDefaultSourceBranch = async () => {
       try {
-        const rootBranch = await getRootBranch(projectDirectory).catch(() => null);
+        const rootBranch = entry ? (await git.getGitStatus(projectDirectory)).current : await getRootBranch(projectDirectory).catch(() => null);
         if (cancelled) return;
 
         const savedSourceBranch = localStorage.getItem(LAST_WORKTREE_SOURCE_BRANCH_KEY);
@@ -649,7 +698,7 @@ export function NewWorktreeDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, branches?.all, projectDirectory, newBranchState.sourceBranch]);
+  }, [open, branches?.all, projectDirectory, newBranchState.sourceBranch, entry, git]);
 
   // Reset state on each open. Resetting on close would empty the form during
   // the close animation, causing visible flicker.
@@ -728,14 +777,15 @@ export function NewWorktreeDialog({
       if (normalizedBranch && normalizedWorktree) {
         const linkedPr = mode === 'new-branch' ? newBranchState.linkedPr : null;
         const prConfig = linkedPr ? resolvePrWorktreeConfig(linkedPr, localBranches, remoteBranches) : null;
-        const result = await validateWorktreeCreate(projectRef, {
+        const validationArgs = {
           mode: mode === 'existing-branch' || prConfig ? 'existing' : 'new',
           branchName: normalizedBranch,
           worktreeName: normalizedWorktree,
           existingBranch: prConfig?.existingBranch ?? (mode === 'existing-branch' ? normalizedBranch : undefined),
           ...(prConfig?.ensureRemoteName ? { ensureRemoteName: prConfig.ensureRemoteName } : {}),
           ...(prConfig?.ensureRemoteUrl ? { ensureRemoteUrl: prConfig.ensureRemoteUrl } : {}),
-        });
+        } as const;
+        const result = entry ? await git.validateGitWorktree!(projectDirectory!, validationArgs) : await validateWorktreeCreate(projectRef, validationArgs);
         
         if (abortController.signal.aborted) return;
         
@@ -769,7 +819,23 @@ export function NewWorktreeDialog({
         }));
       }
     }
-  });
+  }, [
+    entry,
+    git,
+    projectDirectory,
+    projectRef,
+    mode,
+    newBranchState.branchName,
+    newBranchState.linkedPr,
+    existingBranchState.selectedBranch,
+    currentState.worktreeName,
+    localBranches,
+    remoteBranches,
+    validation.touched,
+    validationAbortController,
+    isCreating,
+    t,
+  ]);
 
   // Extract branch name for dependency array
   const currentBranchName = mode === 'new-branch' ? newBranchState.branchName : existingBranchState.selectedBranch;
@@ -829,6 +895,36 @@ export function NewWorktreeDialog({
       const includePrDiff = mode === 'new-branch' ? newBranchState.includePrDiff : false;
       const shouldCreateSession = Boolean(linkedIssue || linkedPrState);
 
+      if (entry && host && activeProject?.hostId) {
+        const capturedProject = activeProject;
+        useProjectsStore.getState().setActiveProjectIdOnly(capturedProject.id);
+        const prConfig = linkedPr ? resolvePrWorktreeConfig(linkedPr, localBranches, remoteBranches) : null;
+        const title = linkedIssue ? `#${linkedIssue.number} ${linkedIssue.title}`.trim() : linkedPr ? `#${linkedPr.number} ${linkedPr.title}`.trim() : undefined;
+        const result = await createRemoteWorktreeDraft(capturedProject, {
+          mode: prConfig || mode === 'existing-branch' ? 'existing' : 'new',
+          worktreeName: normalizedWorktree,
+          branchName: mode === 'new-branch' ? normalizedBranch : undefined,
+          existingBranch: prConfig?.existingBranch ?? (mode === 'existing-branch' ? normalizedBranch : undefined),
+          ...(mode === 'new-branch' && !prConfig && newBranchState.sourceBranch ? { startRef: newBranchState.sourceBranch } : {}),
+          ...(prConfig ? { setUpstream: prConfig.setUpstream, upstreamRemote: prConfig.upstreamRemote, upstreamBranch: prConfig.upstreamBranch,
+            ...(prConfig.ensureRemoteName ? { ensureRemoteName: prConfig.ensureRemoteName } : {}), ...(prConfig.ensureRemoteUrl ? { ensureRemoteUrl: prConfig.ensureRemoteUrl } : {}) } : {}),
+        }, { title, createSession: shouldCreateSession, kind: linkedPr ? 'pr' : 'standard', createdFromBranch: prConfig?.sourceLabel ?? newBranchState.sourceBranch,
+          isSelected: () => useProjectsStore.getState().activeProjectId === capturedProject.id });
+        entry.sdk();
+        const selected = useSessionNavigationStore.getState().remoteSession;
+        if (selected?.projectId === capturedProject.id && selected.location.hubId === entry.location.hubId && selected.location.hostId === entry.location.hostId && selected.location.directory === result.path && selected.sessionId === (result.id ?? null)) {
+          onWorktreeCreated?.(result.path, { ...(result.id ? { sessionId: result.id } : {}), remote: true });
+        }
+        onOpenChange(false);
+        toast.success(t('session.newWorktree.toast.worktreeCreated'));
+        if (result.id && shouldCreateSession) {
+          void sendRemoteWorktreeContext(host.registry, entry, result.path, result.id, { issue: linkedIssue, pr: linkedPr, includeDiff: includePrDiff }, t('session.newWorktree.error.sendGitHubContextFailed')).catch((error: unknown) => {
+            toast.error(t('session.newWorktree.error.sendGitHubContextFailed'), { description: error instanceof Error ? error.message : String(error) });
+          });
+        }
+        return;
+      }
+
       const [setupCommands, resolvedRootTrackingRemote] = await Promise.all([
         getWorktreeSetupCommands(projectRef),
         resolveRootTrackingRemote(projectDirectory),
@@ -874,12 +970,16 @@ export function NewWorktreeDialog({
       });
 
       const metadata = await createWorktree(projectRef, resolvedArgs);
+      recordRecentBranchUsage(projectDirectory, metadata.branch || normalizedBranch);
+      if (mode === 'new-branch' && sourceBranch) {
+        recordRecentBranchUsage(projectDirectory, sourceBranch);
+      }
 
       let createdSessionId: string | null = null;
 
       if (shouldCreateSession) {
         if (await getWorktreeSetupWaitEnabled(projectRef)) {
-          await waitForWorktreeBootstrap(metadata.path);
+          await waitForWorktreeBootstrap(metadata.worktreeRoot ?? metadata.path);
         }
 
         const sessionTitle = linkedIssue
@@ -888,10 +988,12 @@ export function NewWorktreeDialog({
             ? `#${linkedPrState.number} ${linkedPrState.title}`.trim()
             : t('session.newWorktree.newSessionTitle');
 
-        const session = await sessionActions.createSession(sessionTitle, metadata.path, null);
+        const worktreeMetadataPatch = buildSessionWorktreeMetadataPatch(metadata, projectRef);
+        const session = await sessionActions.createSession(sessionTitle, metadata.path, null, worktreeMetadataPatch);
         if (!session?.id) {
           throw new Error('Failed to create session');
         }
+        useSessionUIStore.getState().setWorktreeMetadata(session.id, metadata);
 
         createdSessionId = session.id;
         onWorktreeCreated?.(metadata.path, { sessionId: createdSessionId });
@@ -1020,9 +1122,15 @@ export function NewWorktreeDialog({
     }));
   };
 
+  const scopeLoadError = entry && (remoteWorktrees.error || githubAuthQuery.error) ? <div role="alert" className="typography-micro text-destructive">
+    {(remoteWorktrees.error || githubAuthQuery.error)?.message}
+    <Button size="xs" variant="ghost" onClick={() => { void remoteWorktrees.refetch(); void githubAuthQuery.refetch(); }}>{t('remoteProjects.retry')}</Button>
+  </div> : null;
+
   // Footer content
   const footerContent = (
     <div className={cn('flex gap-2', isMobile ? 'flex-col w-full' : 'flex-row items-center')}>
+      {scopeLoadError}
       {/* Validation error */}
       <div className={cn('flex items-center gap-1.5 text-destructive', isMobile ? 'w-full justify-center order-first' : 'mr-auto')}> 
         {validation.touched && (validation.branchError || validation.worktreeError) && (
@@ -1154,6 +1262,7 @@ export function NewWorktreeDialog({
                                 <button
                                   key={`${branch.source}-${branch.value}`}
                                   onClick={() => {
+                                    recordRecentBranchUsage(projectDirectory, branch.value);
                                     setExistingBranchState(prev => ({
                                       ...prev,
                                       selectedBranch: branch.value,
@@ -1419,6 +1528,7 @@ export function NewWorktreeDialog({
                                 <button
                                   key={`${branch.source}-${branch.value}`}
                                   onClick={() => {
+                                    recordRecentBranchUsage(projectDirectory, branch.value);
                                     setNewBranchState(prev => ({ ...prev, sourceBranch: branch.value }));
                                     setSourceBranchPickerOpen(false);
                                   }}
@@ -1634,6 +1744,7 @@ export function NewWorktreeDialog({
                                       key={`${branch.source}-${branch.value}`}
                                       value={branch.value}
                                       onSelect={() => {
+                                        recordRecentBranchUsage(projectDirectory, branch.value);
                                         setExistingBranchState((prev) => ({
                                           ...prev,
                                           selectedBranch: branch.value,
@@ -1876,6 +1987,7 @@ export function NewWorktreeDialog({
                                       key={`${branch.source}-${branch.value}`}
                                       value={branch.value}
                                       onSelect={() => {
+                                        recordRecentBranchUsage(projectDirectory, branch.value);
                                         setNewBranchState((prev) => ({ ...prev, sourceBranch: branch.value }));
                                         setSourceBranchDropdownOpen(false);
                                       }}
@@ -2006,6 +2118,7 @@ export function NewWorktreeDialog({
 
             {/* Footer */}
             <DialogFooter className="mt-1 flex items-center justify-between">
+              {scopeLoadError}
               {/* Validation error - inline with buttons */}
               <div className="flex items-center gap-1.5 text-destructive">
                 {validation.touched && (validation.branchError || validation.worktreeError) && (
@@ -2043,6 +2156,7 @@ export function NewWorktreeDialog({
       )}
 
       <GitHubIntegrationDialog
+        projectId={activeProject?.id}
         open={githubDialogOpen}
         onOpenChange={setGithubDialogOpen}
         onSelect={handleGitHubSelect}

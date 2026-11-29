@@ -26,6 +26,7 @@ export const projectBootstrapSettingsResponse = (response) => {
   copyString('defaultVariant');
   copyString('defaultAgent');
   copyBoolean('autoCreateWorktree');
+  copyBoolean('hasRemoteProjects');
   copyBoolean('gitmojiEnabled');
   copyBoolean('defaultFileViewerPreview');
   copyString('zenModel');
@@ -75,6 +76,7 @@ export const createSettingsHelpers = (dependencies) => {
   const SUMMARY_PROMPT_MAX_LENGTH = 16000;
   const VERSION_STRING_MAX_LENGTH = 128;
   const SHORTCUT_OVERRIDE_KEY_MAX_LENGTH = 128;
+  const PLUGIN_SHORTCUT_OVERRIDE_KEY_MAX_LENGTH = 1024;
   const SHORTCUT_OVERRIDE_VALUE_MAX_LENGTH = 128;
   const PWA_ORIENTATION_VALUES = new Set(['system', 'portrait', 'landscape']);
   const MOBILE_KEYBOARD_MODE_VALUES = new Set(['native', 'resize-content']);
@@ -91,6 +93,10 @@ export const createSettingsHelpers = (dependencies) => {
       const key = typeof rawKey === 'string' ? rawKey.trim() : '';
       const combo = typeof rawValue === 'string' ? rawValue.trim() : '';
       if (!key || !combo) continue;
+      if (key.startsWith('gui-plugin:')) {
+        if (key.length <= PLUGIN_SHORTCUT_OVERRIDE_KEY_MAX_LENGTH) result[key] = combo.slice(0, SHORTCUT_OVERRIDE_VALUE_MAX_LENGTH);
+        continue;
+      }
       result[key.slice(0, SHORTCUT_OVERRIDE_KEY_MAX_LENGTH)] = combo.slice(0, SHORTCUT_OVERRIDE_VALUE_MAX_LENGTH);
     }
     return result;
@@ -179,6 +185,20 @@ export const createSettingsHelpers = (dependencies) => {
 
     const candidate = payload;
     const result = {};
+
+    if (Object.hasOwn(candidate, 'hubProjectLayout')) {
+      const layout = candidate.hubProjectLayout;
+      const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 512;
+      if (!layout || typeof layout !== 'object' || Array.isArray(layout)
+        || !validId(layout.hubId) || !Array.isArray(layout.order) || layout.order.length > 10000
+        || !layout.order.every(validId) || !layout.collapsed || typeof layout.collapsed !== 'object'
+        || Array.isArray(layout.collapsed) || Object.keys(layout.collapsed).length > 10000
+        || !Object.entries(layout.collapsed).every(([id, value]) => validId(id) && typeof value === 'boolean')) {
+        throw Object.assign(new Error('Invalid Hub project layout'), { status: 400 });
+      }
+      result.hubProjectLayout = { hubId: layout.hubId, order: [...new Set(layout.order)],
+        collapsed: Object.fromEntries(Object.entries(layout.collapsed)) };
+    }
 
     if (typeof candidate.themeId === 'string' && candidate.themeId.length > 0) {
       result.themeId = candidate.themeId;
@@ -412,6 +432,9 @@ export const createSettingsHelpers = (dependencies) => {
     if (Array.isArray(candidate.usageDropdownProviders)) {
       result.usageDropdownProviders = normalizeStringArray(candidate.usageDropdownProviders);
     }
+    if (Array.isArray(candidate.usageProviderOrder)) {
+      result.usageProviderOrder = normalizeStringArray(candidate.usageProviderOrder);
+    }
     if (typeof candidate.autoDeleteEnabled === 'boolean') {
       result.autoDeleteEnabled = candidate.autoDeleteEnabled;
     }
@@ -529,6 +552,9 @@ export const createSettingsHelpers = (dependencies) => {
     if (typeof candidate.pwaAppName === 'string') {
       result.pwaAppName = normalizePwaAppName(candidate.pwaAppName, undefined);
     }
+    if (typeof candidate.sidebarBrandName === 'string') {
+      result.sidebarBrandName = candidate.sidebarBrandName.slice(0, 64);
+    }
     if (typeof candidate.pwaOrientation === 'string') {
       result.pwaOrientation = normalizePwaOrientation(candidate.pwaOrientation, undefined);
     }
@@ -576,6 +602,12 @@ export const createSettingsHelpers = (dependencies) => {
       const mode = candidate.weekStartPreference.trim();
       if (mode === 'auto' || mode === 'sunday' || mode === 'monday') {
         result.weekStartPreference = mode;
+      }
+    }
+    if (typeof candidate.sidebarView === 'string') {
+      const mode = candidate.sidebarView.trim();
+      if (mode === 'tasks' || mode === 'projects') {
+        result.sidebarView = mode;
       }
     }
     if (typeof candidate.chatRenderMode === 'string') {
@@ -656,6 +688,10 @@ export const createSettingsHelpers = (dependencies) => {
 
     if (Array.isArray(candidate.collapsedModelProviders)) {
       result.collapsedModelProviders = normalizeStringArray(candidate.collapsedModelProviders);
+    }
+
+    if (Array.isArray(candidate.providerOrder)) {
+      result.providerOrder = normalizeStringArray(candidate.providerOrder);
     }
 
     if (Array.isArray(candidate.recentAgents)) {
@@ -906,6 +942,17 @@ export const createSettingsHelpers = (dependencies) => {
       ),
       typographySizes: nextTypographySizes
     };
+
+    if (changes.hubProjectLayout) {
+      const incoming = changes.hubProjectLayout;
+      const prior = current.hubProjectLayout?.hubId === incoming.hubId ? current.hubProjectLayout : null;
+      next.hubProjectLayout = { hubId: incoming.hubId,
+        order: [...new Set([...incoming.order, ...(prior?.order || [])])],
+        collapsed: { ...prior?.collapsed, ...incoming.collapsed } };
+      if (next.hubProjectLayout.order.length > 10000 || Object.keys(next.hubProjectLayout.collapsed).length > 10000) {
+        throw Object.assign(new Error('Hub project layout exceeds capacity'), { status: 400 });
+      }
+    }
 
     return next;
   };

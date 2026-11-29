@@ -24,6 +24,14 @@ function fixture() {
     hosts.push(host);
     return { host, openPage, files };
 }
+it('runs the shipped priority shortcut example through the official Command registry', async () => {
+    const { host, openPage } = fixture();
+    host.install('board', { code: await example('gui-api'), options: {}, revision: '1' });
+    expect(host.getSnapshot().plugins[0].status).toBe('active');
+    expect(host.getCommandShortcuts()[0]).toMatchObject({ defaultCombo: 'mod+m', priority: 10 });
+    expect(host.runShortcutCommand('board', 'open-board')).toBe(true);
+    expect(openPage).toHaveBeenCalledWith(JSON.stringify(['board', 'board']));
+});
 it('loads the shipped direct-CJS example without transpilation and cleans its contributions', async () => {
     const { host } = fixture();
     host.install('skin', { code: await example('workflow', 'js'), options: {}, revision: '1' });
@@ -47,6 +55,18 @@ it('runs the shipped global-page reference through the real plugin context and t
     host.mountPage(page.key, node);
     expect(node.textContent).toBe('Own config reached the page');
     host.uninstall('studio'); expect(node.childElementCount).toBe(0);
+});
+it('loads the shipped direct SVG entry example through the real host without a resource registry', async () => {
+    const { host } = fixture();
+    host.install('artwork', { code: await example('icons', 'js'), options: {}, revision: '1' });
+    expect(host.getSnapshot().plugins[0].status).toBe('active');
+    const entry = host.getSnapshot().titlebarItems[0];
+    expect(entry).toMatchObject({ label: 'Studio', actionable: true });
+    expect(decodeURIComponent(entry.icon!)).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+    expect(entry.icon).toMatch(/^data:image\/svg\+xml,/);
+    expect(host.getSnapshot().pages).toHaveLength(0);
+    host.uninstall('artwork');
+    expect(host.getSnapshot().titlebarItems).toHaveLength(0);
 });
 it('runs the shipped custom-suffix parser as a real file Panel and keeps network links out', async () => {
     const { host, files } = fixture();

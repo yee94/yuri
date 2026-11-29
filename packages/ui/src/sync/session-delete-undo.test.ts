@@ -157,6 +157,7 @@ const {
   scheduleSessionDeletes,
   setActionRefs,
   unarchiveSession,
+  unarchiveSessionOnSend,
 } = await import("./session-actions")
 
 type TestDirectoryStore = DirectoryStore & {
@@ -247,6 +248,20 @@ describe("session delete undo window", () => {
     expect(mocks.replyCalls.some((call) => call.method === "session.delete")).toBe(true)
   })
 
+  test("default undo window commits after five seconds", async () => {
+    vi.useFakeTimers()
+    try {
+      scheduleSessionDeletes(["ses_1"])
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(mocks.replyCalls.some((call) => call.method === "session.delete")).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.replyCalls.some((call) => call.method === "session.delete")).toBe(true)
+    } finally {
+      clearScheduledSessionDeletesForTests()
+      vi.useRealTimers()
+    }
+  })
+
   test("cancelScheduledSessionDeletes restores local state without deleting", async () => {
     const { batchId } = scheduleSessionDeletes(["ses_1"], { delayMs: 50 })
     expect(mocks.globalState.activeSessions.map((session) => session.id)).toEqual(["ses_2"])
@@ -298,6 +313,35 @@ describe("session delete undo window", () => {
     expect(mocks.globalState.archivedSessions).toEqual([])
     expect(mocks.globalState.activeSessions[0]?.id).toBe("ses_arch")
     expect(mocks.globalState.activeSessions[0]?.time?.archived).toEqual(undefined)
+  })
+
+  test("unarchiveSessionOnSend revives only archived sessions", async () => {
+    mocks.globalState.activeSessions = [makeSession("ses_live")]
+    mocks.globalState.archivedSessions = [makeSession("ses_arch", { archived: 1234 })]
+
+    unarchiveSessionOnSend("ses_live")
+    expect(mocks.replyCalls.find((call) => call.method === "session.update")).toBeUndefined()
+
+    unarchiveSessionOnSend("ses_arch")
+    await vi.waitFor(() => expect(mocks.globalState.archivedSessions).toEqual([]))
+    const updateCall = mocks.replyCalls.find((call) => call.method === "session.update")
+    expect(updateCall?.params.sessionID).toBe("ses_arch")
+    expect(updateCall?.params.time).toEqual({ archived: 0 })
+    expect(mocks.globalState.activeSessions.map((session) => session.id)).toContain("ses_arch")
+  })
+
+  test("unarchiveSessionOnSend revives an archived session held only by its live directory store", async () => {
+    mocks.globalState.activeSessions = []
+    mocks.globalState.archivedSessions = []
+    const store = createDirectoryStore([makeSession("ses_arch", { archived: 1234 })])
+    setActionRefs({} as never, createChildStores([["/test/project", store]]), () => "/test/project")
+
+    unarchiveSessionOnSend("ses_arch")
+    await vi.waitFor(() => expect(store.getState().session[0]?.time?.archived).toBeUndefined())
+    const updateCall = mocks.replyCalls.find((call) => call.method === "session.update")
+    expect(updateCall?.params.sessionID).toBe("ses_arch")
+    expect(updateCall?.params.time).toEqual({ archived: 0 })
+    expect(mocks.globalState.activeSessions.map((session) => session.id)).toContain("ses_arch")
   })
 
   test("archiveSession commits Host updateSession archive and classifies list buckets", async () => {

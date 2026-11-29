@@ -6,6 +6,7 @@ import { Sidebar } from './Sidebar';
 import { SidebarTopBar } from './SidebarTopBar';
 import { TitlebarLeftControls } from './TitlebarLeftControls';
 import { ChatWorkspace } from './ChatWorkspace';
+import { SelectedProjectHostBoundary } from '@/contexts/SelectedProjectHostBoundary';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { CommandPalette } from '../ui/CommandPalette';
 import { HelpDialog } from '../ui/HelpDialog';
@@ -54,6 +55,10 @@ export const MainLayout: React.FC = () => {
     const setSettingsDialogOpen = useUIStore((state) => state.setSettingsDialogOpen);
     const isMultiRunLauncherOpen = useUIStore((state) => state.isMultiRunLauncherOpen);
     const setMultiRunLauncherOpen = useUIStore((state) => state.setMultiRunLauncherOpen);
+    const [settingsVisited, setSettingsVisited] = React.useState(isSettingsDialogOpen);
+    const [multiRunVisited, setMultiRunVisited] = React.useState(isMultiRunLauncherOpen);
+    if (isSettingsDialogOpen && !settingsVisited) setSettingsVisited(true);
+    if (isMultiRunLauncherOpen && !multiRunVisited) setMultiRunVisited(true);
     const { isMobile, isTablet } = useDeviceInfo();
     const bottomTerminalAutoClosedRef = React.useRef(false);
     const mobilePanelsResetRef = React.useRef(false);
@@ -441,12 +446,12 @@ export const MainLayout: React.FC = () => {
                             )}
                             {mountChatKeepAlive && (
                                 <div className={cn('absolute inset-0', !isChatActive && 'invisible')}>
-                                    <ErrorBoundary><ChatView /></ErrorBoundary>
+                                    <SelectedProjectHostBoundary><ErrorBoundary><ChatView /></ErrorBoundary></SelectedProjectHostBoundary>
                                 </div>
                             )}
                             {mountChatKeepAlive && secondaryView && (
                                 <div className="absolute inset-0">
-                                    <ErrorBoundary>{secondaryView}</ErrorBoundary>
+                                    <SelectedProjectHostBoundary><ErrorBoundary>{secondaryView}</ErrorBoundary></SelectedProjectHostBoundary>
                                 </div>
                             )}
                             {isMultiRunLauncherOpen && (
@@ -492,7 +497,7 @@ export const MainLayout: React.FC = () => {
                             {mobileRightDrawerVisible && (
                                 <motion.div className="absolute inset-0 z-20 bg-sidebar" data-page-scroll-lock="true" style={{ x: rightDrawerX }} aria-hidden={!mobileRightSidebarOpen}>
                                     <ErrorBoundary>
-                                        <React.Suspense fallback={null}><GitView isActive={mobileRightSidebarOpen} /></React.Suspense>
+                                        <SelectedProjectHostBoundary><React.Suspense fallback={null}><GitView isActive={mobileRightSidebarOpen} /></React.Suspense></SelectedProjectHostBoundary>
                                     </ErrorBoundary>
                                 </motion.div>
                             )}
@@ -545,7 +550,7 @@ export const MainLayout: React.FC = () => {
                                     </ErrorBoundary>
                                 </main>
                             ) : (
-                                <ChatWorkspace
+                                <SelectedProjectHostBoundary><ChatWorkspace
                                     header={<Header />}
                                     footer={
                                         <BottomTerminalDock isOpen={isBottomTerminalOpen} isMobile={isMobile}>
@@ -569,23 +574,23 @@ export const MainLayout: React.FC = () => {
                                             <ErrorBoundary>{secondaryView}</ErrorBoundary>
                                         </div>
                                     )}
-                                </ChatWorkspace>
+                                </ChatWorkspace></SelectedProjectHostBoundary>
                             )}
                         </div>
                     </div>
 
                     {/* Desktop settings: windowed dialog with blur */}
                     <React.Suspense fallback={null}>
-                        <SettingsWindow
+                        {settingsVisited && <SettingsWindow
                             open={isSettingsDialogOpen}
                             onOpenChange={setSettingsDialogOpen}
-                        />
+                        />}
                     </React.Suspense>
                     <React.Suspense fallback={null}>
-                        <MultiRunWindow
+                        {multiRunVisited && <MultiRunWindow
                             open={isMultiRunLauncherOpen}
                             onOpenChange={setMultiRunLauncherOpen}
-                        />
+                        />}
                     </React.Suspense>
                 </>
             )}

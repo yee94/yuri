@@ -21,6 +21,7 @@ import type { SortableDragHandleProps } from './sortableItems';
 import { SortableProjectItem, SortableGroupItem } from './sortableItems';
 import { SIDEBAR_MUTED_HINT_CLASS, getSidebarRowPaddingLeft } from './utils';
 import { useI18n } from '@/lib/i18n';
+import { getWorkspacePaths, isBlankWorkspace } from '@/lib/workspacePaths';
 import type { MainTab } from '@/stores/useUIStore';
 import { SidebarSectionHeader } from './SidebarSectionHeader';
 import type { ProjectSortOrder } from '@/stores/useSessionDisplayStore';
@@ -28,7 +29,16 @@ import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { normalizePath } from './utils';
+import { useProgressiveCount } from '@/components/layout/ProgressiveRows';
+import { scrollFocusedSessionRowIntoView } from './scrollFocusedSessionRow';
+import type { HostRuntimeRegistry } from '@/lib/remote-projects/registry';
+import type { RemoteProject } from '@/lib/remote-projects/types';
+import { RemoteProjectSection } from './RemoteProjectSection';
+import { PendingRemoteProjectRow } from './RemoteProjectRows';
+import type { SessionNavigationTarget } from '@/sync/session-navigation';
 
+const PROJECT_INITIAL_SECTIONS = 3;
+const PROJECT_SECTIONS_PER_FRAME = 2;
 const POINTER_SENSOR_OPTIONS = { activationConstraint: { distance: 8 } };
 const KEYBOARD_SENSOR_OPTIONS = { coordinateGetter: sortableKeyboardCoordinates };
 
@@ -46,7 +56,11 @@ const SidebarTooltipProvider = ({ children }: { children: React.ReactNode }) => 
 type ProjectSection = {
   project: {
     id: string;
+    hostId?: string;
+    remoteState?: RemoteProject['remoteState'];
     label?: string;
+    path?: string;
+    paths?: string[];
     normalizedPath: string;
     icon?: string;
     color?: string;
@@ -57,14 +71,32 @@ type ProjectSection = {
 };
 
 type Props = {
+  remoteProjects?: RemoteProject[];
+  remoteSearch?: string;
+  remoteCatalogLoading?: boolean;
+  remoteCatalogError?: string;
+  projectOrderIds?: string[];
+  onRemoteActivityItems?: (projectId: string, items: import('./SidebarPinnedSessions').PinnedItem[]) => void;
+  onRemoteTaskItems?: (projectId: string, items: import('./SidebarPinnedSessions').PinnedItem[]) => void;
+  onRemoteNavigationTargets?: (projectId: string, targets: SessionNavigationTarget[]) => void;
+  hostRegistry?: HostRuntimeRegistry;
   topContent?: React.ReactNode;
   hasLeadingSection: boolean;
   headerAccessory?: React.ReactNode;
+  /** Tasks / Projects switch rendered where the Projects label sits. */
+  headerSwitch?: React.ReactNode;
+  /** When set, the task view replaces the project tree. */
+  taskContent?: React.ReactNode;
+  /** Pinned / in-progress rows rendered right under the view switch, inside the active tab. */
+  tabLeadingContent?: React.ReactNode;
+  /** Pinned below the scroll area in the task view (the Settled shelf). */
+  taskFooter?: React.ReactNode;
   sharedSessionsOnly?: boolean;
   hasSharedSessions?: boolean;
   sectionsForRender: ProjectSection[];
   projectSections: ProjectSection[];
   activeProjectId: string | null;
+  projectRevealTarget?: { projectId: string; revision: number } | null;
   showOnlyMainWorkspace: boolean;
   hasSessionSearchQuery: boolean;
   emptyState: React.ReactNode;
@@ -105,6 +137,28 @@ type Props = {
 
 export function SidebarProjectsList(props: Props): React.ReactNode {
   const { t } = useI18n();
+  const remoteById = new Map((props.remoteProjects ?? []).map((project) => [project.id, project]));
+  const remoteSections: ProjectSection[] = (props.remoteProjects ?? []).map((project) => ({ project: { id: project.id, hostId: project.hostId, normalizedPath: project.path }, groups: [] }));
+  const allSections = [...props.sectionsForRender, ...remoteSections];
+  // Entering the project view mounts every project's groups and session rows;
+  // mount the first few sections, then the rest a couple per frame.
+  const mountedSectionCount = useProgressiveCount(allSections.length, PROJECT_INITIAL_SECTIONS, PROJECT_SECTIONS_PER_FRAME, props.taskContent === undefined);
+  if (props.projectOrderIds?.length) {
+    const ranks = new Map(props.projectOrderIds.map((id, index) => [id, index]));
+    allSections.sort((a, b) => (ranks.get(a.project.id) ?? Infinity) - (ranks.get(b.project.id) ?? Infinity));
+  }
+  // SortableContext republishes its context for every new `items` array, which
+  // re-renders every project header's useSortable. Keep the array while its
+  // contents are unchanged: this list re-renders on any sidebar update.
+  const sortableProjectIdsKey = JSON.stringify(allSections.map((section) => section.project.id));
+  const sortableProjectIds = React.useMemo<string[]>(() => JSON.parse(sortableProjectIdsKey), [sortableProjectIdsKey]);
+  const remoteSection = (id: string) => {
+    const project = remoteById.get(id);
+    if (!project) return null;
+    // Until the host catalog resolves there is no registry: show the same project row, with only its loading state.
+    return props.hostRegistry ? <RemoteProjectSection key={id} project={project} registry={props.hostRegistry} search={props.remoteSearch} mobile={props.mobileVariant} reorderEnabled={props.projectReorderEnabled} onNavigationTargets={props.onRemoteNavigationTargets} onActivityItems={props.onRemoteActivityItems} />
+      : <PendingRemoteProjectRow key={id} project={project} loading={props.remoteCatalogLoading === true} error={props.remoteCatalogError} mobile={props.mobileVariant} reorderEnabled={props.projectReorderEnabled} />;
+  };
   const projectSensors = useSensors(
     useSensor(PointerSensor, POINTER_SENSOR_OPTIONS),
     useSensor(KeyboardSensor, KEYBOARD_SENSOR_OPTIONS),
@@ -112,6 +166,7 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
   const projectsHeader = !props.hasSessionSearchQuery ? (
     <SidebarSectionHeader
       title={t('sessions.sidebar.projectsTitle')}
+      titleSlot={props.headerSwitch}
       isFirst={!props.hasLeadingSection}
       accessory={props.headerAccessory}
     />
@@ -121,6 +176,23 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
   // can resolve the scrolling ancestor synchronously (no getComputedStyle
   // walk) and skip the cost of a style recalc on every render.
   const scrollContainerRef = React.useRef<HTMLElement | null>(null);
+  const revealedProjectRef = React.useRef<Props['projectRevealTarget']>(null);
+  React.useLayoutEffect(() => {
+    const target = props.projectRevealTarget;
+    if (!target) {
+      revealedProjectRef.current = null;
+      return;
+    }
+    if (props.mobileVariant || props.showOnlyMainWorkspace || props.hasSessionSearchQuery) return;
+    const revealed = revealedProjectRef.current;
+    if (revealed?.projectId === target.projectId && revealed.revision === target.revision) return;
+    const header = scrollContainerRef.current?.querySelector<HTMLElement>(
+      `[data-sidebar-project-header="${CSS.escape(target.projectId)}"]`,
+    );
+    if (!header) return;
+    revealedProjectRef.current = target;
+    scrollFocusedSessionRowIntoView(header);
+  }, [props.projectRevealTarget, props.mobileVariant, props.showOnlyMainWorkspace, props.hasSessionSearchQuery, props.sectionsForRender, mountedSectionCount]);
 
   // Memoize the result of getOrderedGroups. The callback is stable
   // (deps: [groupOrderByProject]) and `section.groups` is a stable
@@ -160,21 +232,41 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
       <SidebarTooltipProvider>
       <ScrollableOverlay useScrollShadow scrollShadowSize={96} outerClassName="flex-1 min-h-0" className={cn('space-y-1 px-3 pb-1', props.mobileVariant ? '' : '')}>
         {props.topContent}
+        {props.tabLeadingContent}
         {!props.hasSharedSessions ? (props.hasSessionSearchQuery ? props.searchEmptyState : props.emptyState) : null}
       </ScrollableOverlay>
       </SidebarTooltipProvider>
     );
   }
 
-  if (props.projectSections.length === 0) {
+  if (props.taskContent) {
     return (
       <SidebarTooltipProvider>
-        <ScrollableOverlay useScrollShadow scrollShadowSize={96} outerClassName="flex-1 min-h-0" className={cn('space-y-1 px-3 pb-1', props.mobileVariant ? '' : '')}>{props.topContent}{projectsHeader}{props.emptyState}</ScrollableOverlay>
+        {props.hostRegistry && props.onRemoteTaskItems ? (props.remoteProjects ?? []).map((project) => (
+          <RemoteProjectSection key={project.id} project={project} registry={props.hostRegistry!} onTaskItems={props.onRemoteTaskItems} />
+        )) : null}
+        <ScrollableOverlay key="sidebar-view-tasks" useScrollShadow scrollShadowSize={96} outerClassName="flex-1 min-h-0" className={cn('space-y-1 px-3 pb-1 [overflow-anchor:none]', props.mobileVariant ? '' : '')}>
+          {props.topContent}
+          {projectsHeader}
+          <div className="yuri-sidebar-view-enter-from-left space-y-1">
+            {props.tabLeadingContent}
+            {props.taskContent}
+          </div>
+        </ScrollableOverlay>
+        {props.taskFooter}
       </SidebarTooltipProvider>
     );
   }
 
-  if (props.sectionsForRender.length === 0) {
+  if (props.projectSections.length === 0 && remoteSections.length === 0) {
+    return (
+      <SidebarTooltipProvider>
+        <ScrollableOverlay useScrollShadow scrollShadowSize={96} outerClassName="flex-1 min-h-0" className={cn('space-y-1 px-3 pb-1', props.mobileVariant ? '' : '')}>{props.topContent}{projectsHeader}{props.tabLeadingContent}{props.emptyState}</ScrollableOverlay>
+      </SidebarTooltipProvider>
+    );
+  }
+
+  if (allSections.length === 0) {
     return (
       <SidebarTooltipProvider>
         <ScrollableOverlay useScrollShadow scrollShadowSize={96} outerClassName="flex-1 min-h-0" className={cn('space-y-1 px-3 pb-1', props.mobileVariant ? '' : '')}>{props.searchEmptyState}</ScrollableOverlay>
@@ -189,15 +281,16 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
     // like they insert upward. With anchoring off, scrollTop stays put and new
     // rows appear below naturally.
     <SidebarTooltipProvider>
-    <ScrollableOverlay ref={scrollContainerRef} useScrollShadow scrollShadowSize={96} outerClassName="flex-1 min-h-0" className={cn('space-y-1 px-3 pb-1 [overflow-anchor:none]', props.mobileVariant ? '' : '')}>
+    <ScrollableOverlay key="sidebar-view-projects" ref={scrollContainerRef} useScrollShadow scrollShadowSize={96} outerClassName="flex-1 min-h-0" className={cn('space-y-1 px-3 pb-1 [overflow-anchor:none]', props.mobileVariant ? '' : '')}>
       {props.topContent}
       {props.showOnlyMainWorkspace ? (
         <div className="space-y-[0.6rem] py-1">
           {(() => {
-            const activeSection = props.sectionsForRender.find((section) => section.project.id === props.activeProjectId) ?? props.sectionsForRender[0];
+            const activeSection = allSections.find((section) => section.project.id === props.activeProjectId) ?? allSections[0];
             if (!activeSection) {
               return props.hasSessionSearchQuery ? props.searchEmptyState : props.emptyState;
             }
+            if (remoteById.has(activeSection.project.id)) return remoteSection(activeSection.project.id);
             const primaryGroup =
               activeSection.groups.find((candidate) => candidate.isMain && candidate.sessions.length > 0)
               ?? activeSection.groups.find((candidate) => candidate.sessions.length > 0)
@@ -229,6 +322,8 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
               Per-project loading lives on the folder icon + body placeholder;
               do not reintroduce a global "syncing sessions" accessory here. */}
           {projectsHeader}
+          <div className="yuri-sidebar-view-enter-from-right space-y-1">
+          {props.tabLeadingContent}
           <DndContext
             sensors={projectSensors}
             collisionDetection={closestCenter}
@@ -241,10 +336,11 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
               props.reorderProjects(String(active.id), String(over.id));
             }}
           >
-            <SortableContext items={props.sectionsForRender.map((section) => section.project.id)} strategy={verticalListSortingStrategy}>
-              {props.sectionsForRender.map((section) => {
+            <SortableContext items={sortableProjectIds} strategy={verticalListSortingStrategy}>
+              {allSections.slice(0, mountedSectionCount).map((section) => {
                 const project = section.project;
                 const projectKey = project.id;
+                if (remoteById.has(projectKey)) return remoteSection(projectKey);
                 return (
                   <SidebarProjectSection
                     key={projectKey}
@@ -274,12 +370,14 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
                     renderGroupSessions={props.renderGroupSessions}
                     scrollContainerRef={scrollContainerRef}
                     homeDirectory={props.homeDirectory}
+                    hostRegistry={props.hostRegistry}
                   />
                 );
               })}
             </SortableContext>
             <DragOverlay dropAnimation={null} />
           </DndContext>
+          </div>
         </>
       )}
     </ScrollableOverlay>
@@ -288,7 +386,7 @@ export function SidebarProjectsList(props: Props): React.ReactNode {
 }
 
 type ProjectSectionProps = Pick<Props,
-  'homeDirectory' | 'hideDirectoryControls' | 'mobileVariant' | 'alwaysShowActions' |
+  'homeDirectory' | 'hostRegistry' | 'hideDirectoryControls' | 'mobileVariant' | 'alwaysShowActions' |
   'toggleProject' | 'setActiveProjectIdOnly' | 'setActiveMainTab' | 'setSessionSwitcherOpen' |
   'openNewSessionDraft' | 'openNewWorktreeDialog' | 'syncProjectSessions' | 'openProjectEditDialog' | 'removeProject' |
   'openSidebarMenuKey' | 'setOpenSidebarMenuKey' | 'projectReorderEnabled' |
@@ -362,14 +460,25 @@ const SidebarProjectSection = React.memo(function SidebarProjectSection(props: P
       <DragOverlay dropAnimation={null} />
     </DndContext>
   ), [groupSensors, onGroupDragEnd, rootGroup, renderGroupSessions, projectKey, scrollContainerRef, nestedGroups, isInlineEditing]);
+  const attachedPaths = React.useMemo(() => getWorkspacePaths(project), [project]);
+  const isMultiPath = attachedPaths.length > 1;
+  const isBlank = isBlankWorkspace(project);
+  const projectLabel = project.label?.trim() || formatDirectoryName(project.normalizedPath) || project.normalizedPath;
+  const projectDescription = isBlank
+    ? projectLabel
+    : formatPathForDisplay(project.normalizedPath, props.homeDirectory);
   return (
     <SortableProjectItem
       id={projectKey} disabled={props.projectSortOrder !== 'manual'}
-      projectLabel={formatDirectoryName(project.normalizedPath) || project.normalizedPath}
-      projectDescription={formatPathForDisplay(project.normalizedPath, props.homeDirectory)}
+      hostId={project.hostId} remoteState={project.remoteState} hostRegistry={props.hostRegistry}
+      projectLabel={projectLabel}
+      projectDescription={projectDescription}
       projectIcon={project.icon} projectColor={project.color} projectIconImage={project.iconImage}
+      workspacePaths={isMultiPath ? attachedPaths : undefined}
+      homeDirectory={isMultiPath ? props.homeDirectory : undefined}
       isCollapsed={isCollapsed} isActiveProject={props.isActiveProject} isSessionsLoading={isSessionsLoading || isSessionsRefreshing}
       isRepo={props.isRepo}
+      worktreeActionAvailable={props.isRepo && !isMultiPath && !isBlank}
       hideDirectoryControls={props.hideDirectoryControls} mobileVariant={props.mobileVariant} alwaysShowActions={props.alwaysShowActions}
       onToggle={onToggle} onNewSession={onNewSession} onNewWorktreeSession={onNewWorktreeSession}
       onSyncSessions={onSyncSessions} onRenameStart={onRenameStart} onClose={onClose}

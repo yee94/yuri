@@ -3,6 +3,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWorktreeTopologyBroadcaster } from './feature-routes-runtime.js';
 
 describe('feature routes runtime composition', () => {
+  it('wires the bound lifecycle helper to the UI-owned services and revision publisher', async () => {
+    const routes = await fs.readFile(new URL('./feature-routes-runtime.js', import.meta.url), 'utf8');
+    const host = await fs.readFile(new URL('../../index.js', import.meta.url), 'utf8');
+    expect(routes).toMatch(/sessionLifecycle: createProjectSessionLifecycle\(\{\s*sessionIndexService, sessionArchiveService, sessionMetadataStore, publishSessionIndexChange/);
+    expect(host).toContain('publishSessionIndexChange: () => sessionIndexSyncRuntime?.publishChange?.()');
+  });
+  it('wires session project registration to the shared registry and strict settings reader', async () => {
+    const routes = await fs.readFile(new URL('./feature-routes-runtime.js', import.meta.url), 'utf8');
+    expect(routes).toMatch(/registerProjectsSkill\(app, \{[\s\S]*?registerProject: async \(input\) => \{\s*const result = await projectRegistry\.register\(input\);[\s\S]*?readSettingsFromDiskStrict, sanitizeProjects/);
+  });
+  it('passes the native connection adapter to shared-session admission and the protected bridge', async () => {
+    const host = await fs.readFile(new URL('../../index.js', import.meta.url), 'utf8');
+    const routes = await fs.readFile(new URL('./feature-routes-runtime.js', import.meta.url), 'utf8');
+    expect(host).toContain('remoteConnectionsAdapter: options.remoteConnectionsAdapter');
+    expect(routes).toMatch(/registerScheduledTaskSessionSkill\(app, \{[^}]*remoteConnectionsAdapter/);
+    expect(routes).toMatch(/registerRemoteConnectionsSkill\(app, \{[^}]*adapter: remoteConnectionsAdapter/);
+  });
+
   it('passes live shared-service ownership from the host to upgrade routes', async () => {
     const host = await fs.readFile(new URL('../../index.js', import.meta.url), 'utf8');
     const routes = await fs.readFile(new URL('./feature-routes-runtime.js', import.meta.url), 'utf8');
@@ -34,7 +52,7 @@ describe('feature routes runtime composition', () => {
   it('wires only project registration and live roots into the assistant extension tools', async () => {
     const source = await fs.readFile(new URL('./feature-routes-runtime.js', import.meta.url), 'utf8');
     const routes = await fs.readFile(new URL('../assistants/routes.js', import.meta.url), 'utf8');
-    expect(source).toContain('createProjectRegistry({ persistSettings, validateDirectoryPath })');
+    expect(source).toContain('createProjectRegistry({ persistSettings, validateDirectoryPath, yuriDataDir })');
     expect(source).toMatch(/projectRegistry.register\(input\);\s*await refreshAssistantAllowedRoots\(\)/);
     expect(source).toContain('registerProject: registerAssistantProject');
     expect(routes).toContain('registerProject: dependencies.registerProject');

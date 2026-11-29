@@ -1,5 +1,7 @@
 import { MANAGED_SCHEDULED_TASK_TOOL_PATH } from '../scheduled-tasks/managed-tool-contract.js';
 import { authorizeScheduledTaskSkillRequest, SCHEDULED_TASK_SKILL_PATH } from '../scheduled-tasks/session-skill-contract.js';
+import { REMOTE_CONNECTIONS_SKILL_PATH } from '../gui-customization/remote-connections.js';
+import { PROJECTS_SKILL_PATH } from '../gui-customization/projects.js';
 import { MESSAGE_QUEUE_ADMISSION_HTTP_MAX_BYTES } from '../message-queue/service.js';
 import { isIP } from 'node:net';
 
@@ -18,6 +20,18 @@ const configuredRelayHttpsOrigin = () => {
   } catch {
     return null;
   }
+};
+
+const decodeRequestPathForClassification = (pathname) => typeof pathname === 'string'
+  ? pathname.replace(/%([a-f0-9]{2})/gi, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16))) : '';
+const isFilePreviewRequestPath = (pathname) => /^\/api\/(?:hosts\/[^/]+\/api\/)?preview\/proxy\/[^/]+\/_file(?:\/|$)/i
+  .test(decodeRequestPathForClassification(pathname));
+
+export const redactRequestPathForLog = (pathname) => {
+  if (isFilePreviewRequestPath(pathname)) return '/api/preview/proxy/_file/[preview]/[url-auth]/[resource]';
+  // Invalid envelopes can still contain credentials; never log a preview tail.
+  if (/\/api\/preview\/proxy(?:\/|$)/i.test(decodeRequestPathForClassification(pathname))) return '/api/preview/proxy/[redacted]';
+  return typeof pathname === 'string' ? pathname : '';
 };
 
 const parseLoopbackUrl = (rawUrl) => {
@@ -677,7 +691,7 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
       }
       return res.status(403).json({ error: 'Forbidden' });
     }
-    if (normalizedRequestPathname === SCHEDULED_TASK_SKILL_PATH) {
+    if (normalizedRequestPathname === SCHEDULED_TASK_SKILL_PATH || normalizedRequestPathname === REMOTE_CONNECTIONS_SKILL_PATH || normalizedRequestPathname === PROJECTS_SKILL_PATH) {
       if (authorizeScheduledTaskSkillRequest(req, getScheduledTaskSkillAuthHeaders())) return next();
       return res.status(403).json({ error: 'Forbidden' });
     }
@@ -685,7 +699,7 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
     // preview proxy validates against the registered target id/TTL. Let those
     // requests reach that stricter check instead of failing the global UI auth
     // gate when the short-lived browser URL auth token expires.
-    if (getRequestPathname(req).startsWith('/api/preview/proxy/') && hasPreviewProxyCredential(req)) {
+    if (requestPathname.startsWith('/api/preview/proxy/') && !isFilePreviewRequestPath(requestPathname) && hasPreviewProxyCredential(req)) {
       return next();
     }
 
@@ -1273,7 +1287,7 @@ export const registerCommonRequestMiddleware = (app, dependencies) => {
 
   app.use((req, _res, next) => {
     if (verboseRequestLogs) {
-      console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+      console.log(`${new Date().toISOString()} - ${req.method} ${redactRequestPathForLog(req.path)}`);
     }
     next();
   });

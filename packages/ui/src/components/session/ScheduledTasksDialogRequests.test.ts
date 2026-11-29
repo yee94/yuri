@@ -237,7 +237,7 @@ describe('ScheduledTasksDialog queries', () => {
     expect(content).toContain('|| scheduledTasksDialogOpen');
     expect(content).toContain('if (scheduledTasksDialogOpen) {');
     expect(content).toContain("window.dispatchEvent(new Event('yuri:scheduled-tasks-close-request'));");
-    expect(content).toContain('<ScheduledTasksDialog />');
+    expect(content).toContain('<ScheduledTasksDialogHost />');
     // The phone tab hosts the workspace as a root page.
     expect(phoneShellContent).toContain('scheduled: <MobileScheduledTab');
     expect(content).toContain('<ScheduledTasksWorkspace');
@@ -362,7 +362,6 @@ describe('ScheduledTasksDialog queries', () => {
     expect(navigationContent).toContain('actions?: readonly MobileDetailNavigationAction[]');
     expect(navigationContent).toContain('trailing?: ReactNode');
     expect(navigationContent).not.toContain('contentClassName?: string');
-    expect(navigationContent).not.toContain('className?: string');
     expect(navigationContent.match(/variant="mobileGlass"/g)).toHaveLength(2);
     expect(navigationContent.match(/size="mobileIcon"/g)).toHaveLength(2);
     expect(projectsHomeContent).toContain('<GlobalSearchButton mobile />');

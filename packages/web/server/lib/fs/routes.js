@@ -111,6 +111,12 @@ const FILE_MIME_MAP = Object.freeze({
   '.ttf': 'font/ttf',
   '.eot': 'application/vnd.ms-fontobject',
   '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.opus': 'audio/ogg',
+  '.oga': 'audio/ogg',
   '.mp4': 'video/mp4',
   '.m4v': 'video/mp4',
   '.mov': 'video/quicktime',
@@ -211,7 +217,7 @@ const resolveWorkspacePathFromWorktrees = async ({ targetPath, baseDirectory, pa
   return { ok: false, error: 'Path is outside of active workspace' };
 };
 
-const resolveWorkspacePathFromContext = async ({ req, targetPath, resolveProjectDirectory, path, os, normalizeDirectoryPath, yuriUserConfigRoot }) => {
+const baseResolveWorkspacePathFromContext = async ({ req, targetPath, resolveProjectDirectory, resolveWorkspaceRoots, path, os, normalizeDirectoryPath, yuriUserConfigRoot }) => {
   const resolvedProject = await resolveProjectDirectory(req);
   if (!resolvedProject.directory) {
     return { ok: false, error: resolvedProject.error || 'Active workspace is required' };
@@ -227,6 +233,30 @@ const resolveWorkspacePathFromContext = async ({ req, targetPath, resolveProject
   });
   if (resolved.ok || resolved.error !== 'Path is outside of active workspace') {
     return resolved;
+  }
+
+  if (typeof resolveWorkspaceRoots === 'function') {
+    try {
+      const extraRoots = await resolveWorkspaceRoots(resolvedProject.directory);
+      if (Array.isArray(extraRoots)) {
+        for (const root of extraRoots) {
+          if (typeof root !== 'string' || !root.trim()) continue;
+          const candidate = resolveWorkspacePath({
+            targetPath,
+            baseDirectory: root,
+            path,
+            os,
+            normalizeDirectoryPath,
+            yuriUserConfigRoot,
+          });
+          if (candidate.ok) {
+            return candidate;
+          }
+        }
+      }
+    } catch {
+      // Fall through to worktree lookup if workspace root lookup fails.
+    }
   }
 
   return resolveWorkspacePathFromWorktrees({
@@ -373,11 +403,16 @@ export const registerFsRoutes = (app, dependencies) => {
     crypto,
     normalizeDirectoryPath,
     resolveProjectDirectory,
+    resolveWorkspaceRoots = null,
     buildAugmentedPath,
     resolveGitBinaryForSpawn,
     yuriUserConfigRoot,
     yuriDataDir,
   } = dependencies;
+  const resolveWorkspacePathFromContext = (args) => baseResolveWorkspacePathFromContext({
+    ...args,
+    resolveWorkspaceRoots,
+  });
   const realpathCache = createRealpathCache({
     realpath: fsPromises.realpath.bind(fsPromises),
   });
@@ -899,7 +934,7 @@ export const registerFsRoutes = (app, dependencies) => {
       if (resolved.granted) {
         res.setHeader('Referrer-Policy', 'no-referrer');
       }
-      if (stats.size > 32 * 1024 * 1024 || mimeType.startsWith('video/') || req.headers?.range || req.method === 'HEAD') {
+      if (stats.size > 32 * 1024 * 1024 || mimeType.startsWith('video/') || mimeType.startsWith('audio/') || req.headers?.range || req.method === 'HEAD') {
         // Path authorization above remains authoritative; Express owns range parsing,
         // 206/416, stream backpressure and cancellation when the player seeks away.
         return res.type(mimeType).sendFile(canonicalPath, { acceptRanges: true, dotfiles: 'allow', cacheControl: false });

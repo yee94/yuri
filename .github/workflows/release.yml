@@ -20,6 +20,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_ios:
+        description: 'Skip the iOS build and TestFlight upload (including the external group)'
+        required: false
+        default: false
+        type: boolean
       resume_run_id:
         description: 'Resume a draft or failed post-publication deployment using verified installers from this completed Release run (no rebuild or iOS re-upload)'
         required: false
@@ -522,6 +527,13 @@ jobs:
           bun run verify:linux-appimage
           node ./scripts/write-installer-feed.mjs dist "${{ needs.create-release.outputs.version }}" linux "${{ matrix.arch }}"
 
+      - name: Build and smoke-test self-contained Linux CLI
+        run: |
+          docker build --file packages/web/scripts/portable/Dockerfile \
+            --build-arg YURI_OPENCODE2_VERSION="$YURI_OPENCODE2_VERSION" \
+            --target artifacts --output type=local,dest=packages/web/portable-dist .
+          cp packages/web/portable-dist/yuri-*.tar.gz* packages/electron/dist/
+
       - name: Upload validated Linux release files
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -529,6 +541,8 @@ jobs:
           path: |
             packages/electron/dist/Yuri-${{ needs.create-release.outputs.version }}-linux-${{ matrix.artifact_arch }}.AppImage
             packages/electron/dist/full-linux*.yml
+            packages/electron/dist/yuri-*.tar.gz
+            packages/electron/dist/yuri-*.tar.gz.sha256
           if-no-files-found: error
           retention-days: 1
 
@@ -570,6 +584,10 @@ jobs:
             artifacts/arm64/Yuri-${{ needs.create-release.outputs.version }}-linux-arm64.AppImage
             artifacts/x64/full-linux.yml
             artifacts/arm64/full-linux-arm64.yml
+            artifacts/x64/yuri-${{ needs.create-release.outputs.version }}-linux-x64.tar.gz
+            artifacts/x64/yuri-${{ needs.create-release.outputs.version }}-linux-x64.tar.gz.sha256
+            artifacts/arm64/yuri-${{ needs.create-release.outputs.version }}-linux-arm64.tar.gz
+            artifacts/arm64/yuri-${{ needs.create-release.outputs.version }}-linux-arm64.tar.gz.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -587,8 +605,8 @@ jobs:
       # native-mode betas and ALL stable releases build + upload iOS (betas
       # internal-only, stable also publishes the external group); web-only
       # (mode: ota) betas skip iOS entirely — existing shells update via OTA.
-      build_ios: ${{ needs.create-release.outputs.plan_mode == 'native' || !contains(needs.create-release.outputs.version, '-') }}
-      publish_external_testflight: ${{ !contains(needs.create-release.outputs.version, '-') }}
+      build_ios: ${{ !inputs.skip_ios && (needs.create-release.outputs.plan_mode == 'native' || !contains(needs.create-release.outputs.version, '-')) }}
+      publish_external_testflight: ${{ !inputs.skip_ios && !contains(needs.create-release.outputs.version, '-') }}
       # Bake OTA channel into the native shell at mobile:sync. Prerelease tags
       # stay on beta; plain semver store builds use stable.
       ota_channel: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
@@ -606,8 +624,7 @@ jobs:
       group: mobile-ota-production
       cancel-in-progress: false
     env:
-      OTA_BASE_URL: ${{ vars.YURI_OTA_BASE_URL }}
-      OTA_DETECTABILITY_BASES: ${{ vars.YURI_OTA_DETECTABILITY_BASES }}
+      OTA_BASE_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
       EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
       MOBILE_APP_ID: com.yee94.yuri
       MAX_BUNDLE_BYTES: 25165824
@@ -848,9 +865,61 @@ jobs:
 
           echo "snapshot_dir=$OUT" >> "$GITHUB_OUTPUT"
 
-      - name: Vercel pull + prebuilt build + overlay OTA
+      - name: Publish OTA ZIPs to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPSHOT_DIR: ${{ steps.prepare.outputs.snapshot_dir }}
+        run: scripts/mobile-ota/publish-bundle-release.sh "$SNAPSHOT_DIR"
+
+      - name: Sync manifests and explicitly trigger EdgeOne OTA deployment
         shell: bash
         env:
+          SNAPSHOT_DIR: ${{ steps.prepare.outputs.snapshot_dir }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+          OTA_CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
+        run: |
+          scripts/mobile-ota/commit-edgeone-manifests.sh "$SNAPSHOT_DIR" \
+            "chore(ota): publish ${OTA_CHANNEL} manifest ${VERSION} for EdgeOne"
+
+      - name: Verify full downloads and resume
+        shell: bash
+        env:
+          OTA_MIRROR_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
+          SNAPSHOT_DIR: ${{ steps.prepare.outputs.snapshot_dir }}
+        run: |
+          set -euo pipefail
+          test -n "$OTA_MIRROR_URL"
+          node scripts/mobile-ota/verify-distribution.mjs --snapshot "$SNAPSHOT_DIR" --base "$OTA_MIRROR_URL" --require-local
+
+      - name: Verify client update detectability
+        env:
+          OTA_BASE_URL: ${{ env.OTA_BASE_URL }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+          PLAN_MODE: ${{ needs.create-release.outputs.plan_mode }}
+          OTA_CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
+        run: |
+          set -euo pipefail
+          node scripts/mobile-ota/verify-detectability.mjs --base "$OTA_BASE_URL" \
+            --channel "$OTA_CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
+          if [[ "$OTA_CHANNEL" == "stable" ]]; then
+            BETA_VERSION="$(node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { selectOtaMajor } from "./deploy/update-service/lib/ota-manifest.js";
+              const catalog = JSON.parse(readFileSync(process.argv[1], "utf8"));
+              process.stdout.write(selectOtaMajor(catalog, Number(process.env.VERSION.split(".")[0])).activeBundle.releaseVersion);
+            ' "${{ steps.prepare.outputs.snapshot_dir }}/ota/channels/beta.json")"
+            node scripts/mobile-ota/verify-detectability.mjs --base "$OTA_BASE_URL" --channel beta --version "$BETA_VERSION" --mode ota
+          fi
+
+      - name: Publish optional Vercel mirror
+        if: ${{ vars.YURI_OTA_WRITE_VERCEL == 'true' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
+          PLAN_MODE: ${{ needs.create-release.outputs.plan_mode }}
+          VERCEL_MIRROR_URL: ${{ vars.YURI_OTA_BASE_URL }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -858,8 +927,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${VERCEL_TOKEN}" || -z "${VERCEL_ORG_ID}" || -z "${VERCEL_PROJECT_ID}" ]]; then
-            echo "Skipping OTA nativeTargets deploy; Vercel secrets are not configured."
-            exit 0
+            echo "Vercel secrets are not configured." >&2
+            exit 1
           fi
 
           git fetch origin main
@@ -879,61 +948,15 @@ jobs:
             echo "Expected prebuilt static dir missing: $STATIC_DIR"
             exit 1
           fi
-          mkdir -p "$STATIC_DIR/ota"
-          cp -R "$SNAPSHOT_DIR/ota/." "$STATIC_DIR/ota/"
+          mkdir -p "$STATIC_DIR/ota/channels"
+          cp -R "$SNAPSHOT_DIR/ota/channels/." "$STATIC_DIR/ota/channels/"
 
           npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN" \
             --cwd deploy/update-service
           rm -rf deploy/update-service/.vercel
-
-      - name: Sync manifests and explicitly trigger EdgeOne OTA deployment
-        shell: bash
-        env:
-          SNAPSHOT_DIR: ${{ steps.prepare.outputs.snapshot_dir }}
-          VERSION: ${{ needs.create-release.outputs.version }}
-          OTA_CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
-        run: |
-          scripts/mobile-ota/commit-edgeone-manifests.sh "$SNAPSHOT_DIR" \
-            "chore(ota): publish ${OTA_CHANNEL} manifest ${VERSION} for EdgeOne"
-
-      - name: Verify full downloads and resume on both origins
-        shell: bash
-        env:
-          OTA_BASE_URL: ${{ vars.YURI_OTA_BASE_URL }}
-          OTA_MIRROR_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
-          SNAPSHOT_DIR: ${{ steps.prepare.outputs.snapshot_dir }}
-        run: |
-          set -euo pipefail
-          test -n "$OTA_BASE_URL"
-          test -n "$OTA_MIRROR_URL"
-          node scripts/mobile-ota/verify-distribution.mjs --snapshot "$SNAPSHOT_DIR" --base "$OTA_BASE_URL"
-          node scripts/mobile-ota/verify-distribution.mjs --snapshot "$SNAPSHOT_DIR" --base "$OTA_MIRROR_URL" --require-local
-
-      - name: Verify client update detectability
-        env:
-          OTA_BASE_URL: ${{ env.OTA_BASE_URL }}
-          VERSION: ${{ needs.create-release.outputs.version }}
-          PLAN_MODE: ${{ needs.create-release.outputs.plan_mode }}
-          OTA_CHANNEL: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: |
-          set -euo pipefail
-          # Deploy is skipped when Vercel secrets are absent; nothing to verify then.
-          if [[ -z "${VERCEL_TOKEN}" ]]; then
-            echo "Skipping detectability verify; Vercel secrets are not configured."
-            exit 0
-          fi
-          node scripts/mobile-ota/verify-detectability.mjs \
-            --channel "$OTA_CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
-          if [[ "$OTA_CHANNEL" == "stable" ]]; then
-            BETA_VERSION="$(node --input-type=module -e '
-              import { readFileSync } from "node:fs";
-              import { selectOtaMajor } from "./deploy/update-service/lib/ota-manifest.js";
-              const catalog = JSON.parse(readFileSync(process.argv[1], "utf8"));
-              process.stdout.write(selectOtaMajor(catalog, Number(process.env.VERSION.split(".")[0])).activeBundle.releaseVersion);
-            ' "${{ steps.prepare.outputs.snapshot_dir }}/ota/channels/beta.json")"
-            node scripts/mobile-ota/verify-detectability.mjs --channel beta --version "$BETA_VERSION" --mode ota
-          fi
+          node scripts/mobile-ota/verify-distribution.mjs --snapshot "$SNAPSHOT_DIR" --base "$VERCEL_MIRROR_URL"
+          node scripts/mobile-ota/verify-detectability.mjs --base "$VERCEL_MIRROR_URL" \
+            --channel "$CHANNEL" --version "$VERSION" --mode "$PLAN_MODE"
 
   publish-relay-docker-manual:
     name: Publish only the Relay Docker image
@@ -1123,6 +1146,10 @@ jobs:
             `Yuri-${version}-win-x64.exe`,
             `Yuri-${version}-linux-x86_64.AppImage`,
             `Yuri-${version}-linux-arm64.AppImage`,
+            `yuri-${version}-linux-x64.tar.gz`,
+            `yuri-${version}-linux-x64.tar.gz.sha256`,
+            `yuri-${version}-linux-arm64.tar.gz`,
+            `yuri-${version}-linux-arm64.tar.gz.sha256`,
             'full.yml',
             'full-mac.yml',
             'full-linux.yml',
@@ -1176,7 +1203,7 @@ jobs:
             -F prerelease="$([[ "${IS_PRERELEASE}" == "true" ]] && echo true || echo false)" \
             --jq '{id, tag_name, draft, prerelease, asset_count: (.assets|length)}'
 
-      - name: Publish Vercel update manifest
+      - name: Publish stable update manifest
         if: ${{ needs.create-release.outputs.is_prerelease != 'true' }}
         env:
           VERSION: ${{ needs.create-release.outputs.version }}
@@ -1193,19 +1220,46 @@ jobs:
           git commit -m "chore: publish update manifest v${VERSION}"
           git push origin HEAD:main
 
+      - name: Publish stable version check to EdgeOne when OTA is skipped
+        if: ${{ needs.create-release.outputs.is_prerelease != 'true' && github.event_name == 'workflow_dispatch' && inputs.skip_ota }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
+          OTA_BASE_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          SNAPSHOT_DIR="$RUNNER_TEMP/update-service-edgeone"
+          node scripts/mobile-ota/trigger-edgeone-deploy.mjs --check
+          node scripts/mobile-ota/rollout.mjs --action snapshot --out "$SNAPSHOT_DIR"
+          scripts/mobile-ota/publish-bundle-release.sh "$SNAPSHOT_DIR"
+          scripts/mobile-ota/commit-edgeone-manifests.sh "$SNAPSHOT_DIR" "chore(ota): refresh EdgeOne for v${VERSION}"
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 10 "${OTA_BASE_URL%/}/update-manifest.json" |
+              node -e 'const manifest = JSON.parse(require("fs").readFileSync(0, "utf8")); process.exit(manifest.latestVersion === process.env.VERSION ? 0 : 1)'; then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::EdgeOne did not publish the stable update manifest."
+          exit 1
+
       - name: Install Bun for Vercel function bundling
-        if: ${{ needs.create-release.outputs.is_prerelease != 'true' }}
+        if: ${{ needs.create-release.outputs.is_prerelease != 'true' && vars.YURI_OTA_WRITE_VERCEL == 'true' }}
+        continue-on-error: true
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.14
 
       - name: Deploy update service to Vercel
-        if: ${{ needs.create-release.outputs.is_prerelease != 'true' }}
+        if: ${{ needs.create-release.outputs.is_prerelease != 'true' && vars.YURI_OTA_WRITE_VERCEL == 'true' }}
+        continue-on-error: true
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-          OTA_BASE_URL: ${{ vars.YURI_OTA_BASE_URL }}
+          OTA_BASE_URL: ${{ vars.YURI_OTA_MIRROR_URL }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [[ -z "${VERCEL_TOKEN}" || -z "${VERCEL_ORG_ID}" || -z "${VERCEL_PROJECT_ID}" ]]; then
@@ -1215,6 +1269,8 @@ jobs:
           # Project has no rootDirectory; deploy the update-service package directory.
           SNAPSHOT_DIR="$RUNNER_TEMP/update-service-ota"
           node scripts/mobile-ota/rollout.mjs --action snapshot --out "$SNAPSHOT_DIR"
+          # Bundles are served from the GitHub release store, never from Vercel.
+          scripts/mobile-ota/publish-bundle-release.sh "$SNAPSHOT_DIR"
 
           mkdir -p deploy/update-service/.vercel
           printf '%s\n' "{\"orgId\":\"${VERCEL_ORG_ID}\",\"projectId\":\"${VERCEL_PROJECT_ID}\"}" > deploy/update-service/.vercel/project.json
@@ -1227,8 +1283,8 @@ jobs:
             echo "Expected prebuilt static dir missing: $STATIC_DIR"
             exit 1
           fi
-          mkdir -p "$STATIC_DIR/ota"
-          cp -R "$SNAPSHOT_DIR/ota/." "$STATIC_DIR/ota/"
+          mkdir -p "$STATIC_DIR/ota/channels"
+          cp -R "$SNAPSHOT_DIR/ota/channels/." "$STATIC_DIR/ota/channels/"
           npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN" \
             --cwd deploy/update-service
           rm -rf deploy/update-service/.vercel

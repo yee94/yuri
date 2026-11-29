@@ -1,4 +1,7 @@
 import { registerFsRoutes } from '../fs/routes.js';
+import { registerRemoteConnectionsSkill } from '../gui-customization/remote-connections.js';
+import { registerProjectsSkill } from '../gui-customization/projects.js';
+import { createProjectSessionLifecycle } from '../gui-customization/projects-lifecycle.js';
 import { registerQuotaRoutes } from '../quota/routes.js';
 import { registerSmallModelRoutes } from '../small-model/routes.js';
 import { registerSessionMetadataRoutes } from '../session-metadata/routes.js';
@@ -8,6 +11,10 @@ import { makeOpenCodeV2Client } from './v2-client.js';
 import { releaseDeletedWorktreeLocation } from './location-release.js';
 import { registerMagicPromptRoutes } from '../magic-prompts/routes.js';
 import { registerSessionFoldersRoutes } from '../session-folders/routes.js';
+import { createSessionUnreadStore } from '../notifications/session-unread-store.js';
+import { createSessionUnreadRuntime } from '../notifications/session-unread-runtime.js';
+import { readSessionRecordViaClient } from '../session-metadata/opencode-session-record.js';
+import { projectSessionWithHostMetadata } from '../session-metadata/session-projection.js';
 import { registerPermissionAutoAcceptRoutes } from '../permission-auto-accept/runtime.js';
 import { registerQuestionAutoDelegateRoutes } from '../question-auto-delegate/routes.js';
 import { registerConfigEntityRoutes } from './config-entity-routes.js';
@@ -16,12 +23,15 @@ import { registerProjectIconRoutes } from './project-icon-routes.js';
 import { registerScheduledTaskRoutes } from '../scheduled-tasks/routes.js';
 import { registerScheduledTaskToolRoute } from '../scheduled-tasks/managed-tool-route.js';
 import { registerScheduledTaskSessionSkill } from '../scheduled-tasks/session-skill.js';
-import { registerCustomizationSessionSkill } from '../gui-customization/session-skill.js';
+import { registerCustomizationSessionSkill, createCustomizationSkillInstaller } from '../gui-customization/session-skill.js';
+import { readSharedServiceRegistration, resolveSharedServiceRegistrationPath } from './shared-service.js';
 import { registerConversationRoutes } from '../conversations/routes.js';
 import { registerHistoryImportRoutes } from '../history-import/routes.js';
 import { registerSessionTurnPageRoutes } from '../session-turn-pages/routes.js';
 import { registerAssistantRoutes } from '../assistants/routes.js';
 import { createProjectRegistry } from '../projects/registry.js';
+import { registerWorkspaceRoutes } from '../projects/routes.js';
+import { getWorkspacePaths } from '../projects/workspace.js';
 import { registerLlmRoutes } from '../llm/routes.js';
 import { registerMessageQueueRoutes } from '../message-queue/routes.js';
 import { getBrowserProviderHost } from '../browser-provider/host.js';
@@ -40,6 +50,7 @@ import {
   listPluginEntries,
   getPluginEntry,
   createPluginEntry,
+  ensureUserPluginEntries,
   updatePluginEntry,
   deletePluginEntry,
   listPluginDirFiles,
@@ -60,7 +71,8 @@ import { scanClawdHubPage } from '../skills-catalog/clawdhub/scan.js';
 import { installSkillsFromClawdHub } from '../skills-catalog/clawdhub/install.js';
 
 /** Fan-out an Yuri product SSE tip to every /api/yuri/events client. */
-export const createYuriEventBroadcaster = ({ getYuriEventClients, writeSseEvent }) => (event) => {
+export const createYuriEventBroadcaster = ({ getYuriEventClients, writeSseEvent, onEvent }) => (event) => {
+  onEvent?.(event);
   const clients = getYuriEventClients();
   for (const client of clients) {
     try {
@@ -90,6 +102,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
 
   let assistantRoutesRuntime = null;
   let historyImportRuntime = null;
+  let sessionUnreadRuntime = null;
 
   const registerRoutes = async (app, routeDependencies) => {
     const {
@@ -125,6 +138,8 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       getOpenCodeAuthHeaders,
       getIsExternalOpenCode = () => false,
       getIsSharedOpenCodeService = () => false,
+      remoteConnectionsAdapter = null,
+      getHostPort = () => null,
       forceResolvedOpenCodeBinary = null,
       upgradeOpenCodeCli = null,
       restartOpenCode = null,
@@ -152,6 +167,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       globalMessageStreamHub,
       getServerId,
       sessionIndexService,
+      publishSessionIndexChange = null,
       notifyContactTurnComplete,
       sessionMetadataStore = null,
       sessionArchiveService = null,
@@ -176,6 +192,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
     }
 
     registerOpenCodeRoutes(app, {
+      getRemoteProjectState: routeDependencies.getRemoteProjectState,
       crypto,
       clientReloadDelayMs,
       getOpenCodeResolutionSnapshot,
@@ -250,6 +267,25 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       getIsSharedOpenCodeService, waitForOpenCodeReady, getRuntimeContract,
       readSettingsFromDiskMigrated, sanitizeProjects, validateDirectoryPath,
       scheduledTaskRouter,
+      remoteConnectionsAdapter,
+    });
+    const hasAssistant = (assistantID) => assistantRoutesRuntime?.service?.hasAssistant(assistantID) ?? false;
+    // Contacts run on this Host, so they get the same staged helpers as admitted Sessions, bound to their own ID.
+    const customizationSkill = createCustomizationSkillInstaller({ yuriDataDir });
+    const resolveAssistantCustomizationSkill = async (assistantID) => {
+      const port = getHostPort();
+      if (!getIsSharedOpenCodeService() || !port) return null;
+      const registrationFile = resolveSharedServiceRegistrationPath();
+      const upstreamOrigin = new URL(buildOpenCodeUrl('/', '')).origin;
+      const registration = await readSharedServiceRegistration({ file: registrationFile });
+      if (!registration?.password || registration.origin !== upstreamOrigin
+        || getOpenCodeAuthHeaders().Authorization !== `Basic ${Buffer.from(`opencode:${registration.password}`).toString('base64')}`) return null;
+      const binding = { hostOrigin: `http://127.0.0.1:${port}`, upstreamOrigin, registrationFile };
+      return customizationSkill.resolve({ assistantID }, { projectBinding: binding, ...(remoteConnectionsAdapter ? { remoteBinding: binding } : {}) });
+    };
+    registerRemoteConnectionsSkill(app, {
+      express, adapter: remoteConnectionsAdapter, getIsSharedOpenCodeService, getOpenCodeAuthHeaders, hasAssistant,
+      createClient: () => makeOpenCodeV2Client({ baseUrl: buildOpenCodeUrl('/', ''), authHeaders: getOpenCodeAuthHeaders(), getRuntimeContract }),
     });
     registerCustomizationSessionSkill(app, {
       express, yuriDataDir, getIsSharedOpenCodeService, getIsExternalOpenCode, waitForOpenCodeReady,
@@ -283,14 +319,50 @@ export const createFeatureRoutesRuntime = (dependencies) => {
     });
 
     const assistantAllowedRoots = [];
-    const refreshAssistantAllowedRoots = async () => {
-      const settings = await readSettingsFromDiskMigrated();
-      assistantAllowedRoots.splice(0, assistantAllowedRoots.length, ...sanitizeProjects(settings?.projects ?? [])
-        .map((project) => project.path)
-        .filter((value) => typeof value === 'string'));
+    const updateAssistantAllowedRoots = (settings) => {
+      const roots = [];
+      const seen = new Set();
+      for (const project of sanitizeProjects(settings?.projects ?? [])) {
+        for (const root of [project.path, ...getWorkspacePaths(project)]) {
+          if (typeof root !== 'string' || !root || seen.has(root)) continue;
+          seen.add(root);
+          roots.push(root);
+        }
+      }
+      assistantAllowedRoots.splice(0, assistantAllowedRoots.length, ...roots);
     };
+    const refreshAssistantAllowedRoots = async () => updateAssistantAllowedRoots(await readSettingsFromDiskMigrated());
     await refreshAssistantAllowedRoots();
-    const projectRegistry = createProjectRegistry({ persistSettings, validateDirectoryPath });
+    const projectRegistry = createProjectRegistry({ persistSettings, validateDirectoryPath, yuriDataDir });
+    registerWorkspaceRoutes(app, {
+      express,
+      projectRegistry,
+      onProjectsMutated: (settings) => updateAssistantAllowedRoots(settings),
+    });
+    registerProjectsSkill(app, {
+      remoteHostGateway: routeDependencies.remoteHostGateway,
+      express, getIsSharedOpenCodeService, getOpenCodeAuthHeaders, hasAssistant,
+      createClient: () => makeOpenCodeV2Client({ baseUrl: buildOpenCodeUrl('/', ''), authHeaders: getOpenCodeAuthHeaders(), getRuntimeContract }),
+      registerProject: async (input) => {
+        const result = await projectRegistry.register(input);
+        updateAssistantAllowedRoots(result.settings);
+        return result;
+      },
+      updateProject: async (input) => {
+        const result = await projectRegistry.update(input);
+        updateAssistantAllowedRoots(result.settings);
+        return result;
+      },
+      readSettingsFromDiskStrict, sanitizeProjects,
+      removeProject: async (input) => {
+        const { settings } = await projectRegistry.remove(input);
+        updateAssistantAllowedRoots(settings);
+      },
+      sessionLifecycle: createProjectSessionLifecycle({
+        sessionIndexService, sessionArchiveService, sessionMetadataStore, publishSessionIndexChange,
+      }),
+      onImported: (session) => sessionIndexService?.upsert(session),
+    });
     historyImportRuntime = registerHistoryImportRoutes(app, {
       express, uiAuthController, dataDir: yuriDataDir,
       createClient: () => makeOpenCodeV2Client({ baseUrl: buildOpenCodeUrl('/', ''), authHeaders: getOpenCodeAuthHeaders(), getRuntimeContract }),
@@ -320,6 +392,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       onSystemSessionPersisted,
     });
     assistantRoutesRuntime = registerAssistantRoutes(app, {
+      remoteHostGateway: routeDependencies.remoteHostGateway,
       yuriDataDir,
       dbPath: path.join(yuriDataDir, 'assistants.sqlite'),
       buildOpenCodeUrl,
@@ -327,6 +400,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       getServerId,
       getAllowedRoots: () => assistantAllowedRoots,
       registerProject: registerAssistantProject,
+      resolveCustomizationSkill: resolveAssistantCustomizationSkill,
       listProjects: async () => {
         const settings = await readSettingsFromDiskMigrated();
         return sanitizeProjects(settings?.projects ?? [])
@@ -407,6 +481,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       listPluginEntries,
       getPluginEntry,
       createPluginEntry,
+      ensureUserPluginEntries,
       updatePluginEntry,
       deletePluginEntry,
       listPluginDirFiles,
@@ -481,7 +556,26 @@ export const createFeatureRoutesRuntime = (dependencies) => {
     const broadcastYuriEvent = createYuriEventBroadcaster({
       getYuriEventClients,
       writeSseEvent,
+      onEvent: (event) => {
+        if (/^yuri:session-(unread|order|folders)-changed$/.test(event?.type || '')) broadcastGlobalUiEvent?.(event);
+      },
     });
+    sessionUnreadRuntime = createSessionUnreadRuntime({
+      store: createSessionUnreadStore({
+        dbPath: path.join(yuriDataDir, 'session-unread.sqlite'),
+        onChanged: revision => broadcastYuriEvent({
+          type: 'yuri:session-unread-changed', properties: { revision, occurredAt: Date.now() },
+        }),
+      }),
+      hub: globalMessageStreamHub,
+      loadSession: async (sessionID) => {
+        const client = makeOpenCodeV2Client({ baseUrl: buildOpenCodeUrl('/', ''), authHeaders: getOpenCodeAuthHeaders() });
+        const session = await readSessionRecordViaClient(client, { sessionID, requestOptions: { signal: AbortSignal.timeout(10000) } });
+        if (!session) return null;
+        return sessionMetadataStore ? projectSessionWithHostMetadata(session, await sessionMetadataStore.get(sessionID)) : session;
+      },
+    });
+    sessionUnreadRuntime.registerRoutes(app);
     app.on('yuri:speech-settings-changed', () => {
       broadcastYuriEvent({ type: 'yuri:speech-settings-changed', properties: { occurredAt: Date.now() } });
     });
@@ -525,6 +619,22 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       yuriDataDir,
       broadcastYuriEvent,
     });
+    const resolveWorkspaceRoots = async (baseDirectory) => {
+      if (typeof baseDirectory !== 'string' || !baseDirectory.trim()) return [];
+      const normalizedBase = normalizeDirectoryPath(baseDirectory).replace(/\\/g, '/').replace(/\/+$/, '');
+      const settings = await readSettingsFromDiskMigrated();
+      const projects = sanitizeProjects(settings?.projects ?? []) || [];
+      const roots = new Set();
+      const normalize = (value) => (typeof value === 'string' ? normalizeDirectoryPath(value).replace(/\\/g, '/').replace(/\/+$/, '') : '');
+      for (const project of projects) {
+        const members = getWorkspacePaths(project);
+        const candidates = [project.path, ...members].map(normalize).filter(Boolean);
+        if (candidates.some((entry) => entry === normalizedBase || normalizedBase.startsWith(`${entry}/`))) {
+          for (const member of members) roots.add(member);
+        }
+      }
+      return Array.from(roots);
+    };
     registerFsRoutes(app, {
       os,
       path,
@@ -533,6 +643,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       crypto,
       normalizeDirectoryPath,
       resolveProjectDirectory,
+      resolveWorkspaceRoots,
       buildAugmentedPath,
       resolveGitBinaryForSpawn,
       yuriUserConfigRoot,
@@ -549,6 +660,6 @@ export const createFeatureRoutesRuntime = (dependencies) => {
 
   return {
     registerRoutes,
-    close: async () => { await historyImportRuntime?.close(); await assistantRoutesRuntime?.close(); },
+    close: async () => { await sessionUnreadRuntime?.close(); await historyImportRuntime?.close(); await assistantRoutesRuntime?.close(); },
   };
 };

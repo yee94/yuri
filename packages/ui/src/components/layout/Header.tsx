@@ -1,4 +1,12 @@
 import React, { useEffect } from 'react';
+import { skipToken, useQuery, type UseQueryOptions } from '@tanstack/react-query';
+import { useHostRuntime } from '@/contexts/HostRuntimeProvider';
+import type { HostRuntimeRegistry, HostRuntimeEntry } from '@/lib/remote-projects/registry';
+import { queryClient } from '@/lib/queryRuntime';
+import { providerCatalogQueryOptions } from '@/queries/configCatalogQueries';
+import { useSelectionStore } from '@/sync/selection-store';
+import { buildSessionContextUsage, scanContextTokenBaseline } from '@/sync/context-token-baseline';
+import { getTranscriptRepository, transcriptScope, subscribeTranscriptRepositoryBinding, getTranscriptRepositoryBindingRevision } from '@/sync/transcript-repository-runtime';
 import { GuiPluginTitlebarItems } from '@/components/gui-plugins/GuiPluginTitlebarItems';
 import { useEvent, useResizeObserver } from '@reactuses/core';
 import {
@@ -38,11 +46,12 @@ import { useDeviceInfo, useTabletStandalonePwaRuntime } from '@/lib/device';
 import { cn, hasModifier } from '@/lib/utils';
 import { McpDropdownContent } from '@/components/mcp/McpDropdown';
 import { McpIcon } from '@/components/icons/McpIcon';
-import { ProviderLogo } from '@/components/ui/ProviderLogo';
-import { formatQuotaValueLabel, formatQuotaResetLabel, formatWindowLabel, quotaProviders, calculatePace, calculateExpectedUsagePercent } from '@/lib/quota';
+import { formatQuotaValueLabel, formatWindowLabel, quotaProviders, calculatePace, calculateExpectedUsagePercent, isUnlimitedOnly } from '@/lib/quota';
 import { UsageProgressBar } from '@/components/sections/usage/UsageProgressBar';
+import { UsageRingGrid } from '@/components/sections/usage/UsageRingGrid';
+import { SortableUsageItem, SortableUsageList, UsageProviderLogo } from '@/components/sections/usage/SortableUsageCards';
 import { PaceIndicator } from '@/components/sections/usage/PaceIndicator';
-import { accountHeadingAt, tagWindowsWithAccount } from '@/lib/quota/accountGroups';
+import { tagWindowsWithAccount } from '@/lib/quota/accountGroups';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { formatTimeForPreference } from '@/lib/timeFormat';
 import { eventMatchesShortcut, formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
@@ -64,11 +73,18 @@ import type { GitHubAuthStatus } from '@/lib/api/types';
 import type { SessionContextUsage } from '@/stores/types/sessionTypes';
 import { DesktopHostSwitcherDialog } from '@/components/desktop/DesktopHostSwitcher';
 import { DesktopCurrentHostButton } from '@/components/desktop/DesktopCurrentHostButton';
+import { RemoteHostErrorIndicator } from '@/components/session/RemoteHostErrorIndicator';
 import { OpenInAppButton } from '@/components/desktop/OpenInAppButton';
 import { ProjectActionsButton } from '@/components/layout/ProjectActionsButton';
 import { resolveServicesPanelIntent } from '@/components/layout/servicesPanelIntent';
 import { SessionSwitcherDropdown } from '@/components/session/SessionSwitcherDropdown';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { locationKey } from '@/lib/remote-projects/location';
+import type { RemoteHostSummaries } from '@/queries/remoteProjectQueries';
+import type { SessionInfo } from '@/lib/opencode/v2-types';
+import { resolveRemoteProjectOwner } from '@/lib/remote-projects/summaries';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
+import { useRemoteProjectRuntime, useRemoteHostSummaries } from '@/queries/remoteProjectQueries';
 import { canUseElectronDesktopIPC, getElectronPlatform, invokeDesktop, isDesktopLocalOriginActive, isDesktopShell, isVSCodeRuntime, startDesktopWindowDrag } from '@/lib/desktop';
 import { desktopHostsGet, getDesktopHostApiUrl, locationMatchesHost, redactSensitiveUrl } from '@/lib/desktopHosts';
 import { Icon } from "@/components/icon/Icon";
@@ -436,12 +452,13 @@ const DesktopServicesMenu = React.memo(function DesktopServicesMenu({
             {/* One elevated card per provider (same card language as the mobile
                 usage popover) instead of a flat run of divider-separated rows. */}
             <div className="space-y-2 px-3 py-2.5">
+              <SortableUsageList ids={rateLimitGroups.map((group) => group.providerId)}>
               {rateLimitGroups.map((group) => {
                 const providerExpandedFamilies = expandedFamilies[group.providerId] ?? [];
                 return (
-                  <div key={group.providerId} className="min-w-0 rounded-xl bg-[var(--surface-muted)] p-3">
+                  <SortableUsageItem key={group.providerId} id={group.providerId} className="min-w-0 rounded-xl bg-[var(--surface-muted)] p-3">
                     <div className="flex items-center gap-2 pb-2">
-                      <ProviderLogo providerId={group.providerId} className="h-4 w-4" />
+                      <UsageProviderLogo providerId={group.providerId} name={group.providerName} className="h-4 w-4" />
                       <span className="typography-ui-label font-medium text-foreground">{group.providerName}</span>
                     </div>
                     {group.entries.length === 0 && (!group.modelFamilies || group.modelFamilies.length === 0) ? (
@@ -450,47 +467,17 @@ const DesktopServicesMenu = React.memo(function DesktopServicesMenu({
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {group.entries.map(([label, window], index) => {
-                          const accountHeading = accountHeadingAt(group.entries, index);
-                          const displayPercent = quotaDisplayMode === 'remaining' ? window.remainingPercent : window.usedPercent;
-                          const paceInfo = window.disablePace ? null : calculatePace(window.usedPercent, window.resetAt, window.windowSeconds, label);
-                          const expectedMarker = paceInfo?.dailyAllocationPercent != null
-                            ? (quotaDisplayMode === 'remaining'
-                                ? 100 - calculateExpectedUsagePercent(paceInfo.elapsedRatio)
-                                : calculateExpectedUsagePercent(paceInfo.elapsedRatio))
-                            : null;
-                          const metricLabel = formatQuotaValueLabel(window.valueLabel, displayPercent);
-                          const resetLabel = formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, timeFormatPreference);
-                          return (
-                            <React.Fragment key={`${group.providerId}-${label}`}>
-                            {accountHeading ? (
-                              <div className={cn('typography-micro font-medium uppercase tracking-wide text-muted-foreground', index > 0 && 'mt-5 border-t border-[var(--surface-subtle)] pt-3')}>{accountHeading}</div>
-                            ) : null}
-                            <div className="flex flex-col gap-1.5">
-                              <div className="flex min-w-0 items-center justify-between gap-3">
-                                <div className="min-w-0 flex flex-1 flex-col gap-0.5">
-                                  <span className="typography-ui-label text-foreground break-words">{formatWindowLabel(window.label ?? label)}</span>
-                                  {resetLabel ? (
-                                    <span className="typography-micro text-muted-foreground">
-                                      {resetLabel}
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <span className="shrink-0 whitespace-nowrap typography-ui-label tabular-nums text-foreground">
-                                  {metricLabel === '-' ? '' : metricLabel}
-                                </span>
-                              </div>
-                              <UsageProgressBar
-                                percent={displayPercent}
-                                tonePercent={window.usedPercent}
-                                className="h-1.5"
-                                expectedMarkerPercent={expectedMarker}
-                              />
-                              {paceInfo && showPredValues ? <PaceIndicator paceInfo={paceInfo} compact /> : null}
-                            </div>
-                            </React.Fragment>
-                          );
-                        })}
+                        <UsageRingGrid
+                          items={group.entries.map(([label, window]) => ({
+                            key: `${group.providerId}-${label}`,
+                            label: formatWindowLabel(window.label ?? label),
+                            window,
+                            paceKey: label,
+                          }))}
+                          displayMode={quotaDisplayMode}
+                          timeFormatPreference={timeFormatPreference}
+                          showPace={showPredValues}
+                        />
                         {group.modelFamilies && group.modelFamilies.length > 0 ? (
                           <div className="space-y-0.5">
                             {group.modelFamilies.map((family) => {
@@ -544,9 +531,10 @@ const DesktopServicesMenu = React.memo(function DesktopServicesMenu({
                         ) : null}
                       </div>
                     )}
-                  </div>
+                  </SortableUsageItem>
                 );
               })}
+              </SortableUsageList>
             </div>
           </div>
         ) : null}
@@ -643,11 +631,86 @@ interface HeaderProps {
   rightDrawerOpen?: boolean;
 }
 
-export const Header: React.FC<HeaderProps> = ({
+export const Header: React.FC<HeaderProps> = (props) => {
+  const hostId = useProjectsStore((state) => state.projects.find((project) => project.id === state.activeProjectId)?.hostId);
+  return hostId ? <RemoteHeader {...props} hostId={hostId} /> : <HeaderContent {...props} />;
+};
+
+const RemoteHeader: React.FC<HeaderProps & { hostId: string }> = ({ hostId, ...props }) => {
+  const host = useHostRuntime();
+  const runtime = useRemoteProjectRuntime(true);
+  const summaries = useRemoteHostSummaries(runtime.registry, hostId);
+  const hostName = runtime.catalog?.hosts.find((host) => host.id === hostId)?.name ?? hostId;
+  return <HeaderContent {...props} remoteSummaries={summaries.data} remoteHostName={hostName} remoteRegistry={host?.registry ?? runtime.registry} />;
+};
+
+const RemoteHeaderSessionTitle = React.memo(({ entry, sessionId, fallback }: { entry: HostRuntimeEntry; sessionId: string; fallback: string }) => {
+  const options = React.useMemo<UseQueryOptions<SessionInfo, Error, string | null>>(() => ({
+    queryKey: [...entry.queryScope, 'chat', sessionId, 'session'],
+    queryFn: skipToken,
+    enabled: false,
+    staleTime: Infinity,
+    gcTime: Infinity,
+    select: (session: SessionInfo) => session.id === sessionId ? session.title?.trim() || null : null,
+  }), [entry, sessionId]);
+  const title = useQuery(options, queryClient).data;
+  return <>{title ?? fallback}</>;
+});
+
+/** Observe the already-demanded transcript; usage never creates a second content lease. */
+const RemoteHeaderContextUsage = React.memo(({ entry, sessionId, onClick, pressed }: { entry: HostRuntimeEntry; sessionId: string; onClick: () => void; pressed: boolean }) => {
+  const location = entry.location;
+  const revision = React.useSyncExternalStore(subscribeTranscriptRepositoryBinding, getTranscriptRepositoryBindingRevision, getTranscriptRepositoryBindingRevision);
+  const binding = React.useMemo(() => {
+    const bound = getTranscriptRepository(location);
+    return { revision, repository: bound, scope: bound ? transcriptScope(location, sessionId) : null };
+  }, [location, sessionId, revision]);
+  const { repository, scope } = binding;
+  const subscribe = React.useMemo(() => (notify: () => void) => repository && scope ? repository.subscribe(scope, notify) : () => {}, [repository, scope]);
+  const read = React.useMemo(() => () => repository && scope ? repository.getTranscript(scope) : null, [repository, scope]);
+  const transcript = React.useSyncExternalStore(subscribe, read, read);
+  const providerOptions = React.useMemo(() => ({ ...providerCatalogQueryOptions(location.directory, getRuntimeTransportIdentity(), entry), staleTime: Infinity, gcTime: Infinity }), [entry, location.directory]);
+  const selection = useSelectionStore((state) => state.getSessionModelSelection(sessionId, location));
+  const baseline = React.useMemo(() => {
+    if (!transcript) return null;
+    for (let index = transcript.messageOrder.length - 1; index >= 0; index--) {
+      const message = transcript.messagesByID[transcript.messageOrder[index]];
+      if (!message) continue;
+      const result = scanContextTokenBaseline([message], (id) => transcript.partsByMessageID[id]);
+      if (result) return result;
+    }
+    return null;
+  }, [transcript]);
+  const info = baseline && 'messageId' in baseline && transcript ? transcript.messagesByID[baseline.messageId] as { providerID?: string; modelID?: string } : undefined;
+  const providerID = selection?.providerId ?? info?.providerID;
+  const modelID = selection?.modelId ?? info?.modelID;
+  const providers = useQuery({ ...providerOptions, enabled: Boolean(baseline && 'messageId' in baseline && providerID && modelID) }, queryClient);
+  const model = providers.data?.providers.find((provider) => provider.id === providerID)?.models[modelID ?? ''];
+  const usage = buildSessionContextUsage(baseline, model?.limit?.context ?? 0, model?.limit?.output ?? 0);
+  const contextLimit = usage?.contextLimit ?? 0;
+  const totalTokens = usage?.totalTokens ?? 0;
+  return <ContextUsageDisplay
+    pending={!usage || usage.pending || contextLimit <= 0}
+    totalTokens={totalTokens}
+    percentage={contextLimit > 0 ? Math.min(999, totalTokens / contextLimit * 100) : 0}
+    colorPercentage={usage?.percentage}
+    contextLimit={contextLimit}
+    outputLimit={usage?.outputLimit ?? 0}
+    size="compact"
+    appearance="subtle"
+    onClick={onClick}
+    pressed={pressed}
+  />;
+});
+
+const HeaderContent: React.FC<HeaderProps & { remoteSummaries?: RemoteHostSummaries; remoteHostName?: string; remoteRegistry?: HostRuntimeRegistry }> = ({
   onToggleLeftDrawer,
   onToggleRightDrawer,
   leftDrawerOpen,
   rightDrawerOpen,
+  remoteSummaries,
+  remoteHostName,
+  remoteRegistry,
 }) => {
   const { t } = useI18n();
   const setSessionSwitcherOpen = useUIStore((state) => state.setSessionSwitcherOpen);
@@ -666,16 +729,33 @@ export const Header: React.FC<HeaderProps> = ({
   const getCurrentModel = useConfigStore((state) => state.getCurrentModel);
   const runtimeApis = useRuntimeAPIs();
 
-  const isNewSessionDraftOpen = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const currentSessionMessagesResolved = useSessionMessagesResolved(currentSessionId ?? '');
-  const currentSession = useCurrentSessionEntity(currentSessionId);
+  const localDraftOpen = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
+  const localSessionId = useSessionUIStore((state) => state.currentSessionId);
   const activeProject = useProjectsStore((state) => {
     if (!state.activeProjectId) {
       return null;
     }
     return state.projects.find((project) => project.id === state.activeProjectId) ?? null;
   });
+  const isRemoteProject = !!activeProject?.hostId;
+  const remoteSelection = useSessionNavigationStore((state) => state.remoteSession);
+  const remoteSession = activeProject?.hostId && remoteSelection?.projectId === activeProject.id && remoteSelection.location.hostId === activeProject.hostId
+    && (!activeProject.hubId || remoteSelection.location.hubId === activeProject.hubId) ? remoteSelection : null;
+  const currentSessionId = isRemoteProject ? remoteSession?.sessionId ?? null : localSessionId;
+  const isNewSessionDraftOpen = isRemoteProject ? !remoteSession?.sessionId : localDraftOpen;
+  const currentSessionMessagesResolved = useSessionMessagesResolved(isRemoteProject ? '' : currentSessionId ?? '');
+  const localSession = useCurrentSessionEntity(isRemoteProject ? null : currentSessionId);
+  const projects = useProjectsStore((state) => state.projects);
+  const currentSession = React.useMemo(() => {
+    if (!isRemoteProject) return localSession;
+    const directory = remoteSession?.location.directory ?? activeProject?.path;
+    const hubId = activeProject?.hubId ?? remoteRegistry?.hubId;
+    const hostId = activeProject?.hostId;
+    // The selection already names this project; a workspace's ID claims directories it shares with a single project.
+    const workspaceId = activeProject && 'remoteProjectId' in activeProject && activeProject.paths ? String(activeProject.remoteProjectId) : null;
+    if (!directory || !hubId || !hostId || resolveRemoteProjectOwner(projects, hubId, hostId, directory, remoteSummaries?.worktrees, workspaceId)?.id !== activeProject?.id) return undefined;
+    return remoteSummaries?.directories.find((item) => item.directory === directory)?.sessions.find((session) => session.id === currentSessionId && session.directory === directory);
+  }, [isRemoteProject, localSession, remoteSession?.location.directory, activeProject, remoteRegistry?.hubId, projects, remoteSummaries, currentSessionId]);
   const activeProjectLabel = React.useMemo(() => {
     if (!activeProject) {
       return null;
@@ -691,6 +771,7 @@ export const Header: React.FC<HeaderProps> = ({
   const quotaDisplayMode = useQuotaStore((state) => state.displayMode);
   const showPredValues = useQuotaStore((state) => state.showPredValues);
   const dropdownProviderIds = useQuotaStore((state) => state.dropdownProviderIds);
+  const providerOrder = useQuotaStore((state) => state.providerOrder);
   const loadQuotaSettings = useQuotaStore((state) => state.loadSettings);
   const setQuotaDisplayMode = useQuotaStore((state) => state.setDisplayMode);
 
@@ -759,7 +840,7 @@ export const Header: React.FC<HeaderProps> = ({
     : null;
   const contextLimit = (limit && typeof limit.context === 'number' ? limit.context : 0);
   const outputLimit = (limit && typeof limit.output === 'number' ? limit.output : 0);
-  const measuredContextUsage = useSessionContextUsage(currentSessionId ?? '', contextLimit, outputLimit);
+  const measuredContextUsage = useSessionContextUsage(isRemoteProject ? '' : currentSessionId ?? '', contextLimit, outputLimit);
   const contextUsage = isNewSessionDraftOpen ? null : measuredContextUsage;
   const [stableDesktopContextUsage, setStableDesktopContextUsage] = React.useState<SessionContextUsage | null>(null);
   const isContextUsageResolvedForSession = !currentSessionId || currentSessionMessagesResolved;
@@ -801,7 +882,7 @@ export const Header: React.FC<HeaderProps> = ({
   }, [desktopServicesTab, isDesktopApp]);
 
   const isVSCode = React.useMemo(() => isVSCodeRuntime(), []);
-  const showDesktopHeaderContextUsage = !isVSCode
+  const showDesktopHeaderContextUsage = !isRemoteProject && !isVSCode
     && activeMainTab === 'chat'
     && !!stableDesktopContextUsage;
   const desktopHeaderDisplayPercentage = stableDesktopContextUsage && stableDesktopContextUsage.contextLimit > 0
@@ -856,7 +937,7 @@ export const Header: React.FC<HeaderProps> = ({
   const rateLimitGroups = React.useMemo(() => {
     const groups: RateLimitGroup[] = [];
 
-    for (const provider of quotaProviders(quotaResults)) {
+    for (const provider of quotaProviders(quotaResults, providerOrder)) {
       if (!dropdownProviderIds.includes(provider.id)) {
         continue;
       }
@@ -941,13 +1022,17 @@ export const Header: React.FC<HeaderProps> = ({
         }
       }
 
-      if (entries.length > 0 || (group.modelFamilies && group.modelFamilies.length > 0) || group.error) {
+      const hasFamilies = Boolean(group.modelFamilies && group.modelFamilies.length > 0);
+      if (!group.error && !hasFamilies && isUnlimitedOnly(entries.map(([, window]) => window))) {
+        continue;
+      }
+      if (entries.length > 0 || hasFamilies || group.error) {
         groups.push(group);
       }
     }
 
     return groups;
-  }, [dropdownProviderIds, quotaResults, selectedModels, t]);
+  }, [dropdownProviderIds, providerOrder, quotaResults, selectedModels, t]);
   const hasRateLimits = rateLimitGroups.length > 0;
   React.useEffect(() => {
     void loadQuotaSettings();
@@ -971,7 +1056,7 @@ export const Header: React.FC<HeaderProps> = ({
   }, [fetchAllQuotas, isUsageRefreshSpinning]);
 
   const worktreePath = useSessionUIStore((state) => {
-    if (!currentSessionId) return '';
+    if (isRemoteProject || !currentSessionId) return '';
     return state.worktreeMetadata.get(currentSessionId)?.path ?? '';
   });
 
@@ -992,15 +1077,17 @@ export const Header: React.FC<HeaderProps> = ({
   });
 
   const openDirectory = React.useMemo(() => {
-    return worktreeDirectory || sessionDirectory || draftDirectory;
-  }, [draftDirectory, sessionDirectory, worktreeDirectory]);
+    return isRemoteProject ? remoteSession?.location.directory ?? activeProject?.path ?? '' : worktreeDirectory || sessionDirectory || draftDirectory;
+  }, [isRemoteProject, remoteSession?.location.directory, activeProject?.path, draftDirectory, sessionDirectory, worktreeDirectory]);
 
   // Same directory ContextPanel reads — keeps open/close keyed to the visible panel.
   const effectiveDirectory = useEffectiveDirectory();
+  const effectiveLocationKey = remoteSession ? locationKey(remoteSession.location) : activeProject?.hostId && activeProject.hubId
+    ? locationKey({ hubId: activeProject.hubId, hostId: activeProject.hostId, directory: effectiveDirectory ?? activeProject.path }) : '';
 
   const contextActionDirectory = React.useMemo(() => {
-    return normalize(effectiveDirectory || openDirectory || activeProject?.path || '');
-  }, [activeProject?.path, effectiveDirectory, openDirectory]);
+    return isRemoteProject ? effectiveLocationKey : normalize(effectiveDirectory || openDirectory || activeProject?.path || '');
+  }, [isRemoteProject, effectiveLocationKey, activeProject?.path, effectiveDirectory, openDirectory]);
   const currentContextPanel = useUIStore((state) => getContextPanelState(state, contextActionDirectory));
   const isPreviewPanelOpen = Boolean(currentContextPanel?.isOpen);
   const handleTogglePreviewPanel = useEvent(() => toggleContextPanel(contextActionDirectory));
@@ -1014,18 +1101,18 @@ export const Header: React.FC<HeaderProps> = ({
   }, [activeProjectLabel, currentSession?.title, currentSessionId]);
 
   const actionDirectory = React.useMemo(() => {
-    return normalize(openDirectory || activeProject?.path || '');
-  }, [activeProject?.path, openDirectory]);
+    return isRemoteProject ? openDirectory : normalize(openDirectory || activeProject?.path || '');
+  }, [isRemoteProject, activeProject?.path, openDirectory]);
 
   const activeProjectRef = React.useMemo(() => {
     if (!activeProject) {
       return null;
     }
-    return { id: activeProject.id, path: activeProject.path };
+    return { id: activeProject.id, path: activeProject.path, hostId: activeProject.hostId, hubId: activeProject.hubId };
   }, [activeProject]);
 
   const lastProjectActionsContextRef = React.useRef<{
-    projectRef: { id: string; path: string };
+    projectRef: { id: string; path: string; hostId?: string; hubId?: string };
     directory: string;
   } | null>(null);
 
@@ -1106,6 +1193,7 @@ export const Header: React.FC<HeaderProps> = ({
   }, [blurActiveElement, isMobile, isSessionSwitcherOpen, setSessionSwitcherOpen, toggleSidebar]);
 
   const handleOpenDraftMiniChat = React.useCallback(() => {
+    if (isRemoteProject) return;
     void invokeDesktop('desktop_open_draft_mini_chat_window', {
       directory: normalize(openDirectory || activeProject?.path || ''),
       projectId: activeProject?.id ?? null,
@@ -1114,9 +1202,10 @@ export const Header: React.FC<HeaderProps> = ({
     }).catch((error) => {
       console.warn('[header] failed to open draft mini chat window', error);
     });
-  }, [activeProject?.id, activeProject?.path, openDirectory]);
+  }, [isRemoteProject, activeProject?.id, activeProject?.path, openDirectory]);
 
   const handleOpenCurrentMiniChat = React.useCallback(() => {
+    if (isRemoteProject) return;
     if (isNewSessionDraftOpen) {
       handleOpenDraftMiniChat();
       return;
@@ -1133,7 +1222,7 @@ export const Header: React.FC<HeaderProps> = ({
     }).catch((error) => {
       console.warn('[header] failed to open session mini chat window', error);
     });
-  }, [activeProject?.path, currentSessionId, handleOpenDraftMiniChat, isNewSessionDraftOpen, openDirectory]);
+  }, [isRemoteProject, activeProject?.path, currentSessionId, handleOpenDraftMiniChat, isNewSessionDraftOpen, openDirectory]);
 
   const handleOpenContextPanel = React.useCallback(() => {
     const directory = contextActionDirectory;
@@ -1543,7 +1632,7 @@ export const Header: React.FC<HeaderProps> = ({
     return <React.Fragment key={tab.id}>{tabButton}</React.Fragment>;
   };
 
-  const showMiniChatHeaderAction = hasElectronDesktopIPC && (isNewSessionDraftOpen || Boolean(currentSessionId));
+  const showMiniChatHeaderAction = !isRemoteProject && hasElectronDesktopIPC && (isNewSessionDraftOpen || Boolean(currentSessionId));
 
   // Run after the overflow menu closes so panel/dock updates aren't lost mid-dismiss.
   const runSessionMenuAction = React.useCallback((action: () => void) => {
@@ -1624,6 +1713,7 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Icon name="global" className="h-3.5 w-3.5" />
             <span className="flex-1">{t('contextPanel.browser.open')}</span>
+            <span className="typography-micro text-muted-foreground">{shortcutLabel('open_browser_panel')}</span>
             {isContextBrowserActive ? (
               <Icon name="check" className="h-3.5 w-3.5 text-foreground" />
             ) : null}
@@ -1661,10 +1751,10 @@ export const Header: React.FC<HeaderProps> = ({
 
   const desktopSidebarActions = (
     <>
-      {!isMobile && !isVSCode && activeMainTab === 'chat' ? (
+      {!isMobile && !isVSCode && activeMainTab === 'chat' && (!isRemoteProject || remoteSession?.sessionId) ? (
         <WorkStatusToggle />
       ) : null}
-      <OpenInAppButton directory={actionDirectory} />
+      {!isRemoteProject ? <OpenInAppButton directory={actionDirectory} /> : null}
       {isDesktopApp && <DesktopCurrentHostButton open={isDesktopServicesOpen && desktopServicesTab === 'instance'} onClick={() => applyServicesPanelOpen('instance')} />}
       <HeaderIconActionButton
         title={t('header.actions.rightSidebarWithShortcut', { shortcut: shortcutLabel('toggle_right_sidebar') })}
@@ -1718,7 +1808,7 @@ export const Header: React.FC<HeaderProps> = ({
           via padding (see headerStyle) when the sidebar is collapsed. */}
       <div className="flex min-w-0 flex-1 items-center">
         <div className="app-region-no-drag mr-3 flex min-w-0 items-center gap-0.5">
-          <SessionSwitcherDropdown>
+          <SessionSwitcherDropdown scopeProjectId={isRemoteProject ? activeProject?.id : null}>
             <button
               type="button"
               aria-label={t('sessions.switcher.openAria')}
@@ -1726,10 +1816,17 @@ export const Header: React.FC<HeaderProps> = ({
               className="inline-flex h-8 min-w-0 max-w-full items-center rounded-md px-2.5 text-left transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:bg-interactive-hover focus-visible:ring-2 focus-visible:ring-primary"
             >
               <span className="truncate typography-ui-label text-[14px] font-normal leading-tight text-foreground">
-                {isNewSessionDraftOpen ? t('sessions.switcher.draftTitle') : currentSessionTitle}
+                {isNewSessionDraftOpen ? t('sessions.switcher.draftTitle') : isRemoteProject && remoteRegistry && remoteSession?.sessionId
+                  ? <RemoteHeaderSessionTitle key={locationKey(remoteSession.location)} entry={remoteRegistry.resolve(remoteSession.location)} sessionId={remoteSession.sessionId} fallback={currentSessionTitle} />
+                  : currentSessionTitle}
               </span>
             </button>
           </SessionSwitcherDropdown>
+          {isRemoteProject ? <span data-remote-header-host={activeProject?.hostId} className="inline-flex min-w-0 max-w-36 items-center gap-1 typography-meta text-muted-foreground" title={remoteHostName}>
+            <Icon name="computer" className="size-3 shrink-0" />
+            <span className="truncate">{remoteHostName}</span>
+            {remoteRegistry && activeProject?.hostId ? <RemoteHostErrorIndicator registry={remoteRegistry} hostId={activeProject.hostId} /> : null}
+          </span> : null}
         </div>
 
         {tabs.length > 0 && (
@@ -1742,6 +1839,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         <div className="flex shrink-0 items-center gap-1">
           {sessionOverflowMenu}
+          {isRemoteProject && !isVSCode && activeMainTab === 'chat' && remoteRegistry && remoteSession?.sessionId ? <RemoteHeaderContextUsage key={locationKey(remoteSession.location)} entry={remoteRegistry.resolve(remoteSession.location)} sessionId={remoteSession.sessionId} onClick={handleOpenContextPanel} pressed={isContextPanelActive} /> : null}
           {showDesktopHeaderContextUsage && stableDesktopContextUsage ? (
             <ContextUsageDisplay
               pending={stableDesktopContextUsage.pending}
@@ -1806,6 +1904,10 @@ export const Header: React.FC<HeaderProps> = ({
 
       {(!isSessionSwitcherOpen || Boolean(onToggleLeftDrawer)) && (
         <>
+          {isRemoteProject ? <span data-remote-header-host={activeProject?.hostId} className="inline-flex max-w-28 shrink-0 items-center gap-1 typography-meta text-muted-foreground" title={remoteHostName}>
+            <span className="truncate">{remoteHostName}</span>
+            {remoteRegistry && activeProject?.hostId ? <RemoteHostErrorIndicator registry={remoteRegistry} hostId={activeProject.hostId} /> : null}
+          </span> : null}
           <div className="app-region-no-drag flex min-w-0 flex-1 items-center">
             <div className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-hidden touch-pan-x overscroll-x-contain">
               <div className="flex w-max items-center gap-1 pr-1">
@@ -2023,15 +2125,16 @@ export const Header: React.FC<HeaderProps> = ({
 
                       {/* Mobile provider groups */}
                       <div className="py-1">
+                        <SortableUsageList ids={rateLimitGroups.map((group) => group.providerId)}>
                         {rateLimitGroups.map((group, index) => (
-                          <React.Fragment key={group.providerId}>
+                          <SortableUsageItem key={group.providerId} id={group.providerId}>
                             {index > 0 ? (
                               <div className="mx-4 my-1 border-t border-[var(--interactive-border)]" />
                             ) : null}
 
                             {/* Provider header */}
                             <div className="flex items-center gap-2 px-4 py-2">
-                              <ProviderLogo providerId={group.providerId} className="h-4 w-4" />
+                              <UsageProviderLogo providerId={group.providerId} name={group.providerName} className="h-4 w-4" />
                               <span className="typography-ui-label font-medium text-foreground">{group.providerName}</span>
                             </div>
 
@@ -2044,51 +2147,18 @@ export const Header: React.FC<HeaderProps> = ({
                             ) : (
                               <div className="space-y-3 px-4 pb-2">
                                 {/* Window-level entries */}
-                                {group.entries.map(([label, window], index) => {
-                                  const accountHeading = accountHeadingAt(group.entries, index);
-                                  const displayPercent = quotaDisplayMode === 'remaining'
-                                    ? window.remainingPercent
-                                    : window.usedPercent;
-                                  const paceInfo = window.disablePace ? null : calculatePace(window.usedPercent, window.resetAt, window.windowSeconds, label);
-                                  const expectedMarker = paceInfo?.dailyAllocationPercent != null
-                                    ? (quotaDisplayMode === 'remaining'
-                                        ? 100 - calculateExpectedUsagePercent(paceInfo.elapsedRatio)
-                                        : calculateExpectedUsagePercent(paceInfo.elapsedRatio))
-                                    : null;
-                                  const metricLabel = formatQuotaValueLabel(window.valueLabel, displayPercent);
-                                  const resetLabel = formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, timeFormatPreference);
-                                  return (
-                                    <React.Fragment key={`${group.providerId}-${label}`}>
-                                    {accountHeading ? (
-                                      <div className={cn('typography-micro font-medium uppercase tracking-wide text-muted-foreground', index > 0 && 'mt-5 border-t border-[var(--surface-subtle)] pt-3')}>{accountHeading}</div>
-                                    ) : null}
-                                    <div className="flex flex-col gap-1.5">
-                                      <div className="flex min-w-0 items-center justify-between gap-3">
-                                        <div className="min-w-0 flex flex-1 flex-col gap-0.5">
-                                          <span className="typography-ui-label text-foreground break-words">{formatWindowLabel(window.label ?? label)}</span>
-                                          {resetLabel ? (
-                                            <span className="typography-micro text-muted-foreground">
-                                              {resetLabel}
-                                            </span>
-                                          ) : null}
-                                        </div>
-                                        <span className="shrink-0 whitespace-nowrap typography-ui-label text-foreground tabular-nums">
-                                          {metricLabel === '-' ? '' : metricLabel}
-                                        </span>
-                                      </div>
-                                      <UsageProgressBar
-                                        percent={displayPercent}
-                                        tonePercent={window.usedPercent}
-                                        className="h-1.5"
-                                        expectedMarkerPercent={expectedMarker}
-                                      />
-                                      {paceInfo && showPredValues ? (
-                                        <PaceIndicator paceInfo={paceInfo} compact />
-                                      ) : null}
-                                    </div>
-                                    </React.Fragment>
-                                  );
-                                })}
+                                <UsageRingGrid
+                                  layout="mobile"
+                                  items={group.entries.map(([label, window]) => ({
+                                    key: `${group.providerId}-${label}`,
+                                    label: formatWindowLabel(window.label ?? label),
+                                    window,
+                                    paceKey: label,
+                                  }))}
+                                  displayMode={quotaDisplayMode}
+                                  timeFormatPreference={timeFormatPreference}
+                                  showPace={showPredValues}
+                                />
 
                                 {/* Model family collapsibles */}
                                 {group.modelFamilies && group.modelFamilies.length > 0 && (
@@ -2155,8 +2225,9 @@ export const Header: React.FC<HeaderProps> = ({
                                 )}
                               </div>
                             )}
-                          </React.Fragment>
+                          </SortableUsageItem>
                         ))}
+                        </SortableUsageList>
                       </div>
                     </div>
                   )}

@@ -6,8 +6,11 @@ import { useI18n } from '@/lib/i18n';
 import { Icon } from "@/components/icon/Icon";
 import type { SessionNodeChildRenderExtras, SessionNodeRenderExtras } from './sidebar/sessionNodeItemUtils';
 import { getSidebarRowPaddingLeft, SIDEBAR_ROW_HOVER_CLASS } from './sidebar/utils';
+import { SidebarAnimatedRow, SidebarAnimatedRows } from './sidebar/SidebarAnimatedRows';
 
-interface SessionFolderItemProps<TSessionNode> {
+type FolderSessionNode = { session: { id: string } };
+
+interface SessionFolderItemProps<TSessionNode extends FolderSessionNode> {
   folder: SessionFolder;
   sessions: TSessionNode[];
   /** Sub-folders that belong directly to this folder */
@@ -56,6 +59,9 @@ interface SessionFolderItemProps<TSessionNode> {
   hideActions?: boolean;
   /** Whether folder belongs to archived section */
   archivedBucket?: boolean;
+  headerActions?: React.ReactNode;
+  actionsDisabled?: boolean;
+  allowNestedSubfolders?: boolean;
   /**
    * Hover-card context for sessions inside this folder (folder name + branch).
    * Shown in the floating detail card — not inline on the row.
@@ -63,7 +69,7 @@ interface SessionFolderItemProps<TSessionNode> {
   sessionSecondaryMeta?: { projectLabel?: string | null; branchLabel?: string | null } | null;
 }
 
-const SessionFolderItemBase = <TSessionNode,>({
+const SessionFolderItemBase = <TSessionNode extends FolderSessionNode>({
   folder,
   sessions,
   subFolderItems,
@@ -89,6 +95,9 @@ const SessionFolderItemBase = <TSessionNode,>({
   depth = 0,
   hideActions = false,
   archivedBucket = false,
+  headerActions,
+  actionsDisabled = false,
+  allowNestedSubfolders = false,
   sessionSecondaryMeta = null,
 }: SessionFolderItemProps<TSessionNode>) => {
   const { t } = useI18n();
@@ -154,7 +163,7 @@ const SessionFolderItemBase = <TSessionNode,>({
   const folderPadLeft = getSidebarRowPaddingLeft(depth);
 
   return (
-    <Collapsible open={!isCollapsed} className={cn('yuri-folder')}>
+    <Collapsible open={!isCollapsed} className={cn('yuri-folder')} data-session-folder={folder.id}>
       {/* Folder header – also acts as a drop zone when droppableRef is provided */}
       <div
         ref={droppableRef}
@@ -264,6 +273,7 @@ const SessionFolderItemBase = <TSessionNode,>({
         </div>
 
         {/* Action buttons */}
+        {headerActions}
         {!renaming && (!hideActions || archivedBucket) ? (
           <div className="flex items-center gap-0.5 px-0.5">
             <div
@@ -276,6 +286,7 @@ const SessionFolderItemBase = <TSessionNode,>({
               {!archivedBucket && onNewSession ? (
                 <button
                   type="button"
+                  disabled={actionsDisabled}
                   onClick={(event) => {
                     event.stopPropagation();
                     onNewSession();
@@ -287,10 +298,11 @@ const SessionFolderItemBase = <TSessionNode,>({
                   <Icon name="add" className="h-3.5 w-3.5" />
                 </button>
               ) : null}
-              {/* Only allow sub-folders at depth 0 (one level deep max) */}
-              {!archivedBucket && onNewSubFolder && depth === 0 ? (
+              {/* Existing owners allow sub-folders at depth 0; recursive owners opt in explicitly. */}
+              {!archivedBucket && onNewSubFolder && (depth === 0 || allowNestedSubfolders) ? (
                 <button
                   type="button"
+                  disabled={actionsDisabled}
                   onClick={(event) => {
                     event.stopPropagation();
                     onNewSubFolder();
@@ -305,6 +317,7 @@ const SessionFolderItemBase = <TSessionNode,>({
               {!archivedBucket ? (
                 <button
                   type="button"
+                  disabled={actionsDisabled}
                   onClick={(event) => {
                     event.stopPropagation();
                     handleStartRename();
@@ -317,6 +330,7 @@ const SessionFolderItemBase = <TSessionNode,>({
               ) : null}
               <button
                 type="button"
+                disabled={actionsDisabled}
                 onClick={(event) => {
                   event.stopPropagation();
                   onDelete();
@@ -341,20 +355,24 @@ const SessionFolderItemBase = <TSessionNode,>({
           {subFolderItems}
           {/* Then sessions */}
           {sessions.length > 0 ? (
-            sessions.map((node) =>
-              renderSessionNode(
-                node,
-                // One step under the folder so text lines up with the folder name
-                // (icon column reserved on the left; hover chip stays full-width).
-                depth + 1,
-                groupDirectory ?? null,
-                projectId ?? null,
-                archivedBucket,
-                sessionSecondaryMeta,
-                'project',
-                getRenderExtras?.(node),
-              ),
-            )
+            <SidebarAnimatedRows>
+              {sessions.map((node) => (
+                <SidebarAnimatedRow key={node.session.id}>
+                  {renderSessionNode(
+                    node,
+                    // One step under the folder so text lines up with the folder name
+                    // (icon column reserved on the left; hover chip stays full-width).
+                    depth + 1,
+                    groupDirectory ?? null,
+                    projectId ?? null,
+                    archivedBucket,
+                    sessionSecondaryMeta,
+                    'project',
+                    getRenderExtras?.(node),
+                  )}
+                </SidebarAnimatedRow>
+              ))}
+            </SidebarAnimatedRows>
           ) : !subFolderItems ? (
             <div
               className="py-1.5 pr-2 text-left typography-micro text-muted-foreground/70"
@@ -369,6 +387,6 @@ const SessionFolderItemBase = <TSessionNode,>({
   );
 };
 
-export const SessionFolderItem = React.memo(SessionFolderItemBase) as <TSessionNode>(
+export const SessionFolderItem = React.memo(SessionFolderItemBase) as <TSessionNode extends FolderSessionNode>(
   props: SessionFolderItemProps<TSessionNode>,
 ) => React.ReactElement;

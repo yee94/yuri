@@ -1,11 +1,18 @@
 ---
 name: yuri-customization
-description: Customize Yuri through GUI plugins for appearance, work-status widgets, global pages, custom file previews, export actions, panels, commands, and settings.
+description: Yuri project registration, workspace directory editing and removal, task and session lifecycle (archive / settled), session import, remote hosts and sessions, resource identity and deep links, connection and configuration management, and GUI customization.
 ---
 
 # Yuri customization
 
-Use a standard OpenCode GUI plugin to change the running Yuri UI without modifying Yuri's source or installation. This skill describes Yuri's supported subset of the experimental OpenCode GUI SDK 2.2.0, not every capability in the newest upstream Desktop.
+Load only the matching reference. Bound helpers expose the operations available
+to the current caller through `describe`; the references do not grant access.
+
+- [Projects](references/projects.md): register or remove projects, edit an existing workspace's directories, manage task and session lifecycle (task-view 「归档」 / "settled", local and Remote Project sessions), and find remote hosts and sessions.
+- [Session import](references/history-import.md): importing normalized historical conversations into the bound Host.
+- [Resource identity and scope](references/projects.md#resource-identity-and-scope) and [deep links](references/deep-links.md).
+- [Remote connections](references/remote-connections.md): SSH, configuration sync and Relay pairing.
+- GUI customization: plugin capabilities and workflow below.
 
 ## Workflow
 
@@ -16,7 +23,7 @@ Use a standard OpenCode GUI plugin to change the running Yuri UI without modifyi
    - Themes, CSS, logos, Dock icons: [appearance](references/appearance.md).
    - Global main-content tabs and titlebar entries: [global pages](references/global-pages.md).
    - Widgets under Changes in the conversation's status column: [work-status widgets](references/work-status.md).
-   - Entry/tab icons or icons inside plugin content: [icons](references/icons.md), including supported names, same-document SVG usage and artwork boundaries.
+   - Entry/tab icons or icons inside plugin content: [icons](references/icons.md), including direct SVG/data-URI icon strings, supported names, same-document SVG usage and artwork boundaries.
    - Custom file suffixes, parsers, inline/mobile previews and file icons: [file previews](references/file-previews.md).
    - Preview toolbar placement, PDF/PNG/HTML export and iframe snapshot boundaries: [preview actions and exports](references/preview-exports.md).
    - Panels, commands, settings, files, RPC, lifecycle, runtime support: [GUI API](references/gui-api.md).
@@ -28,10 +35,6 @@ Use a standard OpenCode GUI plugin to change the running Yuri UI without modifyi
 
 References distinguish host contracts from illustrative templates and case studies. Choose rendering, authentication and file formats for the current requirement; case-study protocols and dependencies belong to those integrations.
 
-## Source fallback
-
-If the references and target UI leave the relevant selector, style owner or extension behavior unclear, inspect the implementation at https://github.com/yee94/yuri. Prefer the tag matching the installed Yuri version; use `main` for development builds. Start from the source-owner paths in [UI structure and styles](references/ui-surfaces.md) or the matching capability reference, and read the owning component/style/host module to resolve the specific uncertainty. Repository source is a lookup fallback; customization still goes in the plugin.
-
 ## Boundaries
 
 - `Style` can affect the whole document. A GUI plugin is trusted JavaScript, not a sandbox. Prefer tokens and narrow, stable selectors; arbitrary CSS can hide controls or trigger network requests.
@@ -40,3 +43,18 @@ If the references and target UI leave the relevant selector, style owner or exte
 - macOS customization means the running Dock icon only. Keep signed `.app` resources, Finder/Launchpad icons, bundle identifiers and update origins unchanged.
 - Native `main` runs only for trusted local Electron connections. Remote/Relay, Web, VS Code and mobile cannot execute local Node/Electron code. Use supported window APIs there; never bypass the native gate.
 - Pre-JavaScript startup screens retain Yuri's built-in branding. Plugins load after the usable shell; never delay startup to apply a skin.
+
+## Open-source reference
+
+When the matching reference does not cover an operation and Yuri may expose an
+API for it, research the repository before concluding it is unavailable. Use
+the tag matching the installed Yuri version when known (`main` for development
+builds). Verify the interface, supported runtime and required authorization in
+the owning docs, implementation or tests. Use the verified API to help the user
+when it is accessible to the current caller and the requested action is
+authorized. Source visibility does not grant access to internal routes or replace
+a required bound helper. If no supported interface can be verified, report that
+limit. GUI source can clarify extension behavior; customization still belongs in
+the plugin.
+
+https://github.com/yee94/yuri

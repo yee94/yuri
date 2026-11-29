@@ -1,6 +1,8 @@
 import '@/lib/brand-storage-bootstrap';
 import type { DesktopSettings } from '@/lib/desktop';
+import { parseHubProjectLayout } from '@/queries/hubProjectLayout';
 import { createProjectIdFromPath } from '@/lib/projectId';
+import { isWorkspaceId, normalizeWorkspacePath } from '@/lib/workspacePaths';
 import { useUIStore } from '@/stores/useUIStore';
 import { isMonoFontOption, isUiFontOption } from '@/lib/fontOptions';
 import { isFollowUpBehavior, normalizeFollowUpBehavior, useMessageQueueStore, type FollowUpBehavior } from '@/stores/messageQueueStore';
@@ -304,19 +306,32 @@ const sanitizeProjects = (value: unknown): DesktopSettings['projects'] | undefin
     const rawPath = typeof candidate.path === 'string' ? candidate.path.trim() : '';
     if (!rawPath) continue;
 
-    const normalizedPath = rawPath === '/' ? rawPath : rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    let normalizedPath = normalizeWorkspacePath(rawPath);
+    let paths = Array.isArray(candidate.paths)
+      ? [...new Set(candidate.paths.filter((member): member is string => typeof member === 'string').map(normalizeWorkspacePath).filter(Boolean))]
+      : undefined;
+    if (paths?.length) {
+      if (paths.includes(normalizedPath)) {
+        paths = [normalizedPath, ...paths.filter((member) => member !== normalizedPath)];
+      } else {
+        normalizedPath = paths[0];
+      }
+    }
     if (!normalizedPath) continue;
 
-    const id = createProjectIdFromPath(normalizedPath);
+    const rawId = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    const explicitWorkspace = isWorkspaceId(rawId) || (paths !== undefined && paths.length !== 1);
+    const id = explicitWorkspace && rawId ? rawId : createProjectIdFromPath(normalizedPath);
     if (!id) continue;
 
-    if (seenIds.has(id) || seenPaths.has(normalizedPath)) continue;
+    if (seenIds.has(id) || (!explicitWorkspace && seenPaths.has(normalizedPath))) continue;
     seenIds.add(id);
-    seenPaths.add(normalizedPath);
+    if (!explicitWorkspace) seenPaths.add(normalizedPath);
 
     const project: NonNullable<DesktopSettings['projects']>[number] = {
       id,
       path: normalizedPath,
+      ...(paths !== undefined ? { paths } : {}),
     };
 
     if (typeof candidate.label === 'string' && candidate.label.trim().length > 0) {
@@ -563,6 +578,11 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => {
       store.setDesktopWindowControlsPosition(settings.desktopWindowControlsPosition);
     }
   }
+  if (settings.sidebarView === 'tasks' || settings.sidebarView === 'projects') {
+    if (settings.sidebarView !== store.sidebarView) {
+      store.setSidebarView(settings.sidebarView);
+    }
+  }
   if (typeof settings.chatRenderMode === 'string'
     && (settings.chatRenderMode === 'sorted' || settings.chatRenderMode === 'live')) {
     if (settings.chatRenderMode !== store.chatRenderMode) {
@@ -663,6 +683,14 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => {
     }
   }
 
+  if (Array.isArray(settings.providerOrder)) {
+    const current = store.providerOrder;
+    const next = settings.providerOrder;
+    if (!areStringArraysEqual(current, next)) {
+      useUIStore.setState({ providerOrder: next });
+    }
+  }
+
   if (Array.isArray(settings.recentModels)) {
     const current = store.recentModels;
     const next = mergeModelRefsPreservingVariants(current, settings.recentModels);
@@ -713,6 +741,8 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
 
   const candidate = payload as Record<string, unknown>;
   const result: DesktopSettings = {};
+  if (typeof candidate.hasRemoteProjects === 'boolean') result.hasRemoteProjects = candidate.hasRemoteProjects;
+  if (candidate.hubProjectLayout !== undefined) result.hubProjectLayout = parseHubProjectLayout(candidate.hubProjectLayout);
 
   if (typeof candidate.themeId === 'string' && candidate.themeId.length > 0) {
     result.themeId = candidate.themeId;
@@ -935,6 +965,11 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
       (entry): entry is string => typeof entry === 'string' && entry.length > 0
     );
   }
+  if (Array.isArray(candidate.usageProviderOrder)) {
+    result.usageProviderOrder = candidate.usageProviderOrder.filter(
+      (entry): entry is string => typeof entry === 'string' && entry.length > 0
+    );
+  }
 
   if (typeof candidate.magpieUsageUrl === 'string') result.magpieUsageUrl = candidate.magpieUsageUrl;
   if (Array.isArray(candidate.magpieHiddenProviders)) result.magpieHiddenProviders = candidate.magpieHiddenProviders.filter((id): id is string => typeof id === 'string' && id.startsWith('magpie:'));
@@ -1069,6 +1104,9 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
     && (candidate.desktopWindowControlsPosition === 'auto' || candidate.desktopWindowControlsPosition === 'left' || candidate.desktopWindowControlsPosition === 'right')) {
     result.desktopWindowControlsPosition = candidate.desktopWindowControlsPosition;
   }
+  if (candidate.sidebarView === 'tasks' || candidate.sidebarView === 'projects') {
+    result.sidebarView = candidate.sidebarView;
+  }
   if (typeof candidate.chatRenderMode === 'string'
     && (candidate.chatRenderMode === 'sorted' || candidate.chatRenderMode === 'live')) {
     result.chatRenderMode = candidate.chatRenderMode;
@@ -1139,6 +1177,11 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
     result.collapsedModelProviders = collapsedModelProviders;
   }
 
+  const providerOrder = sanitizeStringArray(candidate.providerOrder);
+  if (providerOrder) {
+    result.providerOrder = providerOrder;
+  }
+
   const recentModels = sanitizeModelRefs(candidate.recentModels, 16, { preserveVariant: true });
   if (recentModels) {
     result.recentModels = recentModels;
@@ -1179,6 +1222,9 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
   if (typeof candidate.pwaAppName === 'string') {
     const normalized = candidate.pwaAppName.trim().replace(/\s+/g, ' ').slice(0, 64);
     result.pwaAppName = normalized.length > 0 ? normalized : '';
+  }
+  if (typeof candidate.sidebarBrandName === 'string') {
+    result.sidebarBrandName = candidate.sidebarBrandName.slice(0, 64);
   }
 
   const skillCatalogs = sanitizeSkillCatalogs(candidate.skillCatalogs);

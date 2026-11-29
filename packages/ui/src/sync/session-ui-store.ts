@@ -21,6 +21,7 @@ import type { AttachedFile, SessionContextUsage, SessionWorktreeAttachment } fro
 import type { WorktreeMetadata } from "@/types/worktree"
 import { resolveAgentSendIdentity } from "@/lib/opencode/agent-identity"
 import { opencodeClient } from "@/lib/opencode/client"
+import { isVSCodeRuntime } from "@/lib/desktop"
 import { resolveSendSelection } from "@/sync/session-send-selection"
 export { resolveSendSelection } from "@/sync/session-send-selection"
 import { runtimeFetch, setRuntimeInteractiveSessionRequestId } from "@/lib/runtime-fetch"
@@ -33,6 +34,7 @@ import { useSessionFoldersStore } from "@/stores/useSessionFoldersStore"
 import { commandQueryOptions, readCommandsSnapshot } from "@/queries/commandQueries"
 import { queryClient } from "@/lib/queryRuntime"
 import { installedSkillsQueryOptions, readInstalledSkillsSnapshot } from "@/queries/installedSkillsQueries"
+import { unsettleSessionOnSend } from "@/queries/sessionIndexSettleQueries"
 import { getDeferredSafeStorage } from "@/stores/utils/safeStorage"
 import { markPendingUserSendAnimation } from "@/lib/userSendAnimation"
 import { normalizePath } from "@/lib/pathNormalization"
@@ -40,6 +42,12 @@ import { waitForPendingDraftWorktreeRequest } from "@/lib/worktrees/pendingDraft
 import { waitForWorktreeBootstrap } from "@/lib/worktrees/worktreeBootstrap"
 import { getWorktreeSetupWaitEnabled } from "@/lib/yuriConfig"
 import { resolveProjectForSessionDirectory } from "@/lib/projectResolution"
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore'
+import { scopeProjectWorktrees } from "@/lib/worktrees/projectWorktreeScope"
+import { buildSessionWorktreeMetadataPatch } from "@/lib/worktrees/sessionWorktreeMetadata"
+import type { ProjectEntry } from "@/lib/api/types"
+import { buildWorkspacePromptContext, getWorkspacePaths, isBlankWorkspace, isMultiPathWorkspace, isWorkspaceId, readSessionWorkspaceId } from "@/lib/workspacePaths"
+import { validateWorktreeDirectory } from "@/lib/gitApi"
 import { useWorktreeOrderStore } from "@/stores/useWorktreeOrderStore"
 import { createUuid } from "@/lib/uuid"
 import { ascendingId } from "./message-id"
@@ -75,6 +83,7 @@ import {
   commitMessageEdit,
   unrevertSession as unrevertSessionAction,
   forkSession as forkSessionAction,
+  unarchiveSessionOnSend,
   fetchMessagesForSession,
   fetchRecentSendConfirmationRecords,
   materializeConfirmedSendRecords,
@@ -225,6 +234,24 @@ function retainPendingUserMessageForSession(
     nextMap.set(sessionID, next)
     return { retainedPendingUserMessages: nextMap }
   })
+}
+
+async function notifyForkSuccess(title: string | undefined): Promise<void> {
+  const { toast } = await import("sonner")
+  const { useI18nStore, formatMessage } = await import("@/lib/i18n/store")
+  const { dictionary } = useI18nStore.getState()
+  toast.success(
+    title
+      ? formatMessage(dictionary, "chat.fork.toast.forked", { title })
+      : formatMessage(dictionary, "chat.fork.toast.forkedUntitled"),
+  )
+}
+
+async function notifyForkFailure(): Promise<void> {
+  const { toast } = await import("sonner")
+  const { useI18nStore, formatMessage } = await import("@/lib/i18n/store")
+  const { dictionary } = useI18nStore.getState()
+  toast.error(formatMessage(dictionary, "chat.fork.toast.failed"))
 }
 
 async function notifyRevertFailure(error: unknown): Promise<void> {
@@ -443,6 +470,8 @@ export async function routeMessage(params: {
 type SendMessageOptions = {
   sessionId?: string
   directoryHint?: string | null
+  /** Embedded session sends do not consume the main composer's goal or promote its project. */
+  preservePrimaryContext?: boolean
   delivery?: 'steer' | 'queue'
   commitStagedMessageEdit?: boolean
   messageID?: string
@@ -745,7 +774,17 @@ const persistDraftTarget = (target: PersistedDraftTarget): void => {
   } catch { /* ignored */ }
 }
 
-const resolveDraftProjectForDirectory = resolveProjectForSessionDirectory
+const resolveDraftProjectForDirectory: typeof resolveProjectForSessionDirectory = (projects, worktrees, directory) =>
+  resolveProjectForSessionDirectory(projects.filter((project) => !project.hostId), worktrees, directory)
+
+// A session created outside every registered project never appears in the project list
+// (e.g. the runtime root on a fresh install), so the draft target is registered on send.
+const draftLacksLocalProject = (draft: NewSessionDraftState, directory: string | null): boolean => {
+  if (isVSCodeRuntime()) return false
+  const projects = useProjectsStore.getState().projects.filter((project) => !project.hostId)
+  if (draft.selectedProjectId && projects.some((project) => project.id === draft.selectedProjectId)) return false
+  return resolveDraftProjectForDirectory(projects, useSessionUIStore.getState().availableWorktreesByProject, directory) === null
+}
 
 const getAttachmentForSession = (sessionId: string | null | undefined): SessionWorktreeAttachment | undefined => {
   if (!sessionId) return undefined
@@ -829,6 +868,8 @@ type MaterializedDraftSession = {
   directory: string | null
   agent?: string
   syntheticParts?: SyntheticContextPart[]
+  /** Hidden multi-path/0-path workspace context for the first prompt. */
+  workspaceContext?: string | null
 }
 
 type DraftSubmissionClaim = {
@@ -843,19 +884,49 @@ type DraftSubmissionClaim = {
 const resolveProjectRefForWorktreeDirectory = (directory: string | null, projectId?: string | null): { id: string; path: string } | null => {
   const projectsState = useProjectsStore.getState()
   if (projectId) {
-    const project = projectsState.projects.find((entry) => entry.id === projectId)
+    const project = projectsState.projects.find((entry) => entry.id === projectId && !entry.hostId)
     if (project?.path) return { id: project.id, path: project.path }
   }
-  const resolved = resolveProjectForSessionDirectory(projectsState.projects, useSessionUIStore.getState().availableWorktreesByProject, directory)
+  const resolved = resolveProjectForSessionDirectory(projectsState.projects.filter((project) => !project.hostId), useSessionUIStore.getState().availableWorktreesByProject, directory)
   return resolved?.path ? { id: resolved.id, path: resolved.path } : null
 }
 
 const waitForWorktreeBootstrapIfConfigured = async (directory: string | null, projectId?: string | null): Promise<void> => {
   if (!directory) return
   const project = resolveProjectRefForWorktreeDirectory(directory, projectId)
+  const worktree = project
+    ? useSessionUIStore.getState().availableWorktreesByProject.get(normalizePath(project.path) ?? project.path)
+      ?.find((entry) => normalizePath(entry.path) === normalizePath(directory))
+    : undefined
   if (project && await getWorktreeSetupWaitEnabled(project)) {
-    await waitForWorktreeBootstrap(directory)
+    await waitForWorktreeBootstrap(worktree?.worktreeRoot ?? directory)
   }
+  if (worktree?.relativePath) {
+    const validation = await validateWorktreeDirectory(directory, worktree.worktreeRoot ?? directory)
+    if (!validation.valid || !validation.insideWorktreeRoot) {
+      throw new Error(`Worktree subdirectory is unavailable: ${directory}`)
+    }
+  }
+}
+
+/**
+ * Owning project recorded as `metadata.yuri.workspaceId` on every session Yuri
+ * creates (single-path projects included), so a later move outside the
+ * project's paths (OpenCode worktrees, sandboxes) cannot detach it. A project
+ * that was not chosen explicitly must contain the session directory.
+ */
+export const resolveNewSessionWorkspaceId = (
+  project: ProjectEntry | null | undefined,
+  directory: string | null | undefined,
+  explicit: boolean,
+): string | undefined => {
+  if (!project || project.hostId) return undefined
+  if (explicit || isWorkspaceId(project.id) || isMultiPathWorkspace(project) || isBlankWorkspace(project)) return project.id
+  const normalizedDirectory = normalizePath(directory ?? null)
+  const owned = normalizedDirectory && getWorkspacePaths(project).some((root) => (
+    normalizedDirectory === root || normalizedDirectory.startsWith(root === "/" ? "/" : `${root}/`)
+  ))
+  return owned ? project.id : undefined
 }
 
 export const promoteProjectForConversation = (
@@ -865,8 +936,13 @@ export const promoteProjectForConversation = (
 ): void => {
   if (!session || !isVisibleGlobalSession(session) || (session.time?.archived ?? 0) > 0) return
   const projectsState = useProjectsStore.getState()
-  const project = resolveProjectForSessionDirectory(
-    projectsState.projects,
+  const localProjects = projectsState.projects.filter((project) => !project.hostId)
+  const workspaceId = readSessionWorkspaceId(session)
+  const explicitProject = workspaceId
+    ? localProjects.find((project) => project.id === workspaceId) ?? null
+    : null
+  const project = explicitProject ?? resolveProjectForSessionDirectory(
+    localProjects,
     availableWorktreesByProject,
     directory,
   )
@@ -1116,14 +1192,18 @@ async function finalizeDraftSession(
 
 async function resolveDraftDirectory(draft: NewSessionDraftState): Promise<{ directory: string | null; projectId: string | null }> {
   let directoryOverride = draft.bootstrapPendingDirectory ?? draft.directoryOverride ?? null
-  const projectId = draft.selectedProjectId ?? null
+  let projectId = draft.selectedProjectId ?? null
   if (draft.pendingWorktreeRequestId) {
     directoryOverride = await waitForPendingDraftWorktreeRequest(draft.pendingWorktreeRequestId)
     useSessionUIStore.getState().resolvePendingDraftWorktreeTarget(draft.pendingWorktreeRequestId, directoryOverride)
   }
   await waitForWorktreeBootstrapIfConfigured(directoryOverride, projectId)
   const resolvedDir = directoryOverride ?? opencodeClient.getDirectory()
-  return { directory: normalizePath(resolvedDir), projectId }
+  const directory = normalizePath(resolvedDir)
+  if (directory && draftLacksLocalProject(draft, directory)) {
+    projectId = useProjectsStore.getState().addProject(directory)?.id ?? projectId
+  }
+  return { directory, projectId }
 }
 
 async function materializeClaimedDraftSession(selection: {
@@ -1134,11 +1214,64 @@ async function materializeClaimedDraftSession(selection: {
   const { draft } = claimed
   const trimmedAgent = typeof selection.agent === "string" && selection.agent.trim().length > 0 ? selection.agent.trim() : undefined
   try {
-    const { directory } = await resolveDraftDirectory(draft)
+    const { directory, projectId } = await resolveDraftDirectory(draft)
     const dir = directory ?? opencodeClient.getDirectory()
+    const normalizedDir = normalizePath(dir)
+    const projects = useProjectsStore.getState().projects
+    const targetProject = (projectId ? projects.find((entry) => entry.id === projectId) : undefined)
+      ?? (draft.selectedProjectId ? projects.find((entry) => entry.id === draft.selectedProjectId) : undefined)
+      ?? null
+    const worktreesByProject = useSessionUIStore.getState().availableWorktreesByProject
+    let matchedWorktree: WorktreeMetadata | null = null
+    if (normalizedDir) {
+      const targetProjectPath = normalizePath(targetProject?.path ?? null)
+      if (targetProjectPath && normalizedDir !== targetProjectPath) {
+        matchedWorktree = (worktreesByProject.get(targetProjectPath) ?? [])
+          .find((entry) => normalizePath(entry.path) === normalizedDir) ?? null
+      }
+      if (!matchedWorktree) {
+        for (const [projectPath, entries] of worktreesByProject.entries()) {
+          if (normalizePath(projectPath) === normalizedDir) continue
+          const found = entries.find((entry) => normalizePath(entry.path) === normalizedDir)
+          if (found) {
+            matchedWorktree = found
+            break
+          }
+        }
+      }
+    }
+    const worktreeProject = targetProject
+      ?? (matchedWorktree
+        ? projects.find((entry) => normalizePath(entry.path) === normalizePath(matchedWorktree?.projectDirectory))
+        : null)
+      ?? null
+    const worktreeMetadataPatch = matchedWorktree
+      ? buildSessionWorktreeMetadataPatch(matchedWorktree, worktreeProject)
+      : undefined
+    // targetProject only comes from the draft's resolved or selected project.
+    const explicitWorkspaceId = resolveNewSessionWorkspaceId(targetProject, normalizedDir, true)
+    const sessionMetadataPatch = (() => {
+      const worktreeYuri = (worktreeMetadataPatch?.yuri && typeof worktreeMetadataPatch.yuri === "object")
+        ? worktreeMetadataPatch.yuri as Record<string, unknown>
+        : undefined
+      if (!worktreeYuri && !explicitWorkspaceId) return undefined
+      return {
+        yuri: {
+          ...(worktreeYuri ?? {}),
+          ...(explicitWorkspaceId ? { workspaceId: explicitWorkspaceId } : {}),
+        },
+      }
+    })()
     // Draft finalization owns selection; the general create action closes the draft too early.
-    const created = await opencodeClient.createSession({ title: draft.title, parentID: draft.parentID ?? undefined }, dir)
+    const created = await opencodeClient.createSession({
+      title: draft.title,
+      parentID: draft.parentID ?? undefined,
+      ...(sessionMetadataPatch ? { metadata: sessionMetadataPatch } : {}),
+    }, dir)
     if (!created?.id) throw new Error("Failed to create session")
+    if (matchedWorktree) {
+      useSessionUIStore.getState().setWorktreeMetadata(created.id, matchedWorktree)
+    }
     if (draft.permissionAutoAcceptEnabled !== true) {
       const sessionDirectory = directory ?? created.directory
       if (sessionDirectory) registerSessionDirectory(created.id, sessionDirectory)
@@ -1170,7 +1303,8 @@ async function materializeClaimedDraftSession(selection: {
       targetFolderId: draft.targetFolderId,
       draftSyntheticParts: draft.syntheticParts,
     }, claimed)
-    return { materialized: finalized, claim: claimed }
+    const workspaceContext = buildWorkspacePromptContext(targetProject, directory ?? (created as { directory?: string }).directory ?? dir)
+    return { materialized: { ...finalized, workspaceContext }, claim: claimed }
   } catch {
     restoreDraftSubmission(claimed)
     return null
@@ -1234,7 +1368,17 @@ async function handleCombinedDraftSend(params: {
     const mappedAdditionalParts = mergedAdditionalParts?.map((p) => ({ text: p.text, synthetic: p.synthetic, files: p.attachments?.map((a: AttachedFile) => ({ type: "file" as const, mime: a.mimeType, url: a.dataUrl, filename: a.filename })) }))
     const agentMentions = agentMentionName ? [{ name: agentMentionName }] : undefined
     const { directory } = await resolveDraftDirectory(draft)
-    const parts = await opencodeClient.buildMessageParts({ text: content, files: files.length > 0 ? files : undefined, additionalParts: mappedAdditionalParts, agentMentions })
+    const { projects: allProjects, activeProjectId: currentActiveProjectId } = useProjectsStore.getState()
+    const draftWorkspaceProject = (draft.selectedProjectId
+      ? allProjects.find((entry) => entry.id === draft.selectedProjectId)
+      : null)
+      ?? (currentActiveProjectId ? allProjects.find((entry) => entry.id === currentActiveProjectId) : null)
+      ?? null
+    const workspaceContext = buildWorkspacePromptContext(draftWorkspaceProject, directory ?? opencodeClient.getDirectory())
+    const promptAdditionalParts = workspaceContext
+      ? [...(mappedAdditionalParts ?? []), { text: workspaceContext, synthetic: true }]
+      : mappedAdditionalParts
+    const parts = await opencodeClient.buildMessageParts({ text: content, files: files.length > 0 ? files : undefined, additionalParts: promptAdditionalParts, agentMentions })
     const skills = skillAttachmentsFromText(parts.flatMap((part) => part.type === 'text' && !part.synthetic ? [part.text] : []).join('\n'))
     const api = getRegisteredRuntimeAPIs()?.conversations
     if (!api?.createWithPrompt) { throw await localizedSendError("chat.chatInput.toast.messageSendFailed") }
@@ -1247,11 +1391,17 @@ async function handleCombinedDraftSend(params: {
     const preCreateStore = dirStoreForDirectory(resolvedDir, { bootstrap: false })
     const claimRuntimeCurrent = () =>
       sameRuntimeCapture(useInputStore.getState().captureDraftRuntime(), claimed.runtime)
+    const draftWorkspaceId = resolveNewSessionWorkspaceId(
+      draftWorkspaceProject,
+      resolvedDir,
+      draft.selectedProjectId === draftWorkspaceProject?.id,
+    )
+    const draftWorkspaceMetadata = draftWorkspaceId ? { yuri: { workspaceId: draftWorkspaceId } } : undefined
     let result: ConversationCreateWithPromptResult | undefined
     for (let attempt = 0; attempt <= COMBINED_RETRY_MAX; attempt++) {
       if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, COMBINED_RETRY_DELAY_MS))
       try {
-        result = await api.createWithPrompt({ input: { type: 'prompt' }, directory: resolvedDir, ...(draft.title ? { title: draft.title } : {}), ...(draft.parentID ? { parentID: draft.parentID } : {}), messageID, model: { providerID, modelID }, ...(effectiveAgent ? { agent: effectiveAgent } : {}), ...(variant ? { variant } : {}), ...(skills.length ? { skills } : {}), parts: parts as ConversationCreateWithPromptInput['parts'] })
+        result = await api.createWithPrompt({ input: { type: 'prompt' }, directory: resolvedDir, ...(draft.title ? { title: draft.title } : {}), ...(draft.parentID ? { parentID: draft.parentID } : {}), ...(draftWorkspaceMetadata ? { metadata: draftWorkspaceMetadata } : {}), messageID, model: { providerID, modelID }, ...(effectiveAgent ? { agent: effectiveAgent } : {}), ...(variant ? { variant } : {}), ...(skills.length ? { skills } : {}), parts: parts as ConversationCreateWithPromptInput['parts'] })
         // Only `unavailable` (server busy) is retryable amongst structured failures
         if (!result || result.ok || (result as { phase?: string }).phase !== 'unavailable') break
         result = undefined
@@ -1390,7 +1540,8 @@ const loadPersistedWorktreeMap = (): Map<string, WorktreeMetadata[]> => {
     const entries = JSON.parse(raw) as Array<[string, WorktreeMetadata[]]>
     if (!Array.isArray(entries)) return new Map()
     return new Map(
-      entries.filter((entry) => Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1])),
+      entries.filter((entry) => Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1]))
+        .map(([project, worktrees]) => [project, scopeProjectWorktrees(project, worktrees)]),
     )
   } catch {
     return new Map()
@@ -1500,6 +1651,9 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   // setCurrentSession
   // ---------------------------------------------------------------------------
   setCurrentSession: (id, directoryHint?: string | null, options?: SetCurrentSessionOptions) => {
+    const projectsAtSelection = useProjectsStore.getState()
+    const leavingRemote = Boolean(useSessionNavigationStore.getState().remoteSession || projectsAtSelection.projects.find((project) => project.id === projectsAtSelection.activeProjectId)?.hostId)
+    useSessionNavigationStore.getState().clearRemoteSession()
     announceSessionSwitchIntent(id)
     setRuntimeInteractiveSessionRequestId(id)
     const previousSessionId = get().currentSessionId
@@ -1531,11 +1685,16 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const projectsState = useProjectsStore.getState()
     const sessionProject = resolvedDir
       ? resolveProjectForSessionDirectory(
-        projectsState.projects,
+        projectsState.projects.filter((project) => !project.hostId),
         get().availableWorktreesByProject,
         resolvedDir,
       )
       : null
+
+    if (leavingRemote) {
+      if (sessionProject) projectsState.setActiveProjectIdOnly(sessionProject.id)
+      else useProjectsStore.setState({ activeProjectId: null })
+    }
 
     // Set the directory together with the session id so chat hooks read the
     // same child store that send/SSE events will update during startup races.
@@ -1625,6 +1784,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const key = runtimeMemoryKey(apiBaseUrl)
     const memory = runtimeSessionMemory.get(key)
     const restoredSessionId = memory?.sessionId ?? activeSessionByRuntime.get(key) ?? null
+    announceSessionSwitchIntent(restoredSessionId)
     setRuntimeInteractiveSessionRequestId(restoredSessionId)
     const restoredDraft = memory?.draft ? cloneDraft(memory.draft) : { ...DEFAULT_DRAFT }
     const restoredDirectory = memory?.directory ?? null
@@ -1667,6 +1827,25 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   // openNewSessionDraft
   // ---------------------------------------------------------------------------
   openNewSessionDraft: (options) => {
+    const projectsAtOpen = useProjectsStore.getState()
+    const requestedProject = options?.selectedProjectId ? projectsAtOpen.projects.find((project) => project.id === options.selectedProjectId) : undefined
+    const remoteProject = requestedProject?.hostId ? requestedProject
+      : options?.directoryOverride === undefined && !options?.selectedProjectId ? projectsAtOpen.getActiveProject() : undefined
+    if (remoteProject?.hostId) {
+      const transport = getRuntimeTransportIdentity()
+      const generation = getRuntimeGeneration()
+      const selected = useSessionNavigationStore.getState().remoteSession
+      const directory = options?.directoryOverride ?? (selected?.projectId === remoteProject.id ? selected.location.directory : remoteProject.path)
+      void import('@/queries/remoteProjectQueries').then(async ({ ensureRemoteHostCatalog }) => {
+        const catalog = await ensureRemoteHostCatalog()
+        if (transport !== getRuntimeTransportIdentity() || generation !== getRuntimeGeneration()
+          || useProjectsStore.getState().activeProjectId !== projectsAtOpen.activeProjectId) return
+        if (!catalog.supported || catalog.hubId !== remoteProject.hubId || !catalog.projects.some((project) => project.id === remoteProject.id && project.hostId === remoteProject.hostId)) throw new Error('Remote Project is not referenced by the current Hub')
+        useSessionNavigationStore.getState().openRemoteSession(remoteProject, { hubId: catalog.hubId, hostId: remoteProject.hostId, directory }, null, options)
+      }).catch(() => console.warn('[remote-session] Unable to open remote draft'))
+      return
+    }
+    useSessionNavigationStore.getState().clearRemoteSession()
     // Establishing create+prompt owns the draft identity. Rotating here would
     // clear draftSubmitting/draftEstablishing and allow a second createSession.
     if (useComposerSendStore.getState().shouldBlockNewSessionDraftOpen()) {
@@ -1679,10 +1858,13 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     if (existingDraft.draftSubmitting || existingDraft.draftEstablishing) {
       return
     }
+    // Same boundary as setCurrentSession: announce before dropping the session so
+    // session-scoped popups dismiss while their trigger is still mounted.
+    announceSessionSwitchIntent(null)
     // Same disarm as a session switch — this path does not go through setCurrentSession.
     get().clearStagedMessageEdit()
     let projectsState = useProjectsStore.getState()
-    const projects = projectsState.projects
+    const projects = projectsState.projects.filter((project) => !project.hostId)
     const availableWorktreesByProject = get().availableWorktreesByProject
     // Prefer the active conversation workspace over the directory store / last draft
     // target so Mod+N (and other unscoped "new session" entry points) land on Welcome
@@ -1704,8 +1886,9 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     if (ensuredProject) {
       projectsState = useProjectsStore.getState()
     }
-    const resolvedProjects = projectsState.projects
-    const activeProject = projectsState.getActiveProject()
+    const resolvedProjects = projectsState.projects.filter((project) => !project.hostId)
+    const active = projectsState.getActiveProject()
+    const activeProject = active?.hostId ? null : active
     const explicitProject = options?.selectedProjectId
       ? resolvedProjects.find((p) => p.id === options.selectedProjectId) ?? null
       : null
@@ -1733,6 +1916,11 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       if (currentDirectory) return currentDirProject
       return persistedProjectByDir ?? persistedProjectById ?? fallbackProject
     })()
+
+    if (projectsState.getActiveProject()?.hostId) {
+      if (selectedProject) projectsState.setActiveProjectIdOnly(selectedProject.id)
+      else useProjectsStore.setState({ activeProjectId: null })
+    }
 
     const directory = (() => {
       if (explicitDirectory !== null) return explicitDirectory
@@ -2135,7 +2323,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     const draft = get().newSessionDraft
     const trimmedAgent = typeof agent === "string" && agent.trim().length > 0 ? agent.trim() : undefined
 
-    const goalArm = inputMode !== "shell" && content.trim().length > 0
+    const goalArm = !options?.preservePrimaryContext && inputMode !== "shell" && content.trim().length > 0
       ? useSessionGoalArmStore.getState()
       : { armed: false, objectiveOverride: null }
     const goalArmed = goalArm.armed
@@ -2218,16 +2406,19 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         optimisticParts: fallbackPendingMessage.parts,
         preserveOptimisticOnAmbiguous: options?.preserveOptimisticOnAmbiguous,
         onSendConfirmed: options?.onSendConfirmed,
-        additionalParts: mergedAdditionalParts?.map((p) => ({
-          text: p.text,
-          synthetic: p.synthetic,
-          files: p.attachments?.map((a: AttachedFile) => ({
-            type: "file" as const,
-            mime: a.mimeType,
-            url: a.dataUrl,
-            filename: a.filename,
+        additionalParts: !mergedAdditionalParts && !createdDraftSession.workspaceContext ? undefined : [
+          ...(mergedAdditionalParts ?? []).map((p) => ({
+            text: p.text,
+            synthetic: p.synthetic,
+            files: p.attachments?.map((a: AttachedFile) => ({
+              type: "file" as const,
+              mime: a.mimeType,
+              url: a.dataUrl,
+              filename: a.filename,
+            })),
           })),
-        })),
+          ...(createdDraftSession.workspaceContext ? [{ text: createdDraftSession.workspaceContext, synthetic: true }] : []),
+        ],
         })
         await finalizeClaimedDraftOwnership(claim, createdDraftSession.sessionId, "consume")
       } catch (error) {
@@ -2253,14 +2444,15 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       ? useSelectionStore.getState().getSessionAgentSelection(targetSessionId)
       : null
     const configState = useConfigStore.getState()
-    const configAgentName = configState.currentAgentName
+    const configAgentName = options?.preservePrimaryContext ? undefined : configState.currentAgentName
     const effectiveAgent = resolveAgentSendIdentity(
       configState.agents,
       trimmedAgent || sessionAgentSelection || configAgentName || undefined,
     )
 
     if (targetSessionId) {
-      useSelectionStore.getState().saveSessionModelSelection(targetSessionId, providerID, modelID)
+      useSelectionStore.getState().saveSessionModelSelection(targetSessionId, providerID, modelID, undefined,
+        options?.preservePrimaryContext ? { rememberAsDefault: false } : undefined)
     }
 
     if (targetSessionId && effectiveAgent) {
@@ -2291,6 +2483,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       : null
     if (targetSessionId && !options?.ticket && options?.delivery !== 'queue') {
       markPendingUserSendAnimation(targetSessionId)
+    }
+    if (targetSessionId) {
+      unarchiveSessionOnSend(targetSessionId)
+      unsettleSessionOnSend(targetSessionId)
     }
 
     const files = attachments?.map((a) => ({
@@ -2363,9 +2559,11 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       }
     }
 
-    promoteProjectForConversation(currentSessionDirectory, get().availableWorktreesByProject,
-      getSyncSessions(currentSessionDirectory ?? undefined).find((session) => session.id === targetSessionId)
-        ?? useGlobalSessionsStore.getState().sessionsByDirectory.get(currentSessionDirectory ?? '')?.find((session) => session.id === targetSessionId))
+    if (!options?.preservePrimaryContext) {
+      promoteProjectForConversation(currentSessionDirectory, get().availableWorktreesByProject,
+        getSyncSessions(currentSessionDirectory ?? undefined).find((session) => session.id === targetSessionId)
+          ?? useGlobalSessionsStore.getState().sessionsByDirectory.get(currentSessionDirectory ?? '')?.find((session) => session.id === targetSessionId))
+    }
     if (goalArmed) useSessionGoalArmStore.getState().consume()
   },
 
@@ -2382,6 +2580,9 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
     try {
       const dir = directoryOverride ?? opencodeClient.getDirectory()
+      if (dir && get().availableWorktrees.some((entry) => entry.path === dir && entry.relativePath)) {
+        await waitForWorktreeBootstrapIfConfigured(dir)
+      }
       const session = await createSessionAction(title, dir, parentID ?? null, metadata)
       if (!session) {
         if (draftSnapshot && !get().newSessionDraft.open && !get().currentSessionId) {
@@ -2603,8 +2804,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
           sessionId,
           messageId,
         })
-        const { toast } = await import("sonner")
-        toast.error("Failed to fork session")
+        await notifyForkFailure()
         return
       }
       console.info("[session-fork] forkFromMessage starting transition", {
@@ -2634,13 +2834,12 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         return
       }
 
-      const { toast } = await import("sonner")
       console.info("[session-fork] forkFromMessage completed", {
         operationId,
         sessionId,
         messageId,
       })
-      toast.success(`Forked from ${existingSession?.title ?? "session"}`)
+      await notifyForkSuccess(existingSession?.title)
     } catch (error) {
       console.error("[session-fork] forkFromMessage failed", {
         operationId,
@@ -2648,8 +2847,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         messageId,
         error,
       })
-      const { toast } = await import("sonner")
-      toast.error("Failed to fork session")
+      await notifyForkFailure()
     } finally {
       set((state) => state.forkTransition?.operationId === operationId
         ? { forkTransition: null }
@@ -2684,8 +2882,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         console.warn("[session-fork] forkCurrentSession missing directory", {
           sessionId,
         })
-        const { toast } = await import("sonner")
-        toast.error("Failed to fork session")
+        await notifyForkFailure()
         return
       }
       console.info("[session-fork] forkCurrentSession starting transition", {
@@ -2713,20 +2910,18 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         return
       }
 
-      const { toast } = await import("sonner")
       console.info("[session-fork] forkCurrentSession completed", {
         operationId,
         sessionId,
       })
-      toast.success(`Forked from ${existingSession?.title ?? "session"}`)
+      await notifyForkSuccess(existingSession?.title)
     } catch (error) {
       console.error("[session-fork] forkCurrentSession failed", {
         operationId,
         sessionId,
         error,
       })
-      const { toast } = await import("sonner")
-      toast.error("Failed to fork session")
+      await notifyForkFailure()
     } finally {
       set((state) => state.forkTransition?.operationId === operationId
         ? { forkTransition: null }

@@ -194,6 +194,7 @@ export const parseProviderCatalog = (value: unknown): ProviderCatalog => {
   const rawDefaults = record(input.default)!;
   const defaults: Record<string, string> = {};
   for (const [index, [key, value]] of Object.entries(rawDefaults).entries()) {
+    if (isBlockedProviderId(key)) continue;
     const safeKey = identifier(key), safeValue = identifier(value);
     if (safeKey && isBlockedProviderId(safeKey)) continue;
     if (index >= MAX_DEFAULTS || !safeKey || !safeValue) { localPartial = true; continue; }

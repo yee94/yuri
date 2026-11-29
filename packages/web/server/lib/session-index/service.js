@@ -6,7 +6,14 @@ const require = createRequire(import.meta.url);
 const SCHEMA_VERSION = 6;
 const MAX_ROOT_SESSIONS = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_SETTLE_AFTER_DAYS = 7;
+export const DEFAULT_SETTLE_AFTER_DAYS = 7;
+export const MIN_SETTLE_AFTER_DAYS = 1;
+export const MAX_SETTLE_AFTER_DAYS = 90;
+
+const clampSettleAfterDays = (value) => {
+  if (!Number.isFinite(value)) return DEFAULT_SETTLE_AFTER_DAYS;
+  return Math.min(MAX_SETTLE_AFTER_DAYS, Math.max(MIN_SETTLE_AFTER_DAYS, Math.trunc(value)));
+};
 const HIDDEN_SESSION_TITLES = new Set(['smartfetch-secondary']);
 const BACKGROUND_SESSION_TITLE = /^\[(?:Scheduled|Assistant|yuri-llm)\]/;
 
@@ -18,6 +25,7 @@ const isContactAssignedSession = (yuri) => yuri?.assigned?.from === 'contact';
 const isSystemSession = (session) => {
   const yuri = session?.metadata?.yuri;
   if (!yuri || typeof yuri !== 'object') return false;
+  if (nonEmptySystemID(yuri.worker?.parentSessionID)) return true;
   // Contact-assigned workers stay visible in Chat. Only archived Assistant
   // bindings use `yuri.assistant` as a hide marker.
   if (nonEmptySystemID(yuri.assistant?.assistantID) && !isContactAssignedSession(yuri)) return true;
@@ -54,6 +62,33 @@ const normalizeModel = (model) => {
 
 const modelFromJson = (value) => value ? normalizeModel(JSON.parse(value)) : null;
 
+const normalizeWorktree = (worktree, resolveDirectory = normalizeDirectory) => {
+  if (!worktree || typeof worktree !== 'object' || Array.isArray(worktree)) return null;
+  const projectDirectory = resolveDirectory(worktree.projectDirectory);
+  const path = resolveDirectory(worktree.path);
+  if (!projectDirectory || !path) return null;
+  const worktreeRoot = resolveDirectory(worktree.worktreeRoot) || path;
+  const bounded = (value) => typeof value === 'string' && value.trim().length > 0 && value.length <= 512;
+  return {
+    ...(bounded(worktree.projectId) ? { projectId: worktree.projectId.trim() } : {}),
+    projectDirectory,
+    worktreeRoot,
+    path,
+    ...(bounded(worktree.branch) ? { branch: worktree.branch.trim() } : {}),
+    ...(bounded(worktree.name) ? { name: worktree.name.trim() } : {}),
+    ...(bounded(worktree.relativePath) ? { relativePath: worktree.relativePath.trim().replace(/^\/+|\/+$/g, '') } : {}),
+  };
+};
+
+const worktreeFromJson = (value) => {
+  if (!value) return null;
+  try {
+    return normalizeWorktree(JSON.parse(value));
+  } catch {
+    return null;
+  }
+};
+
 const mergeModel = (summary, previous) => {
   const usePrevious = previous?.modelJson && (!summary.modelJson
     || summary.modelUpdatedAt < previous.modelUpdatedAt
@@ -76,6 +111,12 @@ const runtimeKeyFor = (runtimeConfig) => {
   return crypto.createHash('sha256').update(source).digest('hex');
 };
 
+const normalizeWorkspaceId = (value) => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 256 ? trimmed : null;
+};
+
 const toSummary = (session, fallbackDirectory, resolveDirectory = normalizeDirectory) => {
   if (!session || !isVisibleSession(session) || typeof session.id !== 'string' || !session.id) return null;
   const directory = resolveDirectory(session.location?.directory ?? session.directory ?? session.project?.worktree ?? fallbackDirectory);
@@ -84,6 +125,8 @@ const toSummary = (session, fallbackDirectory, resolveDirectory = normalizeDirec
   const assistant = yuri?.assistant;
   const hideAssistantMarker = isContactAssignedSession(yuri);
   const model = normalizeModel(session.model);
+  const worktree = normalizeWorktree(yuri?.worktree, resolveDirectory);
+  const workspaceId = normalizeWorkspaceId(yuri?.workspaceId);
   return {
     id: session.id,
     directory,
@@ -98,11 +141,19 @@ const toSummary = (session, fallbackDirectory, resolveDirectory = normalizeDirec
     assistantName: hideAssistantMarker || typeof assistant?.name !== 'string' ? null : assistant.name,
     modelJson: model ? JSON.stringify(model) : null,
     modelUpdatedAt: model ? toTimestamp(session.time?.updated) : 0,
+    worktreeJson: worktree ? JSON.stringify(worktree) : null,
+    workspaceId,
+    projectID: normalizeWorkspaceId(session.projectID),
   };
 };
 
-export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => null, resolveDirectory = (value) => value,
-  getSettleAfterDays = () => DEFAULT_SETTLE_AFTER_DAYS, now = Date.now } = {}) => {
+export const createSessionIndexService = ({
+  dbPath,
+  getRuntimeConfig = () => null,
+  resolveDirectory = (value) => value,
+  getSettleAfterDays = () => DEFAULT_SETTLE_AFTER_DAYS,
+  now = () => Date.now(),
+} = {}) => {
   if (typeof dbPath !== 'string' || !dbPath.trim()) return null;
 
   const normalizeDirectory = (value) => {
@@ -205,7 +256,7 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     db.exec('ALTER TABLE session_summary ADD COLUMN pinned_at INTEGER');
   }
   db.transaction(() => {
-    for (const [column, type] of [['model_json', 'TEXT'], ['model_updated_at', 'INTEGER NOT NULL DEFAULT 0'], ['model_sequence', 'INTEGER']]) {
+    for (const [column, type] of [['model_json', 'TEXT'], ['model_updated_at', 'INTEGER NOT NULL DEFAULT 0'], ['model_sequence', 'INTEGER'], ['worktree_json', 'TEXT'], ['workspace_id', 'TEXT'], ['project_id', 'TEXT']]) {
       if (!sessionSummaryColumns.has(column)) db.exec(`ALTER TABLE session_summary ADD COLUMN ${column} ${type}`);
     }
   })();
@@ -261,6 +312,9 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
           has_children: Math.max(row.has_children, previous.has_children),
           pinned_at: row.pinned_at ?? previous.pinned_at,
           model_json: model.model_json, model_updated_at: model.model_updated_at, model_sequence: model.model_sequence,
+          worktree_json: newest.worktree_json ?? row.worktree_json ?? previous.worktree_json,
+          workspace_id: newest.workspace_id ?? row.workspace_id ?? previous.workspace_id,
+          project_id: newest.project_id ?? row.project_id ?? previous.project_id,
         });
       }
       db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND directory IN (?, ?)').run(key, source.directory, target);
@@ -295,7 +349,7 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
   const expireSettle = db.prepare('DELETE FROM session_settle WHERE runtime_key = ? AND session_id = ? AND settled_at < ?');
   const insertSettleBaseline = db.prepare('INSERT OR IGNORE INTO session_settle_baseline(runtime_key, baseline_at) VALUES (?, ?)');
   const readSettleBaseline = db.prepare('SELECT baseline_at AS baselineAt FROM session_settle_baseline WHERE runtime_key = ?');
-  const ensureSettleBaseline = (key, observedAt) => {
+  const ensureSettleBaseline = (key, observedAt = now()) => {
     const previous = readSettleBaseline.get(key);
     if (previous) return previous.baselineAt;
     insertSettleBaseline.run(key, observedAt);
@@ -324,14 +378,16 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
   const existingSummaryState = db.prepare(`
     SELECT session_id, has_children AS hasChildren, activity_updated_at AS activityUpdatedAt,
       status, status_changed_at AS statusChangedAt, pinned_at AS pinnedAt,
-      model_json AS modelJson, model_updated_at AS modelUpdatedAt, model_sequence AS modelSequence
+      model_json AS modelJson, model_updated_at AS modelUpdatedAt, model_sequence AS modelSequence,
+      worktree_json AS worktreeJson, workspace_id AS workspaceId, project_id AS projectID
     FROM session_summary WHERE runtime_key = ? AND directory = ?
   `);
   const readSummary = db.prepare(`
     SELECT title, created_at AS createdAt, updated_at AS updatedAt,
       activity_updated_at AS activityUpdatedAt, archived_at AS archivedAt,
       parent_id AS parentID, has_children AS hasChildren,
-      model_json AS modelJson, model_updated_at AS modelUpdatedAt, model_sequence AS modelSequence
+      model_json AS modelJson, model_updated_at AS modelUpdatedAt, model_sequence AS modelSequence,
+      worktree_json AS worktreeJson, workspace_id AS workspaceId, project_id AS projectID
     FROM session_summary
     WHERE runtime_key = ? AND directory = ? AND session_id = ?
   `);
@@ -343,12 +399,12 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     LIMIT 1 OFFSET ?
   `);
   const insertSummary = db.prepare(`
-    INSERT INTO session_summary(runtime_key, directory, session_id, title, created_at, updated_at, activity_updated_at, archived_at, pinned_at, status, status_changed_at, parent_id, has_children, assistant_id, assistant_name, model_json, model_updated_at, model_sequence)
-    VALUES (@runtimeKey, @directory, @id, @title, @createdAt, @updatedAt, @activityUpdatedAt, @archivedAt, @pinnedAt, @status, @statusChangedAt, @parentID, @hasChildren, @assistantID, @assistantName, @modelJson, @modelUpdatedAt, @modelSequence)
+    INSERT INTO session_summary(runtime_key, directory, session_id, title, created_at, updated_at, activity_updated_at, archived_at, pinned_at, status, status_changed_at, parent_id, has_children, assistant_id, assistant_name, model_json, model_updated_at, model_sequence, worktree_json, workspace_id, project_id)
+    VALUES (@runtimeKey, @directory, @id, @title, @createdAt, @updatedAt, @activityUpdatedAt, @archivedAt, @pinnedAt, @status, @statusChangedAt, @parentID, @hasChildren, @assistantID, @assistantName, @modelJson, @modelUpdatedAt, @modelSequence, @worktreeJson, @workspaceId, @projectID)
   `);
   const upsertSummary = db.prepare(`
-    INSERT INTO session_summary(runtime_key, directory, session_id, title, created_at, updated_at, activity_updated_at, archived_at, status, status_changed_at, parent_id, has_children, assistant_id, assistant_name, model_json, model_updated_at, model_sequence)
-    VALUES (@runtimeKey, @directory, @id, @title, @createdAt, @updatedAt, @activityUpdatedAt, @archivedAt, NULL, 0, @parentID, @hasChildren, @assistantID, @assistantName, @modelJson, @modelUpdatedAt, @modelSequence)
+    INSERT INTO session_summary(runtime_key, directory, session_id, title, created_at, updated_at, activity_updated_at, archived_at, status, status_changed_at, parent_id, has_children, assistant_id, assistant_name, model_json, model_updated_at, model_sequence, worktree_json, workspace_id, project_id)
+    VALUES (@runtimeKey, @directory, @id, @title, @createdAt, @updatedAt, @activityUpdatedAt, @archivedAt, NULL, 0, @parentID, @hasChildren, @assistantID, @assistantName, @modelJson, @modelUpdatedAt, @modelSequence, @worktreeJson, @workspaceId, @projectID)
     ON CONFLICT(runtime_key, directory, session_id) DO UPDATE SET
       title = excluded.title,
       created_at = excluded.created_at,
@@ -361,7 +417,10 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
       assistant_name = excluded.assistant_name,
       model_json = excluded.model_json,
       model_updated_at = excluded.model_updated_at,
-      model_sequence = excluded.model_sequence
+      model_sequence = excluded.model_sequence,
+      worktree_json = COALESCE(excluded.worktree_json, session_summary.worktree_json),
+      workspace_id = COALESCE(excluded.workspace_id, session_summary.workspace_id),
+      project_id = COALESCE(excluded.project_id, session_summary.project_id)
   `);
   const writeModel = db.prepare(`UPDATE session_summary
     SET model_json = @modelJson, model_updated_at = @modelUpdatedAt, model_sequence = @modelSequence
@@ -415,14 +474,19 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     SET pinned_at = ?
     WHERE runtime_key = ? AND session_id = ?
   `);
+  // The baseline is written once per runtime, the first time that runtime is
+  // observed. Sessions whose last activity predates it are settled by default;
+  // no per-session rows are backfilled.
+  ensureSettleBaseline(runtimeKey(), now());
 
   const movedLocations = new Map();
   const isStaleLocation = (session, directory) => {
     const moved = movedLocations.get(`${runtimeKey()}:${session?.id}`);
     return moved && moved.directory !== normalizeDirectory(directory) && toTimestamp(session?.time?.updated) <= moved.at;
   };
-  const move = db.transaction((sessionID, directory, at = Date.now(), sequence) => {
+  const move = db.transaction((sessionID, directory, at = Date.now(), sequence, projectID) => {
     directory = normalizeDirectory(directory);
+    projectID = normalizeWorkspaceId(projectID);
     if (!sessionID || !directory) return false;
     const key = runtimeKey();
     const fenceKey = `${key}:${sessionID}`;
@@ -434,6 +498,9 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     touchExistingDirectory.run({ runtimeKey: key, directory, lastAccessedAt: at });
     const roots = db.prepare('UPDATE OR REPLACE session_summary SET directory = ? WHERE runtime_key = ? AND session_id = ? AND directory != ?').run(directory, key, sessionID, directory);
     const children = db.prepare('UPDATE OR REPLACE session_child SET directory = ? WHERE runtime_key = ? AND session_id = ? AND directory != ?').run(directory, key, sessionID, directory);
+    if (projectID) {
+      db.prepare('UPDATE session_summary SET project_id = ? WHERE runtime_key = ? AND session_id = ?').run(projectID, key, sessionID);
+    }
     db.prepare(`DELETE FROM session_summary WHERE runtime_key = ? AND directory = ? AND session_id IN (
       SELECT session_id FROM session_summary WHERE runtime_key = ? AND directory = ? ORDER BY activity_updated_at DESC, session_id DESC LIMIT -1 OFFSET ?
     )`).run(key, directory, key, directory, MAX_ROOT_SESSIONS);
@@ -473,6 +540,9 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
       insertSummary.run({
         ...summary,
         ...mergeModel(summary, previous),
+        worktreeJson: summary.worktreeJson ?? previous?.worktreeJson ?? null,
+        workspaceId: summary.workspaceId ?? previous?.workspaceId ?? null,
+        projectID: summary.projectID ?? previous?.projectID ?? null,
         activityUpdatedAt: Math.max(summary.activityUpdatedAt, toTimestamp(previous?.activityUpdatedAt)),
         pinnedAt: previous?.pinnedAt != null ? toTimestamp(previous.pinnedAt) : null,
         status: typeof previous?.status === 'string' ? previous.status : null,
@@ -532,6 +602,9 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
       ? toTimestamp(existing.activityUpdatedAt)
       : Math.max(toTimestamp(existing?.activityUpdatedAt), summary.activityUpdatedAt, toTimestamp(options.userActivityAt));
     const hasChildren = toBooleanInt(summary.hasChildren ?? Boolean(existing?.hasChildren));
+    const worktreeJson = summary.worktreeJson ?? existing?.worktreeJson ?? null;
+    const workspaceId = summary.workspaceId ?? existing?.workspaceId ?? null;
+    const projectID = summary.projectID ?? existing?.projectID ?? null;
     if (existing) {
       const unchanged = existing.title === summary.title
         && toTimestamp(existing.createdAt) === summary.createdAt
@@ -540,7 +613,10 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
         && toTimestamp(existing.archivedAt) === summary.archivedAt
         && (existing.parentID ?? null) === summary.parentID
         && toBooleanInt(existing.hasChildren) === hasChildren
-        && existing.modelJson === model.modelJson;
+        && existing.modelJson === model.modelJson
+        && (existing.worktreeJson ?? null) === worktreeJson
+        && (existing.workspaceId ?? null) === workspaceId
+        && (existing.projectID ?? null) === projectID;
       if (unchanged) {
         if (existing.modelUpdatedAt !== model.modelUpdatedAt || existing.modelSequence !== model.modelSequence) {
           writeModel.run({ ...model, runtimeKey: key, id: summary.id });
@@ -562,6 +638,9 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     upsertSummary.run({
       ...summary,
       ...model,
+      worktreeJson,
+      workspaceId,
+      projectID,
       activityUpdatedAt,
       hasChildren,
       runtimeKey: key,
@@ -586,17 +665,17 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     reconcileDirectoryAliases(key);
     const pinRows = readPins.all(key);
     const pinById = new Map(pinRows.map((row) => [row.id, row.pinnedAt]));
-    const overrides = new Map(readSettleOverrides.all(key).map((row) => [row.id, row]));
+    const settleOverrides = new Map(readSettleOverrides.all(key).map((row) => [row.id, row]));
+    const baselineAt = ensureSettleBaseline(key);
+    const cooldownMs = clampSettleAfterDays(getSettleAfterDays()) * DAY_MS;
     const observedAt = now();
-    const baseline = ensureSettleBaseline(key, observedAt);
-    const days = getSettleAfterDays();
-    const cooldown = (Number.isFinite(days) ? Math.min(90, Math.max(1, Math.trunc(days))) : DEFAULT_SETTLE_AFTER_DAYS) * DAY_MS;
-    const settledAtFor = (session) => {
-      const override = overrides.get(session.id);
+    // Live state (running, pending questions/permissions) is overlaid by the
+    // client; this projection depends only on the override, baseline and clock.
+    const settledAtFor = (sessionID, activityUpdatedAt) => {
+      const override = settleOverrides.get(sessionID);
       if (override) return override.override === 'settled' ? override.settledAt : 0;
-      if (session.activityUpdatedAt < baseline) return baseline;
-      const eligibleAt = session.activityUpdatedAt + cooldown;
-      return observedAt >= eligibleAt ? eligibleAt : 0;
+      if (activityUpdatedAt < baselineAt) return baselineAt;
+      return observedAt - activityUpdatedAt >= cooldownMs ? activityUpdatedAt + cooldownMs : 0;
     };
     const directories = db.prepare(`
       SELECT directory, cursor, has_more AS hasMore, last_synced_at AS lastSyncedAt,
@@ -611,24 +690,30 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
           pinned_at AS pinnedAt,
           status, status_changed_at AS statusChangedAt, parent_id AS parentID,
           has_children AS hasChildren, assistant_id AS assistantID, assistant_name AS assistantName,
-          model_json AS modelJson
+          model_json AS modelJson, worktree_json AS worktreeJson, workspace_id AS workspaceId,
+          project_id AS projectID
         FROM session_summary WHERE runtime_key = ? AND directory = ?
         ORDER BY activity_updated_at DESC, id DESC
       `).all(key, directory.directory)
         .map((session) => {
-          const settledAt = settledAtFor(session);
-          return {
+          const worktree = session.worktreeJson ? worktreeFromJson(session.worktreeJson) : null;
+          const workspaceId = normalizeWorkspaceId(session.workspaceId);
+          const projectID = normalizeWorkspaceId(session.projectID);
+          return ({
             id: session.id,
             title: session.title,
+            ...(projectID ? { projectID } : {}),
             ...(session.modelJson ? { model: modelFromJson(session.modelJson) } : {}),
             directory: directory.directory,
             time: {
               created: session.createdAt,
               updated: session.updatedAt,
               ...(session.archivedAt ? { archived: session.archivedAt } : {}),
-              ...(settledAt ? { settled: settledAt } : {}),
               ...((pinById.get(session.id) ?? session.pinnedAt)
                 ? { pinned: pinById.get(session.id) ?? session.pinnedAt }
+                : {}),
+              ...(settledAtFor(session.id, session.activityUpdatedAt)
+                ? { settled: settledAtFor(session.id, session.activityUpdatedAt) }
                 : {}),
             },
             metadata: {
@@ -636,11 +721,13 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
                 titleRefresh: { activityUpdatedAt: session.activityUpdatedAt },
                 sessionStatus: { type: session.status ?? 'idle', changedAt: session.statusChangedAt },
                 ...(session.assistantID ? { assistant: { assistantID: session.assistantID, ...(session.assistantName ? { name: session.assistantName } : {}) } } : {}),
+                ...(worktree ? { worktree } : {}),
+                ...(workspaceId ? { workspaceId } : {}),
               },
             },
             ...(session.parentID ? { parentID: session.parentID } : {}),
             ...(session.hasChildren ? { hasChildren: true } : {}),
-          };
+          });
         })
         .filter(isVisibleSession),
     }));
@@ -656,7 +743,7 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     const key = runtimeKey();
     const parent = parentForChild.get(key, sessionID);
     const pinResult = deletePin.run(key, sessionID);
-    const settleResult = deleteSettle.run(key, sessionID);
+    deleteSettle.run(key, sessionID);
     const result = db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
     deleteChildrenWithParent.run(key, sessionID);
     deleteChild.run(key, sessionID);
@@ -682,18 +769,27 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
       SELECT directory, session_id AS id, title, created_at AS createdAt, updated_at AS updatedAt,
         activity_updated_at AS activityUpdatedAt, archived_at AS archivedAt,
         parent_id AS parentID, has_children AS hasChildren,
-        assistant_id AS assistantID, assistant_name AS assistantName, model_json AS modelJson
+        assistant_id AS assistantID, assistant_name AS assistantName, model_json AS modelJson,
+        worktree_json AS worktreeJson, workspace_id AS workspaceId, project_id AS projectID
       FROM session_summary
       WHERE runtime_key = ? AND session_id = ?
       ORDER BY activity_updated_at DESC, updated_at DESC
       LIMIT 1
     `).get(key, sessionID);
     if (!row || typeof row.directory !== 'string' || !row.directory) return null;
+    const worktree = row.worktreeJson ? worktreeFromJson(row.worktreeJson) : null;
+    const workspaceId = normalizeWorkspaceId(row.workspaceId);
+    const yuriMeta = {
+      ...(worktree ? { worktree } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+    };
     return {
       id: row.id,
       directory: normalizeDirectory(row.directory),
       title: typeof row.title === 'string' ? row.title : '',
       ...(row.modelJson ? { model: modelFromJson(row.modelJson) } : {}),
+      ...(normalizeWorkspaceId(row.projectID) ? { projectID: normalizeWorkspaceId(row.projectID) } : {}),
+      ...(Object.keys(yuriMeta).length > 0 ? { metadata: { yuri: yuriMeta } } : {}),
       createdAt: toTimestamp(row.createdAt),
       updatedAt: toTimestamp(row.updatedAt),
       activityUpdatedAt: toTimestamp(row.activityUpdatedAt),
@@ -782,7 +878,7 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     return result.changes > 0;
   };
 
-  const setPinned = (sessionID, pinnedAt = Date.now()) => {
+  const setPinned = db.transaction((sessionID, pinnedAt = Date.now()) => {
     if (typeof sessionID !== 'string' || !sessionID) return false;
     const timestamp = toTimestamp(pinnedAt);
     if (!timestamp) return false;
@@ -790,14 +886,19 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     upsertPin.run(key, sessionID, timestamp);
     writeSummaryPinnedAt.run(timestamp, key, sessionID);
     return true;
-  };
+  });
 
-  const clearPinned = (sessionID) => {
+  const clearPinned = db.transaction((sessionID) => {
     if (typeof sessionID !== 'string' || !sessionID) return false;
     const key = runtimeKey();
     const pinResult = deletePin.run(key, sessionID);
     const summaryResult = writeSummaryPinnedAt.run(null, key, sessionID);
     return pinResult.changes > 0 || summaryResult.changes > 0;
+  });
+
+  const clearSettleOverride = (sessionID) => {
+    if (typeof sessionID !== 'string' || !sessionID) return false;
+    return deleteSettle.run(runtimeKey(), sessionID).changes > 0;
   };
   const writeSettleOverride = db.transaction((sessionID, override, unpin = false) => {
     if (typeof sessionID !== 'string' || !sessionID) return false;
@@ -836,12 +937,9 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
         WHERE c.runtime_key = runtime_directory.runtime_key AND c.directory = runtime_directory.directory)
   `).run(runtimeKey(), directory).changes > 0;
 
-  try {
-    const key = runtimeKey();
-    reconcileDirectoryAliases(key);
-    ensureSettleBaseline(key, now());
-  } catch (error) { db.close(); throw error; }
-  const historyKey = () => `history_backfill:model_ref_v1:${runtimeKey()}`;
+  try { reconcileDirectoryAliases(runtimeKey()); } catch (error) { db.close(); throw error; }
+  // v2 reruns the bounded pass once so indexed rows gain the OpenCode project reference.
+  const historyKey = () => `history_backfill:model_project_ref_v2:${runtimeKey()}`;
   const getHistoryBackfill = () => {
     const row = db.prepare('SELECT value FROM session_index_meta WHERE key = ?').get(historyKey());
     return row ? JSON.parse(row.value) : null;
@@ -857,10 +955,15 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
         // The bounded 30-day import is not proof that older history is empty.
         db.prepare('UPDATE runtime_directory SET has_more = 1 WHERE runtime_key = ? AND directory = ? AND last_full_synced_at = 0')
           .run(expectedRuntimeKey, directory);
-      } else if (!existing.model && isVisibleSession(session) && !session.time?.archived) {
-        const model = normalizeModel(session.model);
+      } else if (isVisibleSession(session) && !session.time?.archived) {
+        const model = existing.model ? null : normalizeModel(session.model);
         if (model) writeModel.run({ runtimeKey: expectedRuntimeKey, id: session.id,
           modelJson: JSON.stringify(model), modelUpdatedAt: toTimestamp(session.time?.updated), modelSequence: null });
+        const projectID = existing.projectID ? null : normalizeWorkspaceId(session.projectID);
+        if (projectID) {
+          db.prepare('UPDATE session_summary SET project_id = ? WHERE runtime_key = ? AND session_id = ? AND project_id IS NULL')
+            .run(projectID, expectedRuntimeKey, session.id);
+        }
       }
     }
     db.prepare('INSERT OR REPLACE INTO session_index_meta(key, value) VALUES (?, ?)')
@@ -886,6 +989,7 @@ export const createSessionIndexService = ({ dbPath, getRuntimeConfig = () => nul
     clearPinned,
     setSettled,
     clearSettled,
+    clearSettleOverride,
     remove,
     findBySessionId,
     replaceChildSessions,

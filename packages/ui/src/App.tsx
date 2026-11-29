@@ -20,7 +20,8 @@ import { usePwaInstallPrompt } from '@/hooks/usePwaInstallPrompt';
 import { useWindowTitle } from '@/hooks/useWindowTitle';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { hasModifier } from '@/lib/utils';
-import { isDesktopLocalOriginActive, isDesktopShell, isPackagedElectronShell, restartDesktopApp, invokeDesktop } from '@/lib/desktop';
+import { getDesktopSessionLinksBridge, isDesktopLocalOriginActive, isDesktopShell, isPackagedElectronShell, restartDesktopApp, invokeDesktop } from '@/lib/desktop';
+import type { SessionDeepLinkDetail } from '@/sync/openSessionFromDeepLink';
 import {
   getInjectedBootOutcome,
   getBootInjectionStatus,
@@ -33,12 +34,17 @@ import {
 import type { RecoveryVariant } from '@/components/onboarding/DesktopConnectionRecovery';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { openSessionFromNotification } from '@/sync/openSessionFromNotification';
+import { RemoteProjectsBootstrap } from '@/contexts/RemoteProjectsBootstrap';
+import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
+import { applyRemoteProjectRoute, seedRemoteProjectDraft } from '@/lib/remote-projects/navigation';
+import { toast } from '@/components/ui';
 import { markSessionViewed } from '@/sync/notification-store';
 import { openAssistant } from '@/stores/useAssistantUIStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { opencodeClient } from '@/lib/opencode/client';
-import { isRuntimeEndpointIdentityChange, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { isRuntimeEndpointIdentityChange, isRuntimeInstanceChange, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { startDesktopTransportRecovery } from '@/lib/desktopRelayRestore';
 import { createRuntimeEndpointTransitionCoalescer } from '@/lib/runtime-endpoint-transition';
 import { SyncProvider } from '@/sync/sync-context';
 import { useSync } from '@/sync/use-sync';
@@ -62,11 +68,12 @@ import {
   isEmbeddedSessionChat,
 } from '@/components/layout/contextPanelEmbeddedChat';
 import { SyncAppEffects } from '@/apps/AppEffects';
-import { resetAppForRuntimeEndpointChange } from '@/apps/runtimeEndpointReset';
+import { reconnectAppForTransportSwitch, resetAppForRuntimeEndpointChange } from '@/apps/runtimeEndpointReset';
 import { useAppFontEffects } from '@/apps/useAppFontEffects';
 import { startPerfDiagnosticsController } from '@/sync/perf-diagnostics';
 import { OpenCodeUpdateToast } from '@/components/update/OpenCodeUpdateToast';
 import { PluginIssueNotifier } from '@/components/sections/plugins/PluginIssueNotifier';
+import { NoModelNotifier } from '@/components/sections/providers/NoModelNotifier';
 import { StartupSessionSyncOverlay } from '@/components/session/StartupSessionSyncOverlay';
 import { ContentIndexOnboarding } from '@/components/onboarding/ContentIndexOnboarding';
 import { DesktopRuntimeSwitchOverlay } from '@/components/desktop/DesktopRuntimeSwitchOverlay';
@@ -251,6 +258,7 @@ function App({ apis }: AppProps) {
   const [initRetryExhausted, setInitRetryExhausted] = React.useState(false);
   const [initRetryEpoch, setInitRetryEpoch] = React.useState(0);
   const [runtimeEndpointEpoch, setRuntimeEndpointEpoch] = React.useState(0);
+  const [, setTransportSwitchEpoch] = React.useState(0);
   const [desktopRuntimeTransition, setDesktopRuntimeTransition] = React.useState({ epoch: 0, startedAt: 0 });
   const [manualInitRetrying, setManualInitRetrying] = React.useState(false);
   const startupUpdateCheckStartedRef = React.useRef(false);
@@ -293,6 +301,13 @@ function App({ apis }: AppProps) {
       if (!isRuntimeEndpointIdentityChange(detail)) {
         return;
       }
+      // Same-device LAN⇄relay swap keeps the runtimeKey stable: rebind SDK and
+      // event-pipeline in place without wiping stores or flashing the full switch overlay.
+      if (Boolean(detail.runtimeKey) && !isRuntimeInstanceChange(detail)) {
+        reconnectAppForTransportSwitch();
+        setTransportSwitchEpoch((epoch) => epoch + 1);
+        return;
+      }
       if (isDesktopRuntime) {
         setDesktopRuntimeTransition((current) => ({ epoch: current.epoch + 1, startedAt: Date.now() }));
       }
@@ -307,6 +322,13 @@ function App({ apis }: AppProps) {
       transitions.cancel();
     };
   }, [isDesktopRuntime]);
+
+  React.useEffect(() => {
+    if (!isDesktopRuntime || embeddedSessionChat) {
+      return;
+    }
+    return startDesktopTransportRecovery();
+  }, [isDesktopRuntime, embeddedSessionChat]);
 
   React.useEffect(() => {
     document.documentElement.classList.toggle('wide-chat-layout', wideChatLayoutEnabled);
@@ -633,6 +655,12 @@ function App({ apis }: AppProps) {
       const detail = (event as CustomEvent<{ sessionId?: string; directory?: string }>).detail;
       openSessionFromNotification(detail ?? {});
     };
+    const linkHandler = (event: Event) => {
+      const detail = (event as CustomEvent<SessionDeepLinkDetail>).detail;
+      void import('@/sync/openSessionFromDeepLink').then(({ openSessionFromDeepLink }) => openSessionFromDeepLink(detail ?? {}));
+    };
+    const stopSessionLinkProbe = getDesktopSessionLinksBridge()?.handleProbe((sessionId) =>
+      import('@/sync/openSessionFromDeepLink').then(({ probeSessionLink }) => probeSessionLink(sessionId)));
     const openAssistantHandler = (event: Event) => {
       const assistantID = (event as CustomEvent<{ assistantID?: string }>).detail?.assistantID;
       if (typeof assistantID === 'string' && assistantID.trim()) {
@@ -649,10 +677,13 @@ function App({ apis }: AppProps) {
     };
 
     window.addEventListener('yuri:open-session', handler as EventListener);
+    window.addEventListener('yuri:open-session-link', linkHandler as EventListener);
     window.addEventListener('yuri:open-assistant', openAssistantHandler as EventListener);
     window.addEventListener('yuri:open-scheduled-task', openTaskHandler);
     return () => {
       window.removeEventListener('yuri:open-session', handler as EventListener);
+      window.removeEventListener('yuri:open-session-link', linkHandler as EventListener);
+      stopSessionLinkProbe?.();
       window.removeEventListener('yuri:open-assistant', openAssistantHandler as EventListener);
       window.removeEventListener('yuri:open-scheduled-task', openTaskHandler);
     };
@@ -683,6 +714,7 @@ function App({ apis }: AppProps) {
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
     const onFocus = () => {
+      if (useSessionNavigationStore.getState().remoteSession) return;
       const sessionId = useSessionUIStore.getState().currentSessionId;
       if (sessionId) markSessionViewed(sessionId);
     };
@@ -693,8 +725,10 @@ function App({ apis }: AppProps) {
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    let draftIntent = 0;
     const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ directory?: string; projectId?: string; initialPrompt?: string }>).detail;
+      const intent = ++draftIntent;
+      const detail = (event as CustomEvent<{ directory?: string; projectId?: string; initialPrompt?: string; hostId?: string; hubId?: string }>).detail;
       const directory = typeof detail?.directory === 'string' && detail.directory.trim().length > 0
         ? detail.directory.trim()
         : null;
@@ -706,6 +740,28 @@ function App({ apis }: AppProps) {
         : undefined;
       useUIStore.getState().setActiveMainTab('chat');
       useUIStore.getState().setSessionSwitcherOpen(false);
+      const projects = useProjectsStore.getState();
+      const selected = projects.projects.find((project) => project.id === (projectId ?? (!directory ? projects.activeProjectId : null)));
+      if (detail?.hostId) {
+        const initialSelection = useSessionNavigationStore.getState().remoteSession;
+        const initialProjectId = projects.activeProjectId;
+        void applyRemoteProjectRoute({ sessionId: null, isNewSession: true, hostId: detail.hostId, hubId: detail.hubId, directory, projectId },
+          () => intent === draftIntent && useSessionNavigationStore.getState().remoteSession === initialSelection && useProjectsStore.getState().activeProjectId === initialProjectId)
+          .then(async (applied) => {
+            if (!applied) return;
+            const remote = useSessionNavigationStore.getState().remoteSession;
+            if (initialPrompt && remote) await seedRemoteProjectDraft(remote.location, initialPrompt);
+          }).catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+        return;
+      }
+      if (selected?.hostId && selected.hubId) {
+        const location = { hubId: selected.hubId, hostId: selected.hostId, directory: selected.path };
+        projects.setActiveProjectIdOnly(selected.id);
+        useSessionNavigationStore.getState().openRemoteSession(selected, location, null);
+        if (initialPrompt) void seedRemoteProjectDraft(location, initialPrompt).catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+        return;
+      }
+      useSessionNavigationStore.getState().clearRemoteSession();
       useSessionUIStore.getState().openNewSessionDraft({
         selectedProjectId: projectId,
         directoryOverride: directory,
@@ -716,7 +772,10 @@ function App({ apis }: AppProps) {
     };
 
     window.addEventListener('yuri:open-draft-session', handler as EventListener);
-    return () => window.removeEventListener('yuri:open-draft-session', handler as EventListener);
+    return () => {
+      draftIntent += 1;
+      window.removeEventListener('yuri:open-draft-session', handler as EventListener);
+    };
   }, []);
 
   React.useEffect(() => {
@@ -727,7 +786,7 @@ function App({ apis }: AppProps) {
       const projectPath = typeof detail?.projectPath === 'string' ? detail.projectPath.trim() : '';
       if (!projectPath) return;
       const projectsStore = useProjectsStore.getState();
-      const existing = projectsStore.projects.find((project) => project.path === projectPath);
+      const existing = projectsStore.projects.find((project) => !project.hostId && project.path === projectPath);
       if (existing) {
         projectsStore.setActiveProject(existing.id);
       } else {
@@ -1069,6 +1128,7 @@ function App({ apis }: AppProps) {
                 <div className={isDesktopRuntime ? 'h-full text-foreground bg-transparent' : 'h-full text-foreground bg-background'}>
                   <SyncAppEffects embeddedBackgroundWorkEnabled={embeddedBackgroundWorkEnabled} />
                   <SessionStartupCoordinator />
+                  <RemoteProjectsBootstrap />
                   <OpenCodeUpdateToast />
                   <MainLayout />
                   {isDesktopRuntime && (
@@ -1083,6 +1143,7 @@ function App({ apis }: AppProps) {
                     <>
                       <ConfigUpdateOverlay />
                       <PluginIssueNotifier />
+                      <NoModelNotifier />
                       <ContentIndexOnboarding />
                       <AboutDialogWrapper />
                       {showMemoryDebug && (

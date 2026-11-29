@@ -157,6 +157,7 @@ export const createConversationsService = (deps) => {
         location: { directory: sanitizedInput.directory },
         ...(sanitizedInput.title ? { title: sanitizedInput.title } : {}),
         ...(sanitizedInput.agent ? { agent: sanitizedInput.agent } : {}),
+        ...(sanitizedInput.metadata ? { metadata: sanitizedInput.metadata } : {}),
         ...(sanitizedInput.model ? {
           model: {
             id: sanitizedInput.model.modelID,
