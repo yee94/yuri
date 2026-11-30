@@ -66,9 +66,9 @@ test('native header shows ordered account quotas through partial failures and pr
 test('session headers and the iOS Bot identity use their own navigation surfaces', () => {
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8').split('function Chat(props:')[1].split('function ResourceCard(')[0];
   expect(source).toContain("const androidSession = platform.os === 'android' && session;");
-  expect(source).toContain('headerVisible={!androidSession && (!ios || session)}');
+  expect(source).toContain('headerVisible={!voiceOverlayVisible() && !androidSession && (!ios || session)}');
   expect(source).toContain('headerRight={session && !androidSession ? <ChatHeaderActions');
-  expect(source).toContain('<If when={androidSession}>{renderHeader()}</If>');
+  expect(source).toContain('<If when={androidSession && !voiceOverlayVisible()}>{renderHeader()}</If>');
   expect(source).toContain('header={session && !androidSession ? renderHeader() : undefined}');
   expect(source).toContain('<NativeChatHeaderCollapse');
   expect(source).toContain('onBack={goBack}');

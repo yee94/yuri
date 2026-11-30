@@ -1,10 +1,10 @@
-import { cleanup, effect, host, mount, signal, Text, View } from 'nsh';
+import { cleanup, effect, host, List, mount, Scroll, signal, Text, View } from 'nsh';
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { ChatHeaderActions } from './chat-header';
 import { language } from './i18n';
 import type { ChatTarget } from './model';
 import { app, createChat } from './state';
-import { NativeSessionSwitcherPage } from './session-switcher';
+import { createSessionSwitcherSheet, NativeSessionSwitcherPage, NativeSessionSwitcherSheet } from './session-switcher';
 
 const initial: ChatTarget = { kind: 'session', id: 'ses_a', title: 'First conversation', directory: '/workspace/second' };
 type Route = { kind: 'chat'; target: ChatTarget; messageID?: string } | { kind: 'sessions'; source: ChatTarget };
@@ -16,6 +16,8 @@ function ChatFixture(props: { route: Extract<Route, { kind: 'chat' }> }) {
   const active = () => nav.routes()[nav.routes().length - 1] === props.route;
   effect(() => { chat.active.set(active()); });
   const current = () => app.connection()?.id === 'session-switcher-fixture';
+  const sheet = createSessionSwitcherSheet(() => active() && current());
+  const scrollOffset = signal(0);
   return <NavPage title={props.route.target.title} headerBackTitle="" class="flex-1 bg-background">
     <ChatHeaderActions target={props.route.target} active={active()} busy={false} current={current} onOptions={() => {}} />
     <Input testID="session-switcher-draft" class="min-h-12 text-foreground" value={chat.draft()} onChange={event => chat.setDraftText(event.value)} />
@@ -24,6 +26,19 @@ function ChatFixture(props: { route: Extract<Route, { kind: 'chat' }> }) {
     <Text testID="session-switcher-focused-message" class="text-foreground">{props.route.messageID ?? ''}</Text>
     <Button testID="session-switcher-open" class="min-h-11 bg-secondary" onPress={() => nav.push({ kind: 'sessions', source: props.route.target })}><Text>Open synthetic session switcher</Text></Button>
     <Button testID="session-switcher-fixture-back" class="min-h-11" onPress={() => nav.pop()}><Text>Fixture navigation back</Text></Button>
+    <View testID="session-switcher-transcript" class="flex-1" accessibilityElementsHidden={sheet.visible()}
+      onTouchStart={sheet.transcript.onTouchStart} onMoveShouldSetResponder={sheet.transcript.onMoveShouldSetResponder}
+      onResponderGrant={sheet.transcript.onResponderGrant} onResponderMove={sheet.transcript.onResponderMove}
+      onResponderRelease={sheet.transcript.onResponderRelease} onResponderTerminate={sheet.transcript.onResponderTerminate}
+      onTouchCancel={sheet.transcript.onTouchCancel} onTouchEnd={sheet.transcript.onTouchEnd}>
+      <Scroll horizontal testID="session-switcher-horizontal" class="h-10"><View class="w-[900px]"><Text>Horizontal content</Text></View></Scroll>
+      <List testID="session-switcher-list" class="flex-1" each={Array.from({ length: 30 }, (_, index) => index)} onScroll={event => scrollOffset.set(Math.round(event.offset.y))}>{row => <Text class="h-12 text-foreground">{`Message ${row()}`}</Text>}</List>
+    </View>
+    <Text testID="session-switcher-scroll-offset" accessibilityLabel={String(scrollOffset())}>{String(scrollOffset())}</Text>
+    <NativeSessionSwitcherSheet sheet={sheet} currentTarget={props.route.target} navigation={{
+      onOpenChat: target => nav.push({ kind: 'chat', target }),
+      onOpenProject: () => {}, onOpenFiles: () => {}, onOpenChanges: () => {}, onAddProject: () => {}, onEditProject: () => {},
+    }} />
   </NavPage>;
 }
 

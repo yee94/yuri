@@ -131,6 +131,15 @@ final class NativeSheetLifecycleAudit {
         NativeSheetLifecycleAudit.shared.record(phase, ticket: auditTicket, generation: generation, metadata: diagnostic, flags: auditFlags)
     }
     deinit { NativeSheetLifecycleAudit.shared.record("released", ticket: auditTicket, generation: generation, metadata: diagnostic) }
+    private func backgroundColor(in root: UIView) -> UIColor {
+        var ancestor = registration.superview
+        while let view = ancestor {
+            if let color = view.backgroundColor, color.cgColor.alpha == 1 { return color }
+            if view === root { break }
+            ancestor = view.superview
+        }
+        return .systemBackground
+    }
     private func attach() {
         guard generation > 0, !finished else { return }
         if controller == nil {
@@ -160,12 +169,19 @@ final class NativeSheetLifecycleAudit {
             configuredViewportDetents = viewportDetents
             if #available(iOS 16.0, *) {
                 let viewport = viewportDetents
+                let background = backgroundColor(in: controller.view)
                 sheet.detents = detents.map { fraction in
-                    if detents.count == 1 && fraction == 1 { return .large() }
-                    return .custom(identifier: .init("yuri-\(fraction)")) { [weak controller] context in
-                        let reference = viewport ? controller?.viewIfLoaded?.window?.bounds.height ?? context.maximumDetentValue : context.maximumDetentValue
-                        return min(context.maximumDetentValue, reference * fraction)
+                    let detent: UISheetPresentationController.Detent
+                    if detents.count == 1 && fraction == 1 {
+                        detent = .large()
+                    } else {
+                        detent = .custom(identifier: .init("yuri-\(fraction)")) { [weak controller] context in
+                            let reference = viewport ? controller?.viewIfLoaded?.window?.bounds.height ?? context.maximumDetentValue : context.maximumDetentValue
+                            return min(context.maximumDetentValue, reference * fraction)
+                        }
                     }
+                    if #available(iOS 26.1, *) { detent.backgroundEffect = UIColorEffect(color: background) }
+                    return detent
                 }
                 sheet.selectedDetentIdentifier = sheet.detents[min(initial, sheet.detents.count - 1)].identifier
             } else {

@@ -59,6 +59,8 @@ describe('thin session switcher navigation', () => {
     const opened: unknown[] = [];
     const select = createSessionSwitcherSelection({ currentTarget: target, current: () => true, close: () => {}, openChat: next => opened.push(next) });
     select({ ...target, directory: '/workspace/first' }); expect(opened).toHaveLength(1);
+    select({ ...target, kind: 'session', remote: { hubId: 'hub', hostId: 'host', instanceId: 'instance' } });
+    expect(opened).toHaveLength(2);
     createSessionSwitcherSelection({ currentTarget: target, current: () => false, close: () => { throw new Error('stale close'); }, openChat: () => { throw new Error('stale open'); } })(target);
   });
   it('adds only actual injected actions; context is explicit open, never a synthetic ring toggle', () => {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureIssuedStream, issuedStream, resetIssuedStreams } from './tests/session-stream-fixture';
 import { createNativeHistoryScroll } from './history-scroll';
 
-const h = vi.hoisted(() => ({ call: vi.fn(), authorizationID: undefined as string | undefined, historyWrites: 0, storage: new Map<string, string>(), cleanups: [] as Array<() => void>, disposers: [] as Array<() => void>, listeners: new Map<string, Set<(value: unknown) => void>>() }));
+const h = vi.hoisted(() => ({ call: vi.fn(), authorizationID: undefined as string | undefined, busy: false, historyWrites: 0, storage: new Map<string, string>(), cleanups: [] as Array<() => void>, disposers: [] as Array<() => void>, listeners: new Map<string, Set<(value: unknown) => void>>() }));
 vi.mock('nsh', () => ({
   signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { value = next; } }),
   batch: (work: () => void) => work(), untracked: <T>(work: () => T) => work(), lifecycle: () => 'active',
@@ -20,7 +20,7 @@ let read: (url: URL) => unknown;
 const requests = () => h.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.path.includes('/message?')).map(([, input]) => new URL(input.path, 'https://fixture.example'));
 beforeEach(() => {
   resetIssuedStreams(h.call);
-  vi.resetModules(); vi.useFakeTimers(); h.cleanups = []; h.disposers = []; h.listeners.clear(); h.storage.clear(); h.authorizationID = undefined; h.historyWrites = 0;
+  vi.resetModules(); vi.useFakeTimers(); h.cleanups = []; h.disposers = []; h.listeners.clear(); h.storage.clear(); h.authorizationID = undefined; h.busy = false; h.historyWrites = 0;
   read = url => url.searchParams.has('cursor') ? page(0, null) : page(20);
   h.call.mockReset().mockImplementation(async (name, input) => {
     if (name === 'runtime.stream') captureIssuedStream(h.call, input);
@@ -29,6 +29,7 @@ beforeEach(() => {
     const path = input.path as string;
     const body = path.includes('/message?') ? await read(new URL(path, 'https://fixture.example'))
       : path.startsWith('/api/session/history-scope?') ? { id: target.id }
+      : path === '/api/session/active' && h.busy ? { [target.id]: { type: 'running' } }
       : path === '/api/session/active' ? {} : [];
     return { status: 200, body };
   });
@@ -52,6 +53,23 @@ it('opens a split turn by paging serially until the first authored user message,
   expect(requests().map(url => url.searchParams.get('cursor'))).toEqual([null, token, 'assistant-only', 'user-page']);
   expect(chat.visibleMessages().find(row => row.role === 'user')?.id).toBe('row-0');
   expect(chat.more()).toBe(true);
+});
+
+it('loads the latest authored user while inbox initialization is still pending', async () => {
+  const inbox = deferred<unknown>();
+  const original = h.call.getMockImplementation()!;
+  h.call.mockImplementation((name, input) => name === 'runtime.request' && /\/inbox(?:\?|$)/.test(input.path)
+    ? inbox.promise : original(name, input));
+  read = url => url.searchParams.has('cursor') ? page(0, null)
+    : { data: rows(20).reverse().map(row => ({ ...row, type: 'assistant' })), cursor: { next: token } };
+  const { chat } = await open(true);
+  try {
+    expect(requests().map(url => url.searchParams.get('cursor'))).toEqual([null, token]);
+    expect(chat.visibleMessages().some(row => row.role === 'user')).toBe(true);
+    expect(chat.initialHistoryPending()).toBe(false);
+  } finally {
+    inbox.resolve({ status: 200, body: [] }); await flush();
+  }
 });
 
 it('keeps reporting an incomplete initial turn across slow metadata and shell-only history', async () => {
@@ -124,6 +142,27 @@ it('does not swallow an older request made during the tail flight; deduplicates 
   expect(requests().filter(url => url.searchParams.has('cursor'))).toHaveLength(1);
   expect(chat.messages().map(row => row.id)).toEqual(rows(0, 40).map(row => row.id));
   expect(chat.more()).toBe(false);
+});
+
+it('loads one older page while the same refresh is still waiting for forms', async () => {
+  const { chat } = await open();
+  const forms = deferred<unknown>();
+  const original = h.call.getMockImplementation()!;
+  h.call.mockImplementation((name, input) => name === 'runtime.request' && input.path.includes('/form?')
+    ? forms.promise : original(name, input));
+
+  const refresh = chat.load(false, ['messages', 'forms']);
+  await flush();
+  const older = chat.loadOlder(), duplicate = chat.loadOlder();
+  try {
+    await flush();
+    expect(requests().filter(url => url.searchParams.has('cursor'))).toHaveLength(1);
+    expect(chat.messages().map(row => row.id)).toEqual(rows(0, 40).map(row => row.id));
+    expect(chat.olderLoading()).toBe(false);
+  } finally {
+    forms.resolve({ status: 200, body: [] });
+    await Promise.all([refresh, older, duplicate]);
+  }
 });
 
 it('keeps untouched message and array references through identical tail polls and retains the oldest cursor', async () => {
@@ -338,6 +377,22 @@ it('validates messages when session metadata fails and keeps send admission clos
   expect(reopened.messages()[0]).toBe(rows[0]);
   expect(reopened.canSend()).toBe(false);
   expect(reopened.error()).toContain('session metadata unavailable');
+});
+
+it('validates a fresh window immediately when the Host reports a newly running session on reopen', async () => {
+  h.authorizationID = 'fixture-authorization';
+  const { state, chat } = await open();
+  h.busy = true;
+  const gate = deferred<unknown>(); read = () => gate.promise;
+  const reopened = state.createChat(target); await flush();
+  expect(reopened.busy()).toBe(true);
+  expect(reopened.messages()[0]).toBe(chat.messages()[0]);
+  expect(reopened.messagesResolved()).toBe(false);
+  expect(requests()).toHaveLength(2);
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  gate.resolve(page(21)); await flush();
+  expect(requests()).toHaveLength(2);
+  expect(reopened.messages().at(-1)?.id).toBe('row-40');
 });
 
 it('keeps a confirmed empty window visible during expiry and failure, then retries on reopen', async () => {

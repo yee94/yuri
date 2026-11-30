@@ -41,6 +41,7 @@ import NativeShell
     private static let transcriptID = "transcript"
     private let anchor = HeaderEdgeAnchorView(frame: .zero)
     private let fade = HeaderEdgeFadeView(frame: .zero)
+    private let title = UILabel()
     var view: UIView { anchor }
     private var color = ""
     /// Assistant chats draw Web's own taller header scrim, so only the scroll-edge effect is switched off there.
@@ -51,7 +52,12 @@ import NativeShell
         anchor.isUserInteractionEnabled = false
         anchor.accessibilityElementsHidden = true
         fade.isUserInteractionEnabled = false
-        fade.accessibilityElementsHidden = true
+        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        title.textAlignment = .center
+        title.lineBreakMode = .byTruncatingTail
+        title.accessibilityIdentifier = "chat-header-title"
+        title.accessibilityTraits.insert(.header)
+        fade.addSubview(title)
         if let gradient = fade.layer as? CAGradientLayer {
             gradient.startPoint = CGPoint(x: 0.5, y: 0)
             gradient.endPoint = CGPoint(x: 0.5, y: 1)
@@ -60,14 +66,19 @@ import NativeShell
     }
 
     func setProp(_ name: String, _ value: Any?) {
-        if name == "color" { color = value as? String ?? ""; apply() }
-        else if name == "fade" { showsFade = value as? Bool ?? true; apply() }
+        switch name {
+        case "color": color = value as? String ?? ""; apply()
+        case "fade": showsFade = value as? Bool ?? true; apply()
+        case "title": title.text = value as? String
+        case "titleColor": title.textColor = themeColor(value as? String ?? "") ?? .label
+        default: break
+        }
     }
 
-    private func background() -> UIColor {
+    private func themeColor(_ color: String, alpha: CGFloat = 1) -> UIColor? {
         let digits = color.hasPrefix("#") ? String(color.dropFirst()) : color
-        guard digits.count == 6 || digits.count == 8, let value = UInt32(digits.prefix(6), radix: 16) else { return .systemBackground }
-        return UIColor(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255, blue: CGFloat(value & 0xff) / 255, alpha: Self.fadeOpacity)
+        guard digits.count == 6 || digits.count == 8, let value = UInt32(digits.prefix(6), radix: 16) else { return nil }
+        return UIColor(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255, blue: CGFloat(value & 0xff) / 255, alpha: alpha)
     }
 
     private func apply() {
@@ -88,8 +99,8 @@ import NativeShell
         let total = solid + Self.fadeLength
         // Web: `linear-gradient(fade 0%, fade calc(safe-area-top + 35%), transparent 100%)` over safe-top + bar + 1.75rem.
         let hold = min(total, (root.window?.safeAreaInsets.top ?? 0) + total * 0.35)
-        let base = background()
-        // Under the bar, so the title and buttons always draw over it; the collapse drives it through `NativeChatHeaderFade`.
+        let base = themeColor(color, alpha: Self.fadeOpacity) ?? .systemBackground
+        // Keep the actions above the title and scrim; the collapse moves the scrim and its title together.
         let bar = navigation.navigationBar
         if fade.superview !== root { fade.transform = bar.transform; fade.alpha = bar.alpha; root.addSubview(fade) }
         else if root.subviews.last !== fade { root.bringSubviewToFront(fade) }
@@ -98,6 +109,11 @@ import NativeShell
         fade.transform = .identity
         fade.frame = CGRect(x: 0, y: 0, width: root.bounds.width, height: total)
         fade.transform = identity
+        let barFrame = bar.convert(bar.bounds, to: root)
+        let insets = root.safeAreaInsets
+        // Match the wider side: navigation margin, two 32pt controls with their gap, and clearance from the glass.
+        let lane = max(insets.left, insets.right) + 16 + 32 * 2 + 8 + 8
+        title.frame = CGRect(x: lane, y: barFrame.minY - bar.transform.ty, width: max(0, root.bounds.width - lane * 2), height: barFrame.height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let gradient = fade.layer as? CAGradientLayer {

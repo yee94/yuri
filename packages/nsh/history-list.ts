@@ -49,5 +49,5 @@ export function createNativeHistoryList(rows: Accessor<readonly NativeBodyRow[]>
     });
     return value;
   }
-  return { keys, observe };
+  return { keys, observe, indexOf: (key: string) => indexes().get(key) };
 }

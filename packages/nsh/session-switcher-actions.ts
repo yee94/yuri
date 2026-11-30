@@ -14,8 +14,10 @@ export function createSessionSwitcherSelection(options: {
   return (target: ChatTarget, location?: SessionSwitcherLocation): void => {
     if (!options.current()) return;
     const previous = options.currentTarget;
+    const sameRuntime = previous?.remote?.hubId === target.remote?.hubId
+      && previous?.remote?.hostId === target.remote?.hostId && previous?.remote?.instanceId === target.remote?.instanceId;
     options.close();
-    if (!location?.messageID && previous?.kind === target.kind && previous.id === target.id && previous.directory === target.directory) return;
+    if (!location?.messageID && sameRuntime && previous?.kind === target.kind && previous.id === target.id && previous.directory === target.directory) return;
     options.openChat(target, location);
   };
 }
