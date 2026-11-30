@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, token, untracked, View, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
+import { cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
 import { AlertDialog, Button, Input, NavPage } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -35,7 +35,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatWorktreeFooterLabel, readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
-import { ProjectsRowMenu, ProjectsTasksAllDone, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
+import { ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
 import { createRemoteProjectsList, RemoteProjectsList } from './projects-remote-list';
 import type { RemoteProjectSessionTarget } from './projects-remote-catalog';
 
@@ -59,7 +59,7 @@ export interface ProjectsNavigation {
   activeProjectId?: string;
   instanceOptions?: Array<{ id: string; label: string; active: boolean; disabled: boolean }>;
 }
-export type ProjectsHomeProps = ProjectsNavigation & { bottomInset?: number; onOpenRemoteSession?: (target: RemoteProjectSessionTarget) => void };
+export type ProjectsHomeProps = ProjectsNavigation & { bottomInset?: number; onCloseSessionPicker?: () => void; onOpenRemoteSession?: (target: RemoteProjectSessionTarget) => void };
 export type ProjectDetailProps = Omit<ProjectsNavigation, 'onOpenProject' | 'onAddProject'> & { project: Project; initialCreateWorktree?: boolean; sheet?: boolean; onSheetClose?: () => void; onPendingChange?: (pending: boolean) => void; onOrderGesture?: (phase: ProjectsOrderGesturePhase) => void };
 type ProjectSession = Session & { pinned: boolean; archived: boolean; archivedAt?: number; settledAt?: number; activity?: number; created?: number; changes?: string };
 type OrderSnapshot = { revision: number; sessionOrderByScope: Record<string, string[]>; sessionOrderActivityByScope: Record<string, Record<string, number>> };
@@ -1723,9 +1723,9 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
     <If when={props.filter === 'archived' && archiveFailure()}><Button testID="projects-task-archive-retry" class={quiet}
       disabled={archiveBusy() || !!restoring()}
       onPress={() => { void loadArchive(archiveFailure() !== 'more'); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
-    <If when={allDone()}><ProjectsTasksAllDone onNewSession={props.onNewSession} disabled={!current()} /></If>
+    <If when={allDone()}><ProjectsTasksEmpty onNewSession={props.onNewSession} disabled={!current()} /></If>
     <If when={props.filter !== 'active' && !rows().length && (props.filter === 'archived' ? archives() && !archiveFailure() && !archiveBusy() : shelfReady())}>
-      <Text class="text-center text-muted-foreground" style={{ paddingVertical: 40, paddingHorizontal: 12, fontSize: 12 }}>{t('mobile.tasks.empty.filtered')}</Text>
+      <ProjectsTasksEmpty filtered />
     </If>
     <If when={rows().length > windowLimit() || (props.filter === 'archived' && archives()?.cursor && !archiveFailure())}>
       <Button testID="projects-task-more" class={quiet} disabled={props.filter === 'archived' && (archiveBusy() || !!restoring())} onPress={() => {
@@ -1740,11 +1740,12 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
 
 export function ProjectsHome(props: ProjectsHomeProps) {
   const scroll = createProjectsScroll();
-  const controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
+  const sessionPicker = !!props.onCloseSessionPicker;
+  const controller = createProjectsController(() => props.active !== false, !sessionPicker), collapsed = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
   const homeView = signal<'projects' | 'tasks'>('projects'), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0), pullRefreshing = signal(false);
   const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && homeView() === 'projects' && !searching());
   let viewChanged = false, disposed = false;
-  void Storage.getItem('yuri.mobile.homeView').then(value => {
+  if (!sessionPicker) void Storage.getItem('yuri.mobile.homeView').then(value => {
     if (!disposed && !viewChanged && value === 'tasks') { tasksVisited.set(true); homeView.set('tasks'); }
   }).catch(() => {});
   cleanup(() => { disposed = true; });
@@ -1783,7 +1784,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   });
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
   const toggle = (project: Project) => collapsed.set(collapsed().includes(project.id) ? collapsed().filter(id => id !== project.id) : [...collapsed(), project.id]);
-  const homeTitle = () => t(homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks');
+  const homeTitle = () => t(sessionPicker ? 'mobile.sessions.sheet.title' : homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks');
   function switchHomeView(view: 'projects' | 'tasks') {
     if (!controller.current() || view === homeView()) return;
     scroll.dismissSwipe();
@@ -1880,13 +1881,14 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     ...projectHomeControl(dark()), width: homeGeometry().icon, height: homeGeometry().icon,
   }));
   return <View class="flex-1 bg-background">
-    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} maxWidth={homeWidth()} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale} loading={!hasProjectSnapshot() && controller.loading()}>
+    <OuterHeader title={homeTitle()} titleMenu={sessionPicker ? undefined : viewMenu} collapse={headerCollapse} maxWidth={homeWidth()} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale} loading={!hasProjectSnapshot() && controller.loading()}>
         {props.leadingActions?.()}
         <Button testID="projects-open-search" class="w-10 h-10 rounded-full items-center justify-center" style={searchActionStyle()} accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
           <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
         </Button>
         <OuterHeaderMenu menu={addMenu} align="end" triggerClass="w-10 h-10 rounded-full items-center justify-center focus-visible:ring-2 focus-visible:ring-ring" triggerStyle={addActionStyle()}
           renderTrigger={(open, duration) => <View style={{ transform: [{ rotate: open ? '45deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="add" size={20} color={token('background')} /></View>} />
+        <If when={sessionPicker}><Button class="w-10 h-10 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onCloseSessionPicker}><Icon name="close" size={20} /></Button></If>
     </OuterHeader>
     <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={{ marginTop: -OUTER_HEADER_MENU_HEIGHT }} contentStyle={{ paddingTop: OUTER_HEADER_MENU_HEIGHT + 2 * headerGap(), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void Promise.all([controller.refresh(), remote.refresh()]).finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
       <View style={{ maxWidth: homeWidth(), width: '100%', alignSelf: 'center' }}>
@@ -1962,7 +1964,16 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       </View>;
       }}</Each>
        <If when={!!props.onOpenRemoteSession}><RemoteProjectsList list={remote} onOpenRemoteSession={target => props.onOpenRemoteSession?.(target)} /></If>
-       <If when={app.projects().length === 0 && remote.ready() && remote.entries().length === 0}><View class="items-center gap-3 py-12"><Icon name="folder-add" size={36} /><Text class="text-lg text-foreground">{t('mobile.sessions.empty.noProjectsTitle')}</Text><Text class="text-sm text-muted-foreground">{t('mobile.sessions.empty.noProjectsDescription')}</Text><Button class={action} onPress={props.onAddProject}><Text class="text-foreground">{t('sessions.sidebar.header.actions.addProject')}</Text></Button></View></If>
+       <If when={app.projects().length === 0 && remote.ready() && remote.entries().length === 0}>
+         <View testID="projects-home-empty" class="items-center justify-center px-6" style={{ minHeight: windowSize().height * .52 }}>
+           <View class="mb-4 size-14 items-center justify-center rounded-2xl bg-secondary"><Icon name="folder-add" size={24} color={token('muted-foreground')} /></View>
+           <Text role="header" class="text-center font-semibold text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('mobile.sessions.empty.noProjectsTitle')}</Text>
+           <Text class="mt-1.5 max-w-xs text-center text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('mobile.sessions.empty.noProjectsDescription')}</Text>
+           <Button class="mt-4 min-h-10 flex-row items-center justify-center gap-2 rounded-full bg-secondary px-5 active:bg-accent" onPress={props.onAddProject}>
+             <Icon name="folder-add" size={16} /><Text class="font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('sessions.sidebar.header.actions.addProject')}</Text>
+           </Button>
+         </View>
+       </If>
        </View>
        </View>
       </View>

@@ -3,6 +3,7 @@ import { createProjectsBlocking, isProjectsBlockingEvent, isProjectsBlockingRefr
 import { createProjectsUnread } from './projects-unread';
 
 type UnreadRequest = Parameters<typeof createProjectsUnread>[0]['request'];
+type AttentionSession = Pick<Session, 'id' | 'parentID' | 'directory'>;
 
 export type ProjectsAttentionSnapshot = { unseenBySession: Readonly<Record<string, number>>; currentSessionID: string | null; blockingByDirectory: ProjectsBlockingSnapshot };
 const emptySnapshot: ProjectsAttentionSnapshot = { unseenBySession: {}, currentSessionID: null, blockingByDirectory: {} };
@@ -60,7 +61,8 @@ export function createProjectsAttention() {
   function setViewedSession(key: string, id: string | null) {
     if (activeKey !== key) return;
     const value = scope(key);
-    if (value.snapshot.currentSessionID !== id) { value.snapshot = { ...value.snapshot, currentSessionID: id }; value.listeners.forEach(listener => listener()); }
+    if (value.snapshot.currentSessionID === id) return;
+    value.snapshot = { ...value.snapshot, currentSessionID: id }; value.listeners.forEach(listener => listener());
     if (id) markSessionViewed(key, id);
   }
   function ingest(key: string, event: RuntimeEvent, session: Pick<Session, 'id' | 'parentID'> | undefined) {
@@ -111,7 +113,7 @@ export function createProjectsAttention() {
 export const projectsAttention = createProjectsAttention();
 
 /** One root event consumer; token/draft paths cannot read or rebuild this identity index. */
-export function createProjectsAttentionSource(input: { attention: ReturnType<typeof createProjectsAttention>; sessions: () => readonly Session[]; request?: UnreadRequest; current?: (key: string) => boolean; syncUnread?: boolean; onUnreadWriteFailure?: (error: unknown) => void }) {
+export function createProjectsAttentionSource(input: { attention: ReturnType<typeof createProjectsAttention>; sessions: () => readonly Session[]; workSession?: (id: string) => AttentionSession | undefined; request?: UnreadRequest; current?: (key: string) => boolean; syncUnread?: boolean; onUnreadWriteFailure?: (error: unknown) => void }) {
   let indexedScope: string | undefined, rows: readonly Session[] | undefined;
   let activeScope: string | undefined;
   const identities = new Map<string, Session>();
@@ -145,7 +147,7 @@ export function createProjectsAttentionSource(input: { attention: ReturnType<typ
         identities.clear(); for (const row of next) identities.set(row.id, row);
         indexedScope = key; rows = next;
       }
-      const session = identities.get(id);
+      const session = identities.get(id) ?? input.workSession?.(id);
       if (isProjectsBlockingEvent(event)) { input.attention.ingestBlocking(key, event, session?.directory); return; }
       if (session) input.attention.ingest(key, event, session);
     },

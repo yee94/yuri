@@ -74,7 +74,7 @@ export function createProjectsUnread(input: {
     const viewed = input.viewed();
     const viewedRow = viewed ? next.sessions.get(viewed) : undefined;
     const opened = viewed !== null && pendingOpen === viewed;
-    pendingOpen = null;
+    if (!opened || viewedRow) pendingOpen = null;
     if (viewed && viewedRow?.unreadCount && (opened || !viewedRow.manual)) void write(viewed, false, viewedRow.revision);
     project();
   }
@@ -130,8 +130,8 @@ export function createProjectsUnread(input: {
     read(id: string) {
       if (!current()) return;
       bridge.delete(id);
-      if (!snapshot && !legacy && input.viewed() === id) pendingOpen = id;
       const row = snapshot?.sessions.get(id);
+      if (!row && !legacy && input.viewed() === id) pendingOpen = id;
       if (row?.unreadCount) void write(id, false, row.revision);
       projectSession(id);
     },

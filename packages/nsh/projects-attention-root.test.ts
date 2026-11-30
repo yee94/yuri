@@ -39,7 +39,7 @@ function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; genera
   const context = scope.context;
   const runtimeScope = scope.state.app.runtimeScope;
   Object.assign(context, {
-    createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention: attention,
+    createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention: attention, sessionWork: () => ({ identities: new Map() }),
     effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), lifecycle: () => active ? 'active' : 'background',
     host, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
     setTimeout, clearTimeout, dirtyDomains: new Set(), onChange, onEvent,
@@ -191,7 +191,23 @@ it('adopts persisted unread on entry, acknowledges its revision, and follows unr
     snapshot = { revision: 6, sessions: { root: entry(6, 1, true) } };
     f.emit('yuri:session-unread-changed', { revision: 6 });
     await vi.waitFor(() => expect(counts()).toEqual({ root: 1 }));
+    f.attention.setViewedSession(key, 'root');
     expect(unread.mock.calls.filter(([method]) => method === 'PUT')).toHaveLength(1);
+  } finally { f.cleanup.forEach(dispose => dispose()); }
+});
+
+it('acknowledges the first unread revision of a newly opened session missing from the previous snapshot', async () => {
+  const entry = { directory: '/repo', revision: 2, unreadCount: 1, manual: true, hasError: false };
+  let snapshot: { revision: number; sessions: Record<string, typeof entry> } = { revision: 1, sessions: {} };
+  const unread = vi.fn((method: string) => method === 'PUT' ? { revision: 3, sessions: {} } : snapshot);
+  const f = fixture(undefined, unread), key = JSON.stringify([1, 'host']);
+  try {
+    await vi.waitFor(() => expect(unread).toHaveBeenCalled());
+    f.attention.setViewedSession(key, 'new');
+    snapshot = { revision: 2, sessions: { new: entry } };
+    f.emit('yuri:session-unread-changed', { revision: 2 });
+    await vi.waitFor(() => expect(unread).toHaveBeenCalledWith('PUT', { unread: false, expectedRevision: 2 }));
+    expect(f.attention.snapshot(key).unseenBySession).toEqual({});
   } finally { f.cleanup.forEach(dispose => dispose()); }
 });
 

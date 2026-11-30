@@ -339,6 +339,25 @@ describe('production contact attachment pipeline', () => {
 
 describe('root Projects attention observer', () => {
   beforeEach(() => bindGlobalFixture());
+  it('tracks new root sessions through running and unread before the project index catches up', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const { projectsAttention } = await import('./projects-attention');
+    state.observeRuntime(vi.fn()); state.runtimeLifecycle(); await flush();
+    const scope = JSON.stringify([state.epoch(), state.app.connection()?.id]);
+    emit('session.created', { info: { id: 'new', title: 'New session', location: { directory: '/repo' } } }, 'global');
+    emit('session.created', { info: { id: 'child', parentID: 'new', location: { directory: '/repo' } } }, 'global');
+    emit('session.execution.started', { sessionID: 'new' }, 'global');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.app.sessions()).toEqual([]);
+    expect(state.sessionWork().running.has('new')).toBe(true);
+    emit('session.execution.succeeded', { sessionID: 'child' }, 'global');
+    emit('session.execution.succeeded', { sessionID: 'new' }, 'global');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.sessionWork().running.has('new')).toBe(false);
+    expect(projectsAttention.snapshot(scope).unseenBySession).toEqual({ new: 1 });
+    projectsAttention.setViewedSession(scope, 'new');
+    expect(projectsAttention.snapshot(scope).unseenBySession).toEqual({});
+  });
   it('1000-session root: 50 token events and draft events do zero identity lookups, index scans or requests', async () => {
     const state = await import('./state'); await state.loadConnections();
     const attention = await import('./projects-attention');
@@ -361,7 +380,7 @@ describe('root Projects attention observer', () => {
       expect({ scans, rowReads, lookups }).toEqual({ scans: 1, rowReads: 1000, lookups: 53 });
       const key = JSON.stringify([state.epoch(), state.app.connection()?.id]); expect(attention.projectsAttention.snapshot(key).unseenBySession).toEqual({ 'root-500': 1 });
       state.app.sessions.set([]); emit('session.execution.started', { sessionID: 'root-500' }, 'global');
-      expect(lookups).toBe(54); expect(requests()).toEqual([]);
+      expect(lookups).toBe(55); expect(requests()).toEqual([]);
     } finally { get.mockRestore(); }
   });
   it('the root observer deduplicates no-ID error aliases, honors real viewed/foreground and never invents unknown parents', async () => {
@@ -1069,6 +1088,47 @@ describe('native chat authority and lifecycle', () => {
     harness.disposers[0]!();
     expect(harness.listeners.get('runtime.disconnected')?.size).toBe(0);
   });
+  it.each([false, true])('reconciles session work once across transport open and its product ready event (after read: %s)', async afterRead => {
+    const state = await import('./state'); await state.loadConnections();
+    state.runtimeLifecycle(); await flush();
+    const count = (path: string) => requests().filter(request => request.path === path).length;
+    for (const listener of harness.listeners.get('runtime.disconnected') ?? []) listener(issuedStream(harness.call, 'global'));
+    const before = count('/api/session/active');
+    const shellReads = count('/api/debug/location');
+    emit('server.connected', {}, 'global');
+    if (afterRead) await flush();
+    emit('yuri:event-stream-ready', { sessionWork: true }, 'global');
+    await flush();
+    expect(count('/api/session/active') - before).toBe(1);
+    expect(count('/api/debug/location') - shellReads).toBe(1);
+    expect(state.sessionWork().authoritative).toBe(true);
+
+    emit('yuri:session-work-ready', {}, 'global'); await flush();
+    expect(count('/api/session/active') - before).toBe(2);
+  });
+  it('recognizes a recovered Host before the scheduled task catalog finishes', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    state.runtimeLifecycle(); await flush();
+    const tasks = deferred<unknown>(), normal = handle;
+    handle = (path, method, body) => {
+      if (path === '/api/config/settings') return { projects: [] };
+      if (path === '/api/yuri/session-index') return { available: true, directories: [] };
+      if (path === '/api/yuri/scheduled-tasks') return tasks.promise;
+      return normal(path, method, body);
+    };
+    for (const listener of harness.listeners.get('runtime.disconnected') ?? []) listener(issuedStream(harness.call, 'global'));
+    emit('server.connected', {}, 'global');
+    try {
+      await flush();
+      expect(state.app.online()).toBe(true);
+      expect(state.app.notificationCatalog().complete).toBe(false);
+      for (const listener of harness.listeners.get('runtime.disconnected') ?? []) listener(issuedStream(harness.call, 'global'));
+    } finally {
+      tasks.resolve({ tasks: [] }); await flush();
+    }
+    expect(state.app.notificationCatalog().complete).toBe(true);
+    expect(state.app.online()).toBe(false);
+  });
   it('ignores an old global subscription after the connection generation changes', async () => {
     const state = await import('./state'); await state.loadConnections(); state.runtimeLifecycle(); await flush();
     harness.call.mockResolvedValueOnce({ connections: [{ id: 'two', url: 'https://other.example' }], selected: 'two' });
@@ -1276,6 +1336,22 @@ describe('native chat authority and lifecycle', () => {
     expect(requests().filter(input => input.path.includes('/message?')).map(input => input.path)).toEqual(['/api/session/s2/message?directory=%2Frepo&limit=20&order=desc']);
     harness.lifecycle = 'background'; harness.call.mockClear(); await vi.advanceTimersByTimeAsync(8000); expect(requests()).toHaveLength(0);
   });
+  it('does not queue a second chat refresh when safety polling overlaps reconnect recovery', async () => {
+    const state = await import('./state'); await state.loadConnections(); state.createChat(target); await flush();
+    const slow = deferred<unknown>(), normal = handle;
+    handle = (path, method, body) => path.includes('/form?') ? slow.promise : normal(path, method, body);
+    const formReads = () => requests().filter(input => input.path.includes('/form?')).length;
+    const before = formReads();
+    emit('server.connected', {});
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(formReads() - before).toBe(1);
+
+    slow.resolve([]);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(formReads() - before).toBe(1);
+    await vi.advanceTimersByTimeAsync(3880);
+    expect(formReads() - before).toBe(2);
+  });
   it('discards responses from a previous connection and preserves data on failed selection', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();
     const late = deferred<unknown>(), normal = handle;
@@ -1321,6 +1397,76 @@ describe('native chat authority and lifecycle', () => {
     await vi.advanceTimersByTimeAsync(120); expect(requests()).toHaveLength(0);
     for (let count = 0; count < 100; count++) emit('yuri:assistants-changed', { revision: count }, 'global');
     await vi.advanceTimersByTimeAsync(120); expect(requests().map(input => input.path)).toEqual(['/api/yuri/assistants/snapshot']);
+  });
+  it('stages local selections without a Host write and retries only the unfinished attachment before sending', async () => {
+    const state = await import('./state');
+    const { createAttachmentPick } = await import('./attachment-pick');
+    await state.loadConnections();
+    const chat = state.createChat(target);
+    await chat.draftReady;
+    const files = [
+      { uri: 'local-attachment:00000000-0000-4000-8000-000000000001', name: 'one.png', mime: 'image/png' },
+      { uri: 'local-attachment:00000000-0000-4000-8000-000000000002', name: 'two.txt', mime: 'text/plain' },
+    ];
+    const bridge = harness.call.getMockImplementation()!;
+    let rejectSecond = true;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.pickAttachment') return files;
+      if (name === 'runtime.uploadStagedAttachment') {
+        if (input.uri === files[1]!.uri && rejectSecond) throw new Error('offline');
+        return { uri: `file:///host/${input.name}` };
+      }
+      return bridge(name, input);
+    });
+    const picker = createAttachmentPick({ target, current: () => true, call: harness.call, busy: () => {}, failed: () => {} });
+    const page = { scope: fixtureScope, current: () => true };
+    expect(await picker.pick(page, 'images', chat.captureAttachment(page))).toBe(true);
+    const selected = chat.attachments();
+    expect(selected.map(file => file.kind === 'contact' ? null : file.uri)).toEqual(files.map(file => file.uri));
+    expect(harness.call.mock.calls.some(([name]) => name === 'runtime.uploadStagedAttachment')).toBe(false);
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (!path.includes('/prompt?')) return normal(path, method, body);
+      const sent = body as { id: string; text: string };
+      return { id: sent.id, sessionID: 's', type: 'user', payload: { text: sent.text } };
+    };
+    expect(await chat.send()).toBe(false);
+    expect(chat.attachments()).toEqual(selected);
+    expect(requests().some(input => input.path.includes('/prompt?'))).toBe(false);
+    rejectSecond = false;
+    expect(await chat.retrySend()).toBe(true);
+    expect(harness.call.mock.calls.filter(([name]) => name === 'runtime.uploadStagedAttachment').map(([, input]) => input.uri)).toEqual([files[0]!.uri, files[1]!.uri, files[1]!.uri]);
+    const post = requests().find(input => input.path.includes('/prompt?'));
+    expect(post.body.files).toEqual(selected.map(file => ({ uri: `file:///host/${file.name}`, name: file.name })));
+    expect(post.body.text).toContain(`[/host/${selected[0]!.name}]`);
+    expect(chat.attachments()).toEqual([]);
+    expect(harness.call.mock.calls.filter(([name]) => name === 'runtime.discardStagedAttachment').map(([, input]) => input.uri)).toEqual(files.map(file => file.uri));
+  });
+  it('sends a staged remote attachment through the same captured target as its prompt', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const remoteTarget = { hubId: 'hub', hostId: 'remote', instanceId: 'instance', scopeGeneration: 'scope' };
+    const bridge = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.uploadStagedAttachment') return { uri: 'file:///remote/note.txt' };
+      if (name === 'runtime.remoteRequest') {
+        if (input.path.includes('/prompt?')) return { status: 200, body: { id: input.body.id, sessionID: 's', type: 'user', payload: { text: input.body.text } } };
+        if (input.path.includes('/delivery?')) return { status: 200, body: { compactionRunning: false, data: [] } };
+        return { status: 200, body: await handle(input.path, input.method, input.body) };
+      }
+      return bridge(name, input);
+    });
+    const chat = state.createChat({ ...target, remote: remoteTarget });
+    await chat.draftReady;
+    const file = { uri: 'local-attachment:00000000-0000-4000-8000-000000000003', name: 'note.txt', mime: 'text/plain' };
+    expect(chat.captureAttachment({ scope: fixtureScope, current: () => true }).adopt(file)).toBe(true);
+    const sent = await chat.send();
+    expect(sent, chat.error()).toBe(true);
+    const upload = harness.call.mock.calls.find(([name]) => name === 'runtime.uploadStagedAttachment');
+    const prompt = harness.call.mock.calls.find(([name, input]) => name === 'runtime.remoteRequest' && input.path.includes('/prompt?'));
+    expect(upload?.[1]).toMatchObject({ ...file, remoteTarget, expectedHost: fixtureScope });
+    expect(prompt?.[1]).toMatchObject({ remoteTarget, expectedHost: fixtureScope, body: { files: [{ uri: 'file:///remote/note.txt', name: file.name }] } });
+    expect(requests().some(input => input.path.includes('/prompt?'))).toBe(false);
   });
   it('sends attachment-only prompts and clears only captured files on success', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush();

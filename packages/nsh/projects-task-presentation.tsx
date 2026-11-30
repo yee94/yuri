@@ -15,7 +15,7 @@ function allDoneArtworkSource() {
     return `<${tag} ${attrs.join(' ')}/>`;
   };
   return 'data:image/svg+xml,' + encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${artwork.size} ${artwork.size}" fill="none" stroke="${foreground}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">`
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${artwork.size}" height="${artwork.size}" viewBox="0 0 ${artwork.size} ${artwork.size}" fill="none" stroke="${foreground}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">`
     + node('circle', artwork.backdrop)
     + `<g transform="${artwork.paperTransform}">` + artwork.paper.map(([tag, properties]) => node(tag, properties)).join('') + '</g>'
     + node('circle', artwork.seal) + node('path', { ...artwork.check, stroke: background })
@@ -23,10 +23,13 @@ function allDoneArtworkSource() {
   );
 }
 
-export function ProjectsTasksAllDone(props: { onNewSession?: () => void; disabled: boolean }) {
-  return <View testID="projects-task-all-done" class="items-center" style={{ paddingHorizontal: 24, paddingVertical: 64 }}>
-    <Image testID="projects-task-all-done-artwork" accessible={false} src={allDoneArtworkSource()} style={{ width: 112, height: 112 }} />
-    <Text class="text-center text-muted-foreground" style={{ marginTop: 12, fontSize: 14, lineHeight: 20 }}>{t('mobile.tasks.empty.allDone')}</Text>
+export function ProjectsTasksEmpty(props: { filtered?: boolean; onNewSession?: () => void; disabled?: boolean }) {
+  const id = () => props.filtered ? 'projects-task-filtered-empty' : 'projects-task-all-done';
+  return <View testID={id()} class="items-center" style={{ paddingHorizontal: 24, paddingVertical: 64 }}>
+    <Image testID={`${id()}-artwork`} accessible={false} src={allDoneArtworkSource()} style={{ width: 112, height: 112 }} />
+    <Text class="text-center text-muted-foreground" style={{ marginTop: 12, fontSize: 14, lineHeight: 20 }}>
+      {t(props.filtered ? 'mobile.tasks.empty.filtered' : 'mobile.tasks.empty.allDone')}
+    </Text>
     <If when={!!props.onNewSession}>
       <Button testID="projects-task-new-session" class="relative flex-row items-center justify-center gap-2 rounded-full overflow-hidden active:bg-accent"
         style={{ marginTop: 20, minHeight: 40, paddingHorizontal: 20 }} accessibilityLabel={t('mobile.projects.menu.newChat')} disabled={props.disabled}

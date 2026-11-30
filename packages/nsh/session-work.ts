@@ -212,7 +212,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
         const row = record(event.body.info ?? event.body.session ?? event.body);
         const id = text(row.id) || text(row.sessionID);
         const previous = identity(id);
-        if (text(row.parentID) || previous || executing.has(id)) remember({ ...previous, ...row, id }, event.directory || text(record(row.location).directory));
+        if (event.type === 'session.created' || text(row.parentID) || previous || executing.has(id)) remember({ ...previous, ...row, id }, event.directory || text(record(row.location).directory));
       } else if (event.type === 'shell.created') {
         const shell = shellFrom(event.body.info, event.directory || text(record(event.body.info).directory));
         if (!shell || ended.has(shell.id)) return;

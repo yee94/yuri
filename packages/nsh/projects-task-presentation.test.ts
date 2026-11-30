@@ -17,7 +17,7 @@ test('task empty art and CTA are reachable; More groups actions and signals the 
     writeFileSync(path.join(fixture.directory, fixture.entry), `
 import { mount, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
-import { ProjectsRowMenu, ProjectsTasksAllDone, rowMenuContentHeight } from ${JSON.stringify(path.join(directory, 'projects-task-presentation'))};
+import { ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight } from ${JSON.stringify(path.join(directory, 'projects-task-presentation'))};
 const items = [
   { id: 'pin', icon: 'pushpin', labelKey: 'sessions.sidebar.session.menu.pin', onClick() {} },
   { id: 'rename', icon: 'pencil-ai', labelKey: 'sessions.sidebar.session.menu.rename', disabled: true, onClick() {} },
@@ -26,7 +26,7 @@ const items = [
 mount(() => {
   const requested = signal(false), open = signal(false), action = signal(''), closed = signal(false);
   return <View class="flex-1">
-    <ProjectsTasksAllDone onNewSession={() => requested.set(true)} disabled={requested()} />
+    <ProjectsTasksEmpty onNewSession={() => requested.set(true)} disabled={requested()} />
     <If when={requested()}><Text>Draft request handed off</Text></If>
     <Button testID="open-task-fixture-menu" onPress={() => { action.set(''); closed.set(false); open.set(true); }}><Text>More</Text></Button>
     <ProjectsRowMenu open={open()} title="Fixture task title" items={items} contentHeight={rowMenuContentHeight(items)}
