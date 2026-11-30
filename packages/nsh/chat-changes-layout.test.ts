@@ -33,7 +33,6 @@ function fixture(owner?: Owner, initialWidth = 402) {
     '../ui/src/components/chat/changedFiles': { extractGitChangedFiles: () => [], summarizeGitChangedFiles: () => ({ count: 1, insertions: 1, deletions: 1 }) },
     '../ui/src/components/chat/lib/turns/workspaceTurnChanges': {},
     './chat-haptics': { chatPressFeedback: () => {} }, './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
-    './subview-navigation': { hasUIKitNavigation: () => false },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './state': { epoch: () => 1 },
     './appearance': { nativeChatTextStyle: () => ({ fontFamily: 'monospace', fontSize: 13 }) },
     './chat-changes-model': model, './chat-changes-layout': layout,
