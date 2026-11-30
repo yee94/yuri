@@ -2,7 +2,8 @@ import { cleanup, colorScheme, computed, effect, keymap, lifecycle, Scroll, sign
 import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
 import { OUTER_HEADER_EXPANDED } from './outer-header-core';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
-import { Button, Input, NavPage } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { SettingsBasics } from './settings-basics';

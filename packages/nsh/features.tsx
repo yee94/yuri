@@ -3,10 +3,10 @@ import {
   AlertDialog,
   Button,
   Input,
-  NavPage,
   TimeField,
   type SelectItem,
 } from "nsh/base";
+import { NavPage } from './navigation-page';
 import { NativeSelect as Select } from './native-select';
 import { NativeSwitch as Switch } from './native-switch';
 import { NativeDatePicker as DatePicker } from './native-date-picker';

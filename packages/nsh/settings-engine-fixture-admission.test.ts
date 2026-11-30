@@ -188,6 +188,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
     './assistants-workspace': { AssistantWallpaper: 'AssistantWallpaper' },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Input: 'Input' }, './Icon': { Icon: 'Icon' },
+    './navigation-page': { NavPage: 'NavPage' },
     './assistants-avatar-live': { AssistantAvatar: 'Avatar' }, './assistants-swipe': { AssistantSwipeRow: 'Swipe' }, './assistants-details': {}, './assistants-settings': {},
   };
   function evaluate<T>(filename: string): T {

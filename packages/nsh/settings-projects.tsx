@@ -1,5 +1,6 @@
 import { effect, Scroll, signal, Text, untracked, View } from 'nsh';
-import { AlertDialog, Button, NavPage } from 'nsh/base';
+import { AlertDialog, Button } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
 import { Icon } from './Icon';

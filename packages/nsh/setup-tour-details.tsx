@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, lifecycle, openUrl, Scroll, signal, Text, untracked, View } from 'nsh';
-import { AlertDialog, Button, NavPage } from 'nsh/base';
+import { AlertDialog, Button } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { VOLCENGINE_TTS_RESOURCES, VOLCENGINE_TTS_VOICES } from '../ui/src/lib/voice/volcengine-catalog';
 import { t } from './i18n';
 import type { SettingsCallbacks } from './settings';

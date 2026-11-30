@@ -1,5 +1,6 @@
 import { cleanup, effect, host, Scroll, signal, Text, token, untracked, View } from 'nsh';
-import { Button, NavPage } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { assistantRequest, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
 import { AssistantAvatar } from './assistants-avatar-live';

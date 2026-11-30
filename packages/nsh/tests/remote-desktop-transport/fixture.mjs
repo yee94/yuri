@@ -87,6 +87,7 @@ wss.on('connection', (ws, _req, data) => {
   ws.on('close', () => { data.host?.close(); });
 });
 
+const voiceSettingsReads = new Map();
 const server = http.createServer(async (req, res) => {
   const port = server.address().port;
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
@@ -101,6 +102,12 @@ const server = http.createServer(async (req, res) => {
   assert.ok(scenario, 'all HTTP must authenticate');
   if (url.pathname === '/api/voice/settings') {
     assert.equal(req.method, 'GET');
+    if (scenario === 'voice-settings-flight') {
+      const reads = (voiceSettingsReads.get(bearer) ?? 0) + 1;
+      voiceSettingsReads.set(bearer, reads);
+      await new Promise(resolve => setTimeout(resolve, 150));
+      return sendJson(res, 200, { reads });
+    }
     return sendJson(res, 200, { sttProvider: 'local', sttLocalModel: 'synthetic-only' });
   }
   if (url.pathname === '/api/stt/transcribe') {

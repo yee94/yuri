@@ -64,6 +64,7 @@ function loadWelcome() {
   const imports: Record<string, unknown> = {
     nsh,
     'nsh/base': { Button: component('Button'), Input: component('Input'), NavPage: component('NavPage') },
+    './navigation-page': { NavPage: component('NavPage'), hasUIKitNavigation: () => false },
     './Icon': { Icon: component('Icon') },
     './branding': { YuriMark: component('YuriMark'), YuriWordmark: component('YuriWordmark') },
     './i18n': { t: (key: string, params?: Record<string, string | number>) => params ? `${key}:${JSON.stringify(params)}` : key },

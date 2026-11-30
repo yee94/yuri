@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent } from 'nsh';
-import { AlertDialog, Button, NavPage, TextView } from 'nsh/base';
+import { AlertDialog, Button, TextView } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
 import { createOuterHeaderCollapse, OuterHeader } from './outer-header';

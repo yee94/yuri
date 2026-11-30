@@ -94,6 +94,7 @@ export function featureFixture(options: {
   const imports: Record<string, unknown> = {
     nsh: { cleanup: (callback: () => void) => cleanups.push(callback), effect: (run: () => void) => run(), lifecycle: () => 'active', locale: () => 'en', signal: ownedSignal, computed: (read: () => unknown) => read, safeArea: () => options.safeArea ?? { top: 0, bottom: 0 }, windowSize: () => ({ width: 390, height: options.windowHeight ?? 844 }), Text: 'Text', View: 'View', Scroll: 'Scroll' },
     'nsh/base': { ...controls, AlertDialog: { show: async (options: Row) => { dialogs.push(options); return { action: answer }; } } },
+    './navigation-page': { NavPage: controls.NavPage },
     './i18n': { t: (key: string) => key, language: () => 'en' },
     './model': model,
     './runtime': { request, native: async () => { throw new Error('No native date service in callback fixture'); }, query: (directory: string) => `directory=${encodeURIComponent(directory)}` },

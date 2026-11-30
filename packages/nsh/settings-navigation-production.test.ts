@@ -16,6 +16,9 @@ import * as settingsSearch from './settings-search-core';
 import * as settingsProtocol from './settings-protocol';
 import * as model from './model';
 import * as projectsSearchCore from './projects-search-core';
+import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRank';
+import { normalizePath } from '../ui/src/lib/pathNormalization';
+import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import * as runtimeScopeCore from './runtime-scope';
 import { createHistoryImport } from './history-import-core';
 import { parseNativeImportJobs } from './history-import-protocol';
@@ -72,8 +75,10 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>) {
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => { const node = { type, props: props ?? {}, children }; nodes.push(node); return node; };
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set(next: T) { value = next; } }); };
   const imports: Record<string, unknown> = {
-    nsh: { signal, lifecycle: () => 'active', computed: (work: () => unknown) => work, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), cleanup: (work: () => void) => cleanups.push(work), List: 'List', Text: 'Text', View: 'View' },
-    'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage' }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key },
+    nsh: { signal, lifecycle: () => 'active', computed: (work: () => unknown) => work, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), cleanup: (work: () => void) => cleanups.push(work), List: 'List', Scroll: 'Scroll', Text: 'Text', View: 'View', safeArea: () => ({ top: 0, left: 0, right: 0, bottom: 0 }), colorScheme: () => 'dark', token: (name: string) => name },
+    'nsh/base': { Button: 'Button', Input: 'Input' }, './navigation-page': { NavPage: 'NavPage', hasFixedNavigationBack: () => false }, './Icon': { Icon: 'Icon' }, './i18n': { language: () => 'en', t: (key: string) => key },
+    '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults }, '../ui/src/lib/pathNormalization': { normalizePath }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
+    './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
     './model': model, './projects-search-core': projectsSearchCore, './runtime': { request: send }, './state': { captureHostRequest: () => send, captureHostOperation: () => ({ generation: 1, scope: null, current: () => true, request: send }), epoch: () => 1, app: { connection: () => ({ id: 'settings-navigation-production' }), runtimeScope: () => null, projects: () => [] } },
   };
   const pageOperationsSource = ts.transpileModule(readFileSync(path.join(root, 'page-operations.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -86,12 +91,12 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>) {
   return {
     module: exports as typeof import('./projects-search'),
     mountCallbacks(focusDirectory: string | undefined, onSelect: () => void) {
-      (exports as typeof import('./projects-search')).ProjectsSearchPage({ commands: [{ id: 'open-settings', title: 'Open Settings', group: 'commands', onSelect }], focusDirectory, projects: [], onOpenChat() {}, onOpenFile() {} });
+      (exports as typeof import('./projects-search')).ProjectsSearchPage({ commands: [{ id: 'open-settings', title: 'Open Settings', group: 'commands', onSelect }], focusDirectory, projects: [], onOpenChat() {}, onOpenFile() {}, onBack() {} });
       const input = nodes.find(node => node.props.testID === 'projects-global-search');
       const list = nodes.find(node => node.type === 'List');
       const row = (list?.props.each as Array<{ key: string }> | undefined)?.find(row => row.key === 'command:open-settings');
       if (!input || !list || !row) throw new Error('Production Search callbacks missing');
-      (list.children[0] as (row: () => unknown) => unknown)(() => row);
+      (list.children[0] as (row: () => unknown, index: () => number) => unknown)(() => row, () => 0);
       const command = nodes.find(node => node.props.testID === 'projects-search-command:open-settings');
       if (!command) throw new Error('Production command callback missing');
       return { change: (value: string) => (input.props.onChange as (event: { value: string }) => void)({ value }), select: command.props.onPress as () => void };

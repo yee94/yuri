@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from 'nsh';
-import { AlertDialog, Button, NavPage } from 'nsh/base';
+import { AlertDialog, Button } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { t } from './i18n';
 import { connectionSnapshotFrom, native } from './runtime';
 import { SettingsConfirmButton, SettingsField, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsPageContent } from './settings-controls';

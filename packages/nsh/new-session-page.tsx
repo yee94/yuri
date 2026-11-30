@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Speech, type SpeechSession } from './system-speech';
-import { Button, Input, NavPage } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { nativeChatTextStyle } from './appearance';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { compactVariantLabel, pickerPreferences, pickerSheetHeight } from './chat-models-helpers';

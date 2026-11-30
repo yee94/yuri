@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, Image, lifecycle, openUrl, Scroll, signal, Text, untracked, View } from 'nsh';
-import { Button, NavPage, TextView } from 'nsh/base';
+import { Button, TextView } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import magpie from './assets/provider-logos/magpie.svg';

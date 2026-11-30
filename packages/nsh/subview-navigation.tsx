@@ -1,9 +1,9 @@
-import { platform, View, type JSX } from 'nsh';
-import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
+import { View, type JSX } from 'nsh';
+import { Button, createNavStack, NavStack } from 'nsh/base';
 import { t } from './i18n';
+import { NavPage } from './navigation-page';
 
-// Headless uses the existing interactive header so it can exercise the same actions.
-export const hasUIKitNavigation = () => platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0;
+export { hasUIKitNavigation } from './navigation-page';
 
 /** A locally owned subview keeps its existing state and retirement callbacks. */
 export function SubviewNavigation(props: {
@@ -26,6 +26,7 @@ export function SubviewNavigation(props: {
     headerBackVisible={false}
     ios={{ headerLeftSymbol: 'chevron.backward' }}
     headerLeft={<Button testID={props.backID} accessibilityLabel={props.backLabel ?? t('header.actions.backAria')} onPress={props.onBack} />}
+    fixedBack={{ id: props.backID, label: props.backLabel ?? t('header.actions.backAria'), onPress: props.onBack, standalone: true }}
     headerRight={props.actions}
     popOnBack={false}
     popOnSwipe={false}

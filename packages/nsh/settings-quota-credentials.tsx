@@ -1,5 +1,6 @@
 import { cleanup, effect, lifecycle, Scroll, signal, Text, untracked, type ViewRef } from 'nsh';
-import { Button, NavPage } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { bindRawRequest } from './runtime';
