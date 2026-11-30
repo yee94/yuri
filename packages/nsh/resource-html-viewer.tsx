@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, untracked, View, Text } from 'nsh';
 import type { JSX } from 'nsh/types';
-import { Button, Dialog, NavPage, NavStack, createNavStack } from 'nsh/base';
+import { Button, Dialog, NavStack, createNavStack } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
@@ -59,6 +60,8 @@ export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
       }), content = body('fullScreen');
       const page = <NavPage title={title} headerBackTitle="" popOnBack={false} popOnSwipe={false} class="flex-1 bg-background"
            ios={{ headerLeftSymbol: 'chevron.backward' }}
+           fixedBack={{ id: 'resource-html-back', label: t('mobile.files.html.exitFullscreenAria'), standalone: true,
+             get disabled() { return state().transitioning; }, onPress: () => { void controller.back(generation); } }}
            headerLeft={<Button testID="resource-html-back" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning} accessibilityLabel={t('mobile.files.html.exitFullscreenAria')} onPress={() => { if (!state().transitioning) void controller.back(generation); }}><Icon name="arrow-left" size={20} /></Button>}
            onBackPress={() => { void controller.back(generation); }} headerRight={actions(owner)}>{content}</NavPage>;
       const display = <View class="flex-1">{anchor}<NavStack state={nav} class="flex-1">{() => page}</NavStack></View>;

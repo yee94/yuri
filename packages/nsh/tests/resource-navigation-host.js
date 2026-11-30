@@ -9,12 +9,18 @@ export function createHost(player) {
   return { async call(name, input) {
     if (name === 'speech.prepare') {
       speechOwner = input.owner;
-      return { visible: true, provider: 'browser', mode: 'sanitized' };
+      return { visible: true, provider: 'volcengine', mode: 'sanitized' };
     }
     if (name === 'speech.segment') {
-      if (input.owner !== speechOwner || input.text !== 'Session Markdown') throw Error('Unexpected Markdown speech segment');
-      player.hostEvent('speech.playing', { owner: input.owner, revision: input.revision });
-      return await new Promise(resolve => { finishSpeech = resolve; });
+      if (input.owner !== speechOwner || input.text !== 'Session Markdown\n\nLinked HTML details') throw Error('Expected one request for the complete Markdown');
+      const event = { owner: input.owner, revision: input.revision };
+      const subtitle = (text, startTime, endTime) => ({ text, words: [{ word: text, startTime, endTime }] });
+      player.hostEvent('speech.playing', { ...event, subtitles: [subtitle('Linked HTML details', 3, 4), subtitle('Session Markdown', 0, 1)] });
+      player.hostEvent('speech.position', { ...event, position: 0.25 });
+      return await new Promise(resolve => {
+        const timer = setTimeout(() => player.hostEvent('speech.position', { ...event, position: 3.25 }), 300);
+        finishSpeech = () => { clearTimeout(timer); resolve(); };
+      });
     }
     if (name === 'speech.stop' || name === 'speech.release') { finishSpeech?.(); finishSpeech = undefined; return null; }
     if (name === 'resources.present' && typeof input.fixtureAction === 'string') {
@@ -52,10 +58,11 @@ export function createHost(player) {
     }
     if (name === 'resources.read') {
       if (!authorized(input) || !['/fixture/source.ts', '/fixture/note.md', '/fixture/page.html', '/other/fixture/nested/sibling.ts'].includes(input.path)) throw Error('Synthetic resource authority rejected');
+      if (input.path.endsWith('.md')) await new Promise(resolve => setTimeout(resolve, 300));
       readPaths.push(input.path);
       const lease = 'route-source-' + (++reads); leases.add(lease);
       if (!input.path.endsWith('.ts')) sheetLeases.add(lease);
-      const text = input.path.endsWith('.md') ? '---\nsecret: hidden-frontmatter\n---\n# Session Markdown\n\n[Linked HTML](./page.html)'
+      const text = input.path.endsWith('.md') ? '---\nsecret: hidden-frontmatter\n---\n# Session Markdown\n\n```\n' + 'unspoken code\n'.repeat(90) + '```\n\n[Linked HTML](./page.html) &amp; details'
         : input.path.endsWith('.html') ? '<p>Session HTML</p>' : input.path.endsWith('sibling.ts') ? 'source-sibling-fixture' : 'source-parent-fixture';
       return { kind: 'text', lease, size: 21, text, stat: { size: 21, mtimeMs: 1, isBinary: false } };
     }

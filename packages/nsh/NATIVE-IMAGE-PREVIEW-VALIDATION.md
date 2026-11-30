@@ -77,8 +77,10 @@ NativeImagePreview({
 ## Gestures and animation
 
 - **Opening.** The fitted image frame is interpolated from the measured thumbnail rect (cover
-  scale + center delta) to the fit, with the backdrop fading in (`260ms`, cubic-out). No live
-  source frame → fade in (`160ms`). `reduceMotion()` jumps to the end.
+  scale + center delta) to the fit, with the backdrop fading in (`260ms`, cubic-out). The current
+  page is its own clip: a per-axis clip scale (`cropX` / `cropY`) and the inverse picture scale
+  start on a cropped thumbnail's exact visible area (for example the 96pt square of a 3:2 photo) and
+  open to the whole picture. No live source frame → fade in (`160ms`). `reduceMotion()` jumps to the end.
 - **Zoom and pan.** The native touch surface uses WebView's `imageViewerTransform.ts` for
   pinch, double-tap around the touch point, and two-axis pan bounded by the actual fitted bitmap.
   Double-tap toggles between fitted and 2× within the shared 280ms tap window. Pinch is capped at 5×.
@@ -86,8 +88,9 @@ NativeImagePreview({
   shrinks and translates the picture and fades the backdrop. The shared WebView distance and
   velocity thresholds decide whether release returns to the prior position or closes to the thumbnail.
 - **Return.** The close re-measures the same visible-rect source through `measureSource`; the
-  native animation moves and shrinks the current bitmap to that area for `240ms`, blending into
-  the thumbnail during the last `60ms`. The native Dialog stays presented until the animation
+  native animation moves and shrinks the current bitmap and crops its clip to that area for
+  `240ms`, so it lands on the thumbnail's crop; the last `60ms` only blend in the thumbnail's rounded
+  corners. Neighbor pages are hidden during a dismiss drag and the return. The native Dialog stays presented until the animation
   finishes and retains its end frame through dismissal. A `null` frame (row unmounted, recycled,
   gallery replaced, unknown aspect) or reduced motion fades both bitmap and backdrop for `160ms`.
   Source measurement and animation completion are guarded by an epoch.

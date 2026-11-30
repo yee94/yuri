@@ -161,6 +161,7 @@ function productionFixture() {
   const modules: Record<string, unknown> = {
     nsh: { View: 'View', Text: 'Text', signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { value = next; } }), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), cleanup: () => {} },
     'nsh/base': { Button: 'Button', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
+    './navigation-page': { NavPage: 'NavPage' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './resource-html-viewer-state': { createResourceHtmlViewer },
     './navigation-actions': { navigationIconActionClass: () => '' },
   };

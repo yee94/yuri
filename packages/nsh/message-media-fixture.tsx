@@ -1,4 +1,4 @@
-import { cleanup, computed, host, List, mount, setColorScheme, signal, Text, View } from 'nsh';
+import { cleanup, computed, host, mount, setColorScheme, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { messageFrom } from './model';
 import { nativeBodyRows } from './transcript-body-model';
@@ -65,9 +65,9 @@ function Fixture() {
     <Button testID="media-contact" onPress={() => { setColorScheme('dark'); contact.set(true); }}><Text class="text-foreground">Contact</Text></Button>
     <Button testID="media-remote" onPress={() => { app.runtimeScope.set({ hostID: 'synthetic-media', lease: 'renewed-authority' }); remote.set(true); }}><Text>Remote</Text></Button>
     <If when={remote()} else={<If when={contact()} else={<>
-      <List testID="probe-inverted" inverted style={{ height: 360 }} each={rows()} keyExtractor={row => row.key}>{row => <NativeTranscriptBody row={row()} target={{ kind: 'session', id: 's', title: '', directory: '/work' }} current={active} renderCard={() => null}
+      <Each of={rows()}>{row => <NativeTranscriptBody row={row()} target={{ kind: 'session', id: 's', title: '', directory: '/work' }} current={active} renderCard={() => null}
         onOpenSkill={name => opened.set(name)} onOpenAttachment={file => opened.set(String(file.filename))}
-        activityMaterialization={{ request: materializer.request, state: ids => { revision(); return materializer.state(ids); } }} />}</List>
+        activityMaterialization={{ request: materializer.request, state: ids => { revision(); return materializer.state(ids); } }} />}</Each>
       <Text class="text-foreground">{`reads:${reads()}`}</Text><Text class="text-foreground">{`opened:${opened()}`}</Text><Text class="text-foreground">{`authority:${app.runtimeScope()?.lease ?? 'initial'}`}</Text>
       <Button testID="media-hide" onPress={() => active.set(false)}><Text class="text-foreground">Hide</Text></Button>
       <Button testID="media-renew" onPress={() => app.runtimeScope.set({ hostID: 'synthetic-media', lease: 'renewed-authority' })}><Text class="text-foreground">Renew</Text></Button>

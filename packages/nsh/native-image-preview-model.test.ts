@@ -37,6 +37,16 @@ test('the source transition covers the thumbnail frame and maps back to the full
   expect(from!.scale).toBeCloseTo(200 / 390);
   expect(from!.x).toBeCloseTo(100 + 100 - 195);
   expect(from!.y).toBeCloseTo(200 + 75 - (275.75 + 146.25));
+  // Same aspect: nothing to crop.
+  expect(from!.cropX).toBeCloseTo(1);
+  expect(from!.cropY).toBeCloseTo(1);
+
+  // A square cover thumbnail of a 3:2 picture crops the sides to land on the exact square.
+  const square = nativeImagePreviewTransition({ width: 120, height: 80 }, viewport, { x: 76, y: 373, width: 96, height: 96 });
+  expect(square!.scale).toBeCloseTo(96 / 260);
+  expect(390 * square!.scale * square!.cropX).toBeCloseTo(96);
+  expect(260 * square!.scale * square!.cropY).toBeCloseTo(96);
+  expect(square!.cropY).toBeCloseTo(1);
 
   // No measurable source (unmounted, recycled) means the viewer fades instead.
   expect(nativeImagePreviewTransition({ width: 400, height: 300 }, viewport, null)).toBeNull();

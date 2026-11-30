@@ -9,8 +9,12 @@ export type NativeImagePreviewSize = { width: number; height: number };
 
 export type NativeImagePreviewRect = { x: number; y: number; width: number; height: number };
 
-/** Maps the full-size frame onto the thumbnail frame: translate from the full frame, then scale. */
-export type NativeImagePreviewTransition = { scale: number; x: number; y: number };
+/**
+ * Maps the full-size frame onto the thumbnail frame: translate from the full frame, then scale.
+ * `cropX` / `cropY` are the clip frame's share of the scaled picture on each axis (1 = whole
+ * axis visible): a square thumbnail of a wide picture keeps `cropY` 1 and crops X.
+ */
+export type NativeImagePreviewTransition = { scale: number; x: number; y: number; cropX: number; cropY: number };
 
 export type NativeImagePreviewFrame = {
   /** The contained image size. */
@@ -85,6 +89,8 @@ export const nativeImagePreviewTransition = (
     scale,
     x: source.x + source.width / 2 - (full.x + full.width / 2),
     y: source.y + source.height / 2 - (full.y + full.height / 2),
+    cropX: clamp(source.width / (full.width * scale), 0.01, 1),
+    cropY: clamp(source.height / (full.height * scale), 0.01, 1),
   };
 };
 

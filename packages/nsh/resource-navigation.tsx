@@ -1,5 +1,6 @@
 import { cleanup, effect, Keyboard, safeArea, signal, untracked, View, Text, windowSize } from 'nsh';
-import { Button, NavPage } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { ResourcePreview, ResourcesBrowser, type ResourcesBrowserProps } from './resources';
 import { createResourceRouteExit, type ResourceRetirementOwner, type ResourceConnectionExit } from './resource-retirement';
 import { t } from './i18n';
@@ -43,7 +44,7 @@ export function SessionResourceSheet(props: Omit<ResourceRouteProps, 'title'> & 
     });
   };
   effect(() => { if (props.active === false) untracked(back); });
-  return <NativeSheet testID="session-resource-sheet" open={open()} detents={[.72, .98]} initialDetent={1} viewportDetents closeOnSwipe
+  return <NativeSheet testID="session-resource-sheet" open={open()} detents={[.98]} viewportDetents closeOnSwipe
     popupClass="bg-background rounded-t-3xl" popupStyle={{ height: windowSize().height * .98, paddingLeft: safeArea().left, paddingRight: safeArea().right }} backdropClass="bg-background/50"
     onOpenChange={event => { if (!event.open) back(); }} onClose={() => { dismissed = true; open.set(false); back(); finish(); }}>
     <If when={!retryOnly()}>{props.path

@@ -325,6 +325,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const connection = app.connection();
   const appearanceScope = connection ? Object.freeze({ hostID: connection.id, generation, url: connection.url }) : null;
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
+  const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown() && targetLine() === undefined;
   const gui = fs() ? createResourceGuiFile({ expectedHost, active, changed: value => {
     if (disposed) return;
     guiState.set(value);
@@ -379,7 +380,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   }
   const load = () => watcher ? watcher.refresh() : readContent().catch(() => {});
   const htmlInput = (): ResourceHtmlInput => ({ identity: JSON.stringify([expectedHost, fs()?.directory, fs()?.path]), active: active(),
-    htmlFile: html() && content()?.kind === 'text' && contentSource === sourceKey(), targetLine: targetLine(), gui: fs()?.guiPreview === false ? 'bypassed' : guiResolution() });
+    htmlFile: html() && content()?.kind === 'text' && contentSource === sourceKey(), targetLine: targetLine(), gui: usesGuiPreview() ? guiResolution() : 'bypassed' });
   effect(() => {
     if (disposed || !readAuthority) return;
     const scope = JSON.stringify([app.connection()?.id, app.runtimeScope(), epoch(), sourceKey()]), visible = active();
@@ -394,19 +395,21 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       }
       if (!visible) { void gui?.close(true).catch(cause => { if (!disposed) error.set(String(cause)); }); void webPreview?.close().catch(cause => { if (!disposed) error.set(String(cause)); }); const lease = content()?.lease; if (lease) closeLease(lease); return; }
       if (props.kind === 'file' && resourceWatchable(props.path)) watcher?.start();
-      if (fs()?.guiPreview !== false && gui) {
+      if (usesGuiPreview() && gui) {
         guiResolution.set('preparing');
         void (async () => {
           try {
             await htmlController?.update(htmlInput()); await htmlController?.waitRetired();
             if (cycle !== guiCycle || !active() || sourceKey() !== identity) return;
-            await gui.open(guiIntent(), { targetLine: targetLine() });
+            await gui.open(guiIntent());
             if (sheetClose && html() && guiState().failed && cycle === guiCycle && active()) {
               await gui.close();
               if (cycle === guiCycle && active() && sourceKey() === identity) guiResolution.set('bypassed');
             }
           } catch (cause) { if (cycle === guiCycle && active()) { guiResolution.set('failed'); error.set(String(cause)); } }
         })();
+      } else if (guiState().preparing || guiState().matched || guiState().failed) {
+        void gui?.close(true).catch(() => {});
       }
       if (!content()) void load();
     });
@@ -430,14 +433,14 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     finally { if (current()) busy.set(false); }
   }
   async function chooseGUI() {
-    if (!active() || !gui || busy()) return;
+    if (!active() || !gui || !usesGuiPreview() || busy()) return;
     try {
       if (guiState().preparing) { await gui.close(); if (active()) guiResolution.set('bypassed'); return; }
       guiResolution.set('preparing');
       await htmlController?.update(htmlInput());
       await htmlController?.waitRetired();
       if (!active()) return;
-      await gui.open(guiIntent(), { manual: true, targetLine: targetLine() });
+      await gui.open(guiIntent(), { manual: true });
     } catch (cause) { if (!disposed) { guiResolution.set('failed'); error.set(String(cause)); } }
   }
   async function back() {
@@ -458,7 +461,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   </View>;
   const canSystemPreview = () => { const value = content(); return !!value && resourceCanPreview(value); };
   const mediaPreview = () => { const kind = content()?.kind; return kind === 'pdf' || kind === 'video' || kind === 'audio'; };
-  const showGuiAction = () => guiState().matched || (sheetClose ? guiState().failed && !markdown() && !html() : guiState().preparing || guiState().failed);
+  const showGuiAction = () => usesGuiPreview() && (guiState().matched || (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
     <Button testID="resource-html-save" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
     <Button testID="resource-html-share" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>
@@ -484,7 +487,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const status = () => <View>
     <If when={busy() && readID !== undefined}><Text testID="resource-read-loading" class="text-muted-foreground">{t('common.loading')}</Text></If>
     {error() && !blockingReadError() ? sheetClose ? <Button class={iconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button> : <Text class="text-destructive">{error()}</Text> : null}
-    {guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
+    {usesGuiPreview() && guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
   </View>;
   const codeStyle = computed(() => nativeChatTextStyle('code'));
   const renderSource = () => content()?.kind === 'text' ? <If when={targetLine() !== undefined} else={

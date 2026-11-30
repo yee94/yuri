@@ -12,6 +12,7 @@ import {
   untracked,
   View,
   windowSize,
+  type AnimatedNode,
   type ViewRef,
 } from 'nsh';
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
@@ -179,6 +180,12 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   const imageOpacity = createAnimatedValue(1);
   const trackX = createAnimatedValue(0), dismissX = createAnimatedValue(0), dismissY = createAnimatedValue(0);
   const imageX = createAnimatedValue(0), imageY = createAnimatedValue(0), imageScale = createAnimatedValue(1);
+  // The current page is its own clip. Scaling the clip per axis and the picture back by the
+  // inverse keeps the picture uniform while its visible area morphs into a cropped thumbnail.
+  const cropX = createAnimatedValue(1), cropY = createAnimatedValue(1), unit = createAnimatedValue(1);
+  const clipScale: [AnimatedNode, AnimatedNode] = [imageScale.mul(cropX), imageScale.mul(cropY)];
+  const pictureScale: [AnimatedNode, AnimatedNode] = [unit.div(cropX), unit.div(cropY)];
+  const neighborOpacity = dismissY.interpolate({ inputRange: [-24, 0, 24], outputRange: [0, 1, 0], extrapolate: 'clamp' });
   let transform = fitted;
   let settle = 0;
   let settling = false;
@@ -292,6 +299,8 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     index.set(next);
     writeTransform(fitted);
     writeDrag();
+    cropX.set(1);
+    cropY.set(1);
     imageOpacity.set(1);
     props.onIndexChange?.(next);
   };
@@ -331,10 +340,11 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       ? nativeImagePreviewTransition(naturalOf(itemAt(next)), viewport(), props.sourceFrame)
       : null;
     const motion = !reduceMotion();
-    console.log('PROBE-open', JSON.stringify(props.sourceFrame ?? null), JSON.stringify(naturalOf(itemAt(next))), JSON.stringify(from));
     imageX.set(motion ? from?.x ?? 0 : 0);
     imageY.set(motion ? from?.y ?? 0 : 0);
     imageScale.set(motion ? from?.scale ?? 1 : 1);
+    cropX.set(motion ? from?.cropX ?? 1 : 1);
+    cropY.set(motion ? from?.cropY ?? 1 : 1);
     writeDrag();
     backdrop.set(motion ? 0 : 1);
     imageOpacity.set(motion && !from ? 0 : 1);
@@ -343,8 +353,9 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     if (!motion) return;
     const timing = { duration: from ? NATIVE_IMAGE_PREVIEW_OPEN_DURATION_MS : NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease };
     void backdrop.timing(1, timing);
-    if (from) { void imageX.timing(0, timing); void imageY.timing(0, timing); void imageScale.timing(1, timing); }
-    else void imageOpacity.timing(1, timing);
+    if (from) {
+      for (const [value, target] of [[imageX, 0], [imageY, 0], [imageScale, 1], [cropX, 1], [cropY, 1]] as const) void value.timing(target, timing);
+    } else void imageOpacity.timing(1, timing);
   };
 
   const requestClose = (reason: CloseReason) => {
@@ -363,14 +374,13 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       if (token !== epoch || phase() !== 'closing') return;
       const from = measured ? nativeImagePreviewTransition(naturalOf(current()), viewport(), measured) : null;
       const animation = nativeImagePreviewCloseAnimation(from, reduceMotion());
-      console.log('PROBE-close', reason, index(), JSON.stringify(measured), JSON.stringify(naturalOf(current())), JSON.stringify(viewport()), JSON.stringify(from), animation);
       if (animation === 'source' && from) {
         const timing = { duration: NATIVE_IMAGE_PREVIEW_RETURN_DURATION_MS, easing: ease };
-        // Blend the last part into the thumbnail's own crop and rounded corners.
+        // The clip lands on the thumbnail's exact crop. The last frames only blend in its rounded corners.
         const handoff = { delay: timing.duration - 60, duration: 60, easing: ease };
         await Promise.all([backdrop.timing(0, timing), imageX.timing(from.x, timing), imageY.timing(from.y, timing),
-          imageScale.timing(from.scale, timing), dismissX.timing(0, timing), dismissY.timing(0, timing),
-          trackX.timing(0, timing), imageOpacity.timing(0, handoff)]);
+          imageScale.timing(from.scale, timing), cropX.timing(from.cropX, timing), cropY.timing(from.cropY, timing),
+          dismissX.timing(0, timing), dismissY.timing(0, timing), trackX.timing(0, timing), imageOpacity.timing(0, handoff)]);
       } else {
         const timing = { duration: NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease };
         await Promise.all([backdrop.timing(0, timing), imageOpacity.timing(0, timing)]);
@@ -590,23 +600,27 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
           <Each of={visiblePages()} key={at => at}>{position => {
             const at = position;
             const item = () => itemAt(at())!;
-            return <View style={{ position: 'absolute', left: pageSide(at()) * (pageWidth() + PAGE_GAP), width: pageWidth(), height: pageHeight(), alignItems: 'center', justifyContent: 'center' }}>
+            // A dismiss drag scales the whole track: neighbors stay out of its shrinking frame.
+            return <View style={{ position: 'absolute', left: pageSide(at()) * (pageWidth() + PAGE_GAP), width: pageWidth(), height: pageHeight(), alignItems: 'center', justifyContent: 'center',
+              opacity: at() === index() ? 1 : phase() === 'open' ? neighborOpacity : 0 }}>
                 <View
                   testID={at() === index() ? 'image-preview-image' : undefined}
                   accessibilityLabel={at() === index() ? (item().label || t('filesView.editor.imageAltFallback')) : undefined}
                   role="image"
                   style={{
-                    width: frameOf(item()).size.width, height: frameOf(item()).size.height,
+                    width: frameOf(item()).size.width, height: frameOf(item()).size.height, overflow: 'hidden',
                     translate: at() === index() ? [imageX, imageY] : [0, 0],
-                    scale: at() === index() ? imageScale : 1,
+                    scale: at() === index() ? clipScale : 1,
                   }}>
-                  <PageBody
-                    item={item()}
-                    fullscreen={at() === index()}
-                    source={sourceOf(item())}
-                    failed={!!failed()[sourceOf(item())]}
-                    onLoad={size => loaded.set({ ...loaded(), [sourceOf(item())]: size })}
-                    onError={() => failed.set({ ...failed(), [sourceOf(item())]: true })} />
+                  <View style={{ width: '100%', height: '100%', scale: at() === index() ? pictureScale : 1 }}>
+                    <PageBody
+                      item={item()}
+                      fullscreen={at() === index()}
+                      source={sourceOf(item())}
+                      failed={!!failed()[sourceOf(item())]}
+                      onLoad={size => loaded.set({ ...loaded(), [sourceOf(item())]: size })}
+                      onError={() => failed.set({ ...failed(), [sourceOf(item())]: true })} />
+                  </View>
                 </View>
             </View>;
           }}</Each>
@@ -732,7 +746,6 @@ export function NativeContentImage(props: NativeContentImageProps) {
     const node = root;
     if (!node) return null;
     const measured = await node.measure();
-    console.log('PROBE-measure', JSON.stringify(measured), JSON.stringify(intrinsicSize() ?? null), compact());
     if (!measured || !(measured.bounds.size.width > 0) || !(measured.bounds.size.height > 0)) return null;
     return nativeImagePreviewSourceRect({
       x: measured.pagePosition.x,

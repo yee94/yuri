@@ -25,6 +25,7 @@ function render(insets: Insets) {
   const modules: Record<string, unknown> = {
     nsh: { signal, safeArea, cleanup: () => {}, effect: () => {}, untracked: (work: () => unknown) => work(), mount: (value: () => Node) => { entry = value; },
       host: { params: { resourceGlobalClearSyntheticOnly: true }, on: () => () => {}, post }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    './navigation-page': { NavPage: 'NavPage' },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (initial: unknown[]) => {
       let routes = initial; return { routes: () => routes, setRoutes: (next: unknown[]) => { routes = next; }, popToRoot: () => { routes = routes.slice(0, 1); }, push: (value: unknown) => { routes = [...routes, value]; }, pop: () => { routes = routes.slice(0, -1); } };
     } },
