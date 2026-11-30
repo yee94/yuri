@@ -215,6 +215,7 @@ private struct LiveActivityElapsedTime: View {
 private struct LiveActivitySessionRow: View {
     let row: LiveActivityRow
     let compact: Bool
+    let scope: String
 
     private var title: String {
         row.title.isEmpty ? "Session" : row.title
@@ -241,7 +242,7 @@ private struct LiveActivitySessionRow: View {
         if row.sessionID.isEmpty || row.sessionID == "live" {
             rowBody
         } else {
-            Link(destination: WidgetDeepLink.session(row.sessionID)) {
+            Link(destination: liveActivityURL(scope: scope, sessionID: row.sessionID)) {
                 rowBody
             }
             .accessibilityLabel(Text(title))
@@ -253,6 +254,7 @@ private struct LiveActivitySessionList: View {
     let rows: [LiveActivityRow]
     let workingCount: Int
     let compact: Bool
+    let scope: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 7 : 9) {
@@ -263,7 +265,7 @@ private struct LiveActivitySessionList: View {
 
             VStack(spacing: compact ? 7 : 9) {
                 ForEach(rows) { row in
-                    LiveActivitySessionRow(row: row, compact: compact)
+                    LiveActivitySessionRow(row: row, compact: compact, scope: scope)
                 }
             }
         }
@@ -286,11 +288,11 @@ private struct LiveActivityLockScreenView: View {
     }
 
     var body: some View {
-        LiveActivitySessionList(rows: rows, workingCount: workingCount, compact: false)
+        LiveActivitySessionList(rows: rows, workingCount: workingCount, compact: false, scope: context.attributes.sessionID)
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
             .activitySystemActionForegroundColor(.primary)
-            .widgetURL(WidgetDeepLink.session(deepLinkSessionID))
+            .widgetURL(liveActivityURL(scope: context.attributes.sessionID, sessionID: deepLinkSessionID))
     }
 }
 
@@ -306,7 +308,7 @@ struct YuriLiveActivity: Widget {
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.center) {
-                    LiveActivitySessionList(rows: rows, workingCount: workingCount, compact: true)
+                    LiveActivitySessionList(rows: rows, workingCount: workingCount, compact: true, scope: context.attributes.sessionID)
                         .padding(.horizontal, 4)
                 }
             } compactLeading: {
@@ -318,8 +320,21 @@ struct YuriLiveActivity: Widget {
             } minimal: {
                 LiveActivityRowGlyph(status: focus?.status ?? .working, size: 18)
             }
-            .widgetURL(WidgetDeepLink.session(deepLinkSessionID))
+            .widgetURL(liveActivityURL(scope: context.attributes.sessionID, sessionID: deepLinkSessionID))
             .keylineTint(.primary)
         }
     }
+}
+
+private func liveActivityURL(scope: String, sessionID: String) -> URL {
+    #if YURI_NSH_ACTIVITY_WIDGET
+    var url = URLComponents()
+    url.scheme = "yuri-nsh"
+    url.host = "activity"
+    url.path = "/\(sessionID)"
+    url.queryItems = [URLQueryItem(name: "binding", value: String(scope.dropFirst("live.".count))) ]
+    return url.url!
+    #else
+    return WidgetDeepLink.session(sessionID)
+    #endif
 }

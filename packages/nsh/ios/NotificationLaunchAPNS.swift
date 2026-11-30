@@ -11,6 +11,7 @@ import Foundation
         let verifiedPushConfiguration: Bool
         let isCurrent: () -> Bool
         let request: (_ method: String, _ path: String, _ body: [String: String]) async throws -> (Int, [String: Any])
+        var routeBinding: String? = nil
     }
     enum State: String { case disabled, blocked, awaitingOS, osRegistered, hostAccepted, failed, cleanupPending }
     private struct Registration { let context: Context; let token: Data }
@@ -71,10 +72,13 @@ import Foundation
     private static func send(_ value: Registration, method: String) async -> Bool {
         guard value.context.isCurrent() else { return false }
         let token = value.token.map { String(format: "%02x", $0) }.joined()
-        let body = method == "POST" ? ["token": token, "platform": "ios", "locale": value.context.locale, "bundleId": value.context.bundleID] : ["token": token]
+        var body = method == "POST" ? ["token": token, "platform": "ios", "locale": value.context.locale, "bundleId": value.context.bundleID] : ["token": token]
+        if method == "POST", let binding = value.context.routeBinding { body["routeBinding"] = binding }
         do {
             let (status, response) = try await value.context.request(method, "/api/push/apns-token", body)
-            return (200..<300).contains(status) && (try? NativeNotificationPolicy.boolean(response["ok"])) == true
+            guard (200..<300).contains(status), (try? NativeNotificationPolicy.boolean(response["ok"])) == true else { return false }
+            return method != "POST" || value.context.routeBinding == nil ||
+                (response["routeBinding"] as? String == value.context.routeBinding && (try? NativeNotificationPolicy.boolean(response["deliveryConfigured"])) == true)
         } catch { return false } // Never expose a transport error which might include credentials or the request body.
     }
 }

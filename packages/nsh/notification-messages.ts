@@ -1,4 +1,4 @@
-/** Key manifest only. All text lives in the canonical ten *.settings.ts dictionaries. */
+/** Key manifest only. Notification text lives in the shared locale dictionaries. */
 export const notificationMessageKeys = [
   'status', 'notDetermined', 'denied', 'authorized', 'provisional', 'ephemeral', 'unknown',
   'request', 'openSettings', 'scheduled', 'backgroundGap', 'alertDisabled', 'policy', 'readFailed', 'saveUnconfirmed', 'syncPending',

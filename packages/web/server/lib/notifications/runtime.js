@@ -105,7 +105,7 @@ export const createNotificationTriggerRuntime = (deps) => {
   // title + the session name as the body. No model/project/message content crosses the relay.
   // Title strings are localized per device token locale inside sendApnsToAllUiSessions.
   // Contact turns opt out via preserveAlert — those keep nickname + spoken text.
-  const toApnsGenericPayload = (payload) => {
+  const toApnsGenericPayload = (payload, scheduleTarget) => {
     const data = payload?.data && typeof payload.data === 'object' ? payload.data : {};
     const sessionName = typeof data.sessionName === 'string' && data.sessionName.trim().length > 0
       ? data.sessionName.trim()
@@ -118,6 +118,7 @@ export const createNotificationTriggerRuntime = (deps) => {
       tag: payload?.tag,
       // sessionId is forwarded so a tapped push can deep-link; it is an opaque id, not content.
       data: typeof data.sessionId === 'string' ? { sessionId: data.sessionId } : undefined,
+      ...(typeof scheduleTarget?.taskID === 'string' && typeof scheduleTarget?.projectID === 'string' ? { scheduleTarget } : {}),
     };
   };
 
@@ -160,7 +161,7 @@ export const createNotificationTriggerRuntime = (deps) => {
       console.warn('[Push] web-push fanout failed:', error?.message ?? error);
     }),
     Promise.resolve(sendApnsToAllUiSessions?.(
-      options.preserveAlert === true ? toApnsContactPayload(payload) : toApnsGenericPayload(payload),
+      options.preserveAlert === true ? toApnsContactPayload(payload) : toApnsGenericPayload(payload, options.scheduleTarget),
       options,
     )).catch((error) => {
       console.warn('[APNs] fanout failed:', error?.message ?? error);
@@ -527,7 +528,19 @@ export const createNotificationTriggerRuntime = (deps) => {
     if (!valid()) return false;
     if (confirmedSettings[field] === false || kind === 'subtask' && confirmedSettings.notifyOnSubtasks !== true) { pendingAdmissions.delete(pendingKey); return true; }
     const admission = createNotificationAdmission(kind, { kind: 'session', id: sessionID }, { type: 'session', ...meta.identity, boundaryID });
-    if (admission && publishAdmission(admission)) { pendingAdmissions.delete(pendingKey); return true; }
+    const newlyAdmitted = admission && !admitted.has(admission.eventID);
+    if (admission && publishAdmission(admission)) {
+      pendingAdmissions.delete(pendingKey);
+      if (newlyAdmitted && confirmedSettings.nativeNotificationsEnabled === true && (kind === 'subtask' || kind === 'error')) {
+        const tag = `${kind}-${sessionID}`;
+        try {
+          await sendApnsToAllUiSessions?.(toApnsGenericPayload({ tag, data: {
+            sessionId: sessionID, sessionName: meta.title, type: kind === 'subtask' ? 'ready' : 'error',
+          } }), { boundOnly: true });
+        } catch { console.warn('[APNs] admitted push failed'); }
+      }
+      return true;
+    }
     return false;
   };
   let admissionRetry;
@@ -1193,7 +1206,7 @@ export const createNotificationTriggerRuntime = (deps) => {
           type: isError ? 'task_error' : 'task_complete',
         },
       },
-      { requireNoSse: true },
+      { requireNoSse: true, scheduleTarget: { taskID, projectID } },
     );
   };
 

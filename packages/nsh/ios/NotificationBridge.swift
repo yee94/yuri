@@ -341,6 +341,7 @@ import NativeShell
     private var pendingReceipt: String?
     var changed: (() -> Void)?
     var presentation: ((UNNotification) -> UNNotificationPresentationOptions)?
+    var receiveRemote: ((UNNotificationResponse) -> Bool)?
     private(set) var failure = false
     override init() {
         file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("notification-launch/receipts.json")
@@ -361,6 +362,7 @@ import NativeShell
     }
     func install() { UNUserNotificationCenter.current().delegate = self; refreshInbox() }
     @discardableResult func receive(_ response: UNNotificationResponse) -> Bool {
+        if response.notification.request.trigger is UNPushNotificationTrigger { return receiveRemote?(response) ?? false }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               let receipt = NativeNotificationPolicy.receipt(response.notification.request.content.userInfo),
               response.notification.request.identifier == NativeNotificationLaunchInbox.prefix + receipt else { return false }
@@ -385,7 +387,7 @@ import NativeShell
     var authorizationID: String? = nil
 }
 
-/// Uses the early app-wide launch delegate. Does not register for remote notifications or run background networking.
+/// Uses the early app-wide launch delegate and hands confirmed settings to the APNs owner.
 @MainActor final class NotificationBridge: NSObject {
     private struct Entry {
         let scope: NotificationHostScope
@@ -411,6 +413,8 @@ import NativeShell
     private var pendingAdds: [String: Task<Void, Error>] = [:]
     private let launch = NotificationLaunchDelegate.shared
     private var observers: [NSObjectProtocol] = []
+    var onConfigure: ((NativeNotificationConfiguration) -> Void)?
+    var hasBackgroundPush: () -> Bool = { false }
 
     // Old main's route argument remains source-compatible; only the queued receipt consumer may navigate.
     init(app: NshAppView?, capture: @escaping () throws -> NotificationHostScope, route _: @escaping (String, String, NativeNotificationTarget) -> Void = { _, _, _ in }) {
@@ -528,12 +532,12 @@ import NativeShell
     func status() async -> [String: Any] {
         let value = await center.notificationSettings()
         return ["authorization": authorization(value.authorizationStatus), "alert": setting(value.alertSetting),
-                "sound": setting(value.soundSetting), "badge": setting(value.badgeSetting), "backgroundPush": false]
+                "sound": setting(value.soundSetting), "badge": setting(value.badgeSetting), "backgroundPush": hasBackgroundPush()]
     }
     func requestPermission() async throws -> [String: Any] {
         guard UIApplication.shared.applicationState == .active else { throw NativeNotificationFailure.unavailable }
         if await center.notificationSettings().authorizationStatus == .notDetermined {
-            _ = try await center.requestAuthorization(options: [.alert, .sound])
+            _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
         }
         return await status()
     }
@@ -548,6 +552,7 @@ import NativeShell
         let captured = try capture()
         guard captured.isCurrent() else { throw NativeNotificationFailure.stale }
         let next = try NativeNotificationConfiguration(input, hostID: captured.hostID)
+        onConfigure?(next)
         if let scope, scope.hostID == captured.hostID, scope.isCurrent(), configuration == next, !lease.isEmpty,
            scope.authorizationID == captured.authorizationID { return ["lease": lease] }
         invalidate(); scope = captured; configuration = next; lease = UUID().uuidString
@@ -569,7 +574,7 @@ import NativeShell
         guard !seen.contains(event.eventID) else { return ["result": "duplicate"] }
         seen.insert(event.eventID); seenOrder.append(event.eventID)
         if seenOrder.count > 256 { seen.remove(seenOrder.removeFirst()) }
-        guard configuration.events.contains(event.kind), shouldPresent(entry) else { return ["result": "suppressed"] }
+        guard !hasBackgroundPush(), configuration.events.contains(event.kind), shouldPresent(entry) else { return ["result": "suppressed"] }
         do { return try await schedule(entry, language: configuration.language) }
         catch { if current(entry) { seen.remove(event.eventID); seenOrder.removeAll { $0 == event.eventID } }; throw error }
     }

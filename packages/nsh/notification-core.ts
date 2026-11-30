@@ -10,7 +10,7 @@ export type NotificationStatus = {
   alert: 'enabled' | 'disabled' | 'unsupported' | 'unknown';
   sound: 'enabled' | 'disabled' | 'unsupported' | 'unknown';
   badge: 'enabled' | 'disabled' | 'unsupported' | 'unknown';
-  backgroundPush: false;
+  backgroundPush: boolean;
 };
 export type NotificationConfiguration = { hostID: string; enabled: boolean; mode: 'always' | 'hidden-only'; events: NotificationKind[]; language: NotificationLanguage };
 export type NotificationCall = (name: string, body?: Record<string, unknown>) => Promise<unknown>;
@@ -21,9 +21,9 @@ const object = (value: unknown): Record<string, unknown> | null => value !== nul
 
 export function notificationStatus(value: unknown): NotificationStatus {
   const data = object(value);
-  if (!data || !['notDetermined', 'denied', 'authorized', 'provisional', 'ephemeral', 'unknown'].includes(String(data.authorization)) || data.backgroundPush !== false
+  if (!data || !['notDetermined', 'denied', 'authorized', 'provisional', 'ephemeral', 'unknown'].includes(String(data.authorization)) || typeof data.backgroundPush !== 'boolean'
     || !['alert', 'sound', 'badge'].every(key => ['enabled', 'disabled', 'unsupported', 'unknown'].includes(String(data[key])))) throw new Error('notification_invalid_status');
-  return { authorization: data.authorization as NotificationStatus['authorization'], alert: data.alert as NotificationStatus['alert'], sound: data.sound as NotificationStatus['sound'], badge: data.badge as NotificationStatus['badge'], backgroundPush: false };
+  return { authorization: data.authorization as NotificationStatus['authorization'], alert: data.alert as NotificationStatus['alert'], sound: data.sound as NotificationStatus['sound'], badge: data.badge as NotificationStatus['badge'], backgroundPush: data.backgroundPush };
 }
 export const notificationAuthorized = (status: NotificationStatus) => ['authorized', 'provisional', 'ephemeral'].includes(status.authorization);
 export function notificationLanguage(value: string): NotificationLanguage {

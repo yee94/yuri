@@ -9,13 +9,16 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const read = (file: string) => readFileSync(path.join(root, file), 'utf8');
 it('registers exactly the controlled live and v1 launch handlers/capabilities and links the production Apple framework', () => {
   const expected = ['notification.status', 'notification.request', 'notification.openSettings', 'notification.configure', 'notification.live', 'notification.test', 'notification.launch.peek', 'notification.launch.claim', 'notification.launch.ack'];
+  const external = ['notification.external.peek', 'notification.external.take'];
   const config = JSON.parse(read('nsh.json'));
-  expect(config.capabilities.host.filter((name: string) => name.startsWith('notification.')).sort()).toEqual([...expected].sort());
+  expect(config.capabilities.host.filter((name: string) => name.startsWith('notification.')).sort()).toEqual([...expected, ...external].sort());
+  expect(config.capabilities.host).toContain('liveActivity.command');
   expect(config.capabilities.host).toContain('native.diagnostics.export');
   expect([...read('ios/NotificationBridge.swift').matchAll(/app\?\.handle\("(notification\.[^"]+)"/g)].map(match => match[1]).sort()).toEqual([...expected].sort());
   const build = read('scripts/build-ios.mjs');
   expect(build).toContain("'UserNotifications'"); expect(build).toContain("readdir(path.join(packageRoot, 'ios'))");
-  expect(build).not.toContain('aps-environment');
+  expect(build).toContain("signingEntitlements['aps-environment'] = pushEnvironment");
+  expect(build).toContain('YuriLiveActivity.appex');
 });
 it('retains all prior main owners and tears down through RuntimeBridge.stop, not share-sheet loss of activity', () => {
   const main = read('ios/main.swift');
@@ -59,7 +62,7 @@ it('keeps permission gating and native suppression in the actual production path
   expect(ui).toContain('(!status() && !props.enabled)'); expect(ui).toContain('!notificationAuthorized(status()!)');
   expect(swift).toContain('test || (enabled && !active)');
   expect(swift).toContain('guard shouldPresent(entry) else'); expect(swift).toContain('let entry = entries[receipt], shouldPresent(entry)');
-  expect(swift).toContain('"backgroundPush": false'); expect(swift).not.toMatch(/registerForRemoteNotifications|beginBackgroundTask/);
+  expect(swift).toContain('"backgroundPush": hasBackgroundPush()'); expect(swift).not.toMatch(/registerForRemoteNotifications|beginBackgroundTask/);
   expect(swift).toContain('scope.isCurrent(), configuration == next, !lease.isEmpty');
 });
 it('uses only the existing global source callback, cheap-gates token traffic and does not invent a settings tip', () => {

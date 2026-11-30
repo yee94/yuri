@@ -1,5 +1,7 @@
 # NSH notification launch：native owner 交接
 
+本文保留本地通知 inbox 的实现合同及最初的 APNs 设计记录。当前 iOS APNs 和 Live Activity 的生产接线、签名与验证入口见 [iOS 通知与实时活动](./DOCUMENTATION.md#ios-通知与实时活动)。
+
 本文件描述 `NotificationBridge.swift`、`NotificationLaunchAPNS.swift` 和 `notification-launch-transport.ts` 的真实合同。main 已在创建 root controller 前安装唯一 delegate，通知 capture 读取连接的真实 optional authorizationID，并开放三个 launch capabilities；旧的即时 route 转发已移除。八类 producer/consumer 与 JS 根恢复仍由通知 root owner 整合，真正授权撤销时的定向清理尚待接线。
 
 ## 同一个 protected inbox

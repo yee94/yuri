@@ -1,5 +1,7 @@
 # NSH 通知：生产装配与验收边界
 
+当前 iOS APNs 和 Live Activity 的生产接线见 [iOS 通知与实时活动](./DOCUMENTATION.md#ios-通知与实时活动)。本文记录本地通知、事件判定及已有回执协议的实现过程。
+
 前两节保留 root/Basic 基线供核对。最新 root 已替换为 admitted-only、复用唯一 protected-receipt recovery；native owner 已升级完整 v1 record。main owner 已接最早 delegate install、真实 authorizationID capture、去掉旧 route 转发并加三个 launch capabilities；该 owner 的 SDK 证据见 `notification-launch-INTEGRATION.md`。本轮不改 application/main/Swift/state。application 仍需下述 catalog/readiness props；之前的 raw/target-only 路由不再作为兼容发送路径。
 
 ## 原 root/Basic 基线（原生最新接线见下文）

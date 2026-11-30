@@ -2,16 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { createNotificationDelivery, notificationAuthorized, notificationConfiguration, notificationLanguage, notificationStatus, notificationTarget, requestNotificationEnable, type NotificationLiveEvent, type NotificationScope } from './notification-core';
 import { notificationMessageKeys } from './notification-messages';
 import { createNotificationAdmission } from '../web/server/lib/notifications/admission-event.js';
-import { settingsDict as en } from '../ui/src/lib/i18n/messages/en.settings';
-import { settingsDict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN.settings';
-import { settingsDict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW.settings';
-import { settingsDict as ja } from '../ui/src/lib/i18n/messages/ja.settings';
-import { settingsDict as ko } from '../ui/src/lib/i18n/messages/ko.settings';
-import { settingsDict as fr } from '../ui/src/lib/i18n/messages/fr.settings';
-import { settingsDict as es } from '../ui/src/lib/i18n/messages/es.settings';
-import { settingsDict as pl } from '../ui/src/lib/i18n/messages/pl.settings';
-import { settingsDict as ptBR } from '../ui/src/lib/i18n/messages/pt-BR.settings';
-import { settingsDict as uk } from '../ui/src/lib/i18n/messages/uk.settings';
+import { dict as en } from '../ui/src/lib/i18n/messages/en';
+import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
+import { dict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW';
+import { dict as ja } from '../ui/src/lib/i18n/messages/ja';
+import { dict as ko } from '../ui/src/lib/i18n/messages/ko';
+import { dict as fr } from '../ui/src/lib/i18n/messages/fr';
+import { dict as es } from '../ui/src/lib/i18n/messages/es';
+import { dict as pl } from '../ui/src/lib/i18n/messages/pl';
+import { dict as ptBR } from '../ui/src/lib/i18n/messages/pt-BR';
+import { dict as uk } from '../ui/src/lib/i18n/messages/uk';
 const notificationMessages: Record<string, Record<string, string>> = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, fr, es, pl, 'pt-BR': ptBR, uk };
 
 const status = (authorization: string) => ({ authorization, alert: 'enabled', sound: 'disabled', badge: 'unsupported', backgroundPush: false });
@@ -27,7 +27,8 @@ describe('native notification boundary', () => {
       expect(notificationAuthorized(result)).toBe(['authorized', 'provisional', 'ephemeral'].includes(value));
       expect(result.backgroundPush).toBe(false);
     }
-    for (const invalid of [null, {}, { ...status('authorized'), backgroundPush: true }, { ...status('allowed') }, { ...status('authorized'), alert: true }]) expect(() => notificationStatus(invalid)).toThrow();
+    expect(notificationStatus({ ...status('authorized'), backgroundPush: true }).backgroundPush).toBe(true);
+    for (const invalid of [null, {}, { ...status('authorized'), backgroundPush: 'true' }, { ...status('allowed') }, { ...status('authorized'), alert: true }]) expect(() => notificationStatus(invalid)).toThrow();
   });
   it('requests only notDetermined and never claims denied permission was enabled', async () => {
     for (const value of ['denied', 'authorized', 'provisional', 'ephemeral', 'unknown']) {

@@ -83,6 +83,23 @@ afterEach(() => {
 });
 
 describe('apns runtime bundle ID', () => {
+  it('sends the persisted NSH route binding and scheduled target only to the registered device', async () => {
+    process.env.YURI_PUSH_RELAY_URL = 'https://relay.test/v1/push/send';
+    const fetch = vi.fn(async () => jsonResponse({}));
+    vi.stubGlobal('fetch', fetch);
+    const deps = makeDeps();
+    const runtime = createApnsRuntime(deps);
+    const routeBinding = 'a'.repeat(64);
+    await runtime.addOrUpdateApnsToken('legacy', 'legacy-device', undefined, 'ios', 'en', 'com.yee94.yuri');
+    await expect(runtime.addOrUpdateApnsToken('nsh', 'nsh-device', undefined, 'ios', 'en', 'com.yee94.yuri.nsh', routeBinding)).resolves.toBe(true);
+    const restored = createApnsRuntime(deps);
+    await restored.sendApnsToAllUiSessions({ title: 'Ready', data: { sessionId: 'session' }, scheduleTarget: { projectID: 'project', taskID: 'task' } });
+    const sent = fetch.mock.calls.filter(isSend).map(([, options]) => JSON.parse(options.body));
+    expect(sent).toHaveLength(2);
+    expect(sent.find(call => call.tokens.includes('legacy-device')).data).toEqual({ sessionId: 'session' });
+    expect(sent.find(call => call.tokens.includes('nsh-device')).data).toEqual({ sessionId: 'session', projectID: 'project', taskID: 'task', routeBinding });
+  });
+
   it('persists installed app identities and rebinds both alerts and activities after Host restart', async () => {
     const sent = [];
     const server = createPushRelayServer({
@@ -947,7 +964,7 @@ describe('apns live activity routes', () => {
       await getRoute('POST', endpoint)({ headers: {}, body: { token: 'token', activityId: 'activity', sessionId: 'session', bundleId: '../../other' } }, invalid);
       expect(invalid.statusCode).toBe(400);
     }
-    expect(addOrUpdateApnsToken).toHaveBeenCalledExactlyOnceWith('ui-token', 'token', undefined, 'ios', undefined, 'com.yee94.yuri');
+    expect(addOrUpdateApnsToken).toHaveBeenCalledExactlyOnceWith('ui-token', 'token', undefined, 'ios', undefined, 'com.yee94.yuri', undefined);
     expect(addOrUpdateLiveActivityToken).toHaveBeenCalledExactlyOnceWith('ui-token', 'token', 'activity', 'session', undefined, 'com.yee94.yuri');
   });
 });
