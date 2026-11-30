@@ -18,7 +18,6 @@ describe('task view at scale', () => {
   const settled = new Set(sessions.filter((_, index) => index % 3 !== 0).map((session) => session.id));
   const running = new Set(['ses_1', 'ses_2', 'ses_3']);
   const pending = new Set(['ses_10']);
-  const unseen = { ses_20: 1, ses_30: 2 };
   const pinned = new Set(['ses_40']);
 
   test('partitioning 2000 sessions stays far below a frame', () => {
@@ -31,7 +30,6 @@ describe('task view at scale', () => {
         settledSessionIds: settled,
         runningSessionIds: running,
         pendingRequestSessionIds: pending,
-        unseenBySession: unseen,
       });
       samples.push(performance.now() - start);
     }
@@ -46,7 +44,6 @@ describe('task view at scale', () => {
       settledSessionIds: settled,
       runningSessionIds: running,
       pendingRequestSessionIds: pending,
-      unseenBySession: unseen,
     });
     expect(listVisibleTaskSessions(buckets, { settledOpen: false, settledLimit: 30 })).toHaveLength(buckets.active.length);
     expect(listVisibleTaskSessions(buckets, { settledOpen: true, settledLimit: 30 })).toHaveLength(buckets.active.length + 30);

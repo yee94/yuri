@@ -130,7 +130,6 @@ export function useMobileTaskViewModel(
       settledAtBySessionId: indexMembership?.settledAtById,
       runningSessionIds,
       pendingRequestSessionIds,
-      unseenBySession: unseen,
       remoteSessions: remoteOpen,
     });
     const pinnedSessions = derivePinnedSessions([...model.allSessions, ...remotePinned],

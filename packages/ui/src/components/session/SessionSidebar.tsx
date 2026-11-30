@@ -110,7 +110,6 @@ import {
   DEFAULT_SIDEBAR_VIEW,
   SETTLED_SHELF_PAGE_SIZE,
   deriveTaskBuckets,
-  taskNeedsAttention,
   listVisibleTaskSessions,
   parseSidebarView,
   type SidebarView,
@@ -1775,9 +1774,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const taskRunningSessionIds = React.useMemo(
     () => remoteTaskState.running.size ? new Set([...runningSessionIds, ...remoteTaskState.running]) : runningSessionIds,
     [remoteTaskState.running, runningSessionIds]);
-  const taskUnseenBySession = React.useMemo(
-    () => Object.keys(remoteTaskState.unseen).length ? { ...unseenBySession, ...remoteTaskState.unseen } : unseenBySession,
-    [remoteTaskState.unseen, unseenBySession]);
   const [taskTransientOrder, setTaskTransientOrder] = React.useState<TransientOrder>(EMPTY_TRANSIENT_ORDER);
   const rankedTaskBuckets = React.useMemo(
     () => taskViewActive
@@ -1789,11 +1785,10 @@ export const SessionSidebar = React.memo(function SessionSidebar({
           settledAtBySessionId: taskIndexMembership?.settledAtById,
           runningSessionIds: taskRunningSessionIds,
           pendingRequestSessionIds,
-          unseenBySession: taskUnseenBySession,
           remoteSessions: remoteTaskState.sessions,
         })
       : null,
-    [pendingRequestSessionIds, pinnedSessionIds, remoteTaskState.sessions, ownedSessions, settledSessionIds, taskIndexMembership, taskRunningSessionIds, taskUnseenBySession, taskViewActive],
+    [pendingRequestSessionIds, pinnedSessionIds, remoteTaskState.sessions, ownedSessions, settledSessionIds, taskIndexMembership, taskRunningSessionIds, taskViewActive],
   );
   // Archived-shelf rows offer "move back"; project-view archives count as shelf rows too.
   const rowSettledSessionIds = React.useMemo(() => {
@@ -1803,7 +1798,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const readTaskRowState = useEvent((session: Session): TransientRowState => ({
     activityAt: getSessionActivityUpdatedAt(session),
     running: taskRunningSessionIds.has(session.id),
-    attention: taskNeedsAttention(session.id, pendingRequestSessionIds, taskUnseenBySession),
+    attention: pendingRequestSessionIds.has(session.id),
   }));
   const taskBuckets = React.useMemo(() => {
     if (!rankedTaskBuckets) return null;
