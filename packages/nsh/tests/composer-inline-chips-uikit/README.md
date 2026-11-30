@@ -7,6 +7,7 @@
 - NSH Input 保留逻辑文本和 UTF-16 选区；引用范围来自既有 composer document，不把字符替换成 `U+FFFC`，也不重新实现编辑器。
 - iOS 在真实 `UITextView` 的触发字符上加透明前景和 `.kern` 预留图标宽度，用 TextKit glyph bounds 定位非交互 `UIImageView`。普通 `@` 字符上的 `.attachment` 经 UIKit 实测不会画图，因此不使用该实现。标签颜色仍通过 text storage 应用。
 - 文字处理和编辑器宽度变化重新定位图标；marked text 期间不改写装饰，IME 仍归原 Input。主题、引用和 active 通过 lazy JSX 配置更新；inactive 只清 chips，保留真实 `textLength` 以通过原生长度核验。
+- iOS 在当前计划和已应用装饰均为空时跳过样式重写与 TextKit 定位。最后一个引用消失后，仍在文本长度对齐且 IME 未组合时清理装饰。
 - 着色图标缓存上限为128项/4 MiB；原始图标仅固定五种。消息 chip 由 Markdown custom inline view 渲染，整块采用 `verticalAlign: middle`，内部图标与标签居中；`text-bottom` 会把带行高的整块 chip 抬高，不能用于这个容器。
 - 输入框和消息共用 `referenceChipColors`：普通引用取 canonical Web `primary.base`，Skill 取 `chat.composerSkill`（缺省按 Web warning 规则派生）。Host 外观尚未到达时取共享默认主题，不能回退到 NSH 中性按钮 `primary` 或普通 `foreground`。
 

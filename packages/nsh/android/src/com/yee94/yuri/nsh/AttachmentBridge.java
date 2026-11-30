@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Log;
@@ -14,11 +16,14 @@ import com.longbridge.nsh.NshView;
 
 import java.io.File;
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -26,7 +31,7 @@ import java.util.concurrent.Executors;
 
 /**
  * System picker plus the exact receipt protocol (iOS AttachmentBridge.swift).
- * Only the completed Host descriptor crosses the NSH bridge; bytes never do.
+ * Draft attachments expose opaque IDs. Original bytes stay in the native bridge.
  * Cancellation returns null. Android has no PHPicker: both kinds use
  * ACTION_OPEN_DOCUMENT, which needs no storage permission.
  *
@@ -46,6 +51,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
     private final NshView view;
     private final AttachmentRuntime runtime;
     private final AttachmentReceiptJournal journal;
+    private final File stagedFolder;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "yuri-attachment");
         thread.setDaemon(true);
@@ -128,11 +134,21 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         this.runtime = leases instanceof AttachmentRuntime ? (AttachmentRuntime) leases : null;
         File storage = new File(activity.getFilesDir(), "nsh/" + activity.getPackageName());
         this.journal = new AttachmentReceiptJournal(storage);
+        this.stagedFolder = new File(storage, "draft-attachments");
     }
 
     @Override
     public void install() {
         view.handle("runtime.pickAttachment", (data, reply) -> async(reply, () -> pick(data)));
+        view.handle("runtime.uploadStagedAttachment", (data, reply) -> async(reply, () -> uploadStaged(data)));
+        view.handle("runtime.previewStagedAttachment", (data, reply) -> async(reply, () -> previewStaged(data)));
+        view.handle("runtime.discardStagedAttachment", (data, reply) -> async(reply, () -> {
+            Map<?, ?> args = attachmentArgs(data);
+            HostLease.Scope expected = scope(args.get("expectedHost"));
+            runtime().validateAttachmentHost(expected);
+            Files.deleteIfExists(stagedFile(args.get("uri"), expected).toPath());
+            return null;
+        }));
         view.handle("runtime.cancelAttachment", (data, reply) -> async(reply, () -> {
             retirePick(data);
             return null;
@@ -343,12 +359,17 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
                 return null;
             }
             if (invalidated || next.cancelled) throw new Cancelled();
-            if (picked.size() > 1) return uploadPhotos(next, host, picked);
+            if (picked.size() > 1) return stagePhotos(next, host, picked);
             NativeAttachment attachment = read(picked.get(0));
             AttachmentRuntime.Operation operation = next.operation;
             try {
                 if (operation != null) return operation.upload.upload(attachment.data, attachment.name, attachment.mime);
-                return host.uploadPlain(next.expected, attachment.data, attachment.name, attachment.mime);
+                Map<String, Object> staged = stage(attachment, next.expected, host);
+                if (invalidated || next.cancelled) {
+                    Files.deleteIfExists(stagedFile(staged.get("uri"), next.expected).toPath());
+                    throw new Cancelled();
+                }
+                return staged;
             } catch (AttachmentUploadPolicy.Failure failure) {
                 ReceiptOwner receipt = receipts.get(next.requestID);
                 if (receipt != null && receipt.operation != null && !receipt.operation.dispatched.getAsBoolean()) {
@@ -364,25 +385,105 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         }
     }
 
-    private Object uploadPhotos(Session next, AttachmentRuntime host, List<Uri> picked) throws Exception {
-        List<Map<String, Object>> uploaded = new ArrayList<>();
+    private Object stagePhotos(Session next, AttachmentRuntime host, List<Uri> picked) throws Exception {
+        List<Map<String, Object>> staged = new ArrayList<>();
         Exception firstFailure = null;
-        for (Uri uri : picked) {
-            if (invalidated || next.cancelled) throw new Cancelled();
-            try {
-                NativeAttachment file = read(uri);
+        try {
+            for (Uri uri : picked) {
                 if (invalidated || next.cancelled) throw new Cancelled();
-                uploaded.add(host.uploadPlain(next.expected, file.data, file.name, file.mime));
-            } catch (Cancelled cancelled) {
-                throw cancelled;
-            } catch (Exception failure) {
-                if (firstFailure == null) firstFailure = failure;
+                try {
+                    NativeAttachment file = read(uri);
+                    if (invalidated || next.cancelled) throw new Cancelled();
+                    staged.add(stage(file, next.expected, host));
+                } catch (Cancelled cancelled) {
+                    throw cancelled;
+                } catch (Exception failure) {
+                    if (firstFailure == null) firstFailure = failure;
+                }
             }
+            if (invalidated || next.cancelled) throw new Cancelled();
+            if (firstFailure == null) return staged;
+            if (staged.isEmpty()) throw firstFailure;
+            return Map.of("attachments", staged, "incomplete", true);
+        } catch (Cancelled cancelled) {
+            for (Map<String, Object> file : staged) Files.deleteIfExists(stagedFile(file.get("uri"), next.expected).toPath());
+            throw cancelled;
         }
-        if (invalidated || next.cancelled) throw new Cancelled();
-        if (firstFailure == null) return uploaded;
-        if (uploaded.isEmpty()) throw firstFailure;
-        return Map.of("attachments", uploaded, "incomplete", true);
+    }
+
+    private static Map<?, ?> attachmentArgs(Object input) throws AttachmentUploadPolicy.Failure {
+        if (!(input instanceof Map)) throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+        return (Map<?, ?>) input;
+    }
+
+    private File stagedFile(Object uri, HostLease.Scope expected) throws Exception {
+        if (!(uri instanceof String) || !((String) uri).matches("local-attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+            throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+        }
+        String owner = AttachmentUploadPolicy.sha256Text(expected.hostID);
+        return new File(new File(stagedFolder, owner), ((String) uri).substring("local-attachment:".length()));
+    }
+
+    private Map<String, Object> stage(NativeAttachment file, HostLease.Scope expected, AttachmentRuntime host) throws Exception {
+        host.validateAttachmentHost(expected);
+        String uri = "local-attachment:" + UUID.randomUUID();
+        File destination = stagedFile(uri, expected);
+        Files.createDirectories(destination.getParentFile().toPath());
+        try {
+            Files.write(destination.toPath(), file.data);
+        } catch (Exception failure) {
+            Files.deleteIfExists(destination.toPath());
+            throw failure;
+        }
+        return Map.of("uri", uri, "name", file.name, "mime", file.mime);
+    }
+
+    private Object uploadStaged(Object input) throws Exception {
+        Map<?, ?> args = attachmentArgs(input);
+        HostLease.Scope expected = scope(args.get("expectedHost"));
+        AttachmentRuntime host = runtime();
+        host.validateAttachmentHost(expected);
+        Object name = args.get("name"), mime = args.get("mime");
+        if (!(name instanceof String) || ((String) name).isEmpty() || ((String) name).matches(".*[/\\\\].*")
+                || AttachmentUploadPolicy.utf8((String) name).length > 1024 || hasControl((String) name)
+                || !(mime instanceof String) || !((String) mime).matches("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")) {
+            throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+        }
+        byte[] bytes;
+        try (InputStream file = Files.newInputStream(stagedFile(args.get("uri"), expected).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            byte[] chunk = new byte[64 * 1024];
+            for (int size; (size = file.read(chunk)) != -1;) {
+                if (data.size() + size > MAX_BYTES) throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+                data.write(chunk, 0, size);
+            }
+            bytes = data.toByteArray();
+        }
+        if (bytes.length == 0) throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+        return host.uploadPlain(expected, bytes, (String) name, (String) mime, args.get("remoteTarget"));
+    }
+
+    private Object previewStaged(Object input) throws Exception {
+        Map<?, ?> args = attachmentArgs(input);
+        HostLease.Scope expected = scope(args.get("expectedHost"));
+        AttachmentRuntime host = runtime();
+        host.validateAttachmentHost(expected);
+        String path = stagedFile(args.get("uri"), expected).getAbsolutePath();
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 1;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > 1024) options.inSampleSize *= 2;
+        Bitmap bitmap = BitmapFactory.decodeFile(path, options);
+        if (bitmap == null) throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try {
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytes)) throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
+        } finally { bitmap.recycle(); }
+        host.validateAttachmentHost(expected);
+        return "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
     }
 
     private void launchPicker(Session next) throws Exception {
@@ -654,7 +755,10 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
             if (input == null) throw new Failure("无法读取附件，请重新选择文件");
             while (true) {
                 if (read == data.length) {
-                    if (read >= MAX_BYTES) throw new Failure("附件超过 25 MiB 限制");
+                    if (read == MAX_BYTES) {
+                        if (input.read() != -1) throw new Failure("附件超过 25 MiB 限制");
+                        break;
+                    }
                     data = Arrays.copyOf(data, Math.min(MAX_BYTES + 1, Math.max(read + 64 * 1024, read * 2)));
                 }
                 int step = input.read(data, read, Math.min(data.length - read, MAX_BYTES + 1 - read));

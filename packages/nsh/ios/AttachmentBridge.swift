@@ -2,6 +2,8 @@ import UIKit
 import UniformTypeIdentifiers
 import PhotosUI
 import Darwin
+import CryptoKit
+import ImageIO
 
 private struct NativeAttachment: Sendable {
     let data: Data
@@ -9,7 +11,7 @@ private struct NativeAttachment: Sendable {
     let mime: String
 }
 
-/// Pickers own file access. Only the completed Host descriptor crosses the NSH bridge.
+/// Pickers own file access. Draft attachments expose an opaque local identifier.
 @MainActor final class AttachmentBridge: NSObject, UIDocumentPickerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
     private static let photoLimit = 10
     private weak var controller: UIViewController?
@@ -38,9 +40,83 @@ private struct NativeAttachment: Sendable {
     }
     private var recoveredAcknowledgements: [String: LocalAcknowledgementOwner] = [:]
     private let journal: AttachmentReceiptJournal
+    private let stagedFolder: URL
     private var confirmedRetirements: [String] = []
     private var confirmedAdmissions: [(String, RuntimeHostScope, [String: Any])] = []
-    init(controller: UIViewController, runtime: RuntimeBridge, journal: AttachmentReceiptJournal) { self.controller = controller; self.runtime = runtime; self.journal = journal }
+    init(controller: UIViewController, runtime: RuntimeBridge, journal: AttachmentReceiptJournal, stagedFolder: URL? = nil) {
+        self.controller = controller; self.runtime = runtime; self.journal = journal
+        self.stagedFolder = stagedFolder ?? FileManager.default.temporaryDirectory.appendingPathComponent("yuri-draft-attachments", isDirectory: true)
+    }
+
+    private func stagedURL(_ uri: String, host: RuntimeHostScope) throws -> URL {
+        guard uri.hasPrefix("local-attachment:"), let id = UUID(uuidString: String(uri.dropFirst("local-attachment:".count))),
+              uri == "local-attachment:" + id.uuidString.lowercased() else { throw AttachmentUploadFailure.invalid }
+        let owner = SHA256.hash(data: Data(host.hostID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return stagedFolder.appendingPathComponent(owner, isDirectory: true).appendingPathComponent(id.uuidString.lowercased())
+    }
+
+    private func stage(_ file: NativeAttachment, host: RuntimeHostScope) async throws -> [String: Any] {
+        try runtime.validateAttachmentHost(host)
+        let uri = "local-attachment:" + UUID().uuidString.lowercased()
+        let url = try stagedURL(uri, host: host)
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                let directory = url.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+#if os(iOS)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                var backupExcludedDirectory = directory
+                try backupExcludedDirectory.setResourceValues(values)
+                try file.data.write(to: url, options: [.atomic, .completeFileProtection])
+#else
+                try file.data.write(to: url, options: .atomic)
+#endif
+            }.value
+            try Task.checkCancellation()
+            try runtime.validateAttachmentHost(host)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+        return ["uri": uri, "name": file.name, "mime": file.mime]
+    }
+
+    func stagedAttachment(_ input: Any?) throws -> (URL, RuntimeHostScope, [String: Any]) {
+        guard let args = input as? [String: Any], let uri = args["uri"] as? String else { throw AttachmentUploadFailure.invalid }
+        let expected = try RuntimeHostScope(args["expectedHost"])
+        try runtime.validateAttachmentHost(expected)
+        return (try stagedURL(uri, host: expected), expected, args)
+    }
+
+    func uploadStaged(_ input: Any?, upload: (RuntimeHostScope, Any?, Data, String, String) async throws -> [String: Any]) async throws -> Any {
+        let (url, expected, args) = try stagedAttachment(input)
+        guard let name = args["name"] as? String, (name as NSString).lastPathComponent == name, !name.contains("\\"),
+              let mime = args["mime"] as? String, mime.range(of: #"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+\z"#, options: .regularExpression) != nil else { throw AttachmentUploadFailure.invalid }
+        let file = try await Task.detached(priority: .userInitiated) { try Self.read(url, name: name, mime: mime) }.value
+        try Task.checkCancellation()
+        return try await upload(expected, args["remoteTarget"], file.data, file.name, file.mime)
+    }
+
+    func previewStaged(_ input: Any?) async throws -> Any {
+        let (url, expected, _) = try stagedAttachment(input)
+        let thumbnail = try await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1024, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { throw AttachmentUploadFailure.invalid }
+            let bytes = NSMutableData()
+            guard let writer = CGImageDestinationCreateWithData(bytes as CFMutableData, "public.jpeg" as CFString, 1, nil) else { throw AttachmentUploadFailure.invalid }
+            CGImageDestinationAddImage(writer, image, nil)
+            guard CGImageDestinationFinalize(writer) else { throw AttachmentUploadFailure.invalid }
+            return "data:image/jpeg;base64," + bytes.base64EncodedString()
+        }.value
+        try runtime.validateAttachmentHost(expected)
+        return thumbnail
+    }
+
+    func discardStaged(_ input: Any?) throws {
+        let (url, _, _) = try stagedAttachment(input)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
 
     func pendingReceipts(_ input: Any?) throws -> Any {
         guard let args = input as? [String: Any], let assistantID = args["assistantID"] as? String else { throw AttachmentUploadFailure.invalid }
@@ -90,6 +166,8 @@ private struct NativeAttachment: Sendable {
             photoResults = []
         }
         let upload: (Data, String, String) async throws -> [String: Any]
+        var unclaimed: [URL] = []
+        defer { for url in unclaimed { try? FileManager.default.removeItem(at: url) } }
         if let assistantID = args["assistantID"] as? String {
             let context = try AttachmentDraftContext(args), contactGeneration = try AttachmentUploadPolicy.safeInteger(args["contactGeneration"])
             let captured: NativeAttachmentOperation
@@ -98,7 +176,14 @@ private struct NativeAttachment: Sendable {
             receipts[requestID] = ReceiptOwner(host: expected, operation: captured)
             guard !invalidated, !Task.isCancelled else { try await captured.retire(); receipts.removeValue(forKey: requestID); confirmRetirement(requestID); throw CancellationError() }
             upload = captured.upload
-        } else { upload = try runtime.attachmentUploader(expectedHost: expected) }
+        } else {
+            try runtime.validateAttachmentHost(expected)
+            upload = { data, name, mime in
+                let staged = try await self.stage(NativeAttachment(data: data, name: name, mime: mime), host: expected)
+                if let uri = staged["uri"] as? String { unclaimed.append(try self.stagedURL(uri, host: expected)) }
+                return staged
+            }
+        }
         do {
         let attachment = try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
@@ -158,6 +243,7 @@ private struct NativeAttachment: Sendable {
         uploadTask = work
         let result = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
         guard !Task.isCancelled, !invalidated else { throw AttachmentUploadFailure.unknown }
+        unclaimed.removeAll()
         return result
         } catch {
             if let receipt = receipts[requestID], !receipt.operation.dispatched() { throw AttachmentUploadFailure.notDispatched }

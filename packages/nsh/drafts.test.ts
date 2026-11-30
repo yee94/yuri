@@ -43,10 +43,29 @@ describe('native durable draft storage boundary', () => {
     const draft = await open(); await draft.ready;
     expect(draft.draft()).toBe('原有草稿');
     expect(await storage.get(draft.key)).toBeNull();
+    call.mockClear();
+    for (let index = 0; index < 200; index++) draft.setDraftText(`编辑 ${index}`);
     draft.setDraftText('保留更新后的中文草稿');
+    expect(call).not.toHaveBeenCalled();
     await draft.close();
+    expect(call.mock.calls.filter(([name]) => name === 'draftStorage.write')).toHaveLength(1);
     const reopened = await open(); await reopened.ready;
     expect(reopened.draft()).toBe('保留更新后的中文草稿');
+  });
+
+  it('keeps the legacy record when its native migration fails', async () => {
+    const legacy = await open(); await legacy.ready;
+    legacy.setDraftText('保留这版'); await legacy.close();
+    const saved = await storage.get(legacy.key);
+    const { installNativeDraftStorage } = await import('./draft-storage');
+    installNativeDraftStorage(async name => {
+      if (name === 'draftStorage.read') return null;
+      throw new Error('draft_storage_write_failed');
+    });
+    const reopened = await open();
+    await expect(reopened.ready).rejects.toThrow('draft_storage_write_failed');
+    expect(await storage.get(legacy.key)).toBe(saved);
+    expect(storage.remove).not.toHaveBeenCalled();
   });
   it('contact descriptors and compiled pending snapshots roundtrip with exact host/assistant ownership', async () => {
     const { openDraft } = await import('./drafts');

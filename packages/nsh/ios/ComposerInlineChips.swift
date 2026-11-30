@@ -98,6 +98,8 @@ import NativeShell
 
     private func reconcile() {
         guard !removed, let plan else { return }
+        // Plain text belongs to Input. A previously applied chip still needs cleanup.
+        guard !plan.chips.isEmpty || !applied.isEmpty else { return }
         guard let found = resolve() else {
             if !retried {
                 retried = true

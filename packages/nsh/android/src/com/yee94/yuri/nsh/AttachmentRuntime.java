@@ -16,6 +16,11 @@ public interface AttachmentRuntime {
     /** Raw authenticated PUT of one plain attachment; the Host descriptor is returned as a Map. */
     Map<String, Object> uploadPlain(HostLease.Scope expected, byte[] data, String name, String mime) throws Exception;
 
+    default Map<String, Object> uploadPlain(HostLease.Scope expected, byte[] data, String name, String mime, Object remoteTarget) throws Exception {
+        if (remoteTarget != null) throw new IllegalArgumentException("remote_target_unavailable");
+        return uploadPlain(expected, data, name, mime);
+    }
+
     /** Captures the contact generation, validates the receipt protocol and journals `prepared`. */
     Operation contactOperation(HostLease.Scope expected, String assistantID, Integer expectedGeneration,
                                String requestID, AttachmentReceiptJournal.DraftContext context,

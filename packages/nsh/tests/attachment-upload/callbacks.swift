@@ -21,7 +21,8 @@ enum NativeFailure: Error { case message(String) }
     static func until(_ condition: () -> Bool) async { for _ in 0..<10000 { if condition() { return }; await Task.yield() }; fatalError("callback timeout") }
     static func main() async throws {
         let scope = RuntimeHostScope(hostID: "fixture", lease: UUID())
-        let presenter = UIViewController(), runtime = RuntimeBridge(), bridge = AttachmentBridge(controller: presenter, runtime: runtime, journal: AttachmentReceiptJournal(load: { nil }, save: { _ in }))
+        let file = URL(fileURLWithPath: CommandLine.arguments[1])
+        let presenter = UIViewController(), runtime = RuntimeBridge(), bridge = AttachmentBridge(controller: presenter, runtime: runtime, journal: AttachmentReceiptJournal(load: { nil }, save: { _ in }), stagedFolder: file.deletingLastPathComponent().appendingPathComponent("staged"))
         func args(_ request: String, _ kind: String = "images") -> [String: Any] { ["kind": kind, "requestId": request, "expectedHost": scope.publicValue, "assistantID": "bot", "contactGeneration": 3, "draftIdentity": "fixture", "draftRevision": 1, "pageOperation": "page_1"] }
         for kind in ["images", "files", "cancel"] {
             var settled = false
@@ -45,8 +46,7 @@ enum NativeFailure: Error { case message(String) }
             await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
             do { _ = try await next.value; fatalError("cancel") } catch { }
         }
-        let file = URL(fileURLWithPath: CommandLine.arguments[1])
-        runtime.upload = { _, name, _ in ["name": name] }
+        runtime.upload = { _, _, _ in fatalError("picker must only stage files locally") }
         let batch = Task { try await bridge.pick(["kind": "images", "requestId": "photo-batch", "expectedHost": scope.publicValue]) }
         await until { presenter.presentedViewController != nil }
         let batchPicker = presenter.presentedViewController as! PHPickerViewController
@@ -59,6 +59,15 @@ enum NativeFailure: Error { case message(String) }
         await until { second.reply != nil }; second.reply!(file, nil)
         let descriptors = try await batch.value as? [[String: String]]
         precondition(descriptors?.compactMap { $0["name"] } == ["first.png", "second.png"])
+        for descriptor in descriptors! {
+            var input: [String: Any] = descriptor
+            input["expectedHost"] = scope.publicValue
+            let upload = try await bridge.uploadStaged(input) { expected, remote, bytes, name, _ in
+                precondition(expected == scope && remote == nil && bytes == (try? Data(contentsOf: file)))
+                return ["name": name]
+            } as? [String: String]
+            precondition(upload?["name"] == descriptor["name"])
+        }
         var providerSettled = false, uploads = 0
         runtime.upload = { _, _, _ in uploads += 1; return [:] }
         let waiting = Task { defer { providerSettled = true }; return try await bridge.pick(args("provider-wait")) }

@@ -1,4 +1,4 @@
-import { pickedAttachmentsFrom } from './attachments';
+import { discardLocalAttachments, pickedAttachmentsFrom } from './attachments';
 import { record, type Attachment, type ChatTarget } from './model';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
@@ -51,6 +51,15 @@ export function createAttachmentPick(input: {
     input.failed('cancel', cleanup.failure, recovery);
   }
   const current = (pick: Pick) => !disposed && active === pick && !pick.retired && input.current() && pick.operation.current() && (pick.adopted || (pick.adoption?.current?.() ?? true));
+  function discardRejected(pick: Pick, raw: unknown) {
+    if (target.kind !== 'session') return;
+    const batch = record(raw);
+    const files = batch.incomplete === true && Array.isArray(batch.attachments) ? batch.attachments : raw;
+    try {
+      discardLocalAttachments(pickedAttachmentsFrom(files, { hostID: pick.expectedHost.hostID, target }),
+        uri => input.call('runtime.discardStagedAttachment', { uri, expectedHost: pick.expectedHost }));
+    } catch { /* Rejected non-attachment picker replies hold no usable descriptor. */ }
+  }
   async function cancel() {
     const pick = active;
     if (!pick) return true;
@@ -63,12 +72,12 @@ export function createAttachmentPick(input: {
   }
   function sync() { if (active && !current(active)) void cancel(); }
   async function finish(token: Pick, raw: unknown): Promise<boolean> {
-    if (!current(token)) { if (active === token) await cancel(); return false; }
+    if (!current(token)) { discardRejected(token, raw); if (active === token) await cancel(); return false; }
     if (raw === null) { input.failed('pick', new Error('attachment_upload_unknown')); return false; }
     if (!token.adopted) {
       const attachments = token.adoption ? [] : pickedAttachmentsFrom(raw, { hostID: token.expectedHost.hostID, target });
       if (!current(token)) return false;
-      if (token.adoption ? !(token.restoringRevision === undefined ? token.adoption.adopt(raw) : token.adoption.recover?.(raw, token.restoringRevision)) : !input.receive) { await cancel(); return false; }
+      if (token.adoption ? !(token.restoringRevision === undefined ? token.adoption.adopt(raw) : token.adoption.recover?.(raw, token.restoringRevision)) : !input.receive) { discardRejected(token, raw); await cancel(); return false; }
       if (!token.adoption) for (const attachment of attachments) input.receive!(attachment);
       token.adopted = true; token.raw = raw;
     }
@@ -142,6 +151,7 @@ export function createAttachmentPick(input: {
       const raw = await input.call('runtime.pickAttachment', { kind, requestId: token.requestId, expectedHost,
         ...(target.kind === 'assistant' ? { assistantID: target.id, ...context } : {}) });
       if (!current(token)) {
+        discardRejected(token, raw);
         pendingCleanup.set(token.requestId, token);
         if (!await cancelExact(token)) cancelFailed(token);
         return false;

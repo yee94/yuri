@@ -88,8 +88,11 @@ test('production Android attachment picker reopens after runtime invalidation an
         }
         static Object pick(com.longbridge.nsh.NshView view) throws Exception { return pick(view, "files"); }
         static Object pick(com.longbridge.nsh.NshView view, String kind) throws Exception {
+          return call(view,"runtime.pickAttachment",Map.of("kind",kind,"requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")));
+        }
+        static Object call(com.longbridge.nsh.NshView view, String handler, Map<String,Object> input) throws Exception {
           CompletableFuture<Object> done = new CompletableFuture<>();
-          view.handlers.get("runtime.pickAttachment").call(Map.of("kind",kind,"requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")),new com.longbridge.nsh.NshHostReply() {
+          view.handlers.get(handler).call(input,new com.longbridge.nsh.NshHostReply() {
             public void resolve(Object value) { done.complete(value); }
             public void reject(String error) { done.completeExceptionally(new AssertionError(error)); }
           });
@@ -110,7 +113,9 @@ test('production Android attachment picker reopens after runtime invalidation an
             android.content.Intent result = new android.content.Intent("result"); result.data = new android.net.Uri();
             bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
           };
-          if (!(pick(view) instanceof Map) || runtime.uploads != 1) throw new AssertionError("selected file did not upload once");
+          if (!(pick(view) instanceof Map<?,?> file) || runtime.uploads != 0 || !file.get("uri").toString().startsWith("local-attachment:")) throw new AssertionError("select must stage on device");
+          call(view,"runtime.uploadStagedAttachment",Map.of("uri",file.get("uri"),"name",file.get("name"),"mime",file.get("mime"),"expectedHost",Map.of("hostID","fixture","lease","lease")));
+          if (runtime.uploads != 1) throw new AssertionError("send must upload once");
           activity.onPick = () -> { bridge.invalidate(); bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,new android.content.Intent("stale")); };
           if (pick(view) != null || runtime.uploads != 1) throw new AssertionError("retired selection uploaded");
           bridge.setForeground(true);
@@ -118,7 +123,7 @@ test('production Android attachment picker reopens after runtime invalidation an
             android.content.Intent result = new android.content.Intent("result"); result.clip = new android.content.ClipData();
             bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
           };
-          if (!((pick(view, "images")) instanceof List<?> batch) || batch.size() != 2 || runtime.uploads != 3) throw new AssertionError("photo batch did not upload twice");
+          if (!((pick(view, "images")) instanceof List<?> batch) || batch.size() != 2 || runtime.uploads != 1) throw new AssertionError("photo batch must stage without uploading");
           if (ForegroundHold.held()) throw new AssertionError("picker hold leaked");
           System.out.println("picker reopening, cancelled/stale selections, exact file upload and hold cleanup passed");
         }

@@ -20,7 +20,7 @@ type AttachmentCardProps = { file: Row; target: ChatTarget; current: () => boole
 export function NativeAttachmentCard(props: AttachmentCardProps) {
   const authority = computed(() => {
     const remote = props.target.remote;
-    return remote ? JSON.stringify(['remote', remote.hubId, remote.hostId, remote.instanceId]) : JSON.stringify(['local', app.runtimeScope()]);
+    return remote ? JSON.stringify(['remote', remote.hubId, remote.hostId, remote.instanceId, app.runtimeScope()]) : JSON.stringify(['local', app.runtimeScope()]);
   });
   return <Each of={[authority()]}>{key => <AttachmentCardOwner file={props.file} target={props.target} current={() => authority() === key() && props.current()}
     compact={props.compact} messageThumbnail={props.messageThumbnail} messageGallery={props.messageGallery} galleryOrder={props.galleryOrder} onOpen={props.onOpen} onRemove={props.onRemove} removeDisabled={props.removeDisabled} removeTestID={props.removeTestID} />}</Each>;
@@ -28,39 +28,48 @@ export function NativeAttachmentCard(props: AttachmentCardProps) {
 
 /** One mounted source owns its exact read and lease. No file bytes or credentials enter URLs. */
 function AttachmentCardOwner(props: AttachmentCardProps) {
-  const scope = props.target.remote ? null : runtimeScopeFrom(app.runtimeScope());
-  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', props.target.remote ? undefined : app.connection()?.url));
+  const scope = runtimeScopeFrom(app.runtimeScope());
+  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', props.target.remote ? undefined : app.connection()?.url, !!props.compact));
   const sourceKey = () => {
     const input = source();
     if (input.kind === 'contact') return JSON.stringify([input.kind, input.file.attachmentID, input.file.sha256, input.file.generation]);
-    return input.kind === 'direct' ? input.src : input.kind === 'file' ? input.path : null;
+    return input.kind === 'direct' ? input.src : input.kind === 'file' ? input.path : input.kind === 'local' ? input.uri : null;
   };
   const image = () => nativeAttachmentImage(props.file);
   const cropped = () => props.compact || props.messageThumbnail;
   const contact = () => props.target.kind === 'assistant' && !props.compact;
   const name = () => nativeAttachmentName(props.file) || t(contact() ? image() ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file' : 'chat.chatInput.fileFallback');
   const content = signal<ResourceContent | null>(null), error = signal(false), loading = signal(false);
+  const localPreview = signal('');
   let revision = 0, alive = true, requestID: string | undefined, held: string | undefined;
   const active = () => alive && props.current() && lifecycle() === 'active'
     && (!!props.target.remote || sameRuntimeScope(scope, app.runtimeScope()));
-  const canOpen = () => active() && !props.target.remote && !!props.onOpen;
+  const canOpen = () => active() && !props.target.remote && source().kind !== 'local' && !!props.onOpen;
   function release(lease: string) { void native('resources.close', { lease }).catch(() => {}).then(() => native('resources.release', { lease })).catch(() => {}); }
   function clear() {
     revision++;
     if (requestID) void native('resources.cancel', { requestId: requestID }).catch(() => {});
     requestID = undefined;
     if (held) release(held);
-    held = undefined; content.set(null); loading.set(false);
+    held = undefined; content.set(null); localPreview.set(''); loading.set(false);
   }
   async function load() {
-    if (props.target.remote || !active() || !image() || loading()) return;
+    if (!active() || !image() || loading()) return;
     const input = source();
     if (input.kind === 'direct') return;
     if (input.kind === 'unavailable') { error.set(true); return; }
+    if (input.kind !== 'local' && props.target.remote) return;
     const ticket = ++revision, requestId = id();
     const current = () => active() && ticket === revision;
-    loading.set(true); error.set(false); requestID = requestId;
+    loading.set(true); error.set(false);
     try {
+      if (input.kind === 'local') {
+        if (!scope || !sameRuntimeScope(scope, app.runtimeScope())) throw new Error('scope_required');
+        const thumbnail = await scheduleResourceRead(current, () => native<string>('runtime.previewStagedAttachment', { uri: input.uri, expectedHost: scope }));
+        if (current()) localPreview.set(thumbnail);
+        return;
+      }
+      requestID = requestId;
       const next = await scheduleResourceRead(current, async () => (input.kind === 'contact'
         ? bindContactAttachmentRead(scope, native)(input.file, requestId)
         : bindResourceRead(scope, native)(input.path, requestId))) as ResourceContent;
@@ -87,6 +96,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     if (!active()) return '';
     const input = source();
     if (input.kind === 'direct') return input.src;
+    if (input.kind === 'local') return localPreview();
     if (props.target.remote) return '';
     const value = content();
     return value?.kind === 'svg' ? `resource:${value.lease}` : value?.thumbnail ?? '';
@@ -118,6 +128,6 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
       <If when={error()}><View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{props.compact ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View></If>
       </View>
     </If>
-    <If when={!props.target.remote && !!props.onRemove}><Button testID={props.removeTestID} disabled={props.removeDisabled || !active()} class="absolute top-0 right-0 min-w-8 min-h-8 rounded-full bg-secondary items-center justify-center" accessibilityLabel={t('chat.fileAttachment.actions.removeNamed', { name: name() })} onPress={() => { if (!props.target.remote && active() && !props.removeDisabled) props.onRemove?.(); }}><Icon name="close" size={14} /></Button></If>
+    <If when={!!props.onRemove}><Button testID={props.removeTestID} disabled={props.removeDisabled || !active()} class="absolute top-0 right-0 min-w-8 min-h-8 rounded-full bg-secondary items-center justify-center" accessibilityLabel={t('chat.fileAttachment.actions.removeNamed', { name: name() })} onPress={() => { if (active() && !props.removeDisabled) props.onRemove?.(); }}><Icon name="close" size={14} /></Button></If>
   </View>;
 }

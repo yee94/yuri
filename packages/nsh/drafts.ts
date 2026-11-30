@@ -1,7 +1,7 @@
 import { batch, effect, signal, untracked, type Signal } from 'nsh';
 import { draftStorage } from './draft-storage';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
-import { attachmentFrom, sameAttachmentValue, type AttachmentOwner } from './attachments';
+import { attachmentFrom, discardLocalAttachments, sameAttachmentValue, type AttachmentOwner } from './attachments';
 import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
 import { editNativeReferences, insertNativeReference, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceKind, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 
@@ -119,7 +119,7 @@ function decode(raw: string | null, scope: ReferenceScope, owner: AttachmentOwne
 }
 
 /** One native durable draft partition. Setters do no JSON, Storage or network work. */
-export function openDraft(hostID: string, target: ChatTarget, options: { persistChatDraft?: () => boolean | null } = {}) {
+export function openDraft(hostID: string, target: ChatTarget, options: { persistChatDraft?: () => boolean | null; discardLocalAttachment?: (uri: string) => Promise<unknown> } = {}) {
   const key = draftKey(hostID, target), owner = ++nextOwner;
   const scope: ReferenceScope = { host: hostID, draft: key, directory: target.directory };
   const attachmentOwner: AttachmentOwner = { hostID, target: { kind: target.kind, id: target.id } };
@@ -253,6 +253,12 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
         const json = JSON.stringify(snapshot);
         if (json.length > 750_000) throw new Error('草稿超过本机存储容量限制');
         await draftStorage.setItem(key, json);
+        if (options.discardLocalAttachment && lane.owner === owner && operationDirty) {
+          const retained = new Set([...snapshot.attachments, ...(snapshot.pendingSend?.files ?? []), ...untracked(attachments), ...(untracked(pendingSend)?.files ?? [])]
+            .flatMap(file => file.kind === 'contact' ? [] : [file.uri]));
+          const previous = [...saved.attachments, ...(saved.pendingSend?.files ?? [])];
+          discardLocalAttachments(previous.filter(file => file.kind !== 'contact' && !retained.has(file.uri)), options.discardLocalAttachment);
+        }
         storedRevision = snapshot.revision;
         baseline = snapshot;
         if (revision === writtenRevision) { dirty = false; operationDirty = false; }

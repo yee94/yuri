@@ -37,6 +37,9 @@ run('xcrun', ['simctl', 'launch', device.udid, identifier]); await completion;
 const rows = JSON.parse(await readFile(path.join(docs, 'chip-audit.json'), 'utf8'));
 const counts = rows.map(row => row.attachments);
 if (JSON.stringify(counts) !== JSON.stringify([0, 1, 2, 1, 0, 1, 0, 2, 1])) throw Error('Native attachment counts differ: ' + JSON.stringify(rows));
+for (const phase of [0, 4, 6]) {
+  if (rows[phase].markers !== 0) throw Error('Native input retained reference styling in phase ' + phase);
+}
 if (!rows[7]?.text?.includes('[\u2003diagram.png] [\u2003report.pdf]') || rows[8]?.text?.includes('diagram.png') || !rows[8]?.text?.includes('[\u2003report.pdf]')) throw Error('Native attachment citations changed logical text');
 if (rows.some(row => String(row.text ?? '').includes('\ufffc'))) throw Error('A visual placeholder changed logical Input text');
 await writeFile(path.join(work, 'chip-audit.json'), JSON.stringify(rows, null, 2));

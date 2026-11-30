@@ -1,9 +1,9 @@
-import { contactDescriptorFrom } from './attachments';
+import { contactDescriptorFrom, localAttachmentURI } from './attachments';
 import { record, text, type Attachment, type ChatTarget, type Row } from './model';
 import { resourcePath } from './resources-model';
 
 export type NativeAttachmentSource = { kind: 'contact'; file: Extract<Attachment, { kind: 'contact' }> }
-  | { kind: 'file'; path: string } | { kind: 'direct'; src: string } | { kind: 'unavailable' };
+  | { kind: 'file'; path: string } | { kind: 'local'; uri: string } | { kind: 'direct'; src: string } | { kind: 'unavailable' };
 
 const servePrefix = '/api/fs/serve';
 const rasterMime = /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif)$/i;
@@ -13,7 +13,7 @@ function decodeImagePath(path: string): string {
 }
 
 /** Display admission does not convert an opaque contact ID into a filesystem path. */
-export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: string, origin = ''): NativeAttachmentSource {
+export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: string, origin = '', draft = false): NativeAttachmentSource {
   if (!target.remote && target.kind === 'assistant' && typeof file.attachmentID === 'string') {
     if (file.kind === 'contact' && (file.hostID !== hostID || file.assistantID !== target.id)) return { kind: 'unavailable' };
     try {
@@ -25,6 +25,7 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
   const bytes = text(file.data), bytesMime = text(file.mime).toLowerCase();
   if (bytes && bytes.length <= 35 * 1024 * 1024 && rasterMime.test(bytesMime) && /^[A-Za-z0-9+/]+={0,2}$/.test(bytes)) return { kind: 'direct', src: `data:${bytesMime};base64,${bytes}` };
   const source = (text(file.uri) || text(file.url) || text(record(file.source).uri)).trim();
+  if (draft && localAttachmentURI(source)) return { kind: 'local', uri: source };
   if (source.length <= 35 * 1024 * 1024 && rasterDataURL.test(source)) return { kind: 'direct', src: source };
   if (target.remote) return { kind: 'unavailable' };
   try {

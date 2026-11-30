@@ -3,6 +3,14 @@ import { record, type Attachment, type ChatTarget, type CompiledFile, type Conta
 export type AttachmentOwner = Readonly<{ hostID: string; target: Pick<ChatTarget, 'kind' | 'id'>; contactGeneration?: number }>;
 const mimePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 const validName = (name: unknown): name is string => typeof name === 'string' && !!name && name.trim() === name && name.length <= 512 && !/[\x00-\x1f\x7f/\\]|\.\./.test(name);
+export const localAttachmentURI = (uri: string) => /^local-attachment:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(uri);
+export function discardLocalAttachments(files: readonly CompiledFile[], discard: (uri: string) => Promise<unknown>) {
+  const uris = new Set<string>();
+  for (const file of files) {
+    if (file.kind !== 'contact' && localAttachmentURI(file.uri)) uris.add(file.uri);
+  }
+  for (const uri of uris) void discard(uri).catch(() => {});
+}
 export function contactDescriptorFrom(value: unknown): ContactAttachmentDescriptor {
   const row = record(value);
   if (row.generation !== undefined && (typeof row.generation !== 'number' || !Number.isSafeInteger(row.generation) || row.generation < 0)) throw new Error('invalid_contact_attachment_generation');
@@ -37,9 +45,12 @@ export function pickedAttachmentsFrom(value: unknown, owner: AttachmentOwner): A
 }
 export function sessionFiles(files: readonly CompiledFile[]): Array<{ uri: string; name?: string }> {
   return files.map(file => {
-    if (file.kind === 'contact' || typeof file.uri !== 'string' || !file.uri || /^data:/i.test(file.uri)) throw new Error('invalid_session_attachment');
+    if (file.kind === 'contact' || typeof file.uri !== 'string' || !file.uri || /^(?:data|local-attachment):/i.test(file.uri)) throw new Error('invalid_session_attachment');
     return { uri: file.uri, ...(file.name === undefined ? {} : { name: file.name }) };
   });
+}
+export function validateSessionDraftFiles(files: readonly CompiledFile[]) {
+  sessionFiles(files.filter(file => file.kind === 'contact' || !localAttachmentURI(file.uri)));
 }
 export function sameAttachmentValue(left: Attachment, right: Attachment): boolean {
   if (left.kind === 'contact' || right.kind === 'contact') return left.kind === 'contact' && right.kind === 'contact' && left.hostID === right.hostID && left.assistantID === right.assistantID && left.attachmentID === right.attachmentID && left.sha256 === right.sha256 && left.size === right.size && left.filename === right.filename && left.mime === right.mime && left.name === right.name && left.generation === right.generation;

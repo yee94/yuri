@@ -14,7 +14,7 @@ it('executes production cold Bridge recovery, deferred durable adoption and loca
       run(['swiftc', '-swift-version', '5', '-I', temp, '-L', temp, '-emit-library', '-emit-module', '-module-name', name, path.join(fixture, `${name}.swift`), '-emit-module-path', path.join(temp, `${name}.swiftmodule`), '-o', path.join(temp, `lib${name}.dylib`), ...(name === 'UIKit' ? ['-lUniformTypeIdentifiers'] : name === 'PhotosUI' ? ['-lUIKit', '-lUniformTypeIdentifiers'] : [])]);
     }
     const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8');
-    const methods = runtime.slice(runtime.indexOf('    func contactAttachmentOperation('), runtime.indexOf('    func attachmentUploader('));
+    const methods = runtime.slice(runtime.indexOf('    func contactAttachmentOperation('), runtime.indexOf('    func uploadStagedAttachment('));
     const store = readFileSync(path.join(root, 'ios/ConnectionStore.swift'), 'utf8');
     const lookup = store.slice(store.indexOf('    func attachmentConnection('), store.indexOf('    var snapshot:'));
     const shared = readFileSync(path.join(fixture, 'journal.swift'), 'utf8');
@@ -30,7 +30,7 @@ it('executes production native journal restart, exact original authorization loo
   const temp = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'attachment-journal-'));
   try {
     const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8');
-    const methods = runtime.slice(runtime.indexOf('    func contactAttachmentOperation('), runtime.indexOf('    func attachmentUploader('));
+    const methods = runtime.slice(runtime.indexOf('    func contactAttachmentOperation('), runtime.indexOf('    func uploadStagedAttachment('));
     const store = readFileSync(path.join(root, 'ios/ConnectionStore.swift'), 'utf8');
     const lookup = store.slice(store.indexOf('    func attachmentConnection('), store.indexOf('    var snapshot:'));
     const fixture = path.join(temp, 'Journal.swift'), binary = path.join(temp, 'journal');
@@ -64,11 +64,12 @@ it('typechecks the production picker and exact Runtime uploader against the iOS 
     const sdk = run(['--sdk', 'iphonesimulator', '--show-sdk-path']);
     const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8');
     const method = runtime.slice(runtime.indexOf('    func contactAttachmentOperation('), runtime.indexOf('    private func connect('));
+    const remote = runtime.slice(runtime.indexOf('    private func remoteWire('), runtime.indexOf('    /// Native management'));
     const stub = path.join(temp, 'Runtime.swift');
     writeFileSync(stub, `import Foundation
 import CryptoKit
 enum NativeFailure: Error { case message(String) }
-struct SavedConnection { let id = "fixture"; let authorizationID: String? = "fixture-auth"; let transportID: String? = "fixture-transport"; let editorVersion: String? = "fixture-version" }
+struct SavedConnection { let id = "fixture"; let token = "fixture"; let authorizationID: String? = "fixture-auth"; let transportID: String? = "fixture-transport"; let editorVersion: String? = "fixture-version" }
 struct ConnectionStore {
   func attachmentConnection(connectionID: String, transportID: String, authorizationID: String, version: String) throws -> SavedConnection { SavedConnection() }
 }
@@ -78,10 +79,11 @@ struct Admission { let connection = SavedConnection(); let generation = 0; let e
   private func requireForeground() throws { }
   private func admit(_ scope: RuntimeHostScope?, required: Bool) throws -> Admission { Admission(expectedHost: scope!) }
   private func checkHost(_ connection: SavedConnection, generation: Int, expected: RuntimeHostScope? = nil) throws { }
-  private func makeRequest(_ path: String, connection: SavedConnection, method: String) throws -> URLRequest { URLRequest(url: URL(string: "https://fixture.invalid")!) }
+  private func makeRequest(_ path: String, connection: SavedConnection, method: String, body: Any? = nil) throws -> URLRequest { URLRequest(url: URL(string: "https://fixture.invalid")!) }
   private func scopedJSON(_ request: URLRequest, connection: SavedConnection, scope: Int, expectedHost: RuntimeHostScope? = nil) async throws -> (Int, Any) { (201, [:]) }
   private func json(_ request: URLRequest, connection: SavedConnection) async throws -> (Int, Any) { (200, [:]) }
 ${method}
+${remote}
 }`);
     run(['swiftc', '-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios15.0-simulator', '-typecheck', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/AttachmentUploadPolicy.swift'), path.join(root, 'ios/AttachmentReceiptJournal.swift'), path.join(root, 'ios/AttachmentBridge.swift'), stub]);
   } finally { rmSync(temp, { recursive: true, force: true }); }
