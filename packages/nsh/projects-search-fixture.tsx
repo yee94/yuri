@@ -23,7 +23,7 @@ function ProjectsSearchFixture() {
     </View>
     <Text testID="search-fixture-audit-value">{audit()}</Text>
     <NavStack state={nav} class="flex-1">{route => {
-      if (route.kind === 'search') return <ProjectsSearchPage focusDirectory={focus()} projects={projects} commands={commands} onOpenProject={project => result(`project:${project.id}:${project.path}`)} onOpenChat={(target, options) => result(`chat:${target.id}:${target.directory}:${options?.messageID ?? 'title'}`)} onOpenFile={(directory, path) => result(`file:${directory}:${path}`)} />;
+      if (route.kind === 'search') return <ProjectsSearchPage focusDirectory={focus()} projects={projects} commands={commands} onBack={() => nav.pop()} onOpenProject={project => result(`project:${project.id}:${project.path}`)} onOpenChat={(target, options) => result(`chat:${target.id}:${target.directory}:${options?.messageID ?? 'title'}`)} onOpenFile={(directory, path) => result(`file:${directory}:${path}`)} />;
       if (route.kind === 'result') return <NavPage title="Selected result" headerBackTitle=""><Text>{route.value}</Text></NavPage>;
       return <NavPage title="Search fixture" headerBackTitle=""><Button testID="search-fixture-open" onPress={() => nav.push({ kind: 'search' })}><Text>Open search</Text></Button></NavPage>;
     }}</NavStack>

@@ -40,6 +40,8 @@ function controllerFor(host: Host, focus: () => string | undefined) {
   const imports: Record<string, unknown> = {
     nsh: scope.native, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
     './state': scope.state, './page-operations': scope.operations,
+    '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
+    './navigation-page': {},
   };
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Unexpected controller dependency: ' + id); return imports[id]; } });

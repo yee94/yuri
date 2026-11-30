@@ -19,7 +19,10 @@ beforeEach(() => {
   handle = path => path.startsWith('/api/session?') ? { data: [session], cursor: {} } : path.includes('content-search') ? { hits: [message] } : { data: [{ path: 'src/file.ts' }] };
   request = vi.fn(async (path: string) => handle(path));
   scope = createProjectsScopeVM(async (name, input) => { if (name !== 'runtime.request') throw new Error(name); return { status: 200, body: await request(input.path as string) }; });
-  const exports = {}, imports: Record<string, unknown> = { nsh: scope.native, 'nsh/base': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model, './state': scope.state, './page-operations': scope.operations, './projects-search-core': core };
+  const exports = {}, imports: Record<string, unknown> = { nsh: scope.native, 'nsh/base': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model, './state': scope.state, './page-operations': scope.operations, './projects-search-core': core,
+    '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
+    './navigation-page': {},
+  };
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console }); module = exports as typeof module;
 });
 afterEach(() => scope?.dispose());

@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
-import { AlertDialog, Button, Input, NavPage } from 'nsh/base';
+import { AlertDialog, Button, Input } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
 import { Icon } from './Icon';

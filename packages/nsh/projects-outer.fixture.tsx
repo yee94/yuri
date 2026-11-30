@@ -13,7 +13,7 @@ function ProjectsOuterFixture() {
   const sheet = signal<ProjectHomeSheetIntent | null>(null);
   return <If when={admission.ready()} else={<Text>{admission.error() || 'Loading Projects fixture connection'}</Text>}><NavStack state={nav} class="flex-1">{route => {
     if (route.kind === 'directory') return <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) { nav.pop(); nav.push({ kind: 'result', value: `Draft: ${project.path}` }); } }} />;
-    if (route.kind === 'search') return <ProjectsSearchPage focusDirectory="/workspace/focus" commands={[{ id: 'settings', title: 'Fixture settings action', group: 'commands', onSelect: () => nav.push({ kind: 'result', value: 'Settings action reached' }) }]} onOpenChat={(target, options) => nav.push({ kind: 'result', value: `${target.id}:${options?.messageID ?? 'title'}` })} onOpenFile={(directory, path) => nav.push({ kind: 'result', value: `${directory}:${path}` })} />;
+    if (route.kind === 'search') return <ProjectsSearchPage focusDirectory="/workspace/focus" onBack={() => nav.pop()} commands={[{ id: 'settings', title: 'Fixture settings action', group: 'commands', onSelect: () => nav.push({ kind: 'result', value: 'Settings action reached' }) }]} onOpenChat={(target, options) => nav.push({ kind: 'result', value: `${target.id}:${options?.messageID ?? 'title'}` })} onOpenFile={(directory, path) => nav.push({ kind: 'result', value: `${directory}:${path}` })} />;
     if (route.kind === 'result') return <NavPage title="Result" headerBackTitle=""><Text>{route.value}</Text></NavPage>;
     return <NavPage title="Projects fixture" headerBackTitle=""><View>
       <Button testID="fixture-directory" onPress={() => nav.push({ kind: 'directory' })}><Text>Directory fixture</Text></Button>

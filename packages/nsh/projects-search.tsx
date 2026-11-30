@@ -1,18 +1,48 @@
-import { cleanup, computed, effect, List, signal, Text, untracked, View } from 'nsh';
-import { Button, Input, NavPage } from 'nsh/base';
+import { cleanup, colorScheme, computed, effect, List, locale, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef } from 'nsh';
+import { Button, Input } from 'nsh/base';
+import { hasFixedNavigationBack, NavPage } from './navigation-page';
+import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRank';
+import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
+import { normalizePath } from '../ui/src/lib/pathNormalization';
+import { nativeAppearance } from './appearance';
 import { Icon } from './Icon';
-import { t } from './i18n';
+import { language, t } from './i18n';
 import { nameOf, type ChatTarget, type Project } from './model';
 import { app } from './state';
 import { createPageOperations } from './page-operations';
+import { NativeProjectIcon } from './projects-icon';
+import { projectHomeControl } from './projects-presentation';
 import { previewSearchGroup, projectSearchGroups, searchFilesFrom, searchMessagesFrom, searchSessionsFrom, type ProjectSearchCommand, type SearchFile, type SearchGroup, type SearchMessage, type SearchSession } from './projects-search-core';
 
 export type { ProjectSearchCommand } from './projects-search-core';
 type Domain = 'sessions' | 'messages' | 'files';
-type SearchRow = { key: string; title: string; subtitle: string; speaker?: string; select: () => void; heading?: false } | { key: string; title: string; heading: true };
-const subtitle = (row: SearchRow) => row.heading ? '' : row.subtitle;
-const speaker = (row: SearchRow) => row.heading ? '' : row.speaker;
+const categories = ['all', 'sessions', 'files', 'projects', 'commands', 'settings'] as const;
+type SearchCategory = typeof categories[number];
+type SearchRow = { key: string; group: SearchGroup; title: string; detail?: string; time?: number; project?: Project; projectLabel?: string; speaker?: string; select: () => void };
 const quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justify-center';
+
+function searchPattern(query: string) {
+  const terms = query.trim().split(/\s+/).filter(Boolean).map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return terms.length ? new RegExp(`(${terms.join('|')})`, 'gi') : null;
+}
+
+function searchMarks(value: string, pattern: RegExp | null, backgroundColor: string) {
+  if (!pattern) return value;
+  return value.split(pattern).map((part, index) => index % 2
+    ? <Text style={{ backgroundColor }}>{part}</Text>
+    : part);
+}
+
+function searchTimeFormatter(tag: string) {
+  const formatter = new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short' });
+  // NSH's Intl formats dateStyle/timeStyle with the system locale even when the app is set to Chinese.
+  if (!/^zh(?:[-_]|$)/i.test(tag)) return (time: number) => formatter.format(time);
+  const two = (value: number) => String(value).padStart(2, '0');
+  return (time: number) => {
+    const date = new Date(time);
+    return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${two(date.getHours())}:${two(date.getMinutes())}`;
+  };
+}
 
 /** Each authority settles independently: one failed domain must not erase successful results. */
 export function createProjectsSearchController(focusDirectory: () => string | undefined) {
@@ -71,11 +101,14 @@ export interface ProjectsSearchProps {
   onOpenProject?: (project: Project) => void;
   onOpenChat: (target: ChatTarget, options?: { messageID?: string }) => void;
   onOpenFile: (directory: string, path: string) => void;
+  onBack: () => void;
 }
 
 export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const controller = createProjectsSearchController(() => props.focusDirectory), input = signal('');
   const expanded = signal<SearchGroup[]>([]);
+  const category = signal<SearchCategory>('all');
+  let list: ListRef | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   effect(() => { const active = controller.current(); props.focusDirectory; untracked(() => { if (timer) clearTimeout(timer); if (active) void controller.search(input()); }); });
   cleanup(() => { if (timer) clearTimeout(timer); });
@@ -85,46 +118,122 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
     return projectSearchGroups({ query: input(), commands: props.commands, projects: props.onOpenProject ? props.projects ?? app.projects() : [], sessions: settledQuery ? controller.sessions() : [], messages: settledQuery ? controller.messages() : [], files: settledQuery ? controller.files().filter(row => row.directory === props.focusDirectory?.trim()) : [] });
   });
   const visibleErrors = computed(() => controller.current() && controller.term() === input().trim() ? controller.errors() : {});
-  const rows = computed(() => {
-    const result: SearchRow[] = [], value = groups();
-    const items: Record<SearchGroup, SearchRow[]> = {
-      commands: value.commands.map(command => ({ key: `command:${command.id}`, title: command.title, subtitle: '', select: command.onSelect })),
-      settings: value.settings.map(command => ({ key: `command:${command.id}`, title: command.title, subtitle: '', select: command.onSelect })),
-      projects: value.projects.map(project => ({ key: `project:${project.id}`, title: project.name || nameOf(project.path), subtitle: project.path, select: () => props.onOpenProject?.(project) })),
-      sessions: value.sessions.map(({ session, hit }) => ({ key: hit ? `message:${session.id}:${hit.messageID}` : `session:${session.id}`, title: hit?.title || session.title || t('commandPalette.session.untitled'), subtitle: hit ? hit.snippet.replace(/\s+/g, ' ') : session.directory, speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : '', select: () => props.onOpenChat({ kind: 'session', id: session.id, title: hit?.title || session.title, directory: hit?.directory || session.directory }, hit ? { messageID: hit.messageID } : undefined) })),
-      files: value.files.map(row => ({ key: `file:${row.directory}:${row.path}`, title: nameOf(row.path), subtitle: row.path, select: () => props.onOpenFile(row.directory, row.path) })),
-    };
-    const titles = { commands: t('settings.page.commands.title'), settings: t('settings.view.home.title'), sessions: t('layout.mainTab.chat'), files: t('layout.mainTab.files'), projects: t('sessions.sidebar.projectsTitle') };
-    for (const group of value.order) {
-      if (!items[group].length) continue;
-      const { visible, remaining } = previewSearchGroup(items[group], input(), expanded().includes(group));
-      result.push({ key: `group:${group}`, title: `${titles[group]} ${items[group].length}`, heading: true }, ...visible);
-      if (remaining) result.push({ key: `more:${group}`, title: t('commandPalette.group.showMore', { count: remaining }), subtitle: '', select: () => expanded.set([...expanded(), group]) });
-    }
-    return result;
+  const labels = computed(() => ({ all: t('commandPalette.filter.all'), commands: t('settings.page.commands.title'), settings: t('settings.view.home.title'), sessions: t('layout.mainTab.chat'), files: t('layout.mainTab.files'), projects: t('sessions.sidebar.projectsTitle') }));
+  const projectPaths = computed(() => (props.projects ?? app.projects()).flatMap(project =>
+    getWorkspacePaths(project).map(path => ({ project, path })),
+  ).sort((a, b) => b.path.length - a.path.length));
+  const ranked = computed(() => {
+    const value = groups();
+    const items: SearchRow[] = [
+      ...value.sessions.map(({ session, hit }): SearchRow => {
+        const directory = hit?.directory || session.directory;
+        const path = normalizePath(directory) ?? '';
+        const project = projectPaths().find(entry => path === entry.path || path.startsWith(entry.path.endsWith('/') ? entry.path : `${entry.path}/`))?.project;
+        const time = hit?.createdAt ?? session.updated;
+        return {
+          group: 'sessions', key: hit ? `message:${session.id}:${hit.messageID}` : `session:${session.id}`,
+          title: hit?.title || session.title || t('commandPalette.session.untitled'), time: time > 0 ? time : undefined,
+          project, projectLabel: project?.name || nameOf(project?.path || directory),
+          detail: hit?.snippet.replace(/\s+/g, ' '),
+          speaker: hit ? t(hit.role === 'user' ? 'commandPalette.message.user' : 'commandPalette.message.assistant') : undefined,
+          select: () => props.onOpenChat({ kind: 'session', id: session.id, title: hit?.title || session.title, directory }, hit ? { messageID: hit.messageID } : undefined),
+        };
+      }),
+      ...[...value.commands, ...value.settings].map((command): SearchRow => ({ group: command.group, key: `command:${command.id}`, title: command.title, detail: `${command.title} ${command.keywords ?? ''}`, select: command.onSelect })),
+      ...value.files.map((file): SearchRow => ({ group: 'files', key: `file:${file.directory}:${file.path}`, title: nameOf(file.path), detail: file.path, select: () => props.onOpenFile(file.directory, file.path) })),
+      ...value.projects.map((project): SearchRow => ({ group: 'projects', key: `project:${project.id}`, title: project.name || nameOf(project.path), detail: project.path, select: () => props.onOpenProject?.(project) })),
+    ];
+    const rows = rankCommandPaletteResults(items, input());
+    const counts = { all: rows.length, sessions: 0, commands: 0, settings: 0, projects: 0, files: 0 };
+    for (const row of rows) counts[row.group]++;
+    return { rows, counts };
   });
-  return <NavPage title={t('commandPalette.title')} headerBackTitle="" class="flex-1 bg-background">
-    <View class="p-4 gap-2">
-      <Input testID="projects-global-search" class="min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground" value={input()} placeholder={t('commandPalette.input.placeholder')} onChange={event => { input.set(event.value); expanded.set([]); controller.cancel(); if (timer) clearTimeout(timer); timer = setTimeout(() => { void controller.search(input()); }, 250); }} />
-      <Each of={Object.entries(visibleErrors())}>{entry => <View class="gap-1"><Text class="text-sm text-destructive">{t(entry()[0] === 'sessions' ? 'commandPalette.error.sessions' : entry()[0] === 'messages' ? 'commandPalette.error.messages' : 'commandPalette.error.files')}</Text><Text class="text-xs text-muted-foreground">{entry()[1]}</Text></View>}</Each>
-      <If when={Object.keys(visibleErrors()).length > 0}><Button testID="projects-search-retry" class={quiet} onPress={() => { if (timer) clearTimeout(timer); void controller.search(input()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
-    </View>
-    <List testID="projects-search-results" class="flex-1" contentClass="px-4 pb-6 gap-2" each={rows()} keyExtractor={row => row.key}>{row =>
-      <If when={row().heading} else={
-        <Button testID={`projects-search-${row().key}`} class="min-h-14 rounded-xl bg-card p-3 gap-1" onPress={() => {
-          const item = row();
-          if (item.heading) return;
-          if (item.key.startsWith('more:')) item.select(); else select(item.select);
+  const rows = computed(() => {
+    const selected = category(), source = ranked().rows;
+    const groups = new Map<SearchGroup, SearchRow[]>();
+    for (const row of source) {
+      if (selected !== 'all' && row.group !== selected) continue;
+      const entries = groups.get(row.group) ?? [];
+      if (!groups.has(row.group)) groups.set(row.group, entries);
+      entries.push(row);
+    }
+    const visible = new Set<SearchRow>(), footers: SearchRow[] = [];
+    for (const [group, entries] of groups) {
+      const preview = previewSearchGroup(entries, input(), expanded().includes(group));
+      for (const row of preview.visible) visible.add(row);
+      if (preview.remaining) footers.push({ group, key: `more:${group}`, title: t('commandPalette.group.showMore', { count: preview.remaining }), detail: labels()[group], select: () => expanded.set([...expanded(), group]) });
+    }
+    return [...source.filter(row => visible.has(row)), ...footers];
+  });
+  const pattern = computed(() => searchPattern(input()));
+  const markColor = computed(() => {
+    const color = nativeAppearance.current()?.webTheme?.[colorScheme()]?.colors.primary.base;
+    const hex = color?.match(/^#([\da-f]{6})$/i)?.[1];
+    return hex ? `#${hex}47` : String(token('accent'));
+  });
+  const marked = (value: string) => searchMarks(value, pattern(), markColor());
+  const timeFormat = computed(() => searchTimeFormatter(language() === 'system' ? locale() : language()));
+  const glass = computed(() => projectHomeControl(colorScheme() === 'dark'));
+  const busy = () => controller.term() !== input().trim() || controller.pending().length > 0;
+  function activate(row: SearchRow) {
+    if (row.key.startsWith('more:')) row.select();
+    else select(row.select);
+  }
+  function changeInput(value: string) {
+    input.set(value); expanded.set([]); controller.cancel(); list?.scrollToOffset({ offset: 0, animated: false });
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { void controller.search(input()); }, 250);
+  }
+  const nativeBack = hasFixedNavigationBack();
+  return <NavPage title={t('commandPalette.title')} headerVisible={false} class="flex-1 bg-background"
+    fixedBack={{ id: 'projects-search-back', onPress: props.onBack }}>
+    <View style={{ paddingTop: safeArea().top }}>
+      <View class="flex-row items-center gap-[9px] mb-2.5" style={{ paddingLeft: nativeBack ? safeArea().left + 16 : Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }}>
+        <If when={!nativeBack} else={<View class="size-11 shrink-0" />}><Button testID="projects-search-back" accessibilityLabel={t('header.actions.backAria')} class="size-11 rounded-full items-center justify-center" style={glass()} onPress={props.onBack}>
+          <Icon name="arrow-left-s" size={20} />
+        </Button></If>
+        <View class="h-11 flex-1 flex-row items-center gap-[9px] px-3.5 rounded-full" style={glass()}>
+          <Icon name="search" size={18} color={String(token('muted-foreground'))} />
+          <Input testID="projects-global-search" class="h-11 flex-1 text-foreground" style={{ fontSize: 17, padding: 0, borderWidth: 0, backgroundColor: 'transparent', caretColor: token('foreground') }} value={input()} placeholder={t('commandPalette.input.placeholder')} accessibilityLabel={t('commandPalette.title')} autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="search" submitBehavior="submit" onSubmit={() => { const first = rows()[0]; if (!busy() && first) activate(first); }} onChange={event => changeInput(event.value)} />
+        </View>
+      </View>
+      <Scroll horizontal style={{ height: 49, flexGrow: 0 }} contentClass="flex-row items-start gap-1 pt-1 pb-1.5" contentStyle={{ paddingLeft: Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }} keyboardShouldPersistTaps="always" scrollbar={false}>
+        <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} class="h-10 px-4 rounded-[11px] flex-row items-center gap-[9px] selected:bg-accent" selected={key() === category()} onPress={() => {
+          category.set(key()); list?.scrollToOffset({ offset: 0, animated: false });
         }}>
-          <Text class="text-foreground" style={{ numberOfLines: 1 }}>{row().title}</Text>
-          <If when={subtitle(row())}><View class="gap-1">
-            <If when={speaker(row())}><Text class="text-xs text-muted-foreground">{speaker(row())}</Text></If>
-            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 3 }}>{subtitle(row())}</Text>
-          </View></If>
-        </Button>
-      }><Text testID={`projects-search-${row().key}`} class="text-xs text-muted-foreground pt-3 px-1">{row().title}</Text></If>
-    }</List>
-    <If when={controller.pending().length > 0}><View class="p-4 flex-row gap-2"><Icon name="loader-4" size={16} /><Text class="text-muted-foreground">{t('common.loading')}</Text></View></If>
-    <If when={controller.pending().length === 0 && Object.keys(controller.errors()).length === 0 && rows().length === 0}><Text class="p-4 text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>
+          <Text class={key() === category() ? 'text-foreground font-medium' : 'text-muted-foreground font-medium'} style={{ fontSize: 14 }}>{labels()[key()]}</Text>
+          <If when={!busy() && ranked().counts[key()] > 0}><Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: 'tabular-nums' }}>{ranked().counts[key()]}</Text></If>
+        </Button>}</Each>
+      </Scroll>
+      <If when={Object.keys(visibleErrors()).length > 0}><View class="px-4 gap-1">
+        <Each of={Object.keys(visibleErrors())}>{domain => <Text role="alert" class="text-xs text-destructive">{t(domain() === 'sessions' ? 'commandPalette.error.sessions' : domain() === 'messages' ? 'commandPalette.error.messages' : 'commandPalette.error.files')}</Text>}</Each>
+        <Button testID="projects-search-retry" class={quiet} onPress={() => { if (timer) clearTimeout(timer); void controller.search(input()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button>
+      </View></If>
+    </View>
+    <List testID="projects-search-results" ref={node => { list = node; }} class="flex-1" style={{ marginTop: 15, marginHorizontal: 9 }} contentInset={{ bottom: safeArea().bottom + 12 }} keyboardShouldPersistTaps="always" each={rows()} keyExtractor={row => row.key}
+      empty={() => <View class="py-8 items-center"><If when={busy()} else={<If when={Object.keys(visibleErrors()).length === 0}><Text class="text-xs text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></If></View>}>{(row, index) => {
+      const more = () => row().key.startsWith('more:');
+      const session = () => row().group === 'sessions' && !more();
+      const detail = () => more() || row().group === 'files' || row().group === 'projects' ? row().detail
+        : category() === 'all' ? labels()[row().group] : undefined;
+      return <View class="pb-0.5"><Button testID={`projects-search-${row().key}`} class={`min-h-[49px] rounded-[11px] px-[18px] py-2 gap-[11px] flex-row items-center active:bg-accent ${index() === 0 ? 'bg-accent/40' : ''}`} onPress={() => activate(row())}>
+        <If when={session()} else={<View class="min-w-0 flex-1 flex-row items-baseline gap-4">
+          <Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, fontSize: 13, numberOfLines: 1 }}>{more() ? row().title : marked(row().title)}</Text>
+          <If when={!!detail()}><Text class="text-muted-foreground/65" style={{ flex: 1, fontSize: 12, numberOfLines: 1 }}>{more() ? detail() : marked(detail()!)}</Text></If>
+        </View>}>
+          <View class="min-w-0 flex-1">
+            <View class="flex-row items-baseline gap-3">
+              <Text class="text-foreground font-medium" style={{ minWidth: 0, flexShrink: 1, fontSize: 14, numberOfLines: 1 }}>{marked(row().title)}</Text>
+              <If when={row().time !== undefined}><Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: 'tabular-nums', numberOfLines: 1 }}>{timeFormat()(row().time!)}</Text></If>
+            </View>
+            <If when={!!row().detail}><Text class="mt-1 text-muted-foreground" style={{ fontSize: 13, lineHeight: 20, numberOfLines: 2 }}>{row().speaker ? `${row().speaker}: ` : ''}{marked(row().detail ?? '')}</Text></If>
+          </View>
+          <View class="w-20 flex-row items-center justify-end gap-1.5">
+            <If when={!!row().project?.iconImage}><NativeProjectIcon project={row().project} active={controller.current()} size={14} fallback={null} /></If>
+            <Text class="text-muted-foreground" style={{ flexShrink: 1, fontSize: 12, numberOfLines: 1, textAlign: 'right' }}>{row().projectLabel}</Text>
+          </View>
+        </If>
+      </Button></View>;
+    }}</List>
   </NavPage>;
 }

@@ -87,7 +87,7 @@ describe('homepage sheet production boundary (presentation completion is simulat
   it.each(['worktrees', 'new-worktree'] as const)('renders %s in the sheet rather than pushing the app navigation', kind => {
     const f = mount(kind), detail = f.node('Worktrees').props;
     expect(detail.sheet).toBe(true); expect(detail.initialCreateWorktree).toBe(kind === 'new-worktree');
-    expect(f.node('Sheet').props.initialDetent).toBe(kind === 'new-worktree' ? 0 : 1);
+    expect(f.node('Sheet').props.detents).toEqual(kind === 'new-worktree' ? [.72, .98] : [.98]);
     expect(f.node('Sheet').props.viewportDetents).toBe(kind === 'new-worktree');
     detail.onEditProject(f.project);
     expect(f.props.onReplace).toHaveBeenCalledExactlyOnceWith({ kind: 'edit', project: f.project });

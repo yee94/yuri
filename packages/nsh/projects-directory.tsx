@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from 'nsh';
-import { Button, Input, NavPage } from 'nsh/base';
+import { Button, Input } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { NativeSelect as Select } from './native-select';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
 import { normalizePath } from '../ui/src/lib/pathNormalization';

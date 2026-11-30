@@ -31,7 +31,7 @@ export function ProjectsHomeSheet(props: {
   const requestClose = () => { if (guard().blocked) guard().back(); else close(); };
   const replace = (intent: ProjectHomeSheetIntent) => { if (current() && open() && !guard().blocked) { guard.set({ blocked: false, back: () => {} }); props.onReplace(intent); } };
   const title = () => props.intent.kind === 'edit' ? t('projectEditDialog.title') : props.intent.kind === 'directory' ? t('directoryExplorerDialog.title') : t(props.intent.kind === 'new-worktree' ? 'session.newWorktree.title' : 'mobile.projectEdit.worktreesTitle');
-  return <NativeSheet testID="projects-home-options-sheet" open={open()} detents={[.72, .98]} initialDetent={props.intent.kind === 'new-worktree' ? 0 : 1}
+  return <NativeSheet testID="projects-home-options-sheet" open={open()} detents={props.intent.kind === 'new-worktree' ? [.72, .98] : [.98]}
     viewportDetents={props.intent.kind === 'new-worktree'} popupStyle={props.intent.kind === 'new-worktree' ? { height: windowSize().height * .72, paddingTop: 32 * nativeDensity().scale } : undefined}
     closeOnSwipe={!guard().blocked} closeOnBackdropPress={!guard().blocked} closeOnEscape={!guard().blocked}
     onOpenChange={event => { if (!event.open && !guard().blocked) close(); }}

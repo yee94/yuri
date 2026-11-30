@@ -1,5 +1,5 @@
 import fuzzysort from 'fuzzysort';
-import { scoreMentionTitle } from '@/lib/composer-autocomplete/mention-rank';
+import { scoreMentionTitle } from '../composer-autocomplete/mention-rank';
 
 /** Fuzzy snippet scores are noisy for guaranteed content hits, so recency outweighs them inside a tier. */
 const RELEVANCE_WEIGHT = 0.25;
