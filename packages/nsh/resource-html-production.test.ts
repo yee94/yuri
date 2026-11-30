@@ -87,6 +87,8 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './Icon': { Icon: 'Icon' },
     './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
+    './subview-navigation': { hasUIKitNavigation: () => false },
+    './error-notice': { NativeToast: 'NativeToast' },
     './resource-html-viewer-state': { createResourceHtmlViewer: (input: Parameters<typeof createResourceHtmlViewer>[0]) => { controller = createResourceHtmlViewer(input); return controller; } },
     './resource-retirement': { createResourceRouteExit },
     './native-sheet': { NativeSheet: 'NativeSheet' },

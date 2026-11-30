@@ -58,7 +58,8 @@ export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
         failed(attempt) { controller.dialogFailed(generation, attempt); },
       }), content = body('fullScreen');
       const page = <NavPage title={title} headerBackTitle="" popOnBack={false} popOnSwipe={false} class="flex-1 bg-background"
-           headerLeft={<Button testID="resource-html-back" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning} accessibilityLabel={t('mobile.files.html.exitFullscreenAria')} onPress={() => { void controller.back(generation); }}><Icon name="arrow-left" size={20} /></Button>}
+           ios={{ headerLeftSymbol: 'chevron.backward' }}
+           headerLeft={<Button testID="resource-html-back" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning} accessibilityLabel={t('mobile.files.html.exitFullscreenAria')} onPress={() => { if (!state().transitioning) void controller.back(generation); }}><Icon name="arrow-left" size={20} /></Button>}
            onBackPress={() => { void controller.back(generation); }} headerRight={actions(owner)}>{content}</NavPage>;
       const display = <View class="flex-1">{anchor}<NavStack state={nav} class="flex-1">{() => page}</NavStack></View>;
       return <Dialog testID="resource-html-dialog" presentation="fullScreen" open

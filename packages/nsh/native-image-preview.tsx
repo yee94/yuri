@@ -1,5 +1,6 @@
 import {
   cleanup,
+  computed,
   createAnimatedValue,
   Easing,
   effect,
@@ -28,7 +29,6 @@ import {
   nativeImagePreviewTransition,
   type NativeImagePreviewRect,
   type NativeImagePreviewSize,
-  type NativeImagePreviewTransition,
 } from './native-image-preview-model';
 import {
   dragImageViewer, estimateImageViewerVelocity, getImageViewerDismissStyle,
@@ -166,16 +166,17 @@ const PAGE_GAP = 16;
  */
 export function NativeImagePreview(props: NativeImagePreviewProps) {
   const phase = signal<PreviewPhase>('closed');
+  // NSH's native Dialog reacts to open prop updates even when the derived value stays true.
+  // Only publish a presentation change after the return animation finishes.
+  const presented = signal(false);
   const index = signal(nativeImagePreviewClampIndex(props.index ?? 0, props.items.length));
   const neighborSide = signal(1);
   const viewport = signal<NativeImagePreviewSize>(windowSize());
   const scale = signal(1);
   const loaded = signal<Record<string, NativeImagePreviewSize>>({});
   const failed = signal<Record<string, boolean>>({});
-  const transition = signal<NativeImagePreviewTransition | null>(null);
-
-  const entry = createAnimatedValue(1);
-  const fade = createAnimatedValue(1);
+  const backdrop = createAnimatedValue(1);
+  const imageOpacity = createAnimatedValue(1);
   const trackX = createAnimatedValue(0), dismissX = createAnimatedValue(0), dismissY = createAnimatedValue(0);
   const imageX = createAnimatedValue(0), imageY = createAnimatedValue(0), imageScale = createAnimatedValue(1);
   let transform = fitted;
@@ -241,7 +242,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     return loaded()[sourceOf(item)] ?? null;
   };
   const frameOf = (item: NativeImagePreviewItem | null) => nativeImagePreviewFitFrame(naturalOf(item) ?? viewport(), viewport());
-  const geometry = () => ({ image: frameOf(current()).size, viewport: viewport() });
+  const geometry = computed(() => ({ image: frameOf(current()).size, viewport: viewport() }));
   const center = () => ({ x: pageWidth() / 2, y: pageHeight() / 2 });
   const wrapIndex = (at: number) => (at + props.items.length) % props.items.length;
   const visiblePages = () => {
@@ -257,18 +258,6 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     tapTimer = undefined;
   };
 
-  const entryX = () => {
-    const from = transition();
-    return from ? entry.interpolate({ inputRange: [0, 1], outputRange: [from.x, 0] }) : 0;
-  };
-  const entryY = () => {
-    const from = transition();
-    return from ? entry.interpolate({ inputRange: [0, 1], outputRange: [from.y, 0] }) : 0;
-  };
-  const entryScale = () => {
-    const from = transition();
-    return from ? entry.interpolate({ inputRange: [0, 1], outputRange: [from.scale, 1] }) : 1;
-  };
   const dismissScale = () => {
     const height = pageHeight();
     const limit = height * .45 / .65;
@@ -277,20 +266,12 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       outputRange: [1, getImageViewerDismissStyle(limit, height).scale], extrapolate: 'clamp',
     });
   };
-  const pullOpacity = () => {
-    const height = pageHeight();
-    const limit = height * .55 * .85;
-    return dismissY.interpolate({
-      inputRange: [0, limit],
-      outputRange: [1, getImageViewerDismissStyle(limit, height).opacity], extrapolate: 'clamp',
-    });
-  };
-  const backdropOpacity = () => entry.mul(fade).mul(pullOpacity());
-
   const writeTransform = (next: ImageViewerTransform, animate = false) => {
+    const previous = transform;
     transform = next;
     scale.set(next.scale);
-    for (const [value, target] of [[imageX, next.x], [imageY, next.y], [imageScale, next.scale]] as const) {
+    for (const [value, target, before] of [[imageX, next.x, previous.x], [imageY, next.y, previous.y], [imageScale, next.scale, previous.scale]] as const) {
+      if (target === before) continue;
       if (animate && !reduceMotion()) void value.timing(target, { duration: 180, easing: zoomEase });
       else value.set(target);
     }
@@ -302,6 +283,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     trackX.set(x);
     dismissX.set(frame?.dismissX ?? 0);
     dismissY.set(frame?.dismissY ?? 0);
+    backdrop.set(frame?.backdropOpacity ?? 1);
   };
   const selectIndex = (next: number) => {
     if (next === index()) return;
@@ -310,25 +292,22 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     index.set(next);
     writeTransform(fitted);
     writeDrag();
-    transition.set(null);
-    entry.set(1);
+    imageOpacity.set(1);
     props.onIndexChange?.(next);
   };
 
   const finishClose = (notify: boolean) => {
-    phase.set('closed');
     clearTap();
-    entry.set(1);
-    fade.set(1);
     settle++;
     settling = false;
     gesture = null;
     pinch = null;
     lastTap = null;
     suppressPress = false;
-    writeDrag();
-    transition.set(null);
-    writeTransform(fitted);
+    // UIKit can still paint the dialog while it removes its controller. Keep the final
+    // transform in place until it is gone. The next opening initializes a fresh frame.
+    phase.set('closed');
+    presented.set(false);
     settleWhenGone();
     if (notify) props.onOpenChange(false);
   };
@@ -346,23 +325,25 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     dismissalPending = true;
     const next = nativeImagePreviewClampIndex(props.index ?? 0, props.items.length);
     index.set(next);
-    writeTransform(fitted);
+    transform = fitted;
+    scale.set(1);
     const from = props.sourceFrame
       ? nativeImagePreviewTransition(naturalOf(itemAt(next)), viewport(), props.sourceFrame)
       : null;
-    transition.set(from);
-    entry.set(from ? 0 : 1);
-    fade.set(from ? 1 : 0);
+    const motion = !reduceMotion();
+    imageX.set(motion ? from?.x ?? 0 : 0);
+    imageY.set(motion ? from?.y ?? 0 : 0);
+    imageScale.set(motion ? from?.scale ?? 1 : 1);
     writeDrag();
+    backdrop.set(motion ? 0 : 1);
+    imageOpacity.set(motion && !from ? 0 : 1);
     phase.set('open');
-    if (reduceMotion()) {
-      entry.set(1);
-      fade.set(1);
-    } else if (from) {
-      void entry.timing(1, { duration: NATIVE_IMAGE_PREVIEW_OPEN_DURATION_MS, easing: ease });
-    } else {
-      void fade.timing(1, { duration: NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease });
-    }
+    presented.set(true);
+    if (!motion) return;
+    const timing = { duration: from ? NATIVE_IMAGE_PREVIEW_OPEN_DURATION_MS : NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease };
+    void backdrop.timing(1, timing);
+    if (from) { void imageX.timing(0, timing); void imageY.timing(0, timing); void imageScale.timing(1, timing); }
+    else void imageOpacity.timing(1, timing);
   };
 
   const requestClose = (reason: CloseReason) => {
@@ -382,12 +363,15 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       const from = measured ? nativeImagePreviewTransition(naturalOf(current()), viewport(), measured) : null;
       const animation = nativeImagePreviewCloseAnimation(from, reduceMotion());
       if (animation === 'source' && from) {
-        transition.set(from);
         const timing = { duration: NATIVE_IMAGE_PREVIEW_RETURN_DURATION_MS, easing: ease };
-        await Promise.all([entry.timing(0, timing), imageX.timing(0, timing), imageY.timing(0, timing),
-          imageScale.timing(1, timing), dismissX.timing(0, timing), dismissY.timing(0, timing)]);
+        // Blend the last part into the thumbnail's own crop and rounded corners.
+        const handoff = { delay: timing.duration - 60, duration: 60, easing: ease };
+        await Promise.all([backdrop.timing(0, timing), imageX.timing(from.x, timing), imageY.timing(from.y, timing),
+          imageScale.timing(from.scale, timing), dismissX.timing(0, timing), dismissY.timing(0, timing),
+          trackX.timing(0, timing), imageOpacity.timing(0, handoff)]);
       } else {
-        await fade.timing(0, { duration: NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease });
+        const timing = { duration: NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease };
+        await Promise.all([backdrop.timing(0, timing), imageOpacity.timing(0, timing)]);
       }
       if (token !== epoch || phase() !== 'closing') return;
       if (!stillCurrent()) {
@@ -422,7 +406,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     if (reduceMotion()) { selectIndex(destination); writeDrag(); return; }
     const timing = { duration: destination === index() ? 320 : 260, easing: ease };
     settling = true;
-    void Promise.all([trackX.timing(target, timing), dismissX.timing(0, timing), dismissY.timing(0, timing)]).then(() => {
+    void Promise.all([trackX.timing(target, timing), dismissX.timing(0, timing), dismissY.timing(0, timing), backdrop.timing(1, timing)]).then(() => {
       if (token !== settle || phase() !== 'open') return;
       settling = false;
       selectIndex(destination);
@@ -575,7 +559,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   return <Dialog
     testID={props.testID ?? 'image-preview'}
     presentation="fullScreen"
-    open={phase() !== 'closed'}
+    open={presented()}
     animation="none"
     closeOnSwipe={false}
     closeOnBackdropPress={false}
@@ -590,7 +574,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
           viewport.set({ width, height });
         }
       }}>
-      <View class="absolute inset-0" style={{ backgroundColor: BLACK, opacity: backdropOpacity() }} />
+      <View class="absolute inset-0" style={{ backgroundColor: BLACK, opacity: backdrop }} />
       <View
         testID="image-preview-pager"
         class="flex-1 overflow-hidden"
@@ -599,22 +583,20 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
         onResponderTerminationRequest={() => false}
         onTouchStart={touchStart} onTouchMove={touchMove} onTouchEnd={touchEnd}
         onTouchCancel={event => touchEnd(event, true)} onResponderTerminate={event => touchEnd(event, true)}>
-        <View class="absolute inset-0" style={{ pointerEvents: 'box-none', translate: [dismissX, dismissY], scale: dismissScale() }}>
+        <View class="absolute inset-0" style={{ pointerEvents: 'box-none', opacity: imageOpacity, translate: [dismissX, dismissY], scale: dismissScale() }}>
           <View class="absolute inset-0" style={{ pointerEvents: 'box-none', translate: [trackX, 0] }}>
           <Each of={visiblePages()} key={at => at}>{position => {
             const at = position;
             const item = () => itemAt(at())!;
             return <View style={{ position: 'absolute', left: pageSide(at()) * (pageWidth() + PAGE_GAP), width: pageWidth(), height: pageHeight(), alignItems: 'center', justifyContent: 'center' }}>
-              <View style={{ width: frameOf(item()).size.width, height: frameOf(item()).size.height,
-                translate: at() === index() ? [imageX, imageY] : [0, 0], scale: at() === index() ? imageScale : 1 }}>
                 <View
                   testID={at() === index() ? 'image-preview-image' : undefined}
                   accessibilityLabel={at() === index() ? (item().label || t('filesView.editor.imageAltFallback')) : undefined}
                   role="image"
                   style={{
-                    width: '100%', height: '100%',
-                    translate: at() === index() ? [entryX(), entryY()] : [0, 0],
-                    scale: at() === index() ? entryScale() : 1,
+                    width: frameOf(item()).size.width, height: frameOf(item()).size.height,
+                    translate: at() === index() ? [imageX, imageY] : [0, 0],
+                    scale: at() === index() ? imageScale : 1,
                   }}>
                   <PageBody
                     item={item()}
@@ -624,13 +606,12 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                     onLoad={size => loaded.set({ ...loaded(), [sourceOf(item())]: size })}
                     onError={() => failed.set({ ...failed(), [sourceOf(item())]: true })} />
                 </View>
-              </View>
             </View>;
           }}</Each>
           </View>
         </View>
       </View>
-      <View class="absolute inset-0" style={{ pointerEvents: 'box-none', opacity: backdropOpacity() }}>
+      <View class="absolute inset-0" style={{ pointerEvents: 'box-none', opacity: backdrop }}>
         <Button
           testID="image-preview-close"
           accessibilityLabel={t('dialog.common.actions.close')}
