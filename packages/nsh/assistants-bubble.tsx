@@ -1,11 +1,10 @@
 import { colorScheme, computed, Image, locale, signal, Text, token, View, type JSX, type ViewRef } from 'nsh';
 import { assistantAvatarMessageColors } from '../ui/src/lib/assistant-avatar/palette';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
-import { nativeChatTextStyle, nativeTimeFormat } from './appearance';
+import { nativeChatTextStyle } from './appearance';
 import { assistantBubblePath } from './assistants-presentation';
 import { assistantPanelStyle } from './assistants-workspace';
 import { language } from './i18n';
-import { formatNativeTimeForLocale } from './transcript-time-core';
 
 export function assistantContactTextStyle(outgoing: boolean, seed: string) {
   const body = nativeChatTextStyle(outgoing ? 'user' : 'assistant');
@@ -22,7 +21,14 @@ export function AssistantTextBubble(props: { outgoing: boolean; seed: string; cr
     if (props.media || !width || !height) return '';
     return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height}" viewBox="0 0 ${width + 16} ${height}"><path fill="${fill()}" d="${assistantBubblePath(width, height, props.outgoing, props.joinedBefore, props.joinedAfter)}"/></svg>`);
   });
-  const time = () => props.media || props.createdAt === undefined ? '' : formatNativeTimeForLocale(props.createdAt, nativeTimeFormat() ?? 'auto', language() === 'system' ? locale() : language());
+  const time = computed(() => {
+    if (props.media || props.createdAt === undefined) return '';
+    const date = new Date(props.createdAt);
+    if (!Number.isFinite(date.getTime())) return '';
+    return new Intl.DateTimeFormat(language() === 'system' ? locale() : language(), {
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(date);
+  });
   const type = () => assistantContactTextStyle(props.outgoing, props.seed);
   return <View testID="assistant-text-bubble" ref={node => { view = node; }} accessibilityElementsHidden={props.hidden} style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : 10, paddingTop: props.media ? 0 : 5, paddingBottom: props.media ? 0 : time() && props.plainText === undefined ? 20 : 6, borderRadius: 18, overflow: props.media ? 'hidden' : 'visible', backgroundColor: props.media || outline() ? 'transparent' : fill(), opacity: props.hidden ? 0 : 1 }} onLayout={event => {
     const next = event.bounds.size;

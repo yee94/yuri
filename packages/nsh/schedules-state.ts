@@ -3,6 +3,7 @@ import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { app, epoch } from './state';
 import { createPageOperations } from './page-operations';
+import { createReadSWR } from './read-swr';
 
 export type TaskIdentity = { projectId: string; taskId: string };
 /** Wire DTO from scheduled-tasks/run-history-store.js rowToDto, without browser runtime imports. */
@@ -27,9 +28,9 @@ export function sortScheduledTasks(items: Row[]) {
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const validTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 8.64e15;
 
-function scope() {
+function scope(active: () => boolean) {
   let alive = true;
-  const operations = createPageOperations(() => alive);
+  const operations = createPageOperations(() => alive && active());
   const dispose = () => { alive = false; };
   cleanup(dispose);
   return { current: () => alive && operations.current(), capture: operations.capture, onRetire: operations.onRetire, dispose };
@@ -46,21 +47,22 @@ function isRun(value: unknown): value is ScheduledTaskRun {
 const failedResponse = (value: Row) => value.ok === false || value.failed === true || value.partial === true;
 
 /** Native history follows the Host DTO and keeps its cursor opaque. */
-export function createScheduledHistory(identity?: TaskIdentity) {
-  const owner = scope();
-  const runs = signal<ScheduledTaskRun[]>([]), loading = signal(false), error = signal(''), complete = signal(false), loaded = signal(false);
+export function createScheduledHistory(identity?: TaskIdentity, active = () => true) {
+  const owner = scope(active), swr = createReadSWR(epoch);
+  const runs = signal<ScheduledTaskRun[]>([]), loading = signal(false), loadingMore = signal(false), error = signal(''), complete = signal(false), loaded = signal(false);
   let sequence = 0, cursor: string | null = null, failedOlder = false;
-  owner.onRetire(() => { sequence++; loading.set(false); });
+  function suspend() { swr.suspend(); sequence++; loading.set(false); loadingMore.set(false); }
+  owner.onRetire(suspend);
   async function load(older = false) {
-    if (!owner.current() || older && (loading() || !cursor)) return;
+    if (!owner.current() || older && (loading() || !cursor)) return false;
     const lane = owner.capture(), request = lane.request;
     const current = lane.current;
     const attempt = ++sequence, before = older ? cursor : null;
-    loading.set(true); error.set('');
+    loading.set(true); loadingMore.set(older); error.set('');
     try {
       const params = `limit=20${before ? `&before=${encodeURIComponent(before)}` : ''}${identity ? `&projectId=${encodeURIComponent(identity.projectId)}&taskId=${encodeURIComponent(identity.taskId)}` : ''}`;
       const page = record(await request(`/api/yuri/scheduled-task-runs?${params}`));
-      if (!current() || attempt !== sequence) return;
+      if (!current() || attempt !== sequence) return false;
       const pageRuns = page.runs;
       if (failedResponse(page) || !Array.isArray(pageRuns) || !pageRuns.every(isRun) || typeof page.complete !== 'boolean'
         || !(page.nextCursor === null || typeof page.nextCursor === 'string' && page.nextCursor.length > 0)
@@ -80,13 +82,16 @@ export function createScheduledHistory(identity?: TaskIdentity) {
       runs.set([...merged, ...suffix.filter(run => !known.has(run.id))]);
       if (!suffix.length) { cursor = typeof page.nextCursor === 'string' ? page.nextCursor : null; complete.set(page.complete); }
       loaded.set(true);
+      return true;
     } catch (failure) {
       if (current() && attempt === sequence) { failedOlder = older; error.set(message(failure)); }
+      return false;
     } finally {
-      if (current() && attempt === sequence) loading.set(false);
+      if (current() && attempt === sequence) { loading.set(false); loadingMore.set(false); }
     }
   }
-  return { runs, loading, error, complete, loaded, load, suspend: () => { sequence++; loading.set(false); }, retry: () => load(failedOlder), current: owner.current, dispose: owner.dispose };
+  const refresh = (force = true) => swr.load(() => load(), force);
+  return { runs, loading, loadingMore, error, complete, loaded, load: async (older = false) => { if (older) await load(true); else await refresh(); }, revalidate: () => refresh(false), invalidate: swr.invalidate, suspend, retry: async () => { if (failedOlder) await load(true); else await refresh(); }, current: owner.current, dispose: owner.dispose };
 }
 
 function taskRows(value: unknown): Row[] {
@@ -95,20 +100,21 @@ function taskRows(value: unknown): Row[] {
 }
 
 /** Only confirmed task writes update the shared catalog; stale reads cannot undo them. */
-export function createScheduledCatalog() {
-  const owner = scope();
+export function createScheduledCatalog(active = () => true) {
+  const owner = scope(active), swr = createReadSWR(() => `${epoch()}:${catalogRevision}`);
   const loading = signal(false), error = signal(''), notice = signal(''), partial = signal<string[]>([]), pending = signal<string[]>([]), loaded = signal(false);
   let sequence = 0;
-  owner.onRetire(() => { sequence++; loading.set(false); pending.set([]); });
-  async function load() {
-    if (!owner.current()) return;
+  function suspend() { swr.suspend(); sequence++; loading.set(false); }
+  owner.onRetire(() => { suspend(); pending.set([]); });
+  async function read() {
+    if (!owner.current()) return false;
     const lane = owner.capture(), request = lane.request;
     const current = lane.current;
     const attempt = ++sequence, revision = catalogRevision;
     loading.set(true); error.set('');
     try {
       const body = record(await request('/api/yuri/scheduled-tasks'));
-      if (!current() || attempt !== sequence || revision !== catalogRevision) return;
+      if (!current() || attempt !== sequence || revision !== catalogRevision) return false;
       if (failedResponse(body) || !Array.isArray(body.tasks) || body.tasks.some(value => !text(record(value).projectId) || !text(record(record(value).task).id))
         || body.failedProjectIds !== undefined && (!Array.isArray(body.failedProjectIds) || body.failedProjectIds.some(value => typeof value !== 'string'))) {
         throw new Error(t('sessions.scheduledTasks.dialog.toast.loadFailed'));
@@ -118,8 +124,10 @@ export function createScheduledCatalog() {
       if (new Set(completeRows.map(taskKey)).size !== completeRows.length) throw new Error(t('sessions.scheduledTasks.dialog.toast.loadFailed'));
       app.tasks.set([...completeRows, ...app.tasks().filter(item => failed.includes(text(item.projectId)))]);
       partial.set(failed); loaded.set(true);
+      return failed.length === 0;
     } catch (failure) {
       if (current() && attempt === sequence) error.set(message(failure));
+      return false;
     } finally {
       if (current() && attempt === sequence) loading.set(false);
     }
@@ -151,7 +159,7 @@ export function createScheduledCatalog() {
       if (failedResponse(response)) throw new Error(text(response.error) || text(response.message) || t('sessions.scheduledTasks.dialog.toast.updateFailed'));
       const tasks = kind === 'run' ? null : taskRows(response.tasks);
       if (kind === 'run' && (response.ok !== true || text(record(response.task).id) !== identity.taskId)) throw new Error(t('sessions.scheduledTasks.dialog.toast.runFailed'));
-      noteScheduledCatalogWrite(); sequence++; loading.set(false);
+      noteScheduledCatalogWrite(); suspend();
       if (tasks) {
         app.tasks.set([...app.tasks().filter(row => row.projectId !== identity.projectId), ...tasks.map(task => ({ projectId: identity.projectId, task }))]);
         partial.set(partial().filter(id => id !== identity.projectId));
@@ -166,7 +174,8 @@ export function createScheduledCatalog() {
       if (current()) pending.set(pending().filter(value => value !== key));
     }
   }
-  return { loading, error, notice, partial, pending, loaded, load, suspend: () => { sequence++; loading.set(false); }, latest, busy, mutate, capture: owner.capture, current: owner.current, dispose: owner.dispose };
+  const load = () => swr.load(read);
+  return { loading, error, notice, partial, pending, loaded, load, revalidate: () => swr.load(read, false), invalidate: swr.invalidate, suspend, latest, busy, mutate, capture: owner.capture, current: owner.current, dispose: owner.dispose };
 }
 
 export function scheduledRunTarget(run: ScheduledTaskRun): ChatTarget | undefined {

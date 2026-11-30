@@ -36,7 +36,6 @@ it('native engine renders real AssistantHome and details without React/DOM; loca
     'await app.drag("id:assistant-open-a",{x:-100,y:0});',
     'app.onDialog(()=>"Delete");',
     'await app.press("id:assistant-swipe-delete-a");',
-    'await app.waitFor("text:HTTP 500: delete_test_failure");',
     'await app.press("id:assistants-fixture-audit");',
     'await app.waitUntil(() => app.texts().some(text => text.includes("\\"deleteAttempts\\":1")));',
     'expect(app.shows("id:assistant-open-a")).toBe(true);',

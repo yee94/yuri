@@ -4,15 +4,13 @@ import { BotEditor } from './features';
 import { AssistantChannels } from './assistants-channels';
 import { assistantRequest, assistantScheduledFallback, assistantScheduledTasks, assistantURL, clearAssistantHistory, type AssistantFence } from './assistants-core';
 import { t } from './i18n';
-import { Icon } from './Icon';
-import { record, text, type ChatTarget, type Row } from './model';
+import { record, text, type Row } from './model';
 import { createPageOperations } from './page-operations';
 import { SettingsGroup, SettingsRow, settingsAction } from './settings-controls';
 
 export type AssistantDetailsProps = {
   bot: Row;
   onDone: () => void;
-  onOpenChat?: (target: ChatTarget) => void;
   onOpenTask?: (item: Row) => void;
   active?: boolean;
   /** The owning integration supplies localized copy; history wipe is not Bot deletion. */
@@ -45,11 +43,10 @@ export function AssistantDetails(props: AssistantDetailsProps) {
   let alive = true, sequence = 0;
   cleanup(() => { alive = false; });
   const fence = { current: () => alive && operations.current() };
-  const tasks = signal<Row[]>([]), loading = signal(true), error = signal('');
+  const tasks = signal<Row[]>([]), loading = signal(true), incomplete = signal(false);
   const clearing = signal(false), historyError = signal(''), historyNotice = signal('');
   // A reset has no operation receipt: a later GET alone cannot prove this reset.
   let historyPending = false;
-  const requestLeave = signal<((afterLeave?: () => void) => Promise<void>) | null>(null);
   operations.onRetire(() => { sequence++; loading.set(false); clearing.set(false); });
   async function clearHistory() {
     const copy = props.historyActions;
@@ -84,10 +81,10 @@ export function AssistantDetails(props: AssistantDetailsProps) {
       const page = await assistantRequest(captured, assistantURL(text(props.bot.id), '/scheduled-tasks'));
       if (!captured.current() || attempt !== sequence) return;
       const mapped = assistantScheduledTasks(page, tasks());
-      tasks.set(mapped.tasks); error.set(mapped.incomplete ? t('assistants.state.unavailable') : '');
-    } catch (failure) {
+      tasks.set(mapped.tasks); incomplete.set(mapped.incomplete);
+    } catch {
       if (!captured.current() || attempt !== sequence) return;
-      error.set(failure instanceof Error ? failure.message : String(failure));
+      incomplete.set(true);
       try {
         const [contact, global] = await Promise.all([
           assistantRequest(captured, assistantURL(text(props.bot.id), '/contact/messages?limit=30')),
@@ -96,26 +93,23 @@ export function AssistantDetails(props: AssistantDetailsProps) {
         if (!captured.current() || attempt !== sequence) return;
         const fallback = assistantScheduledFallback(contact, global, tasks());
         tasks.set(fallback.tasks);
-        // Keep the primary-load failure visible, including when fallback rows exist.
-      } catch { /* Failed fallback leaves the last valid tasks and the primary error intact. */ }
+      } catch { /* Failed fallback leaves the last valid tasks and the incomplete state intact. */ }
     }
     finally { if (captured.current() && attempt === sequence) loading.set(false); }
   }
   effect(() => { if (props.active !== false && lifecycle() === 'active' && fence.current()) untracked(() => { void load(); }); else { sequence++; loading.set(false); } });
-  return <BotEditor bot={props.bot} active={props.active !== false && operations.displayCurrent()} onDone={props.onDone} onNavigation={next => requestLeave.set(next)}>
-    <If when={!!props.onOpenChat}><Button testID="assistant-settings-back-to-chat" class={`${settingsAction} flex-row gap-2`} disabled={!requestLeave()} onPress={() => { void requestLeave()?.(() => props.onOpenChat?.({ kind: 'assistant', id: text(props.bot.id), title: text(props.bot.name), directory: text(props.bot.effectiveWorkspacePath) })); }}><Icon name="chat-thread" /><Text class="text-foreground">{t('assistants.actions.backToChat')}</Text></Button></If>
-    <SettingsGroup label={t('assistants.settings.scheduledTasks.title')}>
-      <If when={loading()}><SettingsRow description={t('common.loading')} /></If>
-      <Each of={tasks()}>{(entry, index) => <SettingsRow label={text(record(entry().task).name)} separated={loading() || index() > 0}
-        description={`${scheduleLabel(record(entry().task))} · ${taskStatus(record(entry().task))}`}
-        labelDisabled={!props.onOpenTask || !fence.current()} accessibilityLabel={t('assistants.settings.scheduledTasks.open', { name: text(record(entry().task).name) })}
-        onLabelPress={() => { if (fence.current()) props.onOpenTask?.(entry()); }} />}</Each>
-      <If when={!loading() && !error() && !tasks().length}><SettingsRow description={t('assistants.settings.scheduledTasks.empty')} /></If>
-      <If when={!!error()}><SettingsRow layout="stacked" separated={tasks().length > 0}>
-        <Text class="text-destructive">{error()}</Text><Button class={settingsAction} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button>
-      </SettingsRow></If>
-    </SettingsGroup>
+  return <BotEditor bot={props.bot} active={props.active !== false && operations.displayCurrent()} onDone={props.onDone}>
+    <If when={loading() || tasks().length > 0 || !incomplete()}>
+      <SettingsGroup label={t('assistants.settings.scheduledTasks.title')}>
+        <If when={loading() && tasks().length === 0}><SettingsRow description={t('common.loading')} /></If>
+        <Each of={tasks()}>{(entry, index) => <SettingsRow label={text(record(entry().task).name)} separated={index() > 0}
+          description={`${scheduleLabel(record(entry().task))} · ${taskStatus(record(entry().task))}`}
+          labelDisabled={!props.onOpenTask || !fence.current()} accessibilityLabel={t('assistants.settings.scheduledTasks.open', { name: text(record(entry().task).name) })}
+          onLabelPress={() => { if (fence.current()) props.onOpenTask?.(entry()); }} />}</Each>
+        <If when={!loading() && !incomplete() && !tasks().length}><SettingsRow description={t('assistants.settings.scheduledTasks.empty')} /></If>
+      </SettingsGroup>
+    </If>
     <AssistantChannels bot={props.bot} active={props.active !== false && operations.displayCurrent()} />
-    <If when={!!props.historyActions}><View class="gap-2"><Button testID="assistant-clear-history" class={settingsAction} disabled={clearing() || !fence.current()} onPress={() => { void clearHistory(); }}><Text class="text-destructive">{props.historyActions?.clearLabel}</Text></Button><If when={!!historyError()}><Text role="alert" class="text-destructive">{historyError()}</Text></If><If when={!!historyNotice()}><Text class="text-muted-foreground">{historyNotice()}</Text></If></View></If>
+    <If when={!!props.historyActions}><View class="gap-2"><Button testID="assistant-clear-history" class={settingsAction} disabled={clearing() || !fence.current()} onPress={() => { void clearHistory(); }}><Text class="text-foreground">{props.historyActions?.clearLabel}</Text></Button><If when={!!historyError()}><Text role="alert" class="text-muted-foreground">{historyError()}</Text></If><If when={!!historyNotice()}><Text class="text-muted-foreground">{historyNotice()}</Text></If></View></If>
   </BotEditor>;
 }

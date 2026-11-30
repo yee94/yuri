@@ -57,7 +57,7 @@ it('Bot settings retains catalog/channel failures, linked task directory, author
   await expect(readAssistantSnapshot(f.fence)).rejects.toThrow('HTTP 503: fixture_catalog_offline');
   const snapshot = await readAssistantSnapshot(f.fence), bot = record((snapshot.assistants as unknown[])[0]);
   const tasks = assistantScheduledTasks(record(await f.send('/api/yuri/assistants/bot%2Fa/scheduled-tasks')));
-  expect(tasks.incomplete).toBe(false); expect(tasks.tasks[0]).toMatchObject({ projectId: 'project', taskID: 'daily', task: { execution: { prompt: 'Fixture linked schedule prompt' } } });
+  expect(tasks.incomplete).toBe(true); expect(tasks.tasks).toMatchObject([{ projectId: 'project', taskID: 'daily', task: { execution: { prompt: 'Fixture linked schedule prompt' } } }]);
   const channelPath = '/api/yuri/assistants/bot%2Fa/channels/feishu';
   await expect(f.send(channelPath)).rejects.toThrow('HTTP 503: fixture_channel_offline');
   expect(await f.send(channelPath)).toMatchObject({ transferSources: [{ assistantID: 'other', revision: 'r1', clientID: 'imported-client' }] });

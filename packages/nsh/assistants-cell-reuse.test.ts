@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as core from './assistants-core';
 import * as model from './model';
 import { createAssistantSwipe } from './assistants-swipe-core';
+import { createReadSWR } from './read-swr';
 import { instrumentAssistantPage, instrumentListRow } from './tests/assistants-list-pointer/instrument.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +87,7 @@ function fixture(instrument = false) {
     './tests/assistants-list-pointer/trace': { recordPage: (event: string) => trace.push('page/' + event), recordRow: (event: string, pinned: () => boolean) => trace.push((pinned() ? 'pinned/' : 'normal/') + event) },
     './assistants-details': {}, './assistants-settings': {},
     './page-operations': { createPageOperations: () => ({ ...operation, capture: () => operation, onRetire() {} }) },
+    './read-swr': { createReadSWR },
   };
   function evaluate<T>(filename: string): T {
     let source = readFileSync(path.join(root, filename), 'utf8');

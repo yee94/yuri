@@ -31,7 +31,7 @@ import { pickerSheetHeight } from './chat-models-helpers';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
-import { SettingsConfirmButton, SettingsField, SettingsSelect, SettingsTextInput, settingsPageContent } from './settings-controls';
+import { SettingsConfirmButton, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, settingsPageContent } from './settings-controls';
 
 const action =
   "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
@@ -224,7 +224,8 @@ function editorNavigation(state: EditorState, onDone: () => void, snapshot: () =
   return { blocked, cancel, accept(fields: Row) { pristine = JSON.stringify({ ...record(JSON.parse(pristine)), ...fields }); }, back: () => { if (blocked()) void cancel(); } };
 }
 
-function Feedback(props: { state: EditorState }) {
+function Feedback(props: { state: EditorState; botSettings?: boolean }) {
+  const feedbackClass = () => props.botSettings ? 'text-sm text-muted-foreground' : 'text-sm text-destructive';
   return (
     <View class="gap-2" style={nativeDensity().forms.compact}>
       <If when={!!props.state.notice()}>
@@ -233,10 +234,10 @@ function Feedback(props: { state: EditorState }) {
         </Text>
       </If>
       <If when={!!props.state.error()}>
-        <Text class="text-sm text-destructive">{props.state.error()}</Text>
+        <Text class={feedbackClass()}>{props.state.error()}</Text>
       </If>
-      <If when={props.state.restoring() && !!props.state.error()}><Button testID="features-restore-retry" class={action} style={nativeDensity().forms.action} disabled={props.state.busy()} onPress={() => { void props.state.retryRestore(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
-      <If when={props.state.uncertain() && !props.state.busy()}><Text testID="features-write-uncertain" class="text-sm text-destructive">{t('chat.questionDelegate.uncertain')}</Text></If>
+      <If when={!props.botSettings && props.state.restoring() && !!props.state.error()}><Button testID="features-restore-retry" class={action} style={nativeDensity().forms.action} disabled={props.state.busy()} onPress={() => { void props.state.retryRestore(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+      <If when={props.state.uncertain() && !props.state.busy()}><Text testID="features-write-uncertain" class={feedbackClass()}>{t('chat.questionDelegate.uncertain')}</Text></If>
       <If when={props.state.committed()}>
         <Button
           class={action}
@@ -359,6 +360,8 @@ function CatalogFields(props: {
   includeAgent?: boolean;
 }) {
   const c = props.catalog;
+  const picker = () => <FeaturesModelPicker providers={c.providers()} selected={{ providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() }} disabled={props.disabled} loading={c.loading()} partial={c.partial()} error={c.error()} current={c.current} request={c.request} reload={props.reload} botSettings={props.includeAgent === false} onChange={value => { c.providerID.set(value.providerID); c.modelID.set(value.modelID); c.variant.set(value.variant ?? ''); }} />;
+  if (props.includeAgent === false) return picker();
   const fields = () => <>
       <If when={c.loading()}>
         <Text class="text-muted-foreground">{t("common.loading")}</Text>
@@ -372,13 +375,13 @@ function CatalogFields(props: {
           {t("sessions.scheduledTasks.dialog.status.error")}
         </Text>
       </If>
-      <FeaturesModelPicker providers={c.providers()} selected={{ providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() }} disabled={props.disabled} loading={c.loading()} partial={c.partial()} error={c.error()} current={c.current} request={c.request} reload={props.reload} onChange={value => { c.providerID.set(value.providerID); c.modelID.set(value.modelID); c.variant.set(value.variant ?? ''); }} />
+      {picker()}
       <If when={!c.loading() && c.providers().length === 0 && !c.error()}>
         <Text class="text-muted-foreground">
           {t("assistants.contact.noProvider")}
         </Text>
       </If>
-      <If when={props.includeAgent !== false}><Choice
+      <Choice
         title={t("assistants.settings.agent")}
         value={c.agent()}
         items={[
@@ -395,7 +398,7 @@ function CatalogFields(props: {
         ]}
         disabled={props.disabled || c.loading()}
         onChange={(value) => c.agent.set(value)}
-      /></If>
+      />
       <Button
         class={action}
         style={nativeDensity().forms.action}
@@ -406,9 +409,7 @@ function CatalogFields(props: {
       </Button>
   </>;
   const label = t('assistants.settings.model');
-  return props.includeAgent === false
-    ? <SettingsField label={label} layout="stacked">{fields()}</SettingsField>
-    : <Group title={label}>{fields()}</Group>;
+  return <Group title={label}>{fields()}</Group>;
 }
 
 async function confirmDelete(title: string, description: string) {
@@ -431,7 +432,7 @@ async function confirmDelete(title: string, description: string) {
   return result.action === "delete";
 }
 
-export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX.Element; defaultContext?: { directory?: string; selection?: BotDefaultSelection }; active?: boolean; onNavigation?: (requestLeave: ((afterLeave?: () => void) => Promise<void>) | null) => void }) {
+export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX.Element; defaultContext?: { directory?: string; selection?: BotDefaultSelection }; active?: boolean }) {
   const state = editorState(props.onDone, `bot:${text(props.bot?.id) || 'new'}`, () => props.active !== false),
     request = state.request,
     original = props.bot ?? {};
@@ -451,8 +452,6 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
     name: initialValue('name', name()), prompt: prompt(), workspace: workspace(), avatarSeed: avatarSeed(),
     providerID: initialValue('providerID', c.providerID()), modelID: initialValue('modelID', c.modelID()), variant: initialValue('variant', c.variant()),
   }));
-  props.onNavigation?.(navigation.cancel);
-  cleanup(() => props.onNavigation?.(null));
   const disabled = () => !state.interactive() || state.restoring() || state.busy() || state.committed() || state.uncertain() || defaultsLoading();
   let defaultsApplied = !!props.bot;
   async function loadCreationDefaults() {
@@ -509,8 +508,9 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
     botID.set(text(live.id)); revision.set(live.revision); await state.confirm(live); state.notice.set(t('assistants.settings.toast.saved')); await state.finish();
   }
   async function save() {
-    if (state.restoring()) return;
+    if (state.restoring()) { if (state.error()) await state.retryRestore(); return; }
     if (state.uncertain()) { await state.perform(state.recover); return; }
+    if (defaultsError() && (!name().trim() || !c.providerID() || !c.modelID())) { await loadCreationDefaults(); return; }
     await state.perform(async () => {
       if (!name().trim() || !c.providerID() || !c.modelID())
         throw new Error(t("assistants.settings.validation.required"));
@@ -634,21 +634,23 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
             label: t("settings.common.actions.cancel"),
             role: "cancel",
           },
-          { id: "retry", label: t("chat.questionDelegate.retry") },
+          { id: "confirm", label: t("filesView.dialog.confirm") },
         ],
       });
       state.assertCurrent();
-      if (answer.action === "retry") revision.set(live.revision);
+      if (answer.action === "confirm") revision.set(live.revision);
     });
   }
+  const restoringFailed = () => state.restoring() && !!state.error();
+  const recovering = () => state.uncertain() || restoringFailed();
   return (
     <NavPage
       headerBackTitle=""
       popOnBack={!navigation.blocked()}
       popOnSwipe={!navigation.blocked()}
       onBackPress={navigation.back}
-      headerRight={<SettingsConfirmButton inNavigationBar testID="features-bot-save" disabled={state.restoring() || state.busy() || state.committed() || defaultsLoading()}
-        label={t(state.uncertain() ? 'chat.questionDelegate.refreshStatus' : 'assistants.settings.save')} icon={state.uncertain() ? 'refresh' : 'check'} onPress={() => { void save(); }} />}
+      headerRight={<SettingsConfirmButton inNavigationBar testID="features-bot-save" disabled={(state.restoring() && !restoringFailed()) || state.busy() || state.committed() || defaultsLoading()}
+        label={t(recovering() ? 'chat.questionDelegate.refreshStatus' : 'assistants.settings.save')} icon={recovering() ? 'refresh' : 'check'} onPress={() => { void save(); }} />}
       title={
         props.bot
           ? t("assistants.title")
@@ -658,17 +660,32 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
     >
       <Scroll testID="bot-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
         <If when={defaultsLoading()}><Text class="text-muted-foreground">{t('common.loading')}</Text></If>
-        <If when={!!defaultsError()}><Text testID="features-bot-defaults-error" class="text-destructive">{defaultsError()}</Text><Button testID="features-bot-defaults-retry" class={action} style={nativeDensity().forms.action} disabled={defaultsLoading()} onPress={() => { void loadCreationDefaults(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+        <If when={!!defaultsError()}><Text testID="features-bot-defaults-error" class="text-muted-foreground">{defaultsError()}</Text></If>
         <AssistantAvatarPicker seed={avatarSeed()} disabled={disabled()} onChange={value => avatarSeed.set(value)} />
-        <SettingsField label={t("assistants.settings.name")}>
-          <SettingsTextInput
-            testID="features-bot-name"
-            value={name()}
-            disabled={disabled()}
-            onChange={value => name.set(value)}
-            accessibilityLabel={t("assistants.settings.name")}
-          />
-        </SettingsField>
+        <SettingsGroup>
+          <SettingsRow label={t("assistants.settings.name")}>
+            <SettingsTextInput
+              testID="features-bot-name"
+              value={name()}
+              disabled={disabled()}
+              onChange={value => name.set(value)}
+              accessibilityLabel={t("assistants.settings.name")}
+            />
+          </SettingsRow>
+          <SettingsRow label={t('assistants.settings.model')} layout="stacked" separated>
+            <CatalogFields catalog={c} includeAgent={false} disabled={disabled()} reload={() => { void c.load(directory()); }} />
+          </SettingsRow>
+          <SettingsRow label={t("assistants.settings.defaultPrompt")} layout="stacked" separated>
+            <SettingsTextInput
+              multiline
+              value={prompt()}
+              disabled={disabled()}
+              onChange={value => prompt.set(value)}
+              placeholder={t("assistants.settings.defaultPromptPlaceholder")}
+              accessibilityLabel={t("assistants.settings.defaultPrompt")}
+            />
+          </SettingsRow>
+        </SettingsGroup>
         <SettingsField label={t("assistants.settings.workspace")} description={t("assistants.settings.workspaceChangeHint")} descriptionPlacement="outside">
           <SettingsSelect
             label={t("assistants.settings.workspace")}
@@ -682,26 +699,8 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
             }}
           />
         </SettingsField>
-        <CatalogFields
-          catalog={c}
-          includeAgent={false}
-          disabled={disabled()}
-          reload={() => {
-            void c.load(directory());
-          }}
-        />
-        <SettingsField label={t("assistants.settings.defaultPrompt")} layout="stacked">
-          <SettingsTextInput
-            multiline
-            value={prompt()}
-            disabled={disabled()}
-            onChange={value => prompt.set(value)}
-            placeholder={t("assistants.settings.defaultPromptPlaceholder")}
-            accessibilityLabel={t("assistants.settings.defaultPrompt")}
-          />
-        </SettingsField>
         {props.children}
-        <Feedback state={state} />
+        <Feedback state={state} botSettings />
         <If when={!state.committed()}>
           <Button
             testID="features-bot-cancel"
@@ -740,7 +739,7 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
               void remove();
             }}
           >
-            <Text class="text-destructive">
+            <Text class="text-foreground">
               {t("assistants.settings.delete")}
             </Text>
           </Button>

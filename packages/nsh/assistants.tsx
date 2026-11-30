@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, lifecycle, List, signal, Text, untracked, View } from 'nsh';
+import { cleanup, computed, effect, host, lifecycle, List, signal, Text, untracked, View, type InputRef } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
@@ -6,6 +6,7 @@ import { Icon } from './Icon';
 import { runtimeEventFrom, text, type ChatTarget, type Row } from './model';
 import { app, epoch } from './state';
 import { createPageOperations } from './page-operations';
+import { createReadSWR } from './read-swr';
 import { assistantContacts, assistantPreview, assistantRequest, markAssistantCatalogRead, mutateAssistant, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
 import { AssistantSwipeRow } from './assistants-swipe';
 import { AssistantAvatar } from './assistants-avatar-live';
@@ -29,13 +30,16 @@ export type AssistantHomeProps = {
 };
 export function AssistantHome(props: AssistantHomeProps) {
   const operations = createPageOperations(() => props.active !== false && app.tab() === 1);
-  let alive = true, sequence = 0, revision = -1;
-  cleanup(() => { alive = false; sequence++; });
+  let alive = true, revision = -1;
+  const swr = createReadSWR(epoch);
+  cleanup(() => { alive = false; swr.suspend(); });
   const fence = { current: () => alive && operations.current() };
   const capture = (): AssistantFence => { const lane = operations.capture(); return { current: () => alive && lane.current(), request: lane.request }; };
   const loading = signal(false), busy = signal(false), error = signal(''), search = signal(''), searching = signal(false), capability = signal<Row | null>(null), enabled = signal<boolean | null>(null), pullRefreshing = signal(false);
+  const resolved = () => enabled() !== null;
   const revealed = signal<string | null>(null);
-  operations.onRetire(() => { sequence++; loading.set(false); busy.set(false); pullRefreshing.set(false); });
+  let searchInput: InputRef | undefined;
+  operations.onRetire(() => { swr.suspend(); loading.set(false); busy.set(false); pullRefreshing.set(false); revealed.set(null); searchInput?.blur(); });
   const catalog = computed(() => assistantContacts(app.bots(), search()));
   const visibleIDs = signal(new Set<string>());
   const entries = computed(() => capability()?.supported !== true || capability()?.enabled !== true || enabled() !== true ? [] : [
@@ -43,29 +47,32 @@ export function AssistantHome(props: AssistantHomeProps) {
     ...catalog().others.map(bot => ({ bot, pinned: false })),
   ]);
   const foreground = () => fence.current() && props.active !== false && app.tab() === 1 && lifecycle() === 'active';
-  async function load(refreshCapability = true) {
-    if (!operations.current()) return;
+  function load(refreshCapability = true, force = true): Promise<void> {
+    if (!operations.current()) return Promise.resolve();
     const fence = capture();
-    const attempt = ++sequence;
-    loading.set(true);
-    try {
-      const cap = !refreshCapability && capability() ? capability()! : await assistantRequest(fence, '/api/yuri/assistants/capability');
-      if (!fence.current() || attempt !== sequence) return;
-      capability.set(cap);
-      if (typeof cap.supported !== 'boolean' || typeof cap.enabled !== 'boolean') throw new Error(t('assistants.state.unavailable'));
-      if (cap.supported !== true || cap.enabled !== true) { enabled.set(false); error.set(''); return; }
-      const snapshot = await readAssistantSnapshot(fence);
-      if (!fence.current() || attempt !== sequence || Number(snapshot.revision) < revision) return;
-      revision = Number(snapshot.revision);
-      enabled.set(snapshot.enabled === true); app.bots.set(snapshotBots(snapshot)); error.set('');
-    } catch (failure) {
-      if (fence.current() && attempt === sequence) error.set(failure instanceof Error ? failure.message : String(failure));
-    } finally { if (fence.current() && attempt === sequence) loading.set(false); }
+    return swr.load(async ticket => {
+      const current = () => ticket() && fence.current();
+      loading.set(true);
+      try {
+        const cap = !refreshCapability && capability() ? capability()! : await assistantRequest(fence, '/api/yuri/assistants/capability');
+        if (!current()) return false;
+        if (typeof cap.supported !== 'boolean' || typeof cap.enabled !== 'boolean') throw new Error(t('assistants.state.unavailable'));
+        if (!cap.supported || !cap.enabled) { capability.set(cap); enabled.set(false); error.set(''); return true; }
+        const snapshot = await readAssistantSnapshot(fence);
+        if (!current() || Number(snapshot.revision) < revision) return false;
+        revision = Number(snapshot.revision);
+        capability.set(cap); enabled.set(snapshot.enabled === true); app.bots.set(snapshotBots(snapshot)); error.set('');
+        return true;
+      } catch (failure) {
+        if (current()) error.set(failure instanceof Error ? failure.message : String(failure));
+        return false;
+      } finally { if (current()) loading.set(false); }
+    }, force);
   }
   effect(() => {
     const active = foreground();
-    if (!active) { sequence++; loading.set(false); return; }
-    untracked(() => { void load(); });
+    if (!active) return;
+    untracked(() => { void load(true, false); });
     let stopped = false, timer: ReturnType<typeof setTimeout> | undefined;
     const next = () => {
       if (stopped || !foreground()) return;
@@ -81,10 +88,11 @@ export function AssistantHome(props: AssistantHomeProps) {
   });
   let tipTimer: ReturnType<typeof setTimeout> | undefined;
   const stopEvents = host.on('runtime.event', payload => {
-    if (!foreground() || tipTimer) return;
     const event = runtimeEventFrom(payload);
     if (!event || event.key !== 'global' || !['assistants-changed', 'yuri:assistants-changed', 'contact-turn-start', 'contact-turn-end', 'yuri:contact-turn-start', 'yuri:contact-turn-end', 'event-stream-ready', 'yuri:event-stream-ready', 'reconnected'].includes(event.type)) return;
-    tipTimer = setTimeout(() => { tipTimer = undefined; if (foreground()) void load(false); }, 120);
+    swr.invalidate();
+    if (!foreground() || tipTimer) return;
+    tipTimer = setTimeout(() => { tipTimer = undefined; if (foreground()) void load(false, false); }, 120);
   });
   cleanup(() => { stopEvents(); if (tipTimer) clearTimeout(tipTimer); });
   async function perform(work: (fence: AssistantFence) => Promise<void>) {
@@ -101,7 +109,7 @@ export function AssistantHome(props: AssistantHomeProps) {
     if (!fence.current() || answer.action !== 'delete') return;
     await mutateAssistant(fence, bot, null);
     if (!fence.current()) return;
-    sequence++; app.bots.set(app.bots().filter(item => item.id !== bot.id));
+    swr.invalidate(); swr.suspend(); app.bots.set(app.bots().filter(item => item.id !== bot.id));
     await load();
     if (!fence.current()) return;
   }
@@ -121,7 +129,7 @@ export function AssistantHome(props: AssistantHomeProps) {
     if (answer.action === 'pin') await perform(async () => {
       const saved = await mutateAssistant(fence, bot, { pinned: bot.pinnedAt == null });
       if (!fence.current()) return;
-      sequence++; app.bots.set(app.bots().map(item => item.id === bot.id ? { ...item, ...saved } : item));
+      swr.invalidate(); swr.suspend(); app.bots.set(app.bots().map(item => item.id === bot.id ? { ...item, ...saved } : item));
       await load();
       if (!fence.current()) return;
     });
@@ -143,28 +151,28 @@ export function AssistantHome(props: AssistantHomeProps) {
   }
   const headerCollapse = createOuterHeaderCollapse();
   // Search, errors and the disabled guide sit in flow under the header; the list then stays below them, not under the header.
-  const hasNotice = () => searching() || !!error() || capability()?.supported === false || enabled() === false;
+  const hasNotice = () => searching() || capability()?.supported === false || enabled() === false;
   return <View class="flex-1" testID="assistant-home">
     <If when={props.wallpaper !== false}><AssistantWallpaper /></If>
-    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} overlay={!hasNotice()} loading={loading()}>
+    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} overlay={!hasNotice()} loading={!resolved() && loading()}>
       <Button testID="assistant-toggle-search" class={small} accessibilityLabel={t('chat.timeline.searchPlaceholder')} onPress={() => searching.set(!searching())}><Icon name="search" /></Button>
       <If when={app.bots().some(bot => Number(bot.unreadCount) > 0)}><Button class={small} disabled={busy()} accessibilityLabel={t('assistants.unread.markAll')} onPress={() => { void perform(async fence => {
         const failed = await markAssistantCatalogRead(fence, app.bots());
         if (!fence.current()) return;
+        swr.invalidate();
         await load();
         if (!fence.current()) return;
         if (failed) throw new Error(t('assistants.unread.markAllFailed'));
       }); }}><Icon name="check-double" /></Button></If>
       <Button class={small} disabled={capability()?.supported !== true || enabled() !== true} accessibilityLabel={t('assistants.settings.create')} onPress={props.onCreate}><Icon name="add" /></Button>
     </OuterHeader>
-    <If when={searching()}><Input testID="assistant-search" class="mx-5 mb-4 p-3 bg-secondary rounded-xl text-foreground" value={search()} onChange={event => search.set(event.value)} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} /></If>
-    <If when={!!error()}><View class="px-5 pb-3 gap-2"><Text class="text-destructive">{error()}</Text><Button onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></View></If>
+    <If when={searching()}><Input ref={node => { searchInput = node; }} testID="assistant-search" class="mx-5 mb-4 p-3 bg-secondary rounded-xl text-foreground" value={search()} onChange={event => search.set(event.value)} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} /></If>
     <If when={capability()?.supported === false || enabled() === false}><View class="mx-5 p-5 rounded-3xl bg-card gap-3"><Icon name="ai-agent" size={32} /><Text class="text-xl text-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedTitle' : 'assistants.guide.disabledTitle')}</Text><Text class="text-muted-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedDescription' : 'assistants.guide.disabledDescription')}</Text><If when={capability()?.supported === true && !!props.onOpenSettings}><Button onPress={props.onOpenSettings}><Text class="text-foreground">{t('assistants.guide.enableAction')}</Text></Button></If></View></If>
     <List testID="assistant-catalog" scrollsToTop={props.active !== false} class="flex-1" style={hasNotice() ? undefined : outerHeaderOverlap} onScroll={headerCollapse.onScroll} contentClass="px-5 gap-3 pb-8" contentStyle={{ ...nativeDensity().pages.assistantCatalog, gap: 10 * nativeDensity().scale, paddingTop: hasNotice() ? 0 : OUTER_HEADER_EXPANDED, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={entries()} keyExtractor={entry => text(entry.bot.id)} refreshing={pullRefreshing()} onRefresh={() => { revealed.set(null); pullRefreshing.set(true); void load().finally(() => { if (alive) pullRefreshing.set(false); }); }} onViewableItemsChange={info => {
       const next = new Set(info.viewableItems.filter(item => item.isViewable).map(item => text(item.item.bot.id)));
       if (next.size !== visibleIDs().size || [...next].some(id => !visibleIDs().has(id))) visibleIDs.set(next);
     }} viewabilityConfig={{ itemVisibleThreshold: 0.01 }}
-      empty={<If when={!loading() && !error() && enabled() === true && !catalog().pinned}><If when={!!search().trim()} else={<View class="p-5 gap-3 bg-card rounded-3xl"><Icon name="ai-agent" size={24} /><Text class="text-xl text-foreground">{t('assistants.onboarding.title')}</Text><Text class="text-muted-foreground">{t('assistants.onboarding.description')}</Text><Button class="p-3 bg-secondary rounded-xl" onPress={props.onCreate}><Text class="text-foreground">{t('assistants.onboarding.action')}</Text></Button></View>}><Text class="text-muted-foreground p-5">{t('commandPalette.empty.noResults')}</Text></If></If>}>
+      empty={<If when={enabled() === true && !catalog().pinned}><If when={!!search().trim()} else={<View class="p-5 gap-3 bg-card rounded-3xl"><Icon name="ai-agent" size={24} /><Text class="text-xl text-foreground">{t('assistants.onboarding.title')}</Text><Text class="text-muted-foreground">{t('assistants.onboarding.description')}</Text><Button class="p-3 bg-secondary rounded-xl" onPress={props.onCreate}><Text class="text-foreground">{t('assistants.onboarding.action')}</Text></Button></View>}><Text class="text-muted-foreground p-5">{t('commandPalette.empty.noResults')}</Text></If></If>}>
       {entry => card(entry)}
     </List>
   </View>;

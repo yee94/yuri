@@ -6,7 +6,9 @@ import { createOuterHeaderCollapse, OuterHeader } from './outer-header';
 import { language, t } from './i18n';
 import { nativeAgentPaletteTokens, nativeCodeTextViewStyles, nativeDensity } from './appearance';
 import { record, runtimeEventFrom, text, type ChatTarget, type Project, type Row } from './model';
-import { app, captureHostRequest } from './state';
+import { app, epoch } from './state';
+import { createPageOperations } from './page-operations';
+import { createReadSWR } from './read-swr';
 import { createScheduledCatalog, createScheduledHistory, scheduledRunTarget, sortScheduledTasks, taskIdentity, taskKey, type ScheduledTaskRun, type TaskIdentity } from './schedules-state';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { assistantContacts, readAssistantSnapshot, snapshotBots } from './assistants-core';
@@ -94,18 +96,16 @@ function Feedback(props: { catalog: Catalog }) {
   return <View class="gap-2">
     <If when={props.catalog.partial().length > 0}><Text role="alert" class="text-sm text-muted-foreground">{t('sessions.scheduledTasks.workspace.partialLoadWarning')}</Text><Button class={action} disabled={props.catalog.loading()} onPress={() => { void props.catalog.load(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button></If>
     <If when={!!props.catalog.notice()}><Text class="text-sm text-muted-foreground">{props.catalog.notice()}</Text></If>
-    <If when={!!props.catalog.error()}><View class="gap-2">
-      <Text role="alert" class="text-sm text-destructive">{props.catalog.error()}</Text>
-      <Button class={action} disabled={props.catalog.loading()} onPress={() => { void props.catalog.load(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button>
-    </View></If>
   </View>;
 }
 
-function observeRuns(current: () => boolean, refresh: () => void) {
+function observeRuns(current: () => boolean, refresh: () => void, invalidate?: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stop = host.on('runtime.event', value => {
     const event = runtimeEventFrom(value);
-    if (!current() || lifecycle() !== 'active' || event?.key !== 'global' || !['scheduled-task-ran', 'yuri:scheduled-task-ran', 'event-stream-ready', 'yuri:event-stream-ready', 'reconnected'].includes(event.type) || timer) return;
+    if (event?.key !== 'global' || !['scheduled-task-ran', 'yuri:scheduled-task-ran', 'yuri:scheduled-tasks-changed', 'event-stream-ready', 'yuri:event-stream-ready', 'reconnected'].includes(event.type)) return;
+    invalidate?.();
+    if (!current() || lifecycle() !== 'active' || timer) return;
     timer = setTimeout(() => { timer = undefined; if (current() && lifecycle() === 'active') refresh(); }, 120);
   });
   cleanup(() => { stop(); if (timer) clearTimeout(timer); });
@@ -201,30 +201,36 @@ function LoadingIcon(props: { name: 'calendar-schedule' | 'history'; busy: boole
 }
 
 function History(props: { identity?: TaskIdentity; header?: JSX.Element; onScroll?: (event: ScrollEvent) => void; onOpenSession: (target: ChatTarget) => void; onLoadingChange?: (busy: boolean) => void; active?: boolean; bottomInset?: number }) {
-  const history = createScheduledHistory(props.identity);
+  const history = createScheduledHistory(props.identity, () => props.active !== false);
   const useNativeRefresh = () => !props.onLoadingChange || platform.os === 'android';
+  const pullRefreshing = signal(false);
   const active = () => history.current() && props.active !== false && lifecycle() === 'active', now = signal(Date.now());
   const projects = computed(() => new Map(app.projects().map(project => [project.id, project])));
   const runDate = computed(() => new Intl.DateTimeFormat(language() === 'system' ? locale() : language(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
   const loadMore = () => {
     if (active() && history.loaded() && !history.complete() && !history.loading() && !history.error()) void history.load(true);
   };
-  effect(() => { const visible = active(); untracked(() => { if (visible) void history.load(); else history.suspend(); }); });
-  effect(() => { props.onLoadingChange?.(history.loading()); });
+  effect(() => { const visible = active(); untracked(() => { if (visible) void history.revalidate(); else pullRefreshing.set(false); }); });
+  effect(() => { props.onLoadingChange?.((!history.loaded() && history.loading()) || pullRefreshing()); });
+  const pull = async () => {
+    if (!active() || history.loading()) return;
+    pullRefreshing.set(true);
+    try { await history.load(); } finally { if (active()) pullRefreshing.set(false); }
+  };
   effect(() => {
     if (!active() || !history.runs().some(run => run.status === 'running')) return;
     untracked(() => now.set(Date.now()));
     const timer = setInterval(() => { if (active()) now.set(Date.now()); }, 1000);
     return () => clearInterval(timer);
   });
-  observeRuns(active, () => { void history.load(); });
+  observeRuns(active, () => { void history.revalidate(); }, history.invalidate);
   return <List testID="scheduled-history" scrollsToTop={props.active !== false} class="flex-1" onScroll={props.onScroll} contentClass="px-[18px] pt-4 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledHistory, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={history.runs()} keyExtractor={run => run.id}
-    refreshing={useNativeRefresh() ? history.loading() : undefined} onRefresh={useNativeRefresh() ? () => { void history.load(); } : undefined}
-    onScrollDragEnd={useNativeRefresh() ? undefined : pullToRefresh(history.loading, history.load)}
+    refreshing={useNativeRefresh() ? pullRefreshing() : undefined} onRefresh={useNativeRefresh() ? () => { void pull(); } : undefined}
+    onScrollDragEnd={useNativeRefresh() ? undefined : pullToRefresh(history.loading, pull)}
     onLoadMore={loadMore} loadMoreThreshold={0.5}
     header={() => <View class="gap-3">{props.header}<If when={!!history.error() && history.runs().length === 0}><View class="gap-2 rounded-xl border border-dashed border-border p-4">
       <Text role="alert" class="text-sm text-destructive">{t('sessions.scheduledTasks.history.error.title')}</Text>
-      <Text class="text-xs text-muted-foreground">{history.error()}</Text>
+      <Text class="text-xs text-muted-foreground">{t('sessions.scheduledTasks.history.error.description')}</Text>
       <Button class={action} disabled={history.loading()} onPress={() => { void history.retry(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button>
     </View></If></View>}
     empty={() => <>
@@ -233,7 +239,7 @@ function History(props: { identity?: TaskIdentity; header?: JSX.Element; onScrol
     </>}
     footer={() => <>
       <If when={!!history.error() && history.runs().length > 0}><View class="flex-row flex-wrap items-center justify-between gap-2 rounded-xl border border-border p-3"><Text class="text-sm text-destructive">{t('sessions.scheduledTasks.history.error.more')}</Text><Button class={action} onPress={() => { void history.retry(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button></View></If>
-      <If when={history.runs().length > 0 && !history.complete() && history.loading()}><View class="items-center" accessibilityLabel={t('sessions.scheduledTasks.history.loadingMore')}><View class={reduceMotion() ? '' : 'animate-spin'}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View></View></If>
+      <If when={history.runs().length > 0 && history.loadingMore()}><View class="items-center" accessibilityLabel={t('sessions.scheduledTasks.history.loadingMore')}><View class={reduceMotion() ? '' : 'animate-spin'}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View></View></If>
     </>}
   >{run => <RunCard run={run()} project={projects().get(run().projectId)} started={runDate().format(run().startedAt)} now={run().status === 'running' ? now() : 0} current={active} onOpenSession={props.onOpenSession} />}</List>;
 }
@@ -242,13 +248,15 @@ function Meta(props: { label: string; value: string }) {
   return <View class="flex-row items-start justify-between gap-3"><Text class="text-xs text-muted-foreground">{props.label}</Text><Text class="text-xs text-foreground flex-1 text-right">{props.value}</Text></View>;
 }
 
-function ScheduleAssistantButton(props: { bot: Row; onPress: () => void }) {
-  const width = signal(40), expanded = signal(false), copy = signal(false), visiting = signal(!reduceMotion());
+function ScheduleAssistantButton(props: { bot: Row; active: boolean; onPress: () => void }) {
+  const width = signal(40), expanded = signal(false), copy = signal(false), visiting = signal(false);
+  let greeted = false;
   const size = () => 40 * nativeDensity().scale;
   const travel = () => Math.max(0, width() - size());
   const transition = { transitionDuration: 500, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' } as const;
   effect(() => {
-    if (reduceMotion()) { visiting.set(false); return; }
+    if (!props.active || reduceMotion() || greeted) return;
+    greeted = true;
     untracked(() => visiting.set(true));
     const timers = [
       setTimeout(() => expanded.set(true), 500),
@@ -261,6 +269,7 @@ function ScheduleAssistantButton(props: { bot: Row; onPress: () => void }) {
       timers.forEach(clearTimeout);
       expanded.set(false);
       copy.set(false);
+      visiting.set(false);
     };
   });
   return <View class="relative" style={{ height: size(), minWidth: size(), maxWidth: 248 }}>
@@ -279,51 +288,64 @@ function ScheduleAssistantButton(props: { bot: Row; onPress: () => void }) {
 }
 
 function ScheduleAssistant(props: { current: () => boolean; onOpen: (target: ChatTarget) => void }) {
-  const request = captureHostRequest();
+  const operations = createPageOperations(props.current), swr = createReadSWR(epoch);
   const selected = signal<Row | null>(null);
-  let alive = true, sequence = 0, timer: ReturnType<typeof setTimeout> | undefined;
-  const current = () => alive && props.current();
-  async function load() {
-    const attempt = ++sequence;
-    try {
-      const snapshot = await readAssistantSnapshot({ current, request });
-      if (!current() || attempt !== sequence) return;
-      const bots = snapshotBots(snapshot);
-      selected.set(snapshot.enabled === true ? assistantContacts(bots).pinned ?? bots[0] ?? null : null);
-    } catch { /* The optional creation hint must not replace the task catalog with an error. */ }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const current = operations.current;
+  operations.onRetire(swr.suspend);
+  function load(force = true) {
+    if (!current()) return;
+    const lane = operations.capture();
+    void swr.load(async ticket => {
+      try {
+        const snapshot = await readAssistantSnapshot(lane);
+        if (!ticket() || !lane.current()) return false;
+        const bots = snapshotBots(snapshot);
+        selected.set(snapshot.enabled === true ? assistantContacts(bots).pinned ?? bots[0] ?? null : null);
+        return true;
+      } catch { return false; }
+    }, force);
   }
   const stop = host.on('runtime.event', value => {
     const event = runtimeEventFrom(value);
-    if (!current() || timer || event?.key !== 'global' || !['assistants-changed', 'yuri:assistants-changed', 'reconnected'].includes(event.type)) return;
-    timer = setTimeout(() => { timer = undefined; if (current()) void load(); }, 120);
+    if (event?.key !== 'global' || !['assistants-changed', 'yuri:assistants-changed', 'reconnected'].includes(event.type)) return;
+    swr.invalidate();
+    if (!current() || timer) return;
+    timer = setTimeout(() => { timer = undefined; if (current()) load(false); }, 120);
   });
-  cleanup(() => { alive = false; sequence++; stop(); if (timer) clearTimeout(timer); });
-  void load();
-  return <Each of={selected() ? [selected()!] : []} key={bot => text(bot.id)}>{bot => <ScheduleAssistantButton bot={bot()} onPress={() => {
+  cleanup(() => { stop(); if (timer) clearTimeout(timer); });
+  effect(() => { if (current()) untracked(() => { load(false); }); });
+  return <Each of={selected() ? [selected()!] : []} key={bot => text(bot.id)}>{bot => <ScheduleAssistantButton bot={bot()} active={current()} onPress={() => {
     const value = bot();
     if (current()) props.onOpen({ kind: 'assistant', id: text(value.id), title: text(value.name), directory: text(value.effectiveWorkspacePath) });
   }} />}</Each>;
 }
 
 function ScopedHome(props: ScheduledHomeProps) {
-  const catalog = createScheduledCatalog(), view = signal<'tasks' | 'history'>('tasks'), filter = signal<Filter>('all'), historyTask = signal<Row | null>(null);
-  const historyBusy = signal(false);
+  const catalog = createScheduledCatalog(() => props.active !== false), view = signal<'tasks' | 'history'>('tasks'), filter = signal<Filter>('all'), historyTask = signal<Row | null>(null);
+  const historyBusy = signal(false), historyVisited = signal(false), pullRefreshing = signal(false);
   const active = () => catalog.current() && props.active !== false && lifecycle() === 'active';
+  const taskLoading = () => (!catalog.loaded() && !app.tasks().length && catalog.loading()) || pullRefreshing();
   const sorted = computed(() => sortScheduledTasks(app.tasks()));
   const filtered = computed(() => {
     const status = filter();
     return status === 'all' ? sorted() : sorted().filter(item => (record(item.task).enabled === true) === (status === 'active'));
   });
-  const openHistory = (item: Row) => { if (!catalog.current()) return; historyTask.set(item); view.set('history'); };
-  effect(() => { const visible = active(); untracked(() => { if (visible) void catalog.load(); else catalog.suspend(); }); });
-  observeRuns(active, () => { void catalog.load(); });
+  const openHistory = (item: Row | null) => { if (!active()) return; historyTask.set(item); historyVisited.set(true); view.set('history'); };
+  effect(() => { const visible = active(); untracked(() => { if (visible) void catalog.revalidate(); else pullRefreshing.set(false); }); });
+  const pull = async () => {
+    if (!active() || catalog.loading()) return;
+    pullRefreshing.set(true);
+    try { await catalog.load(); } finally { if (active()) pullRefreshing.set(false); }
+  };
+  observeRuns(active, () => { void catalog.revalidate(); }, catalog.invalidate);
   const headerCollapse = createOuterHeaderCollapse();
   return <View class="flex-1 bg-background">
-    <OuterHeader title={t('sessions.scheduledTasks.dialog.title')} collapse={headerCollapse} paddingHorizontal={18} titleSize={32} overlay={false}><If when={!!props.onOpenAssistant && active()}><ScheduleAssistant onOpen={target => props.onOpenAssistant?.(target)} current={active} /></If></OuterHeader>
+    <OuterHeader title={t('sessions.scheduledTasks.dialog.title')} collapse={headerCollapse} paddingHorizontal={18} titleSize={32} overlay={false}><If when={!!props.onOpenAssistant}><ScheduleAssistant onOpen={target => props.onOpenAssistant?.(target)} current={active} /></If></OuterHeader>
     <View class="px-[18px] pt-2 gap-3">
       <View role="tablist" accessibilityLabel={t('sessions.scheduledTasks.workspace.views.aria')} class="flex-row rounded-full border border-border/30 bg-card p-1 shadow-sm">
-        <Button testID="scheduled-tasks-tab" role="tab" selected={view() === 'tasks'} busy={view() === 'tasks' && catalog.loading()} class="flex-1 min-h-10 flex-row gap-2 items-center justify-center rounded-full selected:bg-accent active:bg-accent" onPress={() => view.set('tasks')}><LoadingIcon name="calendar-schedule" busy={view() === 'tasks' && catalog.loading()} /><Text class="text-sm font-semibold text-muted-foreground">{t('sessions.scheduledTasks.workspace.views.tasks')}</Text></Button>
-        <Button testID="scheduled-history-tab" role="tab" selected={view() === 'history'} busy={view() === 'history' && historyBusy()} class="flex-1 min-h-10 flex-row gap-2 items-center justify-center rounded-full selected:bg-accent active:bg-accent" onPress={() => { historyTask.set(null); view.set('history'); }}><LoadingIcon name="history" busy={view() === 'history' && historyBusy()} /><Text class="text-sm font-semibold text-muted-foreground">{t('sessions.scheduledTasks.workspace.views.history')}</Text></Button>
+        <Button testID="scheduled-tasks-tab" role="tab" selected={view() === 'tasks'} busy={view() === 'tasks' && taskLoading()} class="flex-1 min-h-10 flex-row gap-2 items-center justify-center rounded-full selected:bg-accent active:bg-accent" onPress={() => view.set('tasks')}><LoadingIcon name="calendar-schedule" busy={view() === 'tasks' && taskLoading()} /><Text class="text-sm font-semibold text-muted-foreground">{t('sessions.scheduledTasks.workspace.views.tasks')}</Text></Button>
+        <Button testID="scheduled-history-tab" role="tab" selected={view() === 'history'} busy={view() === 'history' && historyBusy()} class="flex-1 min-h-10 flex-row gap-2 items-center justify-center rounded-full selected:bg-accent active:bg-accent" onPress={() => openHistory(null)}><LoadingIcon name="history" busy={view() === 'history' && historyBusy()} /><Text class="text-sm font-semibold text-muted-foreground">{t('sessions.scheduledTasks.workspace.views.history')}</Text></Button>
       </View>
       <If when={view() === 'tasks'}><View class="flex-row rounded-full border border-border/30 bg-card p-1 shadow-sm">
         <Each of={['all', 'active', 'paused'] as const}>{value => <Button testID={`scheduled-filter-${value()}`} class="flex-1 min-h-10 rounded-full selected:bg-accent active:bg-accent items-center justify-center" selected={filter() === value()} onPress={() => filter.set(value())}><Text class="text-sm font-semibold text-muted-foreground">{t(value() === 'all' ? 'sessions.scheduledTasks.workspace.filters.all' : value() === 'active' ? 'sessions.scheduledTasks.workspace.filters.active' : 'sessions.scheduledTasks.workspace.filters.paused')}</Text></Button>}</Each>
@@ -336,11 +358,11 @@ function ScopedHome(props: ScheduledHomeProps) {
         </View>
       </View></If>
     </View>
-    <If when={view() === 'tasks'}><Scroll testID="scheduled-tasks" scrollsToTop={active()} class="flex-1" onScroll={headerCollapse.onScroll} contentClass="px-[18px] pt-5 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledTasks, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
-      refreshing={platform.os === 'android' ? catalog.loading() : undefined} onRefresh={platform.os === 'android' ? () => { void catalog.load(); } : undefined}
-      onScrollDragEnd={platform.os === 'android' ? undefined : pullToRefresh(catalog.loading, catalog.load)}>
+    <View class="flex-1 flex-col" style={{ display: view() === 'tasks' ? 'flex' : 'none' }} accessibilityElementsHidden={view() !== 'tasks'}><Scroll testID="scheduled-tasks" scrollsToTop={active() && view() === 'tasks'} class="flex-1" onScroll={headerCollapse.onScroll} contentClass="px-[18px] pt-5 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledTasks, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
+      refreshing={platform.os === 'android' ? pullRefreshing() : undefined} onRefresh={platform.os === 'android' ? () => { void pull(); } : undefined}
+      onScrollDragEnd={platform.os === 'android' ? undefined : pullToRefresh(catalog.loading, pull)}>
       <Feedback catalog={catalog} />
-      <If when={filtered().length === 0 && catalog.loaded() && !catalog.error()}><View class="rounded-xl border border-dashed border-border p-4"><Text class="text-sm text-muted-foreground">{t(sorted().length ? 'sessions.scheduledTasks.workspace.search.noResults' : 'sessions.scheduledTasks.dialog.empty.noTasks')}</Text></View></If>
+      <If when={filtered().length === 0 && catalog.loaded()}><View class="rounded-xl border border-dashed border-border p-4"><Text class="text-sm text-muted-foreground">{t(sorted().length ? 'sessions.scheduledTasks.workspace.search.noResults' : 'sessions.scheduledTasks.dialog.empty.noTasks')}</Text></View></If>
       <Each of={filtered()} key={taskKey}>{item => <View class={`${card} flex-row items-center px-2`}>
         <Button class="flex-1 min-h-[64px] py-3 pl-1 flex-row items-center gap-2 active:opacity-70" style={{ opacity: record(item().task).enabled ? 1 : 0.65 }} accessibilityLabel={`${text(record(item().task).name)}, ${statusLabel(record(record(item().task).state).lastStatus)}, ${t('sessions.scheduledTasks.dialog.lastRun.label')} ${dateTime(record(record(item().task).state).lastRunAt)}`} onPress={() => { if (catalog.current()) (props.onOpenTask ?? props.onEdit)(item()); }}>
           <StatusIcon task={record(item().task)} />
@@ -349,14 +371,14 @@ function ScopedHome(props: ScheduledHomeProps) {
         <Button class={quiet} accessibilityLabel={t('sessions.scheduledTasks.history.filter.aria', { name: text(record(item().task).name) })} onPress={() => openHistory(item())}><Icon name="history" size={16} /></Button>
         <Button class={quiet} disabled={catalog.busy(item())} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: text(record(item().task).name) })} onPress={() => { void taskMenu(catalog, item(), props.onEdit, openHistory, props.onOpenSession); }}><Icon name="more" size={18} /></Button>
       </View>}</Each>
-    </Scroll></If>
-    <If when={view() === 'history'}><Each of={[historyTask()]} key={item => item ? taskKey(item) : 'global'}>{selected => <History bottomInset={props.bottomInset} onScroll={headerCollapse.onScroll} active={active()} identity={selected() ? taskIdentity(selected()!) : undefined} onOpenSession={props.onOpenSession} onLoadingChange={historyBusy.set} />}</Each></If>
+    </Scroll></View>
+    <If when={historyVisited()}><View class="flex-1 flex-col" style={{ display: view() === 'history' ? 'flex' : 'none' }} accessibilityElementsHidden={view() !== 'history'}><Each of={[historyTask()]} key={item => item ? taskKey(item) : 'global'}>{selected => <History bottomInset={props.bottomInset} onScroll={headerCollapse.onScroll} active={active() && view() === 'history'} identity={selected() ? taskIdentity(selected()!) : undefined} onOpenSession={props.onOpenSession} onLoadingChange={historyBusy.set} />}</Each></View></If>
   </View>;
 }
 
 /** Host owns SafeArea, nativeTabBar and navigation. Changing Host remounts the scope. */
 export function ScheduledHome(props: ScheduledHomeProps) {
-  return <Each of={app.connection() ? [app.connection()!] : []}>{() => <ScopedHome {...props} />}</Each>;
+  return <Each of={app.connection() ? [app.connection()!] : []} key={connection => JSON.stringify([connection.id, connection.url, connection.authorizationID])}>{() => <ScopedHome {...props} />}</Each>;
 }
 
 export function ScheduledTaskDetail(props: ScheduledTaskDetailProps) {

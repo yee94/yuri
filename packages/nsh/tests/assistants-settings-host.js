@@ -28,7 +28,7 @@ export function createHost() {
     requests++;
     if (path === '/api/yuri/assistants/capability') { route.expect('GET'); return ok({ supported: true, enabled: true }); }
     if (path === '/api/yuri/assistants/snapshot') { route.expect('GET'); return ++snapshotAttempts === 1 ? { status: 503, body: { message: 'fixture_catalog_offline' } } : ok({ enabled: true, revision: 3, assistants: [bot, other] }); }
-    if (path === '/api/yuri/assistants/bot%2Fa/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [{ projectID: 'project', taskID: task.id, task }], complete: true }); }
+    if (path === '/api/yuri/assistants/bot%2Fa/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [{ projectID: 'project', taskID: task.id, task }, { projectID: 'project', taskID: 'unresolved', task: null }], complete: false }); }
     if (path === '/api/yuri/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [{ projectId: 'project', task }], failedProjectIds: [] }); }
     if (path === '/api/yuri/scheduled-task-runs?limit=20&projectId=project&taskId=daily') { route.expect('GET', ['limit', 'projectId', 'taskId']); return ok({ runs: [], complete: true, nextCursor: null }); }
     if (path === '/api/config/catalog/providers' || path === '/api/config/catalog/providers?directory=%2Fworkspace%2Fproject') { route.expect('GET', ['directory']); return ok({ schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture', models: { 'native-model': { id: 'native-model', name: 'Native model' } } }] }); }

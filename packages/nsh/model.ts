@@ -1,4 +1,5 @@
 import type { ScopedReferenceDocument } from './composer-references';
+import type { RemoteRuntimeTarget } from './runtime';
 
 export type Row = Record<string, unknown>;
 export const record = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
@@ -10,7 +11,8 @@ export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().t
 export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
 export type Project = { id: string; name: string; path: string; paths?: string[]; icon?: string; color?: string; iconImage?: { updatedAt: number } };
 export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string; projectID?: string; metadata?: Row };
-export type ChatTarget = { kind: 'session' | 'assistant'; id: string; title: string; directory: string };
+type ChatTargetFields = { id: string; title: string; directory: string };
+export type ChatTarget = ChatTargetFields & ({ kind: 'session'; remote?: RemoteRuntimeTarget } | { kind: 'assistant'; remote?: never });
 export type Message = { id: string; role: string; text: string; reasoning: string; tools: Row[]; cards: Row[]; files: Row[]; error: string; ordinal?: number; content?: Row[]; projectionInfo?: Row; modelID?: string; providerID?: string; modelName?: string; variant?: string; agent?: string; finish?: string; time?: { created?: number; streamed?: number; completed?: number }; tokens?: { output?: number; reasoning?: number }; contextRaw?: Row; contextOrigin?: 'projection' | 'stream'; contextLive?: boolean; contextContent?: readonly Row[] };
 export type MessagePage = { messages: Message[]; cursor: string | null; complete: boolean; generation?: number; revision?: number };
 export type FormAnswer = Record<string, string | number | boolean | string[]>;
@@ -28,7 +30,7 @@ export type CompiledSubmission = {
   skills?: Array<{ id: string }>;
   metadata?: Row;
 };
-export type Submission = { id: string; text: string; files: Attachment[]; delivery: 'queue' | 'steer'; uncertain: boolean; command?: SlashCommand; inputMode?: 'normal' | 'shell'; compiled?: CompiledSubmission; preparedText?: string; references?: ScopedReferenceDocument };
+export type Submission = { id: string; text: string; files: Attachment[]; delivery: 'queue' | 'steer'; uncertain: boolean; command?: SlashCommand; inputMode?: 'normal' | 'shell'; compiled?: CompiledSubmission; preparedText?: string; references?: ScopedReferenceDocument; quotes?: readonly string[] };
 export type QueueEdit = { id: string; text: string; files: Attachment[] };
 export function slashCommand(value: string): SlashCommand | undefined {
   const match = /^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(value.trim());
@@ -156,13 +158,21 @@ export function runtimeEventFrom(payload: unknown): RuntimeEvent | null {
   if (typeof native.data !== 'string') return null;
   try {
     const envelope = record(JSON.parse(native.data));
-    const event = envelope.payload ? record(envelope.payload) : envelope;
-    const durable = record(event.durable);
-    if (durable.kind === 'sync' || durable.type === 'sync' || durable.source === 'sync' || durable.sync === true || text(durable.aggregateID).startsWith('sync:')) return null;
-    const body = event.data && typeof event.data === 'object' ? record(event.data) : event.properties ? record(event.properties) : event;
-    if (!text(event.type)) return null;
-    return { key: native.key, type: text(event.type).replace(/\.\d+$/, ''), body, directory: text(envelope.directory) || text(body.directory) || text(record(event.location).directory) || text(record(event.location).path), id: text(event.id) || undefined, created: typeof event.created === 'number' ? event.created : undefined };
+    return eventFrom(native.key, envelope.payload ? record(envelope.payload) : envelope, text(envelope.directory));
   } catch { return null; }
+}
+function eventFrom(key: RuntimeEvent['key'], event: Row, directory: string): RuntimeEvent | null {
+  const durable = record(event.durable);
+  if (durable.kind === 'sync' || durable.type === 'sync' || durable.source === 'sync' || durable.sync === true || text(durable.aggregateID).startsWith('sync:')) return null;
+  const body = event.data && typeof event.data === 'object' ? record(event.data) : event.properties ? record(event.properties) : event;
+  if (!text(event.type)) return null;
+  return { key, type: text(event.type).replace(/\.\d+$/, ''), body, directory: directory || text(body.directory) || text(record(event.location).directory) || text(record(event.location).path), id: text(event.id) || undefined, created: typeof event.created === 'number' ? event.created : undefined };
+}
+
+export function remoteChatEventFrom(payload: Row, directory: string | undefined, target: ChatTarget) {
+  if (!target.remote || directory !== target.directory) return null;
+  const event = eventFrom('chat', payload, directory);
+  return event && eventSessionID(event) === target.id ? event : null;
 }
 export function eventSessionID(event: RuntimeEvent): string {
   return text(event.body.sessionID) || text(event.body.sessionId) || text(record(event.body.info).sessionID) || text(record(event.body.part).sessionID);

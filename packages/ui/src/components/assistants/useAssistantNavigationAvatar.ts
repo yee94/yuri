@@ -1,9 +1,9 @@
 import { useAssistantSnapshotQuery, type AssistantSnapshot } from '@/queries/assistantQueries';
-import { sortAssistantContacts } from './sortAssistantContacts';
+import { firstAssistantNavigationContact } from './sortAssistantContacts';
 
 const selectNavigationContact = (snapshot: AssistantSnapshot) => {
   if (!snapshot.enabled) return null;
-  const contact = sortAssistantContacts(snapshot.assistants.filter((item) => item.enabled))[0];
+  const contact = firstAssistantNavigationContact(snapshot.assistants);
   if (!contact) return null;
   return { id: contact.id, seed: contact.avatarSeed ?? contact.id };
 };

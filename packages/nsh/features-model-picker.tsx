@@ -16,6 +16,7 @@ type Props = {
   providers: Row[]; selected: ModelRef; disabled: boolean; loading: boolean; error: string; partial: boolean;
   current: () => boolean; request: (path: string, method?: string, body?: unknown) => Promise<unknown>;
   reload: () => void; onChange: (value: ModelRef) => void;
+  botSettings?: boolean;
 };
 
 export function FeaturesModelPicker(props: Props) {
@@ -80,7 +81,10 @@ function PickerContent(props: Props & { close: () => void; picker: ReturnType<ty
   return <View class="flex-1 gap-2"><NativeModelPickerHandle sheet={props.sheet} />
     <If when={target()}><NativeModelVariantHeader entry={target()!} onBack={() => target.set(null)} onClose={props.close} /></If>
     <If when={!target()}><View class="px-3 gap-2 flex-row items-center"><View class="flex-1"><NativeSheetSearch testID="features-model-search" value={search()} placeholder={t('chat.modelControls.searchProvidersOrModels')} accessibilityLabel={t('chat.modelControls.searchProvidersOrModels')} onChange={event => { search.set(event.value); effort.set(''); }} clearTestID="features-model-search-clear" onClear={() => { search.set(''); effort.set(''); }} /></View><Button testID="features-model-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={18} /></Button></View></If>
-    <If when={props.error || read().error()}><Text class="px-3 text-sm text-destructive">{props.error || read().error()}</Text><Button testID="features-model-retry" class="min-h-11 px-3 bg-secondary" disabled={read().busy()} onPress={() => { if (!alive || !props.current() || props.disabled || read().busy()) return; if (props.error) props.reload(); void props.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
+    <If when={props.error || read().error()}>
+      <Text class={props.botSettings ? 'px-3 text-sm text-muted-foreground' : 'px-3 text-sm text-destructive'}>{props.botSettings ? t('common.unavailable') : props.error || read().error()}</Text>
+      <If when={!props.botSettings || read().pending()}><Button testID="features-model-retry" class="min-h-11 px-3 bg-secondary" disabled={read().busy()} onPress={() => { if (!alive || !props.current() || props.disabled || read().busy()) return; if (props.error) props.reload(); void props.retry(); }}><Text class="text-foreground">{t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry')}</Text></Button></If>
+    </If>
     <If when={props.loading || read().busy()}><Text class="px-3 text-muted-foreground">{t('common.loading')}</Text></If><If when={props.partial}><Text class="px-3 text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     <Scroll class="flex-1" contentClass="px-2 pb-6 gap-2" contentStyle={nativeDensity().pages.modelPicker}>
       <If when={target()}><NativeModelVariants entry={target()!} selected={sameModel(target()!, props.selected) ? props.selected.variant : target()!.variant} full disabled={blocked()} id="features-variant-option" onSelect={value => choose(target()!, value)} /></If>
