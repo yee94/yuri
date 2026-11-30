@@ -1,11 +1,8 @@
 /**
  * Pure geometry for the NSH image preview.
  *
- * The Web viewer (`packages/ui/src/components/chat/message/imageViewerTransform.ts`) owns the
- * pointer/pinch math because it pans a DOM transform itself. NSH lets the platform scroll view
- * own pinch zoom and two-axis panning, so only the parts that are still ours live here: the
- * contained fit, the source-frame transition, pull-to-dismiss thresholds, double-tap scale and
- * gallery paging. Keep this file free of native imports so it runs in Vitest.
+ * NSH and Web share pointer geometry in `imageViewerTransform.ts`. This module owns the
+ * native thumbnail and source-transition geometry. Keep it free of native imports.
  */
 
 export type NativeImagePreviewSize = { width: number; height: number };
@@ -22,28 +19,9 @@ export type NativeImagePreviewFrame = {
   rect: NativeImagePreviewRect;
 };
 
-/** Web parity: `IMAGE_VIEWER_MAX_SCALE` and `IMAGE_VIEWER_DOUBLE_TAP_SCALE`. */
-export const NATIVE_IMAGE_PREVIEW_MAX_SCALE = 5;
-export const NATIVE_IMAGE_PREVIEW_DOUBLE_TAP_SCALE = 2;
-/**
- * NSH counts clicks natively (`PressEvent.clickCount`) and documents its second click as
- * arriving within 500ms (headless and the phone surfaces), so a single tap must wait that
- * window before closing; a shorter delay would close the viewer out from under a real double
- * tap. The Web viewer uses Safari's 280ms window because it pairs taps itself.
- */
-export const NATIVE_IMAGE_PREVIEW_TAP_DELAY_MS = 500;
 export const NATIVE_IMAGE_PREVIEW_OPEN_DURATION_MS = 260;
 export const NATIVE_IMAGE_PREVIEW_RETURN_DURATION_MS = 240;
 export const NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS = 160;
-/**
- * How far `pullValue` must go before release dismisses. NSH's pull reports the scroll view's
- * rubber-banded overscroll, about 46% of finger travel on iOS, so 64pt here is the Web
- * viewer's 140pt release threshold; small screens scale with the viewport.
- */
-export const NATIVE_IMAGE_PREVIEW_DISMISS_PULL = 64;
-/** Web parity: pull-to-dismiss scales down at most a quarter while the backdrop fades to 15%. */
-const DISMISS_SCALE_LOSS = 0.25;
-const DISMISS_MIN_OPACITY = 0.15;
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 
@@ -110,52 +88,12 @@ export const nativeImagePreviewTransition = (
   };
 };
 
-/** Pull-to-dismiss follow: the viewer shrinks a little and fades as the image is pulled down. */
-export const nativeImagePreviewDismissStyle = (
-  pull: number,
-  viewportHeight: number,
-): { scale: number; opacity: number } => {
-  const distance = Math.max(0, Number.isFinite(pull) ? pull : 0);
-  const height = Math.max(1, Number.isFinite(viewportHeight) ? viewportHeight : 1);
-  const progress = clamp(distance / Math.max(1, nativeImagePreviewDismissPull(height)), 0, 1);
-  return {
-    scale: 1 - DISMISS_SCALE_LOSS * progress,
-    opacity: 1 - (1 - DISMISS_MIN_OPACITY) * progress,
-  };
-};
-
-/**
- * How far `pullValue` must go before release dismisses. NSH's pull reports the scroll view's
- * rubber-banded overscroll, about 46% of finger travel on iOS, so 64pt here is the Web
- * viewer's 140pt release threshold; small screens scale with the viewport.
- */
-export const nativeImagePreviewDismissPull = (viewportHeight: number): number => {
-  const height = Math.max(1, Number.isFinite(viewportHeight) ? viewportHeight : 1);
-  return Math.min(NATIVE_IMAGE_PREVIEW_DISMISS_PULL, height * 0.09);
-};
-
-export const nativeImagePreviewShouldDismiss = (pull: number, viewportHeight: number): boolean => {
-  const distance = Math.max(0, Number.isFinite(pull) ? pull : 0);
-  return distance >= nativeImagePreviewDismissPull(viewportHeight);
-};
-
-/** Web parity: a zoomed image returns to 1, otherwise double tap zooms in on the tapped point. */
-export const nativeImagePreviewDoubleTapScale = (scale: number): number => (
-  Number.isFinite(scale) && scale > 1.01 ? 1 : NATIVE_IMAGE_PREVIEW_DOUBLE_TAP_SCALE
-);
-
 /** Clamps a caller index into `0..length-1` (`0` for an empty gallery). */
 export const nativeImagePreviewClampIndex = (index: number, length: number): number => {
   if (!Number.isFinite(length) || length <= 0) return 0;
   const last = Math.floor(length) - 1;
   if (!Number.isFinite(index)) return 0;
   return clamp(Math.round(index), 0, last);
-};
-
-/** The page a paging offset rests on. */
-export const nativeImagePreviewPageIndex = (offsetX: number, pageWidth: number, length: number): number => {
-  if (!Number.isFinite(pageWidth) || pageWidth <= 0) return nativeImagePreviewClampIndex(0, length);
-  return nativeImagePreviewClampIndex(offsetX / pageWidth, length);
 };
 
 /** Only an animated return is worth waiting for when a live source frame exists and motion is allowed. */

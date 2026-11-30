@@ -6,40 +6,37 @@ import {
   Image,
   reduceMotion,
   safeArea,
-  Scroll,
   signal,
   Text,
   untracked,
   View,
   windowSize,
-  type PressEvent,
-  type ScrollRef,
   type ViewRef,
 } from 'nsh';
-import type { JSX } from 'nsh/types';
+import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import {
   NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS,
-  NATIVE_IMAGE_PREVIEW_MAX_SCALE,
   NATIVE_IMAGE_PREVIEW_OPEN_DURATION_MS,
   NATIVE_IMAGE_PREVIEW_RETURN_DURATION_MS,
-  NATIVE_IMAGE_PREVIEW_TAP_DELAY_MS,
   nativeImagePreviewClampIndex,
   nativeImagePreviewCloseAnimation,
-  nativeImagePreviewDismissPull,
-  nativeImagePreviewDismissStyle,
-  nativeImagePreviewDoubleTapScale,
   nativeImagePreviewFitFrame,
-  nativeImagePreviewPageIndex,
-  nativeImagePreviewShouldDismiss,
   nativeImagePreviewSourceRect,
   nativeImagePreviewTransition,
   type NativeImagePreviewRect,
   type NativeImagePreviewSize,
   type NativeImagePreviewTransition,
 } from './native-image-preview-model';
+import {
+  dragImageViewer, estimateImageViewerVelocity, getImageViewerDismissStyle,
+  IMAGE_VIEWER_DOUBLE_TAP_MS, IMAGE_VIEWER_DOUBLE_TAP_SCALE, IMAGE_VIEWER_TAP_MOVE_THRESHOLD,
+  IMAGE_VIEWER_VELOCITY_WINDOW_MS, isImageViewerDoubleTap, panImageViewer, pinchImageViewer,
+  resolveImageViewerDragRelease, zoomImageViewerAtPoint,
+  type ImageViewerDragAxis, type ImageViewerDragFrame, type ImageViewerPointerSample, type ImageViewerTransform,
+} from '../ui/src/components/chat/message/imageViewerTransform';
 
 /**
  * One image in the viewer: the caller's already-authorized thumbnail (`src`), an optional
@@ -59,6 +56,15 @@ export type NativeImagePreviewItem = {
   intrinsicSize?: NativeImagePreviewSize;
   renderImage?: (fullscreen: boolean) => JSX.Element;
 };
+
+type GallerySource = {
+  order: number;
+  eligible: () => boolean;
+  item: () => NativeImagePreviewItem;
+  measure: () => Promise<NativeImagePreviewRect | null>;
+};
+
+export type NativeMessageImageGallery = Set<GallerySource>;
 
 export type NativeImagePreviewProps = {
   /** Shows while true. A user close runs the return animation before `onOpenChange(false)`. */
@@ -116,6 +122,10 @@ export type NativeContentImageProps = {
   gallery?: readonly NativeImagePreviewItem[];
   /** Where this card's image sits in `gallery`. Default 0. */
   galleryIndex?: number;
+  messageGallery?: NativeMessageImageGallery;
+  galleryOrder?: number;
+  galleryEligible?: boolean;
+  hidePendingIcon?: boolean;
   radius?: number;
   frameClass?: string;
   thumbnailPosition?: 'left' | 'center';
@@ -145,17 +155,19 @@ const COMPACT_FRAME = 64;
 const DEFAULT_FRAME_WIDTH = 240;
 const DEFAULT_FRAME_HEIGHT = 160;
 
-const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 const ease = Easing.bezier(0.2, 0, 0, 1);
+const zoomEase = Easing.bezier(.22, 1, .36, 1);
+const fitted: ImageViewerTransform = { x: 0, y: 0, scale: 1 };
+const PAGE_GAP = 16;
 
 /**
- * Fullscreen native viewer. The platform scroll view owns pinch zoom and two-axis panning, a
- * vertical scroll owns pull-to-dismiss, and JS owns only the source/return transition, the
- * gallery index and the close fences.
+ * Fullscreen native viewer. A single touch surface uses WebView's geometry for pan, pinch and
+ * edge overflow, so one drag can continue from panning into dismissal or gallery paging.
  */
 export function NativeImagePreview(props: NativeImagePreviewProps) {
   const phase = signal<PreviewPhase>('closed');
   const index = signal(nativeImagePreviewClampIndex(props.index ?? 0, props.items.length));
+  const neighborSide = signal(1);
   const viewport = signal<NativeImagePreviewSize>(windowSize());
   const scale = signal(1);
   const loaded = signal<Record<string, NativeImagePreviewSize>>({});
@@ -164,7 +176,16 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
 
   const entry = createAnimatedValue(1);
   const fade = createAnimatedValue(1);
-  const pull = createAnimatedValue(0);
+  const trackX = createAnimatedValue(0), dismissX = createAnimatedValue(0), dismissY = createAnimatedValue(0);
+  const imageX = createAnimatedValue(0), imageY = createAnimatedValue(0), imageScale = createAnimatedValue(1);
+  let transform = fitted;
+  let settle = 0;
+  let settling = false;
+  let lastTap: ImageViewerPointerSample | null = null;
+  let suppressPress = false;
+  let gesture: { id: number; start: ImageViewerPointerSample; transform: ImageViewerTransform; axis: ImageViewerDragAxis;
+    samples: ImageViewerPointerSample[]; suppressTap: boolean; moved: boolean } | null = null;
+  let pinch: { distance: number; midpoint: { x: number; y: number }; transform: ImageViewerTransform } | null = null;
 
   let epoch = 0;
   let tapTimer: ReturnType<typeof setTimeout> | undefined;
@@ -173,7 +194,6 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   let dialogContent: ViewRef | null = null;
   let settleToken = 0;
   let disposed = false;
-  const zoomRefs: (ScrollRef | null)[] = [];
 
   /** Fires once per presentation, from a real dismissal or a proven "not in the tree". */
   const settleDismissal = () => {
@@ -211,7 +231,6 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   const current = (): NativeImagePreviewItem | null => itemAt(nativeImagePreviewClampIndex(index(), props.items.length));
   const pageWidth = (): number => Math.max(1, viewport().width);
   const pageHeight = (): number => Math.max(1, viewport().height);
-  const zoomed = (): boolean => scale() > 1.01;
   const ownerCurrent = (): boolean => props.current?.() ?? true;
   const stillCurrent = (): boolean => props.active !== false && ownerCurrent();
 
@@ -221,7 +240,17 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     if (item.intrinsicSize && item.intrinsicSize.width > 0 && item.intrinsicSize.height > 0) return item.intrinsicSize;
     return loaded()[sourceOf(item)] ?? null;
   };
-  const frameOf = (item: NativeImagePreviewItem | null) => nativeImagePreviewFitFrame(naturalOf(item), viewport());
+  const frameOf = (item: NativeImagePreviewItem | null) => nativeImagePreviewFitFrame(naturalOf(item) ?? viewport(), viewport());
+  const geometry = () => ({ image: frameOf(current()).size, viewport: viewport() });
+  const center = () => ({ x: pageWidth() / 2, y: pageHeight() / 2 });
+  const wrapIndex = (at: number) => (at + props.items.length) % props.items.length;
+  const visiblePages = () => {
+    const at = index();
+    if (props.items.length <= 1) return props.items.length ? [at] : [];
+    if (props.items.length === 2) return [at, wrapIndex(at + 1)];
+    return [wrapIndex(at - 1), at, wrapIndex(at + 1)];
+  };
+  const pageSide = (at: number) => at === index() ? 0 : props.items.length === 2 ? neighborSide() : at === wrapIndex(index() + 1) ? 1 : -1;
 
   const clearTap = () => {
     if (tapTimer !== undefined) clearTimeout(tapTimer);
@@ -241,41 +270,48 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     return from ? entry.interpolate({ inputRange: [0, 1], outputRange: [from.scale, 1] }) : 1;
   };
   const dismissScale = () => {
-    if (zoomed()) return 1;
     const height = pageHeight();
-    const limit = nativeImagePreviewDismissPull(height);
-    return pull.interpolate({
+    const limit = height * .45 / .65;
+    return dismissY.interpolate({
       inputRange: [0, limit],
-      outputRange: [1, nativeImagePreviewDismissStyle(limit, height).scale],
+      outputRange: [1, getImageViewerDismissStyle(limit, height).scale], extrapolate: 'clamp',
     });
   };
   const pullOpacity = () => {
-    if (zoomed()) return 1;
     const height = pageHeight();
-    const limit = nativeImagePreviewDismissPull(height);
-    return pull.interpolate({
+    const limit = height * .55 * .85;
+    return dismissY.interpolate({
       inputRange: [0, limit],
-      outputRange: [1, nativeImagePreviewDismissStyle(limit, height).opacity],
+      outputRange: [1, getImageViewerDismissStyle(limit, height).opacity], extrapolate: 'clamp',
     });
   };
   const backdropOpacity = () => entry.mul(fade).mul(pullOpacity());
 
-  const resetZoom = () => {
-    zoomRefs[index()]?.zoomTo({ scale: 1, animated: true });
-    scale.set(1);
+  const writeTransform = (next: ImageViewerTransform, animate = false) => {
+    transform = next;
+    scale.set(next.scale);
+    for (const [value, target] of [[imageX, next.x], [imageY, next.y], [imageScale, next.scale]] as const) {
+      if (animate && !reduceMotion()) void value.timing(target, { duration: 180, easing: zoomEase });
+      else value.set(target);
+    }
   };
-
-  let pagerRef: ScrollRef | null = null;
-
-  const selectIndex = (next: number, scrollPager = false) => {
+  const resetZoom = () => writeTransform(fitted, true);
+  const writeDrag = (frame?: ImageViewerDragFrame) => {
+    const x = frame?.galleryX ?? 0;
+    if (x !== 0) neighborSide.set(x > 0 ? -1 : 1);
+    trackX.set(x);
+    dismissX.set(frame?.dismissX ?? 0);
+    dismissY.set(frame?.dismissY ?? 0);
+  };
+  const selectIndex = (next: number) => {
     if (next === index()) return;
     clearTap();
+    lastTap = null;
     index.set(next);
-    scale.set(1);
+    writeTransform(fitted);
+    writeDrag();
     transition.set(null);
     entry.set(1);
-    zoomRefs[next]?.zoomTo({ scale: 1, animated: false });
-    if (scrollPager) pagerRef?.scrollTo({ x: next * pageWidth(), animated: true });
     props.onIndexChange?.(next);
   };
 
@@ -284,9 +320,15 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     clearTap();
     entry.set(1);
     fade.set(1);
-    pull.set(0);
+    settle++;
+    settling = false;
+    gesture = null;
+    pinch = null;
+    lastTap = null;
+    suppressPress = false;
+    writeDrag();
     transition.set(null);
-    scale.set(1);
+    writeTransform(fitted);
     settleWhenGone();
     if (notify) props.onOpenChange(false);
   };
@@ -304,14 +346,14 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     dismissalPending = true;
     const next = nativeImagePreviewClampIndex(props.index ?? 0, props.items.length);
     index.set(next);
-    scale.set(1);
+    writeTransform(fitted);
     const from = props.sourceFrame
       ? nativeImagePreviewTransition(naturalOf(itemAt(next)), viewport(), props.sourceFrame)
       : null;
     transition.set(from);
     entry.set(from ? 0 : 1);
     fade.set(from ? 1 : 0);
-    pull.set(0);
+    writeDrag();
     phase.set('open');
     if (reduceMotion()) {
       entry.set(1);
@@ -333,7 +375,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     clearTap();
     phase.set('closing');
     void (async () => {
-      const measured = reason === 'return' && props.measureSource
+      const measured = (reason === 'return' || reason === 'dismiss') && props.measureSource
         ? await props.measureSource(index()).catch(() => null)
         : null;
       if (token !== epoch || phase() !== 'closing') return;
@@ -341,7 +383,9 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       const animation = nativeImagePreviewCloseAnimation(from, reduceMotion());
       if (animation === 'source' && from) {
         transition.set(from);
-        await entry.timing(0, { duration: NATIVE_IMAGE_PREVIEW_RETURN_DURATION_MS, easing: ease });
+        const timing = { duration: NATIVE_IMAGE_PREVIEW_RETURN_DURATION_MS, easing: ease };
+        await Promise.all([entry.timing(0, timing), imageX.timing(0, timing), imageY.timing(0, timing),
+          imageScale.timing(1, timing), dismissX.timing(0, timing), dismissY.timing(0, timing)]);
       } else {
         await fade.timing(0, { duration: NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease });
       }
@@ -354,25 +398,108 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     })();
   };
 
-  /** A tap waits out the double-tap window; a second press zooms around its own point. */
-  const pressImage = (event: PressEvent, page: number) => {
-    if (event.clickCount >= 2) {
+  const tapImage = (point: ImageViewerPointerSample) => {
+    if (isImageViewerDoubleTap(lastTap, point)) {
       clearTap();
-      const next = nativeImagePreviewDoubleTapScale(scale());
-      if (next === 1) {
-        resetZoom();
-      } else {
-        const frame = frameOf(itemAt(page));
-        zoomRefs[page]?.zoomTo({ scale: next, x: frame.rect.x + event.position.x, y: frame.rect.y + event.position.y, animated: true });
-        scale.set(next);
-      }
+      lastTap = null;
+      if (transform.scale > 1.01) resetZoom();
+      else writeTransform(zoomImageViewerAtPoint(transform, IMAGE_VIEWER_DOUBLE_TAP_SCALE, point, center(), geometry()), true);
       return;
     }
     clearTap();
+    lastTap = point;
     tapTimer = setTimeout(() => {
       tapTimer = undefined;
+      lastTap = null;
       requestClose('return');
-    }, NATIVE_IMAGE_PREVIEW_TAP_DELAY_MS);
+    }, IMAGE_VIEWER_DOUBLE_TAP_MS);
+  };
+
+  const settleDrag = (direction = 0) => {
+    const token = ++settle;
+    const destination = wrapIndex(index() + direction);
+    const target = -direction * (pageWidth() + PAGE_GAP);
+    if (reduceMotion()) { selectIndex(destination); writeDrag(); return; }
+    const timing = { duration: destination === index() ? 320 : 260, easing: ease };
+    settling = true;
+    void Promise.all([trackX.timing(target, timing), dismissX.timing(0, timing), dismissY.timing(0, timing)]).then(() => {
+      if (token !== settle || phase() !== 'open') return;
+      settling = false;
+      selectIndex(destination);
+      writeDrag();
+    });
+  };
+
+  const sample = (touch: TouchPoint): ImageViewerPointerSample => ({ x: touch.pageX, y: touch.pageY, time: touch.timestamp });
+  const pair = (touches: TouchPoint[]) => {
+    const a = sample(touches[0]), b = sample(touches[1]);
+    return { distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), midpoint: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  };
+  const startDrag = (touch: TouchPoint, suppressTap = false) => {
+    const start = sample(touch);
+    gesture = { id: touch.identifier, start, transform, axis: null, samples: [start], suppressTap, moved: false };
+  };
+  const touchStart = (event: GestureResponderEvent) => {
+    if (phase() !== 'open') return;
+    clearTap();
+    if (settling) { settle++; settling = false; writeDrag(); }
+    if (event.touches.length === 1) { suppressPress = false; startDrag(event.touches[0]); }
+    else if (event.touches.length === 2) {
+      gesture = null;
+      lastTap = null;
+      suppressPress = true;
+      writeDrag();
+      pinch = { ...pair(event.touches), transform };
+    }
+  };
+  const dragTo = (point: ImageViewerPointerSample) => {
+    if (!gesture) return null;
+    const delta = { x: point.x - gesture.start.x, y: point.y - gesture.start.y };
+    gesture.moved ||= Math.hypot(delta.x, delta.y) > IMAGE_VIEWER_TAP_MOVE_THRESHOLD;
+    suppressPress ||= gesture.moved;
+    if (gesture.suppressTap) { writeTransform(panImageViewer(gesture.transform, delta, geometry())); return null; }
+    const frame = dragImageViewer(gesture.transform, delta, geometry(), gesture.axis, props.items.length > 1);
+    gesture.axis = frame.axis;
+    writeTransform(frame.transform);
+    writeDrag(frame);
+    return frame;
+  };
+  const touchMove = (event: GestureResponderEvent) => {
+    if (phase() !== 'open') return;
+    if (pinch && event.touches.length >= 2) {
+      const next = pair(event.touches);
+      writeTransform(pinchImageViewer(pinch.transform, pinch.midpoint, next.midpoint,
+        pinch.transform.scale * next.distance / pinch.distance, center(), geometry()));
+    } else if (gesture) {
+      const touch = event.touches.find(touch => touch.identifier === gesture?.id);
+      if (!touch) return;
+      const point = sample(touch);
+      gesture.samples.push(point);
+      while (gesture.samples.length > 2 && point.time - gesture.samples[0].time > IMAGE_VIEWER_VELOCITY_WINDOW_MS) gesture.samples.shift();
+      if (gesture.moved || gesture.suppressTap || Math.hypot(point.x - gesture.start.x, point.y - gesture.start.y) > IMAGE_VIEWER_TAP_MOVE_THRESHOLD) dragTo(point);
+    }
+  };
+  const touchEnd = (event: GestureResponderEvent, cancelled = false) => {
+    if (phase() !== 'open') return;
+    if (cancelled) { gesture = null; pinch = null; lastTap = null; suppressPress = true; settleDrag(); return; }
+    if (pinch && event.touches.length === 1) startDrag(event.touches[0], true);
+    if (event.touches.length < 2) pinch = null;
+    if (!gesture) return;
+    const touch = event.changedTouches.find(touch => touch.identifier === gesture?.id);
+    if (!touch) return;
+    const point = sample(touch);
+    if (!gesture.moved && !gesture.suppressTap && Math.hypot(point.x - gesture.start.x, point.y - gesture.start.y) <= IMAGE_VIEWER_TAP_MOVE_THRESHOLD) {
+      gesture = null;
+      return;
+    }
+    const frame = dragTo(point);
+    const finished = gesture;
+    gesture = null;
+    lastTap = null;
+    if (!frame) return;
+    const action = resolveImageViewerDragRelease(frame, estimateImageViewerVelocity([...finished.samples, point]), viewport());
+    if (action === 'close') requestClose('dismiss');
+    else settleDrag(action === 'next' ? 1 : action === 'previous' ? -1 : 0);
   };
 
   effect(() => {
@@ -401,7 +528,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     const length = props.items.length;
     untracked(() => {
       if (phase() === 'closed' || requested === undefined) return;
-      selectIndex(nativeImagePreviewClampIndex(requested, length), true);
+      selectIndex(nativeImagePreviewClampIndex(requested, length));
     });
   });
 
@@ -426,7 +553,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
         closeImmediately(true);
         return;
       }
-      selectIndex(nativeImagePreviewClampIndex(index(), length), true);
+      selectIndex(nativeImagePreviewClampIndex(index(), length));
     });
   });
 
@@ -444,15 +571,6 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     settleWhenGone();
   }
 
-  /** The image's own scroll view owns the downward pull, so release can dismiss before it springs back. */
-  const settleDismiss = () => {
-    if (phase() !== 'open' || zoomed()) return;
-    void pull.getValue().then(value => {
-      if (phase() !== 'open' || zoomed()) return;
-      if (nativeImagePreviewShouldDismiss(Math.max(0, value), pageHeight())) requestClose('dismiss');
-    }).catch(() => {});
-  };
-
   const insets = () => safeArea();
   return <Dialog
     testID={props.testID ?? 'image-preview'}
@@ -465,7 +583,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     onCancel={() => requestClose('return')}
     onClose={() => settleDismissal()}
     class="flex-1">
-    <View ref={ref => { dialogContent = ref; }} style={{ flex: 1, backgroundColor: BLACK }}
+    <View ref={ref => { dialogContent = ref; }} style={{ flex: 1 }}
       onLayout={event => {
         const width = event.bounds.size.width, height = event.bounds.size.height;
         if (width > 0 && height > 0 && (width !== viewport().width || height !== viewport().height)) {
@@ -473,61 +591,45 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
         }
       }}>
       <View class="absolute inset-0" style={{ backgroundColor: BLACK, opacity: backdropOpacity() }} />
-      <Scroll
+      <View
         testID="image-preview-pager"
-        ref={ref => { pagerRef = ref; }}
-        horizontal
-        pagingEnabled
-        scrollbar={false}
-        bounces={props.items.length > 1}
-        scrollEventThrottle={50}
-        style={{ flex: 1 }}
-        onScroll={event => {
-          if (phase() !== 'open') return;
-          selectIndex(nativeImagePreviewPageIndex(event.offset.x, pageWidth(), props.items.length));
-        }}>
-        <View style={{ width: pageWidth() * Math.max(1, props.items.length), height: pageHeight(), flexDirection: 'row' }}>
-          <Each of={props.items}>{(item, position) => {
-            const at = (): number => position();
-            return <View style={{ width: pageWidth(), height: pageHeight(), scale: dismissScale(), overflow: 'hidden' }}>
-              <Scroll
-                ref={ref => { zoomRefs[at()] = ref; }}
-                class="flex-1"
-                style={{ flex: 1 }}
-                scrollbar={false}
-                bounces
-                pullValue={pull}
-                minimumZoomScale={1}
-                maximumZoomScale={NATIVE_IMAGE_PREVIEW_MAX_SCALE}
-                scrollEventThrottle={50}
-                onScroll={event => { if (at() === index()) scale.set(event.zoomScale); }}
-                onScrollDragStart={() => pull.set(0)}
-                onScrollDragEnd={() => { if (at() === index()) settleDismiss(); }}>
-                <View style={{ width: pageWidth(), height: pageHeight(), alignItems: 'center', justifyContent: 'center' }}>
+        class="flex-1 overflow-hidden"
+        onPress={event => { if (phase() === 'open' && !suppressPress) tapImage({ ...event.position, time: Date.now() }); }}
+        onStartShouldSetResponder={() => phase() === 'open'} onResponderGrant={() => true}
+        onResponderTerminationRequest={() => false}
+        onTouchStart={touchStart} onTouchMove={touchMove} onTouchEnd={touchEnd}
+        onTouchCancel={event => touchEnd(event, true)} onResponderTerminate={event => touchEnd(event, true)}>
+        <View class="absolute inset-0" style={{ pointerEvents: 'box-none', translate: [dismissX, dismissY], scale: dismissScale() }}>
+          <View class="absolute inset-0" style={{ pointerEvents: 'box-none', translate: [trackX, 0] }}>
+          <Each of={visiblePages()} key={at => at}>{position => {
+            const at = position;
+            const item = () => itemAt(at())!;
+            return <View style={{ position: 'absolute', left: pageSide(at()) * (pageWidth() + PAGE_GAP), width: pageWidth(), height: pageHeight(), alignItems: 'center', justifyContent: 'center' }}>
+              <View style={{ width: frameOf(item()).size.width, height: frameOf(item()).size.height,
+                translate: at() === index() ? [imageX, imageY] : [0, 0], scale: at() === index() ? imageScale : 1 }}>
                 <View
                   testID={at() === index() ? 'image-preview-image' : undefined}
                   accessibilityLabel={at() === index() ? (item().label || t('filesView.editor.imageAltFallback')) : undefined}
                   role="image"
-                  onPress={event => { if (at() === index()) pressImage(event, at()); }}
                   style={{
-                    width: frameOf(item()).size.width,
-                    height: frameOf(item()).size.height,
+                    width: '100%', height: '100%',
                     translate: at() === index() ? [entryX(), entryY()] : [0, 0],
                     scale: at() === index() ? entryScale() : 1,
                   }}>
                   <PageBody
                     item={item()}
+                    fullscreen={at() === index()}
                     source={sourceOf(item())}
                     failed={!!failed()[sourceOf(item())]}
                     onLoad={size => loaded.set({ ...loaded(), [sourceOf(item())]: size })}
                     onError={() => failed.set({ ...failed(), [sourceOf(item())]: true })} />
                 </View>
-                </View>
-              </Scroll>
+              </View>
             </View>;
           }}</Each>
+          </View>
         </View>
-      </Scroll>
+      </View>
       <View class="absolute inset-0" style={{ pointerEvents: 'box-none', opacity: backdropOpacity() }}>
         <Button
           testID="image-preview-close"
@@ -560,28 +662,22 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
 
 function PageBody(props: {
   item: NativeImagePreviewItem;
+  fullscreen: boolean;
   source: string;
   failed: boolean;
   onLoad: (size: NativeImagePreviewSize) => void;
   onError: () => void;
 }) {
-  if (props.item.renderImage) {
-    return <View style={{ width: '100%', height: '100%' }}>{props.item.renderImage(true)}</View>;
-  }
-  if (!props.source || props.failed) {
-    return <View class="flex-1 items-center justify-center gap-2">
+  return <If when={props.item.renderImage} else={<If when={!!props.source && !props.failed} else={
+    <View class="flex-1 items-center justify-center gap-2">
       <Icon name="file-image" size={28} color={WHITE} />
       <Text style={{ color: WHITE, fontSize: 13 }}>{t('chat.fileAttachment.image.loadFailed')}</Text>
-    </View>;
-  }
-  return <Image
-    src={props.source}
-    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-    fadeDuration={0}
-    onLoad={event => {
-      if (event.size.width > 0 && event.size.height > 0) props.onLoad({ width: event.size.width, height: event.size.height });
-    }}
-    onError={props.onError} />;
+    </View>}>
+    <Image src={props.source} style={{ width: '100%', height: '100%', objectFit: 'contain' }} fadeDuration={0}
+      onLoad={event => {
+        if (event.size.width > 0 && event.size.height > 0) props.onLoad({ width: event.size.width, height: event.size.height });
+      }} onError={props.onError} />
+  </If>}>{render => <View style={{ width: '100%', height: '100%' }}>{render()(props.fullscreen)}</View>}</If>;
 }
 
 /**
@@ -596,6 +692,8 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const origin = signal<NativeImagePreviewRect | null>(null);
   const failed = signal(false);
   const loadedSize = signal<NativeImagePreviewSize | null>(null);
+  const gallerySources = signal<readonly GallerySource[]>([]);
+  const galleryStart = signal(0);
   let closeNotified = false;
   let closeWaiters: (() => void)[] = [];
   /** Invalidates a measurement that has not yet mounted the viewer. */
@@ -625,10 +723,11 @@ export function NativeContentImage(props: NativeContentImageProps) {
     renderImage: props.renderImage,
   });
   const previewItems = (): readonly NativeImagePreviewItem[] => (
-    props.gallery && props.gallery.length > 0 ? props.gallery : [ownItem()]
+    gallerySources().length ? gallerySources().map(source => source.item())
+      : props.gallery && props.gallery.length > 0 ? props.gallery : [ownItem()]
   );
   const previewIndex = (): number => (
-    props.gallery && props.gallery.length > 0
+    gallerySources().length ? galleryStart() : props.gallery && props.gallery.length > 0
       ? nativeImagePreviewClampIndex(props.galleryIndex ?? 0, props.gallery.length)
       : 0
   );
@@ -637,9 +736,8 @@ export function NativeContentImage(props: NativeContentImageProps) {
    * the old surface; a late width/height for the same source does not.
    */
   const sourceIdentity = (): string => {
-    const index = previewIndex();
-    const item = previewItems()[index];
-    return [props.identity ?? '', String(index), item?.src ?? '', item?.fullSrc ?? ''].join('\n');
+    const item = props.gallery?.[props.galleryIndex ?? 0];
+    return [props.identity ?? '', props.galleryIndex ?? 0, item?.src ?? props.src, item?.fullSrc ?? props.fullSrc ?? ''].join('\n');
   };
 
   /**
@@ -647,6 +745,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
    * the cropped frame itself (compact cover). Unknown dimensions return null, a fade.
    */
   const measure = async (): Promise<NativeImagePreviewRect | null> => {
+    if (!stillActive() || !renderable()) return null;
     const node = root;
     if (!node) return null;
     const measured = await node.measure();
@@ -659,12 +758,31 @@ export function NativeContentImage(props: NativeContentImageProps) {
     }, intrinsicSize(), compact() ? 'cover' : 'contain', props.thumbnailPosition);
   };
 
+  const gallerySource: GallerySource = {
+    get order() { return props.galleryOrder ?? 0; },
+    eligible: () => props.galleryEligible ?? renderable(), item: ownItem, measure,
+  };
+  effect(() => {
+    const gallery = props.messageGallery;
+    gallery?.add(gallerySource);
+    cleanup(() => { gallery?.delete(gallerySource); });
+  });
+  const measurePage = (at: number) => {
+    const sources = gallerySources();
+    if (sources.length) return sources[at]?.measure() ?? Promise.resolve(null);
+    return at === previewIndex() ? measure() : Promise.resolve(null);
+  };
+
   const openViewer = () => {
     const token = ++openToken;
     void (async () => {
       if (!renderable() || !stillActive()) return;
       const frame = await measure();
       if (!alive || token !== openToken || !stillActive()) return;
+      const sources = props.messageGallery
+        ? [...props.messageGallery].filter(source => source.eligible()).sort((a, b) => a.order - b.order) : [];
+      gallerySources.set(sources.includes(gallerySource) ? sources : []);
+      galleryStart.set(Math.max(0, sources.indexOf(gallerySource)));
       origin.set(frame);
       closeNotified = false;
       closeRequested.set(false);
@@ -752,7 +870,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
         }}
         onError={() => failed.set(true)} />
     </If>
-    <If when={!props.renderImage && (!props.src || failed())}>
+    <If when={!props.renderImage && (failed() || (!props.src && !props.hidePendingIcon))}>
       <View class="flex-1 items-center justify-center">
         <Icon name="file-image" size={compact() ? 20 : 28} />
       </View>
@@ -763,7 +881,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
         items={previewItems()}
         index={previewIndex()}
         sourceFrame={origin()}
-        measureSource={measure}
+        measureSource={measurePage}
         active={props.active !== false}
         current={props.current}
         identity={sourceIdentity()}

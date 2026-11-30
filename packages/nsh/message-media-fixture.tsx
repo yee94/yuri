@@ -13,14 +13,28 @@ const message = (slim: boolean) => messageFrom({ id: 'media-user', type: 'user',
   { id: 'note', type: 'file', filename: 'notes.txt', mime: 'text/plain', url: 'file:///work/notes.txt' },
   { id: 'sample', type: 'file', filename: 'sample.png', mime: 'image/png', url: pixel },
 ] })!;
+const remoteTarget = { kind: 'session' as const, id: 's', title: '', directory: '/work', remote: { hubId: 'hub', hostId: 'peer', instanceId: 'remote-instance' } };
+const remoteUser = messageFrom({ id: 'remote-user', type: 'user', content: [
+  { id: 'text', type: 'text', text: '[skill:review] [Remote path](file:///work/private.txt)\n\n![remote-markdown-file](file:///work/my%20image.png)\n\n<img src="file:///work/private.png">' },
+  { id: 'file', type: 'file', filename: 'remote-attachment.png', mime: 'image/png', url: '/api/fs/serve/work/my%20image.png' },
+  { id: 'embedded', type: 'file', filename: 'remote-embedded.png', mime: 'image/png', url: pixel },
+  { id: 'card', type: 'card', cardType: 'session', sessionID: 'child', title: 'Remote card' },
+] })!;
+const remoteTask = messageFrom({ id: 'remote-task', type: 'assistant', finish: 'stop', content: [
+  { id: 'task', type: 'tool', name: 'task', state: { status: 'completed', metadata: { sessionId: 'child' }, output: 'Remote task output\n\n![remote-task-file](/work/my%20image.png)' } },
+] })!;
 /** Production message/attachment/preview components with synthetic exact-fill and Host responses. */
 function Fixture() {
   const source = signal(message(true)), active = signal(true), opened = signal(''), revision = signal(0), reads = signal(0);
-  const contact = signal(false);
+  const contact = signal(false), remote = signal(false), tool = signal(false), remoteCalls = signal(0);
   const fileReads = signal(0);
   const originalCall = host.call, originalAvailable = host.available;
   host.available = () => true;
   host.call = async function <T>(name: string, data?: unknown, options?: { timeout?: number }): Promise<T> {
+    if (remote() && (name.startsWith('resources.') || name.startsWith('runtime.'))) {
+      remoteCalls.set(remoteCalls() + 1);
+      throw new Error('Unexpected local bridge call from remote media');
+    }
     if (name === 'resources.read') {
       const request = data as { path?: string; expectedHost?: { lease: string } };
       if (request.path !== '/work/my image.png' || request.expectedHost?.lease !== 'renewed-authority') throw new Error('Unexpected fixture read');
@@ -36,6 +50,7 @@ function Fixture() {
     { type: 'text', text: '![Preview](/work/my%20image.png)' },
     { type: 'text', text: '```mermaid\nflowchart LR\nA[开始] --> B[结束]\n```' },
     { type: 'text', text: '```mermaid\ninvalid diagram\n```' },
+    { type: 'text', text: `![Second preview](${pixel})` },
   ] })!;
   const imagesOnly = messageFrom({ id: 'media-images', type: 'user', content: Array.from({ length: 4 }, (_, index) => ({
     id: `image-${index}`, type: 'file', filename: `image-${index}.png`, mime: 'image/png', url: pixel,
@@ -44,10 +59,12 @@ function Fixture() {
   const materializer = createActivityMaterializer({ current: active, message: () => source(), changed: () => revision.set(revision() + 1),
     read: async () => { reads.set(reads() + 1); return message(false); }, apply: (full, expected) => { if (source() !== expected) return false; source.set(full); return true; } });
   const rows = computed(() => nativeBodyRows([source()]));
+  const remoteRow = computed(() => nativeBodyRows(tool() ? [remoteUser, remoteTask] : [remoteUser]).at(-1)!);
   return <View class="flex-1 bg-background p-4" style={{ paddingTop: 64 }}>
     <Button testID="media-dark" onPress={() => setColorScheme('dark')}><Text class="text-foreground">Dark</Text></Button>
     <Button testID="media-contact" onPress={() => { setColorScheme('dark'); contact.set(true); }}><Text class="text-foreground">Contact</Text></Button>
-    <If when={contact()} else={<>
+    <Button testID="media-remote" onPress={() => { app.runtimeScope.set({ hostID: 'synthetic-media', lease: 'renewed-authority' }); remote.set(true); }}><Text>Remote</Text></Button>
+    <If when={remote()} else={<If when={contact()} else={<>
       <Each of={rows()}>{row => <NativeTranscriptBody row={row()} target={{ kind: 'session', id: 's', title: '', directory: '/work' }} current={active} renderCard={() => null}
         onOpenSkill={name => opened.set(name)} onOpenAttachment={file => opened.set(String(file.filename))}
         activityMaterialization={{ request: materializer.request, state: ids => { revision(); return materializer.state(ids); } }} />}</Each>
@@ -58,6 +75,13 @@ function Fixture() {
     </>}>
       <Text class="text-foreground">{`file-reads:${fileReads()}`}</Text>
       <NativeTranscriptBody row={contactRow} target={bot} current={active} renderCard={() => null} />
+    </If>}>
+      <Text>{`remote-calls:${remoteCalls()}`}</Text><Text>{`opened:${opened()}`}</Text>
+      <Button testID="media-remote-tool" onPress={() => tool.set(true)}><Text>Remote tool</Text></Button>
+      <NativeTranscriptBody row={remoteRow()} target={remoteTarget} current={active} activityChoice
+        renderCard={() => <Text>Local card mounted</Text>} onOpenLink={() => opened.set('link')} onOpenSkill={() => opened.set('skill')}
+        onOpenAttachment={() => opened.set('attachment')} onOpenChat={() => opened.set('child')}
+        onOpenFile={() => opened.set('file')} childExecuting={() => { throw new Error('Unexpected local child lookup'); }} />
     </If>
   </View>;
 }

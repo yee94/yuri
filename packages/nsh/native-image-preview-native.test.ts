@@ -31,23 +31,38 @@ test('the fixed thumbnail opens the caller\u2019s slot, double tap toggles zoom 
     // The lease identity (`resource:...`) is never handed to a real Image: only the slot draws.
     'expect(app.texts().join("\\n")).not.toContain("Could not load image.");',
     'expect(app.requests()).toEqual([]);',
-    // A double press within the platform click window zooms around the tapped point.
-    'await app.press("id:image-preview-image");',
-    'await app.press("id:image-preview-image");',
-    'expect(app.texts()).toContain("200%");',
+    // Two presses within the shared tap window zoom around the tapped point.
+    'await Promise.all([app.press("id:image-preview-image"), app.press("id:image-preview-image")]);',
+    'await app.waitFor("text:200%");',
+    'await app.wait(250);',
+    'await app.dragAndHold("id:image-preview-pager", { y: 60 });',
+    'await app.drop();',
+    'await app.wait(450);',
+    'expect(app.shows("id:image-preview-close")).toBe(true);',
     // A fresh double press, once the previous click chain is over, returns to the resting scale.
     'await app.wait(600);',
-    'await app.press("id:image-preview-image");',
-    'await app.press("id:image-preview-image");',
+    'await Promise.all([app.press("id:image-preview-image"), app.press("id:image-preview-image")]);',
     'await app.wait(400);',
     'expect(app.texts()).toContain("100%");',
     'await app.press("id:image-preview-zoom-reset");',
     'await app.wait(300);',
     'expect(app.texts()).toContain("100%");',
-    // The horizontal pager owns gallery swipes.
+    // The same touch surface pages horizontally.
     'await app.drag("id:image-preview-pager", { x: -240, y: 0 });',
     'await app.wait(400);',
     'expect(app.texts()).toContain("2 / 2");',
+    'await app.drag("id:image-preview-pager", { x: 240, y: 0 });',
+    'await app.waitFor("text:1 / 2");',
+    'await app.drag("id:image-preview-pager", { x: 240, y: 0 });',
+    'await app.waitFor("text:2 / 2");',
+    'await app.drag("id:image-preview-pager", { x: -240, y: 0 });',
+    'await app.waitFor("text:1 / 2");',
+    'await Promise.all([app.press("id:image-preview-image"), app.press("id:image-preview-image")]);',
+    'await app.waitFor("text:200%");',
+    'await app.drag("id:image-preview-pager", { y: 235 });',
+    'await app.waitFor("id:image-preview-close", { state: "gone" });',
+    'await app.press("id:fixture-thumb");',
+    'await app.waitFor("id:image-preview-close");',
     'await app.press("id:image-preview-close");',
     'await app.waitFor("id:image-preview-image", { state: "gone" });',
     'expect(app.texts()).toContain("card:closed");',
@@ -152,16 +167,13 @@ test('a replaced source closes the old viewer at once and never returns to the n
 }, 120_000);
 
 /**
- * UIKit-only: the overscroll pull that dismisses is a real scroll view behavior. Headless
- * `app.drag` does not produce `pullValue` at all (verified: a plain zoomable Scroll reports
- * pull 0), so this case runs only with an explicit simulator request.
+ * Run the same drag through the simulator host's real touch delivery and dialog dismissal.
  */
 test.skipIf(process.env.NSH_IMAGE_PREVIEW_IOS !== '1')('UIKit: pull down on the image dismisses, paging and a tap still work', () => {
   run([
     'await app.waitFor("id:fixture-thumb");',
     'await app.press("id:fixture-thumb");',
     'await app.waitFor("id:image-preview-image");',
-    // 260pt of finger travel is about 118pt of rubber-banded pull: past the 64pt threshold.
     'await app.drag("id:image-preview-image", { x: 0, y: 260 });',
     'await app.wait(700);',
     'expect(app.texts()).toContain("card:closed");',

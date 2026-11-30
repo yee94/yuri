@@ -28,6 +28,9 @@ it('renders slim attachments and Bot Markdown media through the production messa
       'await app.waitFor("text:opened:notes.txt");',
       'await app.press(firstImage);',
       'await app.waitFor("id:image-preview-close");',
+      'expect(app.texts()).toContain("1 / 2");',
+      'await app.drag("id:image-preview-pager", { x: -190 });',
+      'await app.waitFor("text:2 / 2");',
       ...screenshot('fullscreen'),
       'await app.press("id:image-preview-close");',
       'await app.waitUntil(() => !app.shows("id:image-preview-close"));',
@@ -35,6 +38,7 @@ it('renders slim attachments and Bot Markdown media through the production messa
       'await app.waitFor("text:authority:renewed-authority");',
       'await app.press(secondImage);',
       'await app.waitFor("id:image-preview-close");',
+      'expect(app.texts()).toContain("2 / 2");',
       'await app.press("id:image-preview-close");',
       'await app.waitUntil(() => !app.shows("id:image-preview-close"));',
       'expect(app.texts()).toContain("reads:1");',
@@ -49,6 +53,13 @@ it('renders slim attachments and Bot Markdown media through the production messa
       'await app.waitFor("id:message-mermaid");',
       'await app.waitFor("text:invalid diagram");',
       ...screenshot('contact'),
+      'await app.press("id:attachment-image >> nth=0");',
+      'await app.waitFor("text:1 / 2");',
+      'await app.waitFor("id:raster-preview-thumbnail");',
+      'await app.drag("id:image-preview-pager", { x: -190 });',
+      'await app.waitFor("text:2 / 2");',
+      'await app.press("id:image-preview-close");',
+      'await app.waitFor("id:image-preview-close", { state: "gone" });',
       'await app.press("id:message-mermaid");',
       'await app.waitFor("id:image-preview-close");',
       ...screenshot('mermaid'),
@@ -57,3 +68,28 @@ it('renders slim attachments and Bot Markdown media through the production messa
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 120_000);
+
+it('renders remote body and task media with a live synthetic Hub scope and zero local bridge calls', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx'], {
+    cwd: directory, encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.press("id:media-remote");',
+      'await app.waitFor("text:remote-markdown-file");',
+      'await app.waitFor("text:remote-attachment.png");',
+      'expect(app.shows("id:attachment-image")).toBe(true);',
+      'expect(app.shows("text:Local card mounted")).toBe(false);',
+      'await app.press("id:message-reference-skill");',
+      'expect(app.texts()).toContain("opened:");',
+      'await app.press("id:media-remote-tool");',
+      'await app.waitFor("id:tool-session-child");',
+      'await app.press("id:tool-session-child");',
+      'await app.waitFor("text:Remote task output");',
+      'await app.waitFor("text:remote-task-file");',
+      'expect(app.texts()).toContain("opened:");',
+      'expect(app.texts()).toContain("remote-calls:0");',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);

@@ -1,6 +1,7 @@
-import { colorScheme, computed, Text, View } from 'nsh';
-import { TextView, type MarkdownExtension, type TextViewProps } from 'nsh/base';
+import { cleanup, colorScheme, computed, effect, Text, View, type ViewRef } from 'nsh';
+import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
+import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
 import type { MessageReferenceDecoration, MessageReferenceDetectContext } from '../ui/src/lib/messages/references/types';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
@@ -8,6 +9,10 @@ import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { referenceChipColors } from './composer-inline-chips';
 import { decorateNativeMessageDocument, nativeReferenceLabel, nativeReferenceNode } from './message-references';
 import { NativeMessageMermaid } from './message-mermaid';
+import { t } from './i18n';
+import { indexSpeechDocument, speechAnchor } from './speech-document';
+import type { SpeechPassage } from './speech-core';
+import type { createNativeSpeechFollow, NativeSpeech } from './speech';
 
 const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'mermaid' };
 const mermaidExtensions = [mermaidExtension];
@@ -30,7 +35,12 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
 }
 
 /** Keeps the cheap native Markdown path when there are no reference decorations. */
-export function NativeMessageText(props: TextViewProps & { referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void; current?: () => boolean }) {
+export function NativeMessageText(props: TextViewProps & { referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void; current?: () => boolean;
+  speech?: NativeSpeech; speechMessageID?: string; speechFollow?: ReturnType<typeof createNativeSpeechFollow>;
+  onQuoteSelection?: (source: TextViewRef, text: string) => void;
+}) {
+  let selectionView: TextViewRef | undefined;
+  cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
   const options = () => ({ math: true, ...props.options });
   const extensions = computed(() => props.extensions ? [...props.extensions, mermaidExtension] : mermaidExtensions);
   const document = computed(() => {
@@ -38,12 +48,40 @@ export function NativeMessageText(props: TextViewProps & { referenceContext?: Me
     if (!props.referenceContext || !buildMessageReferenceParts(source, props.referenceContext)) return undefined;
     return decorateNativeMessageDocument(TextView.parse(source, options(), extensions()), props.referenceContext);
   });
-  return <TextView {...props} options={options()} class={props.class} style={props.style} styles={props.styles} classes={props.classes}
+  const tracking = computed(() => props.speechMessageID !== undefined && props.speech?.target() === props.speechMessageID);
+  const indexed = computed(() => {
+    if (!tracking() || !props.markdown) return;
+    return indexSpeechDocument(document() ?? TextView.parse(props.markdown, options(), extensions()), props.markdown);
+  });
+  const passage = () => tracking() ? props.speech?.passage() : null;
+  const marked = computed(() => { const value = passage(); return value ? indexed()?.(value) : undefined; });
+  return <TextView {...props} options={options()} class={props.class} style={props.style}
+    ref={props.onQuoteSelection ? view => { selectionView = view; } : props.ref}
+    onSelectionChange={props.onQuoteSelection ? event => { if (selectionView) props.onQuoteSelection?.(selectionView, event.text); } : props.onSelectionChange}
+    styles={props.styles} classes={marked() ? { ...props.classes, highlight: `${props.classes?.highlight ?? ''} bg-voice-active-fill/35` } : props.classes}
     renderImage={props.renderImage} selectable={props.selectable} links={props.links} extensions={extensions()}
-    markdown={document() ? undefined : props.markdown} document={document() ?? props.document}
+    markdown={marked() || document() ? undefined : props.markdown} document={marked() ?? document() ?? props.document}
     renderCustom={node => {
+      if (node.name === speechAnchor) return <SpeechAnchor passage={passage()} follow={props.speechFollow} />;
       if (node.name === nativeReferenceNode) return <NativeMessageReference decoration={node.data as MessageReferenceDecoration} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} />;
       if (node.name === mermaidExtension.name) return <NativeMessageMermaid source={node.text ?? ''} meta={node.attributes?.meta} current={props.current} styles={props.styles} />;
       return props.renderCustom?.(node);
     }} />;
+}
+
+export function NativeConversationMessageText(props: Parameters<typeof NativeMessageText>[0]) {
+  const quoted = computed(() => splitQuotedConversationMessage(props.markdown ?? ''));
+  return <If when={quoted()} else={<NativeMessageText {...props} />}>{value => <View onLayout={props.onLayout}>
+    <View class="mb-2 gap-1" accessibilityLabel={t('chat.message.conversationQuotesLabel')}>
+      <Each of={value().quotes}>{quote => <View class="border-l-2 border-border pl-3"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{quote()}</Text></View>}</Each>
+    </View>
+    <If when={!!value().body.trim()}><NativeMessageText {...props} markdown={value().body} onLayout={undefined} /></If>
+  </View>}</If>;
+}
+
+function SpeechAnchor(props: { passage?: SpeechPassage | null; follow?: ReturnType<typeof createNativeSpeechFollow> }) {
+  let view: ViewRef | null = null;
+  const register = () => { const value = props.passage; if (view && value) props.follow?.anchor(view, value); };
+  effect(register);
+  return <View accessible={false} style={{ width: 0, height: 0, pointerEvents: 'none' }} ref={value => { view = value; register(); }} />;
 }

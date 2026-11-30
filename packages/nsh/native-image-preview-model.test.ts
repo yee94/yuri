@@ -1,16 +1,9 @@
 import { expect, test } from 'vitest';
 import {
-  NATIVE_IMAGE_PREVIEW_DISMISS_PULL,
-  NATIVE_IMAGE_PREVIEW_MAX_SCALE,
   nativeImagePreviewClampIndex,
   nativeImagePreviewCloseAnimation,
-  nativeImagePreviewDismissPull,
-  nativeImagePreviewDismissStyle,
-  nativeImagePreviewDoubleTapScale,
   nativeImagePreviewFitFrame,
   nativeImagePreviewFitSize,
-  nativeImagePreviewPageIndex,
-  nativeImagePreviewShouldDismiss,
   nativeImagePreviewSourceRect,
   nativeImagePreviewTransition,
 } from './native-image-preview-model';
@@ -51,42 +44,12 @@ test('the source transition covers the thumbnail frame and maps back to the full
   expect(nativeImagePreviewTransition({ width: 400, height: 300 }, viewport, { x: Number.NaN, y: 0, width: 10, height: 10 })).toBeNull();
 });
 
-test('pull-to-dismiss follows the finger, clamps its visuals and dismisses at the calibrated pull', () => {
-  expect(nativeImagePreviewDismissStyle(0, 844)).toEqual({ scale: 1, opacity: 1 });
-  const atLimit = nativeImagePreviewDismissStyle(NATIVE_IMAGE_PREVIEW_DISMISS_PULL, 844);
-  expect(atLimit.scale).toBeCloseTo(0.75);
-  expect(atLimit.opacity).toBeCloseTo(0.15);
-  expect(nativeImagePreviewDismissStyle(1000, 844)).toEqual(atLimit);
-  expect(nativeImagePreviewDismissStyle(100, 844).scale).toBeLessThan(1);
-
-  expect(nativeImagePreviewDismissPull(844)).toBe(NATIVE_IMAGE_PREVIEW_DISMISS_PULL);
-  expect(nativeImagePreviewDismissPull(500)).toBeCloseTo(45);
-  expect(nativeImagePreviewShouldDismiss(63, 844)).toBe(false);
-  expect(nativeImagePreviewShouldDismiss(64, 844)).toBe(true);
-  expect(nativeImagePreviewShouldDismiss(0, 844)).toBe(false);
-  expect(nativeImagePreviewShouldDismiss(Number.NaN, 844)).toBe(false);
-});
-
-test('double tap zooms in past the resting scale and returns to it, bounded by the viewer maximum', () => {
-  expect(nativeImagePreviewDoubleTapScale(1)).toBe(2);
-  expect(nativeImagePreviewDoubleTapScale(1.01)).toBe(2);
-  expect(nativeImagePreviewDoubleTapScale(2)).toBe(1);
-  expect(NATIVE_IMAGE_PREVIEW_MAX_SCALE).toBe(5);
-});
-
-test('the gallery index and paging offset never leave the real items', () => {
+test('the requested gallery index never leaves the real items', () => {
   expect(nativeImagePreviewClampIndex(5, 3)).toBe(2);
   expect(nativeImagePreviewClampIndex(-1, 3)).toBe(0);
   expect(nativeImagePreviewClampIndex(1.6, 3)).toBe(2);
   expect(nativeImagePreviewClampIndex(2, 0)).toBe(0);
   expect(nativeImagePreviewClampIndex(Number.NaN, 3)).toBe(0);
-
-  expect(nativeImagePreviewPageIndex(0, 390, 3)).toBe(0);
-  expect(nativeImagePreviewPageIndex(400, 390, 3)).toBe(1);
-  expect(nativeImagePreviewPageIndex(780, 390, 3)).toBe(2);
-  expect(nativeImagePreviewPageIndex(900, 390, 3)).toBe(2);
-  expect(nativeImagePreviewPageIndex(-20, 390, 3)).toBe(0);
-  expect(nativeImagePreviewPageIndex(100, 0, 3)).toBe(0);
 });
 
 test('only a live source frame with motion allowed animates the return', () => {

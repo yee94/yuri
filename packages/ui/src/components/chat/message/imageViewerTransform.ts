@@ -1,4 +1,4 @@
-import { DOUBLE_TAP_DISTANCE_PX, DOUBLE_TAP_MS, isDoubleTap } from '@/lib/touch-gestures/tap';
+import { DOUBLE_TAP_DISTANCE_PX, DOUBLE_TAP_MS, isDoubleTap } from '../../../lib/touch-gestures/tap';
 
 export type ImageViewerPoint = {
   x: number;

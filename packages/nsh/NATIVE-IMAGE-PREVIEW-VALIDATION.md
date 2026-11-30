@@ -35,8 +35,9 @@ NativeContentImage({
   `renderImage(true) => <ResourceRasterImage …/>` / `<ResourceSVGImage …/>` for the original
   lease while `src` stays an opaque `resource:<lease>` identity that must not be fetched.
 - **Loading/failure.** `src === ''` (lease still loading) and `renderImage === undefined` render
-  the neutral placeholder and keep the card disabled. Retry/loading copy stays with the caller's
-  owner; the card never retries a read.
+  the neutral frame and keep the card disabled. Transcript images skip the pending glyph. For
+  leased raster images the fullscreen view keeps the verified thumbnail visible until the
+  original reports successful decode. Retry/loading copy stays with the caller's owner.
 - **Source identity.** The card snapshots `identity` + gallery index + the item's `src`/`fullSrc`.
   A different snapshot while the viewer is open (a reused `List` cell, a replaced file, the
   owner's `src=''` → next-lease sequence) closes the old viewer immediately: no return animation,
@@ -78,31 +79,21 @@ NativeImagePreview({
 - **Opening.** The fitted image frame is interpolated from the measured thumbnail rect (cover
   scale + center delta) to the fit, with the backdrop fading in (`260ms`, cubic-out). No live
   source frame → fade in (`160ms`). `reduceMotion()` jumps to the end.
-- **Zoom/pan.** Each page is a native zoomable `Scroll` (`minimumZoomScale 1`,
-  `maximumZoomScale 5`, `centerContent`). Pinch and two-axis panning are the platform's; JS only
-  records `zoomScale` for the percentage label and the zoomed fence.
-- **Double tap.** `PressEvent.clickCount >= 2` calls `ScrollRef.zoomTo({ scale, x, y })` at the
-  pressed content point, or resets to 1 when already zoomed. The single-tap close waits
-  `500ms` (`NATIVE_IMAGE_PREVIEW_TAP_DELAY_MS`) because NSH's own click window (documented for
-  `app.press` and the phone surfaces) is 500ms; closing sooner would beat a real second tap. The
-  Web viewer waits Safari's 280ms because it pairs taps itself.
-- **Pull to dismiss.** The image's own scroll view owns the downward pull (`pullValue`), so it
-  works where the finger is. The page scales to 75% and the backdrop/controls fade to 15% as the
-  pull reaches the threshold; a release past the threshold closes with a fade, otherwise the
-  native bounce returns it. While zoomed, the scroll pans instead and the close fence ignores the
-  pull; the shrink/fade is not applied.
-  Threshold calibration: NSH reports the rubber-banded overscroll, measured on the iPhone 17 Pro
-  Max simulator as `drag 120 → pull 56.7`, `180 → 84.7`, `220 → 102.3`, `300 → 135.7` (~46% of
-  finger travel). `NATIVE_IMAGE_PREVIEW_DISMISS_PULL = 64` therefore matches the Web viewer's
-  140pt release threshold; small viewports use `min(64, height × 0.09)`.
+- **Zoom and pan.** The native touch surface uses WebView's `imageViewerTransform.ts` for
+  pinch, double-tap around the touch point, and two-axis pan bounded by the actual fitted bitmap.
+  Double-tap toggles between fitted and 2× within the shared 280ms tap window. Pinch is capped at 5×.
+- **Pull to dismiss.** A drag pans the zoomed bitmap to its edge first. Further downward movement
+  shrinks and translates the picture and fades the backdrop. The shared WebView distance and
+  velocity thresholds decide whether release returns to the prior position or closes to the thumbnail.
 - **Return.** The close re-measures the same visible-rect source through `measureSource`; the
   image animates back to that picture area and the viewer hides (`240ms`). A `null` frame (row
   unmounted, recycled, gallery replaced, unknown aspect) or reduced motion uses the `160ms`
   fade. Source measurement and every animation completion are guarded by an epoch, so a late
   measure or animation from a previous generation never hides a newer viewer.
-- **Multi-image.** A horizontal paging `Scroll` owns gallery swipes; `onScroll` derives the page,
-  resets that page's zoom, and publishes `onIndexChange`. Paging is not virtualized: every item is
-  mounted, which matches the current gallery sizes and keeps a page's zoom while off-screen.
+- **Multi-image.** The same touch surface transfers horizontal edge overflow to the gallery.
+  Each message registers its visible image cards in transcript order. Paging wraps, resets zoom
+  for the destination, and retains at most the current and adjacent pages. Closing measures the
+  current page's thumbnail when it is still available.
 
 ## Data lifecycle
 
