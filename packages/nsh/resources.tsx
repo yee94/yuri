@@ -13,6 +13,8 @@ import { ResourceSVGImage } from './resource-svg';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { NativeContentImage } from './native-image-preview';
 import { Icon } from './Icon';
+import { NativeFileTypeIcon } from './file-type-icon';
+import { navigationIconActionClass } from './navigation-actions';
 import { ResourceHtmlViewer } from './resource-html-viewer';
 import { ResourceHTMLView, ResourceHTMLPresentationAnchor } from './resource-html-native';
 import type { ResourceHtmlDialog, ResourceHtmlGui, ResourceHtmlInput, ResourceHtmlViewerController } from './resource-html-viewer-state';
@@ -152,7 +154,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Retu
       {busy() ? <Text class="text-muted-foreground">{t('common.loading')}</Text> : null}
       {error() ? <Text class="text-destructive">{error()}</Text> : null}
       {!busy() && !entries().length && !error() ? <Text class="text-muted-foreground">{t(search().trim() ? 'mobile.files.search.empty' : 'mobile.files.empty.directory')}</Text> : null}
-      <List class="flex-1" each={entries()} keyExtractor={entry => entry.path}>{entry => <Button class="min-h-14 px-3 py-3 bg-card active:bg-accent" onPress={() => open(entry())}><View class="gap-1"><Text class="text-foreground">{entry().isDirectory ? '▸ ' : ''}{entry().name}</Text><Text class="text-xs text-muted-foreground">{entry().path}{entry().size === undefined ? '' : ` · ${entry().size} B`}</Text></View></Button>}</List>
+      <List class="flex-1" each={entries()} keyExtractor={entry => entry.path}>{entry => <Button class="min-h-14 px-3 py-3 flex-row items-center gap-2 bg-card active:bg-accent" onPress={() => open(entry())}><NativeFileTypeIcon path={entry().path} isDirectory={entry().isDirectory} /><View class="flex-1 min-w-0 gap-1"><Text class="text-foreground">{entry().name}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{entry().path}{entry().size === undefined ? '' : ` · ${entry().size} B`}</Text></View></Button>}</List>
     </View></If>
   </View>;
 }
@@ -337,13 +339,13 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const iconAction = 'min-h-11 min-w-11 items-center justify-center rounded-lg active:bg-accent';
   const sheetHeader = (controls: JSX.Element) => <View class="min-h-14 px-3 flex-row items-center border-b border-border/30">
     {props.onClose ? <Button testID="session-resource-back" class={iconAction} accessibilityLabel={t('header.actions.backAria')} onPress={() => { void back(); }}><Icon name="arrow-left" size={20} /></Button> : null}
-    <Text class="flex-1 min-w-0 text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{name()}</Text>
+    <NativeFileTypeIcon path={name()} /><Text class="flex-1 min-w-0 text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
     {controls}
     <Button testID="session-resource-close" class={iconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={sheetClose}><Icon name="close" size={20} /></Button>
   </View>;
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
-    <Button testID="resource-html-save" class="min-h-11 min-w-11 items-center justify-center" disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
-    <Button testID="resource-html-share" class="min-h-11 min-w-11 items-center justify-center" disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>
+    <Button testID="resource-html-save" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
+    <Button testID="resource-html-share" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>
    </View> : sheetClose ? <View testID="resource-inline-actions" class="flex-row items-center">
       <If when={!!speech && rich() && !!markdownBody()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} /> : null}</If>
       <If when={guiState().matched || guiState().failed && !markdown() && !html()}><Button testID="resource-gui-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('filesView.editor.switchToPreviewMode')} onPress={() => { void chooseGUI(); }}><Icon name="eye" size={18} /></Button></If>

@@ -161,15 +161,19 @@ final class NativeSheetLifecycleAudit {
             if #available(iOS 16.0, *) {
                 let viewport = viewportDetents
                 sheet.detents = detents.map { fraction in
-                    .custom(identifier: .init("yuri-\(fraction)")) { [weak controller] context in
+                    if detents.count == 1 && fraction == 1 { return .large() }
+                    return .custom(identifier: .init("yuri-\(fraction)")) { [weak controller] context in
                         let reference = viewport ? controller?.viewIfLoaded?.window?.bounds.height ?? context.maximumDetentValue : context.maximumDetentValue
                         return min(context.maximumDetentValue, reference * fraction)
                     }
                 }
                 sheet.selectedDetentIdentifier = sheet.detents[min(initial, sheet.detents.count - 1)].identifier
             } else {
-                sheet.detents = [.medium(), .large()]
-                sheet.selectedDetentIdentifier = initial == 0 ? .medium : .large
+                let singleDetent = detents.count == 1
+                let useMedium = singleDetent ? detents[0] <= 0.5 : initial == 0
+                let selected: UISheetPresentationController.Detent.Identifier = useMedium ? .medium : .large
+                sheet.detents = singleDetent ? [selected == .medium ? .medium() : .large()] : [.medium(), .large()]
+                sheet.selectedDetentIdentifier = selected
             }
         }
         guard registration.window != nil else { return }

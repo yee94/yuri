@@ -31,7 +31,7 @@ Android 在上述共用几何内将组间距设为 18dp、行内纵向留白设�
 ```
 
 - 整页保存使用 `SettingsConfirmButton` 和原生导航栏的 `headerRight`。编辑者可通过 `SettingsPageActions` 把原有提交回调接入宿主的标题栏。独立字段组仍通过 `SettingsGroup.actions` 提交，搜索锚点随原字段保留。
-- iOS 26 的导航栏确认按钮将内容宽度设为 36pt，由 UIKit 绘制 44pt 圆形玻璃底。半浮层和旧系统沿用 40pt 自绘圆形按钮。
+- 导航栏确认按钮沿用 NSH 的图标动作尺寸。iOS 26 使用 36pt 正方形内容，由 UIKit 为单个动作绘制 44pt 圆形玻璃底。半浮层和旧系统沿用 40pt 自绘圆形按钮。
 - 半浮层编辑使用 `NativeSheet` 与 `SettingsEditorSheetHeader`，标题栏左侧关闭，右侧使用同一个圆形确认按钮，正文使用相同的分组、字段和输入控件。关闭保护、校验和写入回读由原编辑者负责。
 - 设置页和半浮层在固定视口内叠放加载菊花，菊花不占正文空间、不拦截触摸。目录或状态随页面打开读取，支持下拉的页面也可通过手势重新读取。项目切换和技能附属文件读取失败时可在原浮层重试，技能文件读完才允许保存。
 - 独立字段用 `SettingsField`，字段名只显示一次；短辅助信息留在行内，长说明用 `descriptionPlacement="outside"`。复杂编辑器用 `layout="stacked"`；无行内标签、需要贴卡边的独立编辑器用 `layout="flush"`。`footer` 跨列，邻接操作放同一控件列。

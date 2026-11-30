@@ -5,7 +5,7 @@ import type { TurnRecord } from '../ui/src/components/chat/lib/turns/types';
 import { buildWorkspaceRepoLabels, prefixWorkspaceFilePath, type TurnWorkspaceFileChange } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
 import { normalizeFilePath, toAbsoluteFilePath } from '../ui/src/lib/path-utils';
 
-export type TurnChangeFile = HistoricalChange & { additions?: number; deletions?: number };
+export type TurnChangeFile = HistoricalChange;
 
 export function turnChangesMessageID(turn: TurnRecord) {
   return turn.turnDiffFromMessageId ?? turn.userMessageId ?? turn.turnId;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { messageFrom, messagesFrom, type Message } from './model';
-import { nativeTurnPresentation } from './transcript-tools-turn-model';
+import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeTurnPresentation } from './transcript-tools-turn-model';
 import { createNativePendingHeaders, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnErrorPresentation } from './transcript-tools-turn-model';
 import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 import { createHost } from './tests/transcript-host.js';
@@ -18,6 +18,7 @@ describe('authoritative native turn identity and settle metadata', () => {
     expect(assistant.head.id).toBe('history-answer');
     expect(assistant.tail.id).toBe('history-final-answer');
     expect(assistant.turn).toMatchObject({ completionDisposition: 'normal', hasConfirmedFinalBody: true, durationMs: 4300 });
+    expect(nativeRowTurnPresentation(assistant, true)).toMatchObject({ header: true, footer: true, tps: '7.5 tok/s', duration: '4.3s' });
     expect(nativeTurnPresentation(rows.slice(0, -1)).get('history-answer')).toEqual({ header: true, footer: false, tps: '', duration: '' });
   });
   it('projects persisted model/variant/agent without reading current session selections', () => {
@@ -73,6 +74,16 @@ describe('authoritative native turn identity and settle metadata', () => {
     const checkpoint = message({ id: 'checkpoint', type: 'compaction', status: 'completed', reason: 'auto' });
     expect(nativeTurnPresentation([shell, assistant, checkpoint]).get('answer')?.header).toBe(false);
     expect(nativeTurnPresentation([shell, assistant, checkpoint]).get('checkpoint')?.header).not.toBe(true);
+    for (const row of nativeBodyRows([shell, assistant, checkpoint])) expect(nativeRowTurnPresentation(row, row.isLastTurn).header).toBe(false);
+  });
+  it('shows compacting only while live and distinguishes automatic continuation from manual completion and failure', () => {
+    const row = (status: string, reason: string) => nativeBodyRows([message({ id: 'c', type: 'compaction', status, reason })])[0];
+    const live = { live: true, sending: false };
+    expect(nativeSessionReplyStatus(row('running', 'manual'), live)).toBe('compacting');
+    expect(nativeSessionReplyStatus(row('running', 'auto'), { ...live, live: false })).toBeNull();
+    expect(nativeSessionReplyStatus(row('completed', 'auto'), live)).toBe('working');
+    expect(nativeSessionReplyStatus(row('completed', 'manual'), live)).toBeNull();
+    expect(nativeSessionReplyStatus(row('failed', 'auto'), live)).toBeNull();
   });
   it('uses a complete assistant identity, then user identity, never a hybrid provider/model pair', () => {
     const user = message({ id: 'u', type: 'user', metadata: { model: { providerID: 'user-provider', modelID: 'user-model', variant: 'high' }, agent: 'plan' } });

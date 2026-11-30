@@ -31,6 +31,26 @@ describe('native original-order turn body', () => {
     const settled = nativeBodyRows([command, { ...active, finish: 'stop' }])[1]!;
     expect(nativeBodyPlan(settled)).toMatchObject({ compaction: true, hasActivity: true, locked: false, foldInline: true, defaultExpanded: false });
   });
+  it('keeps one V2 checkpoint at its source position with the same identity across summary and terminal updates', () => {
+    const user = messageFrom({ id: 'u', type: 'user', text: 'Question' })!;
+    const before = msg('z-before', [txt('first')], { finish: 'length' });
+    const after = msg('a-after', [txt('last')]);
+    const raw = { id: 'checkpoint', type: 'compaction', reason: 'auto', sessionID: 's' };
+    const running = messageFrom({ ...raw, summary: 'Partial' })!;
+    const completed = messageFrom({ info: { id: raw.id, role: 'assistant', clientRole: 'compaction', sessionID: 's' },
+      parts: [{ ...raw, id: `${raw.id}:compaction`, status: 'completed', summary: 'Final' }] })!;
+    const initial = nativeBodyRows([user, before, running]);
+    const next = nativeBodyRows([user, before, completed, after], initial);
+    expect(next.map(row => row.head.id)).toEqual(['u', 'z-before', 'checkpoint', 'a-after']);
+    expect(next[2]!.key).toBe(initial[2]!.key);
+    for (const [row, status, summary] of [[initial[2]!, 'running', 'Partial'], [next[2]!, 'completed', 'Final']] as const) {
+      for (const mode of ['live', 'sorted'] as const) {
+        const plan = nativeBodyPlan(row, { mode, live: true });
+        expect(plan).toMatchObject({ hasActivity: false, foldInline: false });
+        expect(plan.inline).toEqual([expect.objectContaining({ key: 'checkpoint:checkpoint:compaction', part: expect.objectContaining({ projection: expect.objectContaining({ status, summary }) }) })]);
+      }
+    }
+  });
   it('keeps the loaded row key when an older page extends the same assistant run and reuses unchanged rows', () => {
     const older = msg('older', [txt('older-text')]);
     const loaded = msg('loaded', [txt('loaded-text')]);

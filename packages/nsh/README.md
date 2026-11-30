@@ -72,6 +72,8 @@ bun run --cwd packages/nsh test:native
 NSH_HISTORY_IOS=1 bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/history-layout.test.ts
 ```
 
+会话流式性能回归也在 `history-layout.test.ts` 中。它以 800 条合成消息验证倒序 List 在末尾更新 40 次时的行监听，并验证滚到历史后继续接收更新、返回最新时读取正确内容。手动采样时可对 `history-stream-performance-fixture.tsx` 使用 `nsh test --release --target ios --fps -v`，通过测试步骤点击 `stream-bench-start` 并等待 `stream-bench-result` 的 `BENCH` 输出。
+
 Vitest 负责协议、状态与 UI smoke 测试。UI smoke 通过 NSH CLI 驱动真实 headless 引擎，测试 Host 来自 `tests/host.js`，仅由测试的 `--web-host` 参数加载，不在发布配置中启用。它验证原生视图、输入与请求边界，不能代替 UIKit 模拟器、物理键盘、相机、Keychain 或真实 Host 联调。
 
 代码边界、协议来源和验收范围见 [DOCUMENTATION.md](./DOCUMENTATION.md)。

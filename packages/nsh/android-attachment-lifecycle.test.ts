@@ -23,11 +23,21 @@ test('production Android attachment picker reopens after runtime invalidation an
     'android/content/Intent.java': `package android.content;
       public class Intent {
         public static final String ACTION_OPEN_DOCUMENT="open", CATEGORY_OPENABLE="openable";
+        public static final String EXTRA_ALLOW_MULTIPLE="multiple";
         public static final int FLAG_GRANT_READ_URI_PERMISSION=1;
         public android.net.Uri data;
+        public ClipData clip;
         public Intent(String action) {} public Intent addCategory(String value) { return this; }
         public Intent setType(String value) { return this; } public Intent addFlags(int value) { return this; }
         public android.net.Uri getData() { return data; }
+        public ClipData getClipData() { return clip; }
+        public Intent putExtra(String key, boolean value) { return this; }
+      }`,
+    'android/content/ClipData.java': `package android.content;
+      public class ClipData {
+        public int getItemCount() { return 2; }
+        public Item getItemAt(int index) { return new Item(); }
+        public static class Item { public android.net.Uri getUri() { return new android.net.Uri(); } }
       }`,
     'android/net/Uri.java': 'package android.net; public class Uri {}',
     'android/content/ContentResolver.java': `package android.content;
@@ -76,9 +86,10 @@ test('production Android attachment picker reopens after runtime invalidation an
           public AttachmentRuntime.Operation contactOperation(HostLease.Scope s,String id,Integer g,String r,AttachmentReceiptJournal.DraftContext c,AttachmentReceiptJournal j) { throw new AssertionError(); }
           public AttachmentRuntime.Operation restoreOperation(AttachmentReceiptJournal.Record r,HostLease.Scope s,AttachmentReceiptJournal j) { throw new AssertionError(); }
         }
-        static Object pick(com.longbridge.nsh.NshView view) throws Exception {
+        static Object pick(com.longbridge.nsh.NshView view) throws Exception { return pick(view, "files"); }
+        static Object pick(com.longbridge.nsh.NshView view, String kind) throws Exception {
           CompletableFuture<Object> done = new CompletableFuture<>();
-          view.handlers.get("runtime.pickAttachment").call(Map.of("kind","files","requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")),new com.longbridge.nsh.NshHostReply() {
+          view.handlers.get("runtime.pickAttachment").call(Map.of("kind",kind,"requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")),new com.longbridge.nsh.NshHostReply() {
             public void resolve(Object value) { done.complete(value); }
             public void reject(String error) { done.completeExceptionally(new AssertionError(error)); }
           });
@@ -102,6 +113,12 @@ test('production Android attachment picker reopens after runtime invalidation an
           if (!(pick(view) instanceof Map) || runtime.uploads != 1) throw new AssertionError("selected file did not upload once");
           activity.onPick = () -> { bridge.invalidate(); bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,new android.content.Intent("stale")); };
           if (pick(view) != null || runtime.uploads != 1) throw new AssertionError("retired selection uploaded");
+          bridge.setForeground(true);
+          activity.onPick = () -> {
+            android.content.Intent result = new android.content.Intent("result"); result.clip = new android.content.ClipData();
+            bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
+          };
+          if (!((pick(view, "images")) instanceof List<?> batch) || batch.size() != 2 || runtime.uploads != 3) throw new AssertionError("photo batch did not upload twice");
           if (ForegroundHold.held()) throw new AssertionError("picker hold leaked");
           System.out.println("picker reopening, cancelled/stale selections, exact file upload and hold cleanup passed");
         }

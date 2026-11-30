@@ -21,6 +21,7 @@ function load(file: string, padding: number) {
     if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
+    if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
     if (id === './state' || id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution') return {};
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
     if (id === './glass-surface') return { glassEdge: () => ({}) };

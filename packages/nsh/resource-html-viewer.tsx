@@ -3,6 +3,7 @@ import type { JSX } from 'nsh/types';
 import { Button, Dialog, NavPage, NavStack, createNavStack } from 'nsh/base';
 import { t } from './i18n';
 import { Icon } from './Icon';
+import { navigationIconActionClass } from './navigation-actions';
 import { createResourceHtmlViewer, type ResourceHtmlInput, type ResourceHtmlMount, type ResourceHtmlDialog, type ResourceHtmlViewerController } from './resource-html-viewer-state';
 
 type ResourceHtmlViewerProps = {
@@ -35,7 +36,7 @@ export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
   const failure = () => <If when={!!state().error}><Text testID="resource-html-close-error" class="text-destructive">{t('mobile.files.error.readUnavailable')}</Text><Button testID="resource-html-retry" onPress={() => { void controller.retry(); }}><Text class="text-foreground">{t('contextPanel.preview.actions.retry')}</Text></Button></If>;
   const compact = (owner?: ResourceHtmlDialog) => !!owner || !!props.renderInlineHeader;
   const actions = (owner?: ResourceHtmlDialog) => <View testID="resource-html-actions" class={compact(owner) ? 'flex-row items-center' : 'w-full min-w-0 gap-2'}>
-    <View class={props.renderInlineHeader && !owner ? 'flex-row items-center' : 'flex-row flex-wrap items-center gap-2'}><If when={state().eligible}><Button testID="resource-html-mode" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button>
+    <View class={props.renderInlineHeader && !owner ? 'flex-row items-center' : 'flex-row flex-wrap items-center gap-2'}><If when={state().eligible}><Button testID="resource-html-mode" class={owner ? navigationIconActionClass('group') : 'min-h-11 min-w-11 items-center justify-center'} disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button>
       <If when={!owner}><Button testID="resource-html-fullscreen" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning || !!state().error} onPress={() => { void controller.setFullscreen(true); }} accessibilityLabel={t('mobile.files.html.fullscreenAria')}><Icon name="fullscreen" size={18} /></Button></If>
     </If></View><View class={compact(owner) ? '' : 'w-full min-w-0'} style={{ pointerEvents: state().transitioning ? 'none' : 'auto' }}>{props.renderActions(owner)}</View>
   </View>;

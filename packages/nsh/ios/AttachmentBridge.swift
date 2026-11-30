@@ -11,6 +11,7 @@ private struct NativeAttachment: Sendable {
 
 /// Pickers own file access. Only the completed Host descriptor crosses the NSH bridge.
 @MainActor final class AttachmentBridge: NSObject, UIDocumentPickerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private static let photoLimit = 10
     private weak var controller: UIViewController?
     private let runtime: RuntimeBridge
     private var continuation: CheckedContinuation<NativeAttachment?, Error>?
@@ -23,7 +24,9 @@ private struct NativeAttachment: Sendable {
     private var requestID: String?
     private var expectedHost: RuntimeHostScope?
     private var invalidated = false
-    private var uploadTask: Task<[String: Any], Error>?
+    private var uploadTask: Task<Any, Error>?
+    private var multiplePhotos = false
+    private var photoResults: [PHPickerResult] = []
     private struct ReceiptOwner {
         let host: RuntimeHostScope
         let operation: NativeAttachmentOperation
@@ -75,6 +78,7 @@ private struct NativeAttachment: Sendable {
         dismissalStarted = false
         dismissalComplete = false
         pickerResult = nil
+        multiplePhotos = kind == "images" && args["assistantID"] == nil
         defer {
             if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
             backgroundObserver = nil
@@ -83,6 +87,7 @@ private struct NativeAttachment: Sendable {
             self.requestID = nil
             expectedHost = nil
             uploadTask = nil
+            photoResults = []
         }
         let upload: (Data, String, String) async throws -> [String: Any]
         if let assistantID = args["assistantID"] as? String {
@@ -102,7 +107,9 @@ private struct NativeAttachment: Sendable {
                 let picker: UIViewController
                 if kind == "images" {
                     var configuration = PHPickerConfiguration()
-                    configuration.filter = .images; configuration.selectionLimit = 1
+                    configuration.filter = .images
+                    configuration.selectionLimit = multiplePhotos ? Self.photoLimit : 1
+                    if #available(iOS 15, *), multiplePhotos { configuration.selection = .ordered }
                     configuration.preferredAssetRepresentationMode = .current
                     let photos = PHPickerViewController(configuration: configuration)
                     photos.delegate = self; picker = photos
@@ -118,13 +125,36 @@ private struct NativeAttachment: Sendable {
                 picker.presentationController?.delegate = self
             }
         }, onCancel: { [weak self] in Task { @MainActor in self?.cancel(ticket) } })
-        guard let attachment else {
+        let photos = photoResults
+        guard attachment != nil || !photos.isEmpty else {
             if let receipt = receipts[requestID] { try await receipt.operation.retire(); receipts.removeValue(forKey: requestID); confirmRetirement(requestID) }
             return nil
         }
         try Task.checkCancellation()
         guard !invalidated else { throw CancellationError() }
-        let work = Task { try await upload(attachment.data, attachment.name, attachment.mime) }
+        let work = Task<Any, Error> {
+            if let attachment { return try await upload(attachment.data, attachment.name, attachment.mime) }
+            var uploaded: [[String: Any]] = []
+            var firstFailure: Error?
+            for photo in photos {
+                try Task.checkCancellation()
+                do {
+                    let file = try await withCheckedThrowingContinuation { continuation in
+                        Self.readPhoto(photo) { continuation.resume(with: $0) }
+                    }
+                    try Task.checkCancellation()
+                    uploaded.append(try await upload(file.data, file.name, file.mime))
+                } catch {
+                    try Task.checkCancellation()
+                    if firstFailure == nil { firstFailure = error }
+                }
+            }
+            if let firstFailure {
+                guard !uploaded.isEmpty else { throw firstFailure }
+                return ["attachments": uploaded, "incomplete": true] as [String: Any]
+            }
+            return uploaded
+        }
         uploadTask = work
         let result = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
         guard !Task.isCancelled, !invalidated else { throw AttachmentUploadFailure.unknown }
@@ -258,21 +288,33 @@ private struct NativeAttachment: Sendable {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         guard picker === presentedPicker, let ticket = operation else { return }
         dismissPicker(ticket)
-        guard let provider = results.first?.itemProvider else { finish(.success(nil), ticket: ticket); return }
-        guard let identifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else { finish(.failure(NativeFailure.message("无法读取所选图片")), ticket: ticket); return }
+        if multiplePhotos && results.count > 1 {
+            photoResults = Array(results.prefix(Self.photoLimit))
+            finish(.success(nil), ticket: ticket)
+            return
+        }
+        guard let photo = results.first else { finish(.success(nil), ticket: ticket); return }
+        Self.readPhoto(photo) { [weak self] result in
+            Task { @MainActor in self?.finish(result.map(Optional.some), ticket: ticket) }
+        }
+    }
+
+    private static func readPhoto(_ photo: PHPickerResult, completion: @escaping (Result<NativeAttachment, Error>) -> Void) {
+        let provider = photo.itemProvider
+        guard let identifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else { completion(.failure(NativeFailure.message("无法读取所选图片"))); return }
         let type = UTType(identifier)
         var name = provider.suggestedName ?? "image"
         if (name as NSString).pathExtension.isEmpty, let ext = type?.preferredFilenameExtension { name += ".\(ext)" }
         let filename = name
-        provider.loadFileRepresentation(forTypeIdentifier: identifier) { [weak self] url, error in
+        provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
             // The provider removes this temporary URL when its callback returns.
-            let result: Result<NativeAttachment?, Error>
+            let result: Result<NativeAttachment, Error>
             do {
                 if let error { throw error }
                 guard let url else { throw NativeFailure.message("无法读取所选图片") }
                 result = .success(try Self.read(url, name: filename, mime: type?.preferredMIMEType))
             } catch { result = .failure(NativeFailure.message("无法读取所选图片")) }
-            Task { @MainActor in self?.finish(result, ticket: ticket) }
+            completion(result)
         }
     }
 

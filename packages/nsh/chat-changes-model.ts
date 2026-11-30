@@ -8,7 +8,7 @@ export type ChangesSnapshot = {
   files: Array<{ path: string; index: string; working_dir: string }>;
   diffStats?: Record<string, { insertions: number; deletions: number }>;
 };
-export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
+export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type ChangesSource =
   | { kind: 'workspace'; directory: string; path?: string; staged?: boolean; targetLine?: number }
   | { kind: 'turn'; directory: string; sessionID: string; messageID: string; files: HistoricalChange[]; path?: string; targetLine?: number; revision?: string | number; loadFile?: (path: string) => Promise<HistoricalChange | undefined> };

@@ -30,6 +30,7 @@ import { FeaturesTaskHistory } from './features-history';
 import { pickerSheetHeight } from './chat-models-helpers';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
+import { navigationIconActionClass } from './navigation-actions';
 import { SettingsConfirmButton, SettingsField, SettingsSelect, SettingsTextInput, settingsPageContent } from './settings-controls';
 
 const action =
@@ -1088,7 +1089,12 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
       popOnBack={!navigation.blocked()}
       popOnSwipe={!navigation.blocked()}
       onBackPress={navigation.back}
-      headerRight={<View class="flex-row gap-2 items-center" style={nativeDensity().forms.inline}><If when={!!taskID()}><Button testID="features-task-more" class="min-h-11 min-w-11 items-center justify-center" disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: name() })} onPress={() => { void menu(); }}><Icon name="more" size={20} /></Button></If><Button testID="features-task-save" class={action} style={nativeDensity().forms.action} disabled={state.restoring() || state.busy() || state.committed()} accessibilityLabel={t(state.uncertain() ? 'chat.questionDelegate.refreshStatus' : "sessions.scheduledTasks.editor.actions.save")} onPress={() => { void save(); }}><Text class="text-foreground">{t(state.busy() ? "sessions.scheduledTasks.editor.actions.saving" : state.uncertain() ? 'chat.questionDelegate.refreshStatus' : "sessions.scheduledTasks.editor.actions.save")}</Text></Button></View>}
+      headerRight={<View class="flex-row items-center gap-1">
+        <If when={!!taskID()}><Button testID="features-task-more" class={navigationIconActionClass('group')} disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: name() })} onPress={() => { void menu(); }}><Icon name="more" size={20} /></Button></If>
+        <SettingsConfirmButton inNavigationBar testID="features-task-save" disabled={state.restoring() || state.busy() || state.committed()}
+          label={t(state.busy() ? 'sessions.scheduledTasks.editor.actions.saving' : state.uncertain() ? 'chat.questionDelegate.refreshStatus' : 'sessions.scheduledTasks.editor.actions.save')}
+          icon={state.uncertain() ? 'refresh' : 'check'} onPress={() => { void save(); }} />
+      </View>}
       title={t(
         props.item
           ? "sessions.scheduledTasks.editor.title.edit"

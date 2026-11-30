@@ -69,6 +69,7 @@ async function pageFixture(kind: 'github' | 'git-credentials' | 'about') {
     './settings-git-fields': { GitIdentityFields: 'GitIdentityFields' },
     './branding': { YuriMark: 'YuriMark' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': protocol,
+    './navigation-actions': { navigationIconActionClass: () => '' },
     './settings-github-core': githubCore, './settings-github-protocol': gitProtocol, './settings-git-credentials-core': credentialsCore,
     './settings-about-core': aboutCore, './settings-about-diagnostics': diagnostics, './settings-target': { SettingsTarget: 'Target' },
     './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll() {}, reveal() {} }) },

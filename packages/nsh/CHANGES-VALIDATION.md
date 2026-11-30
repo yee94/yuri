@@ -14,7 +14,7 @@
 
 | 项目 | 当前合同 |
 | --- | --- |
-| 系统 Sheet | `chat-changes.tsx` 使用 `native-sheet.tsx`；iOS 是 `Dialog presentation="pageSheet"` + `yuri.sheet.presentation`，detents 为 42%/72%/100%。UIKit 拥有圆角、遮罩、拖动与 completion。旧自绘 responder 仅非 iOS 使用。`popupStyle` 高度/键盘 margin 不支配 iOS 系统容器。 |
+| 系统 Sheet | `chat-changes.tsx` 使用 `native-sheet.tsx`。iOS pageSheet 使用单一最大 detent，由 UIKit 处理拖动关闭及 completion。非 iOS 用 NSH Sheet 的单一最大 detent。 |
 | 关闭与资源预览 | Changes 先以本地 closing 请求系统关闭，内容保持到 completion；关闭中停止业务回调 admission。`Sheet.onClose` 到来后才通知父 owner 清 route，再执行捕获的 preview callback；Host/后台失效不打开资源。主线程不能在关闭请求时提前卸载 Sheet。 |
 | Workspace authority | `createChangesReader` 读取 status；失败保留旧快照，只有额外 `/api/git/check` 明确 false 才清掉旧 authority 并展示非 Git 目录空态；check 也失败时仍保留原 status 错误。单文件改为 Web MobileDiffDetail 相同的 `/api/git/file-diff`，必须有两个 string side，空字符串是有效快照，缺失字段是错误。双侧全文让内置 separator 可以展开真实上下文。 |
 | 历史 | 只有非空、hunk 计数完整且含变更行的 unified patch、完整字符串 before/after 对或明确 binary 才是正文 authority。空/空白/无效/截断 patch、仅一侧正文均按原 session/message/file 补全；补全仍不完整则报错。`before:''/after:''` 是有效空快照；无效 patch 不得优先覆盖完整文本对。L3 与窄 legacy fallback 保留，不调用 `/api/git/*` 来填历史。多个同次工具文件可逐个返回选择。 |
@@ -173,7 +173,7 @@ NSH_CHANGES_ENGINE=1 NSH_BIN="$NSH_BIN" bunx vitest run --config packages/nsh/vi
 
 UIKit 待验 IDs：`native-changes-sheet`、`changes-close`、`changes-back`、`changes-native-diff`、`changes-diff-actions`、`changes-open-preview`（图标）、`changes-wrap`（文本 diff）、`changes-layout`（文本 diff）；失败重试 `changes-diff-refresh` 只出现在错误行。已移除顶栏 `changes-first-change` 与 `changes-copy-diff`。列表 `changes-collapse-directories-true/false`、`changes-directory-{staged}-{path}`、`changes-view-mode`、`changes-load-deferred`；提交 `changes-generate`、`changes-commit-message`、`changes-highlights`、`changes-insert-highlights`、`changes-generation-error`、`changes-write-unknown`。
 
-UIKit 必须验证：原生三个 detents/拖关闭/真实 completion 后再预览、关闭中业务禁用、键盘和 IME/长路径/小屏 footer、workspace 长行固定 wrap、历史 wrap 切换及上下文展开、full-text 与稀疏 patch 的 targetLine、binary/图片分支、深浅色与 VoiceOver、oversized 加载前无文件构造、50 次草稿输入不读取 Git/重建目录。独立 mock 的绿色不代替生产 Chat 接线、Relay、真实 Host 或逐帧还原。
+UIKit 必须验证：单一停靠高度/拖关闭/真实 completion 后再预览、关闭中业务禁用、键盘和 IME/长路径/小屏 footer、workspace 长行固定 wrap、历史 wrap 切换及上下文展开、full-text 与稀疏 patch 的 targetLine、binary/图片分支、深浅色与 VoiceOver、oversized 加载前无文件构造、50 次草稿输入不读取 Git/重建目录。独立 mock 的绿色不代替生产 Chat 接线、Relay、真实 Host 或逐帧还原。
 
 仍未闭合：共享文件类型/GUI 图标、历史外部 URL 图片、超长 hunk 内精确源行落点、未知写入的 Host 回执核验/解锁、全部 UIKit 与真实 Host/Relay 验收；没有以静态绿声明 1:1 完成。
 

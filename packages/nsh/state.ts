@@ -2,7 +2,7 @@ import { batch, cleanup, effect, host, lifecycle, signal, Storage, untracked } f
 import { assistantPath, bindRequest, connectionSnapshotFrom, connections, native, query, sessionPath, type ConnectionSnapshot, type NativeMessageStreamTransport } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { openDraft, sameAttachment } from './drafts';
-import { contactSendParts, pickedAttachmentFrom, sessionFiles } from './attachments';
+import { contactSendParts, pickedAttachmentsFrom, sessionFiles } from './attachments';
 import { inboxDraft } from './inbox';
 import { openNativeHistoryLane } from './transcript-actions-lane';
 import { nativeRevertFrom, type NativeRevert, type NativeSessionHistorySnapshot } from './transcript-actions-core';
@@ -10,6 +10,8 @@ import { createNativeCompactAction, type NativeCompactReceipt } from './transcri
 import { nativeSessionActionStorageKey, inNativeSessionActionStorageLane } from './transcript-actions-storage';
 import { compileNativePrompt } from './composer';
 import { mergeHistoryMessages, stableHistoryMessages } from './history-messages';
+import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
+import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, nativeHistoryCacheKey } from './history-cache';
 import { nativeCatalogCache } from './catalog-cache';
 import { sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
@@ -23,7 +25,7 @@ import { t } from './i18n';
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
 import { assistantQueueFrom, queuedAssistantMessage, type AssistantQueue } from './assistants-presentation';
@@ -756,17 +758,17 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       && (target.kind !== 'assistant' || messagesResolved() && contactGeneration === capturedGeneration);
     function adopt(value: unknown, restoringRevision?: number) {
       if (!valid() || value === null) return false;
-      let file: Attachment;
-      try { file = pickedAttachmentFrom(value, { hostID: durable.scope.host, target: capturedTarget, ...(capturedTarget.kind === 'assistant' ? { contactGeneration: capturedGeneration } : {}) }); }
+      let files: Attachment[];
+      try { files = pickedAttachmentsFrom(value, { hostID: durable.scope.host, target: capturedTarget, ...(capturedTarget.kind === 'assistant' ? { contactGeneration: capturedGeneration } : {}) }); }
       catch { return false; }
       if (restoringRevision !== undefined && restoringRevision !== checkpoint) {
         // An ACK/storage interruption may leave this exact descriptor already
         // persisted. Confirm it without appending a second attachment.
-        if (!attachments().some(existing => sameAttachment(existing, file))) return false;
+        if (!files.every(file => attachments().some(existing => sameAttachment(existing, file)))) return false;
         settled = true; adoptionWrite = durable.flush(); void adoptionWrite.catch(() => {}); return true;
       }
       settled = true;
-      attachments.set([...attachments(), file]);
+      attachments.set([...attachments(), ...files]);
       adoptionWrite = durable.flush(); void adoptionWrite.catch(() => {});
       return true;
     }
@@ -987,10 +989,52 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     streaming.set(message.id, { message, revision: ++streamRevision });
     if (!deltaTimer) deltaTimer = setTimeout(() => { deltaTimer = undefined; publishStream(); }, 32);
   }
+  const checkpointPart = (message: Message) => message.role === 'compaction' || message.projectionInfo?.clientRole === 'compaction'
+    ? getSessionCompactionCard(message.content) ?? getSessionCompactionCard(message.cards) : undefined;
+  function projectCompactionEvent(event: RuntimeEvent) {
+    const { type, body } = event;
+    const inputID = text(body.inputID);
+    const starting = type === 'session.compaction.started';
+    const failed = type === 'session.compaction.failed';
+    const ended = type === 'session.compaction.ended';
+    const last = messages().at(-1);
+    let previous = last && (streaming.get(last.id)?.message ?? last);
+    if (!starting && previous && !checkpointPart(previous)) {
+      previous = messages().findLast(message => inputID ? message.id === inputID : !!checkpointPart(message));
+      if (previous) previous = streaming.get(previous.id)?.message ?? previous;
+    }
+    const current = previous && checkpointPart(previous);
+    const running = current?.status === 'running' && (!inputID || inputID === previous?.id);
+    const checkpointID = starting ? inputID || messageIDFromEventID(event.id) : inputID || (running ? previous?.id : undefined);
+    if (!checkpointID || committedHiddenIDs.has(checkpointID) || (!starting && current?.status === 'running' && !running)) return;
+    if (starting || failed && !running) {
+      if (streaming.has(checkpointID) || messages().some(message => message.id === checkpointID)) return;
+    } else if (!running) return;
+    if (!starting && !failed && !ended && (type !== 'session.compaction.delta' || !text(body.text))) return;
+    const prior = !starting && running ? current : undefined;
+    const summary = starting ? undefined : ended ? (typeof body.text === 'string' ? body.text : prior?.summary)
+      : failed ? undefined : text(prior?.summary) + text(body.text);
+    const created = prior ? previous?.time?.created ?? event.created : event.created;
+    const message = messageFrom({ type: 'compaction', id: checkpointID, sessionID: target.id,
+      status: failed ? 'failed' : ended ? 'completed' : 'running', reason: body.reason ?? prior?.reason,
+      time: { created, ...(failed || ended ? { completed: event.created } : {}) }, summary,
+      recent: typeof body.recent === 'string' ? body.recent : prior?.recent, ...(failed ? { error: body.error } : {}) });
+    if (!message) return;
+    bufferStream(message);
+    if (starting || failed || ended) publishStream();
+  }
   function prepareMessages(next: Message[], streamAtStart: number) {
     for (const message of next) {
       const overlay = streaming.get(message.id);
-      if (overlay && overlay.revision <= streamAtStart) streaming.delete(message.id);
+      if (!overlay || overlay.revision > streamAtStart) continue;
+      const incoming = checkpointPart(message);
+      const live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
+      // A running history snapshot may not contain the already streamed summary or terminal event.
+      if (incoming && live) {
+        const summary = text(live.summary), snapshot = text(incoming.summary);
+        if (live.status !== 'running' || summary.length > snapshot.length && summary.startsWith(snapshot)) continue;
+      }
+      streaming.delete(message.id);
     }
     const previous = messages();
     const rows = stableHistoryMessages(previous, mergeMessages(next, [...streaming.values()].map(entry => entry.message)));
@@ -1726,6 +1770,11 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       if (event.type.endsWith('.cancelled') && pendingSend()?.id === inboxID) pendingSend.set(null);
     }
     if (target.kind === 'session' && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
+    if (target.kind === 'session' && event.type.startsWith('session.compaction.')) {
+      projectCompactionEvent(event);
+      if (event.type !== 'session.compaction.delta') schedule(['messages']);
+      return;
+    }
     if (assistantQueue && event.type === 'yuri:assistants-changed') {
       const revision = event.body.revision;
       if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > assistantQueueRevision) assistantQueueRevision = revision;

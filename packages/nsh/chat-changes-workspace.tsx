@@ -3,6 +3,7 @@ import { AlertDialog, Button, Input } from 'nsh/base';
 import { buildChangesTree, flattenChangesTree, type ChangesTreeDirectoryNode, type FlattenedTreeRow } from './chat-changes-tree.js';
 import { t } from './i18n';
 import { Icon } from './Icon';
+import { NativeFileTypeIcon } from './file-type-icon';
 import { app, captureHostRequest } from './state';
 import { changeGroups, type ChangesReader } from './chat-changes-model';
 import { changesWriteJournal, createChangesActions } from './chat-changes-actions';
@@ -128,7 +129,7 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
         </View>;
         const file = row.file, stats = state().snapshot?.diffStats?.[file.path];
         return <View class="min-h-11 pr-3 flex-row items-center gap-1" style={{ paddingLeft: 12 + row.depth * 14 }}>
-          <Button testID={`changes-${value.staged ? 'staged' : 'working'}-${file.path}`} class="flex-1 min-h-11 flex-row items-center gap-2 active:bg-accent disabled:opacity-40" disabled={status().pending} onPress={() => { void reader.select(file.path, value.staged); }}><Text class="text-xs text-muted-foreground">{value.staged ? file.index : file.working_dir || file.index}</Text><Icon name="file-edit" size={14} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{tree() ? file.path.split('/').pop() : file.path}</Text><If when={!!stats}><Text class="text-xs text-success">+{stats?.insertions}</Text><Text class="text-xs text-destructive">−{stats?.deletions}</Text></If></Button>
+          <Button testID={`changes-${value.staged ? 'staged' : 'working'}-${file.path}`} class="flex-1 min-h-11 flex-row items-center gap-2 active:bg-accent disabled:opacity-40" disabled={status().pending} onPress={() => { void reader.select(file.path, value.staged); }}><NativeFileTypeIcon path={file.path} size={14} /><Text class="text-xs text-muted-foreground">{value.staged ? file.index : file.working_dir || file.index}</Text><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{tree() ? file.path.split('/').pop() : file.path}</Text><If when={!!stats}><Text class="text-xs text-success">+{stats?.insertions}</Text><Text class="text-xs text-destructive">−{stats?.deletions}</Text></If></Button>
           <If when={!value.staged}><Button testID={`changes-revert-${file.path}`} class={iconAction} disabled={disabled()} accessibilityLabel={t('gitView.changes.revertFileAria', { path: file.path })} onPress={() => { void revert([file.path]); }}><Icon name="arrow-go-back" size={16} /></Button></If>
           <Button testID={`changes-${value.staged ? 'unstage' : 'stage'}-${file.path}`} class={iconAction} disabled={disabled()} accessibilityLabel={t(value.staged ? 'gitView.changes.unstageFileAria' : 'gitView.changes.stageFileAria', { path: file.path })} onPress={() => { void actions.move([file.path], value.staged); }}><Text class="text-muted-foreground">{value.staged ? '−' : '+'}</Text></Button>
         </View>;

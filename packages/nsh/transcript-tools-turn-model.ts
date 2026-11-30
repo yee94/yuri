@@ -2,6 +2,7 @@ import type { Message } from './model';
 import { computeAssistantTps, formatAssistantTps } from '../ui/src/components/chat/message/assistantTps';
 import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurationFormat';
 import { nativeBodyRows, nativeMessageEntry, nativeMessageRole, nativeRowTurns, type NativeBodyRow } from './transcript-body-model';
+import type { TurnRecord } from '../ui/src/components/chat/lib/turns/types';
 import { resolveTurnSettledForPresentation } from '../ui/src/components/chat/lib/activityExpansion';
 import { isUserShellMessage } from '../ui/src/components/chat/lib/shellBridge';
 import { readUserMessageHeaderIdentity, resolveAssistantHeaderModel, shouldShowPendingAssistantHeader } from '../ui/src/components/chat/lib/pendingAssistantHeader';
@@ -11,25 +12,46 @@ import { resolveAssistantErrorPresentation } from '../ui/src/components/chat/mes
 import { isAssistantMessageCompleted } from '../ui/src/components/chat/lib/visibleSortedAssistants';
 import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 import { hasConfirmedTerminalStop } from '../ui/src/components/chat/lib/turns/assistantMessageLifecycle';
+import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 
 export type NativeTurnPresentation = { header: boolean; footer: boolean; tps: string; duration: string; changes?: true };
+
+function turnPresentation(turn: TurnRecord | undefined, working: boolean) {
+  if (!turn) return undefined;
+  const assistants = turn.assistantMessages, last = assistants.at(-1);
+  if (!last) return undefined;
+  const settled = resolveTurnSettledForPresentation({ completionDisposition: turn.completionDisposition, isLastTurn: working, sessionIsWorking: working, hasConfirmedSettledAssistant: turn.hasConfirmedFinalBody });
+  const duration = settled && turn.durationMs !== undefined ? formatTurnDuration(turn.durationMs) : '';
+  const rate = settled ? computeAssistantTps(assistants.map(({ info }) => ({ createdAt: info.time?.created, streamedAt: info.time?.streamed, outputTokens: info.tokens?.output, reasoningTokens: info.tokens?.reasoning }))) : null;
+  const error = resolveAssistantErrorPresentation(last.info.error, key => key);
+  const footer = settled && error?.variant !== 'error' && (last.parts.some(part => part.type === 'text' && hasVisibleText(part.text)) || !!last.info.error || isAssistantMessageCompleted(last));
+  const changes = settled && turn.activityPresentationKind !== 'compaction' && turn.diffStats?.hasDiffs && (turn.turnDiffFromMessageId
+    ? !!turn.turnIdleOutcome || isAssistantMessageCompleted(last) || last.info.finish === 'stop' || !!last.info.error
+    : hasConfirmedTerminalStop(last.info.finish, last.parts) && !last.info.error);
+  return {
+    firstID: assistants[0]!.info.id, lastID: last.info.id, header: !(turn.userMessage && isUserShellMessage(turn.userMessage)),
+    footer, tps: rate ? formatAssistantTps(rate) : '', duration, changes,
+  };
+}
+
+export function nativeRowTurnPresentation(row: NativeBodyRow, working: boolean) {
+  const turn = turnPresentation(row.turn, working);
+  const tail = turn?.lastID === row.tail.id ? turn : undefined;
+  return { header: turn?.firstID === row.head.id && turn.header, footer: tail?.footer, tps: tail?.tps, duration: tail?.duration, changes: tail?.changes };
+}
 
 /** Sequence is authoritative. Never consult mutable composer/session selections. */
 export function nativeTurnPresentation(messages: readonly Message[], live = false, rows = nativeBodyRows(messages)): Map<string, NativeTurnPresentation> {
   const result = new Map<string, NativeTurnPresentation>();
   const turns = nativeRowTurns(rows);
   for (const [index, turn] of turns.entries()) {
-    const assistants = turn.assistantMessages, last = assistants.at(-1);
-    if (!last) continue;
-    const settled = resolveTurnSettledForPresentation({ completionDisposition: turn.completionDisposition, isLastTurn: index === turns.length - 1, sessionIsWorking: live, hasConfirmedSettledAssistant: turn.hasConfirmedFinalBody });
-    const duration = settled && turn.durationMs !== undefined ? formatTurnDuration(turn.durationMs) : '';
-    const rate = settled ? computeAssistantTps(assistants.map(({ info }) => ({ createdAt: info.time?.created, streamedAt: info.time?.streamed, outputTokens: info.tokens?.output, reasoningTokens: info.tokens?.reasoning }))) : null;
-    const error = resolveAssistantErrorPresentation(last.info.error, key => key);
-    const footer = settled && error?.variant !== 'error' && (last.parts.some(part => part.type === 'text' && hasVisibleText(part.text)) || !!last.info.error || isAssistantMessageCompleted(last));
-    const changes = settled && turn.activityPresentationKind !== 'compaction' && turn.diffStats?.hasDiffs && (turn.turnDiffFromMessageId
-      ? !!turn.turnIdleOutcome || isAssistantMessageCompleted(last) || last.info.finish === 'stop' || !!last.info.error
-      : hasConfirmedTerminalStop(last.info.finish, last.parts) && !last.info.error);
-    assistants.forEach((message, at) => result.set(message.info.id, { header: at === 0 && !(turn.userMessage && isUserShellMessage(turn.userMessage)), footer: message === last && footer, tps: message === last && rate ? formatAssistantTps(rate) : '', duration: message === last ? duration : '', ...(message === last && changes ? { changes: true } : {}) }));
+    const presentation = turnPresentation(turn, live && index === turns.length - 1);
+    if (!presentation) continue;
+    for (const id of turn.assistantMessageIds) {
+      const last = id === presentation.lastID;
+      result.set(id, { header: id === presentation.firstID && presentation.header, footer: last && presentation.footer,
+        tps: last ? presentation.tps : '', duration: last ? presentation.duration : '', ...(last && presentation.changes ? { changes: true } : {}) });
+    }
   }
   return result;
 }
@@ -55,12 +77,19 @@ export function nativePendingHeader(row: NativeBodyRow, live: boolean, hasStream
   });
 }
 
-export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: { sending: boolean; pendingID?: string; live: boolean }): 'sending' | 'working' | null {
+export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: { sending: boolean; pendingID?: string; live: boolean }): 'sending' | 'working' | 'compacting' | null {
   const turn = row?.turn;
   const matchesSend = !!state.pendingID && turn?.userMessageId === state.pendingID;
   if (state.sending && !state.pendingID && !state.live) return 'sending';
+  const checkpoint = row && nativeMessageRole(row.tail) === 'compaction' ? getSessionCompactionCard(nativeMessageEntry(row.tail).parts) : undefined;
+  if (checkpoint) {
+    if (!state.live || checkpoint.status === 'failed') return null;
+    if (checkpoint.status === 'running') return 'compacting';
+    return checkpoint.reason === 'auto' ? 'working' : null;
+  }
   const settled = turn?.hasConfirmedFinalBody || turn?.completionDisposition === 'abnormal' || row?.tail.error;
   if (settled) return null;
+  if (state.live && turn?.activityPresentationKind === 'compaction') return 'compacting';
   if (matchesSend && !turn?.assistantMessages.length && !state.live) return 'sending';
   if (state.live || matchesSend) return 'working';
   return null;

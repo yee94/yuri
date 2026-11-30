@@ -90,6 +90,7 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     './state': { captureHostRequest: () => request, captureHostOperation: () => ({ generation: 1, scope, current: () => true, request }), epoch: () => 1, app: { connection: () => ({ id: 'h', url: 'https://h.invalid', authorizationID: 'a' }), runtimeScope: () => scope } },
     './runtime-scope': runtimeScope,
     './Icon': { Icon: 'Icon' },
+    './navigation-actions': { navigationIconActionClass: () => '' },
     './settings-collections-core': collectionsCore,
     './settings-collection-operations': collectionOperations,
     './settings-search-core': settingsSearch,

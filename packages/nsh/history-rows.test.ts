@@ -106,7 +106,9 @@ it('keeps a retained key with its real message if an enriched assistant run late
 
 it('projects a late Bot reply only after its authoritative source is loaded, without rekeying the row', () => {
   const read = (rows: Array<[string, string, string, string, string?]>) => messagesFrom({ messages: rows.map(
-    ([messageID, role, turnID, text, status], ordinal) => ({ messageID, role, turnID, text, status, ordinal, assistantID: 'bot' }),
+    ([messageID, role, turnID, text, status], ordinal) => ({ messageID, role, turnID, text, status, ordinal, assistantID: 'bot',
+      ...(messageID === 'file' ? { files: [{ filename: 'example.png', mime: 'image/png', url: 'file:///example.png' }] } : {}),
+    }),
   ) }, true).messages;
   const [origin, attachment] = read([
     ['origin', 'user', 'a', '  First\n question '.repeat(10)],
@@ -154,10 +156,10 @@ it('keeps the List item identity while eight older pages enrich one assistant gr
 
 it('production List matches primitive identities, not replacement grouped row objects', () => {
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'application.tsx'), 'utf8');
-  expect(source).toContain('const bodyRowKeys = computed(() => bodyRows().map(row => row.key));');
-  expect(source).toContain('const bodyRowsByKey = computed(() => new Map(bodyRows().map(row => [row.key, row])));');
-  expect(source).toContain('each={bodyRowKeys()}');
+  expect(source).toContain('const historyList = createNativeHistoryList(bodyRows);');
+  expect(source).toContain('each={historyList.keys()}');
   expect(source).toContain('keyExtractor={key => key}');
-  expect(source).toContain('when={bodyRowsByKey().get(key())}');
+  expect(source).toContain('const observedRow = historyList.observe(key);');
+  expect(source).toContain('when={observedRow()}');
   expect(source).not.toContain('each={bodyRows()}');
 });

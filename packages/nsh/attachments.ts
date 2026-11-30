@@ -30,6 +30,11 @@ export function pickedAttachmentFrom(value: unknown, owner: AttachmentOwner): At
   if (owner.contactGeneration !== undefined && descriptor.generation !== owner.contactGeneration) throw new Error('contact_attachment_generation_conflict');
   return { ...descriptor, kind: 'contact', hostID: owner.hostID, assistantID: owner.target.id, name: descriptor.filename ?? descriptor.attachmentID };
 }
+export function pickedAttachmentsFrom(value: unknown, owner: AttachmentOwner): Attachment[] {
+  if (!Array.isArray(value)) return [pickedAttachmentFrom(value, owner)];
+  if (owner.target.kind !== 'session' || !value.length || value.length > 10) throw new Error('invalid_attachment_batch');
+  return value.map(file => pickedAttachmentFrom(file, owner));
+}
 export function sessionFiles(files: readonly CompiledFile[]): Array<{ uri: string; name?: string }> {
   return files.map(file => {
     if (file.kind === 'contact' || typeof file.uri !== 'string' || !file.uri || /^data:/i.test(file.uri)) throw new Error('invalid_session_attachment');

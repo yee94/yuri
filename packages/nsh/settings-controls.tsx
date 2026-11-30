@@ -7,15 +7,14 @@ import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { createSettingsTransaction } from './settings-protocol';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { Icon } from './Icon';
+import { navigationIconActionClass } from './navigation-actions';
 
 export const settingsAction = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
 
 export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean }) {
-  // UIKit 26 adds 8 pt to custom bar items, with a 44 pt minimum glass diameter.
-  const systemGlass = () => props.inNavigationBar && platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   return <Button testID={props.testID} accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
-    class={`h-10 shrink-0 items-center justify-center disabled:opacity-40 ${systemGlass() ? 'w-9' : 'w-10 rounded-full bg-secondary active:bg-accent'}`}>
+    class={navigationIconActionClass(props.inNavigationBar ? 'navigation' : 'sheet')}>
     <Icon name={props.icon ?? 'check'} size={20} />
   </Button>;
 }

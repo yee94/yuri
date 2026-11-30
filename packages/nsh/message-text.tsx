@@ -3,6 +3,7 @@ import { TextView, type MarkdownExtension, type TextViewProps } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import type { MessageReferenceDecoration, MessageReferenceDetectContext } from '../ui/src/lib/messages/references/types';
 import { Icon } from './Icon';
+import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { referenceChipColors } from './composer-inline-chips';
 import { decorateNativeMessageDocument, nativeReferenceLabel, nativeReferenceNode } from './message-references';
@@ -12,18 +13,19 @@ const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'm
 const mermaidExtensions = [mermaidExtension];
 
 export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void }) {
+  const imageReference = () => props.decoration.kind === 'image';
   const color = () => {
     const scheme = colorScheme();
     const colors = referenceChipColors(nativeAppearance.current()?.webTheme?.[scheme], scheme === 'dark');
     return props.decoration.kind === 'skill' ? colors.skill : colors.primary;
   };
-  return <View testID={`message-reference-${props.decoration.kind}`} class="flex-row items-center" style={{ gap: 3, maxWidth: '100%', verticalAlign: 'middle' }}
+  return <View testID={`message-reference-${props.decoration.kind}`} class="flex-row items-center" style={{ gap: imageReference() ? 0 : 3, maxWidth: '100%', verticalAlign: 'middle' }}
     role={props.decoration.skillName && props.onOpenSkill || props.decoration.kind === 'file' && props.decoration.path && props.onOpenFile ? 'button' : undefined}
     accessibilityLabel={props.decoration.label} onPress={() => {
       if (props.decoration.skillName) props.onOpenSkill?.(props.decoration.skillName);
       if (props.decoration.kind === 'file' && props.decoration.path) props.onOpenFile?.(props.decoration.path);
     }}>
-    <If when={!!props.decoration.icon}><Icon name={props.decoration.icon!} size={(nativeChatTextStyle('user').fontSize ?? 14) * .875} color={color()} /></If><Text style={{ ...nativeChatTextStyle('user'), color: color(), flexShrink: 1 }}>{nativeReferenceLabel(props.decoration)}</Text>
+    <If when={props.decoration.kind === 'file' || props.decoration.kind === 'attachment'} else={<If when={!!props.decoration.icon}><Icon name={props.decoration.icon!} size={(nativeChatTextStyle('user').fontSize ?? 14) * (imageReference() ? 1 : .875)} color={color()} /></If>}><NativeFileTypeIcon path={props.decoration.path || props.decoration.label} isDirectory={props.decoration.path?.endsWith('/')} size={(nativeChatTextStyle('user').fontSize ?? 14) * .875} /></If><Text style={{ ...nativeChatTextStyle('user'), color: color(), flexShrink: 1 }}>{nativeReferenceLabel(props.decoration)}</Text>
   </View>;
 }
 

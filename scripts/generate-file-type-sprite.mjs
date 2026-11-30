@@ -8,6 +8,7 @@ const ROOT = path.resolve(__dirname, '..');
 const ICONS_DIR = path.join(ROOT, 'packages/ui/src/assets/icons/file-types');
 const SPRITE_FILE = path.join(ICONS_DIR, 'sprite.svg');
 const IDS_FILE = path.join(ROOT, 'packages/ui/src/lib/fileTypeIconIds.ts');
+const NATIVE_FILE = path.join(ROOT, 'packages/nsh/assets/file-type-icons.json');
 
 const OPEN_TAG_PATTERN = /<svg\b([^>]*)>([\s\S]*?)<\/svg>\s*$/i;
 const XML_DECL_PATTERN = /^\s*<\?xml[^>]*>\s*/i;
@@ -58,6 +59,7 @@ if (files.length === 0) {
 
 const symbols = [];
 const viewBoxById = new Map();
+const nativeIcons = {};
 
 for (const fileName of files) {
   const filePath = path.join(ICONS_DIR, fileName);
@@ -77,6 +79,7 @@ for (const fileName of files) {
 
   viewBoxById.set(iconId, viewBox);
   symbols.push({ id: iconId, viewBox, inner });
+  nativeIcons[iconId] = raw;
 }
 
 const baseIds = Array.from(viewBoxById.keys());
@@ -125,5 +128,6 @@ const idLines = [
 ];
 
 fs.writeFileSync(IDS_FILE, idLines.join('\n'));
+fs.writeFileSync(NATIVE_FILE, `${JSON.stringify(nativeIcons, null, 2)}\n`);
 console.log(`Generated ${path.relative(ROOT, SPRITE_FILE)} with ${symbols.length} symbols (${files.length} source SVG files)`);
 console.log(`Generated ${path.relative(ROOT, IDS_FILE)} with ${symbols.length} icon ids`);

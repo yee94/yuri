@@ -38,6 +38,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
     private static final String TAG = "YuriNsh";
     private static final int REQUEST = 0x5101;
     private static final int MAX_RECEIPTS = 64;
+    private static final int MAX_PHOTOS = 10;
     private static final int MAX_BYTES = 25 * 1024 * 1024;
 
     private final Activity activity;
@@ -93,7 +94,8 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         final String requestID;
         final String kind;
         final HostLease.Scope expected;
-        final CompletableFuture<Uri> picked = new CompletableFuture<>();
+        final boolean multiplePhotos;
+        final CompletableFuture<List<Uri>> picked = new CompletableFuture<>();
         volatile boolean cancelled;
         volatile AttachmentRuntime.Operation operation;
         volatile ForegroundHold.Token hold;
@@ -103,10 +105,11 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
             if (value != null) value.release();
         }
 
-        Session(String requestID, String kind, HostLease.Scope expected) {
+        Session(String requestID, String kind, HostLease.Scope expected, boolean multiplePhotos) {
             this.requestID = requestID;
             this.kind = kind;
             this.expected = expected;
+            this.multiplePhotos = multiplePhotos;
         }
     }
 
@@ -180,11 +183,21 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         }
         if (current == null) return true;
         current.releaseHold();
-        if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
-            current.picked.complete(data.getData());
-        } else {
-            current.picked.complete(null);
+        List<Uri> selected = new ArrayList<>();
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            android.content.ClipData clip = data.getClipData();
+            if (current.multiplePhotos && clip != null) {
+                if (clip.getItemCount() > MAX_PHOTOS) {
+                    current.picked.completeExceptionally(new Failure("attachment_photo_limit"));
+                    return true;
+                }
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri != null) selected.add(uri);
+                }
+            } else if (data.getData() != null) selected.add(data.getData());
         }
+        current.picked.complete(selected);
         return true;
     }
 
@@ -295,7 +308,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
                     throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.CAPACITY);
                 }
             }
-            next = new Session(requestID, (String) kind, expected);
+            next = new Session(requestID, (String) kind, expected, "images".equals(kind) && assistantValue == null);
             session = next;
         }
         try {
@@ -324,13 +337,14 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
                 }
             }
             launchPicker(next);
-            Uri picked = awaitPick(next);
-            if (picked == null) {
+            List<Uri> picked = awaitPick(next);
+            if (picked.isEmpty()) {
                 retireReceipt(next.requestID);
                 return null;
             }
             if (invalidated || next.cancelled) throw new Cancelled();
-            NativeAttachment attachment = read(picked);
+            if (picked.size() > 1) return uploadPhotos(next, host, picked);
+            NativeAttachment attachment = read(picked.get(0));
             AttachmentRuntime.Operation operation = next.operation;
             try {
                 if (operation != null) return operation.upload.upload(attachment.data, attachment.name, attachment.mime);
@@ -350,10 +364,32 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         }
     }
 
+    private Object uploadPhotos(Session next, AttachmentRuntime host, List<Uri> picked) throws Exception {
+        List<Map<String, Object>> uploaded = new ArrayList<>();
+        Exception firstFailure = null;
+        for (Uri uri : picked) {
+            if (invalidated || next.cancelled) throw new Cancelled();
+            try {
+                NativeAttachment file = read(uri);
+                if (invalidated || next.cancelled) throw new Cancelled();
+                uploaded.add(host.uploadPlain(next.expected, file.data, file.name, file.mime));
+            } catch (Cancelled cancelled) {
+                throw cancelled;
+            } catch (Exception failure) {
+                if (firstFailure == null) firstFailure = failure;
+            }
+        }
+        if (invalidated || next.cancelled) throw new Cancelled();
+        if (firstFailure == null) return uploaded;
+        if (uploaded.isEmpty()) throw firstFailure;
+        return Map.of("attachments", uploaded, "incomplete", true);
+    }
+
     private void launchPicker(Session next) throws Exception {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("images".equals(next.kind) ? "image/*" : "*/*");
+        if (next.multiplePhotos) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         CompletableFuture<Void> launched = new CompletableFuture<>();
         NativeHandlers.post(() -> {
@@ -374,13 +410,14 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         }
     }
 
-    private Uri awaitPick(Session next) throws Exception {
+    private List<Uri> awaitPick(Session next) throws Exception {
         try {
             return next.picked.get();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new Cancelled();
         } catch (ExecutionException error) {
+            if (error.getCause() instanceof Failure) throw (Failure) error.getCause();
             throw new Cancelled();
         }
     }

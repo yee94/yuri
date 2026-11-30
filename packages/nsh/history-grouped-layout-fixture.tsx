@@ -1,6 +1,7 @@
 import { computed, List, mount, signal, Text, View, windowSize, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { createNativeHistoryRows } from './history-rows';
+import { createNativeHistoryList } from './history-list';
 import { messageFrom } from './model';
 
 const page = (start: number) => Array.from({ length: 20 }, (_, i) => messageFrom({ id: `step-${start + i}`, type: 'assistant', text: `Step ${start + i}` })!);
@@ -10,8 +11,7 @@ mount(() => {
   const messages = signal(page(200)), loading = signal(false), adopted = signal(0), drift = signal(0), measured = signal(0);
   const project = createNativeHistoryRows();
   const bodyRows = computed(() => project(messages()));
-  const bodyRowKeys = computed(() => bodyRows().map(row => row.key));
-  const bodyRowsByKey = computed(() => new Map(bodyRows().map(row => [row.key, row])));
+  const historyList = createNativeHistoryList(bodyRows);
   const refs = new Map<string, ViewRef>();
   let first = 200;
   async function loadOlder() {
@@ -34,10 +34,13 @@ mount(() => {
   }
   return <View class="flex-1 bg-background">
     <View style={{ height: 100 }}><Text>{`adoptions:${adopted()}`}</Text><Text>{`drift:${drift()}`}</Text><Text>{`measurements:${measured()}`}</Text></View>
-    <List testID="grouped-list" class="flex-1" inverted each={bodyRowKeys()} keyExtractor={key => key} onLoadMoreAtStart={() => {}}>
-      {key => <If when={bodyRowsByKey().get(key())}>{row => <View><Each of={row().messages} key={message => message.id}>{message =>
+    <List testID="grouped-list" class="flex-1" inverted each={historyList.keys()} keyExtractor={key => key} onLoadMoreAtStart={() => {}}>
+      {key => {
+        const observedRow = historyList.observe(key);
+        return <If when={observedRow()}>{row => <View><Each of={row().messages} key={message => message.id}>{message =>
         <View ref={ref => refs.set(message().id, ref)} style={{ height: 70 + Number(message().id.slice(5)) % 4 * 15 }}><Text>{message().text}</Text></View>
-      }</Each></View>}</If>}
+        }</Each></View>}</If>;
+      }}
     </List>
     <View style={{ height: 100 }}>
       <Button testID="grouped-load-older" disabled={loading()} onPress={() => { void loadOlder(); }}><Text>Load older group</Text></Button>

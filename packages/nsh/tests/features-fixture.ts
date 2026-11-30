@@ -112,6 +112,7 @@ export function featureFixture(options: {
       settingsPageContent: () => nativeLayoutDensity().settings.page,
     },
     './Icon': { Icon: 'Icon' },
+    './navigation-actions': { navigationIconActionClass: () => '' },
     './features-receipt': { openFeatureReceipt: (host: string, identity: string) => {
       const key = `${host}:${identity}`, draft = signal(receipts.get(key) ?? '');
       return createFeatureReceipt({ ready: options.receiptReady ?? Promise.resolve(), draft: Object.assign(draft, { update: (work: (previous: string) => string) => draft.set(work(draft())) }), flush: async () => { receipts.set(key, draft()); }, close: async () => {}, status: () => 'ready', retry: async () => {} });

@@ -1,4 +1,4 @@
-import { pickedAttachmentFrom } from './attachments';
+import { pickedAttachmentsFrom } from './attachments';
 import { record, type Attachment, type ChatTarget } from './model';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
@@ -66,10 +66,10 @@ export function createAttachmentPick(input: {
     if (!current(token)) { if (active === token) await cancel(); return false; }
     if (raw === null) { input.failed('pick', new Error('attachment_upload_unknown')); return false; }
     if (!token.adopted) {
-      const attachment = token.adoption ? undefined : pickedAttachmentFrom(raw, { hostID: token.expectedHost.hostID, target });
+      const attachments = token.adoption ? [] : pickedAttachmentsFrom(raw, { hostID: token.expectedHost.hostID, target });
       if (!current(token)) return false;
       if (token.adoption ? !(token.restoringRevision === undefined ? token.adoption.adopt(raw) : token.adoption.recover?.(raw, token.restoringRevision)) : !input.receive) { await cancel(); return false; }
-      if (!token.adoption) input.receive!(attachment!);
+      if (!token.adoption) for (const attachment of attachments) input.receive!(attachment);
       token.adopted = true; token.raw = raw;
     }
     await token.commit?.();
@@ -147,6 +147,12 @@ export function createAttachmentPick(input: {
         return false;
       }
       if (raw === null) return false;
+      const batch = kind === 'images' && target.kind === 'session' ? record(raw) : {};
+      if (batch.incomplete === true && Array.isArray(batch.attachments)) {
+        const adopted = await finish(token, batch.attachments);
+        if (adopted && input.current() && operation.current()) input.failed('pick');
+        return adopted;
+      }
       return await finish(token, raw);
     } catch (failure) {
       if (current(token)) {

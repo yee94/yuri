@@ -46,6 +46,19 @@ enum NativeFailure: Error { case message(String) }
             do { _ = try await next.value; fatalError("cancel") } catch { }
         }
         let file = URL(fileURLWithPath: CommandLine.arguments[1])
+        runtime.upload = { _, name, _ in ["name": name] }
+        let batch = Task { try await bridge.pick(["kind": "images", "requestId": "photo-batch", "expectedHost": scope.publicValue]) }
+        await until { presenter.presentedViewController != nil }
+        let batchPicker = presenter.presentedViewController as! PHPickerViewController
+        precondition(batchPicker.configuration.selectionLimit == 10 && batchPicker.configuration.selection == .ordered)
+        let first = AttachmentProvider(), second = AttachmentProvider()
+        first.suggestedName = "first.png"; second.suggestedName = "second.png"
+        bridge.picker(batchPicker, didFinishPicking: [PHPickerResult(first), PHPickerResult(second)])
+        await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
+        await until { first.reply != nil }; first.reply!(file, nil)
+        await until { second.reply != nil }; second.reply!(file, nil)
+        let descriptors = try await batch.value as? [[String: String]]
+        precondition(descriptors?.compactMap { $0["name"] } == ["first.png", "second.png"])
         var providerSettled = false, uploads = 0
         runtime.upload = { _, _, _ in uploads += 1; return [:] }
         let waiting = Task { defer { providerSettled = true }; return try await bridge.pick(args("provider-wait")) }

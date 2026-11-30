@@ -117,6 +117,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-collection-directory': { SettingsCollectionDirectory: 'SettingsCollectionDirectory' },
     './settings-projects-core': projectCore, './settings-voice-models-core': voiceModels,
     './Icon': { Icon: 'Icon' }, './settings-permissions': { SettingsPermissions: 'SettingsPermissions', SettingsSavedPermissions: 'SettingsSavedPermissions' },
+    './navigation-actions': { navigationIconActionClass: () => '' },
     './settings-skill-files': { SettingsSkillFiles: 'SettingsSkillFiles' }, './settings-mcp-live': { SettingsMcpLive: 'SettingsMcpLive' },
     './settings-plugin-runtime': { SettingsPluginRuntime: 'SettingsPluginRuntime' }, './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
     './settings-providers': { SettingsProviders: 'SettingsProviders' }, './settings-integration-fields': { SettingsIntegrationFields: 'SettingsIntegrationFields' },

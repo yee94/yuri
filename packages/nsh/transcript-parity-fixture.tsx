@@ -5,7 +5,7 @@ import { messageFrom, record, type Row } from './model';
 import { createNativeHistoryRows } from './history-rows';
 import { createNativePendingHeaders, nativeTurnHeaderMessage, nativeTurnModelName, nativeTurnPresentation } from './transcript-tools-turn-model';
 import { NativeTurnHeader } from './transcript-tools-turn';
-import { NativeTranscriptBody } from './transcript-body';
+import { createNativeCompactionDisclosure, NativeTranscriptBody } from './transcript-body';
 import { nativeAppearance } from './appearance';
 import { appearanceFromSettings } from './appearance-core';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
@@ -23,6 +23,8 @@ function App() {
   const source = signal([user, first, middle, last].map(raw => messageFrom(raw)!));
   const project = createNativeHistoryRows(), rows = computed(() => project(source()));
   const live = signal(false), choices = signal<Record<string, boolean>>({}), ready = signal(false);
+  const compactionDisclosure = createNativeCompactionDisclosure();
+  language.set('en');
   const reads = signal(0), fillRevision = signal(0), mounted = signal(true);
   const fill = createActivityMaterializer({ current: () => true, message: id => source().find(message => message.id === id),
     read: async (id, expected) => {
@@ -48,6 +50,9 @@ function App() {
     <View class="flex-row flex-wrap gap-2">
       <Button testID="segmented" onPress={() => replace([user, first, { id: 'notice', type: 'synthetic', description: 'Continuing after restart' }, middle, last])}><Text>Segments</Text></Button>
       <Button testID="compact" onPress={() => replace([{ ...user, text: '/compact' }, { id: 'summary', type: 'assistant', content: [txt('COMPACT SUMMARY')], finish: 'stop' }])}><Text>Compact</Text></Button>
+      <Button testID="checkpoint" onPress={() => replace([user, { id: 'checkpoint', type: 'compaction', status: 'running', summary: 'PARTIAL CHECKPOINT' }], true)}><Text>Checkpoint</Text></Button>
+      <Button testID="checkpoint-done" onPress={() => source.set([source()[0]!, messageFrom({ id: 'checkpoint', type: 'compaction', status: 'completed', summary: 'FINAL CHECKPOINT' })!])}><Text>Finish checkpoint</Text></Button>
+      <Button testID="checkpoint-failed" onPress={() => source.set([source()[0]!, messageFrom({ id: 'checkpoint', type: 'compaction', status: 'failed', summary: 'HIDDEN CHECKPOINT' })!])}><Text>Fail checkpoint</Text></Button>
       <Button testID="pending-header" onPress={() => replace([user], true)}><Text>Pending</Text></Button>
       <Button testID="first-packet" onPress={() => source.set([user, { id: 'a', type: 'assistant', content: [txt('PACKET')] }].map(item => messageFrom(item)!))}><Text>Packet</Text></Button>
       <Button testID="reasoning-off" onPress={() => preference({ showReasoningTraces: false })}><Text>Hide reasoning</Text></Button>
@@ -69,7 +74,7 @@ function App() {
     <List class="flex-1" inverted each={rows()} keyExtractor={row => row.key} testID="parity-list">
       {row => <View class="gap-2">
         <If when={!!presentation().get(row().head.id)?.header}><NativeTurnHeader message={header(row())} modelName={nativeTurnModelName(header(row()), catalog)} identityKey={row().turn?.turnId} /></If>
-         <NativeTranscriptBody row={row()} live={live()} activityMaterialization={materialization} target={{ kind: 'session', id: 'fixture', directory: '/workspace/project', title: 'Fixture' }} current={() => true}
+         <NativeTranscriptBody row={row()} live={live()} activityMaterialization={materialization} compactionDisclosure={compactionDisclosure} target={{ kind: 'session', id: 'fixture', directory: '/workspace/project', title: 'Fixture' }} current={() => true}
           activityChoice={choices()[row().turn?.turnId ?? row().key]} onToggleActivity={(key, expanded) => choices.set({ ...choices(), [key]: expanded })}
           renderCard={card => <Text>{String(card.id)}</Text>} />
         <If when={pending().has(row().head.id)}><NativeTurnHeader message={header(row())} modelName={nativeTurnModelName(header(row()), catalog)} identityKey={row().turn?.turnId} /></If>

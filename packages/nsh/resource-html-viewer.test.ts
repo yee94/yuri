@@ -162,6 +162,7 @@ function productionFixture() {
     nsh: { View: 'View', Text: 'Text', signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { value = next; } }), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), cleanup: () => {} },
     'nsh/base': { Button: 'Button', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './resource-html-viewer-state': { createResourceHtmlViewer },
+    './navigation-actions': { navigationIconActionClass: () => '' },
   };
   const output = ts.transpileModule(readFileSync(path.join(root, 'resource-html-viewer.tsx'), 'utf8'), { fileName: 'resource-html-viewer.tsx',
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { after: [lazy] } }).outputText;

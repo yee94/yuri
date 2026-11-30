@@ -14,6 +14,14 @@ async function fixture(target: { kind: 'session' | 'assistant'; id: string } = {
   return { picker: createAttachmentPick(input), create: () => createAttachmentPick(input), call, busy, receive, failed, operation,
     visible: (value: boolean) => { visible = value; }, valid: (value: boolean) => { valid = value; } };
 }
+it('adopts successful photos in order and reports an incomplete batch', async () => {
+  const f = await fixture();
+  const photos = ['first', 'second'].map(name => ({ uri: `file:///${name}.png`, name: `${name}.png`, mime: 'image/png' }));
+  f.call.mockResolvedValueOnce({ attachments: photos, incomplete: true });
+  expect(await f.picker.pick(f.operation, 'images')).toBe(true);
+  expect(f.receive.mock.calls).toEqual(photos.map(photo => [photo]));
+  expect(f.failed).toHaveBeenCalledWith('pick');
+});
 it('captures immutable scope once and uses unique bounded IDs without Web Crypto', async () => {
   const f = await fixture(), gate = deferred<unknown>();
   f.call.mockImplementation(async name => name === 'runtime.pickAttachment' ? gate.promise : true);

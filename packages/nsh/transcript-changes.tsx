@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, signal, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
+import { NativeFileTypeIcon } from './file-type-icon';
 import { t } from './i18n';
 import type { ChatTarget } from './model';
 import type { PageOperation } from './page-operations';
@@ -87,6 +88,7 @@ export function NativeTurnChangesCard(props: {
         <Each of={expanded() ? files() : files().slice(0, previewLimit)} key={file => file.path}>{file => {
           const separator = () => file().path.lastIndexOf('/') + 1;
           return <Button testID={`turn-change-file-${file().path}`} class="min-h-9 px-2.5 flex-row items-center gap-2 active:bg-accent" disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}>
+            <NativeFileTypeIcon path={file().path} size={14} />
             <Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}><Text class="text-muted-foreground">{file().path.slice(0, separator())}</Text><Text class="font-medium">{file().path.slice(separator())}</Text></Text>
             <ChangeCounts additions={file().additions} deletions={file().deletions} />
           </Button>;

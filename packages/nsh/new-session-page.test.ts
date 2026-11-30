@@ -45,7 +45,7 @@ beforeEach(async () => {
 afterEach(async () => { harness.stops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); await receipt?.release(); await flush(); vi.useRealTimers(); });
 
 /** Actual production page callbacks, not an NSH renderer/layout simulation. */
-async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown>; choose: () => Promise<{ action: string }> }) {
+async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }) {
   const api = await import('./new-session'), model = await import('./model'), state = await import('./state');
   const mobileControls = await import('../ui/src/components/chat/mobileControlsUtils'), touchGestures = await import('../ui/src/lib/touch-gestures/tap');
   const pickerHelpers = await import('./chat-models-helpers'), starters = await import('./new-session-ui-helpers'), selection = await import('./new-session-selection');
@@ -67,7 +67,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
       expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
       return name;
     }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: 390, height: 844 }), Keyboard: { dismiss: () => {} }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
-    'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog', AlertDialog: { show: attachment?.choose ?? (async () => ({ action: 'cancel' })) } },
+    'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog' },
     './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => density.nativeLayoutDensity() }, './native-density': density, './chat-identity': { NativeAgentAvatar: 'Avatar', NativeModelLogo: 'Logo', nativeAgentAccent: () => 'foreground' }, './chat-models-helpers': pickerHelpers, './system-speech': { Speech: { available: async () => false } },
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,
     './new-session-selection': { createNewSessionCatalog: (directory: string, current: () => boolean) => selection.createNewSessionCatalog(directory, current, uiRequest) },
@@ -83,6 +83,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './native-composer-press': { NativeComposerPress: 'NativeComposerPress' },
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
     './attachment-card': { NativeAttachmentCard: 'AttachmentCard' },
+    './composer-attachment-menu': { NativeComposerAttachmentMenu: 'AttachmentMenu' },
   };
   const sourceFile = readFileSync(fileURLToPath(new URL('./new-session-page.tsx', import.meta.url)), 'utf8');
   // Observe the actual production expressions lazily, as NSH's signal-bound
@@ -172,9 +173,9 @@ describe('new-session production page callback boundary', () => {
         && body.requestId === original.requestId && JSON.stringify(body.expectedHost) === JSON.stringify(original.expectedHost)) return true;
       throw new Error('Unexpected attachment callback');
     });
-    const page = await pageFixture(undefined, { call, choose: async () => ({ action: 'files' }) });
+    const page = await pageFixture(undefined, { call });
     (page.find('new-session-composer').props.onChange as (event: { value: string }) => void)({ value: 'Keep draft and owner' });
-    const owner = page.owners[0]; (page.find('new-session-attach').props.onPress as () => void)(); await flush();
+    const owner = page.owners[0]; (page.find('new-session-attach').props.onSelect as (kind: 'files') => void)('files'); await flush();
     expect(call.mock.calls[0][0]).toBe('runtime.pickAttachment');
     expect(call.mock.calls[0][1]).toMatchObject({ kind: 'files', expectedHost: { hostID: 'one', lease: 'page-fixture-lease' } });
     expect(Object.keys(call.mock.calls[0][1]).sort()).toEqual(['expectedHost', 'kind', 'requestId']);

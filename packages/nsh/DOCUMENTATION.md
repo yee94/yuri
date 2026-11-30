@@ -76,6 +76,8 @@
 | `remote-desktop*.ts*` / `ios/RemoteDesktopBridge.swift` | 全屏原生桌面、手势/输入、JPEG 解码后 ACK 与恢复；认证传输仍归 RuntimeBridge |
 | `appearance*.ts*` / `native-font-projection.ts` / `ios/AppearanceBridge.swift` / `ios/NativeFont*.swift` | 单根 Host 外观同步、固定 Web 字体的版本/SHA 下载注册、字体独立投影与原生 token 应用；合同及 UIKit 边界见 `tests/native-fonts/README.md` |
 | `native-density.ts` | 同一 canonical appearance 的 padding 校验与显式 spacing 几何；当前实际消费者、固定 px/环境边界与 UIKit 未验项见 `tests/appearance-density-contract.md` |
+
+Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100) × 0.9`，设置卡片间距为 18dp、行内纵向留白为 10dp。安全区、实测 inset、交互触区下限和编辑器最大高度由原有入口管理。`MainActivity` 以 `Configuration.fontScale × 0.94` 投影 NSH 字号和行高，启动和系统配置变化时应用。Host 字号百分比仍由语义字号消费，切换 Host 时沿用 Android 宿主当前倍率。
 | `transcript-body*.ts*` | 原始 content 顺序、真实 head/tail 的 assistant 行投影、Activity 与内部 process 工具两层折叠 |
 | `ios/ConnectionStore.swift` / `ios/connection-editor.swift` | 原子 Keychain 连接存储、原授权退休与精确 transport tuple -> opaque UUID 映射；旧记录原子补齐后才公开 transportID，损坏/写失败不发布临时身份 |
 | `ios/RuntimeBridge.swift` | 同源请求、配对、凭据、事件流与连接生命周期 |
@@ -94,6 +96,8 @@
 联系人资源 descriptor 的 generation 由 `ResourceBridge.ContactAttachmentResource` 严格解析并随完整身份保存在原件 lease；原 authenticated transport 拥有读取与新 presentation 的核验。新版/legacy wire、reset 拒绝和独立合成附件载体验证边界见 `tests/resource-html-viewer-contract.md#contact-attachment-generation-admission` 与 `tests/contact-resource-uikit/README.md`。这不转移附件上传、state/journal 或 HTML anchor/global-clear 的所有权。
 
 附件 picker 的 busy 回调须通过闭包调用原 NSH signal 的 `set`，保留接收对象；直接传递 `attaching.set` 会在真实引擎中抛出 `not a live signal`，无法进入原生选择器。`ui-smoke.test.ts` 覆盖完整 Chat 菜单取消、照片/文件连续采用和正文保留；`new-session-native.test.ts` 的 attachments 场景覆盖新草稿附件与返回重开。两者使用真实 NSH 引擎和合成 Host，不替代系统选择器及真实上传的设备验收。
+
+普通会话与新会话的回形针菜单贴靠各自的触发按钮。照片可一次选择最多 10 张，原生侧逐张读取和上传，草稿按返回顺序追加成功项，部分失败时保留已上传照片并显示错误。Bot 联系人附件继续使用单份附件的回执协议。
 | `scripts/build-ios.mjs` | NSH 字节码、Swift Host、原生 bundle 和开发签名；`--dev` 只构建模拟器热更新宿主（`NativeShellDev` + `YURI_NSH_DEV`，不含 JS） |
 | `scripts/dev-ios.mjs` / `ios/main.swift#YURI_NSH_DEV` | 一条命令起 `nsh dev --server-only --release`、安装并以 `YURI_NSH_DEV_SERVER` 启动开发宿主；仅 `#if YURI_NSH_DEV` 内调用 `connectDevServer`，生产路径不变。使用说明见 README「热更新开发」 |
 
@@ -164,7 +168,7 @@
 - 会话模型浮层沿移动 Web 的供应商导航布局。搜索框固定在两列上方，左侧「全部」回到列表顶部，供应商图标定位到对应分组，右侧滚动更新高亮。搜索时左栏保留顺序并淡化禁用，右侧按匹配度与使用记录排序并分批显示。
 - 供应商侧栏和 PC、WebView 共用 `providerBrand.ts`。编码的 Magpie 供应商 ID 解码后优先匹配实际品牌，无法匹配的 Magpie ID 使用 Magpie 图标，其他未知供应商使用单色 stack。NSH 随包携带 Web 的原始图标副本，由打包测试校验目录与字节一致，Wafer 沿用从 Web SVG 提取的原始 PNG。
 - 普通会话进入时预读模型目录和偏好，复用新会话的有界 runtime/目录缓存；已确认的 Agent/模型选择按同一 runtime、目录、会话暂存。冷加载显示转圈，后台刷新保留已有可用目录。半浮层复用当前选择，点选立即收起并更新按钮。会话写入按点选顺序提交，失败恢复上次确认值并重新读取 Host。点选后立即发送的新 steer 等待模型写入确认，queue 仍在消费时继承 Host 选择。
-- 两入口 Provider 图标共享 Web `providerBrand.ts` 的 alias/Magpie 候选解析，Native 显式导入同一批 SVG 并按 Web 单色呈现，未知/失败回退 stack。variant 内联为 Default + 前七项，其余进入带返回/关闭的完整列表；标签共用格式化，搜索修改/清空撤销已展开的 effort。iOS 模型 Sheet 用系统 72%/98% detents，Diff 用 42%/72%/100%；grabber、拖关闭和滚动交接由 UIKit 所有，不再构造自定义 resize responder。iOS 15 回退系统 medium/large；非 iOS 保留原高度 controller 与纯 `heightSnapPhysics`。
+- 两入口 Provider 图标共享 Web `providerBrand.ts` 的 alias/Magpie 候选解析，Native 显式导入同一批 SVG 并按 Web 单色呈现，未知/失败回退 stack。variant 内联为 Default + 前七项，其余进入带返回/关闭的完整列表；标签共用格式化，搜索修改/清空撤销已展开的 effort。iOS 模型 Sheet 用系统 72%/98% detents，iOS 15 回退系统 medium/large。UIKit 管理 grabber、拖关闭和滚动交接。
 - 当前行显示选中的 variant（包括 Default），收藏/最近点击才优先仍有效的 remembered variant；普通 Provider 行不能借用收藏 variant。非当前模型读取本会话 Agent/model 偏好，新会话读取 Host `defaultVariant`。设备内偏好以 Host 为存储域、目录/会话为 MRU（最多 150）、Agent/model 为键，Default 删除该条，不替代 session authority；同域写入串行合并最新存储。普通会话半浮层在 Host 确认模型后后台记录 variant 和最近使用，偏好写入失败独立于模型选择。新会话先保存本地 receipt，再写最近使用，始终不创建远端 session；仍由选择器处理的偏好写入失败只重试偏好。
 - Agent 短按循环、长按打开 Sheet，长按松手不再次循环；四个已知 seed 的头像模板只替换当前 Host 的受控调色板。其它 seed 使用从同一共享 renderer 离线打包的真实 artwork，复用 128 项 / 1 MiB 有界缓存；局部 plain-data clone 在构建期绑定，不写全局 shim，也不把未知 seed 替换成其它 Agent。构建与边界见 `AGENT-ARTWORK.md`。
 - JetBrains Mono 原始 2.304 字体、OFL 和来源/校验清单位于 `assets/fonts/jetbrains-mono`；构建离线校验后注册 `UIAppFonts`。显式选择 UI/mono 时，独立 NativeFontRegistry 按 Web 全量固定目录、Fontsource 版本与 SHA 读取 Latin normal WOFF2，CoreText 在 process scope 注册；默认 system 不下载，任意 theme family 不构造 URL。Web JetBrains Mono 当前源为 2.211，不能拿内置 2.304 冒充，只有校验过的 app-owned 同 PSName face 可受控替换。全局字体用 NSH 公开 font-sans/font-mono theme token 继承，显式消费者仍读根 projection；失败保 prior 并安全反馈，unsupported 不冒充成功。47 face 的 macOS 注册证据、真实 SDK fixture 构建与 UIKit/真实 CDN 未验边界见 `tests/native-fonts/README.md`。
@@ -180,6 +184,7 @@
 - `transcript-body-model.ts` 将保留 nativeType/clientRole/parentID 的消息适配为纯 `ChatMessageEntry`，直接消费 Web `projectTurnRecords` / `projectTurnActivity`。相邻 assistant steps 不再按模型或恢复中的错误拆行；可见 notice/checkpoint 保留原序并分段，隐藏 synthetic instruction 透明。head/tail 和操作 source 仍是真实消息。原始 content 不改写，Activity 与 inline 的展示位置跟随外部投影；无 raw content 的旧联系人记录才使用旧字段 fallback。
 - 整轮 Activity、内部 process/Skill 组和 Thought 分别折叠。所有同 turn 的可见 Activity 分段共用 Chat 所有的显式选择；live 普通 Activity 锁定展开且不画 header/rail。排队 user 不是前轮完成证据，后轮出现 assistant 才可将旧 active turn 结算；step 的 completed 也不是终态。已确认最终正文优先于滞后的 busy，让 footer/TPS/耗时及时出现。只将最后 assistant 的单个 trailing body 留在 Activity 外；结构化 inline 内容不吞入 Activity。`/compact` 隐藏命令 bubble，summary 即使没有工具也由可折叠 Activity 所有。
 - 外层 Activity 与 Web 共用 `activityHeaderModel.ts` 的子会话去重，最多显示两个头像，计数包含全部去重身份；增删汇总读取所属分段工具快照。active compaction 保留禁用 header、锁定展开，结算后恢复折叠与耗时；普通 live Activity 仍不画 header。
+- OpenCode V2 压缩 checkpoint 沿用共享时间线顺序，在 sorted/live 模式中原位显示独立原生分隔条。摘要默认收起，运行中可点击展开，摘要更新及列表回收保留当前会话的展开选择。无摘要或失败时只显示状态。实时事件通过既有流式缓冲原位更新 checkpoint，终态走既有历史刷新补漏。底部工作提示在会话仍运行时显示压缩中，手动压缩完成和压缩失败时收起，自动压缩完成后恢复工作中。旧版 `/compact` 继续使用 Activity。
 - 仅已展开且结算的 Activity 自动读取精简正文，关闭/active 不触发补全。Chat owner 限制两条实际读取、去重并让用户展开/重试优先；失败跨行 remount 保留，不自动重试。隐藏/后台/Host 或 revert 边界使排队和结果失效，原生 HTTP 已发出的读取不宣称物理中止。正文以源对象 CAS 原位替换，不改变顺序/身份/终态；同状态/时钟的后续 slim 页面保留完整 input/output/metadata，变化则重新等待补全。正文 token 与草稿更新不启动全历史补全扫描。
 - process/Skill 合并直接复用共享 helpers，Skill 名称优先级、最多三个名称与溢出计数相同。sorted 跨 display-adjacent assistant 合并，live 保留每条消息自己的工具组边界。Thought 的清理、纯文本摘要、自动展开与用户选择使用共享 `reasoningPresentation.ts`；历史默认收起，live 可自动展开，settle 不撤销已有展开，用户选择不被后续 streaming 覆盖；非 streaming 展开正文使用最多 320pt 的局部 Scroll。
 - 会话触感使用 `nsh/mobile` 的单次 selection 脉冲。发送、停止、顶栏菜单、模型选择、工具与 Thought 等在启用按钮完成点击时触发。当前会话的实时流就绪后，首段非空 Thought 和新工具各触发一次，正文流式更新最多每 750ms 触发一次，自动反馈与前次脉冲至少相隔 60ms。回放、历史读取、后台和被半浮层覆盖的会话保持静默。触感消费已有事件与按钮回调，无额外订阅、计时器或输入处理。
@@ -207,6 +212,7 @@
 - `chat-chrome.ts` 复用 Web `mobileComposerSwap.ts` 的意图/返回区/pin 规则；滚动事件 O(1)，相同帧不发布。Header 与唯一 expanded Input 仅做 transform/opacity；compact 胶囊恢复同一编辑器，不复制草稿。输入 focus/键盘、录音、附件与已打开业务面板 pin expanded。Composer 是底部 overlay，倒序 List 的 header 保留实测 expanded 占位；收起不缩放 List 视口、不写补偿 offset。返回最新通过唯一 List ref 的 `scrollToIndex({index:0, viewPosition:1})`，不使用会到旧端的 `scrollToEnd`，也不再重复扣除占位。UIKit 载体证据与未验项见 `SYSTEM-SHEETS-VALIDATION.md`。
 - Composer Changes 用锚定 summary 的原生 `Overlay`，不参与 transcript/composer 的父布局。文件行只在展开时构建；刷新失败保留快照和浮层内重试，已有快照时关闭不另插错误行改变视口。外点和取消均关闭；具体 diff 继续交给独立 `NativeChangesSheet`，不能把尚未打开的共享 Sheet 初始化当作取消 workspace 初始读取。
 - `history-rows.ts` 为每个 Chat 持有有界的上一轮投影，`nativeBodyRows` 跨更早页扩展 assistant run 时保留已挂载 key，head/tail 仍是真实消息；未变行复用引用，权威边界拆行不得产生重复 key。HTTP no-op 也保留数组/记录引用。旧历史加载/失败/恢复入口放在倒序 List 的 footer 内，不因分页完成改变列表视口。`history-scroll.ts` 仅管理分页意图，原生 List 仍是唯一滚动 writer。
+- `history-list.ts` 将倒序键序列和行内容分别发布。流式内容替换保留同一键数组，只通知引用改变的行。虚拟单元格按当前键订阅，回收时解绑，重新挂载时读取当前快照。只有键顺序或成员变化才刷新位置索引和 List 数据。会话标题、结束操作和 Changes 的显示条件按已挂载行计算，只有最新轮读取会话运行状态。
 - 会话旧历史分页在 footer 原有 28pt 占位内显示加载环，加载状态变化不触发 footer 重新测量。减少动态效果时显示静态加载环，辅助功能仍可读加载状态。只有手势成功发起旧页请求才触发一次轻触觉，后台补页、搜索定位和最新页刷新不触发。
 - 普通会话打开后，若历史窗口尚无真实用户消息，沿现有分页通道串行补页，直到找到用户消息或到达历史起点。shell、系统和 synthetic 消息不算真实用户消息。首屏补齐期间，已有正文保持可读，导航栏下的加载环跨请求等待和前插等待连续显示；失败结束加载并保留已读窗口，可重试当前游标。旧页响应在手势或惯性滚动结束后才发布，原生 List 继续独占滚动锚点。出现过旧历史入口的普通会话在耗尽后仍保留其 28pt 占位。搜索受当前页面、Host 和历史代际约束，不写滚动位置。回复状态使用移动 Web `MorphOrb` 的 12pt 八点环形动效，工具行继续使用九点波纹。
 - NSH TSX `List.each` 按 `===` 匹配条目；`keyExtractor` 只为 viewability token 命名，不能像 React key 一样保住替换对象。生产 List 因此只接收 `bodyRowKeys()` 的 primitive ID，cell 内通过 `bodyRowsByKey()` 读取最新分组投影。跨页扩展同一 assistant run 时 row 对象和 head 可以改变，但 List 项身份不能改变；否则原生侧把阅读中的整行当删除/插入，可能丢失锚点。删除或回收期间的暂时缺失由 cell 内 `If` 处理，不保存旧正文 fallback，也不增加 offset 补偿 writer。
@@ -216,6 +222,7 @@
 - 同文件的 `history-grouped-layout-fixture.tsx` 专门覆盖八页共同扩展同一 assistant 分组及行内阅读标记；不能只用交替 user/assistant 的独立行替代。生产接线由 `history-rows.test.ts` 约束 primitive ID 与最新投影读取，证据与未验项见 `HISTORY-RESET-VALIDATION.md`。该合成 UIKit 场景仍不等于真实 Host 的复杂 Activity、图片、软键盘及逐帧验收。
 - 独立 `history-uikit-fixture.tsx` 无连接/Keychain/业务桥。录像逐帧结果见 `HISTORY-VIDEO-VALIDATION.md`；合成数据通过不代替生产 Host。搜索结果携带 exact messageID 到 Chat，`history-focus` 串行读取 opaque 页并对所属真实 row 发一次 List 命令；失败显式重试、回退隐藏和 exhausted-not-found 分离，不能跳 tail 假装找到。超高 grouped row 内部精确文字落点仍需 UIKit 验证。
 - workspace、项目入口与历史工具 diff 共用 `NativeChangesSheet`，不再保留项目专用 Markdown diff 页面。历史 source 带所属 session/message 与工具快照，绝不改读当前 Git；打开安全资源预览前关闭 Sheet，targetLine 使用原生源码行 List。暂存/还原/提交等写动作只在用户明确选择和确认后执行。
+- Changes 用单一最大高度，下滑由原生 Sheet 直接关闭。Changes 文件行、会话文件引用、工具文件行、附件和资源浏览器共用 `NativeFileTypeIcon`。图标由 Web 的 `fileTypeIconResolution.ts` 按当前深浅色解析，`bun run icons:sprite` 从同一批 SVG 生成原生素材。原生编码按图标 ID 复用。
 - 普通会话的 Changes 卡片复用 Web 的 turn 投影和 `showTurnChangedFiles` 偏好。NSH 历史页保留 assistant 快照，以及附在消息上的 idle／跨页边界。卡片只在该轮结算后由最后一条 assistant 消息渲染，默认显示三个文件。纯前插旧历史时，旧页的 idle 标记不会清除内容未变的已结算回合快照卡片。主目录读取该轮历史快照，关联目录使用同一轮的工具快照；打开单文件或全部变更走 `NativeChangesSheet`，撤销由既有历史动作确认并提交到执行周期的起始用户消息。卡片展开和摘要补齐沿用原生 transcript List 的布局与滚动所有权。
 - 会话的文件菜单、消息里的项目文件链接和附件、工具打开入口及 Changes 文件预览，使用同一个可调整高度的原生半浮层。从文件列表打开时可返回列表。文件名和预览操作在同一行。HTML 默认内联显示，可切换源码或全屏；GUI 预览失败时，等它完成关闭再使用内置 HTML 渲染。Markdown 复用原生正文，隐藏 frontmatter，相对图片以文件所在目录解析，配置朗读时显示朗读入口。
 - Changes 的首次 status/目标文件读取与 page-operation 的 reader 创建在同一 effect 内执行；不能仅监听 `open` 后在 `untracked` 中读取尚未替换的 reader。内容按 reader 身份重新绑定，status/diff 通知不重建内容或触发首次读取。无目标 path 的历史入口保留列表，显式点选文件后展示 diff。

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 const directory = path.dirname(fileURLToPath(import.meta.url));
 function run(steps: string[], ios = false) {
-  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'transcript-parity-fixture.tsx', ...(ios ? ['--target', 'ios'] : ['--web-host', 'tests/host.js'])], {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'transcript-parity-fixture.tsx', ...(ios ? ['--target', 'ios', ...(process.env.NSH_PARITY_DEVICE ? ['--device', process.env.NSH_PARITY_DEVICE] : [])] : ['--web-host', 'tests/host.js'])], {
     cwd: directory, encoding: 'utf8', timeout: 90_000, input: [`const capture = ${ios && process.env.NSH_ACTIVITY_SCREENSHOTS === '1'};`, 'await app.waitFor("text:READY");', ...steps].join('\n'),
   });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
@@ -50,6 +50,20 @@ it('compaction body folds even without tools and pending header survives the fir
     'await app.press("id:first-packet");', 'await app.waitFor("text:PACKET");',
     'expect(app.texts().filter(text => text === "Catalog GPT").length).toBe(1);',
   ]);
+}, 75_000);
+it('V2 checkpoint preserves summary disclosure through settlement and row remount', () => {
+  run([
+    'await app.press("id:checkpoint");', 'await app.waitFor("id:compaction-toggle-checkpoint");',
+    'expect(app.shows("id:compaction-summary-checkpoint")).toBe(false);',
+    'await app.press("id:compaction-toggle-checkpoint");', 'await app.waitFor("text:PARTIAL CHECKPOINT");',
+    'await app.press("id:checkpoint-done");', 'await app.waitFor("text:FINAL CHECKPOINT");',
+    'await app.press("id:remount");', 'await app.press("id:remount");', 'await app.waitFor("text:FINAL CHECKPOINT");',
+    'await app.press("id:live-mode");', 'expect(app.shows("text:FINAL CHECKPOINT")).toBe(true);',
+    'await app.press("id:compaction-toggle-checkpoint");', 'await app.waitUntil(() => !app.shows("id:compaction-summary-checkpoint"));',
+    'await app.press("id:checkpoint-failed");', 'await app.waitFor("text:Compaction failed");',
+    'expect(app.shows("id:compaction-toggle-checkpoint")).toBe(false);',
+    'expect(app.shows("text:HIDDEN CHECKPOINT")).toBe(false);',
+  ], process.env.NSH_PARITY_IOS === '1');
 }, 75_000);
 it('an incoming partial snapshot does not erase a mounted header identity', () => {
   run([

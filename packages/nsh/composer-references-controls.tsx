@@ -3,6 +3,7 @@ import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { createMixedReferenceSearch, type MixedReferenceSearchState, type ReferenceCandidate, type ReferenceScope } from './composer-references';
 import { Icon } from './Icon';
+import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeAppearance } from './appearance';
 import { referenceDescriptionStyle, referenceHighlightColor, referencePanelMetrics, referenceQuerySpans, referenceQuerySpanStyle, referenceRowDensity, referenceTitleStyle } from './composer-references-presentation';
 import type { NativeReferenceKeyboard } from './composer-reference-keyboard-native';
@@ -69,7 +70,11 @@ export function NativeReferencePicker(props: {
           // NSH 0.4 Button does not forward focusable; a pressable native row must not take Input focus.
           <View testID={`reference-result-${item().candidate.kind}-${item().candidate.value}`} role="button" accessible focusable={false} accessibilityState={{ selected: props.keyboard?.state().id === item().presentation.id }} class="rounded-lg active:bg-accent" style={{ minHeight: referenceRowDensity.minHeight, marginHorizontal: referenceRowDensity.marginHorizontal, paddingHorizontal: referenceRowDensity.paddingHorizontal, paddingVertical: referenceRowDensity.paddingVertical }} onPress={() => { if (props.keyboard) props.keyboard.choose(item().presentation.id); else props.onChoose?.(item().candidate); }}>
             <View class="flex-row items-center" style={{ gap: referenceRowDensity.gap }}>
-              <View class="items-center justify-center" style={{ width: referenceRowDensity.iconWell, height: referenceRowDensity.iconWell }}><Icon name={item().presentation.iconName} size={referenceRowDensity.icon} /></View>
+              <View class="items-center justify-center" style={{ width: referenceRowDensity.iconWell, height: referenceRowDensity.iconWell }}>
+                <If when={item().candidate.kind === 'file' || item().candidate.kind === 'directory'} else={<Icon name={item().presentation.iconName} size={referenceRowDensity.icon} />}>
+                  <NativeFileTypeIcon path={item().candidate.value} isDirectory={item().candidate.kind === 'directory'} size={referenceRowDensity.icon} />
+                </If>
+              </View>
               <View class="flex-1">
                 <View class="flex-row items-baseline gap-2">
                   <NativeAutocompleteRowText value={item().presentation.title} query={props.query || ''} color={queryColor()} path={item().candidate.kind === 'file' || item().candidate.kind === 'directory'} />

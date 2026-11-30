@@ -3,6 +3,7 @@ import { AlertDialog, Button, Input, NavPage } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
 import { Icon } from './Icon';
+import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
 import { activeFrom, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, text, unwrap, type ChatTarget, type Project, type Session } from './model';
 import { query, sessionPath } from './runtime';
@@ -1980,7 +1981,7 @@ export function ProjectDetail(props: ProjectDetailProps) {
       </View>
     </View>;
   }
-  return <NavPage title={props.project.name} popOnSwipe={!scroll.dragging()} headerVisible={!props.sheet} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={quiet} accessibilityLabel={t('mobile.sessions.newSessionAria')} disabled={sessionPending()} onPress={() => { void create(); }}><Icon name="add" /></Button>}>
+  return <NavPage title={props.project.name} popOnSwipe={!scroll.dragging()} headerVisible={!props.sheet} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={navigationIconActionClass()} accessibilityLabel={t('mobile.sessions.newSessionAria')} disabled={sessionPending()} onPress={() => { void create(); }}><Icon name="add" /></Button>}>
     <If when={!props.sheet || !creating()}>
     <Scroll ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={scroll.onScroll} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" refreshing={controller.loading()} onRefresh={() => { void controller.refresh(); void controller.loadDirectory(directory(), true); void controller.loadWorktrees(props.project); }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="p-4 gap-4" style={nativeDensity().pages.projectDetail}>

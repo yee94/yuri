@@ -1,6 +1,7 @@
-import { cleanup, computed, effect, host, lifecycle, List, locale, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent } from 'nsh';
+import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent } from 'nsh';
 import { AlertDialog, Button, NavPage, TextView } from 'nsh/base';
 import { Icon } from './Icon';
+import { navigationIconActionClass } from './navigation-actions';
 import { createOuterHeaderCollapse, OuterHeader } from './outer-header';
 import { language, t } from './i18n';
 import { nativeAgentPaletteTokens, nativeCodeTextViewStyles, nativeDensity } from './appearance';
@@ -12,6 +13,8 @@ import { assistantContacts, readAssistantSnapshot, snapshotBots } from './assist
 import { formatCompactRunDuration, resolveRunDurationMs } from '../ui/src/lib/scheduledTaskRunDuration';
 import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
+import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
+import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 
 const quiet = 'min-h-11 min-w-11 px-2 rounded-full items-center justify-center active:bg-accent disabled:opacity-40';
 const action = 'min-h-11 px-4 py-3 rounded-2xl bg-secondary active:bg-accent items-center justify-center disabled:opacity-40';
@@ -74,8 +77,16 @@ function statusLabel(status: unknown) {
 }
 function StatusIcon(props: { task: Row }) {
   const status = () => record(props.task.state).lastStatus;
+  const presentation = () => {
+    const value = status();
+    return props.task.enabled && (value === 'success' || value === 'error' || value === 'running') ? runStatus[value] : undefined;
+  };
+  const color = () => {
+    const value = presentation();
+    return value ? runStatusColor(value) : token('muted-foreground');
+  };
   return <View class="size-9 rounded-full bg-secondary border border-border/40 items-center justify-center" accessibilityLabel={statusLabel(status())}>
-    <Icon size={17} name={!props.task.enabled ? 'pause' : status() === 'success' ? 'checkbox-circle' : status() === 'error' ? 'error-warning' : status() === 'running' ? 'loader-4' : 'calendar-schedule'} />
+    <Icon size={17} name={presentation()?.icon ?? (props.task.enabled ? 'calendar-schedule' : 'pause')} color={color()} />
   </View>;
 }
 
@@ -136,16 +147,19 @@ async function taskMenu(catalog: Catalog, item: Row, onEdit: (item: Row) => void
 }
 
 const runStatus = {
-  success: { icon: 'checkbox-circle', tone: '--status-success', fallback: 'success' },
-  error: { icon: 'error-warning', tone: '--status-error', fallback: 'destructive' },
-  running: { icon: 'loader-4', tone: '--status-warning', fallback: 'muted-foreground' },
+  success: { icon: 'checkbox-circle', tone: 'success' },
+  error: { icon: 'error-warning', tone: 'error' },
+  running: { icon: 'loader-4', tone: 'warning' },
 } as const;
+function runStatusColor(status: typeof runStatus[keyof typeof runStatus]) {
+  return nativeAgentPaletteTokens()[`--status-${status.tone}`] ?? (colorScheme() === 'dark' ? yuriDark : yuriLight).colors.status[status.tone];
+}
 const directoryName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path || '/';
 
 function RunCard(props: { run: ScheduledTaskRun; project?: Project; started: string; now: number; current: () => boolean; onOpenSession: (target: ChatTarget) => void }) {
   const target = () => scheduledRunTarget(props.run);
   const status = () => runStatus[props.run.status];
-  const color = () => nativeAgentPaletteTokens()[status().tone] ?? token(status().fallback);
+  const color = () => runStatusColor(status());
   const elapsed = () => formatCompactRunDuration(resolveRunDurationMs(props.run, props.now))
     ?? (props.run.status === 'running' ? t('sessions.scheduledTasks.history.duration.pending') : '');
   const location = () => {
@@ -154,7 +168,7 @@ function RunCard(props: { run: ScheduledTaskRun; project?: Project; started: str
     return directory && directory !== project ? `${project} · ${directory}` : project;
   };
   const body = () => <View class="flex-row items-start gap-2.5">
-    <View class="mt-0.5 size-7 shrink-0 rounded-full border border-border/40 bg-secondary items-center justify-center" style={{ borderColor: nativeAgentPaletteTokens()[`${status().tone}-border`], backgroundColor: nativeAgentPaletteTokens()[`${status().tone}-background`] }}>
+    <View class="mt-0.5 size-7 shrink-0 rounded-full border border-border/40 bg-secondary items-center justify-center" style={{ borderColor: nativeAgentPaletteTokens()[`--status-${status().tone}-border`], backgroundColor: nativeAgentPaletteTokens()[`--status-${status().tone}-background`] }}>
       <View class={props.run.status === 'running' && !reduceMotion() ? 'animate-spin' : ''}><Icon size={14} name={status().icon} color={color()} /></View>
     </View>
     <View class="flex-1 min-w-0 gap-1">
@@ -357,7 +371,7 @@ export function ScheduledTaskDetail(props: ScheduledTaskDetailProps) {
   });
   observeRuns(active, () => { void catalog.load(); });
   const run = async () => { const item = currentItem(); if (!item) return; const target = await catalog.mutate(item, 'run'); if (target && catalog.current()) props.onOpenSession(target); };
-  return <NavPage title={text(task().name) || text(record(props.item.task).name)} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={quiet} disabled={!active() || !catalog.latest(props.item)} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.edit')} onPress={() => { const item = catalog.latest(props.item); if (item && active()) props.onEdit(item); }}><Icon name="edit" size={20} /></Button>}>
+  return <NavPage title={text(task().name) || text(record(props.item.task).name)} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button testID="scheduled-task-edit" class={navigationIconActionClass()} disabled={!active() || !catalog.latest(props.item)} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.edit')} onPress={() => { const item = catalog.latest(props.item); if (item && active()) props.onEdit(item); }}><Icon name="edit" size={20} /></Button>}>
     <History active={active()} identity={taskIdentity(props.item)} onOpenSession={props.onOpenSession} header={<View class="gap-4">
       <Feedback catalog={catalog} />
       <If when={!!currentItem() && catalog.current()} else={<Text class="py-4 text-muted-foreground">{t('sessions.scheduledTasks.dialog.empty.noTasks')}</Text>}>

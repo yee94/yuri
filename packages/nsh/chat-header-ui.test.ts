@@ -30,6 +30,7 @@ test('native header opens real metadata, refreshes, closes, and preserves both t
     'for (const option of ["new-session", "files", "changes", "mcp", "refresh"]) {',
     'await app.press("id:chat-header-options");',
     'await app.waitFor("id:chat-menu-files");',
+    'expect(app.shows("id:chat-menu-search")).toBe(false);',
     'expect(app.texts()).not.toContain("Remote Desktop");',
     'expect(app.texts()).not.toContain("Model / Agent settings");',
     'await app.press("id:chat-menu-" + option);',

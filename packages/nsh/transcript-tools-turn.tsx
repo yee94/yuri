@@ -87,11 +87,11 @@ function NativeReplyOrb(props: { current: () => boolean }) {
   </View>;
 }
 
-export function NativeSessionReplyStatus(props: { status: 'sending' | 'working'; current: () => boolean }) {
+export function NativeSessionReplyStatus(props: { status: 'sending' | 'working' | 'compacting'; current: () => boolean }) {
   return <View testID="session-reply-status" class="min-h-6 flex-row items-center gap-1.5" accessibilityLiveRegion="polite">
     <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb current={props.current} /></View>
     <NativeShimmerText active current={props.current} class="text-muted-foreground"
-      text={t(props.status === 'sending' ? 'chat.assistantStatus.sendingMessage' : 'chat.assistantStatus.working')}
+      text={t(props.status === 'sending' ? 'chat.assistantStatus.sendingMessage' : props.status === 'compacting' ? 'chat.activity.compacting' : 'chat.assistantStatus.working')}
       style={nativeChatTextStyle('meta')} />
   </View>;
 }

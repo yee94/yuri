@@ -1,6 +1,6 @@
 import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Speech, type SpeechSession } from './system-speech';
-import { AlertDialog, Button, Input, NavPage } from 'nsh/base';
+import { Button, Input, NavPage } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { compactVariantLabel, pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
@@ -28,6 +28,7 @@ import { native } from './runtime';
 import { app, captureHostRequest, reportOwnedError } from './state';
 import { createAttachmentPick } from './attachment-pick';
 import { NativeAttachmentCard } from './attachment-card';
+import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
 import { LONG_PRESS_MS, LONG_PRESS_MOVE_PX } from '../ui/src/lib/touch-gestures/tap';
 import { createNewSessionCatalog } from './new-session-selection';
@@ -170,13 +171,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       catch (failure) { ownership.reclaim(handoff); throw failure; }
     });
   }
-  async function attach() {
+  async function attach(kind: 'images' | 'files') {
     if (!current() || attaching() || mode() === 'shell') return;
     const captured = owner.captureOperation();
-    await attachmentPicker.pick(captured, async () => {
-      const choice = await AlertDialog.show({ title: t('chat.chatInput.actions.addAttachment'), presentation: 'actionSheet', actions: [{ id: 'images', label: t('chat.chatInput.actions.attachPhotos') }, { id: 'files', label: t('chat.chatInput.actions.attachFiles') }, { id: 'cancel', label: t('chat.chatInput.actions.attachCancel'), role: 'cancel' }] });
-      return choice.action === 'files' || choice.action === 'images' ? choice.action : null;
-    });
+    await attachmentPicker.pick(captured, kind);
   }
   async function dictate() {
     if (recording()) { speech?.stop(); return; }
@@ -230,7 +228,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           <NativeComposerInlineChips ownerID="new-session-composer-glass" inputID="new-session-composer" textLength={owner.durable.draft().length} references={owner.durable.references()} active={current()} />
           <Input testID="new-session-composer" accessibilityLabel={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} ref={keyboard.ref} class="min-h-[52px] max-h-36 py-[10px] text-foreground" style={{ ...nativeChatTextStyle('composer'), ...nativeDensity().chat.input, backgroundColor: 'transparent', borderWidth: 0 }} multiline readonly={recording() || !current()} value={owner.durable.draft()} selectedRange={keyboard.selectedRange()} onFocus={keyboard.onFocus} onBlur={keyboard.onBlur} submitBehavior={keyboard.submitBehavior()} onSubmit={keyboard.onSubmit} onSelectionChange={keyboard.onSelectionChange} onCompositionChange={keyboard.onCompositionChange} onChange={event => { const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && mode() === 'normal' && value.startsWith('!')) { mode.set('shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }} placeholder={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} />
           <View class="min-h-10 flex-row items-center gap-1.5" style={nativeDensity().chat.actions}>
-            <Button testID="new-session-attach" class="size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40" hitSlop={6} disabled={!current() || attaching() || mode() === 'shell'} accessibilityLabel={t('chat.chatInput.actions.addAttachment')} onPress={() => { void attach(); }}><View style={{ opacity: 0.8 }}><Icon name="attachment-2" size={18} /></View></Button>
+            <NativeComposerAttachmentMenu testID="new-session-attach" iconSize={18} disabled={!current() || attaching() || mode() === 'shell'} onSelect={kind => { void attach(kind); }} />
             <Button testID="new-session-dictate" class="size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40" hitSlop={6} disabled={!current() || owner.submitting()} accessibilityLabel={t('chat.dictation.start')} onPress={() => { void dictate(); }}><View style={{ opacity: recording() ? 1 : 0.8 }}><Icon name={recording() ? 'stop' : 'mic'} size={18} /></View></Button>
             <If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>
             <View class="flex-1" />

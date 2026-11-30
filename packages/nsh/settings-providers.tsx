@@ -1,6 +1,7 @@
 import { cleanup, effect, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { Icon } from './Icon';
+import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
@@ -254,7 +255,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-provider-save" label={t(savedProvider() ? 'gitView.common.done' : 'settings.plugins.page.action.save')} disabled={state.busy()} onPress={() => { void saveProvider(); }} /></SettingsPageActions>
     </If>
     <If when={!!props.entity && !!currentProvider() && !edit()}>
-      <SettingsPageActions register={props.registerHeader}><Button testID="settings-provider-delete" class="size-10 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
+      <SettingsPageActions register={props.registerHeader}><Button testID="settings-provider-delete" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
         accessibilityLabel={t(removalStarted() ? 'settings.voice.volcengine.retry' : 'mobile.instances.delete')}
         disabled={state.busy() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} color={removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
     </If>

@@ -115,6 +115,7 @@ async function productionFixture(initialActive = true) {
     './settings-retention': { SettingsSessionRetentionSection: 'SettingsSessionRetentionSection' }, './settings-voice-test': { SettingsVoiceTests: 'SettingsVoiceTests' },
     './settings-voice-test-core': testCore, './settings-voice-test-labels': labels, './settings-voice-test-presentation': presentation,
     './Icon': { Icon: 'Icon' },
+    './navigation-actions': { navigationIconActionClass: () => '' },
     './appearance': { nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {

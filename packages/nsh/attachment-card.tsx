@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, Image, lifecycle, signal, Text, View, untracked, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
+import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeAttachmentImage, nativeAttachmentName, nativeAttachmentSource } from './attachment-presentation';
 import { NativeContentImage } from './native-image-preview';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
@@ -13,12 +14,12 @@ import { sameRuntimeScope, runtimeScopeFrom } from './runtime-scope';
 import { id, type ChatTarget, type Row } from './model';
 import { t } from './i18n';
 
-type AttachmentCardProps = { file: Row; target: ChatTarget; current: () => boolean; compact?: boolean; onOpen?: () => void; onRemove?: () => void; removeDisabled?: boolean; removeTestID?: string };
+type AttachmentCardProps = { file: Row; target: ChatTarget; current: () => boolean; compact?: boolean; messageThumbnail?: boolean; onOpen?: () => void; onRemove?: () => void; removeDisabled?: boolean; removeTestID?: string };
 
 /** A renewed native authority retires the old leaf before a new read can start. */
 export function NativeAttachmentCard(props: AttachmentCardProps) {
   const scope = computed(() => JSON.stringify(app.runtimeScope()));
-  return <Each of={[scope()]}>{() => <AttachmentCardOwner file={props.file} target={props.target} current={props.current} compact={props.compact}
+  return <Each of={[scope()]}>{() => <AttachmentCardOwner file={props.file} target={props.target} current={props.current} compact={props.compact} messageThumbnail={props.messageThumbnail}
     onOpen={props.onOpen} onRemove={props.onRemove} removeDisabled={props.removeDisabled} removeTestID={props.removeTestID} />}</Each>;
 }
 
@@ -28,6 +29,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const origin = computed(() => app.connection()?.url);
   const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', origin()));
   const image = () => nativeAttachmentImage(props.file);
+  const cropped = () => props.compact || props.messageThumbnail;
   const contact = () => props.target.kind === 'assistant' && !props.compact;
   const name = () => nativeAttachmentName(props.file) || t(contact() ? image() ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file' : 'chat.chatInput.fileFallback');
   const content = signal<ResourceContent | null>(null), error = signal(false), loading = signal(false);
@@ -73,16 +75,17 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     return (fullscreen: boolean) => value.kind === 'svg'
       ? <ResourceSVGImage class="w-full h-full" config={{ lease: value.lease, expectedHost: scope, active: valid() }} />
       : fullscreen ? <ResourceRasterPresentation config={{ lease: value.lease, expectedHost: scope, active: valid() }} />
-      : <Image src={value.thumbnail ?? ''} class="w-full h-full" style={{ objectFit: props.compact ? 'cover' : 'contain', objectPosition: props.compact ? 'center' : 'left center' }} />;
+      : <Image src={value.thumbnail ?? ''} class="w-full h-full" style={{ objectFit: cropped() ? 'cover' : 'contain', objectPosition: cropped() ? 'center' : 'left center' }} />;
   });
-  return <View testID="native-attachment" class={props.compact ? 'max-w-full' : 'w-full min-w-0'}>
-    <If when={image()} else={<Button testID="attachment-file-open" class="flex-row items-center gap-2 px-3 py-2 rounded-xl bg-secondary" style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined} disabled={!active() || !props.onOpen} onPress={() => { if (active()) props.onOpen?.(); }}>
-      <Icon name={contact() ? 'file-text' : 'attachment-2'} size={16} /><Text class="text-sm text-foreground" style={{ flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{name()}</Text>
+  return <View testID="native-attachment" class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
+    <If when={image()} else={<Button testID="attachment-file-open" class={props.messageThumbnail ? 'min-h-0 flex-row items-center gap-1 px-2 py-0.5 rounded-lg border border-border/30 bg-muted/30' : 'flex-row items-center gap-2 px-3 py-2 rounded-xl bg-secondary'} style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined} disabled={!active() || !props.onOpen} onPress={() => { if (active()) props.onOpen?.(); }}>
+      <NativeFileTypeIcon path={name()} isDirectory={props.file.mime === 'application/x-directory'} size={props.messageThumbnail ? 14 : 16} /><Text class="text-sm text-foreground" style={{ ...(props.messageThumbnail ? { maxWidth: 140 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
     </Button>}>
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
-      <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={props.compact}
-        radius={contact() ? 18 : undefined} thumbnailPosition={props.compact || content()?.kind === 'svg' ? 'center' : 'left'}
-        width={content()?.width} height={content()?.height} frameWidth={props.compact ? 64 : windowSize().width} frameHeight={props.compact ? 64 : 160}
+      <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()}
+        radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || content()?.kind === 'svg' ? 'center' : 'left'}
+        frameClass={props.messageThumbnail ? 'border border-border/40 bg-muted/10' : undefined}
+        width={content()?.width} height={content()?.height} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : windowSize().width} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160}
         renderImage={renderImage()} />
       <If when={loading()}><View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'none' }}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></View></If>
       <If when={error()}><View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{props.compact ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View></If>

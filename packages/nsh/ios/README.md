@@ -149,8 +149,8 @@ GUI 文件内容使用独立 `GuiPluginPreviewBridge`，由主控制器注册；
 ## Attachments
 
 `runtime.pickAttachment({kind: 'images' | 'files'})` uses PHPicker or the document
-picker. Cancellation returns `null`. Success returns only `{uri, name, mime}`;
-file bytes never cross the TSX boundary. Swift reads regular files with no-follow
+picker. Cancellation returns `null`. A regular session can select up to ten photos in one operation, uploaded sequentially in selection order. Single selections return `{uri, name, mime}`. Multiple selections return an array, or `{attachments, incomplete: true}` when some uploads succeed and some fail.
+File bytes never cross the TSX boundary. Swift reads regular files with no-follow
 semantics, rejects directories/symlinks/empty files, limits reads to 25 MiB, hashes
 the data with SHA-256, and sends a raw PUT to
 `/api/fs/prompt-attachments/:attachmentID?storage=temporary` with the four

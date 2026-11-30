@@ -11,6 +11,7 @@ import { formatToolInput, resolveToolDisplayName } from '../ui/src/lib/toolHelpe
 import { NativeAgentAvatar } from './chat-identity';
 import { NativeAnimatedNumber, NativeCharacterFadeText, NativeFadeInText, NativeShimmerText } from './text-motion';
 import { Icon } from './Icon';
+import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
 import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 
@@ -73,6 +74,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
     return row.task && !failed() && (active() || !!row.sessionID && props.childExecuting?.(row.sessionID) === true);
   };
   const icon = () => toolIconSpec(details().name);
+  const filePath = () => details().path || (details().files.length === 1 ? details().files[0].path : '');
   const totals = computed(() => {
     const files = details().files;
     if (!files.some(file => file.additions !== undefined || file.deletions !== undefined)) return undefined;
@@ -138,8 +140,9 @@ export function NativeToolRow(props: NativeToolRowProps) {
           <NativeShimmerText testID={details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: palette()?.title, flexShrink: 0 }} current={current} />
         </If>
         <If when={shell() && !!nativeToolDuration(details().start, details().end, active() ? now() : undefined)}><NativeAnimatedNumber testID={`tool-duration-${String(props.tool.id || details().name)}`} class="text-muted-foreground" style={{ ...rowStyle(), color: token('muted-foreground'), opacity: .8 }} text={nativeToolDuration(details().start, details().end, active() ? now() : undefined)} active={active()} current={current} /></If>
-        <If when={multi().length > 0} else={<NativeFadeInText class="text-muted-foreground flex-1" style={{ ...rowStyle(), color: palette()?.description, numberOfLines: 1 }} text={nativeToolDescription(details(), props.target.directory)} current={current} />}>
+        <If when={multi().length > 0} else={<><If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If><NativeFadeInText class="text-muted-foreground flex-1" style={{ ...rowStyle(), color: palette()?.description, numberOfLines: 1 }} text={nativeToolDescription(details(), props.target.directory)} current={current} /></>}>
           <Each of={multi()} key={entry => entry.path}>{entry => <View class="flex-row items-center gap-1" style={{ maxWidth: '100%', flexShrink: 1, minWidth: 0 }}>
+            <NativeFileTypeIcon path={entry().path} size={13} />
             <Text class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.description, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{entry().name}</Text>
             <If when={entry().added !== null || entry().removed !== null}><View class="flex-row" style={{ flexShrink: 0 }}><Text class="text-success" style={rowStyle()}>+{entry().added ?? 0}</Text><Text class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.description }}>/</Text><Text class="text-destructive" style={rowStyle()}>-{entry().removed ?? 0}</Text></View></If>
           </View>}</Each>
@@ -166,7 +169,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       </View></If>
       <If when={!shell()}>
     <Each of={details().files} key={file => file.path}>{file => <View class="gap-1">
-      <Text class="text-sm text-foreground">{file().path}{file().additions === undefined ? '' : ` +${file().additions}`}{file().deletions === undefined ? '' : ` −${file().deletions}`}</Text>
+      <View class="flex-row items-center gap-2"><NativeFileTypeIcon path={file().path} size={14} /><Text class="flex-1 min-w-0 text-sm text-foreground">{file().path}{file().additions === undefined ? '' : ` +${file().additions}`}{file().deletions === undefined ? '' : ` −${file().deletions}`}</Text></View>
       <View class="flex-row flex-wrap gap-2">
         <If when={!!props.onOpenFile}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target))}><Text class="text-foreground">{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
         <If when={!!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file(), props.target, details().files))}><Text class="text-foreground">{t('chat.toolPart.openFileDiff')}</Text></Button></If>

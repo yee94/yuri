@@ -36,7 +36,8 @@ export function createHost() {
       if (name === 'runtime.pickAttachment') {
         assertFixtureRequestScope(input, runtimeScope);
         const name = `synthetic-attachment-${++attachmentPicks}.${input.kind === 'images' ? 'png' : 'txt'}`;
-        return { uri: `file:///synthetic/${name}`, name, mime: input.kind === 'images' ? 'image/png' : 'text/plain' };
+        const picked = { uri: `file:///synthetic/${name}`, name, mime: input.kind === 'images' ? 'image/png' : 'text/plain' };
+        return input.kind === 'images' ? [picked, { uri: 'file:///synthetic/batch-photo.png', name: 'batch-photo.png', mime: 'image/png' }] : picked;
       }
       if (name === 'runtime.cancelAttachment') return true;
       if (name !== "runtime.request")

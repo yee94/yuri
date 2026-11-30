@@ -12,7 +12,7 @@ const target = { kind: 'session' as const, id: 's', title: 'Fixture history', di
 let staged: { messageID: string } | null, rows: Array<Record<string, unknown>>, handle: (path: string, method: string, body: unknown) => unknown;
 const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };
 const requests = () => h.call.mock.calls.filter(([name]) => name === 'runtime.request').map(([, body]) => body as { path: string; method: string; body?: Record<string, unknown> });
-const emit = (type: string, data: Record<string, unknown>) => { for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), data: JSON.stringify({ type, data }) }); };
+const emit = (type: string, data: Record<string, unknown>, id?: string) => { for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), data: JSON.stringify({ type, data, id }) }); };
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => {
   resetIssuedStreams(h.call);
@@ -34,6 +34,33 @@ beforeEach(() => {
 });
 afterEach(() => { h.disposers.forEach(work => work()); h.cleanups.forEach(work => work()); vi.useRealTimers(); });
 async function chat() { const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await chat.draftReady; await flush(); await chat.load(); return { state, chat }; }
+
+it('projects live compaction into one timeline record and ignores late deltas after settlement', async () => {
+  staged = null;
+  const { chat: c } = await chat();
+  const previous = c.messages().slice();
+  emit('session.compaction.started', { sessionID: 's', reason: 'auto' }, 'evt_checkpoint');
+  expect(c.messages().at(-1)?.cards).toMatchObject([{ id: 'msg_checkpoint', status: 'running' }]);
+  emit('session.compaction.delta', { sessionID: 's', text: 'Partial' }, 'evt_delta');
+  emit('session.compaction.delta', { sessionID: 's', text: 'Partial' }, 'evt_delta');
+  emit('session.compaction.delta', { sessionID: 's', text: ' summary' });
+  await vi.advanceTimersByTimeAsync(32);
+  expect(c.messages().at(-1)?.cards).toMatchObject([{ status: 'running', summary: 'Partial summary' }]);
+  rows.push({ id: 'msg_checkpoint', type: 'compaction', status: 'running', reason: 'auto' });
+  await c.load(false, ['messages']);
+  expect(c.messages().at(-1)?.cards).toMatchObject([{ status: 'running', summary: 'Partial summary' }]);
+  emit('session.compaction.ended', { sessionID: 's', inputID: 'different', text: 'Stale' });
+  expect(c.messages().at(-1)?.cards).toMatchObject([{ status: 'running', summary: 'Partial summary' }]);
+  emit('session.compaction.ended', { sessionID: 's', reason: 'auto', text: 'Final' });
+  emit('session.compaction.delta', { sessionID: 's', text: 'stale' });
+  await vi.advanceTimersByTimeAsync(32);
+  await c.load(false, ['messages']);
+  expect(c.messages().slice(0, -1)).toEqual(previous);
+  expect(c.messages().at(-1)?.cards).toMatchObject([{ id: 'msg_checkpoint', status: 'completed', summary: 'Final' }]);
+  rows[rows.length - 1] = { ...rows.at(-1), status: 'completed', summary: 'Final from history' };
+  await c.load(false, ['messages']);
+  expect(c.messages().at(-1)?.cards).toMatchObject([{ id: 'msg_checkpoint', status: 'completed', summary: 'Final from history' }]);
+});
 
 it('compact releases composer sending immediately and orders follow-up queue admission behind its POST ACK', async () => {
   staged = null; const { chat: c } = await chat(), original = handle, gate = deferred<unknown>();

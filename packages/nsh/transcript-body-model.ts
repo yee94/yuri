@@ -14,6 +14,8 @@ import { isRestartNotice } from '../ui/src/components/chat/message/assistantErro
 import { splitTimelineRenderEntries } from '../ui/src/components/chat/lib/turns/timelineRenderEntries';
 import { activityTaskAvatarSeeds, slimActivityMessageIds } from '../ui/src/components/chat/message/parts/activityHeaderModel';
 import { projectionToolTime } from '../ui/src/sync/session-tool-content';
+import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
+import { normalizeSessionProjectionMessage } from '../ui/src/sync/context-usage-projection';
 import { assistantReplyExcerpts } from './assistants-presentation';
 import { sameContactLocalDay } from '../ui/src/components/assistants/contactMessageTime';
 
@@ -47,7 +49,9 @@ export function nativeMessageRole(message: Message): string {
   return info.clientRole ?? info.role;
 }
 export function nativeRowTurns(rows: readonly NativeBodyRow[]): TurnRecord[] {
-  return [...new Set(rows.flatMap(row => row.turn ? [row.turn] : []))];
+  const turns = new Set<TurnRecord>();
+  for (const row of rows) if (row.turn) turns.add(row.turn);
+  return [...turns];
 }
 /** Never fabricate a merged Message id. Header and actions retain real source records. */
 export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = [], assistantID?: string, changes?: { sessionDirectory: string; workspaceDirectories: readonly string[]; retainSettledChanges?: boolean }): NativeBodyRow[] {
@@ -75,10 +79,11 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
   const previousProjection = previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined;
   const projection = projectTurnRecords(entries, { showTextJustificationActivity: true, showTurnChangedFiles: !!changes,
     sessionDirectory: changes?.sessionDirectory, workspaceDirectories: changes?.workspaceDirectories, previousProjection });
-  const sourceByID = new Map(messages.map(message => [message.id, message]));
+  const sourceByID = new Map<string, Message>();
+  for (const message of messages) sourceByID.set(message.id, message);
   const timeline = splitTimelineRenderEntries({ messages: entries, turns: projection.turns,
     ungroupedMessageIds: projection.ungroupedMessageIds ?? new Set(), streamingTurns: [], lastTurnId: projection.turns.at(-1)?.turnId ?? null });
-  for (const item of [...timeline.history, ...timeline.tail]) {
+  for (const item of timeline.tail.length ? timeline.history.concat(timeline.tail) : timeline.history) {
     if (item.kind === 'ungrouped') {
       const message = sourceByID.get(item.message.info.id)!;
       rows.push({ key: message.id, head: message, tail: message, messages: [message], isLastTurn: false });
@@ -101,14 +106,16 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
       } else rows.push({ key: message.id, head: message, tail: message, messages: [message], startedAt: turn.startedAt, isLastTurn: item.isLastTurn, turn });
     }
   }
-  const previousByMessage = new Map(previousRows.flatMap(row => row.messages.map(message => [message.id, row] as const)));
-  const presentIDs = new Set(messages.map(message => message.id));
+  const previousByMessage = new Map<string, NativeBodyRow>();
+  for (const row of previousRows) {
+    for (const message of row.messages) previousByMessage.set(message.id, row);
+  }
   const usedKeys = new Set<string>();
   const stable = rows.map(row => {
     const previous = previousByMessage.get(row.head.id) ?? row.messages.map(message => previousByMessage.get(message.id)).find(Boolean);
     if (!previous || usedKeys.has(previous.key)) return row;
     // A split keeps the old key only on the fragment containing its identity.
-    if (!row.messages.some(message => message.id === previous.key) && presentIDs.has(previous.key)) return row;
+    if (row.head.id !== previous.key && sourceByID.has(previous.key) && !row.messages.some(message => message.id === previous.key)) return row;
     usedKeys.add(previous.key);
     row.key = previous.key;
     return row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
@@ -116,6 +123,12 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
   return stable.length === previousRows.length && stable.every((row, index) => row === previousRows[index]) ? previousRows : stable;
 }
 function sourceParts(message: Message): Row[] {
+  if (message.role === 'compaction') {
+    const checkpoint = getSessionCompactionCard(message.content);
+    if (checkpoint) return [checkpoint];
+    const raw = message.cards.find(card => card.type === 'compaction');
+    if (raw) return normalizeSessionProjectionMessage(text(message.projectionInfo?.sessionID), { ...raw, id: message.id })?.parts ?? [raw];
+  }
   const files = message.files.filter(part => !message.content?.includes(part)).map(part => ({ ...part, type: 'file' }));
   if (message.content?.length) return [...message.content, ...message.cards.filter(part => !message.content!.includes(part)), ...files];
   // Legacy/contact records have no raw content order. Never use this fallback when it exists.
@@ -204,7 +217,7 @@ export function nativeBodyPlan(row: NativeBodyRow, options: { live?: boolean; sh
   const activityIDs = new Set(turn?.activityParts.map(part => part.part.id));
   const rowMessageIDs = new Set(row.messages.map(message => message.id));
   const rowActivity = turn?.activityParts.filter(part => rowMessageIDs.has(part.messageId)) ?? [];
-  const compaction = turn?.activityPresentationKind === 'compaction';
+  const compaction = turn?.activityPresentationKind === 'compaction' && nativeMessageRole(row.head) !== 'compaction';
   const hasCompactionPlaceholder = compaction && !turn.assistantMessages.length && (turn.completionDisposition !== 'active' || row.isLastTurn && options.live === true);
   const hasActivity = options.mode !== 'live' && (hasCompactionPlaceholder || nativeMessageRole(row.head) === 'assistant' && !!(compaction || rowActivity.length));
   const activityParts = hasActivity ? visible.filter(part => activityIDs.has(part.key)) : [];
