@@ -64,7 +64,6 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `yuri.newSession.inputAX` | 结构化定位唯一输入框并写 `contentDescription`；歧义时报 `failure` 事件 |
 | `yuri.input.metadata` | 校验同形快照，Android 无 AX identifier → 报 `unsupported` |
 | `yuri.composer.spellcheck` | 移植 lease/coordinator 生命周期；Android 无 per-editor spellcheck → `unsupported`，绝不写 |
-| `yuri.composer.press` | Android 无法从兄弟组件缩放 NSH 渲染的输入卡 → `unsupported` |
 | `yuri.chat.headerCollapse` | Android 无平台导航栏可变换 → `unsupported` |
 | `yuri.sheet.presentation` | Android 使用 NSH 自带 Sheet fallback；组件仅校验 props |
 
@@ -102,7 +101,7 @@ Passkey 的 RP 校验读取 manifest meta-data
 | --- | --- |
 | 下载/内置 Web 字体应用 | Android `Typeface.createFromFile` 的实例无法被 NSH 的 family-name token 解析，WOFF2 也不是 Typeface 格式；显式 UI/代码字体选择中非 `system-ui`/`monospace` 的请求仍投影为 `fontStatus: "unsupported"` 并列入 `unsupportedFonts`；主题继承字体按下述角色回退 |
 | `appearance.apply` 的强制深浅色 | 无 AndroidX 时框架没有强制 `uiMode` 的公开 API；`mode` 仍严格校验，并由 TSX `setColorScheme` 应用，原生 chrome 跟随系统 |
-| `yuri.input.metadata`、`yuri.composer.spellcheck`、`yuri.composer.press`、`yuri.chat.headerCollapse` | 见上表；组件发 `unsupported` 事件，不伪造成功 |
+| `yuri.input.metadata`、`yuri.composer.spellcheck`、`yuri.chat.headerCollapse` | 见上表；组件发 `unsupported` 事件，不伪造成功 |
 | APNs 推送注册 | 无 FCM 依赖；`NotificationBridge` 负责本地 admission/receipt |
 
 主题继承的已知 renderer 字体按固定 catalog 的 sans/mono 角色使用实际应用的系统字体；例如系统 UI/代码字体配合 JetBrains 主题时，正文使用系统 monospace，不因主题默认值弹出启动字体警告。用户显式选择无法应用的 UI/代码字体、未知 renderer family 仍返回真实 `unsupported`；未把系统回退冒充为已加载原始字体。`android-font-defaults.test.ts` 将实际 Host 外观投影交给生产 Java owner，覆盖启动、重试、Host 更换、主题 sans/mono 与显式不支持选择。

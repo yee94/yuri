@@ -60,6 +60,11 @@ public final class RuntimeBridgeWebSocket {
 
     public static RuntimeBridgeWebSocket connect(String url, Map<String, String> headers, int connectTimeoutMs,
                                                  int maxMessageBytes, Listener listener) throws IOException {
+        return connect(url, headers, connectTimeoutMs, maxMessageBytes, listener, false);
+    }
+
+    public static RuntimeBridgeWebSocket connect(String url, Map<String, String> headers, int connectTimeoutMs,
+                                                 int maxMessageBytes, Listener listener, boolean verifyEndpoint) throws IOException {
         RuntimeHostUri.Parts parts = RuntimeHostUri.parse(url);
         if (parts == null || parts.scheme == null || !parts.authority || parts.host == null) {
             throw new IOException("invalid websocket url");
@@ -70,11 +75,23 @@ public final class RuntimeBridgeWebSocket {
         String host = parts.host;
         int port = parts.port != null ? parts.port : (secure ? 443 : 80);
 
-        Socket socket = secure ? SSLSocketFactory.getDefault().createSocket() : new Socket();
+        Socket socket = secure && !verifyEndpoint ? SSLSocketFactory.getDefault().createSocket() : new Socket();
         try {
             socket.connect(new InetSocketAddress(host, port), Math.max(1, connectTimeoutMs));
-            socket.setSoTimeout(0);
-            if (secure) ((SSLSocket) socket).startHandshake();
+            if (secure && verifyEndpoint) {
+                // Preserve the DNS peer name for SNI and TLS endpoint verification.
+                socket = ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(socket, host, port, true);
+            }
+            socket.setSoTimeout(verifyEndpoint ? connectTimeoutMs : 0);
+            if (secure) {
+                SSLSocket tls = (SSLSocket) socket;
+                if (verifyEndpoint) {
+                    javax.net.ssl.SSLParameters parameters = tls.getSSLParameters();
+                    parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                    tls.setSSLParameters(parameters);
+                }
+                tls.startHandshake();
+            }
 
             String path = (parts.path == null || parts.path.isEmpty() ? "/" : parts.path)
                 + (parts.query != null ? "?" + parts.query : "");
@@ -120,6 +137,8 @@ public final class RuntimeBridgeWebSocket {
             String accept = response.get("sec-websocket-accept");
             if (accept == null || !accept.equals(acceptValue(key))) throw new IOException("websocket handshake");
 
+            socket.setSoTimeout(0);
+
             RuntimeBridgeWebSocket client = new RuntimeBridgeWebSocket(socket, input, output, listener, maxMessageBytes);
             client.start();
             return client;
@@ -147,6 +166,12 @@ public final class RuntimeBridgeWebSocket {
         closing = true;
         open = false;
         try { sendFrame(0x8, new byte[] {0x03, (byte) 0xE8}); } catch (IOException ignored) { /* closing anyway */ }
+        try { socket.close(); } catch (IOException ignored) { /* already closed */ }
+    }
+
+    void abort() {
+        closing = true;
+        open = false;
         try { socket.close(); } catch (IOException ignored) { /* already closed */ }
     }
 

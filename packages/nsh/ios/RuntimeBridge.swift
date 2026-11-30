@@ -20,6 +20,7 @@ struct SpeechResourceResponse {
     let read: (_ route: String, _ limit: Int) async throws -> (status: Int, mime: String, data: Data)
     let isCurrent: () -> Bool
     var speech: ((_ route: String, _ text: String?) async throws -> SpeechResourceResponse)? = nil
+    var synthesizeVolcengine: ((_ text: String) async throws -> SpeechResourceResponse?)? = nil
 }
 
 private actor ResourceBytesBuffer {
@@ -821,18 +822,61 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 try await socket.open()
                 return VoiceRecognitionSocket(receive: { try Self.recognitionMessage(try await socket.receive()) }, send: { try await socket.send($0) }, close: { socket.close() })
             }
-        }, isCurrent: current)
+        }, isCurrent: current, openVolcengine: { [weak self] in
+            guard let self, current() else { throw CancellationError() }
+            guard let body = try await self.speechTicket(kind: "asr", connection: connection, current: current) else { return nil }
+            let ticket = try VolcengineASRTicket(body)
+            return (ticket, try await self.openVolcengineSocket(ticket.speech.url, current: current))
+        })
+    }
+    private func speechTicket(kind: String, connection: SavedConnection, current: @escaping () -> Bool) async throws -> [String: Any]? {
+        var request = try makeRequest(VolcengineSpeechTicket.path, connection: connection, method: "POST", body: ["kind": kind])
+        request.timeoutInterval = 20
+        return try VolcengineSpeechTicket.body(await recognitionHTTP(request, connection: connection, current: current, limit: VoiceRecognitionWire.settingsLimit, speechTicket: true))
+    }
+    private func openVolcengineSocket(_ url: URL, current: @escaping () -> Bool) async throws -> VolcengineSpeechSocket {
+        try Task.checkCancellation(); guard current() else { throw CancellationError() }
+        let id = UUID(), pending = VoiceRecognitionPending<VolcengineSpeechSocket>()
+        var opened: VolcengineSpeechSocket?
+        recognitionResources[id] = { pending.cancel() }
+        do {
+            let socket = try await pending.run(seconds: 20) {
+                let socket = try await self.connectVolcengineSocket(URLRequest(url: url))
+                guard current(), !Task.isCancelled else { socket.close(); throw CancellationError() }
+                opened = socket
+                return socket
+            }
+            guard current(), !Task.isCancelled else { throw CancellationError() }
+            let close: () -> Void = { [weak self] in
+                self?.recognitionResources.removeValue(forKey: id)
+                socket.close()
+            }
+            recognitionResources[id] = close
+            return VolcengineSpeechSocket(receive: socket.receive, send: socket.send, close: close)
+        } catch {
+            opened?.close()
+            recognitionResources.removeValue(forKey: id)
+            throw error
+        }
+    }
+    private func connectVolcengineSocket(_ request: URLRequest) async throws -> VolcengineSpeechSocket {
+        if let open = recognitionIO?.providerSocket { return try await open(request) }
+        let socket = DesktopDirectConnection(request: request, incomingLimit: VolcengineASRWire.maximumFrame, outgoingLimit: VoiceRecognitionWire.sendLimit, pullMessages: true)
+        try await socket.open()
+        return VolcengineSpeechSocket(receive: {
+            try await socket.receiveBinary()
+        }, send: { try await socket.send(.data($0)) }, close: { socket.close() })
     }
     private static func recognitionMessage(_ value: NativeSocketInbox.Message) throws -> VoiceRecognitionMessage {
         switch value { case .text(let text): return .text(text); case .closed: return .closed; case .binary: throw VoiceRecognitionFailure.transport }
     }
-    private func recognitionHTTP(_ input: URLRequest, connection: SavedConnection, current: @escaping () -> Bool, limit: Int) async throws -> VoiceRecognitionResponse {
+    private func recognitionHTTP(_ input: URLRequest, connection: SavedConnection, current: @escaping () -> Bool, limit: Int, speechTicket: Bool = false) async throws -> VoiceRecognitionResponse {
         try Task.checkCancellation(); guard current() else { throw CancellationError() }
         let ticket = UUID(), pending = VoiceRecognitionPending<VoiceRecognitionResponse>()
         recognitionResources[ticket] = { pending.cancel() }
         defer { recognitionResources.removeValue(forKey: ticket) }
         var request = input
-        if request.url?.path != "/auth/url-token" { request.timeoutInterval = 90 }
+        if request.url?.path != "/auth/url-token" && !speechTicket { request.timeoutInterval = 90 }
         do {
             let result = try await pending.run(seconds: request.timeoutInterval) { [self] in
                 try Task.checkCancellation(); guard current() else { throw CancellationError() }
@@ -845,7 +889,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                             let mime = headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? ""
                             let lengthHeader = headers.first(where: { $0.key.lowercased() == "content-length" })?.value
                             let length = lengthHeader.flatMap(Int.init) ?? -1
-                            try VoiceRecognitionWire.head(status: status, mime: mime, length: length, limit: limit)
+                            if !speechTicket { try VoiceRecognitionWire.head(status: status, mime: mime, length: length, limit: limit) }
                         }, onData: { try await buffer.receive($0) })
                     value = VoiceRecognitionResponse(status: response.status, mime: response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? "", data: await buffer.value())
                 } else {
@@ -853,7 +897,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     value = VoiceRecognitionResponse(status: response.statusCode, mime: response.value(forHTTPHeaderField: "Content-Type") ?? "", data: bytes)
                 }
                 try Task.checkCancellation(); guard current() else { throw CancellationError() }
-                return try VoiceRecognitionWire.response(value, limit: limit)
+                return speechTicket ? value : try VoiceRecognitionWire.response(value, limit: limit)
             }
             try Task.checkCancellation(); guard current() else { throw CancellationError() }; return result
         } catch { throw VoiceRecognitionWire.failure(error) }
@@ -1270,6 +1314,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             defer { self.speechTasks.removeValue(forKey: ticket) }
             let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             try Task.checkCancellation(); guard current() else { throw CancellationError() }; return result
+        }
+        transport.synthesizeVolcengine = { [weak self] text in
+            guard let self, current() else { throw CancellationError() }
+            guard let body = try await self.speechTicket(kind: "tts", connection: connection, current: current) else { return nil }
+            let ticket = try VolcengineTTSTicket(body)
+            let socket = try await self.openVolcengineSocket(ticket.speech.url, current: current)
+            let data = try await VolcengineTTS.synthesize(text, ticket: ticket, socket: socket, current: current)
+            return SpeechResourceResponse(status: 200, mime: "audio/wav", data: data, pitch: String(ticket.pitch), volume: String(ticket.volume))
         }
         return transport
     }
@@ -1888,7 +1940,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var sending = false
     private let incomingLimit: Int
     private let outgoingLimit: Int
-    init(request: URLRequest, incomingLimit: Int = 512 * 1024, outgoingLimit: Int = 96 * 1024) { self.request = request; self.incomingLimit = incomingLimit; self.outgoingLimit = outgoingLimit }
+    private let pullMessages: Bool
+    private var didOpen = false
+    init(request: URLRequest, incomingLimit: Int = 512 * 1024, outgoingLimit: Int = 96 * 1024, pullMessages: Bool = false) {
+        self.request = request; self.incomingLimit = incomingLimit; self.outgoingLimit = outgoingLimit; self.pullMessages = pullMessages
+    }
     func open() async throws {
         try Task.checkCancellation()
         let configuration = URLSessionConfiguration.ephemeral
@@ -1917,9 +1973,27 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             try Task.checkCancellation(); return message
         }, onCancel: { Task { @MainActor in self.close() } })
     }
+    func receiveBinary() async throws -> Data {
+        try await withTaskCancellationHandler(operation: {
+            try Task.checkCancellation()
+            guard pullMessages, !ended, let task, case .data(let data) = try await task.receive(), data.count <= incomingLimit else {
+                throw VoiceRecognitionFailure.transport
+            }
+            try Task.checkCancellation(); return data
+        }, onCancel: { Task { @MainActor in self.close() } })
+    }
     func send(_ text: String) async throws {
+        try await send(.string(text))
+    }
+    func send(_ message: URLSessionWebSocketTask.Message) async throws {
         try Task.checkCancellation()
-        guard !ended, !sending, let task, text.utf8.count <= outgoingLimit else { throw RemoteDesktopBridgeFailure(code: "connection_failed") }
+        let size: Int
+        switch message {
+        case .string(let text): size = text.utf8.count
+        case .data(let data): size = data.count
+        @unknown default: throw RemoteDesktopBridgeFailure(code: "connection_failed")
+        }
+        guard !ended, !sending, let task, size <= outgoingLimit else { throw RemoteDesktopBridgeFailure(code: "connection_failed") }
         sending = true
         defer { sending = false }
         let deadline = Task { [weak self] in
@@ -1928,7 +2002,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         defer { deadline.cancel() }
         try await withTaskCancellationHandler(operation: {
-            try await task.send(.string(text)); try Task.checkCancellation()
+            try await task.send(message); try Task.checkCancellation()
             guard !ended else { throw CancellationError() }
         }, onCancel: { Task { @MainActor in self.close() } })
     }
@@ -1943,7 +2017,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     nonisolated func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         Task { @MainActor in
             guard !self.ended else { return }
+            self.didOpen = true
             do { try await self.inbox.didOpen() } catch { self.close(error: error); return }
+            if self.pullMessages { return }
             self.reader = Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -1968,13 +2044,13 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     nonisolated func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         Task { @MainActor in
-            guard !self.ended else { return }
+            guard !self.ended, !(self.pullMessages && self.didOpen) else { return }
             await self.inbox.end(code: closeCode.rawValue); self.close()
         }
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         Task { @MainActor in
-            guard !self.ended else { return }
+            guard !self.ended, !(self.pullMessages && self.didOpen) else { return }
             if let response = task.response as? HTTPURLResponse, response.statusCode != 101 {
                 self.close(error: RuntimeBridge.desktopFailure(status: response.statusCode))
             } else if let error {

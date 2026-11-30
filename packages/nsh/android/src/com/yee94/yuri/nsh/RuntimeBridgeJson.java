@@ -15,9 +15,13 @@ public final class RuntimeBridgeJson {
     private RuntimeBridgeJson() {}
 
     public static Object parse(String text) throws RuntimeBridgeFailure {
+        return parse(text, Integer.MAX_VALUE);
+    }
+
+    static Object parse(String text, int maxDepth) throws RuntimeBridgeFailure {
         if (text == null) throw new RuntimeBridgeFailure("invalid_json");
         Parser parser = new Parser(text);
-        Object value = parser.value();
+        Object value = parser.value(maxDepth);
         parser.skipWhitespace();
         if (!parser.done()) throw new RuntimeBridgeFailure("invalid_json");
         return value;
@@ -145,13 +149,14 @@ public final class RuntimeBridgeJson {
             }
         }
 
-        Object value() throws RuntimeBridgeFailure {
+        Object value(int remainingDepth) throws RuntimeBridgeFailure {
+            if (remainingDepth < 0) throw new RuntimeBridgeFailure("invalid_json");
             skipWhitespace();
             if (done()) throw new RuntimeBridgeFailure("invalid_json");
             char c = text.charAt(index);
             switch (c) {
-                case '{': return objectValue();
-                case '[': return arrayValue();
+                case '{': return objectValue(remainingDepth - 1);
+                case '[': return arrayValue(remainingDepth - 1);
                 case '"': return stringValue();
                 case 't': literal("true"); return Boolean.TRUE;
                 case 'f': literal("false"); return Boolean.FALSE;
@@ -165,7 +170,7 @@ public final class RuntimeBridgeJson {
             index += expected.length();
         }
 
-        private Map<String, Object> objectValue() throws RuntimeBridgeFailure {
+        private Map<String, Object> objectValue(int remainingDepth) throws RuntimeBridgeFailure {
             LinkedHashMap<String, Object> value = new LinkedHashMap<>();
             index++;
             skipWhitespace();
@@ -177,7 +182,7 @@ public final class RuntimeBridgeJson {
                 skipWhitespace();
                 if (done() || text.charAt(index) != ':') throw new RuntimeBridgeFailure("invalid_json");
                 index++;
-                value.put(key, value());
+                value.put(key, value(remainingDepth));
                 skipWhitespace();
                 if (done()) throw new RuntimeBridgeFailure("invalid_json");
                 char c = text.charAt(index++);
@@ -186,13 +191,13 @@ public final class RuntimeBridgeJson {
             }
         }
 
-        private List<Object> arrayValue() throws RuntimeBridgeFailure {
+        private List<Object> arrayValue(int remainingDepth) throws RuntimeBridgeFailure {
             ArrayList<Object> value = new ArrayList<>();
             index++;
             skipWhitespace();
             if (!done() && text.charAt(index) == ']') { index++; return value; }
             while (true) {
-                value.add(value());
+                value.add(value(remainingDepth));
                 skipWhitespace();
                 if (done()) throw new RuntimeBridgeFailure("invalid_json");
                 char c = text.charAt(index++);

@@ -89,7 +89,6 @@ public final class NativeHandlers {
         add(new FeedbackLayoutBridge(activity, leases, view));
         add(new DatePickerBridge(activity, leases, view));
         add(new ChatHeaderCollapseBridge(activity, leases, view));
-        add(new ComposerPressBridge(activity, leases, view));
         add(new SheetPresentationBridge(activity, leases, view));
         add(new NewSessionPickerBridge(activity, leases, view));
         add(new NativeInputMetadataBridge(activity, leases, view));

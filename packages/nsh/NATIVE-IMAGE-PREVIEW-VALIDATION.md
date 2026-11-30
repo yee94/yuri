@@ -86,10 +86,11 @@ NativeImagePreview({
   shrinks and translates the picture and fades the backdrop. The shared WebView distance and
   velocity thresholds decide whether release returns to the prior position or closes to the thumbnail.
 - **Return.** The close re-measures the same visible-rect source through `measureSource`; the
-  image animates back to that picture area and the viewer hides (`240ms`). A `null` frame (row
-  unmounted, recycled, gallery replaced, unknown aspect) or reduced motion uses the `160ms`
-  fade. Source measurement and every animation completion are guarded by an epoch, so a late
-  measure or animation from a previous generation never hides a newer viewer.
+  native animation moves and shrinks the current bitmap to that area for `240ms`, blending into
+  the thumbnail during the last `60ms`. The native Dialog stays presented until the animation
+  finishes and retains its end frame through dismissal. A `null` frame (row unmounted, recycled,
+  gallery replaced, unknown aspect) or reduced motion fades both bitmap and backdrop for `160ms`.
+  Source measurement and animation completion are guarded by an epoch.
 - **Multi-image.** The same touch surface transfers horizontal edge overflow to the gallery.
   Each message registers its visible image cards in transcript order. Paging wraps, resets zoom
   for the destination, and retains at most the current and adjacent pages. Closing measures the

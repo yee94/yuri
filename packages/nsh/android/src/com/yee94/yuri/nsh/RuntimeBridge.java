@@ -640,7 +640,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     }
 
     private final class Lease implements HostLease, PasskeyTransportSource, NotificationHostScope.Authorization,
-            TerminalTransport.RawPost, VoiceRecognitionRuntime.RawUpload, SpeechPlaybackBridge.TextPost {
+            TerminalTransport.RawPost, VoiceRecognitionRuntime.RawUpload, SpeechPlaybackBridge.TextPost, VolcengineSpeechTicket.Source {
         private final ConnectionEditorConnection connection;
         private final int leaseGeneration;
         private final Scope scope;
@@ -831,6 +831,13 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Content-Type", "audio/wav");
             return postRaw(path, headers, body, RECOGNITION_RESPONSE_LIMIT, 90000);
+        }
+
+        @Override public RawResponse requestSpeechTicket(String kind) throws Exception {
+            if (!"asr".equals(kind) && !"tts".equals(kind)) throw new RuntimeBridgeFailure("invalid_post");
+            byte[] body = RuntimeBridgeJson.stringify(Map.of("kind", kind)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return postRaw("/api/voice/session", Map.of("Content-Type", "application/json", "Accept", "application/json"),
+                body, VolcengineSpeechTicket.TICKET_LIMIT, 20000);
         }
 
         private RawResponse postRaw(String path, Map<String, String> headers, byte[] body, int limit, long timeoutMs)
