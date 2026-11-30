@@ -92,6 +92,24 @@ it('consecutive Skills retain their nested disclosure and use the total in Chine
     'expect(app.shows("text:FINAL ANSWER")).toBe(true);',
   ]);
 }, 75_000);
+const toolSpacingSteps = [
+  'await app.press("id:tool-spacing");',
+  'const skill = "id:body-skill:spacing:review", group = "id:body-process:spacing:first-read";',
+  'const read = "id:tool-expand-first-read", shell = "id:tool-expand-running-shell", question = "id:tool-expand-question";',
+  'await app.waitFor(group);',
+  'const gap = (above, below) => { const a = app.layout(above), b = app.layout(below); return b.y - a.y - a.height; };',
+  'expect([gap(skill, group), gap(group, question)]).toEqual([8, 8]);',
+  'await app.press(group); await app.waitFor(shell);',
+  'expect([gap(skill, group), gap(group, read), gap(read, shell), gap(shell, question)]).toEqual([8, 8, 8, 8]);',
+  'await app.press(group); await app.waitUntil(() => !app.shows(read));',
+  'expect([gap(skill, group), gap(group, question)]).toEqual([8, 8]);',
+];
+it('keeps the same vertical gap outside and inside an expanded running tool group', () => {
+  run(toolSpacingSteps);
+}, 75_000);
+it.skipIf(process.env.NSH_PARITY_IOS !== '1')('UIKit keeps the same vertical tool gap when a running group expands', () => {
+  run(toolSpacingSteps, true);
+}, 105_000);
 const activitySteps = [
   'await app.press("id:tasks");', 'await app.waitFor("id:activity-agent-child-one");',
   'expect(app.shows("id:activity-agent-child-two")).toBe(true);',

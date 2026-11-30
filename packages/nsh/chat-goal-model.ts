@@ -67,7 +67,7 @@ export type GoalCommandResult = 'acknowledged' | 'failed' | 'stale' | 'blocked';
 export type GoalArmSnapshot = Readonly<{ armed: boolean; objectiveOverride?: string | null; revision?: number; owner?: object }>;
 type GoalCommandOptions = { throwOnFailure?: boolean; refreshAfter?: boolean | 'background'; armSnapshot?: GoalArmSnapshot };
 /** One Chat/scope owner. Parent supplies existing SSE and lifecycle; no socket, timer or loop. */
-export function createGoalController(scope: GoalScope, transport: GoalTransport, current: () => boolean = () => true, notify: () => void = () => {}) {
+export function createGoalController(scope: GoalScope, transport: GoalTransport, current: () => boolean = () => true, notify: () => void = () => {}, onReadError?: () => void) {
   const identity: GoalScope = { ...scope };
   let state: GoalState = { goal: null, resolved: false, loading: false, readError: false, actionError: false, busy: false, armed: false, objectiveOverride: null };
   let readVersion = 0, commandVersion = 0, armVersion = 0;
@@ -93,7 +93,10 @@ export function createGoalController(scope: GoalScope, transport: GoalTransport,
         const goal = decodeNativeGoal(await transport.get(identity));
         if (current() && version === readVersion) update({ goal, resolved: true, readError: false });
       } catch {
-        if (current() && version === readVersion) update({ readError: true });
+        if (current() && version === readVersion) {
+          update({ readError: true });
+          onReadError?.();
+        }
       } finally {
         if (version === readVersion) {
           flight = undefined;

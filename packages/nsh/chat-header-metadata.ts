@@ -68,6 +68,7 @@ export function createChatHeaderMetadata(options: {
   target: ChatTarget;
   current: () => boolean;
   read: (path: string) => Promise<unknown>;
+  messagePage?: () => { data: Row[] } | undefined;
   changed: (value: ChatHeaderMetadata) => void;
   now?: () => number;
 }) {
@@ -96,7 +97,7 @@ export function createChatHeaderMetadata(options: {
     const work = (async () => {
       const results = await Promise.allSettled([
         options.read(`${path}?directory=${directory}`),
-        options.read(`${path}/message?directory=${directory}&limit=20&order=desc`),
+        options.messagePage ? Promise.resolve(undefined) : options.read(`${path}/message?directory=${directory}&limit=20&order=desc`),
         readCatalog(serial),
         options.read(`/api/git/status?directory=${directory}&mode=light`),
       ]);
@@ -107,7 +108,7 @@ export function createChatHeaderMetadata(options: {
         if (result.status === 'rejected') { next.errors.push(result.reason instanceof Error ? result.reason.message : String(result.reason)); return undefined; }
         return result.value;
       };
-      const sessionValue = value(0), pageValue = value(1), modelValue = value(2), gitValue = value(3);
+      const sessionValue = value(0), pageValue = options.messagePage ? options.messagePage() : value(1), modelValue = value(2), gitValue = value(3);
       const session = sessionValue === undefined ? undefined : record(unwrap(sessionValue));
       next.contextStale = sessionValue === undefined || pageValue === undefined || modelValue === undefined;
       if (session && session.id !== target.id) { next.contextStale = true; next.errors.push('Invalid session metadata'); publish(next); return; }

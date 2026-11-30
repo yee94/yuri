@@ -149,7 +149,7 @@ test('returning to previously visited tabs preserves local UI and loaded content
   } finally { fixture.dispose(); }
 }, 60_000);
 
-test('Bot chat uses the attachment menu without model or agent controls', () => {
+test('Bot chat keeps a single-line composer alongside its attachment menu', () => {
   const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/host.js', [
     'await app.waitFor("text:Native conversation");',
     'await app.press("label:Bots");',
@@ -157,6 +157,14 @@ test('Bot chat uses the attachment menu without model or agent controls', () => 
     'await app.press("id:assistant-open-bot_1");',
     'await app.waitFor("id:assistant-chat-identity");',
     'await app.waitFor("id:composer-attach");',
+    'const input = app.layout("id:composer"), attachment = app.layout("id:composer-attach");',
+    'expect(input.x).toBeGreaterThan(attachment.x + attachment.width);',
+    'expect(Math.abs(input.y + input.height / 2 - attachment.y - attachment.height / 2)).toBeLessThan(2);',
+    'expect(app.shows("id:chat-composer-compact")).toBe(false);',
+    'const draft = "A long draft that stays in a single native input. ".repeat(5).trim();',
+    'await app.paste("id:composer", { text: draft });',
+    'expect(app.value("id:composer")).toBe(draft);',
+    'expect(app.layout("id:composer").height).toBe(input.height);',
     'expect(app.shows("id:chat-selection")).toBe(false);',
     'expect(app.shows("id:chat-agent-selection")).toBe(false);',
     'await app.press("id:composer-attach");',
@@ -164,6 +172,7 @@ test('Bot chat uses the attachment menu without model or agent controls', () => 
     'expect(app.shows("id:composer-attach-photos")).toBe(true);',
     'await app.press("id:composer-attach-files");',
     'await app.waitFor("label:Remove bot-note.txt");',
+    'expect(app.value("id:composer")).toBe(draft);',
   ]);
   try {
     const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
@@ -194,8 +203,9 @@ test('chat attachment popover adopts photos and files without losing the draft',
     'expect(app.value("id:composer").trim()).toBe("[\u2003synthetic-attachment-1.png] [\u2003batch-photo.png] x");',
     'await app.press("label:Remove synthetic-attachment-1.png");',
     'expect(app.value("id:composer").trim()).toBe("[\u2003batch-photo.png] x");',
-    'await app.press("id:composer-fullscreen-toggle");',
-    'await app.waitFor("label:Exit fullscreen");',
+    'const restingHandle = app.layout("id:composer-resize-handle");',
+    'await app.drag("id:composer-resize-handle", { y: 125 - restingHandle.y });',
+    'expect(app.layout("id:composer-resize-handle").y).toBeLessThan(restingHandle.y - 100);',
     'await app.press("id:composer-attach");',
     'await app.press("id:composer-attach-files");',
     'await app.waitFor("text:synthetic-attachment-2.txt");',
@@ -205,8 +215,8 @@ test('chat attachment popover adopts photos and files without losing the draft',
     'expect(app.value("id:composer").trim()).toBe("[\u2003batch-photo.png] x [\u2003synthetic-attachment-2.txt] y");',
     'await app.press("label:Remove synthetic-attachment-2.txt");',
     'expect(app.value("id:composer").trim()).toBe("[\u2003batch-photo.png] x y");',
-    'await app.press("id:composer-fullscreen-toggle");',
-    'await app.waitFor("label:Fullscreen");',
+    'await app.drag("id:composer-resize-handle", { y: restingHandle.y - app.layout("id:composer-resize-handle").y });',
+    'expect(app.layout("id:composer-resize-handle").y).toBeGreaterThan(restingHandle.y - 50);',
   ];
   const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/host.js', steps);
   try {
@@ -222,6 +232,12 @@ test("native engine opens a real TSX chat and sends through the native boundary"
     'await app.press("text:Native conversation");',
     'await app.waitFor("text:Hello from the native engine");',
     'await app.waitFor("text:Native test model");',
+    'const card = app.layout("id:composer-glass"), attach = app.layout("id:composer-attach"), send = app.layout("id:send");',
+    'const agent = app.layout("id:chat-agent-selection"), model = app.layout("id:chat-selection");',
+    'expect(Math.round(attach.x - card.x)).toBe(16);',
+    'expect(Math.round(card.x + card.width - send.x - send.width)).toBe(16);',
+    'expect(Math.round(model.x - agent.x - agent.width)).toBe(6);',
+    'expect(Math.round(send.x - model.x - model.width)).toBe(6);',
     'expect(app.texts()).not.toContain("Yuri");',
     'await app.type("id:composer", "Hello native Yuri with fifty characters of input now");',
     'await app.press("id:send");',
@@ -238,35 +254,39 @@ test("native engine opens a real TSX chat and sends through the native boundary"
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 60_000);
 
-test('session composer expands below the header and preserves the draft across toggles', () => {
+test('session composer snaps below the header and preserves the draft across drags', () => {
   runWithHost('tests/host.js', [
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
     'await app.waitFor("text:Hello from the native engine");',
-    'expect(app.shows("id:composer-fullscreen-toggle")).toBe(false);',
+    'const handle = "id:composer-resize-handle";',
+    'expect(app.shows(handle)).toBe(false);',
     'await app.type("id:composer", "Draft before expansion");',
     'const input = app.layout("id:composer"), inset = app.layout("id:transcript-composer-inset").height;',
-    'await app.press("id:composer-fullscreen-toggle");',
-    'await app.waitFor("label:Exit fullscreen");',
-    'const expanded = app.layout("id:composer"), header = app.layout("id:chat-header-title");',
+    'const restingHandle = app.layout(handle), header = app.layout("id:chat-header-title");',
+    'await app.drag(handle, { x: 0, y: 0 });',
+    'expect(app.layout(handle).y).toBe(restingHandle.y);',
+    'await app.drag(handle, { x: 60, y: -3 });',
+    'expect(app.layout(handle).y).toBe(restingHandle.y);',
+    'await app.drag(handle, { y: header.y + header.height + 45 - restingHandle.y });',
+    'const expanded = app.layout("id:composer");',
     'expect(expanded.height).toBeGreaterThan(input.height + 100);',
     'expect(expanded.y).toBeGreaterThanOrEqual(header.y + header.height);',
     'expect(app.layout("id:transcript-composer-inset").height).toBe(inset);',
     'expect(app.value("id:composer")).toBe("Draft before expansion");',
     'await app.type("id:composer", " and while expanded");',
-    'await app.press("id:composer-fullscreen-toggle");',
-    'await app.waitFor("label:Fullscreen");',
+    'await app.drag(handle, { y: restingHandle.y - app.layout(handle).y });',
     'expect(app.layout("id:composer").height).toBeLessThan(expanded.height);',
     'expect(app.value("id:composer")).toBe("Draft before expansion and while expanded");',
-    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.drag(handle, { y: header.y + header.height + 45 - app.layout(handle).y });',
     'await app.clear("id:composer");',
-    'expect(app.shows("id:composer-fullscreen-toggle")).toBe(false);',
+    'expect(app.shows(handle)).toBe(false);',
     'expect(app.layout("id:composer").height).toBeLessThan(expanded.height);',
     'await app.type("id:composer", "Send from fullscreen");',
-    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.drag(handle, { y: header.y + header.height + 45 - app.layout(handle).y });',
     'await app.press("id:send");',
     'await app.waitFor("text:Message accepted by native transport");',
-    'expect(app.shows("id:composer-fullscreen-toggle")).toBe(false);',
+    'expect(app.shows(handle)).toBe(false);',
   ]);
 }, 60_000);
 

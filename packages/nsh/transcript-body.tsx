@@ -115,7 +115,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   };
   const diffs = () => props.node.kind === 'process' ? props.node.diffs : undefined;
   return <View class="gap-2">
-    <Button testID={`body-${props.node.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
+    <Button testID={`body-${props.node.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(skill() ? expanded() ? 'chat.skillGroup.collapseAria' : 'chat.skillGroup.expandAria' : expanded() ? 'chat.usedGroup.collapseAria' : 'chat.usedGroup.expandAria')}
       onPress={() => { if (props.body.current()) { chatPressFeedback(); expanded.set(!expanded()); } }}>
       <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={props.node.active} else={<Icon name={skill() ? 'book' : 'search'} size={13} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
@@ -126,7 +126,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
       <DiffTotals added={diffs()?.added ?? 0} removed={diffs()?.removed ?? 0} />
       <NativeToolChevron expanded={expanded()} />
     </Button>
-    <If when={expanded()}><View class="ml-2 pl-3 border-l gap-1 pt-1" style={nativeToolRailStyle()}>
+    <If when={expanded()}><View class="ml-2 pl-3 border-l gap-2" style={nativeToolRailStyle()}>
       <Each of={props.node.parts} key={part => part.key}>{part => <Tool part={part()} body={props.body} />}</Each>
     </View></If>
   </View>;

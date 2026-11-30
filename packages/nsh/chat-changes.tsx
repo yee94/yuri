@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, Overlay, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
+import { hasUIKitNavigation, SubviewNavigation } from './subview-navigation';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
 import { extractGitChangedFiles, summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
@@ -119,8 +120,8 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
       }}</Each>
     </Overlay></If>
     <If when={summary().count > 0}>
-      <View ref={view => anchor.set(view)}>
-      <Button testID="composer-changes" class="min-h-7 min-w-0 flex-row items-center gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => {
+      <View class="self-start max-w-full" ref={view => anchor.set(view)}>
+      <Button testID="composer-changes" class="min-h-7 min-w-0 flex-row items-center justify-start gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => {
         if (!admitted()) return;
         const next = !expanded(); setExpanded(next); if (next) refresh();
       }}><Icon name="file-edit" size={12} /><Text class="text-xs text-foreground" style={{ flexShrink: 0 }}>{t(summary().count === 1 ? 'chat.pendingChanges.fileCountSingle' : 'chat.pendingChanges.fileCountPlural', { count: summary().count })}</Text><If when={summary().insertions > 0}><Text class="text-xs text-success" style={{ numberOfLines: 1 }}>+{summary().insertions}</Text></If><If when={summary().deletions > 0}><Text class="text-xs text-destructive" style={{ numberOfLines: 1 }}>-{summary().deletions}</Text></If><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={12} /></Button>
@@ -219,12 +220,21 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
 
 function NativeChangesHeader(props: { owner: Owner; repoLabel?: string; onClose: () => void }) {
   const { reader, state } = props.owner;
-  return <View class="min-h-14 px-3 flex-row items-center gap-2 border-b border-border/30">
-      <If when={!!state().path}><Button testID="changes-back" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={20} /></Button></If>
-      <If when={!!state().path}><NativeFileTypeIcon path={state().path} /></If>
-      <View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{state().path ? props.repoLabel ? `${props.repoLabel}/${state().path}` : state().path : t('mobile.nav.changes')}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{reader.source.kind === 'turn' ? t('diffView.scope.lastTurn') : state().path && state().staged ? t('diffView.scope.staged') : t('chat.pendingChanges.changedInWorkspace')}</Text></View>
-      <Button testID="changes-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button>
-    </View>;
+  const title = () => state().path ? props.repoLabel ? `${props.repoLabel}/${state().path}` : state().path : t('mobile.nav.changes');
+  const subtitle = () => reader.source.kind === 'turn' ? t('diffView.scope.lastTurn') : state().path && state().staged ? t('diffView.scope.staged') : t('chat.pendingChanges.changedInWorkspace');
+  const close = () => <Button testID="changes-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button>;
+  const nativeBack = hasUIKitNavigation();
+  const basicHeader = <View class="min-h-14 px-3 flex-row items-center gap-2 border-b border-border/30">
+    <If when={!nativeBack && !!state().path}><Button testID="changes-back" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={20} /></Button></If>
+    <If when={!!state().path}><NativeFileTypeIcon path={state().path} /></If>
+    <View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{title()}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{subtitle()}</Text></View>
+    {close()}
+  </View>;
+  if (!nativeBack) return basicHeader;
+  return <If when={!!state().path} else={basicHeader}>
+    <SubviewNavigation barOnly title={title()} backID="changes-back" onBack={reader.back} actions={close()}
+      titleView={<View class="min-w-0 flex-row items-center gap-2"><NativeFileTypeIcon path={state().path} /><View class="min-w-0"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{title()}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{subtitle()}</Text></View></View>} />
+  </If>;
 }
 
 function NativeChangesContent(props: { owner: Owner; active: boolean; onOpenPreview?: (path: string, line?: number) => void; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null }) {

@@ -26,6 +26,7 @@ function fixture(geometry = { width: 402, height: 874, top: 59, bottom: 34, keyb
     '../ui/src/lib/sessionGoalPresentation': { sessionGoalStatusLabelKey }, './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key }, './chat-goal-model': goalModel,
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}) },
+    './error-notice': { NativeToast: 'NativeToast' },
   };
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-goal.tsx');
   const javascript = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;

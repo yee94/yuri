@@ -360,9 +360,9 @@ it('own fixture statically bundles the unmodified production App/Chat/route with
   const application = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
   let overviewRoot: string | undefined;
   function findOverview(node: ts.Node) {
-    if (ts.isIfStatement(node) && node.expression.getText(application) === "route.kind === 'context-usage'" && ts.isReturnStatement(node.thenStatement)) {
-      const element = node.thenStatement.expression;
-      if (element && ts.isJsxSelfClosingElement(element)) overviewRoot = element.tagName.getText(application);
+    if (ts.isPropertyAssignment(node) && node.name.getText(application) === "'context-usage'" && ts.isArrowFunction(node.initializer)) {
+      const element = node.initializer.body;
+      if (ts.isJsxSelfClosingElement(element)) overviewRoot = element.tagName.getText(application);
     }
     ts.forEachChild(node, findOverview);
   }

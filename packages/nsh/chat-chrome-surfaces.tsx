@@ -1,4 +1,5 @@
-import { computed, platform, signal, Text, token, View, type JSX } from 'nsh';
+import { batch, cleanup, computed, platform, signal, Text, token, View, type GestureResponderEvent, type JSX } from 'nsh';
+import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import type { ChatChromeState } from './chat-chrome';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
 import { nativeDensity } from './appearance';
@@ -7,6 +8,56 @@ import { resolveContextPanelSessionExecution } from '../ui/src/components/layout
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
 import { t } from './i18n';
 import type { Message } from './model';
+
+export function NativeComposerResizeHandle(props: {
+  fullscreen: boolean;
+  top: number;
+  restingTop: number;
+  active: boolean;
+  onDrag: (top: number | null) => void;
+  onSnap: (fullscreen: boolean) => void;
+}) {
+  let gesture: { finger: number; x: number; y: number; top: number; restingTop: number; fullscreen: boolean; moved: boolean; samples: HeightSample[] } | undefined;
+  function cancel() {
+    gesture = undefined;
+    props.onDrag(null);
+  }
+  cleanup(cancel);
+  function start(event: GestureResponderEvent) {
+    const top = props.fullscreen ? props.top : props.restingTop;
+    gesture = { finger: event.identifier, x: event.pageX, y: event.pageY, top, restingTop: props.restingTop, fullscreen: props.fullscreen, moved: false, samples: [{ height: -top, time: event.timestamp }] };
+    return true;
+  }
+  function move(event: GestureResponderEvent, released: boolean) {
+    if (!gesture || gesture.finger !== event.identifier) return;
+    if (!props.active || event.touches.length > 1) { cancel(); return; }
+    const travel = gesture.y - event.pageY;
+    if (!gesture.moved && Math.abs(travel) < Math.max(6, Math.abs(gesture.x - event.pageX))) {
+      if (released) cancel();
+      return;
+    }
+    gesture.moved = true;
+    const top = Math.max(props.top, Math.min(gesture.restingTop, gesture.top - travel));
+    sampleHeight(gesture.samples, -top, event.timestamp);
+    if (!released) { props.onDrag(top); return; }
+    const velocity = releaseHeightVelocity(gesture.samples, event.timestamp);
+    const fullscreen = resolveHeightSnap([
+      { id: false, height: -gesture.restingTop }, { id: true, height: -props.top },
+    ], gesture.fullscreen, -top, velocity, travel);
+    batch(() => { props.onSnap(fullscreen); cancel(); });
+  }
+  return <View testID="composer-resize-handle" class="w-20 h-2.5 self-center items-center justify-center" hitSlop={{ top: 6 }}
+    accessible role="adjustable" accessibilityLabel={t('textarea.resizeHandleAria')}
+    accessibilityValue={{ min: 0, max: 1, now: props.fullscreen ? 1 : 0 }}
+    accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+    onAccessibilityAction={event => { if (props.active && (event.actionName === 'increment' || event.actionName === 'decrement')) props.onSnap(event.actionName === 'increment'); }}
+    onTouchCancel={cancel}
+    onStartShouldSetResponder={event => props.active && event.touches.length === 1}
+    onResponderGrant={start} onResponderMove={event => move(event, false)} onResponderRelease={event => move(event, true)}
+    onResponderTerminate={cancel}>
+    <View class="w-10 h-1 rounded-full bg-muted-foreground/40" style={{ pointerEvents: 'none' }} />
+  </View>;
+}
 
 export function NativeReadOnlyPromptBanner(props: {
   messages: readonly Message[];

@@ -45,6 +45,17 @@ describe('Chat header metadata authority', () => {
     await controller.refresh();
     expect(values.at(-1)).toMatchObject({ tokens: 165, limit: 1000, errors: ['offline', 'offline', 'offline', 'offline'] });
   });
+  test('reads the latest loaded chat window without a separate message request', async () => {
+    const read = vi.fn(async (path: string) => path.includes('/catalog/providers') ? catalog : path.includes('/git/status') ? {} : session);
+    let latest: ChatHeaderMetadata | undefined, window: typeof page | undefined;
+    const controller = createChatHeaderMetadata({ target, current: () => true, read, messagePage: () => window, changed: value => { latest = value; } });
+    const refresh = controller.refresh();
+    window = page;
+    await refresh;
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls.some(([path]) => path.includes('/message?'))).toBe(false);
+    expect(latest).toMatchObject({ tokens: 165, limit: 1000, contextStale: false });
+  });
   test('late Host/page completions and disposal cannot publish stale metadata', async () => {
     let current = true;
     const completions: ((value: unknown) => void)[] = [];

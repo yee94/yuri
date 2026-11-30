@@ -326,6 +326,20 @@ it('reuses a fresh 40-row window through first stream ready and revalidates once
   expect(reopen.messages()[0]).toBe(previous[0]);
 });
 
+it('validates messages when session metadata fails and keeps send admission closed', async () => {
+  h.authorizationID = 'fixture-authorization';
+  const { state, chat } = await open();
+  const rows = chat.messages();
+  const original = h.call.getMockImplementation()!;
+  h.call.mockImplementation((name, input) => name === 'runtime.request' && input.path.startsWith('/api/session/history-scope?')
+    ? Promise.reject(new Error('session metadata unavailable')) : original(name, input));
+  const reopened = state.createChat(target); await flush();
+  expect(requests()).toHaveLength(2);
+  expect(reopened.messages()[0]).toBe(rows[0]);
+  expect(reopened.canSend()).toBe(false);
+  expect(reopened.error()).toContain('session metadata unavailable');
+});
+
 it('keeps a confirmed empty window visible during expiry and failure, then retries on reopen', async () => {
   h.authorizationID = 'fixture-authorization';
   read = () => page(0, null, 0);

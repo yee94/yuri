@@ -60,6 +60,12 @@ function App() {
       <Button testID="live-mode" onPress={() => preference({ chatRenderMode: 'live' })}><Text>Live mode</Text></Button>
       <Button testID="skills" onPress={() => replace([user, { id: 'skills', type: 'assistant', finish: 'tool-calls', content: ['alpha', 'beta', 'gamma', 'delta'].map(name => ({ type: 'tool', id: name, name: 'skill', state: { status: 'completed', input: { name } } })) }, last])}><Text>Skills</Text></Button>
       <Button testID="skills-language" onPress={() => language.set(language() === 'zh-CN' ? 'zh-TW' : 'zh-CN')}><Text>Skill language</Text></Button>
+      <Button testID="tool-spacing" onPress={() => replace([user, { id: 'spacing', type: 'assistant', finish: 'tool-calls', content: [
+        { type: 'tool', id: 'review', name: 'skill', state: { status: 'completed', input: { name: 'review' } } },
+        tool('first-read'),
+        { type: 'tool', id: 'running-shell', name: 'bash', state: { status: 'running', input: { command: 'pwd' } } },
+        { type: 'tool', id: 'question', name: 'question', state: { status: 'completed', input: {} } },
+      ] }], true)}><Text>Tool spacing</Text></Button>
       <Button testID="wire-identity" onPress={() => replace([{ id: 'unknown-user', type: 'user', text: 'Identity' }, { ...first, model: { providerID: 'aggregate', id: 'gpt-fixture' } }])}><Text>Wire identity</Text></Button>
       <Button testID="drop-identity" onPress={() => source.set(source().map(message => ({ ...message, modelID: undefined, providerID: undefined, agent: undefined, projectionInfo: { ...record(message.projectionInfo), model: undefined, agent: undefined } })))}><Text>Partial identity</Text></Button>
       <Button testID="tasks" onPress={() => replace([user, { id: 'tasks', type: 'assistant', finish: 'tool-calls', content: ['one', 'one', 'two', 'three'].map((seed, index) => ({ type: 'tool', id: `task-${index}`, name: 'task', state: { status: 'completed', input: {}, metadata: { sessionID: `child-${seed}` } } })) }, last])}><Text>Tasks</Text></Button>

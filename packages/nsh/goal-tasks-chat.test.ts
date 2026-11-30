@@ -51,8 +51,8 @@ const longSelectionLabel = `${longSelection.modelName} ${longEffortLabel}`;
 const receipt = (pause = 0, resume = 0, clear = 0, objective = 0, prompt = 0) => `GOAL_FIXTURE pause=${pause} resume=${resume} clear=${clear} objective=${objective} prompt=${prompt} selection=0 faults=0`;
 
 /** Bundles only the synthetic Host; the test target is the unmodified production App. */
-function runApp(steps: string[], selection: { modelID?: string; modelName?: string; variant?: string } = {}) {
-  const driver = prepareInteractionEngineDriver(cwd, 'App.tsx', 'tests/goal-tasks-chat-host.js', steps, selection);
+function runApp(steps: string[], options: { modelID?: string; modelName?: string; variant?: string; failGoalRead?: boolean; failGoalCommand?: boolean; failSpeechPrepare?: boolean } = {}) {
+  const driver = prepareInteractionEngineDriver(cwd, 'App.tsx', 'tests/goal-tasks-chat-host.js', steps, options);
   try {
     const fixture = driver.bundleHost();
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', fixture], {
@@ -85,6 +85,48 @@ function metadataReceipt(value: string) {
 }
 
 describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real Host evidence)', () => {
+  test('a failed Goal read uses a notification and leaves the composer free of error rows', () => {
+    runApp([
+      'await app.waitFor("text:Native conversation");',
+      'await app.press("id:project-session-ses_1 >> nth=0");',
+      'await app.waitFor("text:Goal update failed");',
+      'expect(app.shows("id:chat-goal-retry-read")).toBe(false);',
+      'expect(app.shows("id:chat-toast")).toBe(true);',
+      'expect(app.shows("id:composer")).toBe(true);',
+    ], { failGoalRead: true });
+  }, 75_000);
+
+  test('failed speech settings use a notification without adding a retry button above the transcript', () => {
+    runApp([...openChat,
+      'expect(app.shows("id:speech-settings-retry")).toBe(false);',
+      'await app.waitFor("id:chat-toast");',
+      'expect(app.shows("id:chat-toast >> text:Voice Error")).toBe(true);',
+      'expect(app.texts().join(" ")).not.toContain("Synthetic speech settings failure");',
+    ], { failSpeechPrepare: true });
+  }, 75_000);
+
+  test('a failed Goal command uses a notification and preserves the active Goal', () => {
+    runApp([...openChat,
+      'await app.press("id:chat-goal-toggle");',
+      'await app.waitFor("text:Goal update failed");',
+      'expect(app.shows("id:chat-goal-retry-read")).toBe(false);',
+      'expect(app.shows("id:chat-send-retry")).toBe(false);',
+      'expect(app.shows("id:chat-toast")).toBe(true);',
+      'expect(app.shows("text:Active")).toBe(true);',
+    ], { failGoalCommand: true });
+  }, 75_000);
+
+  test('a failed Goal action shows its notification inside the open details sheet', () => {
+    runApp([...openChat,
+      'await app.press("id:chat-goal-details");',
+      'await app.waitFor("id:chat-goal-panel");',
+      'await app.press("id:chat-goal-panel-toggle");',
+      'await app.waitFor("id:chat-goal-panel-toast");',
+      'expect(app.shows("id:chat-goal-panel")).toBe(true);',
+      'expect(app.shows("id:chat-toast")).toBe(false);',
+    ], { failGoalCommand: true });
+  }, 75_000);
+
   test('composer Tasks and Changes open from their own production triggers without requiring a Goal row', () => {
     runApp([
       'await app.waitFor("text:Native conversation");',

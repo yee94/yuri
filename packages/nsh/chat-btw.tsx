@@ -16,6 +16,10 @@ import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './as
 import { NativeSpeechAction, type NativeSpeech } from './speech';
 import { NativeModelLogo } from './chat-identity';
 import { NativeTurnMetrics } from './transcript-tools-turn';
+import { NativeAttachmentCard } from './attachment-card';
+import type { NativeMessageImageGallery } from './native-image-preview';
+import type { ChatTarget } from './model';
+import type { TextViewImage } from 'nsh/base';
 import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurationFormat';
 
 export function createNativeBtwOwner(scope: BtwScope, current: () => boolean) {
@@ -27,7 +31,7 @@ export function createNativeBtwOwner(scope: BtwScope, current: () => boolean) {
   return { owner, state: computed(() => { revision(); return owner.snapshot(); }) };
 }
 
-type BtwContext = { speech?: NativeSpeech; model?: { providerID?: string; modelID: string; label: string }; onOpenLink?: (href: string) => void };
+type BtwContext = { speech?: NativeSpeech; model?: { providerID?: string; modelID: string; label: string }; onOpenLink?: (href: string) => void; target?: ChatTarget };
 const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent';
 
 export function NativeConversationQuoteChips(props: { quotes: readonly string[]; onRemove: (index: number) => void; disabled?: boolean }) {
@@ -64,7 +68,7 @@ export function NativeBtwSheet(props: BtwContext & { owner: BtwOwner; state: () 
     return <NativeSheet testID="chat-btw-sheet" open={surface()?.id === id() && ticket.open} detents={[.72, .98]} initialDetent={1}
       diagnostic={diagnostic()}
       onOpenChange={event => { sync(); presentation.change(ticket, event); }} onClose={() => { sync(); presentation.closed(ticket); }} popupClass="bg-background pb-3">
-      <NativeBtwContent owner={ticket.owner} state={state} active={active()} model={props.model} speech={props.speech} onOpenLink={props.onOpenLink} />
+      <NativeBtwContent owner={ticket.owner} state={state} active={active()} model={props.model} speech={props.speech} onOpenLink={props.onOpenLink} target={props.target} />
     </NativeSheet>;
   }}</Each>;
 }
@@ -92,7 +96,7 @@ function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => Re
       <View class="gap-5 py-2" onLayout={() => { if (following) scroll?.scrollToEnd({ animated: false }); }}>
         <If when={!turns().length}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.description')}</Text></If>
         <Each of={turns()} key={turn => turn.id}>{turn => <NativeBtwTurn turn={turn()} id={`btw:${props.owner.diagnosticID}:${turn().id}`} active={props.active}
-          speech={props.speech} onOpenLink={props.onOpenLink} retry={turn().id === latest()?.id && !pending() ? press('retry') : undefined} />}</Each>
+          speech={props.speech} onOpenLink={props.onOpenLink} target={props.target} retry={turn().id === latest()?.id && !pending() ? press('retry') : undefined} />}</Each>
       </View>
     </Scroll>
     <View class="px-3"><View class="px-3 pt-1 pb-1" style={{ ...(platform.os === 'android' ? androidChatComposerSurface : nativeComposerSurface), ...glassEdge(), ...nativeDensity().chat.composerSurface }}>
@@ -109,12 +113,14 @@ function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => Re
   </View>;
 }
 
-function NativeBtwTurn(props: Pick<BtwContext, 'speech' | 'onOpenLink'> & { turn: BtwTurn; id: string; active: boolean; retry?: () => void }) {
+function NativeBtwTurn(props: Omit<BtwContext, 'model'> & { turn: BtwTurn; id: string; active: boolean; retry?: () => void }) {
   const copied = signal(false);
   const color = () => token('muted-foreground');
   const turn = () => props.turn;
   const duration = () => { const value = turn().durationMs; return value === undefined ? undefined : formatTurnDuration(value) ?? undefined; };
   const current = () => props.active;
+  const questionImages: NativeMessageImageGallery = new Set(), answerImages: NativeMessageImageGallery = new Set();
+  const renderImage = (image: TextViewImage, gallery: NativeMessageImageGallery) => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target!} current={current} messageGallery={gallery} />;
   effect(() => { turn().answer; copied.set(false); });
   async function copy() {
     const value = turn().answer;
@@ -123,13 +129,13 @@ function NativeBtwTurn(props: Pick<BtwContext, 'speech' | 'onOpenLink'> & { turn
     catch { /* The original message remains available for native selection. */ }
   }
   return <View class="gap-2">
-    <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), maxWidth: Math.max(0, windowSize().width - 48) * .85 }}>
-      <NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} />
+    <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 48) * .85 }}>
+      <NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} current={current} renderImage={props.target ? image => renderImage(image, questionImages) : undefined} />
     </View></View>
     <If when={turn().status === 'pending'}><View class="flex-row items-center gap-1.5"><View class="animate-spin"><Icon name="loader-4" size={14} color={color()} /></View><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.pending')}</Text></View></If>
     <If when={turn().status === 'failed'}><Text role="alert" class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.failed')}</Text></If>
     <If when={turn().status === 'cancelled'}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.cancelled')}</Text></If>
-    <If when={!!turn().answer}><NativeMessageText markdown={turn().answer} selectable current={current} links={props.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.onOpenLink?.(event.url)}
+    <If when={!!turn().answer}><NativeMessageText markdown={turn().answer} selectable current={current} renderImage={props.target ? image => renderImage(image, answerImages) : undefined} links={props.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.onOpenLink?.(event.url)}
       speech={props.speech} speechMessageID={props.id} class="text-foreground/90" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, nativeToolPaletteTokens()?.assistantText)} codeBlockActions={[{ id: 'copy' }]} /></If>
     <If when={turn().status !== 'pending' && (!!turn().answer || !!props.retry)}><View class="flex-row items-center gap-2">
       <If when={!!turn().answer}><Button class={iconAction} hitSlop={10} disabled={!props.active} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} onPress={() => { void copy(); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={color()} /></Button>

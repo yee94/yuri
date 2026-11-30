@@ -8,7 +8,7 @@ import theme from './theme.json';
 
 export type ToastMessage = { title: string; kind: 'success' | 'error' };
 
-export function NativeToast(props: { testID: string; message: ToastMessage | null; active?: boolean }) {
+export function NativeToast(props: { testID: string; message: ToastMessage | null; active?: boolean; topInset?: number }) {
   const expired = signal<ToastMessage | null>(null);
   effect(() => {
     const message = props.message;
@@ -21,7 +21,7 @@ export function NativeToast(props: { testID: string; message: ToastMessage | nul
     const area = safeArea();
     return Math.max(Math.max(area.left, area.right) + 16, (windowSize().width - 320) / 2);
   };
-  return <If when={visible()}>{message => <Overlay style={{ top: safeArea().top + 16, left: inset(), right: inset(), pointerEvents: 'none' }}>
+  return <If when={visible()}>{message => <Overlay style={{ top: Math.max(safeArea().top, props.topInset ?? 0) + 16, left: inset(), right: inset(), pointerEvents: 'none' }}>
     <View testID={props.testID} role={message().kind === 'error' ? 'alert' : 'summary'} class="flex-row items-center" style={{
       borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, gap: 10,
       backgroundColor: token('toast-fill'), backdropFilter: 'blur(20px)',

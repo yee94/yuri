@@ -7,6 +7,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createGoalController, SESSION_GOAL_OBJECTIVE_CHAR_LIMIT, type GoalController, type GoalScope, type GoalState, type GoalTransport } from './chat-goal-model';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
+import { NativeToast, type ToastMessage } from './error-notice';
 
 const action = 'min-h-11 px-3 flex-row items-center justify-center gap-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40';
 
@@ -40,7 +41,7 @@ export function NativeGoalObjectiveCounter(props: { armed: boolean; length: numb
   return <If when={props.armed && props.length > 0}><Text testID="chat-goal-counter" accessibilityLabel={t('chat.goal.counter.aria')} class={props.length > SESSION_GOAL_OBJECTIVE_CHAR_LIMIT ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{props.length}/{SESSION_GOAL_OBJECTIVE_CHAR_LIMIT}</Text></If>;
 }
 
-export function NativeGoalRow(props: { owner: NativeGoalOwner; enabled: boolean; active: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function NativeGoalRow(props: { owner: NativeGoalOwner; enabled: boolean; active: boolean; open: boolean; onOpenChange: (open: boolean) => void; notification?: ToastMessage | null }) {
   const state = props.owner.state;
   return <If when={props.enabled}>
     <If when={!!state().goal}>
@@ -52,20 +53,16 @@ export function NativeGoalRow(props: { owner: NativeGoalOwner; enabled: boolean;
         <If when={state().goal?.status !== 'complete'}><Button testID="chat-goal-toggle" class="min-h-8 px-2 flex-row items-center gap-1.5 rounded-lg active:bg-accent disabled:opacity-40" style={{ flexShrink: 0 }} disabled={state().busy || !props.active} onPress={() => { void props.owner.controller.toggle(); }}><Icon name={state().goal?.status === 'active' ? 'pause' : 'play'} size={14} /><Text class="text-foreground" style={nativeChatTextStyle('uiLabel')}>{t(state().goal?.status === 'active' ? 'chat.goal.action.pause' : 'chat.goal.action.resume')}</Text></Button></If>
       </View>
     </If>
-    <If when={state().readError || state().actionError}>
-      <View class="px-3 flex-row items-center gap-2"><Text role="alert" class="flex-1 text-xs text-destructive">{t('chat.goal.toast.actionFailed')}</Text><Button testID="chat-goal-retry-read" class={action} disabled={state().loading || !props.active} onPress={() => { void props.owner.controller.refresh(); }}><Text>{t('diffView.actions.retry')}</Text></Button></View>
-    </If>
-    <NativeGoalPanel owner={props.owner} open={props.open} active={props.active} onClose={() => props.onOpenChange(false)} />
+    <NativeGoalPanel owner={props.owner} open={props.open} active={props.active} onClose={() => props.onOpenChange(false)} notification={props.notification} />
   </If>;
 }
 
-export function NativeGoalPanel(props: { owner: NativeGoalOwner; open: boolean; active: boolean; onClose: () => void }) {
+export function NativeGoalPanel(props: { owner: NativeGoalOwner; open: boolean; active: boolean; onClose: () => void; notification?: ToastMessage | null }) {
   const state = props.owner.state;
   const run = async (operation: () => Promise<string>) => { if (await operation() === 'acknowledged') props.onClose(); };
   return <Sheet open={props.open && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onClose(); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: Math.max(0, windowSize().height - safeArea().top - keyboardFrame().height - 12), marginBottom: keyboardFrame().height }} backdropClass="bg-background/50">
     <If when={props.open && props.active}><View class="flex-1 px-5 pt-3 gap-4" style={{ paddingBottom: Math.max(20, safeArea().bottom) }}>
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-2xl font-semibold text-foreground">{t('chat.goal.dialog.titleManage')}</Text><Button testID="chat-goal-panel-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button></View>
-      <If when={state().readError || state().actionError}><Text role="alert" class="text-sm text-destructive">{t('chat.goal.toast.actionFailed')}</Text><Button class={action} disabled={state().loading} onPress={() => { void props.owner.controller.refresh(); }}><Text>{t('diffView.actions.retry')}</Text></Button></If>
       <If when={!!state().goal}>
         <Scroll testID="chat-goal-panel" class="flex-1" contentClass="gap-4 pb-2"><View selectable><Text class="text-foreground" style={{ fontSize: 17, lineHeight: 26 }}>{state().goal?.objective}</Text></View>
           <If when={!!state().goal?.reason}><View selectable><Text class="text-sm text-muted-foreground">{state().goal?.reason}</Text></View></If>
@@ -76,6 +73,7 @@ export function NativeGoalPanel(props: { owner: NativeGoalOwner; open: boolean; 
           <Button testID="chat-goal-panel-clear" class="px-4 flex-row items-center justify-center rounded-xl bg-destructive/10 active:bg-destructive/20 disabled:opacity-40" style={{ minHeight: 48 }} disabled={state().busy} onPress={() => { void run(props.owner.controller.clear); }}><Text class="text-destructive" style={{ fontSize: 17 }}>{t('chat.goal.action.clear')}</Text></Button>
         </View>
       </If>
+      <NativeToast testID="chat-goal-panel-toast" message={props.notification ?? null} />
     </View></If>
   </Sheet>;
 }

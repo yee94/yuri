@@ -62,6 +62,7 @@ function fixture(immediate = false) {
     './glass-surface': { glassEdge: () => ({}) }, './message-text': { NativeMessageText: 'NativeMessageText', NativeConversationMessageText: 'NativeConversationMessageText' },
     './transcript-body-markdown': { nativeTranscriptMarkdownStyles: () => ({}) }, './assistants-send-flight': { nativeSessionUserBubbleStyle: () => ({}) },
     './speech': { NativeSpeechAction: 'NativeSpeechAction' }, './chat-identity': { NativeModelLogo: 'NativeModelLogo' }, './transcript-tools-turn': { NativeTurnMetrics: 'NativeTurnMetrics' },
+    './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
     '../ui/src/components/chat/message/turnDurationFormat': { formatTurnDuration },
   };
   function evaluate(filename: string): Props {
@@ -118,6 +119,22 @@ function fixture(immediate = false) {
 }
 
 describe('BTW real NativeSheet props and completion callback ownership', () => {
+  it('opens a quote in the native composer, submits it and closes from the icon control', async () => {
+    const f = fixture(true);
+    f.owner().addQuote('**source**');
+    const find = (testID: string) => f.nodes().find(node => node.props.testID === testID)!;
+    const close = find('chat-btw-close');
+    expect(close.props.accessibilityLabel).toBe('mobile.surface.closeAria');
+    expect(f.nodes().some(node => node.type === 'Icon' && node.props.name === 'close')).toBe(true);
+    expect(f.generate).not.toHaveBeenCalled();
+    find('chat-btw-input').props.onChange({ value: 'Explain this' });
+    f.nodes().find(node => node.type === 'NativeComposerSend')!.props.onPress();
+    await Promise.resolve();
+    expect(f.generate).toHaveBeenCalledWith(expect.stringContaining('> **source**\n\nExplain this'));
+    expect(find('chat-btw-input').props.value).toBe('');
+    find('chat-btw-close').props.onPress();
+    expect(f.owner().snapshot()).toMatchObject({ open: false, turns: [], quotes: [] });
+  });
   it('keeps the actual Sheet/Dialog/answer root across immediate generation and actual font-feedback completion without invented native opened events', async () => {
     const f = fixture(true);
     expect(f.intent('fixture code question')).toBe('accepted');

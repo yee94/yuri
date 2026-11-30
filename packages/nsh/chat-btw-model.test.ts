@@ -35,6 +35,23 @@ describe('Native BTW official request adapter', () => {
 });
 
 describe('Native BTW lifecycle', () => {
+  it('opens with a deduplicated quote, sends it with a slash-prefixed question and retains it on retry', async () => {
+    const generate = vi.fn(async (_prompt: string) => 'answer');
+    const owner = createBtwOwner(scope, generate, () => true);
+    expect(owner.addQuote(' **quoted**\nsecond line ')).toBe(true);
+    expect(owner.addQuote('**quoted**\nsecond line')).toBe(true);
+    expect(owner.snapshot()).toMatchObject({ open: true, draft: '', quotes: ['**quoted**\nsecond line'] });
+    expect(generate).not.toHaveBeenCalled();
+    owner.edit('/why?');
+    expect(owner.submit()).toBe(true);
+    await settle();
+    expect(owner.snapshot()).toMatchObject({ draft: '', quotes: [], turns: [{ question: '/why?', quotes: ['**quoted**\nsecond line'], status: 'complete' }] });
+    expect(generate.mock.calls[0]?.[0]).toContain('> **quoted**\n> second line\n\n/why?');
+    expect(owner.retry()).toBe(true);
+    await settle();
+    expect(generate.mock.calls[1]).toEqual(generate.mock.calls[0]);
+    expect(owner.snapshot().turns).toHaveLength(1);
+  });
   it('bare open performs no request; references reject without touching full main draft/queue/selection', () => {
     const generate = vi.fn(async () => 'answer');
     const owner = createBtwOwner(scope, generate, () => true);

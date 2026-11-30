@@ -72,7 +72,10 @@ export function createHost(options = {}) {
     if (name === 'appearance.reset') return { revision: ++appearanceRevision };
     if (name === 'appearance.apply') return { uiFontFamily: input.fonts?.ui ?? 'system-ui', monoFontFamily: input.fonts?.mono ?? 'monospace',
       assistantFontFamilies: { light: input.fonts?.assistantLight ?? 'system-ui', dark: input.fonts?.assistantDark ?? 'system-ui' }, unsupportedFonts: [], systemColorScheme: 'light' };
-    if (name === 'speech.prepare') return { provider: 'browser', visible: false, mode: 'final' };
+    if (name === 'speech.prepare') {
+      if (options.failSpeechPrepare) throw new Error('Synthetic speech settings failure');
+      return { provider: 'browser', visible: false, mode: 'final' };
+    }
     if (name === 'speech.stop' || name === 'speech.release') return true;
     if (name === 'feedback.layout') return { top: 0 };
     if (name === 'native.diagnostics.status') {
@@ -95,6 +98,7 @@ export function createHost(options = {}) {
     catch { return reject(path === '/api/yuri/history-import/jobs' ? 'history import read scope' : 'request scope'); }
     if (method === 'POST' && path === rpc) {
       if (JSON.stringify(body) !== JSON.stringify({ input: { sessionID: 'ses_1' } })) return reject('RPC input');
+      if (options.failGoalRead) return { status: 503, body: {} };
       return ok({ output: goal ? { ...goal, reason: receipt() } : null });
     }
     if (method === 'POST' && path === `${session}/command?${scope}`) {
@@ -102,6 +106,7 @@ export function createHost(options = {}) {
       const keys = Object.keys(body).sort().join(',');
       if (['pause', 'resume', 'clear'].includes(body.text)) {
         if (keys !== 'name,text') return reject('panel command carries delivery/resources');
+        if (options.failGoalCommand) return { status: 503, body: {} };
         if (body.text === 'pause' && goal?.status === 'active') { pauses++; goal = { ...goal, status: 'paused' }; }
         else if (body.text === 'resume' && goal?.status === 'paused') { resumes++; goal = { ...goal, status: 'active' }; }
         else if (body.text === 'clear' && goal) { clears++; goal = null; }
