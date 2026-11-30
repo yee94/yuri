@@ -107,6 +107,10 @@ export function featureFixture(options: {
     './chat-models-helpers': { pickerSheetHeight },
     './features-history': { FeaturesTaskHistory: 'FeaturesTaskHistory' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
+    './settings-controls': {
+      SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
+      settingsPageContent: () => nativeLayoutDensity().settings.page,
+    },
     './Icon': { Icon: 'Icon' },
     './features-receipt': { openFeatureReceipt: (host: string, identity: string) => {
       const key = `${host}:${identity}`, draft = signal(receipts.get(key) ?? '');

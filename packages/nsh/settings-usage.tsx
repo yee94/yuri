@@ -8,7 +8,7 @@ import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
 import { quotaProviders } from '../ui/src/lib/quota/providers';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSwitch, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime } from './settings-controls';
+import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSwitch, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { createSettingsUsage, usageAccountRows, usageHeaderProviders, usageModelGroups, usageModelSelection, usageRefreshInterval, usageValueLabel, type UsageState } from './settings-usage-core';
@@ -94,26 +94,23 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
     if (!visible) return;
   });
   cleanup(() => owner.dispose());
-  const refresh = () => <Button testID="usage-refresh" class="size-9 items-center justify-center rounded-lg disabled:opacity-40" disabled={state().refreshing || state().writing || props.active === false || lifecycle() !== 'active'} accessibilityLabel={t('settings.usage.sidebar.actions.refreshAria')} onPress={() => { void owner.refresh(); }}><Icon name="refresh" size={16} /></Button>;
-  return <Scroll testID="usage-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
+  return <View class="flex-1"><Scroll testID="usage-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!state().writing) void owner.refresh(); })}>
     <If when={!!props.entity}>
       <View class="flex-row items-center justify-between gap-3">
         <If when={!!selected()}>
           <HeaderProviderLogo providerID={selected()!.providerId} />
           <View class="flex-1 min-w-0 gap-1">
             <Text class="text-base text-foreground">{t('settings.usage.page.header.providerUsage', { provider: selected()!.providerName })}</Text>
-            <Text class="text-xs text-muted-foreground">{state().refreshing ? t('settings.usage.page.header.refreshing') : updated(selected()!.fetchedAt)}</Text>
+            <Text class="text-xs text-muted-foreground">{updated(selected()!.fetchedAt)}</Text>
           </View>
         </If>
-        {refresh()}
       </View>
     </If>
     <If when={state().settingsFailed}><Text testID="usage-settings-error" class="text-sm text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If>
     <If when={state().preferenceFailed}><Text testID="usage-preference-error" class="text-sm text-destructive">{t('settings.usage.page.state.preferenceUnconfirmed')}</Text></If>
     <Each of={Object.keys(state().errors)} key={id => id}>{id => <Text class="text-xs text-destructive">{id()} · {t('settings.usage.page.state.refreshFailedTitle')}</Text>}</Each>
-    <If when={!props.entity}><SettingsGroup testID="usage-preferences">
-      <SettingsRow label={t('settings.usage.sidebar.title')}>{refresh()}</SettingsRow>
-      <SettingsToggleRow testID="usage-auto-refresh" label={t('settings.usage.sidebar.field.autoRefresh')} accessibilityLabel={t('settings.usage.sidebar.actions.toggleAutoRefreshAria')} checked={displaySettings().usageAutoRefresh === true} disabled={disabled()} separated onChange={enabled => { void owner.setPreference({ usageAutoRefresh: enabled }); }} />
+    <If when={!props.entity}><SettingsGroup testID="usage-preferences" label={t('settings.usage.sidebar.title')}>
+      <SettingsToggleRow testID="usage-auto-refresh" label={t('settings.usage.sidebar.field.autoRefresh')} accessibilityLabel={t('settings.usage.sidebar.actions.toggleAutoRefreshAria')} checked={displaySettings().usageAutoRefresh === true} disabled={disabled()} onChange={enabled => { void owner.setPreference({ usageAutoRefresh: enabled }); }} />
       <SettingsRow label={t('settings.usage.sidebar.field.refreshInterval')} separated>
         <SettingsSelect testID="usage-refresh-interval" label={t('settings.usage.sidebar.field.refreshInterval')} value={String(usageRefreshInterval(displaySettings()))} disabled={disabled() || displaySettings().usageAutoRefresh !== true} items={[{ value: '30000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'second', unitDisplay: 'short' }).format(30) }, { value: '60000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'minute', unitDisplay: 'short' }).format(1) }, { value: '300000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'minute', unitDisplay: 'short' }).format(5) }]} onChange={value => { void owner.setPreference({ usageRefreshIntervalMs: Number(value) }); }} />
       </SettingsRow>
@@ -162,5 +159,5 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
       </>}</Each></SettingsGroup></SettingsTarget></If>
       <If when={selected()!.configured && !!selected()!.usage && !hasWindows()}><SettingsField label={t('settings.usage.page.state.noQuotaWindowsTitle')} description={t('settings.usage.page.state.noQuotaWindowsDescription')} descriptionPlacement="outside" /></If>
     </If>
-  </Scroll>;
+  </Scroll><If when={state().refreshing}><SettingsSheetLoading /></If></View>;
 }

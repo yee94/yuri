@@ -23,12 +23,15 @@ function mount(kind: 'edit' | 'directory' | 'worktrees' | 'new-worktree') {
       const node = { type, props: attributes }; nodes.push(node); return node;
     } },
     Each: ({ of, children }: any) => of.map((value: unknown) => children(() => value)),
+    If: ({ when, children, else: fallback }: any) => when ? children : fallback?.(),
     NavStack: ({ children }: any) => children(), createNavStack: vi.fn((routes: unknown[]) => ({ routes })),
     NativeSheet: 'Sheet', Icon: 'Icon', Button: 'Button', Text: 'Text', View: 'View', SettingsProjects: 'Editor', ProjectDirectoryPage: 'Directory', ProjectDetail: 'Worktrees',
+    createSettingsHeader: () => ({ register: () => () => {}, render: () => null }),
+    SettingsEditorSheetHeader: ({ closeTestID, onClose }: any) => { nodes.push({ type: 'Button', props: { testID: closeTestID, onPress: onClose } }); },
     nativeDensity: () => ({ scale: 1 }), nativeChatTextStyle: () => ({ fontSize: 13 }), windowSize: () => ({ width: 402, height: 874 }),
   });
   vm.runInContext(ts.transpileModule(`${declaration}\nProjectsHomeSheet(props);`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText, context);
-  return { props, nodes, project, retire: () => { generation++; }, isOpen: () => signals[0](), node: (type: string) => nodes.find(node => node.type === type)!, close: () => nodes.find(node => node.props.testID === 'projects-home-options-close')!.props.onPress() };
+  return { props, nodes, project, retire: () => { generation++; }, isOpen: () => signals[0](), node: (type: string) => nodes.find(node => node.type === type)!, close: () => nodes.filter(node => node.props.testID === 'projects-home-options-close').at(-1)!.props.onPress() };
 }
 
 describe('homepage sheet production boundary (presentation completion is simulated, not UIKit evidence)', () => {

@@ -57,7 +57,7 @@ function run(steps: string[]) {
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
-test('native sheet embeds without tabs, filters hidden rows, expands provider and effort separately, and persists favorites', () => {
+test('native sheet navigates provider sections, disables the rail during flat search, and persists favorites', () => {
   run([
     'await app.press("id:open-model");',
     'await app.waitFor("id:model-fixture-current");',
@@ -66,8 +66,10 @@ test('native sheet embeds without tabs, filters hidden rows, expands provider an
     'expect(app.spanStyle("id:model-provider-group-fixture >> text:Current native model").fontSize).toBe(14);',
     'expect(app.spanStyle("id:model-provider-group-fixture >> text:Current native model").fontWeight).toBe(500);',
     'expect(app.shows("id:model-fixture-hidden")).toBe(false);',
+    'expect(app.accessibility("id:model-rail-all").selected).toBe(true);',
     'await app.press("id:model-provider-fixture");',
     'await app.press("id:model-provider-other");',
+    'expect(app.accessibility("id:model-provider-other").selected).toBe(true);',
     'await app.press("id:model-provider-group-other >> id:model-variant-other-second");',
     'await app.waitFor("id:model-provider-group-other >> id:model-effort-other-second-high");',
     'await app.press("id:model-provider-group-other >> id:model-favorite-other-second");',
@@ -78,10 +80,14 @@ test('native sheet embeds without tabs, filters hidden rows, expands provider an
     'await app.waitFor("text:Favorites");',
     'await app.type("id:model-search", "second");',
     'await app.waitUntil(() => !app.shows("id:model-fixture-current"));',
+    'expect(app.enabled("id:model-rail-all")).toBe(false);',
+    'expect(app.enabled("id:model-provider-other")).toBe(false);',
+    'expect(app.shows("id:model-provider-group-other")).toBe(false);',
     'expect(app.texts()).toContain("Second native model");',
     'await app.press("id:model-search-clear");',
     'expect(app.value("id:model-search")).toBe("");',
     'await app.waitFor("id:model-fixture-current");',
+    'expect(app.accessibility("id:model-rail-all").selected).toBe(true);',
   ]);
 }, 75_000);
 test('Chinese context has no number-unit whitespace and uses the mobile metadata text size', () => {
@@ -96,8 +102,8 @@ test('Chinese context has no number-unit whitespace and uses the mobile metadata
 test('recent-write failure restores authoritative selection and retry never resends the successful model write', () => {
   run([
     'await app.press("id:open-model");',
-    'await app.waitFor("id:model-other-second");',
-    'await app.press("id:model-other-second");',
+    'await app.waitFor("id:model-recents >> id:model-other-second");',
+    'await app.press("id:model-recents >> id:model-other-second");',
     'await app.waitFor("text:HTTP 503: Retry recent only");',
     'await app.waitUntil(() => app.enabled("id:model-picker-retry"));',
     'await app.press("id:model-picker-retry");',

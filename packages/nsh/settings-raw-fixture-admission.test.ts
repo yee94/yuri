@@ -121,9 +121,9 @@ for (const kind of ['github', 'git-credentials', 'about'] as const) {
     const count = host.call(auditName, {}).scope.admitted;
     host.call(fixtureName, { mode: 'return' }); await state.loadConnections(); await ticks();
     expect(renewed.current()).toBe(false); expect(state.captureHostOperation().current()).toBe(true);
-    const refreshID = kind === 'about' ? 'about-refresh' : kind === 'github' ? 'github-refresh' : 'git-credentials-refresh';
+    const refreshID = kind === 'about' ? 'about-scroll' : kind === 'github' ? 'github-refresh' : 'git-credentials-refresh';
     const refresh = nodes.find(node => node.props.testID === refreshID); expect(refresh).toBeTruthy();
-    (refresh!.props.onPress as () => void)();
+    ((refresh!.props.onPress ?? refresh!.props.onScrollDragEnd) as (event: { offset: { y: number } }) => void)({ offset: { y: -75 } });
     // Even an explicit event on this original mounted page cannot use returned authority.
     await ticks(); expect(host.call(auditName, {}).scope.admitted).toBe(count);
   });

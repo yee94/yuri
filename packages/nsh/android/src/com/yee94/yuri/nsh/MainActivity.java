@@ -3,6 +3,7 @@ package com.yee94.yuri.nsh;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -23,6 +24,7 @@ import java.util.Map;
  */
 public final class MainActivity extends Activity {
     private static final String TAG = "YuriNsh";
+    private static final float TEXT_DENSITY = 0.94f;
     private NshView nsh;
     private RuntimeBridge runtime;
     private NativeHandlers handlers;
@@ -35,6 +37,7 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         nsh = new NshView(this);
+        applyTextDensity(getResources().getConfiguration());
         nsh.setErrorListener(this::showFailure);
         setContentView(nsh);
         handlers = new NativeHandlers(this, nsh);
@@ -53,6 +56,17 @@ public final class MainActivity extends Activity {
         }
         if (!nsh.loadAssetBundle("nsh")) showFailure("未找到原生应用资源");
         receive(getIntent());
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (nsh != null) applyTextDensity(configuration);
+    }
+
+    private void applyTextDensity(Configuration configuration) {
+        // Compose the local baseline with the device preference. Host typography is resolved in TSX.
+        nsh.setFontScale(configuration.fontScale * TEXT_DENSITY);
     }
 
     @Override

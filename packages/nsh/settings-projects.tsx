@@ -6,7 +6,7 @@ import { Icon } from './Icon';
 import { projectsFrom, record, text, type Row } from './model';
 import { app } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { createSettingsHeader, SettingsConfirmButton, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject, settingsRows } from './settings-protocol';
 import { settingsProjectColors, settingsProjectIcons, settingsProjectPatch } from './settings-projects-core';
 import { createProjectSettingsEditor, emptyProjectSettings, projectSettingsActionIcons, projectSettingsActionsValid, projectSettingsErrorKey, projectSettingsIdentityMatches, projectSettingsSetupEditable, type ProjectSettingsAction, type ProjectSettingsSection } from './project-settings';
@@ -19,12 +19,13 @@ export type ProjectSettingsNavigation = { blocked: boolean; back: () => void };
 /** The route owner must use this page rather than wrapping the content in another NavPage. */
 export function SettingsProjectsPage(props: ProjectsProps) {
   const navigation = signal<ProjectSettingsNavigation>({ blocked: false, back: () => undefined });
-  return <NavPage title={t('settings.page.projects.title')} headerBackTitle="" class="flex-1 bg-background" popOnBack={!navigation().blocked} popOnSwipe={!navigation().blocked} onBackPress={() => { if (navigation().blocked) navigation().back(); }}>
-    <SettingsProjects {...props} onNavigation={next => navigation.set(next)} />
+  const header = createSettingsHeader();
+  return <NavPage title={t('settings.page.projects.title')} headerBackTitle="" class="flex-1 bg-background" headerRight={header.render()} popOnBack={!navigation().blocked} popOnSwipe={!navigation().blocked} onBackPress={() => { if (navigation().blocked) navigation().back(); }}>
+    <SettingsProjects {...props} registerHeader={header.register} inNavigationBar onNavigation={next => navigation.set(next)} />
   </NavPage>;
 }
 
-export function SettingsProjects(props: ProjectsProps & { onNavigation?: (navigation: ProjectSettingsNavigation) => void }) {
+export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: boolean; onNavigation?: (navigation: ProjectSettingsNavigation) => void }) {
   const state = settingsPageLifetime(), projects = signal<Row[]>([]), draft = signal<Row>({}), changes = signal<Row>({});
 
   const models = signal<{ value: string; title: string }[]>([]), modelError = signal(''), committed = signal(false);
@@ -171,7 +172,7 @@ export function SettingsProjects(props: ProjectsProps & { onNavigation?: (naviga
   function sectionFeedback(section: ProjectSettingsSection) {
     return <SettingsRow layout="stacked" separated>
       <If when={!!auxiliary().errors[section]}><Text class="text-sm text-destructive">{t(projectSettingsErrorKey(section))}</Text><If when={auxiliary().errors[section].startsWith('HTTP ')}><Text class="text-xs text-destructive">{auxiliary().errors[section]}</Text></If></If>
-      <If when={!!auxiliary().errors[section] && !auxiliary().busy}><Button testID={`project-${section}-reload`} class={settingsAction} onPress={() => { void reloadSection(section); }}><Text class="text-foreground">{t('sidebarFilesTree.actions.refreshTitle')}</Text></Button></If>
+      <If when={!!auxiliary().errors[section] && !auxiliary().busy}><Button testID={`project-${section}-reload`} class={settingsAction} onPress={() => { void reloadSection(section); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={auxiliary().saved === section}><Text class="text-xs text-muted-foreground">{t(section === 'actions' ? 'settings.projects.actions.toast.saved' : 'filesView.editor.saved')}</Text></If>
     </SettingsRow>;
   }
@@ -181,19 +182,18 @@ export function SettingsProjects(props: ProjectsProps & { onNavigation?: (naviga
   const showSectionFeedback = (section: ProjectSettingsSection) => !!auxiliary().errors[section] || auxiliary().saved === section;
   const none = () => ({ value: '', title: t('settings.projects.page.field.none') });
   const modelOptions = () => [none(), ...models(), ...(value('defaultModel') && !models().some(item => item.value === value('defaultModel')) ? [{ value: value('defaultModel'), title: value('defaultModel') }] : [])];
-  return <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
+  return <View class="flex-1"><Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!dirty()) void load(); })}>
     <If when={editing && state.ready()}>
-      <SettingsActionHeader actions={<View class="flex-row flex-wrap justify-end gap-2">
-        <If when={!committed()}><Button testID="settings-project-save" class={settingsAction} disabled={busy() || !Object.keys(changes()).length && !identityReadback()} onPress={() => { void save(); }}><Text class="text-foreground">{t(identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}</Text></Button></If>
-        <Button testID={committed() ? 'settings-project-done' : 'project-settings-back'} class={settingsAction} disabled={busy()} onPress={() => { void back(); }}><Text class="text-foreground">{t('gitView.common.done')}</Text></Button>
-      </View>}>
-        <Text class="text-foreground" style={{ numberOfLines: 1 }}>{value('label') || value('name') || value('path')}</Text>
-        <Text class="text-xs text-muted-foreground">{value('path')}</Text>
-      </SettingsActionHeader>
+      <SettingsPageActions register={props.registerHeader}>
+        <SettingsConfirmButton inNavigationBar={props.inNavigationBar} testID={committed() ? 'settings-project-done' : 'settings-project-save'}
+          label={t(committed() ? 'gitView.common.done' : identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}
+          disabled={busy() || !committed() && !Object.keys(changes()).length && !identityReadback()}
+          onPress={() => { if (committed()) void back(); else void save(); }} />
+      </SettingsPageActions>
     </If>
-    <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
-    <If when={!editing}>
-      <SettingsGroup actions={<Button testID="settings-project-refresh" class="size-9 items-center justify-center" disabled={state.busy()} accessibilityLabel={t('sidebarFilesTree.actions.refreshTitle')} onPress={() => { void load(); }}><Icon name="refresh" /></Button>}>
+    <If when={!!state.error() || !!state.notice()}><SettingsFeedback state={state} /></If>
+    <If when={!editing && state.ready()}>
+      <SettingsGroup>
         <Each of={projects()} key={project => text(project.id)}>{(project, index) => <SettingsRow
           label={text(project().label) || text(project().name) || text(project().path)} description={text(project().path)} separated={index() > 0}
           onLabelPress={() => props.onOpen({ page: 'projects', entity: text(project().id) })} />}
@@ -203,7 +203,7 @@ export function SettingsProjects(props: ProjectsProps & { onNavigation?: (naviga
     </If>
     <If when={editing && state.ready()}>
       <SettingsGroup>
-        <SettingsRow label={t('settings.projects.page.field.projectName')}>
+        <SettingsRow label={t('settings.projects.page.field.projectName')} description={value('path')}>
           <SettingsTextInput testID="settings-project-label" accessibilityLabel={t('settings.projects.page.field.projectName')}
             placeholder={t('settings.projects.page.field.projectNamePlaceholder')} autoCapitalize="none" autoCorrect={false}
             value={value('label')} disabled={disabled()} onChange={next => update('label', next)} />
@@ -277,5 +277,5 @@ export function SettingsProjects(props: ProjectsProps & { onNavigation?: (naviga
         <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'bg-accent' : 'bg-secondary')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
       </Sheet>
     </If>
-  </Scroll>;
+  </Scroll><If when={state.busy() && (!editing || !state.ready())}><SettingsSheetLoading /></If></View>;
 }

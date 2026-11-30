@@ -33,9 +33,9 @@ export function AssistantHome(props: AssistantHomeProps) {
   cleanup(() => { alive = false; sequence++; });
   const fence = { current: () => alive && operations.current() };
   const capture = (): AssistantFence => { const lane = operations.capture(); return { current: () => alive && lane.current(), request: lane.request }; };
-  const loading = signal(false), busy = signal(false), error = signal(''), search = signal(''), searching = signal(false), capability = signal<Row | null>(null), enabled = signal<boolean | null>(null);
+  const loading = signal(false), busy = signal(false), error = signal(''), search = signal(''), searching = signal(false), capability = signal<Row | null>(null), enabled = signal<boolean | null>(null), pullRefreshing = signal(false);
   const revealed = signal<string | null>(null);
-  operations.onRetire(() => { sequence++; loading.set(false); busy.set(false); });
+  operations.onRetire(() => { sequence++; loading.set(false); busy.set(false); pullRefreshing.set(false); });
   const catalog = computed(() => assistantContacts(app.bots(), search()));
   const visibleIDs = signal(new Set<string>());
   const entries = computed(() => capability()?.supported !== true || capability()?.enabled !== true || enabled() !== true ? [] : [
@@ -146,7 +146,7 @@ export function AssistantHome(props: AssistantHomeProps) {
   const hasNotice = () => searching() || !!error() || capability()?.supported === false || enabled() === false;
   return <View class="flex-1" testID="assistant-home">
     <If when={props.wallpaper !== false}><AssistantWallpaper /></If>
-    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} overlay={!hasNotice()}>
+    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} overlay={!hasNotice()} loading={loading()}>
       <Button testID="assistant-toggle-search" class={small} accessibilityLabel={t('chat.timeline.searchPlaceholder')} onPress={() => searching.set(!searching())}><Icon name="search" /></Button>
       <If when={app.bots().some(bot => Number(bot.unreadCount) > 0)}><Button class={small} disabled={busy()} accessibilityLabel={t('assistants.unread.markAll')} onPress={() => { void perform(async fence => {
         const failed = await markAssistantCatalogRead(fence, app.bots());
@@ -160,7 +160,7 @@ export function AssistantHome(props: AssistantHomeProps) {
     <If when={searching()}><Input testID="assistant-search" class="mx-5 mb-4 p-3 bg-secondary rounded-xl text-foreground" value={search()} onChange={event => search.set(event.value)} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} /></If>
     <If when={!!error()}><View class="px-5 pb-3 gap-2"><Text class="text-destructive">{error()}</Text><Button onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></View></If>
     <If when={capability()?.supported === false || enabled() === false}><View class="mx-5 p-5 rounded-3xl bg-card gap-3"><Icon name="ai-agent" size={32} /><Text class="text-xl text-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedTitle' : 'assistants.guide.disabledTitle')}</Text><Text class="text-muted-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedDescription' : 'assistants.guide.disabledDescription')}</Text><If when={capability()?.supported === true && !!props.onOpenSettings}><Button onPress={props.onOpenSettings}><Text class="text-foreground">{t('assistants.guide.enableAction')}</Text></Button></If></View></If>
-    <List testID="assistant-catalog" scrollsToTop={props.active !== false} class="flex-1" style={hasNotice() ? undefined : outerHeaderOverlap} onScroll={headerCollapse.onScroll} contentClass="px-5 gap-3 pb-8" contentStyle={{ ...nativeDensity().pages.assistantCatalog, gap: 10 * nativeDensity().scale, paddingTop: hasNotice() ? 0 : OUTER_HEADER_EXPANDED, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={entries()} keyExtractor={entry => text(entry.bot.id)} refreshing={loading()} onRefresh={() => { revealed.set(null); void load(); }} onViewableItemsChange={info => {
+    <List testID="assistant-catalog" scrollsToTop={props.active !== false} class="flex-1" style={hasNotice() ? undefined : outerHeaderOverlap} onScroll={headerCollapse.onScroll} contentClass="px-5 gap-3 pb-8" contentStyle={{ ...nativeDensity().pages.assistantCatalog, gap: 10 * nativeDensity().scale, paddingTop: hasNotice() ? 0 : OUTER_HEADER_EXPANDED, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={entries()} keyExtractor={entry => text(entry.bot.id)} refreshing={pullRefreshing()} onRefresh={() => { revealed.set(null); pullRefreshing.set(true); void load().finally(() => { if (alive) pullRefreshing.set(false); }); }} onViewableItemsChange={info => {
       const next = new Set(info.viewableItems.filter(item => item.isViewable).map(item => text(item.item.bot.id)));
       if (next.size !== visibleIDs().size || [...next].some(id => !visibleIDs().has(id))) visibleIDs.set(next);
     }} viewabilityConfig={{ itemVisibleThreshold: 0.01 }}

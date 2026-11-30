@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
 import { Button, Toggle } from 'nsh/base';
+import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createPageOperations, type PageOperation } from './page-operations';
@@ -32,7 +33,7 @@ export function ChatHeaderBack(props: { onPress: () => void }) {
   const android = platform.os === 'android';
   return <Button testID="chat-header-back" class={android ? 'rounded-full items-center justify-center active:bg-accent' : circle}
     style={android ? { width: androidChatHeaderLayout.button, height: androidChatHeaderLayout.button, borderRadius: 999, ...glassEdge() } : { ...circleSize, backdropFilter: 'blur(20px)' }}
-    accessibilityLabel={t('header.actions.backAria')} onPress={props.onPress}><Icon name="arrow-left-s" size={20} /></Button>;
+    accessibilityLabel={t('header.actions.backAria')} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="arrow-left-s" size={20} /></Button>;
 }
 
 export function ChatHeaderTitle(props: { title: string }) {
@@ -115,9 +116,14 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   const noteDown = (id: string) => { downState[id] = { open: open(), menu: menu(), at: Date.now(), claimed: false }; };
   // One press-down is answered once, by whichever route arrives first.
   const claimPress = (id: string) => { const down = downState[id]; if (down?.claimed) return false; if (down) down.claimed = true; return true; };
+  function acceptPress(id: string) {
+    if (!current() || platform.os === 'ios' && !claimPress(id)) return false;
+    chatPressFeedback();
+    return true;
+  }
   function setMenu(value: boolean) { if (current()) { menu.set(value); if (value) open.set(false); } }
   function nativePress(id: string) {
-    if (!claimPress(id)) return;
+    if (id !== 'chat-header-metadata' && id !== 'chat-header-options' || !acceptPress(id)) return;
     const down = downState[id], fresh = !!down && Date.now() - down.at < 1500;
     if (id === 'chat-header-metadata') showMetadata(!(fresh ? down.open : open()));
     else if (id === 'chat-header-options') setMenu(!(fresh ? down.menu : menu()));
@@ -139,7 +145,7 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   return <View class="flex-row items-center shrink-0" style={{ gap: chatHeaderLayout.actionGap, height: size() }}>
     <If when={props.native && platform.os === 'ios'}><NativeChatHeaderPress onPress={event => { if ('id' in event) nativePress(event.id); }} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
     <If when={props.target.kind === 'session'}><ChatHeaderPopup native={props.native} anchorID="chat-header-metadata" current={current} onError={error => props.onError?.(error)} open={open()} placement="bottom" align="end" offset={panel().offset} margin={panel().margin} popupClass="bg-card rounded-[20px] p-2" popupStyle={{ width: panel().width, maxHeight: panel().maxHeight, backdropFilter: 'blur(20px)', ...glassEdge() }}
-      onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (platform.os !== 'ios' || claimPress('chat-header-metadata')) onPress?.(); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} compact={android} /></Button>}>
+      onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (acceptPress('chat-header-metadata')) onPress?.(); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} compact={android} /></Button>}>
       <Scroll testID="chat-metadata-panel" style={{ maxHeight: panel().scrollMaxHeight }} contentClass="gap-1">
       <View class="flex-row items-center gap-3 px-3 py-3"><Icon name="git-branch" size={18} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.branch')}</Text><Text class="text-sm font-semibold text-foreground flex-1 text-right" style={{ numberOfLines: 1 }}>{metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : 'common.unavailable')}</Text></View>
       <View class="flex-row items-center gap-3 px-3 py-3"><ContextRing metadata={metadata()} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.context')}</Text><View class="flex-row flex-1 items-baseline justify-end gap-2"><Text class="text-sm font-semibold" style={{ color: contextColor(metadata().contextStale || metadata().pending || metadata().tokens === undefined || metadata().limit === undefined ? undefined : metadata().tokens! / metadata().limit!) }}>{percentage()}</Text><Text testID="chat-metadata-context" class="text-sm text-muted-foreground">{contextLabel()}</Text></View></View>
@@ -150,7 +156,7 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
       </Scroll>
     </ChatHeaderPopup></If>
     <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={error => props.onError?.(error)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass="bg-card rounded-2xl border border-border" popupStyle={{ width: 220, backdropFilter: 'blur(20px)', ...glassEdge() }} onOpenChange={event => { if (current()) { menu.set(event.open); if (event.open) open.set(false); } }}
-      trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (platform.os !== 'ios' || claimPress('chat-header-options')) onPress?.(); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
+      trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (acceptPress('chat-header-options')) onPress?.(); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
       <WorkspaceAction id="new-session" first label={t('mobile.menu.newSession')} icon="chat-new" select={select} />
       <WorkspaceAction id="files" label={t('mobile.menu.files')} icon="file-text" select={select} />
       <WorkspaceAction id="changes" label={t('mobile.menu.changes')} icon="git-branch" dirty={metadata().dirty} select={select} />
@@ -164,9 +170,10 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
 }
 
 function WorkspaceAction(props: { id: ChatHeaderOption; label: string; icon: Parameters<typeof Icon>[0]['name']; first?: boolean; dirty?: boolean; selected?: boolean; disabled?: boolean; select: (option: ChatHeaderOption) => void }) {
+  const press = () => { if (!props.disabled) { chatPressFeedback(); props.select(props.id); } };
   const content = () => <><Icon name={props.icon} size={20} color={String(token('muted-foreground'))} /><Text class="text-sm text-foreground flex-1 min-w-0" style={{ numberOfLines: 1 }}>{props.label}</Text><If when={props.selected}><Icon name="check" size={16} color={String(token('muted-foreground'))} /></If><If when={props.dirty}><View class="rounded-full bg-primary" style={{ width: 8, height: 8 }} /></If></>;
   const rowClass = 'px-4 flex-row items-center gap-3 active:bg-accent disabled:opacity-60' + (props.first ? '' : ' border-t border-border/30');
-  return <If when={props.id === 'auto-read'} else={<Button testID={`chat-menu-${props.id}`} disabled={props.disabled} class={rowClass} style={{ height: 46 }} onPress={() => props.select(props.id)}>{content()}</Button>}>
-    <Toggle testID={`chat-menu-${props.id}`} pressed={props.selected === true} disabled={props.disabled} accessibilityLabel={props.label} class={rowClass} style={{ height: 46 }} onChange={() => props.select(props.id)}>{content()}</Toggle>
+  return <If when={props.id === 'auto-read'} else={<Button testID={`chat-menu-${props.id}`} disabled={props.disabled} class={rowClass} style={{ height: 46 }} onPress={press}>{content()}</Button>}>
+    <Toggle testID={`chat-menu-${props.id}`} pressed={props.selected === true} disabled={props.disabled} accessibilityLabel={props.label} class={rowClass} style={{ height: 46 }} onChange={press}>{content()}</Toggle>
   </If>;
 }

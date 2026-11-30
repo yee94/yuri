@@ -23,7 +23,7 @@ import { SettingsCollectionPlugins } from './settings-collection-plugins';
 import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
 import { createSettingsTargetNavigation, prepareCollectionSearchTarget } from './settings-search-core';
-import { SettingsActionHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsActionHeader, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsSkillReadOnly, type SettingsDomain } from './settings-protocol';
 
 export type SettingsCollectionDraft = { editor: Row; config: Row; jsonc?: CollectionJSONCSource };
@@ -312,11 +312,11 @@ export function SettingsCollection(props: Props) {
       <Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40" accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button>
     </If>
     {reload}
-    <If when={writePending()}><Button class={settingsAction} disabled={state.busy() || !current()} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+    <If when={writePending()}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.voice.volcengine.retry')} icon="refresh" disabled={state.busy() || !current()} onPress={() => { void save(); }} /></If>
     <If when={!committed() && !readOnly() && !writePending()}>
-      <Button class={settingsAction} disabled={locked() || importing() || (!creating && !Object.keys(changes()).length && (domain !== 'plugins' || options() === JSON.stringify(original().options || {}, null, 2)))} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
+      <SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('settings.plugins.page.action.save')} disabled={locked() || importing() || (!creating && !Object.keys(changes()).length && (domain !== 'plugins' || options() === JSON.stringify(original().options || {}, null, 2)))} onPress={() => { void save(); }} />
     </If>
-    <If when={committed()}><Button class={settingsAction} onPress={props.onBack}><Text class="text-foreground">{t('gitView.common.done')}</Text></Button></If>
+    <If when={committed()}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} label={t('gitView.common.done')} onPress={props.onBack} /></If>
   </>;
   const collectionGroups = (): { label?: string; items: Row[] }[] => {
     const items = rows();
@@ -345,20 +345,19 @@ export function SettingsCollection(props: Props) {
       onChange={next => { if (!locked()) name.set(next); }} />
   </SettingsRow>;
   const scopeField = () => choice('scope', 'settings.agents.page.field.scope', directory ? ['user', 'project'] : ['user'], domain !== 'plugins' || !!original().file);
-  return <Scroll ref={ref => { scroll = ref; }} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
-    <If when={editing && state.ready() && (domain !== 'plugins' || creating)}><SettingsActionHeader actions={entityAction()} /></If>
+  return <View class="flex-1"><Scroll ref={ref => { scroll = ref; }} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!dirty()) void load(); })}>
+    <If when={editing && state.ready() && (domain !== 'plugins' || creating)}><SettingsPageActions register={props.registerHeader}>{entityAction()}</SettingsPageActions></If>
     <If when={editing && state.ready() && domain === 'plugins' && !creating}>
-      <SettingsPluginRuntime item={original()} directory={directory} headerActions={entityAction}
+      <SettingsPluginRuntime item={original()} directory={directory} registerHeader={props.registerHeader} headerActions={entityAction}
         disabled={state.busy() || (!committed() && (Object.keys(changes()).length > 0 || options() !== JSON.stringify(original().options || {}, null, 2)))}
         onBusy={busy => pluginBusy.set(busy)} onUpdated={spec => { if (spec) { original.set({ ...original(), spec }); draft.set({ ...draft(), spec }); } committed.set(true); invalidate(); }} />
     </If>
     <SettingsFeedback state={state} retry={writePending() ? () => { void save(); } : !state.ready() ? () => { void load(); } : undefined} />
     <If when={writePending()}><Text class="text-muted-foreground">{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text></If>
-    <SettingsCollectionDirectory directory={directory} disabled={state.busy() || writePending()} current={current} onChange={next => { void changeDirectory(next); }} />
+    <SettingsCollectionDirectory directory={directory} disabled={writePending()} selectingDisabled={state.busy() || writePending()} current={current} onChange={next => { void changeDirectory(next); }} />
     <If when={!editing}>
       <If when={domain === 'agents'}><SettingsSavedPermissions directory={props.directory} /></If>
       <SettingsActionHeader actions={<>
-        <Button testID="settings-refresh" class={settingsAction} accessibilityLabel={t('sidebarFilesTree.actions.refreshTitle')} disabled={state.busy()} onPress={() => { void load(); }}><Icon name="refresh" /></Button>
         <Button class={settingsAction} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Text class="text-foreground">{t(domain === 'agents' ? 'settings.agents.page.title.new' : domain === 'commands' ? 'settings.commands.page.title.new' : domain === 'mcp' ? 'settings.mcp.sidebar.actions.addServerTitle' : domain === 'skills.installed' ? 'settings.skills.page.title.newSkill' : 'settings.plugins.dialog.add.action.submit')}</Text></Button>
       </>} />
       <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={rows()} ready={state.ready()} directory={directory} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
@@ -375,11 +374,9 @@ export function SettingsCollection(props: Props) {
         <If when={state.ready() && !rows().length}><SettingsField label={t(emptyLabel)} /></If>
       </If>
       <NativeSheet open={renameOpen()} closeOnSwipe={!state.busy()} closeOnBackdropPress={!state.busy()} closeOnEscape={!state.busy()} onOpenChange={event => renameOpen.set(event.open)} popupClass="bg-background">
+        <SettingsEditorSheetHeader title={t('settings.common.actions.rename')} onClose={() => renameOpen.set(false)} closeDisabled={state.busy()}
+          actions={<SettingsConfirmButton label={t('settings.common.actions.rename')} disabled={state.busy()} onPress={() => { void rename(); }} />} />
         <Scroll class="flex-1" contentStyle={settingsPageContent()}>
-          <SettingsActionHeader actions={<>
-            <Button class={settingsAction} disabled={state.busy()} onPress={() => renameOpen.set(false)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
-            <Button class={settingsAction} disabled={state.busy()} onPress={() => { void rename(); }}><Text class="text-foreground">{t('settings.common.actions.rename')}</Text></Button>
-          </>} />
           <SettingsFeedback state={state} />
           <SettingsField label={t('settings.common.actions.rename')}>
             <SettingsTextInput accessibilityLabel={t('settings.common.actions.rename')} value={renameName()} disabled={state.busy() || (!!renamePhase() && renamePhase() !== 'draft')}
@@ -478,5 +475,5 @@ export function SettingsCollection(props: Props) {
         </If>
       </If>
     </If>
-  </Scroll>;
+  </Scroll><If when={state.busy() && !state.ready()}><SettingsSheetLoading /></If></View>;
 }

@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, platform, signal, Text, token, untracked, View, type JSX, type TextStyle } from 'nsh';
+import { cleanup, colorScheme, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX, type TextStyle } from 'nsh';
 import { Button, Input, Radio, RadioGroup, type InputProps, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
 import { NativeSwitch as Switch } from './native-switch';
@@ -6,9 +6,59 @@ import { t } from './i18n';
 import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { createSettingsTransaction } from './settings-protocol';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
+import { Icon } from './Icon';
 
 export const settingsAction = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
+
+export function SettingsConfirmButton(props: { label: string; onPress: () => void; disabled?: boolean; testID?: string; icon?: 'check' | 'refresh'; inNavigationBar?: boolean }) {
+  // UIKit 26 adds 8 pt to custom bar items, with a 44 pt minimum glass diameter.
+  const systemGlass = () => props.inNavigationBar && platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
+  return <Button testID={props.testID} accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
+    class={`h-10 shrink-0 items-center justify-center disabled:opacity-40 ${systemGlass() ? 'w-9' : 'w-10 rounded-full bg-secondary active:bg-accent'}`}>
+    <Icon name={props.icon ?? 'check'} size={20} />
+  </Button>;
+}
+
+export function SettingsEditorSheetHeader(props: { title: string; onClose: () => void; closeDisabled?: boolean; closeTestID?: string; actions?: JSX.Element }) {
+  return <View class="flex-row items-center" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, minHeight: 48 }}>
+    <Button testID={props.closeTestID} accessibilityLabel={t('mobile.surface.closeAria')} disabled={props.closeDisabled} onPress={props.onClose}
+      class="size-10 shrink-0 items-center justify-center rounded-full bg-secondary active:bg-accent disabled:opacity-40"><Icon name="close" size={20} /></Button>
+    <Text class="flex-1 min-w-0 text-center text-foreground font-semibold" style={{ numberOfLines: 1 }}>{props.title}</Text>
+    <View class="min-w-10 flex-row justify-end items-center gap-1">{props.actions}</View>
+  </View>;
+}
+
+export function SettingsSheetLoading() {
+  return <View testID="settings-sheet-loading" role="progressbar" accessibilityLabel={t('common.loading')}
+    style={{ pointerEvents: 'none' }} class="absolute inset-0 items-center justify-center">
+    <View class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View>
+  </View>;
+}
+
+/** Read again after a pull without asking the scroll view to reserve a refresh inset. */
+export function settingsPullToRefresh(refresh: () => void) {
+  return (event: { offset: { y: number } }) => { if (event.offset.y < -56) refresh(); };
+}
+
+export type SettingsHeaderRegistration = (render: () => JSX.Element) => () => void;
+
+export function createSettingsHeader() {
+  const actions = signal<(() => JSX.Element) | null>(null);
+  const register: SettingsHeaderRegistration = render => {
+    actions.set(render);
+    return () => { if (untracked(actions) === render) actions.set(null); };
+  };
+  return { register, render: () => actions()?.() };
+}
+
+export function SettingsPageActions(props: { register?: SettingsHeaderRegistration; children: JSX.Element }) {
+  const register = props.register;
+  if (!register) return <SettingsActionHeader actions={props.children} />;
+  cleanup(register(() => props.children));
+  return <></>;
+}
+
 export function settingsPageContent(bottomInset = 0) {
   const page = nativeDensity().settings.page;
   return { ...page, paddingBottom: page.paddingBottom + bottomInset };

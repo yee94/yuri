@@ -117,6 +117,8 @@ export type NativeContentImageProps = {
   /** Where this card's image sits in `gallery`. Default 0. */
   galleryIndex?: number;
   radius?: number;
+  frameClass?: string;
+  thumbnailPosition?: 'left' | 'center';
   testID?: string;
   onOpenChange?: (open: boolean) => void;
   /**
@@ -594,6 +596,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const origin = signal<NativeImagePreviewRect | null>(null);
   const failed = signal(false);
   const loadedSize = signal<NativeImagePreviewSize | null>(null);
+  let closeNotified = false;
   let closeWaiters: (() => void)[] = [];
   /** Invalidates a measurement that has not yet mounted the viewer. */
   let openToken = 0;
@@ -653,7 +656,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
       y: measured.pagePosition.y,
       width: measured.bounds.size.width,
       height: measured.bounds.size.height,
-    }, intrinsicSize(), compact() ? 'cover' : 'contain');
+    }, intrinsicSize(), compact() ? 'cover' : 'contain', props.thumbnailPosition);
   };
 
   const openViewer = () => {
@@ -663,6 +666,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
       const frame = await measure();
       if (!alive || token !== openToken || !stillActive()) return;
       origin.set(frame);
+      closeNotified = false;
       closeRequested.set(false);
       viewer.set(true);
       props.onOpenChange?.(true);
@@ -684,7 +688,15 @@ export function NativeContentImage(props: NativeContentImageProps) {
 
   props.retirementOwner?.({ close: closeViewer });
 
+  const notifyClosed = () => {
+    if (closeNotified) return;
+    closeNotified = true;
+    props.onOpenChange?.(false);
+  };
+
   const viewerClosed = () => {
+    // UIKit can finish dismissing before the JS close notification reaches this owner.
+    notifyClosed();
     viewer.set(false);
     closeRequested.set(false);
     const waiting = closeWaiters;
@@ -725,7 +737,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
     accessibilityLabel={imageLabel()}
     onPress={openViewer}
     activeStyle={{ opacity: 0.88 }}
-    class="overflow-hidden bg-secondary"
+    class={`overflow-hidden ${props.frameClass ?? 'bg-secondary'}`}
     style={{ width: frameWidth(), height: frameHeight(), maxWidth: '100%', borderRadius: props.radius ?? (compact() ? 8 : 16) }}>
     <If when={!!props.renderImage}>
       <View style={{ width: '100%', height: '100%' }}>{props.renderImage ? props.renderImage(false) : null}</View>
@@ -733,7 +745,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
     <If when={!props.renderImage && !!props.src && !failed()}>
       <Image
         src={props.src}
-        style={{ width: '100%', height: '100%', objectFit: compact() ? 'cover' : 'contain' }}
+        style={{ width: '100%', height: '100%', objectFit: compact() ? 'cover' : 'contain', objectPosition: props.thumbnailPosition === 'left' ? 'left center' : 'center' }}
         fadeDuration={0}
         onLoad={event => {
           if (event.size.width > 0 && event.size.height > 0) loadedSize.set({ width: event.size.width, height: event.size.height });
@@ -764,7 +776,7 @@ export function NativeContentImage(props: NativeContentImageProps) {
           }
           // Keep the native dialog mounted until its dismissal completion reports `onClosed`.
           closeRequested.set(true);
-          props.onOpenChange?.(false);
+          notifyClosed();
         }} />
     </If>
   </View>;

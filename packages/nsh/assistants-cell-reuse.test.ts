@@ -208,11 +208,12 @@ describe('production AssistantHome recycled cell callbacks (Node/VM, no engine)'
     cell.index.set(0); f.tick(); f.visible(first);
     expect(cell.find('assistant-open-outer-bot-1').props.accessibilityLabel).toBe('outer-bot-1 name 1');
     expect(cell.nodes().find(node => node.type === 'Avatar')!.props).toMatchObject({ bot: first, size: 64, active: true });
-    const updated = bot('outer-bot-1', 7);
+    const updated = { ...bot('outer-bot-1', 7), latestMessagePreview: { text: '![outer-bot-1 preview 7](https://example.test/cover.png)', createdAt: 7 } };
     await f.load([updated]); f.visible(updated);
     expect(cell.find('assistant-open-outer-bot-1').props.accessibilityLabel).toBe('outer-bot-1 name 7');
     expect(cell.nodes().find(node => node.type === 'Avatar')!.props).toMatchObject({ bot: updated, size: 44, active: true });
     expect(cell.tree.read()).toContain('outer-bot-1 preview 7');
+    expect(cell.tree.read()).not.toContain(updated.latestMessagePreview.text);
     cell.begin(); await cell.press('assistant-open-outer-bot-1');
     expect(f.opened).toHaveBeenLastCalledWith({ kind: 'assistant', id: 'outer-bot-1', title: 'outer-bot-1 name 7', directory: '/fixture/outer-bot-1/7' });
     f.answer('edit'); cell.begin(); await cell.menu();

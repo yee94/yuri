@@ -80,7 +80,7 @@ export function messageFrom(raw: Row): Message | null {
     id: text(raw.id) || text(raw.messageID), role: ['user', 'peer', 'shell', 'synthetic'].includes(type) ? 'user' : type === 'compaction' ? 'compaction' : 'assistant',
     projectionInfo: {
       nativeType: text(raw.nativeType) || type, clientRole: raw.clientRole, sessionID: raw.sessionID, parentID: raw.parentID,
-      mode: raw.mode, description: raw.description, error: raw.error, summary: raw.summary,
+      mode: raw.mode, description: raw.description, error: raw.error, summary: raw.summary, snapshot: raw.snapshot,
       ...(type === 'synthetic' ? { metadata: raw.metadata } : {}),
       ...(type === 'shell' ? { command: raw.command, output: raw.output, status: raw.status, exit: raw.exit } : {}),
     },
@@ -107,12 +107,25 @@ export function messagesFrom(payload: unknown, contact: boolean, limit = contact
   const rows = contact ? body.messages : body.data;
   if (!Array.isArray(rows)) throw new Error('Invalid message page');
   const generation = contact && typeof body.generation === 'number' && Number.isSafeInteger(body.generation) && body.generation >= 0 ? body.generation : undefined;
-  const messages = list(rows).map(row => {
-    if (generation === undefined) return messageFrom(row);
+  const messages: Message[] = [];
+  let leadingIdle: Row | undefined;
+  for (const row of contact ? list(rows) : list(rows).reverse()) {
+    if (!contact && (row.type === 'idle' || row.role === 'idle' || row.clientRole === 'idle')) {
+      const marker = { id: text(row.id) || undefined, outcome: row.outcome === 'failed' || row.outcome === 'interrupted' ? row.outcome : 'succeeded' };
+      const previous = messages.at(-1);
+      if (previous) previous.projectionInfo = { ...previous.projectionInfo, turnIdle: marker };
+      else leadingIdle = marker;
+      continue;
+    }
     const stamp = (parts: unknown) => list(parts).map(part => part.type === 'file' && typeof part.attachmentID === 'string' && part.generation === undefined ? { ...part, generation } : part);
-    return messageFrom({ ...row, ...(Array.isArray(row.parts) ? { parts: stamp(row.parts) } : {}), ...(Array.isArray(row.content) ? { content: stamp(row.content) } : {}), ...(Array.isArray(row.files) ? { files: stamp(row.files) } : {}) });
-  }).filter((m): m is Message => !!m && !!m.id);
-  if (!contact) messages.reverse();
+    const message = messageFrom(generation === undefined ? row : { ...row, ...(Array.isArray(row.parts) ? { parts: stamp(row.parts) } : {}), ...(Array.isArray(row.content) ? { content: stamp(row.content) } : {}), ...(Array.isArray(row.files) ? { files: stamp(row.files) } : {}) });
+    if (!message?.id) continue;
+    if (leadingIdle) {
+      message.projectionInfo = { ...message.projectionInfo, precededByTurnIdle: leadingIdle };
+      leadingIdle = undefined;
+    }
+    messages.push(message);
+  }
   if (contact) messages.sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const cursor = contact ? text(body.nextCursor) || null : text(record(body.cursor).next) || text(body.cursor) || null;
   const complete = contact ? body.complete === true || !cursor : !cursor || rows.length < limit;

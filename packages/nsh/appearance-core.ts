@@ -36,6 +36,7 @@ export type NativeAppearance = {
   showReasoningTraces: boolean;
   sessionGoalEnabled: boolean | null;
   showAssistantTps: boolean | null;
+  showTurnChangedFiles: boolean | null;
   collapsibleThinkingBlocks: boolean | null;
   followUpBehavior: FollowUpBehavior | null;
   diffLayoutPreference: NativeDiffLayoutPreference | null;
@@ -94,7 +95,7 @@ export function nativeThemeTokens(raw: Theme): Record<string, string> {
   return tokens;
 }
 
-/** Resolves cssGenerator's tools title color-mix and description alpha for UIKit. */
+/** Resolves the Web transcript's tool palette and assistant text opacity for native views. */
 export function nativeToolThemeTokens(raw: Theme) {
   const { surface, tools, status, interactive } = withBaseTextFloor(raw).colors;
   function rgba(color: string) {
@@ -103,6 +104,8 @@ export function nativeToolThemeTokens(raw: Theme) {
     return [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16)).concat(hex.length === 8 ? parseInt(hex.slice(6), 16) / 255 : 1);
   }
   const hex = (values: number[]) => '#' + values.map(value => Math.round(value).toString(16).padStart(2, '0')).join('');
+  const foreground = rgba(surface.foreground);
+  const assistantText = hex(foreground.slice(0, 3).concat(foreground[3] * 255 * 0.9));
   const title = rgba(tools?.title || surface.foreground), muted = rgba(surface.mutedForeground), alpha = (title[3] + muted[3]) / 2;
   const mixed = hex([0, 1, 2].map(index => alpha ? (title[index] * title[3] + muted[index] * muted[3]) / (2 * alpha) : 0).concat(alpha * 255));
   const icon = tools?.icon || surface.mutedForeground;
@@ -111,7 +114,7 @@ export function nativeToolThemeTokens(raw: Theme) {
   const border = tools?.border || hex(rgba(interactive.border).slice(0, 3).concat(0.3 * 255)), [r, g, b, a] = rgba(border);
   const rail = hex([r, g, b, a * 255 * 0.4]);
   rgba(icon); rgba(description);
-  return { icon, title: mixed, description, error: status.error, border, rail };
+  return { icon, title: mixed, description, error: status.error, border, rail, assistantText, mutedForeground: surface.mutedForeground };
 }
 
 /** Only a successful Host snapshot may choose defaults; missing themes remain a failure. */
@@ -186,6 +189,7 @@ export async function appearanceFromSettings(value: unknown, loadCustom: () => P
     showReasoningTraces: settings.showReasoningTraces !== false,
     sessionGoalEnabled: enabledPreference(settings.sessionGoalEnabled),
     showAssistantTps: enabledPreference(settings.showAssistantTps),
+    showTurnChangedFiles: enabledPreference(settings.showTurnChangedFiles),
     collapsibleThinkingBlocks: enabledPreference(settings.collapsibleThinkingBlocks),
     followUpBehavior,
     diffLayoutPreference: settings.diffLayoutPreference === undefined ? 'inline' : nativeDiffLayoutPreference(settings.diffLayoutPreference),

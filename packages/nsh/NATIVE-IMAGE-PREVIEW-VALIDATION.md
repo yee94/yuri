@@ -15,7 +15,7 @@ NativeContentImage({
   fullSrc?,            // authorized full-resolution URL, when the caller already has one
   label?, active?, current?,
   width?, height?,     // metadata pixels (resources.read); intrinsic aspect, not the card frame
-  frameWidth?, frameHeight?, compact?,
+  frameWidth?, frameHeight?, compact?, thumbnailPosition?, frameClass?,
   renderImage?,        // fullscreen => JSX.Element; draws the bitmap itself
   intrinsicSize?,      // { width, height } when not passed as width/height
   identity?,            // caller source identity (lease generation, attachment id)
@@ -28,6 +28,8 @@ NativeContentImage({
   the fullscreen fit — metadata arriving late never changes the card frame. The root also sets
   `maxWidth: '100%'` so a narrow message/composer column clips instead of overflowing. A message
   thumbnail draws `contain` inside the 160pt frame; only the compact square crops with `cover`.
+  Message bitmaps use `thumbnailPosition: 'left'` to match the Web image frame, including the
+  measured transition origin. Mermaid uses the same preview with a theme-matched diagram frame.
 - **Renderer slot.** When `renderImage` exists the card draws _only_ that slot; it never mounts an
   `Image` for `src`. This is what lets attachment-card hand over
   `renderImage(true) => <ResourceRasterImage …/>` / `<ResourceSVGImage …/>` for the original
@@ -41,6 +43,9 @@ NativeContentImage({
   no page swap to the new bitmap. `width`/`height` are metadata, not identity, so a late size for
   the same source never closes anything. A change also cancels a measurement that has not
   presented yet, so a delayed open can never apply to the new source.
+- **Close notification.** The card reports a close once per presentation. UIKit can finish
+  removing the dialog before the JS open-state callback arrives, so the dismissal completion
+  also reports the close when needed.
 - **Opening.** A press measures the card (`ViewRef.measure`) and opens the viewer with the
   _visible bitmap_ rect as the transition origin: for a message frame it is the letterboxed
   picture inside the 160pt `contain` box (`nativeImagePreviewSourceRect`); for compact `cover` it
@@ -199,6 +204,11 @@ the production transcript paints the skill/citation, opens a file action, fills 
 once, opens/closes the shared fullscreen viewer and reopens after authority renewal. Its
 four-quadrant PNG is local synthetic data; message and fullscreen screenshots provide visible
 bitmap evidence rather than a transparent pixel. This still does not exercise a real Host.
+
+The same UIKit fixture now opens a Bot transcript. Its percent-encoded Markdown path reaches
+the synthetic Host as the decoded absolute path under the renewed authority. The screenshot
+shows the returned bitmap left-aligned and a Chinese Mermaid flowchart in dark mode. The
+flowchart opens in the shared native viewer, and an invalid fence keeps its copyable source.
 
 That screenshot exposed a top-aligned bitmap despite `centerContent`. The zoomable Scroll now
 contains a viewport-sized centering View; the image uses its contained dimensions within it.

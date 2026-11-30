@@ -546,6 +546,26 @@ describe('production Goal send and durable resource safety', () => {
   });
 });
 
+it('reports adopted live content only after replay and only for the displayed session', async () => {
+  const onLiveContent = vi.fn();
+  const { chat } = await chatOwner(false, { onLiveContent });
+  const body = { sessionID: 's', assistantMessageID: 'stream', ordinal: 0 };
+  emit('session.reasoning.delta', { ...body, delta: 'replay' });
+  emit('server.connected');
+  emit('session.reasoning.delta', { ...body, sessionID: 'other', delta: 'ignored' });
+  emit('session.reasoning.delta', { ...body, delta: '' });
+  chat.active.set(false); chat.syncActive.set(true);
+  emit('session.reasoning.delta', { ...body, delta: 'hidden' });
+  chat.active.set(true); chat.syncActive.set(false);
+  harness.lifecycle = 'background';
+  emit('session.reasoning.delta', { ...body, delta: 'background' });
+  harness.lifecycle = 'active';
+  chat.setDraftText('Typing does not trigger feedback');
+  expect(onLiveContent).not.toHaveBeenCalled();
+  emit('session.reasoning.delta', { ...body, delta: 'live' });
+  expect(onLiveContent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'session.reasoning.delta', body: { ...body, delta: 'live' } }), expect.objectContaining({ reasoning: 'replayhidden' }));
+});
+
 describe('production state Tasks authority and hot-path isolation', () => {
   const tool = (content: string, id = 'write') => ({ type: 'tool', id, name: 'todowrite', state: { status: 'completed', input: JSON.stringify({ todos: [{ content, status: 'in_progress', priority: 'medium' }] }) } });
   async function measuredTasks() {

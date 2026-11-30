@@ -19,66 +19,11 @@ const LOCAL_PROVIDER_LOGO_MAP = new Map<string, string>();
 const PRELOADED_LOGO_SRCS = new Set<string>();
 const AVAILABLE_PROVIDER_LOGOS = new Set<string>();
 
-const LOGO_ALIAS = new Map<string, string>([
-    ['codex', 'openai'],
-    ['chatgpt', 'openai'],
-    ['claude', 'anthropic'],
-    ['gemini', 'google'],
-    ['antigravity', 'google'],
-    ['agy', 'google'],
-    ['evroc-ai', 'evroc'],
-    ['evrocai', 'evroc'],
-    ['ollama-cloud', 'ollama'],
-    ['opencode-go', 'opencode'],
-    ['grok', 'xai'],
-    ['supergrok', 'xai'],
-    ['zcode', 'zai-coding-plan'],
-    ['wafer-ai', 'wafer.ai'],
-    ['wafer', 'wafer.ai'],
-]);
-
-const normalizeProviderId = (providerId: string | null | undefined) => {
-    return (providerId ?? '')
-        .toLowerCase()
-        .trim()
-        .replace(/^models\./, '')
-        .replace(/^provider\./, '')
-        .replace(/\s+/g, '-');
-};
-
-const buildLogoCandidates = (providerId: string | null | undefined) => {
-    const fallback = providerId?.toLowerCase().includes('magpie') ? ['magpie'] : [];
-    let brandId = providerId;
-    const magpie = providerId?.match(/^magpie:[^:]+:(.+)$/i);
-    if (magpie) {
-        try { brandId = decodeURIComponent(magpie[1]); }
-        catch { return fallback; }
-    }
-    if (brandId && /%[0-9a-f]{2}/i.test(brandId)) {
-        try { brandId = decodeURIComponent(brandId); }
-        catch { /* keep the raw id; keyword matching still applies */ }
-    }
-    const normalized = normalizeProviderId(brandId);
-    if (!normalized) {
-        return fallback;
-    }
-
-    const compact = normalized.replace(/[^a-z0-9_\-./:]/g, '');
-    const primary = compact.split(/[/:]/)[0] || compact;
-    const candidates = [LOGO_ALIAS.get(compact), LOGO_ALIAS.get(primary), compact, primary]
-        .filter((value): value is string => Boolean(value && value.length > 0));
-
-    for (const keyword of normalized.split(/[^a-z0-9]+/)) {
-        const brand = LOGO_ALIAS.get(keyword) ?? keyword;
-        if (LOCAL_PROVIDER_LOGO_MAP.has(brand)) candidates.push(brand);
-    }
-
-    return [...new Set(candidates.filter((candidate) => candidate !== 'magpie')), ...fallback];
-};
+const resolveProviderLogoId = (providerId: string | null | undefined) =>
+    getProviderLogoCandidates(providerId, AVAILABLE_PROVIDER_LOGOS).find(candidate => AVAILABLE_PROVIDER_LOGOS.has(candidate));
 
 const resolveProviderLogoSrc = (providerId: string | null | undefined): string | null => {
-    const candidates = buildLogoCandidates(providerId);
-    const localResolvedId = candidates.find((candidate) => LOCAL_PROVIDER_LOGO_MAP.has(candidate)) ?? null;
+    const localResolvedId = resolveProviderLogoId(providerId);
     return localResolvedId ? LOCAL_PROVIDER_LOGO_MAP.get(localResolvedId) ?? null : null;
 };
 
@@ -112,8 +57,7 @@ for (const [path, url] of Object.entries(localLogoModules)) {
 }
 
 export function useProviderLogo(providerId: string | null | undefined): UseProviderLogoReturn {
-    const candidates = buildLogoCandidates(providerId);
-    const localResolvedId = candidates.find((candidate) => LOCAL_PROVIDER_LOGO_MAP.has(candidate)) ?? null;
+    const localResolvedId = resolveProviderLogoId(providerId);
     const hasLocalLogo = Boolean(localResolvedId);
     const localLogoSrc = localResolvedId ? LOCAL_PROVIDER_LOGO_MAP.get(localResolvedId) ?? null : null;
 

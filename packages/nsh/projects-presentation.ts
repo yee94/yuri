@@ -20,8 +20,8 @@ export const projectHomeGeometry = {
   branch: { fontSize: 10, lineHeight: 14 },
 } as const;
 
-export function projectHomeDensityGeometry(padding = 100) {
-  const scale = nativeDensityScale(padding), base = projectHomeGeometry;
+export function projectHomeDensityGeometry(padding = 100, os?: string) {
+  const scale = nativeDensityScale(padding, os), base = projectHomeGeometry;
   return {
     ...base,
     pageGap: base.pageGap * scale,

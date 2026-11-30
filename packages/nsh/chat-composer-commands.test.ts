@@ -49,7 +49,7 @@ function fixture() {
     active, draftStatus: () => 'ready', error, sending, historyBusy, historyRepairPending: () => false, queueEdit, canSend: () => true,
     busy: () => true, attachments: () => attachments, pendingSend: () => pending,
     messages: () => [], messagesResolved: () => true, more: () => false, olderLoading: () => false, historyError: () => '', loadOlder: vi.fn(async () => {}),
-    send: vi.fn(), insertReference: vi.fn(),
+    send: vi.fn(async () => true), insertReference: vi.fn(),
     compact: vi.fn(async () => true), compactReceipt: signal<unknown>(null), compactionBarrier: signal(false),
   };
   const globals: Array<() => void> = [], effects: Effect[] = [];
@@ -85,6 +85,7 @@ function fixture() {
     resourceWithin: (directory: string, project: string) => directory.startsWith(project),
     headerSelection: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '', report: vi.fn(),
     chrome: { expand }, transcriptRef: () => ({ scrollToIndex: scroll }),
+    contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
     focusState: () => null, messageFocus: { focus }, history: { props: historyProps, sessionActions, sessionReceipt: signal<unknown>(null) },
     NativeChatTimeline: 'NativeChatTimeline', NativeBtwSheet: 'NativeBtwSheet', h, openChat,
   };

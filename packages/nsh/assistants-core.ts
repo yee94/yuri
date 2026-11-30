@@ -1,4 +1,5 @@
 import { list, messagesFrom, record, text, type Row } from './model';
+import { getAssistantMessagePreview } from '../ui/src/components/assistants/assistantMessagePreview';
 
 export type AssistantWire = (path: string, method?: string, body?: unknown) => Promise<unknown>;
 export type AssistantFence = { current: () => boolean; request: AssistantWire };
@@ -48,12 +49,11 @@ export async function clearAssistantHistory(fence: AssistantFence, bot: Row) {
   if (response.assistantID !== bot.id || response.reset !== true || response.historyCleared !== true || !Number.isSafeInteger(response.generation) || Number(response.generation) < 0) throw new Error('invalid_response');
   return response;
 }
-export function assistantPreview(bot: Row, label: (key: 'assistants.contact.empty' | 'assistants.contact.attachment.image' | 'assistants.contact.attachment.file' | 'assistants.contact.card.session.untitled' | 'assistants.title' | 'assistants.settings.scheduledTasks.title') => string) {
+export function assistantPreview(bot: Row, label: Parameters<typeof getAssistantMessagePreview>[1]) {
   const preview = record(bot.latestMessagePreview);
-  const value = text(preview.text).replace(/\s+/gu, ' ').trim();
-  if (value) return value;
-  const keys = { image: 'assistants.contact.attachment.image', file: 'assistants.contact.attachment.file', session: 'assistants.contact.card.session.untitled', assistant: 'assistants.title', schedule: 'assistants.settings.scheduledTasks.title' } as const;
-  return label(keys[preview.fallbackKind as keyof typeof keys] ?? 'assistants.contact.empty');
+  const kind = preview.fallbackKind;
+  const fallbackKind = kind === 'image' || kind === 'file' || kind === 'session' || kind === 'assistant' || kind === 'schedule' ? kind : null;
+  return getAssistantMessagePreview({ text: text(preview.text), fallbackKind }, label);
 }
 export function assistantContacts(bots: Row[], search = '') {
   const needle = search.trim().toLocaleLowerCase();

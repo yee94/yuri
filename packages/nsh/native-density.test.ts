@@ -7,6 +7,22 @@ const fonts = { uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistan
 const scope = { hostID: 'host-a', generation: 1, url: 'https://host.invalid' };
 
 describe('canonical padding geometry', () => {
+  it('compacts Android spacing while preserving platform geometry and touch floors', () => {
+    const android = nativeLayoutDensity(100, 'android');
+    const ios = nativeLayoutDensity(100, 'ios');
+    expect(ios).toEqual(nativeLayoutDensity());
+    expect(android.settings.page).toMatchObject({ paddingHorizontal: 18, gap: 18 });
+    expect(android.settings.row.minHeight).toBeCloseTo(46.8);
+    expect(android.settings.row.paddingVertical).toBe(10);
+    expect(android.chat.transcript).toMatchObject({ gap: 18, paddingTop: 26 });
+    expect(android.chat.input).toEqual(ios.chat.input);
+    expect(nativeLayoutDensity(50, 'android').settings.field.minHeight).toBe(44);
+    expect(nativeLayoutDensity(200, 'android').scale).toBeCloseTo(Math.sqrt(2) * 0.9);
+    const projects = projectHomeDensityGeometry(100, 'android');
+    expect(projects).toMatchObject({ pageGap: 18, pageInset: 18, rowHeight: 36, action: 36 });
+    expect(projectHomeDensityGeometry(100, 'ios')).toEqual(projectHomeDensityGeometry());
+  });
+
   it.each([50, 100, 105, 200])('projects %s%% into real layout while preserving independent geometry', async padding => {
     const appearance = await appearanceFromSettings({ padding }, async () => ({ themes: [] }));
     const scale = Math.sqrt(padding / 100), layout = nativeLayoutDensity(appearance.padding), projects = projectHomeDensityGeometry(appearance.padding);

@@ -1,6 +1,6 @@
-import { cleanup, effect, Image, lifecycle, locale, openUrl, Scroll, signal, Text, untracked, View } from 'nsh';
-import { AlertDialog, Button, Dialog, Input } from 'nsh/base';
-import { nativeDensity } from './appearance';
+import { cleanup, effect, Image, lifecycle, locale, openUrl, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { AlertDialog, Button } from 'nsh/base';
+import { nativeChatTextStyle, nativeDensity } from './appearance';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { admitAssistantMutation, assistantRequest, assistantURL, type AssistantFence } from './assistants-core';
 import { language, t } from './i18n';
@@ -8,6 +8,8 @@ import { Icon } from './Icon';
 import { list, record, text, type Row } from './model';
 import { createPageOperations } from './page-operations';
 import { assistantQRSvg } from './assistants-qr';
+import { NativeSheet } from './native-sheet';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsField, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent } from './settings-controls';
 import wechatMark from './assets/brand/channels/wechat.svg';
 import wecomMark from './assets/brand/channels/wecom.svg';
 import feishuMark from './assets/brand/channels/feishu.svg';
@@ -19,8 +21,7 @@ const marks = { weixin: wechatMark, wecom: wecomMark, feishu: feishuMark, dingta
 const wireLanguage = () => language() === 'system' ? locale() : language();
 const helpURLs = { wecom: 'https://github.com/WecomTeam/aibot-node-sdk#basemessage消息体基础结构', feishu: 'https://open.feishu.cn/document/server-docs/contact-v3/user/batch_get_id', dingtalk: 'https://open.dingtalk.com/document/dingstart/robot-receive-message' };
 const titleKey = (provider: Channel): I18nKey => provider === 'weixin' ? 'assistants.weixin.title' : `assistants.channels.${provider}.title`;
-const action = 'min-h-11 py-3 px-4 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
-const field = 'min-h-12 p-3 rounded-xl bg-secondary text-foreground';
+const action = settingsAction;
 function errorKey(error: string, weixin: boolean): I18nKey {
   if (error.includes('binding_changed')) return 'assistants.weixin.error.bindingChanged';
   if (error.includes('account_in_use') || error.includes('already_bound')) return weixin ? 'assistants.weixin.error.accountInUse' : 'assistants.channels.error.accountInUse';
@@ -35,22 +36,27 @@ function errorKey(error: string, weixin: boolean): I18nKey {
 }
 export function AssistantChannels(props: { bot: Row; active?: boolean }) {
   const selected = signal<Channel | null>(null);
-  return <View class="gap-2" style={nativeDensity().forms.group}>
-    <Text class="text-xs text-muted-foreground">{t('assistants.channels.title')}</Text>
-    <View class="bg-card rounded-2xl p-4 flex-row flex-wrap gap-3" style={nativeDensity().settings.card}>
-      <Each of={channels}>{provider => <Button testID={`assistant-channel-${provider()}`} class="w-32 min-h-20 p-3 rounded-xl bg-secondary items-center justify-center gap-2" accessibilityLabel={t(titleKey(provider()))} onPress={() => selected.set(provider())}><Image src={marks[provider()]} style={{ width: 28, height: 28, objectFit: 'contain' }} /><Text class="text-foreground">{t(titleKey(provider()))}</Text></Button>}</Each>
-    </View>
-    <If when={selected() !== null}>
-      <Dialog presentation="pageSheet" class="flex-1 bg-background p-5 gap-4" style={nativeDensity().pages.sheetSimple} closeOnEscape closeOnBackdropPress onOpenChange={event => { if (!event.open) selected.set(null); }}>
-        <View class="flex-row items-center gap-3"><Text class="flex-1 text-xl font-semibold text-foreground">{t(titleKey(selected()!))}</Text><Button testID="assistant-channel-close" class={action} onPress={() => selected.set(null)} accessibilityLabel={t('settings.common.actions.cancel')}><Icon name="close" /></Button></View>
-        <ChannelPanel bot={props.bot} provider={selected()!} active={props.active} onClose={() => selected.set(null)} />
-      </Dialog>
-    </If>
-  </View>;
+  return <>
+    <SettingsGroup label={t('assistants.channels.title')}>
+      <Each of={channels}>{(provider, index) => <SettingsRow layout="flush" separated={index() > 0}>
+        <Button testID={`assistant-channel-${provider()}`} class="flex-row items-center active:bg-accent"
+          style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }} accessibilityLabel={t(titleKey(provider()))}
+          onPress={() => { if (!selected()) selected.set(provider()); }}>
+          <Image src={marks[provider()]} style={{ width: 22, height: 22, objectFit: 'contain' }} />
+          <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22 }}>{t(titleKey(provider()))}</Text>
+          <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
+        </Button>
+      </SettingsRow>}</Each>
+    </SettingsGroup>
+    <Each of={selected() ? [selected()!] : []}>{provider => <ChannelPanel bot={props.bot} provider={provider()} active={props.active}
+      onClosed={() => selected.set(null)} />}</Each>
+  </>;
 }
 
-function ChannelPanel(props: { bot: Row; provider: Channel; onClose: () => void; active?: boolean }) {
-  const operations = createPageOperations(() => props.active !== false);
+function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void; active?: boolean }) {
+  const open = signal(true);
+  const close = () => open.set(false);
+  const operations = createPageOperations(() => open() && props.active !== false);
   const weixin = props.provider === 'weixin';
   let alive = true, seeded = false, sequence = 0, discoverySequence = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -136,7 +142,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClose: () => void;
         if (!captured.current() || pending) return;
       } else { accept(result, suffix === '/transfer'); pending = null; }
       if (suffix === '/verify') code.set('');
-      if (close && state()?.configured === true) { secret.set(''); props.onClose(); }
+      if (close && state()?.configured === true) { secret.set(''); open.set(false); }
     } catch (failure) { if (captured.current()) error.set(failure instanceof Error ? failure.message : String(failure)); }
     finally { if (captured.current()) { loading.set(false); busy.set(false); schedule(); } }
   }
@@ -201,31 +207,40 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClose: () => void;
     const keys: Record<string, I18nKey> = { disabled: 'assistants.channels.status.disabled', unsupported: 'assistants.channels.status.unsupported', disconnected: 'assistants.channels.status.disconnected', connecting: 'assistants.channels.status.connecting', connected: 'assistants.channels.status.connected', reconnecting: 'assistants.channels.status.reconnecting', error: 'assistants.channels.status.error' };
     return keys[status] || 'common.loading';
   };
-  return <Scroll class="flex-1" contentClass="gap-4 pb-8" contentStyle={nativeDensity().pages.channels}>
-    <Text class="text-muted-foreground">{t(statusKey())}</Text>
+  const field = (name: 'clientID' | 'secret' | 'ownerID') => t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.${name}`);
+  const canClose = () => !busy();
+  return <NativeSheet open={open()} detents={[.85, 1]} popupClass="bg-background"
+    closeOnSwipe={canClose()} closeOnBackdropPress={canClose()} closeOnEscape={canClose()}
+    onOpenChange={event => { if (!event.open && canClose()) close(); }} onClose={props.onClosed}>
+    <SettingsEditorSheetHeader title={t(titleKey(props.provider))} closeTestID="assistant-channel-close" onClose={close} closeDisabled={!canClose()} actions={
+      <If when={!unavailable() && !weixin}><SettingsConfirmButton testID="assistant-channel-save" label={t('assistants.channels.actions.save')}
+        disabled={busy() || discovering() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim()} onPress={() => { void save(); }} /></If>
+    } />
+    <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
+    <If when={!!state()}><Text class="text-muted-foreground">{t(statusKey())}</Text></If>
     <If when={!!error() || !!state()?.error}><Text class="text-destructive">{t(errorKey(error() || text(state()?.error), weixin))}</Text></If>
     <If when={(!state() || !!error()) && !loading()}><Button testID="assistant-channel-refresh" class={action} disabled={busy() || discovering()} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></If>
     <If when={!unavailable() && !weixin}>
-      <Text class="text-sm text-foreground">{t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.clientID`)}</Text>
-      <Input testID="assistant-channel-client" class={field} value={clientID()} disabled={busy()} autoCapitalize="none" autoCorrect={false} onChange={event => { cancelDiscovery(); clientID.set(event.value); ownerID.set(''); }} accessibilityLabel={t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.clientID`)} />
-      <Text class="text-sm text-foreground">{t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.secret`)}</Text>
-      <Input testID="assistant-channel-secret" class={field} value={secret()} disabled={busy()} masked autoCapitalize="none" autoCorrect={false} onChange={event => { cancelDiscovery(); secret.set(event.value); }} accessibilityLabel={t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.secret`)} />
-      <Text class="text-xs text-muted-foreground">{t(needsSecret() ? 'assistants.channels.field.secretRequired' : 'assistants.channels.field.secretKeep')}</Text>
-      <Text class="text-sm text-foreground">{t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.ownerID`)}</Text>
-      <Input testID="assistant-channel-owner" class={field} value={ownerID()} disabled={busy()} autoCapitalize="none" autoCorrect={false} onChange={event => { cancelDiscovery(); ownerID.set(event.value); }} accessibilityLabel={t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.ownerID`)} />
-      <Text class="text-xs text-muted-foreground">{t('assistants.channels.field.ownerDescription')}</Text>
+      <SettingsGroup description={t(needsSecret() ? 'assistants.channels.field.secretRequired' : 'assistants.channels.field.secretKeep')}>
+        <SettingsRow label={field('clientID')}><SettingsTextInput testID="assistant-channel-client" value={clientID()} disabled={busy()} autoCapitalize="none" autoCorrect={false} onChange={value => { cancelDiscovery(); clientID.set(value); ownerID.set(''); }} accessibilityLabel={field('clientID')} /></SettingsRow>
+        <SettingsRow label={field('secret')} separated><SettingsTextInput testID="assistant-channel-secret" value={secret()} disabled={busy()} masked autoCapitalize="none" autoCorrect={false} onChange={value => { cancelDiscovery(); secret.set(value); }} accessibilityLabel={field('secret')} /></SettingsRow>
+      </SettingsGroup>
+      <SettingsField label={field('ownerID')} description={t('assistants.channels.field.ownerDescription')} descriptionPlacement="outside">
+        <SettingsTextInput testID="assistant-channel-owner" value={ownerID()} disabled={busy()} autoCapitalize="none" autoCorrect={false} onChange={value => { cancelDiscovery(); ownerID.set(value); }} accessibilityLabel={field('ownerID')} />
+      </SettingsField>
       <Text class="text-xs text-muted-foreground">{t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.ownerHelp`)}</Text>
       <Button class={action} onPress={() => { void openHelp(); }}><Text class="text-foreground">{t('assistants.channels.field.ownerHelpLink')}</Text></Button>
       <If when={!ownerID().trim()}><Text class="text-xs text-muted-foreground">{t(discovering() ? 'assistants.channels.discovery.waiting' : 'assistants.channels.discovery.hint')}</Text><Button class={action} disabled={busy() || !discovering() && (!clientID().trim() || needsSecret() && !secret().trim())} onPress={() => { if (discovering()) cancelDiscovery(); else void discover(); }}><Text class="text-foreground">{t(discovering() ? 'settings.common.actions.cancel' : 'assistants.channels.discovery.start')}</Text></Button></If>
-      <Button testID="assistant-channel-save" class={action} disabled={busy() || discovering() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim()} onPress={() => { void save(); }}><Text class="text-foreground">{t('assistants.channels.actions.save')}</Text></Button>
     </If>
     <If when={!unavailable() && weixin}>
       <If when={state()?.status !== 'connected' && state()?.status !== 'reconnecting' && !['waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Button class={action} disabled={busy()} onPress={() => { void perform('/login', 'POST', { language: wireLanguage() }); }}><Text class="text-foreground">{t('assistants.weixin.connect')}</Text></Button></If>
       <If when={['waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Text class="text-muted-foreground">{t('assistants.weixin.scan')}</Text><If when={!!qr()}><Image src={qr()} style={{ width: 224, height: 224, objectFit: 'contain' }} accessibilityLabel={t('assistants.weixin.qrAlt')} /></If></If>
-      <If when={state()?.status === 'verify'}><Input class={field} value={code()} accessibilityLabel={t('assistants.weixin.verify')} onChange={event => code.set(event.value.replace(/\D/g, '').slice(0, 12))} /><Button class={action} disabled={busy() || code().length < 4} onPress={() => { void perform('/verify', 'POST', { code: code() }); }}><Text class="text-foreground">{t('assistants.weixin.verifySubmit')}</Text></Button></If>
+      <If when={state()?.status === 'verify'}><SettingsField label={t('assistants.weixin.verify')}><SettingsTextInput value={code()} accessibilityLabel={t('assistants.weixin.verify')} onChange={value => code.set(value.replace(/\D/g, '').slice(0, 12))} /></SettingsField><Button class={action} disabled={busy() || code().length < 4} onPress={() => { void perform('/verify', 'POST', { code: code() }); }}><Text class="text-foreground">{t('assistants.weixin.verifySubmit')}</Text></Button></If>
     </If>
     <If when={!unavailable() && (state()?.configured === true || ['connected', 'reconnecting', 'waiting', 'scanned', 'verify'].includes(text(state()?.status)))}><Button class={action} disabled={busy() || discovering() || state()?.status === 'connecting'} onPress={() => { void perform('/retry', 'POST', weixin ? { language: wireLanguage() } : undefined); }}><Text class="text-foreground">{t('assistants.channels.actions.retry')}</Text></Button><Button class={action} disabled={busy() || discovering()} onPress={() => { void disconnect(); }}><Text class="text-destructive">{t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.disconnect')}</Text></Button></If>
     <If when={!unavailable() && weixin && ['expired', 'error'].includes(text(state()?.status))}><Button class={action} disabled={busy()} onPress={() => { void disconnect(); }}><Text class="text-destructive">{t('assistants.weixin.disconnect')}</Text></Button></If>
     <If when={!unavailable() && state()?.configured !== true && !['connected', 'reconnecting', 'waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Each of={list(state()?.transferSources).filter(source => weixin || !clientID().trim() || source.clientID === clientID().trim())}>{source => <View class="gap-2"><Text class="text-muted-foreground">{t('assistants.weixin.transferFrom', { name: text(source().name) })}</Text><Button class={action} disabled={busy() || discovering()} onPress={() => { void transfer(source()); }}><Text class="text-foreground">{t('assistants.weixin.transfer')}</Text></Button></View>}</Each></If>
-  </Scroll>;
+    </Scroll>
+    <If when={loading() && !state()}><SettingsSheetLoading /></If>
+  </NativeSheet>;
 }

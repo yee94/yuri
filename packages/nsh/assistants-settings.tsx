@@ -8,7 +8,7 @@ import { t } from './i18n';
 import { runtimeEventFrom, text, type Row } from './model';
 import { app } from './state';
 import { createPageOperations } from './page-operations';
-import { SettingsGroup, SettingsRow, settingsAction, settingsPageContent } from './settings-controls';
+import { SettingsGroup, SettingsRow, SettingsSheetLoading, settingsAction, settingsPageContent, settingsPullToRefresh } from './settings-controls';
 
 export type AssistantSettingsProps = { onCreate: () => void; onEdit: (bot: Row) => void; active?: boolean };
 
@@ -49,7 +49,7 @@ export function AssistantSettings(props: AssistantSettingsProps) {
   const bots = () => enabled() && operations.displayCurrent() ? app.bots() : [];
   return <NavPage title={t('assistants.title')} headerBackTitle="" class="flex-1 bg-background">
     <Scroll testID="assistant-settings-catalog" class="flex-1" contentStyle={settingsPageContent()}
-      refreshing={loading()} onRefresh={() => { void load(); }}>
+      onScrollDragEnd={settingsPullToRefresh(() => { if (!loading()) void load(); })}>
       <SettingsGroup testID="assistant-settings-group" label={t('assistants.settings.listTitle')} actions={
         <Button testID="assistant-settings-create" class="min-w-11 min-h-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
           disabled={!enabled() || !active()} accessibilityLabel={t('assistants.settings.create')}
@@ -64,7 +64,6 @@ export function AssistantSettings(props: AssistantSettingsProps) {
             </View>
           </SettingsRow>
         </If>
-        <If when={loading() && !error() && !bots().length}><SettingsRow description={t('common.loading')} /></If>
         <Each of={bots()} key={bot => text(bot.id)}>{(bot, index) =>
           <SettingsRow layout="flush" separated={index() > 0 || !!error()}>
             <Button testID={`assistant-settings-edit-${text(bot().id)}`} class="flex-row items-center active:bg-accent"
@@ -82,5 +81,6 @@ export function AssistantSettings(props: AssistantSettingsProps) {
         </If>
       </SettingsGroup>
     </Scroll>
+    <If when={loading()}><SettingsSheetLoading /></If>
   </NavPage>;
 }

@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { bindRawRequest, native } from './runtime';
 import { app } from './state';
-import { SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { aboutReadResponse, aboutSubmitResponse, aboutUpdateActive, createSettingsAbout, type AboutState, type AboutDependencies } from './settings-about-core';
@@ -49,11 +49,13 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   let assigned = lifetime.operation(), loaded = false;
   effect(() => {
     const op = lifetime.current() ? lifetime.operation() : null;
+    const active = props.active !== false;
     untracked(() => {
       if (!props.dependencies && assigned !== op) {
         assigned = op; loaded = false; controller.replaceLane({ ...dependencies(op), changed: next => state.set(next) });
       }
-      if (props.active === false || !op?.current() || loaded) return;
+      if (!active) { loaded = false; return; }
+      if (!op?.current() || loaded) return;
       loaded = true; void controller.refresh();
     });
   });
@@ -139,7 +141,8 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     lifetime.error.set(t('settings.view.unavailable.description'));
   }
 
-  return <Scroll testID="about-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
+  return <View class="flex-1"><Scroll testID="about-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}
+    onScrollDragEnd={settingsPullToRefresh(() => { if (props.active !== false && !refreshing()) void controller.refresh(); })}>
     <View class="items-center gap-4">
       <YuriMark pixelSize={72} decorative testID="about-brand-mark" />
       <Text class="text-base font-semibold text-foreground">Yuri</Text>
@@ -162,9 +165,6 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
               <Text class="text-foreground">{t('settings.yuri.about.actions.submitFeedback')}</Text>
             </Button>
           </SettingsTarget>
-          <Button testID="about-refresh" class={settingsAction} disabled={props.active === false || refreshing()} onPress={() => { void controller.refresh(); }}>
-            <Text class="text-foreground">{t('settings.usage.sidebar.actions.refreshTitle')}</Text>
-          </Button>
         </View>
       </SettingsRow>
       <If when={!!lifetime.error()}><SettingsRow separated layout="stacked"><Text class="text-sm text-destructive">{lifetime.error()}</Text></SettingsRow></If>
@@ -197,9 +197,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       <SettingsTarget id="about.check-updates" target={props.target} onReveal={navigation.reveal}>
         <SettingsRow label={t('settings.yuri.about.field.clientVersion')} footer={
           <Text testID="about-client-unsupported" class="text-xs text-muted-foreground">{t('settings.nsh.about.clientUnsupported')}</Text>
-        }>
-          <Button testID="about-client-update" class={settingsAction} disabled={state().client.refreshing || props.active === false} onPress={() => { void controller.client(); }}><Text class="text-foreground">{t('settings.usage.sidebar.actions.refreshTitle')}</Text></Button>
-        </SettingsRow>
+        } />
       </SettingsTarget>
       <SettingsTarget id="about.beta-updates" target={props.target} onReveal={navigation.reveal}><SettingsRow label={t('settings.yuri.about.betaUpdates.label')} separated><SettingsValue>{unknown()}</SettingsValue></SettingsRow></SettingsTarget>
     </SettingsGroup>
@@ -227,5 +225,5 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       </Button>
       <Text class="text-sm text-center text-muted-foreground">{t('aboutDialog.footerNote')}</Text>
     </View>
-  </Scroll>;
+  </Scroll><If when={refreshing()}><SettingsSheetLoading /></If></View>;
 }

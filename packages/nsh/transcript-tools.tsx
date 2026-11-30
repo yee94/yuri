@@ -1,5 +1,6 @@
 import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize } from 'nsh';
 import { Button, TextView } from 'nsh/base';
+import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { query } from './runtime';
@@ -20,7 +21,7 @@ export type NativeToolRowProps = {
   /** Host generation + active chat fence; also checked before every navigation. */
   current: () => boolean;
   onOpenChat?: (target: ChatTarget) => void;
-  onOpenFile?: (path: string, target: ChatTarget) => void;
+  onOpenFile?: (path: string, target: ChatTarget, line?: number) => void;
   /** Patch is historical tool data, never substituted with the current working-tree diff. */
   onOpenDiff?: (file: NativeToolFile, target: ChatTarget, files: NativeToolFile[]) => void;
 };
@@ -31,6 +32,12 @@ function RawToolText(props: { value: string; error?: boolean }) {
 }
 
 /** Same 3×3, 12pt/2400ms wave as Web LatticeOrb, animated on the native thread. */
+export function NativeToolChevron(props: { expanded: boolean; size?: number; testID?: string }) {
+  return <View testID={props.testID} style={{ flexShrink: 0, opacity: 0.7 }}>
+    <Icon name={props.expanded ? 'arrow-down-s' : 'arrow-right-s'} size={props.size ?? 14} color={nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground')} />
+  </View>;
+}
+
 export function NativeToolOrb(props: { current: () => boolean; color?: string }) {
   return <View style={{ width: 12, height: 12 }}><Each of={[0, 1, 2, 3, 4, 5, 6, 7, 8]}>{index => {
     const x = index() % 3, y = Math.floor(index() / 3), center = x === 1 && y === 1;
@@ -71,7 +78,17 @@ export function NativeToolRow(props: NativeToolRowProps) {
     if (!files.some(file => file.additions !== undefined || file.deletions !== undefined)) return undefined;
     return { added: files.reduce((sum, file) => sum + (file.additions ?? 0), 0), removed: files.reduce((sum, file) => sum + (file.deletions ?? 0), 0) };
   });
-  const navigation = () => (details().task && !!props.onOpenChat) || !!(details().files[0] && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(details().name));
+  const directFile = () => {
+    if (!props.onOpenFile || props.target.kind !== 'session') return undefined;
+    const row = details();
+    if (row.name === 'read') return row.path && !row.path.endsWith('/') ? row.path : undefined;
+    if (row.name !== 'skill') return undefined;
+    const directory = text(record(record(props.tool.state).metadata ?? props.tool.metadata).dir).trim();
+    const path = row.path || directory;
+    if (!path || path === '<built-in>') return undefined;
+    return /\/skill\.md$/i.test(path) ? path : `${path.replace(/\/+$/, '')}/SKILL.md`;
+  };
+  const navigation = () => (details().task && !!props.onOpenChat) || !!directFile() || !!(details().files[0] && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(details().name));
   effect(() => {
     if (!current() || !shell() || !active() || lifecycle() !== 'active' || details().start === undefined || details().end !== undefined) return;
     const timer = setInterval(() => now.set(Date.now()), 250);
@@ -101,8 +118,11 @@ export function NativeToolRow(props: NativeToolRowProps) {
   });
   function mainPress() {
     if (!current()) return;
+    chatPressFeedback();
     const d = details(), first = d.files[0];
     if (d.task && props.onOpenChat) { if (d.sessionID) void openChild(); else pendingOpen.set(true); return; }
+    const path = directFile();
+    if (path) { navigate(() => props.onOpenFile?.(path, props.target)); return; }
     if (first && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(d.name)) {
       if (props.onOpenDiff && (first.patch || first.before !== undefined || first.after !== undefined)) navigate(() => props.onOpenDiff?.(first, props.target, d.files));
       else if (props.onOpenFile) navigate(() => props.onOpenFile?.(first.path, props.target));
@@ -126,9 +146,9 @@ export function NativeToolRow(props: NativeToolRowProps) {
         </If>
         <If when={multi().length === 0 && !!totals()}><View class="flex-row"><Text class="text-success" style={rowStyle()}>+{totals()!.added}</Text><Text class="text-muted-foreground" style={rowStyle()}>/</Text><Text class="text-destructive" style={rowStyle()}>-{totals()!.removed}</Text></View></If>
         <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={rowStyle()}>{details().todos.filter(todo => todo.status === 'completed' || todo.status === 'cancelled').length}/{details().todos.length}</Text></If>
-        <If when={!navigation()}><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></If>
+        <If when={!navigation()}><NativeToolChevron expanded={expanded()} /></If>
       </Button>
-      <If when={navigation() && details().task}><Button testID={`tool-details-${String(props.tool.id || details().name)}`} class="min-h-0 h-6 w-6 items-center justify-center rounded-lg active:bg-accent" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => expanded.set(!expanded())}><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
+      <If when={navigation() && details().task}><Button testID={`tool-details-${String(props.tool.id || details().name)}`} class="min-h-0 h-6 w-6 items-center justify-center rounded-lg active:bg-foreground/6" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => expanded.set(!expanded())}><NativeToolChevron expanded={expanded()} /></Button></If>
     </View>
     <If when={expanded()}>
       <If when={shell()}><View selectable class="ml-2 pl-3 border-l py-1 gap-0.5" style={nativeToolRailStyle()}>

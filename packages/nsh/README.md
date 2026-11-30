@@ -26,6 +26,22 @@ xcrun simctl install booted packages/nsh/.nsh/out/YuriNative.app
 xcrun simctl launch booted com.yee94.yuri.nsh
 ```
 
+## 热更新开发（iOS 模拟器）
+
+```sh
+bun run --cwd packages/nsh ios:dev                       # 构建热更新宿主、起 dev server、安装并启动
+bun run --cwd packages/nsh ios:dev -- --device <名称|UDID> --port 8790
+bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过 Swift 构建
+```
+
+`ios:dev` 先用 `build-ios.mjs --dev` 构建 `.nsh/out/YuriNative-Dev.app`：链接 SDK 自带的 `NativeShellDev.xcframework`，以 `-D YURI_NSH_DEV` 编译，不打包 JS；宿主仍是完整的 Yuri Swift 宿主（Keychain、RuntimeBridge、Relay 等桥接都在）。随后 `nsh dev --server-only --release` 监听 `packages/nsh` 与它导入的 `packages/ui` 源码，保存 TSX/TS 后约 1s 重建并推送到模拟器里的 App，不需要重装。App 通过启动环境变量 `YURI_NSH_DEV_SERVER`（`ws://127.0.0.1:<port>/ws`）连接 dev server；没有该变量时仍回退到内置 bundle，生产构建不含这段代码。
+
+- 修改 `ios/*.swift` 或 `nsh.json` 能力清单后需要重新 `ios:dev`（不带 `--no-build`）；纯 TSX/TS 改动无需重建宿主。
+- 开发版与生产版使用同一个 bundle id（`com.yee94.yuri.nsh`），装在同一台模拟器上会互相覆盖；与其他人共用模拟器时请用 `--device` 指定独立的一台。
+- 必须 `--release`：未压缩的依赖图会带上 `@pierre/diffs`，它在加载时调用 `Intl.PluralRules`，NSH 引擎不支持。生产构建靠 `stage-native-application.mjs` 剪掉同一批模块。
+- 热更新会重启 JS 状态（回到首屏），不保留当前页面；原生桥与已保存的连接不受影响。
+- 仅用于模拟器，不能与 `--device` 同用；`ios:build:dev` 只构建不启动。
+
 设备架构构建使用 `ios:build:device`。未提供开发签名配置时产物为 unsigned；`NSH_SIGN_IDENTITY` 和 `NSH_PROVISIONING_PROFILE` 指定开发证书与匹配的 development profile。构建脚本校验 application identifier、开发设备和到期时间，不自动发布或上传 TestFlight。
 
 ## Android

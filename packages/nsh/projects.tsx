@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, reduceMotion, Scroll, signal, Storage, Text, token, untracked, View, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
+import { cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, token, untracked, View, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
 import { AlertDialog, Button, Input, NavPage } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -99,7 +99,7 @@ const quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justi
 const action = `${quiet} bg-secondary`;
 const field = 'min-h-12 rounded-xl bg-secondary px-3 py-3 text-foreground';
 const shell = 'rounded-3xl border border-border bg-card p-3 gap-2';
-const homeGeometry = computed(() => projectHomeDensityGeometry(nativeAppearance.current()?.padding));
+const homeGeometry = computed(() => projectHomeDensityGeometry(nativeAppearance.current()?.padding, platform.os));
 const homeGroupStyle = () => ({ borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark'), borderRadius: homeGeometry().groupRadius });
 const sessionCount = (count: number) => count === 1 ? t('mobile.sessions.project.sessionsSingle') : t('mobile.sessions.project.sessionsPlural', { count });
 
@@ -167,7 +167,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
     return work.authoritative ? [...work.executing] : legacyRunning();
   });
   const indexReady = signal(false);
-  const taskSettleSupported = signal(false);
+  const taskSettleSupported = signal(true);
   const taskSettlements = signal<ReadonlyMap<string, { settled: boolean; acknowledged: boolean }>>(new Map());
   const visibleCounts = signal<Record<string, number>>({});
   const visibleCount = (directory: string) => visibleCounts()[directory] ?? 3;
@@ -507,7 +507,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
     }
     buckets.set(next);
     indexReady.set(complete);
-    if (trackTasks) taskSettleSupported.set(value.supportsTaskSettle === true);
+    if (trackTasks && typeof value.supportsTaskSettle === 'boolean') taskSettleSupported.set(value.supportsTaskSettle);
     if (reportedPins) pins.set(reportedPins);
     if (verifiedSettlements.length) {
       const remaining = new Map(taskSettlements());
@@ -1033,7 +1033,7 @@ const mutedIcon = () => String(token('muted-foreground'));
 function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen: (target: ChatTarget) => void; subtitle?: string; branch?: string | null; drag?: ReturnType<typeof createProjectsSessionDrag>; dragScope?: string; dragActive?: () => boolean; home?: boolean; scroll?: ProjectsScroll; first?: boolean; divider?: boolean; showRowOptions?: ShowRowOptions }) {
   const offset = signal(0), renaming = signal<(() => boolean) | null>(null), title = signal(props.row.title); let start = 0, swiped = false;
   let mounted = true;
-  const swiping = signal(false);
+  const swiping = signal(false), pressed = signal(false);
   const unread = () => (props.controller.attention().unseenBySession[props.row.id] ?? 0) > 0;
   const indicator = computed(() => resolveMobileSessionIndicator({ ...readProjectsBlocking(props.controller.attention().blockingByDirectory, props.row.directory, props.row.id), running: props.controller.running().includes(props.row.id) || sessionWork().running.has(props.row.id), unread: unread() }));
   const pinned = () => props.controller.pins().includes(props.row.id);
@@ -1053,6 +1053,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
   const closeRail = () => {
     swipeCurrent = undefined;
     swiping.set(false);
+    pressed.set(false);
     offset.set(0);
     props.scroll?.releaseSwipe(closeRail);
   };
@@ -1080,6 +1081,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
       swiped = true;
       startedWithArchive = canFullSwipe();
       hapticDelivered = false;
+      pressed.set(false);
       swiping.set(true);
       props.scroll?.revealSwipe(closeRail);
       swipeCurrent = undefined;
@@ -1102,6 +1104,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
       const admitted = !props.home || swipeCurrent?.();
       swipeCurrent = undefined;
       swiping.set(false);
+      pressed.set(false);
       if (!admitted || props.drag?.claimed(props.row.id)) { closeRail(); return; }
       if (startedWithArchive && canFullSwipe() && -offset() >= fullDistance()) { mutate('archive'); return; }
       const closing = start < 0 && offset() - start > 10;
@@ -1112,6 +1115,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
       const admitted = !props.home || swipeCurrent?.();
       swipeCurrent = undefined;
       swiping.set(false);
+      pressed.set(false);
       if (admitted && start < 0) offset.set(Math.max(-railWidth(), start));
       else closeRail();
     },
@@ -1189,13 +1193,14 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
         </Button>
       </If>
     </View></If>
-     <View {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : `flex-row items-center min-h-12 ${props.controller.attention().currentSessionID === props.row.id ? 'bg-accent' : 'bg-card'}`} style={{ transform: [{ translateX: offset() }], transitionProperty: 'transform', transitionTimingFunction: 'ease-out', transitionDuration: props.home && !swiping() && !reduceMotion() ? 150 : 0, minHeight: props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight }}>
+     <View {...pan.panHandlers} class={props.home ? 'flex-row items-center bg-transparent' : `flex-row items-center min-h-12 ${props.controller.attention().currentSessionID === props.row.id ? 'bg-accent' : 'bg-card'}`} style={{ transform: [{ translateX: offset() }], transitionProperty: 'transform', transitionTimingFunction: 'ease-out', transitionDuration: props.home && !swiping() && !reduceMotion() ? 150 : 0, minHeight: props.home ? homeGeometry().rowHeight : nativeDensity().forms.session.minHeight, ...(props.home && pressed() && !swiping() && !props.dragActive?.() ? homePressStyle() : {}) }}>
       <View testID={`project-session-touch-${props.dragScope ?? 'plain'}-${props.row.id}`} class="flex-1"
         onTouchStartCapture={event => props.drag?.start(props.row.id, event)} onTouchMoveCapture={event => props.drag?.move(props.row.id, event)} onTouchEndCapture={event => props.drag?.finish(props.row.id, event)} onTouchCancelCapture={() => props.drag?.cancel()}
         onMoveShouldSetResponderCapture={() => props.drag?.claimed(props.row.id) ?? false} onResponderGrant={() => props.drag?.claimed(props.row.id) ?? false}
         onResponderMove={event => props.drag?.move(props.row.id, event)} onResponderRelease={event => props.drag?.finish(props.row.id, event)} onResponderTerminate={() => props.drag?.cancel()} onResponderTerminationRequest={() => !props.drag?.claimed(props.row.id)}>
       <Button testID={`project-session-${props.row.id}`} class={props.home ? 'flex-1 flex-row items-center bg-transparent' : 'flex-1 flex-row items-center gap-2 px-3 py-3 min-h-12'} style={props.home ? { minHeight: homeGeometry().rowHeight, ...homeGeometry().sessionMain } : nativeDensity().forms.session}
-        activeStyle={props.home && !props.dragActive?.() ? homePressStyle() : undefined} onPressDown={() => { if (!props.drag?.claimed(props.row.id)) swiped = false; }} onPress={() => {
+        onPressDown={() => { if (!props.drag?.claimed(props.row.id)) { swiped = false; pressed.set(true); } }} onPressUp={() => pressed.set(false)} onPress={() => {
+        pressed.set(false);
         if (props.drag?.consumeClick(props.row.id)) { swiped = false; return; }
          if (swiped) { swiped = false; return; } if (offset()) { closeRail(); return; } props.scroll?.dismissSwipe(); props.controller.markViewed(props.row.id); props.onOpen({ kind: 'session', ...props.row });
       }}>
@@ -1674,7 +1679,7 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
 export function ProjectsHome(props: ProjectsHomeProps) {
   const scroll = createProjectsScroll();
   const controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
-  const homeView = signal<'projects' | 'tasks'>('projects'), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0);
+  const homeView = signal<'projects' | 'tasks'>('projects'), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0), pullRefreshing = signal(false);
   let viewChanged = false, disposed = false;
   void Storage.getItem('yuri.mobile.homeView').then(value => {
     if (!disposed && !viewChanged && value === 'tasks') { tasksVisited.set(true); homeView.set('tasks'); }
@@ -1803,12 +1808,12 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     ...projectHomeControl(dark()), width: homeGeometry().icon, height: homeGeometry().icon,
   }));
   return <View class="flex-1 bg-background">
-    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} maxWidth={homeWidth()} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale}>
+    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} maxWidth={homeWidth()} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale} loading={controller.loading()}>
         <Button testID="projects-open-search" class="w-10 h-10 rounded-full items-center justify-center" style={headerActionStyle()} accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}><Icon name="search" size={20} color={token('background')} /></Button>
         <OuterHeaderMenu menu={addMenu} align="end" triggerClass="w-10 h-10 rounded-full items-center justify-center focus-visible:ring-2 focus-visible:ring-ring" triggerStyle={headerActionStyle()}
           renderTrigger={(open, duration) => <View style={{ transform: [{ rotate: open ? '45deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="add" size={20} color={token('background')} /></View>} />
     </OuterHeader>
-    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={{ marginTop: -OUTER_HEADER_MENU_HEIGHT }} contentStyle={{ paddingTop: OUTER_HEADER_MENU_HEIGHT + 2 * headerGap(), paddingBottom: props.bottomInset ?? 0 }} refreshing={controller.loading()} onRefresh={() => { archiveRefresh.set(archiveRefresh() + 1); void controller.refresh(); }}>
+    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={{ marginTop: -OUTER_HEADER_MENU_HEIGHT }} contentStyle={{ paddingTop: OUTER_HEADER_MENU_HEIGHT + 2 * headerGap(), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void controller.refresh().finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
       <View style={{ maxWidth: homeWidth(), width: '100%', alignSelf: 'center' }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
        <If when={controller.error()}><View><Text class="text-sm text-destructive px-2">{controller.error()}</Text><Button class={quiet} onPress={() => { void controller.refresh(); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>

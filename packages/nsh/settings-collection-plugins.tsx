@@ -34,7 +34,7 @@ export function SettingsCollectionPlugins(props: { rows: Row[]; ready: boolean; 
     const next = await readNativePluginInventory(lane.request, props.directory); if (lane.current()) inventory.set(next);
   }); }}><Text class="text-foreground">{t('settings.plugins.sidebar.actions.updateAll')}</Text></Button>;
   return <><SettingsFeedback state={state} retry={() => { void load(); }} />
-    <If when={results().some(result => result.state === 'unknown')}><Button class={settingsAction} disabled={state.busy()} onPress={() => { void load(); }}><Text class="text-foreground">{t('sidebarFilesTree.actions.refreshTitle')}</Text></Button></If>
+    <If when={results().some(result => result.state === 'unknown')}><Button class={settingsAction} disabled={state.busy()} onPress={() => { void load(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
     <If when={props.ready}><SettingsGroup label={t('settings.plugins.sidebar.title')} actions={updateAll}>
       <Each of={props.rows} key={item => text(item.id) || label(item)}>{(item, index) =>
         <SettingsRow separated={index() > 0} label={label(item())} description={status(item())} onLabelPress={() => props.onOpen(item())} />}

@@ -245,7 +245,7 @@ test('theme catalog keeps variant identity, sorts by catalog name and only strip
     const suffix = variant === 'light' ? / Light$/ : / Dark$/;
     expect(items.map(item => item.title)).toEqual(sorted.map(theme => theme.metadata.name.replace(suffix, '')));
   }
-  expect(fixture.nodes().filter(node => node.props.testID === 'settings-reload-themes')).toHaveLength(1);
+  expect(fixture.nodes().filter(node => node.props.testID === 'settings-reload-themes')).toHaveLength(0);
   fixture.dispose();
 });
 

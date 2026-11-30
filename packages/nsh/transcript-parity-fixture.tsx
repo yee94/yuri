@@ -43,7 +43,7 @@ function App() {
   function replace(raw: Row[], working = false) { fill.cancel(true); reads.set(0); choices.set({}); live.set(working); source.set(raw.map(item => messageFrom(item)!)); }
   function preference(patch: Row) { const value = nativeAppearance.current(); if (value) nativeAppearance.current.set({ ...value, ...patch }); }
   const header = (row: ReturnType<typeof project>[number]) => nativeTurnHeaderMessage(row, { active: live() });
-  return <View class="flex-1 p-3">
+  return <View class="flex-1 bg-background p-3">
     <Text testID="parity-ready">{ready() ? 'READY' : 'WAIT'}</Text>
     <View class="flex-row flex-wrap gap-2">
       <Button testID="segmented" onPress={() => replace([user, first, { id: 'notice', type: 'synthetic', description: 'Continuing after restart' }, middle, last])}><Text>Segments</Text></Button>

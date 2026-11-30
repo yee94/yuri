@@ -4,7 +4,7 @@ import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { bindRawRequest } from './runtime';
 import { app, captureHostOperation, epoch } from './state';
-import { SettingsActionHeader, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsOperationLifetime, settingsPageContent } from './settings-controls';
+import { SettingsConfirmButton, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsOperationLifetime, settingsPageContent } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createQuotaCredentials, quotaCredentialFields, quotaCredentialResponse, type QuotaCredentialAction, type QuotaCredentialField, type QuotaCredentialProvider, type QuotaCredentialsDependencies, type QuotaCredentialsState } from './settings-quota-credentials-core';
 
@@ -108,12 +108,9 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
       props.onSaved?.(result.status, action); props.onBack();
     }
   }
-  return <NavPage title={`${props.providerName} · ${t('settings.providers.quota.title')}`} headerBackTitle="" class="flex-1 bg-background" popOnBack={false} onBackPress={close}>
+  return <NavPage title={`${props.providerName} · ${t('settings.providers.quota.title')}`} headerBackTitle="" class="flex-1 bg-background" popOnBack={false} onBackPress={close}
+    headerRight={<If when={state().open}><SettingsConfirmButton inNavigationBar testID="quota-form-save" label={t('settings.providers.page.openCodeGo.save')} disabled={blocked()} onPress={() => { void perform('save'); }} /></If>}>
     <Scroll class="flex-1" contentStyle={settingsPageContent()}>
-      <SettingsActionHeader actions={<>
-        <Button testID="quota-form-cancel" class={settingsAction} onPress={close}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
-        <If when={state().open}><Button testID="quota-form-save" class={settingsAction} disabled={blocked()} onPress={() => { void perform('save'); }}><Text class="text-foreground">{t(state().busy === 'save' ? 'settings.providers.page.actions.saving' : 'settings.providers.page.openCodeGo.save')}</Text></Button></If>
-      </>} />
       <SettingsGroup description={t('settings.providers.quota.description')}>
         <SettingsRow testID="quota-form-status" description={statusLabel(state())} />
       </SettingsGroup>

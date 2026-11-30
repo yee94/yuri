@@ -22,6 +22,7 @@ import * as sessionOwnership from '../ui/src/components/session/sidebar/sessionO
 import * as workspacePaths from '../ui/src/lib/workspacePaths';
 import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import * as archiveProtocol from './settings-protocol';
+import { emptySessionWork } from './session-work';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -51,7 +52,7 @@ beforeEach(() => {
     // createProjectsController and the page-operation fencing remain production code.
     'nsh/base': {}, 'nsh/mobile': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     './runtime': { request, query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${encodeURIComponent(id)}/${suffix}` },
-     './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation,
+     './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation, sessionWork: () => emptySessionWork,
        captureHostRequest: () => request,
        captureHostOperation: () => { const captured = generation, id = app.connection().id; return { current: () => captured === generation && id === app.connection().id, request: async (path: string, method?: string, body?: unknown) => { if (captured !== generation || id !== app.connection().id) throw new Error('host_operation_stale'); return body !== undefined ? request(path, method, body) : method !== undefined ? request(path, method) : request(path); } }; },
      },

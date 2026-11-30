@@ -100,6 +100,7 @@ test('the source rect is the letterboxed picture in a contain frame and the crop
   const frame = { x: 10, y: 20, width: 240, height: 160 };
   // 400x300 into a 240x160 box: height-limited, so the picture is centered with side bars.
   const contain = nativeImagePreviewSourceRect(frame, { width: 400, height: 300 }, 'contain');
+  expect(nativeImagePreviewSourceRect(frame, { width: 400, height: 300 }, 'contain', 'left')?.x).toBe(frame.x);
   expect(contain).not.toBeNull();
   expect(contain!.height).toBeCloseTo(160);
   expect(contain!.width).toBeCloseTo(160 / 300 * 400);

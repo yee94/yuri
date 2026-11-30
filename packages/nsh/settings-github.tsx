@@ -76,10 +76,11 @@ export function SettingsGitHub(props: { active: boolean; target?: string; onReve
   const connect = () => { void controller.connect(); };
   const toggleCli = () => { void controller.setCliDisabled(!cli()?.disabled); };
   return <><SettingsTarget id={settingsGitHubSearchTarget} target={props.target} onReveal={props.onReveal}>
-    <SettingsGroup label={t('settings.github.page.oauth.title')} actions={
-      <Button testID="github-refresh" class={settingsAction} disabled={!active() || state().refreshing || state().busy} onPress={() => { void controller.refresh(); }}><Text class="text-foreground">{t('settings.usage.sidebar.actions.refreshTitle')}</Text></Button>
-    }>
+    <SettingsGroup label={t('settings.github.page.oauth.title')}>
       <If when={!!state().issue}><SettingsRow layout="stacked"><Text testID="github-error" class="text-sm text-destructive">{issueText()}</Text></SettingsRow></If>
+      <If when={state().issue === 'read' || state().needsReadback}><SettingsRow layout="stacked" separated={!!state().issue}>
+        <Button testID="github-refresh" class={settingsAction} disabled={!active() || state().refreshing || state().busy} onPress={() => { void controller.refresh(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
+      </SettingsRow></If>
       <If when={!!state().cancellation}><SettingsRow separated={!!state().issue} testID="github-cancellation" description={t(state().cancellation === 'stopping' ? 'settings.github.native.cancelling' : state().cancellation === 'unknown' ? 'settings.github.native.cancelUnknown' : state().cancellation === 'unsupported' ? 'settings.github.native.unsupported' : 'settings.github.native.cancelled')} /></If>
       <If when={!!state().status}>
         <If when={status()?.connected} else={<SettingsRow layout="stacked" separated={hasFeedback()}>

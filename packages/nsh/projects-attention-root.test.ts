@@ -6,12 +6,12 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent } from './projects-attention';
 import { readProjectsBlocking } from './projects-attention-blocking';
-import { record, runtimeEventFrom, type RuntimeEvent } from './model';
+import { record, runtimeEventFrom, text, type RuntimeEvent } from './model';
 import { createProjectsScopeVM } from './tests/projects-scope-vm';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const file = ts.createSourceFile('state.ts', readFileSync(path.join(root, 'state.ts'), 'utf8'), ts.ScriptTarget.ES2023, true);
-const declarations = ['acceptsRootStream', 'catalogDomains', 'observeRuntime'].map(name => {
+const declarations = ['acceptsRootStream', 'catalogDomains', 'sessionWorkLifecycleEvent', 'observeRuntime'].map(name => {
   const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   if (!declaration) throw new Error(`Missing production state declaration: ${name}`);
   return declaration.getText(file);
@@ -35,7 +35,7 @@ function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; genera
   Object.assign(context, {
     createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention: attention,
     effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), lifecycle: () => active ? 'active' : 'background',
-    host, record, runtimeEventFrom, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
+    host, record, runtimeEventFrom, text, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
     setTimeout, clearTimeout, dirtyDomains: new Set(), onChange, onEvent,
   });
   vm.runInContext(compiled + '\nexports.observeRuntime(onChange, onEvent);', context);
@@ -112,4 +112,17 @@ it('production root current callback rejects a generation change before a reacti
   const next = JSON.stringify([2, 'host']);
   await vi.waitFor(() => expect(readProjectsBlocking(f.attention.snapshot(next).blockingByDirectory, '/repo', 'root').questionsKnown).toBe(true));
   expect(f.attention.snapshot(key).blockingByDirectory).toEqual({}); f.cleanup.forEach(work => work());
+});
+
+it('completion on the product stream marks an unseen session unread once per turn', () => {
+  const f = fixture(), key = JSON.stringify([1, 'host']);
+  vm.runInContext("app.sessions.set([{ id: 'root', directory: '/repo' }]);", f.context);
+  const work = (type: string, properties: Record<string, unknown>) => f.emit('yuri:session-work', { type, directory: '/repo', properties: { sessionID: 'root', ...properties } });
+  work('session.execution.succeeded', {});
+  work('session.idle', {});
+  expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 1 });
+  work('session.status', { status: 'running' });
+  work('session.execution.succeeded', {});
+  expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 2 });
+  f.cleanup.forEach(dispose => dispose());
 });

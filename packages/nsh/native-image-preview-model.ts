@@ -176,6 +176,7 @@ export const nativeImagePreviewSourceRect = (
   rect: NativeImagePreviewRect | null | undefined,
   natural: NativeImagePreviewSize | null | undefined,
   mode: 'contain' | 'cover',
+  position: 'left' | 'center' = 'center',
 ): NativeImagePreviewRect | null => {
   if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)
     || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)
@@ -188,7 +189,7 @@ export const nativeImagePreviewSourceRect = (
   const width = Math.max(1, source.width * scale);
   const height = Math.max(1, source.height * scale);
   return {
-    x: rect.x + (rect.width - width) / 2,
+    x: position === 'left' ? rect.x : rect.x + (rect.width - width) / 2,
     y: rect.y + (rect.height - height) / 2,
     width,
     height,

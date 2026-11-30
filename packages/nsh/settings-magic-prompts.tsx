@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { nativeEditorTextStyle } from './native-editor-style';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsActionHeader, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime } from './settings-controls';
+import { SettingsActionHeader, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime } from './settings-controls';
 import { nativeMagicDescriptions, nativeMagicPlaceholders } from './settings-magic-defaults';
 import { createMagicPromptsEditor, emptyMagicPromptsSnapshot, magicPromptGroups, type MagicPromptEntry } from './settings-magic-state';
 import { createSettingsTargetNavigation } from './settings-search-core';
@@ -52,7 +52,7 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string })
   let scroll!: ScrollRef;
   const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, () => lifetime.operation()?.current ?? (() => false));
   void editor.load();
-  return <Scroll testID="magic-editor" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
+  return <View class="flex-1"><Scroll testID="magic-editor" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
     <SettingsActionHeader testID="magic-actions" actions={
       <SettingsTarget id={resetTarget} target={props.target} onReveal={navigation.reveal}>
         <Button testID="magic-reset-all" class={settingsAction} disabled={!snapshot().ready || disabled() || !Object.keys(snapshot().overrides).length}
@@ -64,7 +64,6 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string })
       <SettingsRow layout="flush" label={t(`settings.magicPrompts.page.group.${props.entry.section}.title`)} />
     </SettingsActionHeader>
     <SettingsRow layout="flush" description={t(`settings.magicPrompts.page.group.${props.entry.section}.description`)} />
-    <If when={snapshot().busy === 'load'}><Text class="text-muted-foreground">{t('settings.magicPrompts.page.loading.text')}</Text></If>
     <If when={!!snapshot().error}><View class="gap-2"><Text class="text-sm text-destructive">{t(snapshot().error!)}</Text><If when={!!snapshot().detail}><Text class="text-xs text-destructive">{snapshot().detail}</Text></If><If when={!snapshot().ready}><Button testID="magic-retry" class={settingsAction} disabled={disabled()} onPress={() => { void editor.load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If></View></If>
     <If when={!!snapshot().notice}><Text class="text-sm text-muted-foreground">{t(snapshot().notice!)}</Text></If>
     <If when={snapshot().ready}>
@@ -97,5 +96,5 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string })
         </SettingsTarget>;
       }}</Each>
     </If>
-  </Scroll>;
+  </Scroll><If when={snapshot().busy === 'load'}><SettingsSheetLoading /></If></View>;
 }

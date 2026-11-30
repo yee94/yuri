@@ -5,6 +5,11 @@ import { resourcePath } from './resources-model';
 export type NativeAttachmentSource = { kind: 'contact'; file: Extract<Attachment, { kind: 'contact' }> }
   | { kind: 'file'; path: string } | { kind: 'direct'; src: string } | { kind: 'unavailable' };
 
+const servePrefix = '/api/fs/serve';
+function decodeImagePath(path: string): string {
+  try { return decodeURIComponent(path); } catch { return path; }
+}
+
 /** Display admission does not convert an opaque contact ID into a filesystem path. */
 export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: string, origin = ''): NativeAttachmentSource {
   if (target.kind === 'assistant' && typeof file.attachmentID === 'string') {
@@ -17,27 +22,28 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
   }
   const bytes = text(file.data), bytesMime = text(file.mime).toLowerCase();
   if (bytes && /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp)$/.test(bytesMime) && /^[A-Za-z0-9+/]+={0,2}$/.test(bytes) && bytes.length <= 35 * 1024 * 1024) return { kind: 'direct', src: `data:${bytesMime};base64,${bytes}` };
-  const source = text(file.uri) || text(file.url) || text(record(file.source).uri);
+  const source = (text(file.uri) || text(file.url) || text(record(file.source).uri)).trim();
   if (/^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(source) && source.length <= 35 * 1024 * 1024) return { kind: 'direct', src: source };
   try {
     if (source.startsWith('file:')) {
       const url = new URL(source);
       if (url.hostname && url.hostname !== 'localhost' || url.search || url.hash) return { kind: 'unavailable' };
-      return { kind: 'file', path: decodeURIComponent(url.pathname) };
+      return { kind: 'file', path: resourcePath(decodeImagePath(url.pathname)) };
     }
-    if (source.startsWith('/api/fs/serve/')) return { kind: 'file', path: decodeURIComponent(source.slice('/api/fs/serve'.length).split('?')[0]) };
-    if (source.startsWith('/') && !source.startsWith('//')) return { kind: 'file', path: source };
+    if (source.startsWith(`${servePrefix}/`)) return { kind: 'file', path: resourcePath(decodeImagePath(source.slice(servePrefix.length).split(/[?#]/, 1)[0]!)) };
+    if (source.startsWith('/') && !source.startsWith('//')) return { kind: 'file', path: resourcePath(decodeImagePath(source.split(/[?#]/, 1)[0]!)) };
     if (/^https?:/i.test(source)) {
       const url = new URL(source);
-      if (url.username || url.password || ['token', 'oc_client_token', 'yuri_url_token'].some(key => url.searchParams.has(key))) return { kind: 'unavailable' };
+      if (url.username || url.password) return { kind: 'unavailable' };
       if (origin && url.origin === new URL(origin).origin) {
-        if (url.pathname.startsWith('/api/fs/serve/')) return { kind: 'file', path: decodeURIComponent(url.pathname.slice('/api/fs/serve'.length)) };
+        if (url.pathname.startsWith(`${servePrefix}/`)) return { kind: 'file', path: resourcePath(decodeImagePath(url.pathname.slice(servePrefix.length))) };
         return { kind: 'unavailable' };
       }
+      if (['token', 'oc_client_token', 'yuri_url_token'].some(key => url.searchParams.has(key))) return { kind: 'unavailable' };
       return { kind: 'direct', src: source };
     }
     if (source && target.directory.startsWith('/') && !/^[a-z][a-z\d+.-]*:|^\/\/|^#/i.test(source)) {
-      return { kind: 'file', path: resourcePath(`${target.directory}/${decodeURIComponent(source.split(/[?#]/)[0])}`) };
+      return { kind: 'file', path: resourcePath(`${target.directory}/${decodeImagePath(source.split(/[?#]/, 1)[0]!)}`) };
     }
   } catch { return { kind: 'unavailable' }; }
   return { kind: 'unavailable' };

@@ -2,10 +2,10 @@ import type { TextViewStyles } from 'nsh/base';
 import { nativeChatTextStyle, nativeCodeTextViewStyles } from './appearance';
 
 /** Match Web's list/row indent; intrinsic marker width keeps 10. from being ellipsized. */
-export function nativeTranscriptMarkdownStyles(role: 'user' | 'assistant', compact = false): TextViewStyles {
+export function nativeTranscriptMarkdownStyles(role: 'user' | 'assistant', compact = false, color?: string): TextViewStyles {
   const body = nativeChatTextStyle(role);
   return {
-    root: body,
+    root: color === undefined ? body : { ...body, color },
     ...nativeCodeTextViewStyles(),
     orderedList: { paddingLeft: 19 },
     unorderedList: { paddingLeft: 18 },

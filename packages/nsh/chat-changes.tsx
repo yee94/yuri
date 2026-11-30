@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, host, Image, Keyboard, keyboardFrame, lifecycle, List, Overlay, platform, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
+import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
 import { extractGitChangedFiles, summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
 import { t } from './i18n';
@@ -16,7 +17,7 @@ import { isImageFile } from '../ui/src/lib/toolHelpers';
 import { nativeDiffIsNew, nativeDiffLayout, type NativeDiffLayoutPreference } from './chat-changes-layout';
 
 type Owner = ReturnType<typeof createChangesOwner>;
-type ChangesSheetProps = { source: ChangesSource; open: boolean; active: boolean; onClose: () => void; onOpenPreview?: (path: string, line?: number) => void; owner?: Owner; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
+type ChangesSheetProps = { source: ChangesSource; open: boolean; active: boolean; onClose: () => void; onOpenPreview?: (path: string, line?: number, directory?: string) => void; owner?: Owner; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
 const action = 'min-h-11 px-3 flex-row items-center justify-center gap-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40';
 /** Web single-file diff actions are icon-only ghost buttons, not labeled chips. */
 const diffAction = 'min-h-11 min-w-11 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
@@ -114,10 +115,15 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
   function dismissed() {
     const preview = pendingPreview, callback = props.onOpenPreview;
     const valid = alive && epoch() === generation && props.active && lifecycle() === 'active';
+    const source = owner.reader.source;
+    const file = preview && source.kind === 'turn' ? source.files.find(item => item.path === preview.path) : undefined;
     pendingPreview = undefined; wasOpen = false;
     // Parent navigation may unmount this page. It must run only after the system's completion.
     props.onClose();
-    if (valid && preview) callback?.(preview.path, preview.line);
+    if (valid && preview) {
+      if (file?.repoDirectory) callback?.(file.repoRelativePath ?? preview.path, preview.line, file.repoDirectory);
+      else callback?.(preview.path, preview.line);
+    }
   }
   effect(() => {
     const visible = props.open && props.active && lifecycle() === 'active';
@@ -151,7 +157,7 @@ function NativeChangesContent(props: { owner: Owner; active: boolean; onClose: (
     </View>
     <If when={reader.source.kind === 'workspace'}><View class="flex-1" style={{ display: state().path ? 'none' : 'flex' }}><NativeWorkspaceChanges owner={props.owner} active={props.active} generationContext={props.generationContext} /></View></If>
     <If when={!state().path}>
-      <If when={reader.source.kind === 'turn'}><List class="flex-1" each={history()} keyExtractor={file => file.path}>{file => <Button class="min-h-11 px-4 flex-row items-center gap-2 active:bg-accent" onPress={() => { void reader.select(file().path); }}><Icon name="file-edit" size={16} /><Text class="text-sm text-foreground">{file().path}</Text></Button>}</List><If when={history().length === 0}><Text class="p-4 text-muted-foreground">{t('diffView.state.noLastTurnChanges')}</Text></If></If>
+      <If when={reader.source.kind === 'turn'}><List class="flex-1" each={history()} keyExtractor={file => file.path}>{file => <Button testID={`changes-history-file-${file().path}`} class="min-h-11 px-4 flex-row items-center gap-2 active:bg-accent" onPress={() => { void reader.select(file().path); }}><Icon name="file-edit" size={16} /><Text class="text-sm text-foreground">{file().path}</Text></Button>}</List><If when={history().length === 0}><Text class="p-4 text-muted-foreground">{t('diffView.state.noLastTurnChanges')}</Text></If></If>
     </If>
     <If when={!!state().path}><NativeChangeDiff owner={props.owner} onOpenPreview={props.onOpenPreview} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
@@ -187,7 +193,7 @@ function NativeChangeDiff(props: { owner: Owner; onOpenPreview?: (path: string, 
   }
   return <View class="flex-1 gap-2">
     <View testID="changes-diff-actions" class="px-3 pt-2 flex-row items-center gap-1">
-      <If when={!!props.onOpenPreview}><Button testID="changes-open-preview" class={diffAction} accessibilityLabel={t('diffView.actions.openFilePreview')} onPress={() => props.onOpenPreview?.(state().path)}><Icon name="eye" size={18} /></Button></If>
+      <If when={!!props.onOpenPreview}><Button testID="changes-open-preview" class={diffAction} accessibilityLabel={t('diffView.actions.openFilePreview')} onPress={() => { chatPressFeedback(); props.onOpenPreview?.(state().path); }}><Icon name="eye" size={18} /></Button></If>
       <If when={textDiff()}><Button testID="changes-wrap" class={diffAction} accessibilityLabel={t(wrap() ? 'diffView.actions.disableLineWrap' : 'diffView.actions.enableLineWrap')} onPress={toggleWrap}><Icon name="text-wrap" size={18} /></Button></If>
       <If when={textDiff()}><Button testID="changes-layout" class={diffAction} accessibilityLabel={t(layout() === 'split' ? 'settings.yuri.visual.option.diffLayout.inline.label' : 'settings.yuri.visual.option.diffLayout.sideBySide.label')} onPress={toggleLayout}><Icon name={layout() === 'split' ? 'align-justify' : 'layout-column'} size={18} /></Button></If>
     </View>

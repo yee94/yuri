@@ -24,6 +24,7 @@ NSH_BIN=/path/to/bin/nsh node packages/nsh/scripts/build-resource-page-uikit.mjs
 2. DOM 中点击 `mark`，记录 `DOM mark: 1`；点击 `watch` 只读合成 `watch.png`，内存 fixture 增加同一原件的 stat version。等待生产 watcher 后 DOM mark 应保持、`htmlInitial` 不增加。没有 history observer、定时 DOM 抽样或主桥注入。
 3. 使用生产 `resource-html-mode` / `resource-html-fullscreen` 切 source、fullscreen，再点真实 header Back（`resource-html-back`）；保存/分享使用生产 `resource-html-save`、`resource-html-share`，只取消系统窗口，原件留在 Swift 临时文件。
 4. 普通内联态再点系统父 header Back 回 launcher；launcher `resource-page-audit` 获取最多 48 条原生请求和聚合阶段计数。`resource-page-open-files` 为生产目录页，`resource-page-open-note/plain/art` 覆盖 Markdown/text/SVG（SVG 内含 data PNG）。
+5. 每个文件旁的 `Sheet` 按钮打开生产 `SessionResourceSheet`，验证标签栏、内联内容、原生拖动关闭及 HTML 全屏返回。
 
 所有 runtime 请求核对 exact expectedHost，GET 仅允许显式 route/query；未知 GET 抛错，没有通配成功。业务 Host 写入/RPC 一律拒绝，计入 `deniedHostWrites`。appearance.apply/reset 是本机生产外观桥；合成 stat bump 仅修改测试内存。无 network/openURL/picker/speech 全局 grant，无凭据，HTML 不接入主应用桥。background 使此次 synthetic receipt 永久失效，需重新启动隔离 app，不伪装恢复证据。
 

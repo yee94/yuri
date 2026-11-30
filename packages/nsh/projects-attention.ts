@@ -1,4 +1,4 @@
-import { eventSessionID, type RuntimeEvent, type Session } from './model';
+import { eventBusy, eventSessionID, type RuntimeEvent, type Session } from './model';
 import { createProjectsBlocking, isProjectsBlockingEvent, isProjectsBlockingRefreshEvent, projectsBlockingSessionID, type ProjectsAttentionRequest, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 
 export type ProjectsAttentionSnapshot = { unseenBySession: Readonly<Record<string, number>>; currentSessionID: string | null; blockingByDirectory: ProjectsBlockingSnapshot };
@@ -63,8 +63,7 @@ export function createProjectsAttention() {
       if (value.events.has(event.id)) return;
       value.events.add(event.id); if (value.events.size > 1000) value.events.delete(value.events.values().next().value!);
     }
-    const status = event.body.status && typeof event.body.status === 'object' ? (event.body.status as { type?: string }).type : undefined;
-    if (event.type === 'session.execution.started' || event.type === 'session.status' && (status === 'busy' || status === 'running' || status === 'retry')) { value.settled.delete(id); return; }
+    if (eventBusy(event) === true) { value.settled.delete(id); return; }
     if (!['session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error'].includes(event.type)) return;
     // Native failed + legacy error/idle (including events without IDs) are one terminal turn.
     if (value.settled.has(id)) return;

@@ -39,3 +39,11 @@ test('native send uses ghost only when disabled, filled arrow when ready and kee
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
+
+test('native composer press feedback is emitted at the button boundary', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'tests/composer-send-haptics.test.tsx'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);

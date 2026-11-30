@@ -262,6 +262,13 @@ import NativeShell
             NativeComposerSpellcheck.install(on: surface)
             NativeComposerPress.install(on: surface)
             NativeComposerInlineChips.install(on: surface)
+            #if YURI_NSH_DEV
+            // Hot-reload build only (scripts/dev-ios.mjs): JS and assets come from `nsh dev --server-only`.
+            if let value = ProcessInfo.processInfo.environment["YURI_NSH_DEV_SERVER"], let server = URL(string: value) {
+                try surface.connectDevServer(server)
+                return
+            }
+            #endif
             guard let bundle = Bundle.main.url(forResource: "bundle", withExtension: "nshc", subdirectory: "nsh") else { throw NativeFailure.message("未找到原生应用资源") }
             try surface.loadBundle(at: bundle)
         } catch {

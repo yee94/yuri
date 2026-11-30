@@ -1,5 +1,9 @@
-import { cleanup, computed, effect, lifecycle, signal, untracked, colorScheme, locale, View, Text, Scroll, Image, Clipboard, List, type ListRef } from 'nsh';
-import { Button, Input, TextView } from 'nsh/base';
+import { cleanup, computed, effect, lifecycle, signal, untracked, colorScheme, locale, safeArea, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef } from 'nsh';
+import { Button, Input } from 'nsh/base';
+import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
+import { NativeMessageText } from './message-text';
+import { NativeSpeechAction, type NativeSpeech } from './speech';
+import { NativeAttachmentCard } from './attachment-card';
 import { bindRequest, native } from './runtime';
 import { app, epoch } from './state';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
@@ -22,7 +26,7 @@ import { id, type ContactAttachment } from './model';
 import { resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, resourceName, resourceParent, resourcePath, resourceSearchEntries, resourceWatchable, resourceWithin, type ResourceContent, type ResourceEntry } from './resources-model';
 
 const action = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
-export type ResourcesBrowserProps = { directory: string; path?: string; sessionId?: string; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void };
+export type ResourcesBrowserProps = { directory: string; path?: string; sessionId?: string; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void; sheetClose?: () => void; speech?: NativeSpeech };
 
 function createResourceNavigation(props: ResourcesBrowserProps) {
   const root = resourcePath(props.directory);
@@ -31,7 +35,16 @@ function createResourceNavigation(props: ResourcesBrowserProps) {
 
 export function ResourcesBrowser(props: ResourcesBrowserProps) {
   const navigation = createResourceNavigation(props);
-  return <ResourceScopeBoundary {...props}>{(scope, attach) => <ResourcesBrowserOwner {...props} retirementOwner={attach} navigation={navigation} expectedHost={scope} />}</ResourceScopeBoundary>;
+  return <ResourceScopeBoundary {...props} unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}>
+    {(scope, attach) => <ResourcesBrowserOwner {...props} retirementOwner={attach} navigation={navigation} expectedHost={scope} />}
+  </ResourceScopeBoundary>;
+}
+
+function UnavailableResourceSheet(props: { close: () => void }) {
+  return <View class="flex-1 p-4 gap-3">
+    <Button accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={20} /></Button>
+    <Text class="text-muted-foreground">{t('mobile.files.error.readUnavailable')}</Text>
+  </View>;
 }
 
 /** Receipt changes revoke reads immediately but keep the display until retirement.
@@ -115,10 +128,22 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Retu
     if (entry.isDirectory) { entries.set([]); search.set(''); directory.set(entry.path); }
     else { props.onOpen?.(entry.path); preview.set(entry.path); }
   }
-  return <View class="flex-1 bg-background gap-3 p-4">
-    {preview() ? <ResourcePreviewOwner kind="file" directory={root} path={preview()} sessionId={props.sessionId} expectedHost={expectedHost} active={props.active} retirementOwner={value => { previewOwner = value; }} onClose={() => preview.set('')} onOpen={path => { if (!active()) return; props.onOpen?.(path); preview.set(path); }} /> : <>
+  async function follow(path: string) {
+    if (!active() || path === preview()) return;
+    const from = preview();
+    if (props.sheetClose) await previewOwner?.retire();
+    if (active() && preview() === from) { props.onOpen?.(path); preview.set(path); }
+  }
+  return <View class={props.sheetClose ? 'flex-1 bg-background' : 'flex-1 bg-background gap-3 p-4'}>
+    <Each of={preview() ? [preview()] : []}>{path => <ResourcePreviewOwner kind="file" directory={root} path={path()} sessionId={props.sessionId} expectedHost={expectedHost} active={props.active}
+      sheetClose={props.sheetClose} speech={props.speech} retirementOwner={value => { previewOwner = value; }} onClose={() => preview.set('')}
+      onOpen={path => { void follow(path).catch(cause => error.set(String(cause))); }} />}</Each>
+    <If when={!preview()}><View class={props.sheetClose ? 'flex-1 gap-3 p-4' : 'flex-1 gap-3'}>
       <View class="flex-row gap-2 items-center">
-        {props.onClose ? <Button class={action} onPress={props.onClose}><Text class="text-foreground">{t('gitView.common.close')}</Text></Button> : null}
+        {props.sheetClose ? <>
+          <Text class="flex-1 text-sm font-semibold text-foreground">{t('mobile.menu.files')}</Text>
+          <Button testID="session-resource-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.sheetClose}><Icon name="close" size={20} /></Button>
+        </> : props.onClose ? <Button class={action} onPress={props.onClose}><Text class="text-foreground">{t('gitView.common.close')}</Text></Button> : null}
         {resourceParent(directory(), root) ? <Button class={action} onPress={() => { entries.set([]); search.set(''); directory.set(resourceParent(directory(), root)!); }}><Text class="text-foreground">{t('mobile.files.parentDirectory')}</Text></Button> : null}
         <Button class={action} disabled={busy()} onPress={() => void load()}><Text class="text-foreground">{t('mobile.files.refreshAria')}</Text></Button>
       </View>
@@ -128,12 +153,16 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Retu
       {error() ? <Text class="text-destructive">{error()}</Text> : null}
       {!busy() && !entries().length && !error() ? <Text class="text-muted-foreground">{t(search().trim() ? 'mobile.files.search.empty' : 'mobile.files.empty.directory')}</Text> : null}
       <List class="flex-1" each={entries()} keyExtractor={entry => entry.path}>{entry => <Button class="min-h-14 px-3 py-3 bg-card active:bg-accent" onPress={() => open(entry())}><View class="gap-1"><Text class="text-foreground">{entry().isDirectory ? '▸ ' : ''}{entry().name}</Text><Text class="text-xs text-muted-foreground">{entry().path}{entry().size === undefined ? '' : ` · ${entry().size} B`}</Text></View></Button>}</List>
-    </>}
+    </View></If>
   </View>;
 }
 
-export function ResourcePreview(props: ResourcesBrowserProps & { path: string; targetLine?: number; guiPreview?: boolean }) {
-  return <ResourceScopeBoundary {...props}>{(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="file" expectedHost={scope} />}</ResourceScopeBoundary>;
+type ResourcePreviewProps = ResourcesBrowserProps & { path: string; targetLine?: number; guiPreview?: boolean };
+
+export function ResourcePreview(props: ResourcePreviewProps) {
+  return <ResourceScopeBoundary {...props} unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}>
+    {(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="file" expectedHost={scope} />}
+  </ResourceScopeBoundary>;
 }
 
 export type ContactAttachmentPreviewProps = { file: ContactAttachment; expectedHost: RuntimeScope; active: boolean; onClose?: () => void; retirementOwner?: (owner: ResourceRetirementOwner) => void };
@@ -142,7 +171,7 @@ export function ContactAttachmentPreview(props: ContactAttachmentPreviewProps) {
   return <ResourceScopeBoundary expectedHost={runtimeScopeFrom(props.expectedHost)} retirementOwner={props.retirementOwner} unavailable={() => <View class="flex-1 gap-3"><Text class="text-sm text-muted-foreground">{t('mobile.files.error.previewExpired')}</Text><If when={!!props.onClose}><Button onPress={() => props.onClose?.()}><Text>{t('gitView.common.close')}</Text></Button></If></View>}>{(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="contact" expectedHost={scope} />}</ResourceScopeBoundary>;
 }
 
-type ResourcePreviewOwnerProps = (ResourcesBrowserProps & { kind: 'file'; path: string; targetLine?: number; guiPreview?: boolean })
+type ResourcePreviewOwnerProps = (ResourcePreviewProps & { kind: 'file' })
   | (ContactAttachmentPreviewProps & { kind: 'contact' });
 
 function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
@@ -152,6 +181,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const statFile = bindResourceStat(expectedHost, bindRequest(expectedHost));
   const webPreview = fs() ? bindResourceWebPreview(expectedHost, native, id) : undefined;
   const name = () => props.kind === 'contact' ? props.file.name : resourceName(props.path);
+  const sheetClose = fs()?.sheetClose;
+  const speech = fs()?.speech;
   const sourceKey = () => props.kind === 'contact' ? JSON.stringify(['contact', props.file]) : JSON.stringify(['file', resourcePath(props.path), props.sessionId, props.targetLine, props.guiPreview]);
   const targetLine = () => fs()?.targetLine;
   const generation = epoch();
@@ -207,7 +238,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (!disposed) busy.set(false);
     const lease = cleanupLease;
     retirement = Promise.resolve().then(async () => {
-      await Promise.all([gui?.dispose(), webPreview?.close(), htmlController?.dispose(), imageViewer?.close(), lease ? native('resources.close', { lease }) : undefined]);
+      await Promise.all([gui?.dispose(), webPreview?.close(), htmlController?.dispose(), imageViewer?.close(), lease ? native('resources.close', { lease }) : undefined,
+        speech?.state().messageID === viewerOwner ? speech.stop('lifecycle') : undefined]);
       if (lease) await native('resources.release', { lease });
       cleanupLease = undefined; retired = true;
     }).catch(cause => { if (!disposed) error.set(String(cause)); throw cause; }).finally(() => { retirement = undefined; });
@@ -251,7 +283,12 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         void (async () => {
           try {
             await htmlController?.update(htmlInput()); await htmlController?.waitRetired();
-            if (cycle === guiCycle && active() && sourceKey() === identity) await gui.open(guiIntent(), { targetLine: targetLine() });
+            if (cycle !== guiCycle || !active() || sourceKey() !== identity) return;
+            await gui.open(guiIntent(), { targetLine: targetLine() });
+            if (sheetClose && html() && guiState().failed && cycle === guiCycle && active()) {
+              await gui.close();
+              if (cycle === guiCycle && active() && sourceKey() === identity) guiResolution.set('bypassed');
+            }
           } catch (cause) { if (cycle === guiCycle && active()) { guiResolution.set('failed'); error.set(String(cause)); } }
         })();
       }
@@ -269,7 +306,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     finally { void htmlController?.setPresentationPending(false); if (valid()) busy.set(false); }
   }
   const markdown = () => /\.(md|mdx|markdown)$/i.test(name()) || props.kind === 'contact' && props.file.mime.split(';')[0].trim().toLowerCase() === 'text/markdown';
-  const rich = () => markdown() && !source();
+  const rich = () => markdown() && !source() && targetLine() === undefined;
+  const markdownBody = computed(() => markdown() && content()?.kind === 'text' ? stripLeadingFrontmatter(content()?.text ?? '') : '');
   async function previewHTML(href?: string) {
     const file = fs();
     if (!file || !webPreview || !active() || busy()) return;
@@ -294,28 +332,54 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     try { await retire(); if (!disposed) props.onClose?.(); }
     catch (cause) { if (!disposed) error.set(String(cause)); }
   }
+  const copyPath = () => { const file = fs(); if (file && active()) void Clipboard.writeText(file.path).catch(cause => error.set(String(cause))); };
+  const copyContent = () => { if (active() && contentSource === sourceKey()) void Clipboard.writeText(content()?.text || '').catch(cause => error.set(String(cause))); };
+  const iconAction = 'min-h-11 min-w-11 items-center justify-center rounded-lg active:bg-accent';
+  const sheetHeader = (controls: JSX.Element) => <View class="min-h-14 px-3 flex-row items-center border-b border-border/30">
+    {props.onClose ? <Button testID="session-resource-back" class={iconAction} accessibilityLabel={t('header.actions.backAria')} onPress={() => { void back(); }}><Icon name="arrow-left" size={20} /></Button> : null}
+    <Text class="flex-1 min-w-0 text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{name()}</Text>
+    {controls}
+    <Button testID="session-resource-close" class={iconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={sheetClose}><Icon name="close" size={20} /></Button>
+  </View>;
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
     <Button testID="resource-html-save" class="min-h-11 min-w-11 items-center justify-center" disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
     <Button testID="resource-html-share" class="min-h-11 min-w-11 items-center justify-center" disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>
-   </View> : <View testID="resource-inline-actions" class="w-full min-w-0 flex-row flex-wrap gap-2">
+   </View> : sheetClose ? <View testID="resource-inline-actions" class="flex-row items-center">
+      <If when={!!speech && rich() && !!markdownBody()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} /> : null}</If>
+      <If when={guiState().matched || guiState().failed && !markdown() && !html()}><Button testID="resource-gui-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('filesView.editor.switchToPreviewMode')} onPress={() => { void chooseGUI(); }}><Icon name="eye" size={18} /></Button></If>
+      <If when={content()?.kind === 'text' && !html()} else={<Button class={iconAction} accessibilityLabel={t('mobile.files.copyPathAria')} onPress={copyPath}><Icon name="clipboard" size={18} /></Button>}>
+        <Button class={iconAction} accessibilityLabel={t('mobile.files.copyContentAria')} onPress={copyContent}><Icon name="file-copy" size={18} /></Button>
+      </If>
+      <If when={!!content() && content()?.kind !== 'text'}>
+        <Button class={iconAction} disabled={busy()} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => void perform('save')}><Icon name="download" size={18} /></Button>
+        <Button class={iconAction} disabled={busy()} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => void perform('share')}><Icon name="share-2" size={18} /></Button>
+      </If>
+    </View> : <View testID="resource-inline-actions" class="w-full min-w-0 flex-row flex-wrap gap-2">
       {props.onClose ? <Button class={action} disabled={busy()} onPress={() => { void back(); }}><Text class="text-foreground">{t('gitView.common.close')}</Text></Button> : null}
       <Button class={action} disabled={busy()} onPress={() => void load()}><Text class="text-foreground">{t('mobile.files.refreshAria')}</Text></Button>
-      {fs() ? <Button class={action} onPress={() => { const file = fs(); if (file) void Clipboard.writeText(file.path).catch(cause => error.set(String(cause))); }}><Text class="text-foreground">{t('mobile.files.copyPathAria')}</Text></Button> : null}
+      {fs() ? <Button class={action} onPress={copyPath}><Text class="text-foreground">{t('mobile.files.copyPathAria')}</Text></Button> : null}
       {gui && (guiState().preparing || guiState().matched || guiState().failed) ? <Button testID="resource-gui-preview" class={action} disabled={busy()} onPress={() => { void chooseGUI(); }}><Text class="text-foreground">{t(guiState().preparing ? 'filesView.editor.switchToEditMode' : 'filesView.editor.switchToPreviewMode')}</Text></Button> : null}
       {content()?.kind === 'text' ? <>
         {targetLine() === undefined && markdown() ? <Button class={action} onPress={() => source.set(!source())}><Text class="text-foreground">{t(source() ? 'mobile.files.html.viewPreviewAria' : 'mobile.files.html.viewSourceAria')}</Text></Button> : null}
-        <Button class={action} onPress={() => { if (active() && contentSource === sourceKey()) void Clipboard.writeText(content()?.text || '').catch(cause => error.set(String(cause))); }}><Text class="text-foreground">{t('mobile.files.copyContent')}</Text></Button>
+        <Button class={action} onPress={copyContent}><Text class="text-foreground">{t('mobile.files.copyContent')}</Text></Button>
       </> : null}
       <Button class={action} disabled={busy() || !content()} onPress={() => void perform('save')}><Text class="text-foreground">{t('sessions.scheduledTasks.editor.actions.save')}</Text></Button>
       <Button class={action} disabled={busy() || !content()} onPress={() => void perform('share')}><Text class="text-foreground">{t('sessions.sidebar.session.menu.share')}</Text></Button>
     </View>;
   const status = () => <View>
     <If when={busy() && readID !== undefined}><Text testID="resource-read-loading" class="text-muted-foreground">{t('common.loading')}</Text></If>
-    {error() ? <Text class="text-destructive">{error()}</Text> : null}
-    {guiState().failed ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
+    {error() ? sheetClose ? <Button class={iconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button> : <Text class="text-destructive">{error()}</Text> : null}
+    {guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
   </View>;
-  const renderSource = () => content()?.kind === 'text' ? <If when={targetLine() !== undefined} else={<Scroll class="flex-1"><TextView selectable links="report" styles={nativeCodeTextViewStyles()} markdown={rich() ? content()?.text : undefined} document={rich() ? undefined : { blocks: [{ type: 'codeBlock', code: content()?.text || '', language: name().split('.').pop() }] }} renderImage={image => {
-      const file = fs();
+  const renderSource = () => content()?.kind === 'text' ? <If when={targetLine() !== undefined} else={<Scroll class="flex-1" contentClass={sheetClose ? 'p-4' : undefined}><NativeMessageText selectable links="report" current={active} styles={nativeCodeTextViewStyles()} markdown={rich() ? markdownBody() : undefined} document={rich() ? undefined : { blocks: [{ type: 'codeBlock', code: content()?.text || '', language: name().split('.').pop() }] }} renderImage={image => {
+    const file = fs();
+    if (file && sheetClose) {
+      const resolved = resolveResourceLink(file.path, image.src, file.directory);
+      const url = resolved ? `file://${resolved.split('/').map(encodeURIComponent).join('/')}` : image.src;
+      if (resolved || /^(?:https?:|data:image\/)/i.test(url)) return <NativeAttachmentCard file={{ url, filename: image.alt, mime: 'image/*' }}
+        target={{ kind: 'session', directory: file.directory, id: file.sessionId ?? '', title: '' }} current={active} />;
+      return <Text>{t('mobile.files.error.readUnavailable')}</Text>;
+    }
       if (file) return <ResourceInlineImage directory={file.directory} path={file.path} source={image.src} expectedHost={expectedHost} />;
       if (!active() || contentSource !== sourceKey()) return <Text>{t('mobile.files.error.readUnavailable')}</Text>;
       return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.src) ? <Image class="w-full h-64" src={image.src} /> : <Text>{t('mobile.files.error.readUnavailable')}</Text>;
@@ -344,10 +408,17 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       ? <ResourceRasterPresentation config={{ lease: value.lease, expectedHost, active: active() && content()?.lease === value.lease }} />
       : <Image class="w-full h-full" style={{ objectFit: 'contain' }} src={value.thumbnail} />;
   });
-  return <View class="flex-1 gap-3">
-    <Text class="text-lg font-semibold text-foreground">{name()}</Text>
-    <If when={!html()}>{actions()}{status()}{renderSource()}</If>
-      <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} identifyMount={id} onBack={() => { void back(); }} controllerReady={value => { htmlController = value; }}
+  const renderRaster = () => {
+    const value = content();
+    const width = sheetClose ? Math.max(1, windowSize().width - safeArea().left - safeArea().right - 32) : undefined;
+    return <NativeContentImage src={value?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active}
+      width={value?.width} height={value?.height} frameWidth={width} frameHeight={width && value?.width && value.height ? width * value.height / value.width : undefined}
+      renderImage={rasterRenderer()} retirementOwner={owner => { imageViewer = owner; }} />;
+  };
+  return <View class={sheetClose ? 'flex-1' : 'flex-1 gap-3'}>
+    {sheetClose ? null : <Text class="text-lg font-semibold text-foreground">{name()}</Text>}
+    <If when={!html()}>{sheetClose ? sheetHeader(actions()) : actions()}{status()}{renderSource()}</If>
+      <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} identifyMount={id} onBack={() => { void back(); }} controllerReady={value => { htmlController = value; }} renderInlineHeader={sheetClose ? sheetHeader : undefined}
          closePreview={async owner => {
            if (!webPreview) throw new Error('resource_web_scope_required');
           await webPreview.closeOwner(owner);
@@ -364,11 +435,10 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
           const config = Object.freeze({ owner: mount.owner, expectedHost, directory: file.directory, path: file.path, lease: original.lease, ...(key ? { presentationOwner: key } : {}) });
           return <ResourceHTMLView testID="resource-html-native" class="flex-1" config={config} onFailed={event => htmlController?.previewFailed(event.owner)} />;
         }} />
-    {content()?.kind === 'image' ? <NativeContentImage src={content()?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active}
-      width={content()?.width} height={content()?.height} renderImage={rasterRenderer()} retirementOwner={owner => { imageViewer = owner; }} /> : null}
+    {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4">{renderRaster()}</Scroll> : renderRaster() : null}
     {content()?.kind === 'svg' ? <View class="flex-1 gap-3"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /><If when={resourceCanPreview(content()!)}><Button testID="resource-svg-preview" class={action} disabled={busy()} onPress={() => void perform('preview')}><Text class="text-foreground">{t('mobile.files.html.fullscreenAria')}</Text></Button></If></View> : null}
     {content() && ['pdf', 'video', 'audio'].includes(content()!.kind) && resourceCanPreview(content()!) ? <Button testID="resource-media-preview" class={action} disabled={busy()} onPress={() => void perform('preview')}><Text class="text-foreground">{t('mobile.files.html.viewPreviewAria')}</Text></Button> : null}
-    {previewUnavailable() ? <Text testID="resource-preview-unavailable" class="text-muted-foreground">{t('mobile.files.error.readUnavailable')}</Text> : null}
+    {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}><Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text></View> : null}
   </View>;
 }
 

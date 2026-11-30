@@ -1,7 +1,7 @@
 import { effect, host, lifecycle, mount, signal, Text, View, Scroll } from 'nsh';
 import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
 import { NativeAppearanceSync, nativeAppearance } from '../../appearance';
-import { ResourceFilesPage, ResourcePreviewPage } from '../../resource-navigation';
+import { ResourceFilesPage, ResourcePreviewPage, SessionResourceSheet } from '../../resource-navigation';
 import { language } from '../../i18n';
 import { native } from '../../runtime';
 import { app, captureHostOperation, loadConnections } from '../../state';
@@ -14,6 +14,7 @@ const nav = createNavStack<Route>([{ kind: 'root' }]);
 const ready = signal(false), foreground = signal(false), error = signal(''), audit = signal('');
 
 function Fixture() {
+  const sheetPath = signal('');
   effect(() => {
     if (lifecycle() !== 'active') { foreground.set(false); return; }
     let alive = true;
@@ -32,14 +33,18 @@ function Fixture() {
         if (route.kind === 'files') return <ResourceFilesPage title="Synthetic resources" directory="/fixture" expectedHost={app.runtimeScope()} active={active()} onClose={() => nav.pop()} />;
         return <NavPage title="Synthetic resource UIKit QA" class="flex-1 bg-background"><Scroll class="flex-1" contentClass="p-4 gap-3">
           <Text class="text-foreground">syntheticOnly · memory transport · no real Host · AppRoutes not proved</Text>
-          <Each of={['index.html', 'note.md', 'plain.txt', 'art.svg']}>{name => <Button testID={`resource-page-open-${name().split('.')[0]}`} onPress={() => nav.push({ kind: 'file', path: '/fixture/' + name() })}><Text>{name()}</Text></Button>}</Each>
+          <Each of={['index.html', 'note.md', 'plain.txt', 'art.svg']}>{name => <View class="flex-row gap-3">
+            <Button testID={`resource-page-open-${name().split('.')[0]}`} onPress={() => nav.push({ kind: 'file', path: '/fixture/' + name() })}><Text>{name()}</Text></Button>
+            <Button testID={`resource-sheet-open-${name().split('.')[0]}`} onPress={() => sheetPath.set('/fixture/' + name())}><Text>Sheet</Text></Button>
+          </View>}</Each>
           <Button testID="resource-page-open-files" onPress={() => nav.push({ kind: 'files' })}><Text>Production resources browser</Text></Button>
           <Button testID="resource-page-watch-version" onPress={() => { void native('fixture.resourcePage.bumpStat').then(inspect).catch(cause => error.set(String(cause))); }}><Text>Advance synthetic stat version (same bytes)</Text></Button>
           <Button testID="resource-page-audit" onPress={inspect}><Text>Read bounded native audit</Text></Button>
           <Text testID="resource-page-audit-value" class="text-foreground">{audit()}</Text>
           <Text testID="resource-page-build" class="text-muted-foreground">{String(host.params.buildID)}</Text>
           <Text testID="resource-page-error" class="text-destructive">{error()}</Text>
-        </Scroll></NavPage>;
+        </Scroll><Each of={sheetPath() ? [sheetPath()] : []}>{path => <SessionResourceSheet directory="/fixture" path={path()} expectedHost={app.runtimeScope()}
+          active={active()} onClose={() => sheetPath.set('')} onOpen={path => sheetPath.set(path)} />}</Each></NavPage>;
       }}</NavStack>
     </If>
   </View>;

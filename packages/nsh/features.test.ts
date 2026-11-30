@@ -498,7 +498,7 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
   it('dirty native Back and Cancel preserve the draft until explicit discard', async () => {
     const f = featureFixture({ bot }); const root = f.element('bot'); await settle();
     expect(root.props.headerBackTitle).toBe(''); expect(root.props.popOnBack).toBe(true);
-    (f.find(root, node => node.props.testID === 'features-bot-name').props.onChange as (event: { value: string }) => void)({ value: 'Unsaved' });
+    (f.find(root, node => node.props.testID === 'features-bot-name').props.onChange as (value: string) => void)('Unsaved');
     (root.props.onBackPress as () => void)(); await settle(); expect(f.done()).toBe(0); expect(f.dialogs).toHaveLength(1);
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();
     expect(f.calls.find(call => call.method === 'PATCH')?.body).toMatchObject({ name: 'Unsaved' });

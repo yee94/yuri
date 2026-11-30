@@ -6,7 +6,6 @@ export type ConnectionEditorDescriptor = {
 };
 export type ConnectionEditorMutation = { id: string; version: string; label: string; url?: string };
 export type ConnectionEditorSnapshot = { connections: Connection[]; selected: string | null; runtimeInvalidated?: boolean };
-export type ConnectionEditorNavigation = { blocked: boolean; back: () => void };
 
 export function connectionEditorDirty(baseline: ConnectionEditorDescriptor | undefined, label: string, url?: string): boolean {
   return !!baseline && (label !== baseline.label || url !== undefined && url !== baseline.url);

@@ -4,7 +4,7 @@ import { t } from './i18n';
 import { Icon } from './Icon';
 import { text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { settingsObject, settingsRows } from './settings-protocol';
 import { SettingsGitHub } from './settings-github';
 import { SettingsGitCredentials } from './settings-git-credentials';
@@ -117,14 +117,13 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
   if (editing) return <NativeSheet testID="settings-git-editor" open={editorOpen()} detents={[.85, 1]} popupClass="bg-background"
     closeOnSwipe={canClose()} closeOnEscape={canClose()} closeOnBackdropPress={canClose()}
     onOpenChange={event => { if (!event.open) cancel(); }} onClose={props.onBack}>
-    <Scroll testID="settings-git-editor-scroll" class="flex-1" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
-      <SettingsActionHeader actions={<If when={state.ready() && !readOnly}><View class="flex-row items-center gap-2">
+    <SettingsEditorSheetHeader title={title()} closeTestID="settings-git-cancel" onClose={cancel} closeDisabled={!canClose()}
+      actions={<If when={state.ready() && !readOnly}><View class="flex-row items-center gap-1">
         <If when={!props.create}><Button testID="settings-git-delete" class="size-9 items-center justify-center" accessibilityLabel={t('settings.common.actions.delete')} disabled={editorDisabled()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button></If>
-        <Button testID="settings-git-save" class={settingsAction} disabled={state.busy()} onPress={() => { void save(); }}><Text class="text-foreground">{t(pending() ? 'settings.voice.volcengine.retry' : props.create ? 'settings.gitIdentities.editor.actions.create' : 'settings.gitIdentities.editor.actions.save')}</Text></Button>
-      </View></If>}>
-        <Text class="text-foreground">{title()}</Text>
-        <Text class="text-xs text-muted-foreground">{description()}</Text>
-      </SettingsActionHeader>
+        <SettingsConfirmButton testID="settings-git-save" icon={pending() ? 'refresh' : 'check'} label={t(pending() ? 'settings.voice.volcengine.retry' : props.create ? 'settings.gitIdentities.editor.actions.create' : 'settings.gitIdentities.editor.actions.save')} disabled={state.busy()} onPress={() => { void save(); }} />
+      </View></If>} />
+    <Scroll testID="settings-git-editor-scroll" class="flex-1" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
+      <Text class="text-xs text-muted-foreground">{description()}</Text>
       <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
       <If when={state.ready()}>
         <If when={readOnly} else={<GitIdentityFields draft={draft()} disabled={editorDisabled()} onChange={update} onSignCommits={next => update('signCommits', next)} />}>
@@ -134,9 +133,6 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
           </SettingsGroup>
         </If>
       </If>
-      <View class="flex-row justify-end"><Button testID="settings-git-cancel" class="min-h-9 justify-center" disabled={!canClose()} onPress={cancel}>
-        <Text class="text-foreground">{t(readOnly ? 'settings.gitIdentities.editor.actions.close' : 'settings.common.actions.cancel')}</Text>
-      </Button></View>
     </Scroll>
   </NativeSheet>;
   function openEditor(entry: SettingsRoute) {

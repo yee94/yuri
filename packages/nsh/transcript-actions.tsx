@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, lifecycle, platform, Share, signal, Storage, Text, View, type Signal } from 'nsh';
+import { cleanup, Clipboard, computed, effect, lifecycle, signal, Storage, Text, token, View, type Signal } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { record, type Attachment, type ChatTarget, type Message } from './model';
@@ -36,6 +36,14 @@ export type NativeMessageActionOptions = {
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
 
+export async function confirmNativeHistoryRevert() {
+  const result = await AlertDialog.show({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
+    { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
+    { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
+  ] });
+  return result.action === 'revert';
+}
+
 /** Keep mounted with the chat (not inside the hidden reverted tail) to retain redo. */
 export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; speech?: NativeSpeech }) {
   const binding = computed(() => {
@@ -44,12 +52,10 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   });
   const options = () => binding().options;
   const message = () => props.message();
-  const pending = signal(false), error = signal(''), copied = signal(false), canShare = signal(false);
+  const pending = signal(false), error = signal(''), copied = signal(false);
+  const footerColor = () => token('muted-foreground');
   let alive = true;
   cleanup(() => { alive = false; });
-  if (platform.os === 'ios' || platform.os === 'android') {
-    void Share.available().then(ok => { if (alive) canShare.set(ok); }, () => {});
-  }
   // Virtualization/revert may remove this row while the page-owned operation settles.
   const disabled = () => pending() || !binding().actions.current() || binding().actions.pending();
   effect(() => { binding(); pending.set(false); });
@@ -65,20 +71,15 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   async function confirmRevert() {
     const captured = binding();
     const selectedID = message().id;
-    const result = await AlertDialog.show({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
-      { id: 'revert', label: t('chat.revertPopover.revert'), role: 'destructive' },
-      { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
-    ] });
-    if (captured.scope.current() && message().id === selectedID && message().role === 'user' && result.action === 'revert') await perform(() => captured.actions.revert(true), captured);
+    if (await confirmNativeHistoryRevert() && captured.scope.current() && message().id === selectedID && message().role === 'user') await perform(() => captured.actions.revert(true), captured);
   }
   return <View class="gap-2">
     <View testID={`history-actions-${message().id}-${message().role}`} class={message().role === 'user' ? 'flex-row justify-end gap-2' : 'flex-row items-center gap-2'}>
       <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
       <If when={message().role !== 'user' && !!(message().text || message().error)}>
-        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} /></Button>
-        <If when={canShare()}><Button testID={`history-share-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('sessions.sidebar.session.menu.share')} disabled={disabled()} onPress={() => { void perform(async () => { await Share.show({ text: message().text || message().error }); }); }}><Icon name="share-2" size={16} /></Button></If>
+         <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={footerColor()} /></Button>
       </If>
-      <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} /></If>
+      <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
       <If when={options().target.kind === 'session'}>
         <If when={message().role === 'user'}>
           <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void confirmRevert(); }}><Icon name="arrow-go-back" size={16} /></Button>
@@ -87,7 +88,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
           <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform(captured => captured.actions.edit()); }}><Icon name="edit" size={16} /></Button>
         </If>
         <If when={!!options().onOpenChat}>
-          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform(captured => captured.actions.fork()); }}><Icon name="git-branch" size={16} /></Button>
+          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform(captured => captured.actions.fork()); }}><Icon name="git-branch" size={16} color={message().role === 'user' ? undefined : footerColor()} /></Button>
         </If>
       </If>
       <If when={message().role === 'user' && !!(message().text || message().error)}>
@@ -193,7 +194,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
     if (!current() || target.kind !== 'session' || chat.revert) return;
     void refresh().catch(failure => { if (current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); });
   });
-  function props(message: () => Message) {
+  function props(message: () => Message | undefined) {
     const lane = capture(), { current, request } = lane;
     const scope = { key: `${input.key}:${lane.generation}`, current, busy: () => chat.busy() || chat.sending(), message };
     let acquired = false;

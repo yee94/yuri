@@ -109,7 +109,7 @@ function fixture(kind: 'git' | 'providers') {
     if (!value || typeof value !== 'object' || !('props' in value)) return [];
     if (value.type === 'If' && !value.props.when) return nodes(value.props.else);
     if (value.type === 'Each') return value.props.of.flatMap((item: unknown, index: number) => nodes(value.children[0](() => item, () => index)));
-    if (typeof value.type === 'function') return nodes(value.type(value.props));
+    if (typeof value.type === 'function') return nodes(value.type(Object.create(value.props, { children: { value: value.children } })));
     return [value, ...nodes(value.props.actions), ...value.children.flatMap(nodes)];
   }
   const find = (tree: Node, id: string) => { const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing production control ' + id); return node; };

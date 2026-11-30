@@ -8,10 +8,10 @@ export type ChangesSnapshot = {
   files: Array<{ path: string; index: string; working_dir: string }>;
   diffStats?: Record<string, { insertions: number; deletions: number }>;
 };
-export type HistoricalChange = { path: string; patch?: string; before?: string; after?: string; isBinary?: boolean; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
+export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type ChangesSource =
   | { kind: 'workspace'; directory: string; path?: string; staged?: boolean; targetLine?: number }
-  | { kind: 'turn'; directory: string; sessionID: string; messageID: string; files: HistoricalChange[]; path?: string; targetLine?: number; revision?: string | number; loadFile?: (path: string) => Promise<HistoricalChange> };
+  | { kind: 'turn'; directory: string; sessionID: string; messageID: string; files: HistoricalChange[]; path?: string; targetLine?: number; revision?: string | number; loadFile?: (path: string) => Promise<HistoricalChange | undefined> };
 export type ChangesRead = (path: string) => Promise<unknown>;
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
 let authorityRevision = 0;
@@ -149,7 +149,9 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
       } else {
         const file = source.files.find(file => file.path === path);
         if (!file) throw new Error('Historical file unavailable');
-        const body = historicalBody(file) ?? historicalBody(source.loadFile ? await source.loadFile(path) : await historicalFile(source, path, read, () => current() && serial === diffSerial));
+        const available = historicalBody(file);
+        const loaded = available ?? await source.loadFile?.(path);
+        const body = historicalBody(loaded ?? await historicalFile(source, file.repoRelativePath ?? path, read, () => current() && serial === diffSerial).then(diff => ({ ...diff, path })));
         if (!body || body.path !== path) throw new Error('Historical diff body unavailable');
         diff = body;
       }

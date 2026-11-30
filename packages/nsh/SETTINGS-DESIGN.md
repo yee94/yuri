@@ -5,16 +5,17 @@
 | 移动 Web 对照 | NSH 调用基线（100% density） |
 | --- | --- |
 | `MobileSettingsTab` → `SettingsView`：滚动层横向 gutter 18、正文顶部 12、尾部 dock 高度 + 24 | `contentStyle={settingsPageContent()}`，正文只加一次 gutter；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
-| `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | NSH 继续由已有的 `NavPage` / 集合导航持有标题、系统返回和 safe area；页面不再绘制本地标题。本次未改造原生导航外观 |
+| `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | `NavPage` 持有标题、系统返回和安全区。整页编辑把圆形确认按钮放进 `headerRight`，滚动正文从第一个字段开始 |
 | `settings.css`：组间 20、标题与卡片 8、标题及外部说明横向 inset 8；卡片半径 16、1pt 淡边框、无阴影 | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions` |
 | 行最小 52、横向 14、纵向 11；宽度可增高、单条 1pt 分隔线；紧凑列间距 10 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`）。只有 52 的最小高度随 `sqrt(padding / 100)` 改变，保留 36pt 下限 |
 | 移动字段/值 13/22，说明 12/16，组标题 12/16（纯拉丁 13/16），常规字重 | `SettingsRow`/`SettingsValue` 使用统一样式；13pt UI 字号随现有 Host 字号百分比，12pt 和行高是 Web 固定值 |
 | 右侧内容宽度上限 60%、320pt；紧凑控件 36pt、圆角 10、横向 8；静止透明，聚焦用交互填充 | 行内列以 NSH 行内容区计算 60% 并另限 320pt；用 `SettingsTextInput` / `SettingsSelect` / `SettingsValue numeric`。短输入使用 Web 的 160pt 默认宽度并允许收缩；堆叠输入可用 `fullWidth`，不用本地定宽 |
 | Boolean 为同宽 Off／On，各最小 44×36，轨道 padding 3、gap 2；显示当前值且重选无操作 | `SettingsToggleRow` 负责左侧行操作。iOS 用同名 AX 容器内两个独立的 radio 触控区域；其他平台用原生 RadioGroup，在支持的桌面和 Web 平台保留方向键与单一 Tab 入口。单独 `SettingsSwitch` 可用于分组 actions |
 
+Android 在上述共用几何内将组间距设为 18dp、行内纵向留白设为 10dp，行最小高度以 `52 × sqrt(padding / 100) × 0.9` 计算并保留 36dp 下限。
+
 ```tsx
 <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
-  <SettingsActionHeader actions={saveButton} />
   <SettingsGroup label={title} description={longHelp}>
     <SettingsTarget id={existingTarget} target={target} onReveal={navigation.reveal}>
       <SettingsToggleRow label={toggleLabel} checked={enabled()} disabled={busy()} onChange={setEnabled} />
@@ -29,7 +30,10 @@
 </Scroll>
 ```
 
-- 页面保存放 Scroll 中第一条 `SettingsActionHeader`，会随正文滚动；独立字段组的保存放 `SettingsGroup.actions`。仅已有移动导航 action portal 的页面继续用其原入口，避免重复按钮或转移保存作用域。
+- 整页保存使用 `SettingsConfirmButton` 和原生导航栏的 `headerRight`。编辑者可通过 `SettingsPageActions` 把原有提交回调接入宿主的标题栏。独立字段组仍通过 `SettingsGroup.actions` 提交，搜索锚点随原字段保留。
+- iOS 26 的导航栏确认按钮将内容宽度设为 36pt，由 UIKit 绘制 44pt 圆形玻璃底。半浮层和旧系统沿用 40pt 自绘圆形按钮。
+- 半浮层编辑使用 `NativeSheet` 与 `SettingsEditorSheetHeader`，标题栏左侧关闭，右侧使用同一个圆形确认按钮，正文使用相同的分组、字段和输入控件。关闭保护、校验和写入回读由原编辑者负责。
+- 设置页和半浮层在固定视口内叠放加载菊花，菊花不占正文空间、不拦截触摸。目录或状态随页面打开读取，支持下拉的页面也可通过手势重新读取。项目切换和技能附属文件读取失败时可在原浮层重试，技能文件读完才允许保存。
 - 独立字段用 `SettingsField`，字段名只显示一次；短辅助信息留在行内，长说明用 `descriptionPlacement="outside"`。复杂编辑器用 `layout="stacked"`；无行内标签、需要贴卡边的独立编辑器用 `layout="flush"`。`footer` 跨列，邻接操作放同一控件列。
 - `SettingsTarget`、本地／Host 权限、ready/busy、原请求、提交、回读和重试沿用页面 owner；不要将初始未知值当作 Off。保持控制自身的 AX 名称及测试 ID。`SettingsGroup title`、`SettingsInput`、`SettingsChoice`、`SettingsToggle` 为迁移前的兼容入口，新页面统一采用 `label` 与上述行控件。
 

@@ -104,7 +104,7 @@ describe('Bot creation Web defaults', () => {
     } });
     const root = f.element('bot');
     await settle();
-    (f.find(root, node => node.props.testID === 'features-bot-name').props.onChange as (value: { value: string }) => void)({ value: 'My bot' });
+    (f.find(root, node => node.props.testID === 'features-bot-name').props.onChange as (value: string) => void)('My bot');
     finish({ schemaVersion: 1, defaultModel: 'provider/model' }); await settle();
     (root.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();
     expect(f.calls.find(call => call.method === 'POST')?.body).toMatchObject({ name: 'My bot' });

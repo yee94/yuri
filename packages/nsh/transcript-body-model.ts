@@ -50,7 +50,7 @@ export function nativeRowTurns(rows: readonly NativeBodyRow[]): TurnRecord[] {
   return [...new Set(rows.flatMap(row => row.turn ? [row.turn] : []))];
 }
 /** Never fabricate a merged Message id. Header and actions retain real source records. */
-export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = [], assistantID?: string): NativeBodyRow[] {
+export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = [], assistantID?: string, changes?: { sessionDirectory: string; workspaceDirectories: readonly string[]; retainSettledChanges?: boolean }): NativeBodyRow[] {
   const rows: NativeBodyRow[] = [];
   if (assistantID) {
     const previous = new Map(previousRows.map(row => [row.key, row]));
@@ -71,10 +71,12 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
     });
     return result.length === previousRows.length && result.every((row, index) => row === previousRows[index]) ? previousRows : result;
   }
-  const projection = projectTurnRecords(messages.map(nativeMessageEntry), { showTextJustificationActivity: true,
-    previousProjection: previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined });
+  const entries = messages.map(nativeMessageEntry);
+  const previousProjection = previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined;
+  const projection = projectTurnRecords(entries, { showTextJustificationActivity: true, showTurnChangedFiles: !!changes,
+    sessionDirectory: changes?.sessionDirectory, workspaceDirectories: changes?.workspaceDirectories, previousProjection });
   const sourceByID = new Map(messages.map(message => [message.id, message]));
-  const timeline = splitTimelineRenderEntries({ messages: messages.map(nativeMessageEntry), turns: projection.turns,
+  const timeline = splitTimelineRenderEntries({ messages: entries, turns: projection.turns,
     ungroupedMessageIds: projection.ungroupedMessageIds ?? new Set(), streamingTurns: [], lastTurnId: projection.turns.at(-1)?.turnId ?? null });
   for (const item of [...timeline.history, ...timeline.tail]) {
     if (item.kind === 'ungrouped') {
@@ -82,7 +84,14 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
       rows.push({ key: message.id, head: message, tail: message, messages: [message], isLastTurn: false });
       continue;
     }
-    const turn = item.turn;
+    const projected = item.turn;
+    const prior = changes?.retainSettledChanges && !projected.diffStats?.hasDiffs && !projected.turnIdleOutcome
+      ? previousProjection?.indexes.turnById.get(projected.turnId) : undefined;
+    // An idle marker on a newly loaded older page can disable the legacy diff
+    // fallback globally. Keep the settled diff for the exact same turn content.
+    const turn = prior?.turnDiffFromMessageId && !prior.turnIdleOutcome && prior.messages === projected.messages
+      && prior.completionDisposition === projected.completionDisposition && projected.completionDisposition === 'normal'
+      ? prior : projected;
     for (const entry of turn.messages) {
       const message = sourceByID.get(entry.messageId)!;
       if (entry.message.info.nativeType === 'synthetic' && !isRestartNotice(entry.message.info) && normalizeUserDisplayParts(entry.message.parts).length === 0) continue;

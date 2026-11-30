@@ -22,10 +22,12 @@ export function workingAvatarModelSvg(model: Model, viewBox: string, fit: string
   return `${start}<defs><clipPath id="native-avatar-body"><path d="${body}"/></clipPath></defs><g transform="${fit}"><path d="${body}" fill="${model.inkPaint}" fill-rule="evenodd"/><path d="${eyes}" fill="${model.spotPaint}" clip-path="url(#native-avatar-body)"/></g></svg>`;
 }
 
-export function createNativeAssistantFrames(seed: string) {
+export function createNativeAssistantFrames(seed: string, motion: 'working' | 'idle' = 'working') {
   const recipe = resolveAssistantAvatar(seed), board = assistantAvatarArtboard(recipe);
   // Working always uses compact mode, including 64px pinned faces, exactly as Web.
-  const player = createAssistantAvatarPlayer(recipe, seed, 'working', true);
+  const player = createAssistantAvatarPlayer(recipe, seed, motion, true, { resting: motion === 'idle' });
+  let elapsed = 0, nextBlink = 0.4, blinks = 0;
+  if (motion === 'idle') player.setResting(false);
   const serialize = (sample: Sample) => {
     const bounds = sample.bounds;
     const extent = Math.max(Math.abs(bounds.x0 - board.cx), Math.abs(bounds.x1 - board.cx), Math.abs(bounds.y0 - board.cy), Math.abs(bounds.y1 - board.cy));
@@ -36,7 +38,13 @@ export function createNativeAssistantFrames(seed: string) {
   };
   let still: string | undefined;
   return {
-    sample: (dt: number) => serialize(player.advance(dt)),
+    sample(dt: number) {
+      if (motion === 'idle' && blinks < 2) {
+        elapsed += dt;
+        if (elapsed >= nextBlink) { player.blink(); nextBlink += 0.55; blinks++; }
+      }
+      return serialize(player.advance(dt));
+    },
     setResting: player.setResting,
     settled: () => player.isSettled,
     still: () => still ??= 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(seed)),

@@ -6,7 +6,7 @@ import type { SettingsCallbacks } from './settings';
 import { SettingsBasics } from './settings-basics';
 import { SettingsIntegration } from './settings-integration';
 import { SettingsProviders } from './settings-providers';
-import { SettingsChoice, SettingsGroup, SettingsInput, settingsAction, settingsPageLifetime, type SettingsHostOperation } from './settings-controls';
+import { createSettingsHeader, SettingsConfirmButton, SettingsChoice, SettingsGroup, SettingsInput, settingsAction, settingsPageLifetime, type SettingsHostOperation } from './settings-controls';
 import { createSetupTourDoubao, setupTourASRResources } from './setup-tour-voice';
 import type { SetupTourDetail } from './setup-tour';
 import type { SettingsVoiceConfirmationState } from './settings-voice-confirm';
@@ -20,15 +20,16 @@ export function NativeSetupTourDetailPage(props: SettingsCallbacks & {
 }) {
   if (props.detail.kind === 'voice' && props.detail.section === 'doubao') return <NativeSetupTourDoubaoPage {...props} />;
   const detail = props.detail;
+  const header = createSettingsHeader();
   const title = () => detail.kind === 'provider' ? t('tour.models') : t(detail.section === 'asr' ? 'tour.configureInput' : 'tour.configureReadAloud');
-  return <NavPage title={title()} headerBackTitle="" class="flex-1 bg-background">
+  return <NavPage title={title()} headerBackTitle="" class="flex-1 bg-background" headerRight={header.render()}>
     <If when={detail.kind === 'provider' && !!detail.providerID}>
       <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10"><SettingsIntegration integrationID={detail.kind === 'provider' ? detail.providerID || '' : ''} directory={props.directory} disabled={!props.active} />
         <Button class={settingsAction} disabled={!props.active} onPress={() => props.onOpen({ page: 'providers', directory: props.directory })}><Text class="text-foreground">{t('settings.page.providers.title')}</Text></Button>
       </Scroll>
     </If>
     <If when={detail.kind === 'provider' && !detail.providerID}><SettingsProviders {...props} page="providers" active={props.active} /></If>
-    <If when={detail.kind === 'voice'}><SettingsBasics {...props} page="voice" target={detail.kind === 'voice' && detail.section === 'asr' ? 'voice.sttProvider' : 'voice.voiceProvider'} active={props.active} /></If>
+    <If when={detail.kind === 'voice'}><SettingsBasics {...props} registerHeader={header.register} page="voice" target={detail.kind === 'voice' && detail.section === 'asr' ? 'voice.sttProvider' : 'voice.voiceProvider'} active={props.active} /></If>
   </NavPage>;
 }
 
@@ -80,7 +81,8 @@ export function NativeSetupTourDoubaoPage(props: Pick<SettingsCallbacks, 'onBack
     if (disabled()) return;
     await life.perform(async () => { if (!(await openUrl('https://console.volcengine.com/speech/new')).opened) throw new Error(t('tour.operationFailed')); });
   }
-  return <NavPage testID="setup-tour-doubao-page" title={t('tour.configureVoice')} headerBackTitle="" popOnBack={false} onBackPress={() => { void back(); }} class="flex-1 bg-background">
+  return <NavPage testID="setup-tour-doubao-page" title={t('tour.configureVoice')} headerBackTitle="" popOnBack={false} onBackPress={() => { void back(); }} class="flex-1 bg-background"
+    headerRight={<SettingsConfirmButton inNavigationBar testID="setup-tour-voice-save" label={t('settings.common.actions.saveChanges')} disabled={disabled()} onPress={() => { void save(); }} />}>
     <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10">
       <If when={!!life.error()}><Text class="text-sm text-destructive">{life.error()}</Text><Button class={settingsAction} disabled={life.busy() || !active()} onPress={() => { if (ready()) void save(); else void life.perform(() => voice.load()); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
       <If when={ready()}><SettingsGroup title={t('settings.voice.volcengine.name')}>
@@ -102,7 +104,6 @@ export function NativeSetupTourDoubaoPage(props: Pick<SettingsCallbacks, 'onBack
     </Scroll>
     <View class="flex-row flex-wrap gap-2 p-4" style={{ glassEffect: 'regular' }}>
       <Button class={settingsAction} disabled={disabled()} onPress={() => { void back(); }}><Text class="text-foreground">{t('tour.later')}</Text></Button>
-      <Button testID="setup-tour-voice-save" class={settingsAction} disabled={disabled()} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.common.actions.saveChanges')}</Text></Button>
     </View>
   </NavPage>;
 }

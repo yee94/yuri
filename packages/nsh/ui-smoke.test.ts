@@ -22,6 +22,36 @@ function runWithHost(host: string, steps: string[]) {
   }
 }
 
+test('settled turn Changes retries, expands, opens historical diff and confirms undo', () => {
+  runWithHost('tests/turn-changes-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:turn-changes-retry");',
+    'await app.press("id:turn-changes-retry");',
+    'await app.waitFor("text:Edited 4 files");',
+    'await app.waitUntil(() => app.enabled("id:turn-changes-open"));',
+    'expect(app.shows("id:turn-change-file-src/gamma.ts")).toBe(false);',
+    'await app.press("id:turn-changes-expand");',
+    'await app.press("id:turn-change-file-src/gamma.ts");',
+    'await app.waitFor("text:HISTORICAL_CHANGE");',
+    'await app.press("id:changes-close");',
+    'await app.waitUntil(() => !app.shows("id:native-changes-sheet"));',
+    'await app.press("id:turn-changes-open");',
+    'await app.waitFor("id:native-changes-sheet");',
+    'await app.press("id:changes-history-file-src/alpha.ts");',
+    'await app.waitFor("text:HISTORICAL_CHANGE");',
+    'await app.press("id:changes-close");',
+    'await app.waitUntil(() => !app.shows("id:native-changes-sheet"));',
+    'app.onDialog(() => "Cancel");',
+    'await app.press("id:turn-changes-undo");',
+    'expect(app.shows("id:turn-changes-turn-opener")).toBe(true);',
+    'app.onDialog(() => "Revert");',
+    'await app.press("id:turn-changes-undo");',
+    'await app.waitFor("id:history-revert-indicator");',
+    'expect(app.shows("id:turn-changes-turn-opener")).toBe(false);',
+  ]);
+}, 60_000);
+
 test('detached work drives the project spinner, tool shimmer and grouped chat sheet from live status', () => {
   runWithHost('tests/background-work-host.js', [
     'await app.waitFor("id:projects-indicator-ses_1-running");',

@@ -79,7 +79,7 @@ export function createHost(player) {
     else if (path === '/api/form?location%5Bdirectory%5D=%2Frepo' || path === '/api/permission/request?location%5Bdirectory%5D=%2Frepo') body = { data: [] };
     else if (path === '/api/yuri/session-index') {
       if (failSettleRead) { failSettleRead = false; return { status: 503, body: { error: 'fixture settle read-back failure' } }; }
-      body = { available: true, supportsTaskSettle: true, pinnedSessionIds: [], directories: [{ directory: '/repo',
+      body = { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo',
         sessions: sessions.map(row => row.id === 'fixture_extra_3' || (row.id === 'fixture_extra_1' && settledTask)
            ? { ...row, time: { ...row.time, settled: 200 } } : row), hasMore: false },
          { directory: linkedDirectory, sessions: [linked], hasMore: true }] };

@@ -1,4 +1,4 @@
-import { cleanup, effect, host, lifecycle, Scroll, signal, Text, token, untracked, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, effect, host, lifecycle, Scroll, signal, Text, token, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { Icon } from './Icon';
@@ -9,7 +9,7 @@ import { native } from './runtime';
 import { app, captureHostOperation, epoch, loadConnections, switchConnection } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import {
-  SettingsActionHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow,
+  SettingsConfirmButton, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow,
   settingsAction, settingsOperationLifetime, settingsPageContent, type SettingsHostOperation, type SettingsOperation,
 } from './settings-controls';
 import { settingsObject } from './settings-protocol';
@@ -316,14 +316,12 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     if (operation.current()) await loadConnections();
   });
   const connectionAction = 'size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
-  return <Scroll testID="settings-basics-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
+  return <View class="flex-1"><Scroll testID="settings-basics-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
     <If when={state.ready() && pageFields.length > 0}>
-      <SettingsActionHeader testID="settings-basics-actions" actions={
-        <Button testID={behaviorReadback() ? 'settings-behavior-retry' : 'settings-basics-save'} class={settingsAction}
-          disabled={state.busy()} onPress={() => { void save(); }}>
-          <Text class="text-foreground">{t(behaviorReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}</Text>
-        </Button>
-      } />
+      <SettingsPageActions register={props.registerHeader}>
+        <SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID={behaviorReadback() ? 'settings-behavior-retry' : 'settings-basics-save'} icon={behaviorReadback() ? 'refresh' : 'check'}
+          disabled={state.busy()} onPress={() => { void save(); }} label={t(behaviorReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')} />
+      </SettingsPageActions>
     </If>
     <If when={!!state.error() || !!state.notice()}>
       <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
@@ -332,7 +330,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     <If when={props.page === 'sessions'}><SettingsSessions operation={state.operation} active={pageActive} target={props.target} onReveal={reveal} /></If>
     <If when={props.page === 'sessions' && !!props.retention}><SettingsSessionRetentionSection controller={props.retention!} active={props.active === true} target={props.target} onReveal={reveal} /></If>
     <If when={props.page === 'instances'}>
-      <SettingsGroup label={t('mobile.connect.saved.title')}>
+      <SettingsGroup>
         <If when={state.ready() && !app.connections().length}><SettingsRow description={t('mobile.connect.saved.empty')} /></If>
         <Each of={app.connections()} key={connection => connection.id}>{(connection, index) => {
           const status = () => t(app.connection()?.id === connection().id ? 'mobile.instances.status.connected' : 'mobile.instances.status.saved');
@@ -340,10 +338,8 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
             separated={index() > 0} labelDisabled={state.busy()} accessibilityLabel={t('desktopHostSwitcher.actions.switchToAria', { instance: connection().label })}
             onLabelPress={() => { const { id } = connection(); void state.perform(async () => { await switchConnection(id); props.onBack(); }); }}>
             <If when={!!props.onEditConnection}>
-              <Button testID={`connection-rename-${connection().id}`} class={connectionAction} disabled={state.busy()}
-                accessibilityLabel={t('mobile.connect.history.rename')} onPress={() => props.onEditConnection?.(connection().id, 'rename')}><Icon name="pencil" size={16} /></Button>
               <Button testID={`connection-edit-${connection().id}`} class={connectionAction} disabled={state.busy()}
-                accessibilityLabel={t('mobile.instances.edit')} onPress={() => props.onEditConnection?.(connection().id, 'edit')}><Icon name="edit" size={16} /></Button>
+                accessibilityLabel={t('mobile.instances.edit')} onPress={() => props.onEditConnection?.(connection().id)}><Icon name="edit" size={16} /></Button>
             </If>
             <Button testID={`connection-delete-${connection().id}`} class={connectionAction} disabled={state.busy()}
               accessibilityLabel={t('mobile.instances.deleteAria', { label: connection().label })}
@@ -404,5 +400,5 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
       }}</Each>
     </If>
     <If when={!supported}><SettingsField label={t('settings.view.unavailable.title')} description={t('settings.view.unavailable.description')} descriptionPlacement="outside" /></If>
-  </Scroll>;
+  </Scroll><If when={state.busy() && !state.ready()}><SettingsSheetLoading /></If></View>;
 }

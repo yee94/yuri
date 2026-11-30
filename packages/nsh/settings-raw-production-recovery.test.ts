@@ -122,7 +122,7 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
   return { calls, scope, generation, connection, foreground, ready, active, openUrl, rawRequest, answer, native,
     setAppendWait: (next: Promise<unknown>) => { appendWait = next; },
     setResponse: (next: typeof response) => { response = next; },
-    press(id: string) { const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing action ' + id); (node.props.onPress as () => void)(); },
+    press(id: string) { const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing action ' + id); ((node.props.onPress ?? node.props.onScrollDragEnd) as (event: { offset: { y: number } }) => void)({ offset: { y: -75 } }); },
     change(id: string, value: boolean) { const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing control ' + id); (node.props.onChange as (value: boolean) => void)(value); },
     state: () => sources.map(source => source()).find(value => value && typeof value === 'object' && (page === 'github' ? 'needsReadback' in value : page === 'git-credentials' ? 'credentials' in value : 'hostUpdate' in value)),
     suspend() { foreground.set(false); ready.set(false); generation.set(generation() + 1); scope.set(null); },
@@ -140,7 +140,7 @@ for (const page of ['github', 'git-credentials', 'about'] as const) {
     const reads = f.calls.length;
     f.connection.set({ id: 'synthetic-B', url: 'https://other.invalid', authorizationID: 'synthetic-B-auth' }); await flush();
     f.connection.set({ id: 'synthetic-A', url: 'https://synthetic.invalid', authorizationID: 'synthetic-auth' }); f.generation.set(f.generation() + 1); await flush();
-    f.press(page === 'github' ? 'github-refresh' : page === 'git-credentials' ? 'git-credentials-refresh' : 'about-refresh'); await flush();
+    f.press(page === 'github' ? 'github-refresh' : page === 'git-credentials' ? 'git-credentials-refresh' : 'about-scroll'); await flush();
     expect(f.calls).toHaveLength(reads); f.dispose();
   });
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureIssuedStream, issuedStream, resetIssuedStreams } from './tests/session-stream-fixture';
+import { createNativeHistoryScroll } from './history-scroll';
 
 const h = vi.hoisted(() => ({ call: vi.fn(), authorizationID: undefined as string | undefined, historyWrites: 0, storage: new Map<string, string>(), cleanups: [] as Array<() => void>, disposers: [] as Array<() => void>, listeners: new Map<string, Set<(value: unknown) => void>>() }));
 vi.mock('nsh', () => ({
@@ -33,7 +34,86 @@ beforeEach(() => {
   });
 });
 afterEach(() => { h.disposers.forEach(stop => stop()); h.cleanups.forEach(stop => stop()); vi.useRealTimers(); });
-async function open() { const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await flush(); return { state, chat }; }
+async function open(loadLatestUser = false, beforeOlderHistoryCommit?: () => Promise<void> | undefined) { const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target, { loadLatestUser, beforeOlderHistoryCommit }); await flush(); return { state, chat }; }
+
+it('opens a split turn by paging serially until the first authored user message, even across a cursor-only page', async () => {
+  const assistantPage = (start: number, next: string) => ({ data: rows(start).reverse().map(row => ({ ...row, type: 'assistant' })), cursor: { next } });
+  read = url => {
+    switch (url.searchParams.get('cursor')) {
+      case null: return assistantPage(60, token);
+      case token: return { data: rows(40).map(row => ({ ...row, type: 'system' })), cursor: { next: 'assistant-only' } };
+      case 'assistant-only': return assistantPage(20, 'user-page');
+      case 'user-page': return { data: [...assistantPage(1, '').data.slice(0, 19), rows(0)[0]], cursor: { next: 'unneeded' } };
+      default: throw new Error('Unexpected page after authored message');
+    }
+  };
+  const { chat } = await open(true);
+  await flush();
+  expect(requests().map(url => url.searchParams.get('cursor'))).toEqual([null, token, 'assistant-only', 'user-page']);
+  expect(chat.visibleMessages().find(row => row.role === 'user')?.id).toBe('row-0');
+  expect(chat.more()).toBe(true);
+});
+
+it('keeps reporting an incomplete initial turn across slow metadata and shell-only history', async () => {
+  const metadata = deferred<unknown>(), older = deferred<unknown>();
+  const original = h.call.getMockImplementation()!;
+  h.call.mockImplementation((name, input) => name === 'runtime.request' && input.path === '/api/session/active'
+    ? metadata.promise : original(name, input));
+  read = url => {
+    const cursor = url.searchParams.get('cursor');
+    if (!cursor) return { data: rows(40).map(row => ({ ...row, type: 'assistant' })), cursor: { next: token } };
+    if (cursor === token) return { data: rows(20).map(row => ({ ...row, type: 'shell' })), cursor: { next: 'authored' } };
+    return older.promise;
+  };
+  const { chat } = await open(true);
+  expect(chat.messages()).toHaveLength(20);
+  expect(chat.initialHistoryPending()).toBe(true);
+  metadata.resolve({ status: 200, body: {} }); await flush();
+  expect(requests().at(-1)?.searchParams.get('cursor')).toBe('authored');
+  expect(chat.initialHistoryPending()).toBe(true);
+  older.resolve(page(0, null)); await flush();
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.messages().find(row => row.projectionInfo?.nativeType === 'user')?.id).toBe('row-0');
+});
+
+it('keeps the displayed history and loading state until the finger-driven scroll rests', async () => {
+  const older = deferred<unknown>();
+  read = url => url.searchParams.has('cursor') ? older.promise : page(20);
+  const { chat } = await open(false, () => scroll.waitForRest());
+  const scroll = createNativeHistoryScroll({ current: () => true, loading: chat.olderLoading, more: chat.more, error: chat.historyError, loadOlder: chat.loadOlder, loadLatest: async () => {} });
+  const initial = chat.messages();
+  scroll.onScrollDragStart({ offset: { x: 0, y: 600 } });
+  scroll.onScroll({ offset: { x: 0, y: 500 }, size: { width: 400, height: 600 }, contentSize: { width: 400, height: 2400 } });
+  older.resolve(page(0, null)); await flush();
+  expect(chat.olderLoading()).toBe(true);
+  expect(chat.messages()).toBe(initial);
+  expect(chat.more()).toBe(true);
+  scroll.onScrollEnd(); await flush();
+  expect(chat.olderLoading()).toBe(false);
+  expect(chat.messages()).toHaveLength(40);
+  expect(chat.more()).toBe(false);
+});
+
+it('retains the split turn on a failed auto-page and resumes from its cursor after a manual retry', async () => {
+  const latest = { data: rows(40).map(row => ({ ...row, type: 'assistant' })).reverse(), cursor: { next: token } };
+  let fails = true;
+  read = url => {
+    const cursor = url.searchParams.get('cursor');
+    if (cursor === token && fails) throw new Error('Fixture page unavailable');
+    if (cursor === token) return { data: rows(20).map(row => ({ ...row, type: 'synthetic' })), cursor: { next: 'user-page' } };
+    return cursor === 'user-page' ? page(0, null) : latest;
+  };
+  const { chat } = await open(true);
+  expect(chat.visibleMessages()).toHaveLength(20);
+  expect(chat.historyError()).toContain('Fixture page unavailable');
+  await chat.load(false, ['messages']);
+  expect(requests().filter(url => url.searchParams.has('cursor'))).toHaveLength(1);
+  fails = false;
+  await chat.loadOlder(); await flush();
+  expect(requests().filter(url => url.searchParams.has('cursor')).map(url => url.searchParams.get('cursor'))).toEqual([token, token, 'user-page']);
+  expect(chat.historyError()).toBe('');
+  expect(chat.more()).toBe(false);
+});
 
 it('does not swallow an older request made during the tail flight; deduplicates the waiting older callers', async () => {
   const { chat } = await open(); const gate = deferred<unknown>();

@@ -118,7 +118,6 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         fonts.invalidate();
         try {
             view.setThemeOverrides(null);
-            view.setFontScale(0f);
         } catch (RuntimeException error) {
             view.send("appearance.error", Map.of("message", "原生外观重置失败"));
         }
@@ -139,7 +138,6 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         contract = decoded;
         NativeFontOwner.Projection projection = fonts.select(hostID, revision, decoded.fonts, false);
         renderFonts(projection);
-        view.setFontScale(1f); // Host percentages apply to semantic sizes, not twice via system font scale.
         Map<String, Object> value = projection.value();
         value.put("fontRevision", revision);
         value.put("systemColorScheme", systemColorScheme());

@@ -6,11 +6,12 @@ import path from 'node:path';
 import { expect, test } from 'vitest';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-function run(steps: string[], failFirst = false, deferWrite = false, closedOnly = false) {
+function run(steps: string[], failFirst = false, deferWrite = false, closedOnly = false, modelMode?: 'warm' | 'cold') {
   const temporary = mkdtempSync(path.join(tmpdir(), 'nsh-composer-selection-'));
   const fixture = path.join(temporary, 'host.js');
   writeFileSync(fixture, `export function createHost() {
     let agent = 'build', writes = 0, catalogReads = 0, release;
+    let model = { providerID: 'fixture', id: 'model' };
     return { call(name, input) {
       if (name === 'connection.list') return { connections: [{ id: 'fixture-host', label: 'Fixture', url: 'https://host.example', lastUsedAt: 0 }], selected: 'fixture-host', runtimeScope: { hostID: 'fixture-host', lease: 'fixture-lease' } };
       if (name !== 'runtime.request') throw new Error('Unexpected bridge request ' + name);
@@ -19,7 +20,10 @@ function run(steps: string[], failFirst = false, deferWrite = false, closedOnly 
       if (pathname === '/fixture/release') { if (release) { release(); release = null; } return { status: 200, body: {} }; }
       if (pathname === '/api/config/catalog/providers') {
         if (${closedOnly} && ++catalogReads > 1) throw new Error('Closed picker enumerated catalog again');
-        return { status: 200, body: { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: Object.fromEntries([['model', { id: 'model', name: 'Fixture model' }], ...Array.from({ length: 300 }, (_, index) => ['extra-' + index, { id: 'extra-' + index, name: 'Extra model ' + index }])]) }] } };
+        const result = { status: 200, body: { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: Object.fromEntries([['model', { id: 'model', name: 'Fixture model' }], ...Array.from({ length: 300 }, (_, index) => ['extra-' + index, { id: 'extra-' + index, name: 'Extra model ' + index }])]) }] } };
+        if (${modelMode === 'warm'} && ++catalogReads > 1) return new Promise(() => {});
+        if (${modelMode === 'cold'}) return new Promise(resolve => { release = () => resolve(result); });
+        return result;
       }
       if (pathname === '/api/agent') return { status: 200, body: [{ name: 'build', mode: 'primary', description: 'Default agent with full tool access.' }, { name: 'hidden', mode: 'primary', hidden: true }, { name: 'child', mode: 'subagent' }, { name: 'plan', mode: 'primary', description: 'Read-only exploration before implementation.' }] };
       if (pathname === '/api/config/settings') return { status: 200, body: {} };
@@ -30,7 +34,14 @@ function run(steps: string[], failFirst = false, deferWrite = false, closedOnly 
         if (${deferWrite}) return new Promise(resolve => { release = () => { agent = input.body.agent; resolve({ status: 200, body: {} }); }; });
         agent = input.body.agent; return { status: 200, body: {} };
       }
-      if (pathname === '/api/session/selection-session') return { status: 200, body: { id: 'selection-session', agent, model: { providerID: 'fixture', id: 'model' } } };
+      if (pathname === '/api/session/selection-session/model') return new Promise(resolve => {
+        release = () => {
+          if (${failFirst}) { resolve({ status: 503, body: {} }); return; }
+          model = input.body.model;
+          resolve({ status: 200, body: {} });
+        };
+      });
+      if (pathname === '/api/session/selection-session') return { status: 200, body: { id: 'selection-session', agent, model } };
       throw new Error('Unexpected composer selection wire ' + pathname);
     } };
   }`);
@@ -40,6 +51,31 @@ function run(steps: string[], failFirst = false, deferWrite = false, closedOnly 
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
+
+test.each([false, true])('cached model rows stay usable during refresh and a model tap closes before the Host responds (rejected: %s)', rejected => {
+  run([
+    'await app.waitFor("label:Fixture model");',
+    'await app.press("id:chat-selection");',
+    'await app.type("id:model-search", "Extra model 137");',
+    'await app.waitUntil(() => app.enabled("id:model-fixture-extra-137"));',
+    'await app.press("id:model-fixture-extra-137");',
+    'await app.waitFor("id:model-search", { state: "gone" });',
+    'await app.waitFor("label:Extra model 137");',
+    'await app.press("id:fixture-release");',
+    `await app.waitFor("label:${rejected ? 'Fixture model' : 'Extra model 137'}");`,
+  ], rejected, false, false, 'warm');
+}, 75_000);
+
+test('cold model control shows loading until the provider catalog is available', () => {
+  run([
+    'await app.waitFor("id:chat-selection");',
+    'expect(app.enabled("id:chat-selection")).toBe(false);',
+    'expect(app.texts()).toContain("Loading...");',
+    'await app.press("id:fixture-release");',
+    'await app.waitFor("label:Fixture model");',
+    'expect(app.enabled("id:chat-selection")).toBe(true);',
+  ], false, false, false, 'cold');
+}, 75_000);
 
 test('short Agent tap cycles without opening a sheet, reveals then retracts label, and preserves input focus', () => {
   run([

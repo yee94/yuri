@@ -4,7 +4,76 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createNativeHistoryRows } from './history-rows';
 import { messagesFrom, type Message } from './model';
+import { nativeTurnPresentation } from './transcript-tools-turn-model';
+import { turnChangeRows } from './transcript-changes-model';
 const message = (id: string, role = 'assistant'): Message => ({ id, role, text: id, reasoning: '', tools: [], cards: [], files: [], error: '' });
+
+it('keeps a cross-page idle boundary and never admits Changes during a tool step or automatic compaction', () => {
+  const user = { type: 'user', id: 'start' };
+  const step = { type: 'assistant', id: 'step', parentID: user.id, finish: 'tool-calls', snapshot: { files: ['first.ts'] } };
+  const final = { type: 'assistant', id: 'final', parentID: user.id, finish: 'stop', content: [{ type: 'text', text: 'Done' }] };
+  const project = createNativeHistoryRows(undefined, '/repo');
+  const present = (messages: Message[], busy: boolean) => nativeTurnPresentation(messages, busy, project(messages).slice().reverse());
+  const active = messagesFrom({ data: [step, user] }, false).messages;
+  expect(present(active, true).get('step')?.changes).toBeUndefined();
+  const compact = messagesFrom({ data: [{ type: 'compaction', status: 'completed', reason: 'auto', id: 'compact', summary: 'Checkpoint' }, step, user] }, false).messages;
+  expect(present(compact, false).get('step')?.changes).toBeUndefined();
+  const older = messagesFrom({ data: [final, step, user] }, false).messages;
+  const newer = messagesFrom({ data: [{ type: 'user', id: 'next' }, { type: 'idle', id: 'boundary', outcome: 'succeeded' }] }, false).messages;
+  expect(newer[0]?.projectionInfo?.precededByTurnIdle).toEqual({ id: 'boundary', outcome: 'succeeded' });
+  const merged = [...older, ...newer];
+  expect(present(merged, true).get('final')?.changes).toBe(true);
+  expect(project(merged).find(row => row.tail.id === 'final')?.turn?.turnDiffFromMessageId).toBe('start');
+});
+
+it('merges historical primary and attached repository files without conflating matching basenames', () => {
+  const directory = '/workspace/primary', directories = [directory, '/workspace/other'];
+  const messages = messagesFrom({ data: [
+    { type: 'idle', id: 'idle' },
+    { type: 'assistant', id: 'final', finish: 'stop', content: [{ type: 'text', text: 'Done' }] },
+    { type: 'assistant', id: 'tool', finish: 'tool-calls', snapshot: { files: ['same.ts'] }, content: [
+      { type: 'tool', name: 'apply_patch', state: { status: 'completed', metadata: { files: [
+        { filePath: '/workspace/other/same.ts', additions: 2, deletions: 1, patch: '@@ -1 +1,2 @@\n-old\n+new\n+other' },
+      ] } } },
+    ] },
+    { type: 'user', id: 'opener', text: 'Edit two repositories' },
+  ] }, false).messages;
+  const turn = createNativeHistoryRows(undefined, directory)(messages, directories)[0]!.turn!;
+  expect(turn.turnDiffFromMessageId).toBe('opener');
+  expect(turnChangeRows(turn, directory, directories, [{ path: 'same.ts', additions: 1, deletions: 1 }])).toMatchObject([
+    { path: 'other/same.ts', repoDirectory: '/workspace/other', repoRelativePath: 'same.ts', additions: 2 },
+    { path: 'primary/same.ts', repoDirectory: directory, repoRelativePath: 'same.ts', additions: 1 },
+  ]);
+  expect(turnChangeRows(turn, directory, directories, []).map(file => file.path)).toEqual(['other/same.ts']);
+});
+
+it('keeps the settled Changes card when an older page introduces an unrelated idle marker', () => {
+  const current = messagesFrom({ data: [
+    { type: 'assistant', id: 'current-answer', finish: 'stop', snapshot: { files: ['current.ts'] }, content: [{ type: 'text', text: 'Done' }] },
+    { type: 'user', id: 'current-user', text: 'Edit current file' },
+  ] }, false).messages;
+  const older = messagesFrom({ data: [
+    { type: 'idle', id: 'older-idle' },
+    { type: 'assistant', id: 'older-answer', finish: 'stop', snapshot: { files: ['older.ts'] } },
+    { type: 'user', id: 'older-user', text: 'Edit older file' },
+  ] }, false).messages;
+  const project = createNativeHistoryRows(undefined, '/repo');
+  const present = (messages: Message[], live = false) => nativeTurnPresentation(messages, live, project(messages).slice().reverse());
+  expect(present(current).get('current-answer')?.changes).toBe(true);
+  const visible = project(current)[0];
+  const merged = [...older, ...current];
+  expect(present(merged).get('current-answer')?.changes).toBe(true);
+  expect(present(merged).get('older-answer')?.changes).toBe(true);
+  expect(project(merged)[0]).toBe(visible);
+  expect(present([...merged]).get('current-answer')?.changes).toBe(true);
+  const extended = [message('oldest-user', 'user'), ...merged];
+  expect(present(extended).get('current-answer')?.changes).toBe(true);
+  expect(project(extended)[0]).toBe(visible);
+  expect(project(extended, [], false)[0]?.turn?.diffStats?.hasDiffs).toBeUndefined();
+  project(current);
+  const continuation = messagesFrom({ data: [{ type: 'assistant', id: 'continuation', finish: 'tool-calls' }] }, false).messages;
+  expect(present([...merged, ...continuation], true).get('current-answer')?.changes).toBeUndefined();
+});
 
 it('preserves the mounted assistant row key when older siblings enrich its real head', () => {
   const project = createNativeHistoryRows(), a = message('z-older'), b = message('a-mounted'), user = message('user', 'user');

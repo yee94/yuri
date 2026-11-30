@@ -25,7 +25,8 @@ describe('Host-authoritative native appearance mapping', () => {
     const theme = structuredClone(getThemeById('jetbrains-dark')!);
     theme.colors.tools = { ...theme.colors.tools, title: '#e0e0e0', icon: '#123456', description: '#abcdefcc' };
     theme.colors.surface.mutedForeground = '#808080';
-    expect(nativeToolThemeTokens(theme)).toMatchObject({ title: '#b0b0b0ff', icon: '#123456', description: '#abcdefcc' });
+    theme.colors.surface.foreground = '#e0e0e0';
+    expect(nativeToolThemeTokens(theme)).toMatchObject({ title: '#b0b0b0ff', icon: '#123456', description: '#abcdefcc', assistantText: '#e0e0e0e6', mutedForeground: '#808080' });
     const value = await appearanceFromSettings(settings, custom);
     expect(value.toolTokens.dark).toEqual(nativeToolThemeTokens(getThemeById('jetbrains-dark')!));
     expect(Object.keys(value.cssVars.dark)).toHaveLength(21);

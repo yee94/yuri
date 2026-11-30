@@ -1,0 +1,98 @@
+import { cleanup, computed, effect, signal, Text, untracked, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { Icon } from './Icon';
+import { t } from './i18n';
+import type { ChatTarget } from './model';
+import type { PageOperation } from './page-operations';
+import type { ChangesSource } from './chat-changes-model';
+import type { TurnRecord } from '../ui/src/components/chat/lib/turns/types';
+import { needsTurnChangesRead, readTurnChanges, turnChangeRows, turnChangesMessageID, turnChangesSignature, type TurnChangeFile } from './transcript-changes-model';
+
+const previewLimit = 3;
+
+function ChangeCounts(props: { additions?: number; deletions?: number }) {
+  return <If when={props.additions !== undefined && props.deletions !== undefined}>
+    <View class="flex-row gap-1.5 shrink-0">
+      <Text class="text-xs font-medium text-success">+{props.additions}</Text>
+      <Text class="text-xs font-medium text-destructive">-{props.deletions}</Text>
+    </View>
+  </If>;
+}
+
+export function NativeTurnChangesCard(props: {
+  turn: TurnRecord; target: ChatTarget; directories: readonly string[];
+  operation: () => PageOperation | null;
+  onOpen: (source: Extract<ChangesSource, { kind: 'turn' }>) => void;
+  onRevert?: (messageID: string) => Promise<void>;
+  revertDisabled: boolean;
+}) {
+  const expanded = signal(false), reverting = signal(false);
+  const result = signal<{ files?: TurnChangeFile[]; failed?: true }>({});
+  const readNeeded = computed(() => needsTurnChangesRead(props.turn));
+  const signature = computed(() => turnChangesSignature(props.turn));
+  let readAttempt = 0, alive = true;
+  cleanup(() => { alive = false; readAttempt++; });
+  async function load(operation: PageOperation) {
+    const attempt = ++readAttempt;
+    const current = () => alive && attempt === readAttempt && operation.current();
+    result.set({ files: result().files });
+    try {
+      const files = await readTurnChanges(operation.request, props.target, props.turn);
+      if (current()) result.set({ files });
+    } catch { if (current()) result.set({ files: result().files, failed: true }); }
+  }
+  effect(() => {
+    const operation = props.operation(), needed = readNeeded();
+    signature();
+    untracked(() => {
+      readAttempt++;
+      if (operation?.current() && needed && !result().files) void load(operation);
+    });
+  });
+  const files = computed(() => turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? result().files : undefined));
+  const count = () => files().length || (readNeeded() && !result().files ? props.turn.diffStats?.files ?? 0 : 0);
+  const hidden = () => files().length - previewLimit;
+  const totals = computed(() => {
+    if (readNeeded() && !result().files) return undefined;
+    if (!props.turn.turnDiffFromMessageId && !readNeeded()) return props.turn.diffStats;
+    return files().reduce((sum, file) => ({ additions: sum.additions + (file.additions ?? 0), deletions: sum.deletions + (file.deletions ?? 0) }), { additions: 0, deletions: 0 });
+  });
+  const messageID = () => turnChangesMessageID(props.turn);
+  const complete = () => !readNeeded() || !!result().files;
+  const canOpen = (file?: TurnChangeFile) => files().length > 0 && (complete() || !!file?.repoDirectory);
+  function open(file?: TurnChangeFile) {
+    if (!canOpen(file) || !props.operation()?.current()) return;
+    const available = complete() ? files() : files().filter(file => !!file.repoDirectory);
+    props.onOpen({ kind: 'turn', directory: props.target.directory, sessionID: props.target.id, messageID: messageID(), files: available, path: file?.path, revision: signature() });
+  }
+  async function revert() {
+    if (!props.onRevert || props.revertDisabled || reverting() || !props.operation()?.current()) return;
+    reverting.set(true);
+    try { await props.onRevert(messageID()); }
+    finally { if (alive) reverting.set(false); }
+  }
+  return <If when={count() > 0 || result().failed === true}>
+    <View testID={`turn-changes-${props.turn.turnId}`} class="rounded-2xl bg-card p-1.5">
+      <View class="flex-row items-center gap-2 px-2 py-1.5">
+        <View class="h-7 w-7 rounded-lg bg-secondary items-center justify-center"><Icon name="file-edit" size={15} /></View>
+        <View class="flex-1 min-w-0 gap-0.5">
+          <Text class="text-xs font-semibold text-foreground" style={{ numberOfLines: 1 }}>{count() > 0 ? t(count() === 1 ? 'chat.changedFiles.editedFilesSingle' : 'chat.changedFiles.editedFilesPlural', { count: count() }) : t('chat.changedFiles.title')}</Text>
+          <ChangeCounts additions={totals()?.additions} deletions={totals()?.deletions} />
+        </View>
+        <If when={!!props.onRevert}><Button testID="turn-changes-undo" class="min-h-9 px-1.5 flex-row gap-1 items-center active:bg-accent rounded-lg disabled:opacity-40" disabled={props.revertDisabled || reverting() || !props.operation()?.current()} onPress={() => { void revert(); }}><Text class="text-xs text-muted-foreground">{t('chat.changedFiles.actions.revert')}</Text><Icon name="arrow-go-back" size={13} /></Button></If>
+        <Button testID="turn-changes-open" class="min-h-9 px-2.5 items-center justify-center rounded-lg bg-secondary active:bg-accent disabled:opacity-40" disabled={!canOpen() || !props.operation()?.current()} onPress={() => open()}><Text class="text-xs font-semibold text-foreground">{t('chat.changedFiles.actions.viewChanges')}</Text></Button>
+      </View>
+      <If when={result().failed === true}><Button testID="turn-changes-retry" class="min-h-9 px-2 flex-row items-center gap-1.5" disabled={!props.operation()?.current()} onPress={() => { const operation = props.operation(); if (operation?.current()) void load(operation); }}><Icon name="refresh" size={14} /><Text class="text-xs text-muted-foreground">{t('chat.changedFiles.actions.retryDiff')}</Text></Button></If>
+      <If when={files().length > 0}><View class="rounded-xl bg-background overflow-hidden">
+        <Each of={expanded() ? files() : files().slice(0, previewLimit)} key={file => file.path}>{file => {
+          const separator = () => file().path.lastIndexOf('/') + 1;
+          return <Button testID={`turn-change-file-${file().path}`} class="min-h-9 px-2.5 flex-row items-center gap-2 active:bg-accent" disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}>
+            <Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}><Text class="text-muted-foreground">{file().path.slice(0, separator())}</Text><Text class="font-medium">{file().path.slice(separator())}</Text></Text>
+            <ChangeCounts additions={file().additions} deletions={file().deletions} />
+          </Button>;
+        }}</Each>
+      </View></If>
+      <If when={hidden() > 0}><Button testID="turn-changes-expand" class="min-h-9 px-2 flex-row items-center gap-1.5" onPress={() => expanded.set(!expanded())}><Text class="text-xs font-medium text-muted-foreground">{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
+    </View>
+  </If>;
+}

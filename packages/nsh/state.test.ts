@@ -468,6 +468,30 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.draft()).toBe('new draft');
     expect(requests().filter(input => input.method === 'POST')).toEqual([expect.objectContaining({ path: '/api/session/s/prompt?directory=%2Frepo', body: expect.objectContaining({ text: 'visible\ninstructions' }) })]);
   });
+  it.each(['confirmed', 'rejected', 'queued'] as const)('handles a send straight after selecting a model (%s)', async outcome => {
+    const state = await import('./state'); await state.loadConnections();
+    const modelWrite = deferred<boolean>(), normal = handle;
+    const chat = state.createChat(target, { pendingModelWrite: () => modelWrite.promise });
+    await chat.draftReady; await flush();
+    if (outcome === 'queued') chat.busy.set(true);
+    handle = (path, method, body) => path.includes('/prompt?') ? { id: (body as Record<string, unknown>).id, sessionID: 's', type: 'user' } : normal(path, method, body);
+    const prompts = () => requests().filter(input => input.method === 'POST' && input.path.includes('/prompt?'));
+    chat.draft.set('Use the selected model');
+    const sending = chat.send(); await flush();
+    if (outcome === 'queued') {
+      expect(prompts()).toEqual([expect.objectContaining({ body: expect.objectContaining({ delivery: 'queue' }) })]);
+    } else {
+      expect(chat.sending()).toBe(true);
+      expect(prompts()).toHaveLength(0);
+    }
+    modelWrite.resolve(outcome === 'confirmed');
+    expect(await sending).toBe(outcome !== 'rejected');
+    expect(prompts()).toHaveLength(outcome === 'rejected' ? 0 : 1);
+    if (outcome === 'rejected') {
+      expect(chat.draft()).toBe('Use the selected model');
+      expect(chat.pendingSend()).toBeNull();
+    }
+  });
   it('owns five-domain reference documents in the production chat draft and restores them with Host/draft scope', async () => {
     let state = await import('./state'); await state.loadConnections(); const first = state.createChat(target); await first.draftReady;
     first.setDraftText('Read ');

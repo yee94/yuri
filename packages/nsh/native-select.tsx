@@ -45,12 +45,12 @@ export function NativeSelect(props: NativeSelectProps) {
       accessibilityLabel={props.clearButtonAccessibilityLabel ?? t('mobile.sessions.clearSearchAria')} onPress={() => select(null)}>{props.clearButton ?? <Icon name="close" size={16} />}</Button></If>
     <NativeSheet open={opened() && !props.disabled} closeOnSwipe onOpen={() => { ready.set(true); props.onOpen?.(); }} onClose={() => { ready.set(false); props.onClose?.(); }} onCancel={props.onCancel}
       onOpenChange={event => changeOpen(event.open, event.reason)} popupClass={props.popupClass ?? 'bg-background'} popupStyle={props.popupStyle} backdropClass={props.backdropClass} backdropStyle={props.backdropStyle}>
-      <NativeSelectContent props={props} value={value} active={() => opened() && ready() && !props.disabled} select={select} close={() => { props.onCancel?.(); changeOpen(false, 'cancel'); }} />
+      <NativeSelectContent props={props} value={value} active={() => opened() && ready() && !props.disabled} select={select} />
     </NativeSheet>
   </View>;
 }
 
-function NativeSelectContent(options: { props: NativeSelectProps; value: () => string | null | undefined; active: () => boolean; select: (value: string) => void; close: () => void }) {
+function NativeSelectContent(options: { props: NativeSelectProps; value: () => string | null | undefined; active: () => boolean; select: (value: string) => void }) {
   const props = options.props, search = signal(''), highlighted = signal<string | null>(null), composing = signal(false);
   let list: ListRef | undefined;
   effect(() => { if (props.searchResults && !options.active()) untracked(() => search.set('')); });
@@ -76,14 +76,14 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
   });
   effect(() => {
     if (!options.active() || composing()) return;
-    const navigation = keymap.bind({ up: () => keyboard.move('up'), down: () => keyboard.move('down'), enter: keyboard.choose, escape: options.close }, { when: 'always', repeat: true });
+    const navigation = keymap.bind({ up: () => keyboard.move('up'), down: () => keyboard.move('down'), enter: keyboard.choose }, { when: 'always', repeat: true });
     const rest: Record<string, () => void> = { home: () => keyboard.move('home'), end: () => keyboard.move('end'), pageup: () => keyboard.move('pageup'), pagedown: () => keyboard.move('pagedown'), space: keyboard.choose };
     for (const letter of 'abcdefghijklmnopqrstuvwxyz0123456789') rest[letter] = () => keyboard.type(letter);
     const letters = keymap.bind(rest, { when: 'notEditing', repeat: true });
     cleanup(() => { navigation(); letters(); });
   });
   return <View class="flex-1 p-4 gap-3" style={nativeDensity().select.content}>
-    <View class="flex-row items-center gap-2" style={nativeDensity().select.header}><Text class="flex-1 text-base font-semibold text-foreground">{props.accessibilityLabel}</Text><Button class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={options.close}><Icon name="close" size={20} /></Button></View>
+    <If when={!!props.accessibilityLabel}><Text class="text-base font-semibold text-foreground">{props.accessibilityLabel}</Text></If>
     <If when={props.searchable}><NativeSheetSearch value={search()} onChange={event => search.set(event.value)} onCompositionChange={event => composing.set(event.composing)} onClear={() => search.set('')}
       accessibilityLabel={props.searchAccessibilityLabel ?? props.accessibilityLabel ?? undefined} placeholder={props.searchPlaceholder ?? props.accessibilityLabel ?? undefined} class={props.searchClass ?? undefined} style={props.searchStyle} /></If>
     {props.listHeader}

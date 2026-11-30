@@ -8,8 +8,12 @@ test.skipIf(process.env.NSH_HISTORY_IOS !== '1')('UIKit history adopts eight del
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'history-layout-fixture.tsx', '--target', 'ios'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
     input: [
-      'await app.scroll("id:history-layout-list", -900);',
+      'await app.dragAndHold("id:history-layout-list", {x: 0, y: 300});',
+      'await app.waitFor("text:received:1");',
+      'expect(app.texts()).toContain("adoptions:0");',
+      'await app.drop();',
       'await app.waitFor("text:adoptions:1");',
+      'expect(Number(app.texts().find(text => text.startsWith("drift:")).slice(6)) <= 1.1).toBe(true);',
       'for (let page = 2; page <= 8; page++) {',
       'await app.press("id:history-layout-manual");',
       'await app.waitFor("text:adoptions:" + page);',

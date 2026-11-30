@@ -19,6 +19,8 @@ import ollama from './assets/provider-logos/ollama.svg';
 import openai from './assets/provider-logos/openai.svg';
 import opencode from './assets/provider-logos/opencode.svg';
 import openrouter from './assets/provider-logos/openrouter.svg';
+import qoder from './assets/provider-logos/qoder.svg';
+import trae from './assets/provider-logos/trae.svg';
 import wafer from './assets/provider-logos/wafer.ai.png';
 import workbuddy from './assets/provider-logos/workbuddy.svg';
 import xai from './assets/provider-logos/xai.svg';
@@ -26,7 +28,7 @@ import zai from './assets/provider-logos/zai-coding-plan.svg';
 import zhipu from './assets/provider-logos/zhipuai-coding-plan.svg';
 import { Icon } from './Icon';
 
-const artwork: Record<string, typeof openai> = { anthropic, 'bailian-coding-plan': bailian, cursor, deepseek, evroc, 'github-copilot': copilot, gocode, google, 'kimi-for-coding': kimi, lmstudio, magpie, meta, 'minimax-coding-plan': minimax, 'minimax-cn-coding-plan': minimaxCN, 'nano-gpt': nano, ollama, openai, opencode, openrouter, 'wafer.ai': wafer, workbuddy, xai, 'zai-coding-plan': zai, 'zhipuai-coding-plan': zhipu };
+const artwork: Record<string, typeof openai> = { anthropic, 'bailian-coding-plan': bailian, cursor, deepseek, evroc, 'github-copilot': copilot, gocode, google, 'kimi-for-coding': kimi, lmstudio, magpie, meta, 'minimax-coding-plan': minimax, 'minimax-cn-coding-plan': minimaxCN, 'nano-gpt': nano, ollama, openai, opencode, openrouter, qoder, trae, 'wafer.ai': wafer, workbuddy, xai, 'zai-coding-plan': zai, 'zhipuai-coding-plan': zhipu };
 const available = new Set(Object.keys(artwork));
 
 export function NativeProviderLogo(props: { providerID: string; size?: number }) {

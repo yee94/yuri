@@ -24,6 +24,7 @@ export function createHost() {
   let agentDescription = 'Review fixtures';
   let commandTemplate = 'Original command template';
   let skillContent = 'Original reference';
+  let skillFileReads = 0;
   let pluginUpdated = false;
   const directoryQuery = '?directory=%2Ffixture%2Fproject';
   const locationQuery = '?location%5Bdirectory%5D=%2Ffixture%2Fproject';
@@ -42,6 +43,8 @@ export function createHost() {
     const { path, method, body } = input;
     if ((method === 'GET' || method === 'DELETE') && body !== undefined) throw new Error('Unexpected collections read/delete body');
     parseFixturePath(path);
+    if (path === '/api/config/settings' && method === 'GET')
+      return new Promise(resolve => setTimeout(() => resolve(ok({ projects: [{ path: '/fixture/project', label: 'Fixture workspace' }] })), 1500));
     if (path === '/api/config/catalog/providers' + directoryQuery && method === 'GET') return ok({ schemaVersion: 1, providers: [{ id: 'example', name: 'Example provider', models: { model: { name: 'Example model', variants: { deep: {} }, capabilities: { tools: true, input: ['text'] } } } }] });
     if (path === '/api/agent' + locationQuery && method === 'GET') return ok({ data: [{ name: 'review', description: agentDescription, model: { providerID: 'example', modelID: 'model', variant: 'deep' }, mode: 'primary', permissions: [{ action: 'shell', resource: '*', effect: 'ask' }] }] });
     if (path === '/api/config/agents/metadata' + directoryQuery && method === 'POST') return ok({ agents: { review: { scope: 'project' } } });
@@ -62,7 +65,10 @@ export function createHost() {
       return ok({ skills: [{ name: 'fixture-skill', description: 'Fixture skill', scope: 'project' }] });
     if (path === '/api/config/skills/fixture-skill' + directoryQuery && method === 'GET')
       return ok({ sources: { md: { description: 'Fixture skill', instructions: 'Original instructions', path: '/fixture/project/skills/fixture-skill/SKILL.md', supportingFiles: [{ path: 'reference.md' }] } } });
-    if (path === '/api/config/skills/fixture-skill/files/reference.md' + directoryQuery && method === 'GET') return ok({ content: skillContent });
+    if (path === '/api/config/skills/fixture-skill/files/reference.md' + directoryQuery && method === 'GET') {
+      if (++skillFileReads === 1) return new Promise(resolve => setTimeout(() => resolve({ status: 503, body: { error: 'Fixture file read failed' } }), 1500));
+      return ok({ content: skillContent });
+    }
     if (path === '/api/config/skills/fixture-skill/files/reference.md' + directoryQuery && method === 'PUT') {
       if (JSON.stringify(Object.keys(body)) !== '["content"]' || !body.content.includes('Revised reference')) throw new Error('Supporting file write must retain the parent draft');
       skillContent = body.content;

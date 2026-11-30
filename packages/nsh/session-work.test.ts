@@ -3,6 +3,29 @@ import { createSessionWork, emptySessionWork } from './session-work';
 
 const flush = async () => { for (let count = 0; count < 24; count++) await Promise.resolve(); };
 
+test('stream readiness queues one fresh active snapshot behind an in-flight startup read', async () => {
+  let state = emptySessionWork;
+  let resolveStartup!: (value: unknown) => void, resolveReady!: (value: unknown) => void;
+  const active = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { resolveStartup = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolveReady = resolve; }));
+  const owner = createSessionWork({ current: () => true, request: async path => path === '/api/session/active' ? active() : [], publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'done', title: 'Done', directory: '/project' }]);
+  const startup = owner.refresh();
+  owner.enableLiveEvents();
+  const ready = owner.refresh();
+  const reconnected = owner.refresh();
+  expect(active).toHaveBeenCalledTimes(1);
+  resolveStartup({ data: { done: { type: 'running' } } }); await flush();
+  expect(active).toHaveBeenCalledTimes(2);
+  expect(state.authoritative).toBe(false);
+  expect(state.running.has('done')).toBe(false);
+  owner.event({ key: 'global', type: 'session.execution.started', directory: '/project', body: { sessionID: 'new' } });
+  resolveReady({ data: {} }); await Promise.all([startup, ready, reconnected]); await flush();
+  expect(state.authoritative).toBe(true);
+  expect(state.running).toEqual(new Set(['new']));
+});
+
 test('a live child keeps all ancestors visibly running after the parent ends, without changing their execution status', async () => {
   let state = emptySessionWork, live = true;
   const request = vi.fn(async (path: string) => {

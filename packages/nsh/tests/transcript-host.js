@@ -4,6 +4,7 @@ export function createHost(options = {}) {
   const base = baseHost();
   let revert = null;
   let appearanceRevision = 0;
+  let submitted;
   const settings = () => ({
     ...base.call('runtime.request', { path: '/api/config/settings', method: 'GET' }).body,
     useSystemTheme: true, themeVariant: 'dark', themeId: 'jetbrains-dark',
@@ -26,6 +27,7 @@ export function createHost(options = {}) {
   const finalAnswer = { id: 'history-final-answer', type: 'assistant', model: answer.model, agent: answer.agent, finish: 'stop', time: { created: 3300, streamed: 4300, completed: 5300 }, tokens: { output: 6, reasoning: 4 }, content: [
     { type: 'text', text: 'Historical answer' },
   ] };
+  let splitReads = 0;
   return { call(name, input) {
     if (name === 'appearance.reset') {
       if (Object.keys(input).join(',') !== 'hostID' || input.hostID !== null && input.hostID !== 'fixture') throw new Error('Unsafe transcript appearance reset');
@@ -42,6 +44,17 @@ export function createHost(options = {}) {
     if (name !== 'runtime.request') return base.call(name, input);
     assertFixtureRequestScope(input, base.call('connection.list', {}).runtimeScope);
     const { path, method, body } = input;
+    if (options.splitTurn && path.startsWith('/api/session/ses_1/message?')) {
+      const cursor = /[?&]cursor=([^&]+)/.exec(path)?.[1];
+      if (cursor === 'latest-user') {
+        if (++splitReads > 1) throw new Error('Duplicate split-turn page');
+        return { status: 200, body: { data: [user], cursor: { next: null } } };
+      }
+      if (cursor) throw new Error('Unexpected split-turn cursor');
+      const data = Array.from({ length: 20 }, (_, index) => ({ ...answer, id: `split-assistant-${index}`, parentID: user.id,
+        content: [{ type: 'text', text: `Assistant step ${index}` }] }));
+      return { status: 200, body: { data, cursor: { next: 'latest-user' } } };
+    }
     if (path === '/api/config/settings' || path === '/api/config/themes') {
       if (method !== 'GET') throw new Error('Unsafe transcript appearance request');
       if (path === '/api/config/themes') return { status: 200, body: { themes: [] } };
@@ -64,7 +77,15 @@ export function createHost(options = {}) {
     if (path.startsWith('/api/session/ses_1/message/history-user?')) return { status: 200, body: user };
     if (path.startsWith('/api/session/ses_1/message/history-answer?')) return { status: 200, body: answer };
     if (path.startsWith('/api/session/ses_1/message/history-final-answer?')) return { status: 200, body: finalAnswer };
-    if (path.startsWith('/api/session/ses_1/message?')) return { status: 200, body: { data: revert ? [] : [finalAnswer, answer, user], cursor: { next: null } } };
+    if (path.startsWith('/api/session/ses_1/prompt?') && method === 'POST' && body.text === 'A delayed session prompt') {
+      return new Promise(resolve => setTimeout(() => {
+        submitted = { id: body.id, type: 'user', time: { created: Date.now() }, content: [{ type: 'text', text: body.text }] };
+        resolve({ status: 200, body: { id: body.id, sessionID: 'ses_1', type: 'user', delivery: body.delivery } });
+      }, 2200));
+    }
+    if (path.startsWith('/api/session/ses_1/message?')) return { status: 200, body: { data: revert ? [] : [...(submitted ? [{
+      id: 'submitted-reply', parentID: submitted.id, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'The final reply' }],
+    }, submitted] : []), finalAnswer, answer, user], cursor: { next: null } } };
     if (path.startsWith('/api/session/ses_1?')) return { status: 200, body: { id: 'ses_1', model: { id: 'current-other', providerID: 'fixture', variant: 'low' }, agent: 'plan', execution: { type: 'idle' }, revert } };
     if (path.startsWith('/api/session/child-session?')) return { status: 200, body: { id: 'child-session', directory: '/workspace/project', title: 'Authoritative child session', execution: { type: 'idle' } } };
     if (path.startsWith('/api/session/child-session/message?')) return { status: 200, body: { data: [{ id: 'child-answer', type: 'assistant', content: [{ type: 'text', text: 'Authoritative child content' }] }] } };

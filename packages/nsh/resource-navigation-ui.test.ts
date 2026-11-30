@@ -50,3 +50,31 @@ test('real NSH HTML Dialog mounts navigation/source controls and returns inline 
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
+
+test('session file sheet renders Markdown and returns to the same parent after lease retirement', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'resource-navigation-test-app.tsx', '--web-host', 'tests/resource-navigation-host.js'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.press("id:route-open-sheet");',
+      'await app.waitFor("id:session-resource-sheet");',
+      'await app.waitFor("text:Session Markdown");',
+      'expect(app.texts().join("\\n")).not.toContain("hidden-frontmatter");',
+      'await app.press("id:session-resource-close");',
+      'expect(app.shows("id:session-resource-sheet")).toBe(true);',
+      'await app.waitUntil(() => !app.shows("id:session-resource-sheet"));',
+      'await app.waitFor("id:route-home");',
+      'await app.press("id:route-inspect");',
+      'await app.waitUntil(() => app.texts().some(text => text.includes("\\"releases\\":1")));',
+      'await app.press("id:route-open-files-sheet");',
+      'await app.waitFor("id:resource-search");',
+      'await app.press("text:note.md");',
+      'await app.waitFor("text:Session Markdown");',
+      'await app.press("id:session-resource-back");',
+      'await app.waitFor("id:resource-search");',
+      'await app.press("id:session-resource-close");',
+      'await app.waitUntil(() => !app.shows("id:session-resource-sheet"));',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);

@@ -1,6 +1,7 @@
 const aliases = new Map<string, string>([
     ['codex', 'openai'], ['chatgpt', 'openai'], ['claude', 'anthropic'],
-    ['gemini', 'google'], ['evroc-ai', 'evroc'], ['evrocai', 'evroc'],
+    ['gemini', 'google'], ['antigravity', 'google'], ['agy', 'google'],
+    ['evroc-ai', 'evroc'], ['evrocai', 'evroc'],
     ['ollama-cloud', 'ollama'], ['opencode-go', 'opencode'], ['grok', 'xai'],
     ['supergrok', 'xai'], ['zcode', 'zai-coding-plan'], ['wafer-ai', 'wafer.ai'], ['wafer', 'wafer.ai'],
 ]);
@@ -13,6 +14,10 @@ export function getProviderLogoCandidates(providerId: string | null | undefined,
     if (magpie) {
         try { brandId = decodeURIComponent(magpie[1]); }
         catch { return fallback; }
+    }
+    if (brandId && /%[0-9a-f]{2}/i.test(brandId)) {
+        try { brandId = decodeURIComponent(brandId); }
+        catch { /* keep the raw id; keyword matching still applies */ }
     }
     const normalized = (brandId ?? '').toLowerCase().trim().replace(/^models\./, '').replace(/^provider\./, '').replace(/\s+/g, '-');
     if (!normalized) return fallback;

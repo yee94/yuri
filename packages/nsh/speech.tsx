@@ -65,7 +65,7 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
 }
 
 /** No network, subscriptions or lifecycle ownership in a message row. */
-export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string }) {
+export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string }) {
   const own = () => props.speech.state().messageID === props.messageID;
   const active = () => own() && ['loading', 'playing'].includes(props.speech.state().status);
   const failed = () => own() && props.speech.state().status === 'error';
@@ -86,7 +86,7 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
     <Button testID={`speech-${props.messageID}`} class="h-6 w-6 items-center justify-center rounded-lg active:bg-accent" hitSlop={10}
       accessibilityLabel={active() ? t('chat.messageBody.tts.stopSpeaking') : t('chat.messageBody.tts.readAloud')}
       onPress={() => { void press().catch(() => {}); }}>
-      <Icon name={own() && props.speech.state().status === 'loading' ? 'loader-4' : active() ? 'volume-up-fill' : 'volume-up'} size={16} />
+      <Icon name={own() && props.speech.state().status === 'loading' ? 'loader-4' : active() ? 'volume-up-fill' : 'volume-up'} size={16} color={props.color} />
     </Button>
     <If when={failed()}><Text testID={`speech-error-${props.messageID}`} class="text-xs text-destructive">{t('chat.messageBody.tts.failed')}</Text></If>
   </View></If>;

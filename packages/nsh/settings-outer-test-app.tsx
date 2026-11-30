@@ -15,7 +15,7 @@ function SettingsOuterTestApp() {
     onOpen: (route: SettingsRoute) => nav.push(route),
     onBack: () => nav.pop(),
     onConnect: () => instanceAction.set('connect'),
-    onEditConnection: (id: string, mode: 'rename' | 'edit') => instanceAction.set(`${mode}:${id}`),
+    onEditConnection: (id: string) => instanceAction.set(`edit:${id}`),
   };
   return <If when={boot.mounted()}><View class="flex-1"><View class="gap-2 p-2">
     <If when={!!instanceAction()}><Text>{instanceAction()}</Text></If>

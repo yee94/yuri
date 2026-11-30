@@ -6,7 +6,7 @@ import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { nativeAppearance, nativeDensity, refreshNativeAppearance, saveNativeAppearanceMode } from './appearance';
 import { nativeAppearanceModeFromSettings } from './appearance-core';
 import { settingsObject, settingsRows } from './settings-protocol';
-import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { settingsPreferenceFields, settingsPreferencePatch, settingsPreferenceReadbackMatches } from './settings-preferences-core';
 import { hasPreferenceChoicePresentation, SettingsPreferenceChoiceField, SettingsPreferenceSegments } from './settings-preferences-fields';
 import { createPreferencePreviewVisibility } from './settings-preferences-preview-visibility';
@@ -561,8 +561,9 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   };
   const previewVisible = signal(false);
   const previewVisibility = createPreferencePreviewVisibility(visible => previewVisible.set(visible));
-  return <Scroll ref={scroll} onLayout={previewVisibility.onViewportLayout} onScroll={event => { navigation.onScroll(event); previewVisibility.onScroll(event); }} class="flex-1" contentStyle={settingsPageContent()}>
-    <SettingsActionHeader actions={<Button testID="settings-preferences-save" class={settingsAction} disabled={preferenceSaveBusy() || codeSaveBusy() || !Object.keys(changes()).length || disabled() && (deviceDisabled() || !hasIndependentDraft())} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>} />
+  return <View class="flex-1"><Scroll ref={scroll} onLayout={previewVisibility.onViewportLayout} onScroll={event => { navigation.onScroll(event); previewVisibility.onScroll(event); }} class="flex-1" contentStyle={settingsPageContent()}
+    onScrollDragEnd={settingsPullToRefresh(() => { if (!state.ready()) void load(); else if (props.page === 'appearance') void loadThemes(); })}>
+    <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-preferences-save" label={t('settings.plugins.page.action.save')} disabled={preferenceSaveBusy() || codeSaveBusy() || !Object.keys(changes()).length || disabled() && (deviceDisabled() || !hasIndependentDraft())} onPress={() => { void save(); }} /></SettingsPageActions>
     <If when={!!state.error() || !!state.notice()}>
       <SettingsFeedback state={state} retry={pending() || !receiptReady() ? () => { void retryRefresh(); } : !state.ready() ? () => { void load(); } : undefined} />
     </If>
@@ -582,10 +583,6 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     <Each of={groups} key={group => group.key}>{group => <If when={visibleRows(group()).length > 0}>
       <SettingsGroup testID={`settings-preferences-group-${group().key}`} label={group().label ? t(group().label!) : undefined} description={groupDescription(group())}
         actions={group().key === 'theme' ? <>
-          <Button testID="settings-reload-themes" class="min-h-9 px-2 items-center justify-center active:bg-accent disabled:opacity-40"
-            disabled={themeBusy()} onPress={() => { void loadThemes(); }}>
-            <Text class="text-xs text-muted-foreground underline">{t(themeBusy() ? 'settings.yuri.visual.actions.reloadingThemes' : 'settings.yuri.visual.actions.reloadThemes')}</Text>
-          </Button>
           <Button accessibilityLabel={t('settings.yuri.visual.field.themeImportInfoAria')} class="size-9 items-center justify-center rounded-lg active:bg-accent"
             onPress={() => { void AlertDialog.show({
               title: t('settings.yuri.visual.field.themeImportInfoAria'),
@@ -672,5 +669,5 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         </SettingsTarget>}</Each>
       </SettingsGroup>
     </If>}</Each>
-  </Scroll>;
+  </Scroll><If when={themeBusy() || state.busy() && !state.ready()}><SettingsSheetLoading /></If></View>;
 }

@@ -15,11 +15,17 @@ function AboutFixture() {
   cleanup(() => diagnostics.dispose());
   effect(() => { const admitted = scope(); untracked(() => { if (admitted) void diagnostics.refresh(); }); });
   const audit = signal(''), ready = signal(false), failure = signal('');
+  const active = signal(true);
+  async function changeVersionScenario(mode: 'fail-info' | 'missing') {
+    active.set(false);
+    try { await native('about.fixture.scenario', { mode }); }
+    finally { active.set(true); }
+  }
   void admitSettingsFixture().then(() => ready.set(true)).catch(() => failure.set('Fixture scope admission failed'));
   return <View class="flex-1 bg-background">
     <View class="gap-2 p-3">
-      <Button testID="about-fixture-fail-info" onPress={() => { void native('about.fixture.scenario', { mode: 'fail-info' }); }}><Text>Fixture: fail Host info</Text></Button>
-      <Button testID="about-fixture-missing" onPress={() => { void native('about.fixture.scenario', { mode: 'missing' }); }}><Text>Fixture: missing versions</Text></Button>
+      <Button testID="about-fixture-fail-info" onPress={() => { void changeVersionScenario('fail-info'); }}><Text>Fixture: fail Host info</Text></Button>
+      <Button testID="about-fixture-missing" onPress={() => { void changeVersionScenario('missing'); }}><Text>Fixture: missing versions</Text></Button>
       <Button testID="about-fixture-export-failed" onPress={() => { void native('about.fixture.scenario', { mode: 'failed' }); }}><Text>Fixture: share failure</Text></Button>
       <Button testID="about-fixture-export-cancelled" onPress={() => { void native('about.fixture.scenario', { mode: 'cancelled' }); }}><Text>Fixture: share cancel</Text></Button>
       <Button testID="about-fixture-export-shared" onPress={() => { void native('about.fixture.scenario', { mode: 'shared' }); }}><Text>Fixture: share success</Text></Button>
@@ -30,7 +36,7 @@ function AboutFixture() {
       <Text testID="about-fixture-audit-result">{audit()}</Text>
       <If when={!!failure()}><Text testID="about-fixture-admission-error">{failure()}</Text></If>
     </View>
-    <If when={ready()}><Text testID="about-fixture-ready">Fixture scope admitted</Text><SettingsAbout active /></If>
+    <If when={ready()}><Text testID="about-fixture-ready">Fixture scope admitted</Text><SettingsAbout active={active()} /></If>
   </View>;
 }
 mount(AboutFixture);

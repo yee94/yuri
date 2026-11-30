@@ -9,6 +9,8 @@
     "nsh:bundle": "node scripts/nsh.mjs build App.tsx --release --out .nsh/bundle",
     "ios:build": "node scripts/build-ios.mjs",
     "ios:build:device": "node scripts/build-ios.mjs --device",
+    "ios:build:dev": "node scripts/build-ios.mjs --dev",
+    "ios:dev": "node scripts/dev-ios.mjs",
     "test:native": "bun scripts/check-native-bridge.mjs",
     "test": "bunx --package vitest@4.1.11 vitest run --root ../.. --config packages/nsh/vitest.config.ts",
     "android:build": "node scripts/build-android.mjs"

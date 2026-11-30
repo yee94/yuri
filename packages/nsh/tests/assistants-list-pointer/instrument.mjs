@@ -20,7 +20,7 @@ export function instrumentAssistantPage(source) {
   replace('    } finally { if (fence.current() && attempt === sequence) loading.set(false); }', "    } finally { recordPage('load-end'); if (fence.current() && attempt === sequence) loading.set(false); }");
   replace('  function card(entry: () => { bot: Row; pinned: boolean }) {', "  function card(entry: () => { bot: Row; pinned: boolean }) {\n    recordPage('card-created');");
   replace('onReveal={id => revealed.set(id)}', "onReveal={id => { recordPage('page-reveal'); revealed.set(id); }}");
-  replace('onRefresh={() => { revealed.set(null); void load(); }}', "onRefresh={() => { recordPage('pull-refresh'); revealed.set(null); void load(); }}");
+  replace('onRefresh={() => { revealed.set(null); pullRefreshing.set(true); void load().finally(() => { if (alive) pullRefreshing.set(false); }); }}', "onRefresh={() => { recordPage('pull-refresh'); revealed.set(null); pullRefreshing.set(true); void load().finally(() => { if (alive) pullRefreshing.set(false); }); }}");
   replace('      const next = new Set(info.viewableItems', "      recordPage('viewability'); const next = new Set(info.viewableItems");
   return source;
 }

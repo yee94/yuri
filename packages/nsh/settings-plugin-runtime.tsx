@@ -3,10 +3,10 @@ import { Button, TextView } from 'nsh/base';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
 import { text, type Row } from './model';
-import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsPageActions, SettingsFeedback, SettingsGroup, SettingsRow, settingsAction, settingsPageLifetime, type SettingsHeaderRegistration, type SettingsOperation } from './settings-controls';
 import { findRuntimeMatches, nativePluginRewrite, nativePluginTarget, readNativePluginInventory, readNativePluginRegistry, reloadNativePlugins, resolveEffectivePluginVersion, resolveLoadState, resolveUpdateFlag, updateNativePlugin, type PluginRuntimeInfo } from './settings-plugin-runtime-core';
 
-export function SettingsPluginRuntime(props: { item: Row; directory?: string; disabled: boolean; headerActions: (reload: JSX.Element) => JSX.Element; onUpdated: (spec?: string) => void; onBusy: (value: boolean) => void }) {
+export function SettingsPluginRuntime(props: { item: Row; directory?: string; disabled: boolean; registerHeader?: SettingsHeaderRegistration; headerActions: (reload: JSX.Element) => JSX.Element; onUpdated: (spec?: string) => void; onBusy: (value: boolean) => void }) {
   const state = settingsPageLifetime(), registryState = settingsPageLifetime();
 
   const directory = props.directory;
@@ -81,9 +81,8 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
   };
   const errorLines = () => (failure()?.error || '').split('\n');
   return <>
-    <SettingsActionHeader actions={props.headerActions(<Button testID="plugin-reload" class={settingsAction} disabled={!current() || props.disabled || state.busy()} onPress={() => { void reload(); }}>
-      <Text class="text-foreground">{t('settings.plugins.page.action.reload')}</Text>
-    </Button>)} />
+    <SettingsPageActions register={props.registerHeader}>{props.headerActions(<SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="plugin-reload" icon="refresh"
+      label={t('settings.plugins.page.action.reload')} disabled={!current() || props.disabled || state.busy()} onPress={() => { void reload(); }} />)}</SettingsPageActions>
     <SettingsFeedback state={state} retry={() => { void state.perform((operation) => snapshot(undefined, operation)); }} />
     <SettingsFeedback state={registryState} retry={() => { void readRegistry(); }} />
     <SettingsGroup label={t('settings.plugins.page.header.entry')}>
@@ -101,7 +100,6 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; di
         </SettingsRow>
       </If>
       <SettingsRow separated><View class="flex-row flex-wrap justify-end gap-2">
-        <Button testID="plugin-runtime-refresh" class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(operation => snapshot(undefined, operation)); }}><Text class="text-foreground">{t('sidebarFilesTree.actions.refreshTitle')}</Text></Button>
         <If when={target()?.kind === 'package'}><Button testID="plugin-check-updates" class={settingsAction} disabled={props.disabled || state.busy() || registryState.busy()} onPress={() => { if (props.disabled || !current()) return; void state.perform(async operation => { await snapshot(true, operation); await readRegistry(operation); }); }}><Text class="text-foreground">{t('settings.plugins.sidebar.actions.refresh')}</Text></Button></If>
       </View></SettingsRow>
       <If when={available()}>

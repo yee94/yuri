@@ -18,6 +18,12 @@ it('routes Host file URLs through authenticated resources, preserving opaque con
   expect(nativeAttachmentSource({ ...file, kind: 'contact', hostID: 'old-host', assistantID: 'session' }, { ...session, kind: 'assistant' }, 'host').kind).toBe('unavailable');
   expect(nativeAttachmentSource({ url: '../images/a%20b.png' }, session, 'host')).toEqual({ kind: 'file', path: '/images/a b.png' });
 });
+it('resolves Markdown image paths with escaped names and discards stale Host URL auth', () => {
+  const bot = { ...session, kind: 'assistant' as const };
+  expect(nativeAttachmentSource({ url: '/work/my%20image.png' }, bot, 'host')).toEqual({ kind: 'file', path: '/work/my image.png' });
+  expect(nativeAttachmentSource({ url: '/work/100%.png' }, bot, 'host')).toEqual({ kind: 'file', path: '/work/100%.png' });
+  expect(nativeAttachmentSource({ url: 'https://host.example/api/fs/serve/work/my%20image.png?yuri_url_token=expired' }, bot, 'host', 'https://host.example')).toEqual({ kind: 'file', path: '/work/my image.png' });
+});
 it('bounds native reads and drops a retired queued source before dispatch', async () => {
   let finish!: () => void, current = true;
   const first = scheduleResourceRead(() => true, () => new Promise<void>(resolve => { finish = resolve; }));

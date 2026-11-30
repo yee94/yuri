@@ -16,6 +16,7 @@ type ResourceHtmlViewerProps = {
   renderSource(): JSX.Element;
   renderStatus(): JSX.Element;
   renderActions(presentationOwner?: ResourceHtmlDialog): JSX.Element;
+  renderInlineHeader?(actions: JSX.Element): JSX.Element;
   /** Native phase: register this exact dialog controller through responder ancestry. */
   presentationAnchor(owner: ResourceHtmlDialog, lifecycle: { readonly closing: boolean; readonly closeAttempt: number; opened(): void; closed(): void; failed(attempt: number): void }): JSX.Element;
   onBack(): void;
@@ -32,10 +33,11 @@ export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
   props.controllerReady?.(controller);
   effect(() => { if (!displayLive) return; const value = props.input; untracked(() => { void controller.update(value); }); });
   const failure = () => <If when={!!state().error}><Text testID="resource-html-close-error" class="text-destructive">{t('mobile.files.error.readUnavailable')}</Text><Button testID="resource-html-retry" onPress={() => { void controller.retry(); }}><Text class="text-foreground">{t('contextPanel.preview.actions.retry')}</Text></Button></If>;
-  const actions = (owner?: ResourceHtmlDialog) => <View testID="resource-html-actions" class={owner ? 'flex-row items-center gap-2' : 'w-full min-w-0 gap-2'}>
-    <View class="flex-row flex-wrap items-center gap-2"><If when={state().eligible}><Button testID="resource-html-mode" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button>
+  const compact = (owner?: ResourceHtmlDialog) => !!owner || !!props.renderInlineHeader;
+  const actions = (owner?: ResourceHtmlDialog) => <View testID="resource-html-actions" class={compact(owner) ? 'flex-row items-center' : 'w-full min-w-0 gap-2'}>
+    <View class={props.renderInlineHeader && !owner ? 'flex-row items-center' : 'flex-row flex-wrap items-center gap-2'}><If when={state().eligible}><Button testID="resource-html-mode" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning || !!state().error} onPress={() => { void controller.toggleMode(); }} accessibilityLabel={t(state().mode === 'preview' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.viewPreviewAria')}><Icon name={state().mode === 'preview' ? 'file-code' : 'eye'} size={18} /></Button>
       <If when={!owner}><Button testID="resource-html-fullscreen" class="min-h-11 min-w-11 items-center justify-center" disabled={state().transitioning || !!state().error} onPress={() => { void controller.setFullscreen(true); }} accessibilityLabel={t('mobile.files.html.fullscreenAria')}><Icon name="fullscreen" size={18} /></Button></If>
-    </If></View><View class={owner ? '' : 'w-full min-w-0'} style={{ pointerEvents: state().transitioning ? 'none' : 'auto' }}>{props.renderActions(owner)}</View>
+    </If></View><View class={compact(owner) ? '' : 'w-full min-w-0'} style={{ pointerEvents: state().transitioning ? 'none' : 'auto' }}>{props.renderActions(owner)}</View>
   </View>;
   const body = (presentation: 'inline' | 'fullScreen') => <View class="flex-1">
     {props.renderStatus()}
@@ -44,7 +46,7 @@ export function ResourceHtmlViewer(props: ResourceHtmlViewerProps) {
     {failure()}
   </View>;
   return <View testID="resource-html-viewer" class={props.inlineVisible === false ? '' : 'flex-1'}>
-    <If when={props.inlineVisible !== false && !state().dialog}>{actions()}{body('inline')}</If>
+    <If when={props.inlineVisible !== false && !state().dialog}>{props.renderInlineHeader ? props.renderInlineHeader(actions()) : actions()}{body('inline')}</If>
     <Each of={state().dialog ? [state().dialog!.generation] : []} key={value => value}>{ticket => {
       const generation = ticket(), owner = state().dialog!, title = props.title, nav = createNavStack(['html']);
       const anchor = props.presentationAnchor(owner, {

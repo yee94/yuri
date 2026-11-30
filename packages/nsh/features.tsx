@@ -30,6 +30,7 @@ import { FeaturesTaskHistory } from './features-history';
 import { pickerSheetHeight } from './chat-models-helpers';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
+import { SettingsConfirmButton, SettingsField, SettingsSelect, SettingsTextInput, settingsPageContent } from './settings-controls';
 
 const action =
   "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
@@ -357,8 +358,7 @@ function CatalogFields(props: {
   includeAgent?: boolean;
 }) {
   const c = props.catalog;
-  return (
-    <Group title={t("assistants.settings.model")}>
+  const fields = () => <>
       <If when={c.loading()}>
         <Text class="text-muted-foreground">{t("common.loading")}</Text>
       </If>
@@ -403,8 +403,11 @@ function CatalogFields(props: {
       >
         <Text class="text-foreground">{t("chat.questionDelegate.retry")}</Text>
       </Button>
-    </Group>
-  );
+  </>;
+  const label = t('assistants.settings.model');
+  return props.includeAgent === false
+    ? <SettingsField label={label} layout="stacked">{fields()}</SettingsField>
+    : <Group title={label}>{fields()}</Group>;
 }
 
 async function confirmDelete(title: string, description: string) {
@@ -643,7 +646,8 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       popOnBack={!navigation.blocked()}
       popOnSwipe={!navigation.blocked()}
       onBackPress={navigation.back}
-      headerRight={<Button testID="features-bot-save" class={action} style={nativeDensity().forms.action} disabled={state.restoring() || state.busy() || state.committed() || defaultsLoading()} accessibilityLabel={t(state.uncertain() ? 'chat.questionDelegate.refreshStatus' : "assistants.settings.save")} onPress={() => { void save(); }}><Text class="text-foreground">{state.busy() ? t("sessions.scheduledTasks.editor.actions.saving") : t(state.uncertain() ? 'chat.questionDelegate.refreshStatus' : "assistants.settings.save")}</Text></Button>}
+      headerRight={<SettingsConfirmButton inNavigationBar testID="features-bot-save" disabled={state.restoring() || state.busy() || state.committed() || defaultsLoading()}
+        label={t(state.uncertain() ? 'chat.questionDelegate.refreshStatus' : 'assistants.settings.save')} icon={state.uncertain() ? 'refresh' : 'check'} onPress={() => { void save(); }} />}
       title={
         props.bot
           ? t("assistants.title")
@@ -651,36 +655,32 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       }
       class="flex-1 bg-background"
     >
-      <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
+      <Scroll testID="bot-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
         <If when={defaultsLoading()}><Text class="text-muted-foreground">{t('common.loading')}</Text></If>
         <If when={!!defaultsError()}><Text testID="features-bot-defaults-error" class="text-destructive">{defaultsError()}</Text><Button testID="features-bot-defaults-retry" class={action} style={nativeDensity().forms.action} disabled={defaultsLoading()} onPress={() => { void loadCreationDefaults(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
         <AssistantAvatarPicker seed={avatarSeed()} disabled={disabled()} onChange={value => avatarSeed.set(value)} />
-        <Group title={t("assistants.settings.name")}>
-          <Input
+        <SettingsField label={t("assistants.settings.name")}>
+          <SettingsTextInput
             testID="features-bot-name"
-            class={field}
-            style={nativeDensity().settings.field}
             value={name()}
             disabled={disabled()}
-            onChange={(event) => name.set(event.value)}
+            onChange={value => name.set(value)}
             accessibilityLabel={t("assistants.settings.name")}
           />
-        </Group>
-        <Group title={t("assistants.settings.workspace")}>
-          <Choice
-            title={t("assistants.settings.workspace")}
+        </SettingsField>
+        <SettingsField label={t("assistants.settings.workspace")} description={t("assistants.settings.workspaceChangeHint")} descriptionPlacement="outside">
+          <SettingsSelect
+            label={t("assistants.settings.workspace")}
             value={workspace()}
             items={projectItems()}
+            searchable
             disabled={disabled()}
             onChange={(value) => {
               workspace.set(value);
               void c.load(directory());
             }}
           />
-          <Text class="text-xs text-muted-foreground">
-            {t("assistants.settings.workspaceChangeHint")}
-          </Text>
-        </Group>
+        </SettingsField>
         <CatalogFields
           catalog={c}
           includeAgent={false}
@@ -689,18 +689,16 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
             void c.load(directory());
           }}
         />
-        <Group title={t("assistants.settings.defaultPrompt")}>
-          <Input
-            class={field + " min-h-36"}
-            style={{ ...nativeDensity().settings.field, minHeight: 144 * nativeDensity().scale }}
+        <SettingsField label={t("assistants.settings.defaultPrompt")} layout="stacked">
+          <SettingsTextInput
             multiline
             value={prompt()}
             disabled={disabled()}
-            onChange={(event) => prompt.set(event.value)}
+            onChange={value => prompt.set(value)}
             placeholder={t("assistants.settings.defaultPromptPlaceholder")}
             accessibilityLabel={t("assistants.settings.defaultPrompt")}
           />
-        </Group>
+        </SettingsField>
         {props.children}
         <Feedback state={state} />
         <If when={!state.committed()}>

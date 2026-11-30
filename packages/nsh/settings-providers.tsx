@@ -5,7 +5,7 @@ import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsActionHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject, settingsRows, settingsProviderModelsPatch } from './settings-protocol';
 import { customProviderProtocols, resolveCustomProviderURL } from '../web/shared/custom-provider-protocol';
 import { SettingsIntegration } from './settings-integration';
@@ -251,12 +251,12 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   }
   return <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always">
     <If when={!!props.create && !edit()}>
-      <SettingsActionHeader actions={<Button testID="settings-provider-save" class={settingsAction} disabled={state.busy()} onPress={() => { void saveProvider(); }}><Text class="text-foreground">{t(savedProvider() ? 'gitView.common.done' : 'settings.plugins.page.action.save')}</Text></Button>} />
+      <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-provider-save" label={t(savedProvider() ? 'gitView.common.done' : 'settings.plugins.page.action.save')} disabled={state.busy()} onPress={() => { void saveProvider(); }} /></SettingsPageActions>
     </If>
     <If when={!!props.entity && !!currentProvider() && !edit()}>
-      <SettingsActionHeader actions={<Button testID="settings-provider-delete" class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
+      <SettingsPageActions register={props.registerHeader}><Button testID="settings-provider-delete" class="size-10 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
         accessibilityLabel={t(removalStarted() ? 'settings.voice.volcengine.retry' : 'mobile.instances.delete')}
-        disabled={state.busy() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} color={removalStarted() ? undefined : token('destructive')} /></Button>} />
+        disabled={state.busy() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} color={removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
     </If>
     <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
     <If when={!props.entity && !props.create}>
@@ -332,13 +332,12 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       <If when={!!removalHint()}><Text testID="settings-provider-delete-hint" class="text-sm text-muted-foreground">{removalHint()}</Text></If>
       <If when={removalMetadataFailed() || removalSnapshot()?.environment === true}><Button testID="settings-provider-delete-metadata-retry" class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(loadRemoval); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
     </If>
-    <Sheet testID="settings-provider-model-sheet" open={!!edit()} closeOnSwipe={!state.busy()} closeOnEscape={!state.busy()} closeOnBackdropPress={!state.busy()} onOpenChange={event => { if (!event.open && !state.busy()) edit.set(null); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: '85%' }} backdropClass="bg-background/50"><Scroll class="flex-1" contentStyle={settingsPageContent()}>
-      <SettingsActionHeader actions={<>
-        <Button class={settingsAction} disabled={state.busy()} onPress={() => { if (!state.busy()) edit.set(null); }}><Text class="text-foreground">{t('settings.plugins.dialog.add.action.cancel')}</Text></Button>
-        <Button testID="settings-provider-model-save" class={settingsAction} disabled={state.busy()} onPress={() => { void saveModel(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
-      </>} />
+    <Sheet testID="settings-provider-model-sheet" open={!!edit()} closeOnSwipe={!state.busy()} closeOnEscape={!state.busy()} closeOnBackdropPress={!state.busy()} onOpenChange={event => { if (!event.open && !state.busy()) edit.set(null); }} popupClass="bg-background" detents={[.85, 1]}>
+      <SettingsEditorSheetHeader title={t('settings.providers.custom.editModel')} onClose={() => { if (!state.busy()) edit.set(null); }} closeDisabled={state.busy()}
+        actions={<SettingsConfirmButton testID="settings-provider-model-save" label={t('settings.plugins.page.action.save')} disabled={state.busy()} onPress={() => { void saveModel(); }} />} />
+      <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
       <SettingsFeedback state={state} />
-      <SettingsGroup label={t('settings.providers.custom.editModel')}>
+      <SettingsGroup>
         <SettingsRow label={t('settings.providers.custom.modelId')}>
           <SettingsTextInput testID="settings-provider-model-id" accessibilityLabel={t('settings.providers.custom.modelId')} value={edit()?.id || ''} disabled={!props.create || state.busy()} autoCapitalize="none" autoCorrect={false} onChange={next => editValue('id', next)} />
         </SettingsRow>

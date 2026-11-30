@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, host, lifecycle, setColorScheme, signal, token, untracked, type TextStyle, type ViewStyle } from 'nsh';
+import { cleanup, colorScheme, computed, effect, host, lifecycle, platform, setColorScheme, signal, token, untracked, type TextStyle, type ViewStyle } from 'nsh';
 import type { SemanticTypographyKey } from '../ui/src/lib/typography';
 import { app, captureHostRequest, epoch } from './state';
 import { bindRequest, native } from './runtime';
@@ -50,7 +50,7 @@ export const nativeToolPaletteTokens = () => nativeAppearance.current()?.toolTok
 /** Web's indent rail beside expanded Activity/tool rows (`--tools-border` at 40%); falls back to the plain border before a Host snapshot. */
 export const nativeToolRailStyle = () => ({ borderLeftColor: nativeToolPaletteTokens()?.rail ?? String(token('border')) });
 /** Same root snapshot and Host fence as typography; no independent settings read. */
-export const nativeDensity = computed(() => nativeLayoutDensity(nativeAppearance.current()?.padding));
+export const nativeDensity = computed(() => nativeLayoutDensity(nativeAppearance.current()?.padding, platform.os));
 /** Pure read of the already applied canonical appearance; no preview GET or Host write. */
 export const nativeGuiThemeCSS = (generate: (theme: Theme) => string): string => nativeFullThemeCSS(nativeAppearance.current(), colorScheme(), generate);
 

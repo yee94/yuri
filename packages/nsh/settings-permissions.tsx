@@ -50,8 +50,8 @@ export function SettingsSavedPermissions(props: { directory?: string }) {
   if (directory) void load();
   state.observeOperation(operation => { if (operation && directory) void load(operation); });
   return <If when={!!directory && current()}>
-    <SettingsFeedback state={state} retry={() => { void load(); }} />
-    <SettingsGroup label={t('settings.permissions.saved.title')} actions={<Button testID="saved-permissions-refresh" class={settingsAction} disabled={state.busy()} onPress={() => { void load(); }}><Text class="text-foreground">{t('sidebarFilesTree.actions.refreshTitle')}</Text></Button>}>
+    <If when={!!state.error() || !!state.notice()}><SettingsFeedback state={state} retry={() => { void load(); }} /></If>
+    <SettingsGroup label={t('settings.permissions.saved.title')}>
       <If when={state.ready() && !snapshot()?.items.length}><SettingsRow description={t('settings.permissions.saved.empty')} /></If>
       <Each of={snapshot()?.items || []} key={item => item.id}>{(item, index) => <SettingsRow label={item().action} description={item().resource} separated={index() > 0}>
       <Button testID={`saved-permission-delete-${item().id}`} class={settingsAction} disabled={state.busy() || !!state.error() || !state.ready()} onPress={() => { void state.perform(async (operation) => {

@@ -62,7 +62,7 @@ engine('unknown Cursor save requires read before explicit retry; closing and Hos
   'await app.press("id:quota-fixture-ok");', 'await app.press("id:quota-form-read");',
   'await app.waitUntil(() => app.enabled("id:quota-form-save"));', 'expect(app.value("id:quota-field-accessToken")).toBe("fixture-only-input");',
   'await app.press("id:quota-fixture-audit");', 'await app.waitUntil(() => app.texts().some(text => text.includes("\\"saves\\":1")));',
-  'await app.press("id:quota-form-cancel");', 'await app.waitUntil(() => app.enabled("id:quota-cursor-manage"));',
+  'await app.back();', 'await app.waitUntil(() => app.enabled("id:quota-cursor-manage"));',
   'await app.press("id:quota-cursor-manage");', 'await app.waitFor("id:quota-field-accessToken");', 'expect(app.value("id:quota-field-accessToken")).toBe("");',
   'await app.type("id:quota-field-accessToken", "fixture-only-input");', 'await app.press("id:quota-fixture-host");',
   'await app.waitUntil(() => !app.shows("id:quota-field-accessToken"));',

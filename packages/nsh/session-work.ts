@@ -26,6 +26,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   const boundaryFlights = new Map<string, { dirty: boolean }>(), identityFlights = new Set<string>(), retryIdentityAt = new Map<string, number>();
   const ended = new Set<string>();
   let activeRead: Map<string, boolean> | undefined, shellRead: Set<string> | undefined, clearedLocations: Set<string> | undefined;
+  let activeRefreshPending = false;
   let queued = false, liveEvents = false, loadedActive = false;
   const identity = (id: string) => identities.get(id) ?? catalog.get(id);
   const hasShellOwner = (id: string) => [...inventory.values()].some(shell => shell.sessionID === id);
@@ -113,19 +114,25 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   }
 
   async function refreshActive() {
-    if (activeRead) return;
-    const touched = activeRead = new Map();
-    try {
-      const data = unwrap(await input.request('/api/session/active'));
-      if (!data || typeof data !== 'object' || Array.isArray(data) || Object.values(data).some(row => record(row).type !== 'running')) throw new Error('Invalid active membership');
-      if (!input.current()) return;
-      const next = new Set(Object.keys(data));
-      for (const [id, busy] of touched) { if (busy) next.add(id); else next.delete(id); }
-      if (next.size !== executing.size || [...next].some(id => !executing.has(id))) executing = next;
-      loadedActive = true;
-      schedule();
-    } catch { /* Keep the last live membership until the Host can confirm a replacement. */ }
-    finally { activeRead = undefined; }
+    if (activeRead) { activeRefreshPending = true; return; }
+    while (input.current()) {
+      activeRefreshPending = false;
+      const touched = activeRead = new Map<string, boolean>();
+      try {
+        const data = unwrap(await input.request('/api/session/active'));
+        if (!data || typeof data !== 'object' || Array.isArray(data) || Object.values(data).some(row => record(row).type !== 'running')) throw new Error('Invalid active membership');
+        if (!input.current()) return;
+        // A readiness or reconnect signal can cover events the earlier read missed.
+        if (activeRefreshPending) continue;
+        const next = new Set(Object.keys(data));
+        for (const [id, busy] of touched) { if (busy) next.add(id); else next.delete(id); }
+        if (next.size !== executing.size || [...next].some(id => !executing.has(id))) executing = next;
+        loadedActive = true;
+        schedule();
+      } catch { /* Keep the last live membership until the Host can confirm a replacement. */ }
+      finally { activeRead = undefined; }
+      if (!activeRefreshPending) return;
+    }
   }
 
   async function refreshShells() {

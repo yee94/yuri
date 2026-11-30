@@ -9,6 +9,7 @@ import { SettingsProjects, type ProjectSettingsNavigation } from './settings-pro
 import { app, epoch } from './state';
 import type { Project } from './model';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
+import { createSettingsHeader, SettingsEditorSheetHeader } from './settings-controls';
 
 export type ProjectHomeSheetIntent = { kind: 'edit' | 'worktrees' | 'new-worktree'; project: Project } | { kind: 'directory' };
 
@@ -21,6 +22,7 @@ export function ProjectsHomeSheet(props: {
   navigation: ProjectsNavigation;
 }) {
   const open = signal(true), guard = signal<ProjectSettingsNavigation>({ blocked: false, back: () => {} });
+  const header = createSettingsHeader();
   const generation = epoch(), hostID = app.connection()?.id;
   const current = () => props.active !== false && generation === epoch() && hostID === app.connection()?.id;
   let afterClose: (() => void) | undefined;
@@ -34,16 +36,16 @@ export function ProjectsHomeSheet(props: {
     closeOnSwipe={!guard().blocked} closeOnBackdropPress={!guard().blocked} closeOnEscape={!guard().blocked}
     onOpenChange={event => { if (!event.open && !guard().blocked) close(); }}
     onClose={() => { const next = afterClose; afterClose = undefined; props.onClosed(); if (current()) next?.(); }} popupClass="bg-background">
-    <View class="flex-row items-center" style={props.intent.kind === 'new-worktree' ? { paddingHorizontal: 16 * nativeDensity().scale, paddingBottom: 8 * nativeDensity().scale, minHeight: 40, gap: 8 * nativeDensity().scale } : { paddingHorizontal: 20 * nativeDensity().scale, paddingBottom: 12 * nativeDensity().scale, gap: 12 * nativeDensity().scale }}>
+    <If when={props.intent.kind === 'edit'} else={() => <View class="flex-row items-center" style={props.intent.kind === 'new-worktree' ? { paddingHorizontal: 16 * nativeDensity().scale, paddingBottom: 8 * nativeDensity().scale, minHeight: 40, gap: 8 * nativeDensity().scale } : { paddingHorizontal: 20 * nativeDensity().scale, paddingBottom: 12 * nativeDensity().scale, gap: 12 * nativeDensity().scale }}>
       <Text class={`flex-1 font-semibold text-foreground ${props.intent.kind === 'new-worktree' ? '' : 'text-lg'}`} style={props.intent.kind === 'new-worktree' ? { ...nativeChatTextStyle('uiLabel'), lineHeight: (nativeChatTextStyle('uiLabel').fontSize ?? 13) * 1.5 } : undefined}>{title()}</Text>
       <Button testID="projects-home-options-close" class="items-center justify-center" style={{ minHeight: props.intent.kind === 'new-worktree' ? 36 : 44, minWidth: props.intent.kind === 'new-worktree' ? 36 : 44 }} accessibilityLabel={t('mobile.surface.closeAria')} onPress={requestClose}><Icon name="close" size={20} /></Button>
-    </View>
+    </View>}><SettingsEditorSheetHeader title={title()} closeTestID="projects-home-options-close" onClose={requestClose} actions={header.render()} /></If>
     <Each of={[props.intent]}>{intent => {
       const target = intent();
       const navigation = createNavStack([target]);
       const onNavigation = (value: ProjectSettingsNavigation) => { if (props.intent === target && current()) guard.set(value); };
       if (target.kind === 'edit') return <SettingsProjects page="projects" entity={target.project.id} directory={target.project.path}
-        onNavigation={onNavigation} onBack={() => close()} onOpen={() => {}} onConnect={() => {}} />;
+        registerHeader={header.register} onNavigation={onNavigation} onBack={() => close()} onOpen={() => {}} onConnect={() => {}} />;
       return <NavStack state={navigation} class="flex-1">{() => target.kind === 'directory'
         ? <ProjectDirectoryPage headerVisible={false} onPendingChange={pending => onNavigation({ blocked: pending, back: () => {} })}
           onAdded={(project, options) => { if (options.openDraft) close(() => props.navigation.onNewSession?.(project)); }} />

@@ -1,5 +1,5 @@
 /** Synthetic artwork/content carrier; mounts production NSH components without a Host. */
-import { colorScheme, computed, effect, mount, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
+import { batch, colorScheme, computed, effect, List, mount, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { AssistantConversationHeader, AssistantWallpaper, AssistantIdentity, AssistantTranscriptRow, assistantTranscriptTopInset } from './assistants-workspace';
 import { assistantQueueFrom, queuedAssistantMessage } from './assistants-presentation';
@@ -10,12 +10,77 @@ import { nativeBodyRows } from './transcript-body-model';
 import { messageFrom } from './model';
 import { language } from './i18n';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
-import { AssistantSendFlight, createAssistantSendFlight } from './assistants-send-flight';
+import { NativeSendFlight, createNativeSendFlight } from './assistants-send-flight';
+import { AssistantTailHeight } from './assistants-tail-height';
+import { NativeSessionReplyStatus } from './transcript-tools-turn';
+import { nativeSessionReplyStatus } from './transcript-tools-turn-model';
 
 language.set('zh-CN');
 const bot = { id: 'artwork-fixture', name: 'Magpie 助理', avatarSeed: 'yuri-avatar:v1:round:capsule:cyan:neutral:1:fixture' };
 const pinnedBot = { ...bot, id: 'pinned-artwork-fixture', name: '大小白' };
-const nav = createNavStack<'workspace' | 'header' | 'settings'>(['workspace']);
+const nav = createNavStack<'workspace' | 'header' | 'settings' | 'tail' | 'session-flight'>(['workspace']);
+
+function SessionFlightFixture() {
+  const target = { kind: 'session' as const, id: 'flight-session', directory: '/workspace/project', title: 'Session flight' };
+  const draft = signal('试一下普通会话消息'), stage = signal(0), flew = signal(false);
+  const flight = createNativeSendFlight(false);
+  const user = messageFrom({ id: 'flight-user', role: 'user', text: draft() })!;
+  const assistant = (finish?: string) => messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content: [{ type: 'text', text: '已收到消息' }] })!;
+  const rows = computed(() => nativeBodyRows(stage() === 0 ? [] : [user, ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]).reverse());
+  const status = computed(() => nativeSessionReplyStatus(rows()[0], { sending: false, pendingID: stage() ? user.id : undefined, live: stage() === 2 }));
+  let editor: InputRef | null = null;
+  effect(() => { if (flight.moving()) flew.set(true); });
+  return <NavPage headerVisible={false} class="flex-1 bg-background">
+    <View class="flex-row pt-16 px-4 gap-3">
+      <Button testID="session-flight-first-packet" onPress={() => stage.set(2)}><Text>First packet</Text></Button>
+      <Button testID="session-flight-final" onPress={() => stage.set(3)}><Text>Final reply</Text></Button>
+    </View>
+    <List inverted class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={rows()} keyExtractor={row => row.key}>
+      {row => <View class="gap-2">
+        <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} />
+        <If when={rows()[0]?.key === row().key ? status() : null}>{value => <NativeSessionReplyStatus status={value()} current={() => true} />}</If>
+      </View>}
+    </List>
+    <View class="flex-row items-center px-4 pb-12 gap-2">
+      <Input testID="session-flight-composer" ref={node => { editor = node; }} class="flex-1" value={draft()} />
+      <Button testID="session-flight-send" onPress={() => {
+        if (!editor) return;
+        const source = editor.measure();
+        batch(() => { draft.set(''); flight.begin(user.id, user.text, source); stage.set(1); });
+      }}><Text>Send</Text></Button>
+    </View>
+    <If when={flew()}><View testID="session-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
+    <If when={!!flight.pending()}><NativeSendFlight flight={flight} /></If>
+  </NavPage>;
+}
+
+function TailFixture() {
+  const stage = signal(0), samples = signal(0), holdFlight = signal(false), shortReply = signal(false);
+  const heights = new Set<number>();
+  const history = ['user', ...Array.from({ length: 29 }, (_, index) => `earlier-${index + 1}`)];
+  const reply = computed(() => nativeBodyRows([messageFrom({ messageID: 'reply', role: 'assistant', assistantID: bot.id, turnID: 'reply-turn', status: stage() >= 2 ? 'complete' : 'streaming',
+    createdAt: stage() >= 2 ? 1800000000000 : undefined,
+    parts: [{ type: 'text', text: shortReply() ? '我在，大白老板。' : stage() >= 2 ? '正式回复已经完成。\n\n**这里是最终正文。**\n\n还有第三段说明。' : '回复正在生成。' }] })!], [], bot.id)[0]!);
+  return <NavPage headerVisible={false} class="flex-1 bg-background">
+    <Button testID="workspace-grow-tail" class="mt-20 min-h-11" onPress={() => { heights.clear(); samples.set(0); stage.set(stage() + 1); }}><Text>Grow reply</Text></Button>
+    <Button testID="workspace-hold-tail" onPress={() => holdFlight.set(true)}><Text>Hold flight</Text></Button>
+    <Button testID="workspace-short-tail" onPress={() => shortReply.set(true)}><Text>Short reply</Text></Button>
+    <Text testID="workspace-tail-samples">{`Reply height samples ${samples()}`}</Text>
+    <List testID="workspace-tail-history" class="flex-1" inverted each={stage() ? ['reply', ...history] : history}
+      header={() => <View><AssistantTailHeight enabled><View style={{ height: stage() >= (shortReply() ? 2 : 1) ? 0 : 44 }} /></AssistantTailHeight><View style={{ height: 96 }} /></View>}>
+      {id => <If when={id() === 'reply'} else={<View style={{ height: 100 }}><Text>{id()}</Text></View>}>
+        <View onLayout={event => {
+          const h = Math.round(event.bounds.size.height);
+          if (h > 1 && !heights.has(h)) { heights.add(h); samples.set(heights.size); }
+        }}><AssistantTailHeight testID="workspace-tail-reply" enabled entering paused={!shortReply() && stage() === 1 || holdFlight()}>
+          <AssistantTranscriptRow enabled outgoing={false} bot={bot} active={false}>
+            <NativeTranscriptBody row={reply()} contactBot={bot} target={{ kind: 'assistant', id: bot.id, title: bot.name, directory: '/workspace' }} current={() => true} renderCard={() => null} />
+          </AssistantTranscriptRow>
+        </AssistantTailHeight></View>
+      </If>}
+    </List>
+  </NavPage>;
+}
 function Fixture() {
   setColorScheme('light');
   const chat = signal(false), edited = signal(false), suffix = signal(''), revealed = signal<string | null>(null);
@@ -25,7 +90,7 @@ function Fixture() {
     return { current: 'review-branch' };
   } };
   const branches = createContactCardBranches(() => lane);
-  const flight = createAssistantSendFlight();
+  const flight = createNativeSendFlight(true);
   const flew = signal(false);
   effect(() => { if (flight.moving()) flew.set(true); });
   let editor: InputRef | null = null;
@@ -54,6 +119,8 @@ function Fixture() {
     </View>
     <If when={chat()} else={<View class="p-5 gap-3">
       <Button testID="workspace-open-header" class="min-h-11 justify-center" onPress={() => nav.push('header')}><Text>Header preview</Text></Button>
+      <Button testID="workspace-open-tail" class="min-h-11 justify-center" onPress={() => nav.push('tail')}><Text>Reply growth preview</Text></Button>
+      <Button testID="workspace-open-session-flight" class="min-h-11 justify-center" onPress={() => nav.push('session-flight')}><Text>Session send preview</Text></Button>
       <Text class="text-3xl font-bold text-foreground">Bots</Text>
       <AssistantSwipeRow binding={pinnedBot} generation={0} id={pinnedBot.id} name={pinnedBot.name} pinned disabled={false} revealed={null} onReveal={() => {}} onOpen={() => chat.set(true)} onEdit={() => edited.set(true)} onDelete={() => {}} onMenu={() => edited.set(true)}>
         <AssistantAvatar bot={pinnedBot} size={64} active={false} /><View style={{ width: 96, minWidth: 0, maxWidth: 96 }}><Text class="text-foreground text-center" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{pinnedBot.name}</Text></View>
@@ -62,16 +129,16 @@ function Fixture() {
         <AssistantAvatar bot={bot} active={false} /><View class="flex-1 gap-1"><Text class="font-semibold text-foreground">{bot.name}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>换个新头像，好了。看看合不合眼缘，不满意我再换。</Text></View>
       </AssistantSwipeRow>
     </View>}>
-      <View class="py-4"><AssistantIdentity bot={bot} active={false} onPress={() => edited.set(true)} /></View>
+      <View class="py-4"><AssistantIdentity bot={{ ...bot, working: sent() }} active={true} onPress={() => edited.set(true)} /></View>
       <Scroll class="flex-1" contentClass="px-6 gap-4 py-4"><Each of={rows()}>{row => <AssistantTranscriptRow
         enabled outgoing={row().head.role === 'user'} bot={bot} active={false} queued={queuedAssistantMessage(queue(), row().head, bot.id)} date={row().contact?.date}>
-        <NativeTranscriptBody row={row()} contactFlight={flight} contactBot={bot} target={{ kind: 'assistant', id: bot.id, title: bot.name, directory: '/workspace' }} current={() => true} renderCard={() => null} />
+        <NativeTranscriptBody row={row()} sendFlight={flight} contactBot={bot} target={{ kind: 'assistant', id: bot.id, title: bot.name, directory: '/workspace' }} current={() => true} renderCard={() => null} />
       </AssistantTranscriptRow>}</Each></Scroll>
       <View class="flex-row px-6 pb-6 items-center gap-2"><Input testID="workspace-draft" ref={value => { editor = value; }} class="flex-1" value={draft()} onChange={event => draft.set(event.value)} />
         <Button testID="workspace-send" onPress={() => { if (!editor) return; flight.begin('sent', draft(), editor.measure()); draft.set(''); sent.set(true); }}><Text>Send</Text></Button>
       </View>
       <If when={flew()}><View testID="workspace-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
-      <AssistantSendFlight flight={flight} seed={bot.avatarSeed} />
+      <NativeSendFlight flight={flight} seed={bot.avatarSeed} />
     </If>
     <If when={edited()}><Text testID="workspace-edited">Settings opened</Text><Scroll testID="workspace-card-scroll" class="max-h-56" contentClass="px-6 gap-2">
       <AssistantContactCard card={{ cardType: 'session', title: 'Session receipt', sessionID: 'receipt', directory: '/workspace/project', status: 'complete', summary: { additions: 2, deletions: 1 } }} branches={branches} operation={() => lane} disabled={false} onOpen={() => {}} />
@@ -82,6 +149,8 @@ function Fixture() {
 }
 mount(() => <NavStack state={nav} class="flex-1">{route => {
   if (route === 'workspace') return <NavPage headerVisible={false} class="flex-1"><Fixture /></NavPage>;
+  if (route === 'tail') return <TailFixture />;
+  if (route === 'session-flight') return <SessionFlightFixture />;
   if (route === 'settings') return <NavPage testID="workspace-header-settings" title="Settings" class="flex-1" />;
   return <NavPage testID="workspace-header-page" headerVisible={false} headerBackVisible={false} headerTransparent class="flex-1 bg-background">
     <AssistantWallpaper />

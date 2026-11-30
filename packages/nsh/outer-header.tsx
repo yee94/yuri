@@ -1,6 +1,7 @@
 import { colorScheme, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
 import { Popover } from 'nsh/base';
 import { Icon } from './Icon';
+import { t } from './i18n';
 import type { IconName } from '../ui/src/components/icon/icons';
 
 import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, OUTER_HEADER_EXPANDED, outerHeaderFadeOpacity, outerHeaderMetrics, outerHeaderProgress } from './outer-header-core';
@@ -110,8 +111,9 @@ export const OUTER_HEADER_MENU_HEIGHT = 62;
  * By default it floats over the scroll container (which takes `outerHeaderOverlap` and pads its content by
  * `OUTER_HEADER_EXPANDED`): content scrolls under it through Web's translucent fade. `overlay={false}` keeps
  * it in flow, with no fade, for pages with fixed controls below it.
+ * `loading` paints a small centered caption over the row (no extra height) instead of a space-taking spinner.
  */
-export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; children?: JSX.Element }) {
+export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; loading?: boolean; children?: JSX.Element }) {
   const metrics = () => outerHeaderMetrics(props.collapse.progress());
   const menuProgress = () => reduceMotion() ? Number(props.collapse.progress() >= 0.5) : props.collapse.progress();
   const overlay = () => props.overlay !== false;
@@ -130,6 +132,7 @@ export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; coll
         </If>
       </View>
       <View class="flex-row items-center" style={{ gap: props.titleMenu ? 14 : 8, transform: [{ scale: props.titleMenu ? 1 : metrics().actionsScale }], transformOrigin: 'right center' }}>{props.children}</View>
+      <If when={props.loading}><View testID="outer-header-loading" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></View></If>
     </View>
   </View>;
 }

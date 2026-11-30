@@ -1,10 +1,11 @@
 import { computed, effect, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type ViewRef } from 'nsh';
-import { Button, TextView } from 'nsh/base';
-import { nativeAppearance, nativeAgentPaletteTokens, nativeChatSurfaceStyle, nativeChatTextStyle, nativeToolRailStyle } from './appearance';
+import { Button, type TextViewImage } from 'nsh/base';
+import { chatPressFeedback } from './chat-haptics';
+import { nativeAppearance, nativeAgentPaletteTokens, nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
-import { NativeToolOrb, NativeToolRow, type NativeToolRowProps } from './transcript-tools';
+import { NativeToolChevron, NativeToolOrb, NativeToolRow, type NativeToolRowProps } from './transcript-tools';
 import type { NativeToolFile } from './transcript-tools-model';
 import { NativeAutoReadBody, type NativeAutoRead } from './native-auto-read';
 import { contactParts, nativeBodyPlan, nativeMessageEntry, nativeMessageRole, type NativeBodyNode, type NativeBodyPart, type NativeBodyRow } from './transcript-body-model';
@@ -22,6 +23,7 @@ import { NativeMessageText, NativeMessageReference } from './message-text';
 import { nativeMessageReferenceContext } from './message-references';
 import { NativeAttachmentCard } from './attachment-card';
 import { isCodeSelectionFilePart } from '../ui/src/components/chat/attachmentCitations';
+import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './assistants-send-flight';
 
 type ProcessNode = Extract<NativeBodyNode, { kind: 'process' }>;
 type ToolGroupNode = Extract<NativeBodyNode, { kind: 'process' | 'skill' }>;
@@ -38,9 +40,10 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff'> & {
   onToggleActivity?: (turnID: string, expanded: boolean) => void;
   renderCard: (card: Row) => JSX.Element;
   contactBot?: Row;
-  contactFlight?: { hidden: (id: string) => boolean; destination: (id: string, view: ViewRef) => void };
+  sendFlight?: { hidden: (id: string) => boolean; destination: (id: string, view: ViewRef) => void };
   onOpenAttachment?: (file: Row) => void;
   onOpenSkill?: (name: string) => void;
+  onOpenLink?: (href: string) => void;
 };
 function summary(node: ProcessNode) {
   return PROCESS_TOOL_COUNT_ORDER.filter(key => node.counts[key] > 0).map(key => {
@@ -58,12 +61,13 @@ function summary(node: ProcessNode) {
 function DiffTotals(props: { added: number; removed: number }) {
   return <If when={props.added > 0 || props.removed > 0}><View class="flex-row items-center gap-0.5">
     <If when={props.added > 0}><Text class="text-success" style={nativeChatTextStyle('meta')}>+{props.added}</Text></If>
-    <If when={props.added > 0 && props.removed > 0}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>/</Text></If>
+    <If when={props.added > 0 && props.removed > 0}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), color: nativeToolPaletteTokens()?.description }}>/</Text></If>
     <If when={props.removed > 0}><Text class="text-destructive" style={nativeChatTextStyle('meta')}>-{props.removed}</Text></If>
   </View></If>;
 }
 function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   const expanded = signal(false);
+  const palette = nativeToolPaletteTokens;
   const skill = () => props.node.kind === 'skill';
   const description = () => {
     const node = props.node;
@@ -77,16 +81,16 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   };
   const diffs = () => props.node.kind === 'process' ? props.node.diffs : undefined;
   return <View class="gap-2">
-    <Button testID={`body-${props.node.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 active:bg-accent" hitSlop={8}
+    <Button testID={`body-${props.node.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(skill() ? expanded() ? 'chat.skillGroup.collapseAria' : 'chat.skillGroup.expandAria' : expanded() ? 'chat.usedGroup.collapseAria' : 'chat.usedGroup.expandAria')}
-      onPress={() => { if (props.body.current()) expanded.set(!expanded()); }}>
-      <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={props.node.active} else={<Icon name={skill() ? 'book' : 'search'} size={14} />}><NativeToolOrb current={props.body.current} /></If></View>
-      <NativeShimmerText testID={`body-${props.node.key}-${props.node.active ? 'active' : 'settled'}`} class="text-muted-foreground" active={props.node.active}
-        text={t(skill() ? 'chat.tools.display.skill' : props.node.active ? 'chat.usedGroup.running' : 'chat.usedGroup.used')} style={nativeChatTextStyle('meta')} current={props.body.current} />
+      onPress={() => { if (props.body.current()) { chatPressFeedback(); expanded.set(!expanded()); } }}>
+      <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={props.node.active} else={<Icon name={skill() ? 'book' : 'search'} size={13} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
+      <NativeShimmerText testID={`body-${props.node.key}-${props.node.active ? 'active' : 'settled'}`} class="text-muted-foreground font-medium" active={props.node.active}
+        text={t(skill() ? 'chat.tools.display.skill' : props.node.active ? 'chat.usedGroup.running' : 'chat.usedGroup.used')} style={{ ...nativeChatTextStyle('meta'), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
       <NativeFlipUpText class="flex-1 min-w-0" active={props.node.active} text={description()} current={props.body.current}
-        style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground'), numberOfLines: 1 }} />
+        style={{ ...nativeChatTextStyle('meta'), color: palette()?.description ?? token('muted-foreground'), numberOfLines: 1 }} />
       <DiffTotals added={diffs()?.added ?? 0} removed={diffs()?.removed ?? 0} />
-      <View style={{ width: 14, height: 14, flexShrink: 0 }}><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></View>
+      <NativeToolChevron expanded={expanded()} />
     </Button>
     <If when={expanded()}><View class="ml-2 pl-3 border-l gap-1 pt-1" style={nativeToolRailStyle()}>
       <Each of={props.node.parts} key={part => part.key}>{part => <Tool part={part()} body={props.body} />}</Each>
@@ -95,19 +99,21 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
 }
 function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
   return <NativeToolRow tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
-    onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={(path, target) => props.body.onOpenFile?.(path, target)}
+    onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
     onOpenDiff={(file, target, files) => props.body.onOpenDiff?.(file, target, props.part.messageID, files)} />;
 }
 function Reasoning(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolean }) {
   const presentation = computed(() => nativeReasoningPresentation(text(props.part.source.text), nativeAppearance.current()?.collapsibleThinkingBlocks, props.inActivity));
   return <If when={!!presentation().content.trim()}>
-    <If when={presentation().collapsible} else={<TextView testID={`body-part-${props.part.key}`} markdown={presentation().content} selectable links="open" options={{ streaming: true, math: true }}
-      class="text-muted-foreground" style={nativeChatTextStyle('assistant')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />}>
+    <If when={presentation().collapsible} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={presentation().content} selectable links={props.body.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.body.onOpenLink?.(event.url)} options={{ streaming: true }}
+      current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} />}
+      class="text-muted-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={[{ id: 'copy' }]} />}>
       <CollapsibleReasoning part={props.part} body={props.body} content={presentation().content} />
     </If>
   </If>;
 }
 function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; content: string }) {
+  const palette = nativeToolPaletteTokens;
   const content = () => props.content;
   const preview = computed(() => getReasoningSummary(content()));
   const streaming = () => nativeAppearance.current()?.chatRenderMode === 'live' && props.body.streaming === true && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number';
@@ -121,15 +127,16 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
     });
   });
   const expanded = () => choice().key === props.part.key && choice().expansion.expanded;
-  const body = () => <TextView testID={`body-part-${props.part.key}`} markdown={content()} selectable links="open" options={{ streaming: true, math: true }}
-    class="text-muted-foreground" style={nativeChatTextStyle('assistant')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />;
+  const body = () => <NativeMessageText testID={`body-part-${props.part.key}`} markdown={content()} selectable links={props.body.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.body.onOpenLink?.(event.url)} options={{ streaming: true }}
+    current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} />}
+    class="text-muted-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={[{ id: 'copy' }]} />;
   return <If when={!!content()}><View class="gap-1">
-    <Button testID={`body-reasoning-${props.part.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 active:bg-accent" hitSlop={8}
+    <Button testID={`body-reasoning-${props.part.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(expanded() ? 'chat.reasoningTrace.collapseAria' : 'chat.reasoningTrace.expandAria')}
-      onPress={() => { if (props.body.current()) choice.set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); }}>
-      <Icon name={expanded() ? 'arrow-down-s' : 'brain-ai-3'} size={14} />
-      <NativeShimmerText class="text-muted-foreground" active={streaming()} text={t(streaming() || expanded() ? 'chat.reasoningTrace.thinking' : 'chat.reasoningTrace.thought')} style={nativeChatTextStyle('meta')} current={props.body.current} />
-      <If when={!streaming() && !expanded()}><Text class="text-muted-foreground flex-1" style={{ ...nativeChatTextStyle('meta'), minWidth: 0, numberOfLines: 1 }}>{preview()}</Text></If>
+      onPress={() => { if (props.body.current()) { chatPressFeedback(); choice.set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); } }}>
+      <Icon name={expanded() ? 'arrow-down-s' : 'brain-ai-3'} size={14} color={palette()?.icon ?? token('muted-foreground')} />
+      <NativeShimmerText class="text-muted-foreground font-medium" active={streaming()} text={t(streaming() || expanded() ? 'chat.reasoningTrace.thinking' : 'chat.reasoningTrace.thought')} style={{ ...nativeChatTextStyle('meta'), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
+      <If when={!streaming() && !expanded()}><Text class="text-muted-foreground flex-1" style={{ ...nativeChatTextStyle('meta'), color: palette()?.description, opacity: 0.8, minWidth: 0, numberOfLines: 1 }}>{preview()}</Text></If>
     </Button>
     <If when={expanded()}><View class="ml-2 pl-3 border-l pt-0.5 pb-1" style={nativeToolRailStyle()}>
       <If when={streaming()} else={<Scroll style={{ maxHeight: 320 }}>{body()}</Scroll>}>{body()}</If>
@@ -137,6 +144,10 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
   </View></If>;
 }
 type UserClamp = (key: string, value: boolean) => void;
+function MarkdownImage(props: { image: TextViewImage; body: BodyProps }) {
+  return <NativeAttachmentCard file={{ type: 'file', url: props.image.src, filename: props.image.alt, mime: 'image/*' }}
+    target={props.body.target} current={props.body.current} />;
+}
 function collapsePreference(props: BodyProps): boolean | null {
   if (props.collapsibleUserMessages !== undefined) return props.collapsibleUserMessages;
   const snapshot = nativeAppearance.current();
@@ -160,10 +171,11 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
   });
   return <View style={{ position: 'relative', paddingBottom: expanded() ? 12 : 0 }}>
     <View testID={`user-text-viewport-${props.part.key}`} style={{ maxHeight: clamped() ? limit() : undefined, overflow: clamped() ? 'hidden' : 'visible' }}>
-      <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links="open" options={{ streaming: true }}
+      <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links={props.body.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.body.onOpenLink?.(event.url)} options={{ streaming: true }}
         referenceContext={nativeMessageReferenceContext(props.body.row.messages.find(message => message.id === props.part.messageID) ? nativeMessageEntry(props.body.row.messages.find(message => message.id === props.part.messageID)!).parts : [], text(props.part.source.text))}
         onOpenSkill={props.body.onOpenSkill}
-        renderImage={image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.body.target} current={props.current} />}
+        onOpenReferenceFile={props.body.onOpenFile ? path => props.body.onOpenFile?.(path, props.body.target) : undefined}
+        current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} />}
         class="text-foreground" style={{ ...nativeChatTextStyle('user'), flexShrink: 0 }} styles={nativeTranscriptMarkdownStyles('user', clamped())}
         onLayout={event => measured.set({ key: props.part.key, source: text(props.part.source.text), height: event.bounds.size.height })}
         codeBlockActions={[{ id: 'copy' }]} />
@@ -200,7 +212,15 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   const role = () => nativeMessageRole(props.body.row.head) === 'user' && (!contact() || props.body.row.head.contextRaw?.role !== 'peer') ? 'user' as const : 'assistant' as const;
   const seed = () => text(props.body.contactBot?.avatarSeed) || props.body.target.id;
   const contactStyles = () => ({ ...nativeTranscriptMarkdownStyles(role()), root: assistantContactTextStyle(role() === 'user', seed()), paragraph: { marginTop: 0, marginBottom: 7 } });
-  const renderImage = (image: { src: string; alt?: string }) => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.body.target} current={props.body.current} />;
+  const renderImage = (image: TextViewImage) => <MarkdownImage image={image} body={props.body} />;
+  const flightHidden = () => role() === 'user' && props.body.sendFlight?.hidden(props.part.messageID) === true;
+  const fileFlightHidden = () => !contact() && flightHidden() && !props.body.row.head.text.trim();
+  let flightView: ViewRef | null = null;
+  function registerFlight(view: ViewRef | null) {
+    flightView = view;
+    if (view) props.body.sendFlight?.destination(props.part.messageID, view);
+  }
+  const landFlight = () => { if (flightView) props.body.sendFlight?.destination(props.part.messageID, flightView); };
   const createdAt = () => {
     const source = props.body.row.messages.find(message => message.id === props.part.messageID);
     const time = source?.time?.created ?? source?.contextRaw?.createdAt;
@@ -211,11 +231,12 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
     <If when={props.part.source.type === 'text'}>
       <If when={contact()} else={
       <View class={role() === 'user' ? 'items-end' : ''}>
-        <View class={role() === 'user' ? 'bg-chat-user rounded-xl px-3 py-1.5' : ''}
-          style={role() === 'user' ? { ...nativeChatSurfaceStyle('user'), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 24) * .85 } : undefined}>
-          <If when={role() === 'user'} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links="open" options={{ streaming: true }} renderImage={renderImage}
-            class={props.part.source.type === 'reasoning' ? 'text-muted-foreground' : 'text-foreground'}
-            style={nativeChatTextStyle(role())} styles={nativeTranscriptMarkdownStyles(role())} codeBlockActions={[{ id: 'copy' }]} />}>
+        <View class={role() === 'user' ? nativeSessionUserBubbleClass : ''}
+          ref={flightHidden() ? registerFlight : undefined} onLayout={flightHidden() ? landFlight : undefined} accessibilityElementsHidden={flightHidden()}
+          style={role() === 'user' ? { ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 24) * .85, opacity: flightHidden() ? 0 : undefined } : undefined}>
+          <If when={role() === 'user'} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links={props.body.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.body.onOpenLink?.(event.url)} options={{ streaming: true }} renderImage={renderImage} current={props.body.current}
+            class="text-foreground/90"
+            style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, nativeToolPaletteTokens()?.assistantText)} codeBlockActions={[{ id: 'copy' }]} />}>
             <UserText part={props.part} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp} />
           </If>
         </View>
@@ -223,13 +244,18 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
       }><AssistantTextBubble outgoing={role() === 'user'} seed={seed()} createdAt={createdAt()} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter}
         media={role() === 'assistant' && /^!\[(?:\\.|[^\]\\\n])*\]\(\s*(?:<[^>\n]+>|[^\s()]+)(?:\s+"[^"\n]*")?\s*\)$/.test(text(props.part.source.text).trim())}
         plainText={role() === 'user' ? text(props.part.source.text) : undefined} textID={`body-part-${props.part.key}`}
-        hidden={props.body.contactFlight?.hidden(props.part.messageID)} onFlightLayout={view => props.body.contactFlight?.destination(props.part.messageID, view)}>
-        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links="open" options={{ streaming: true }} renderImage={renderImage} style={{ ...assistantContactTextStyle(false, seed()), width: '100%', flexShrink: 0 }} styles={contactStyles()} codeBlockActions={[{ id: 'copy' }]} />
+        hidden={flightHidden()} onFlightLayout={view => props.body.sendFlight?.destination(props.part.messageID, view)}>
+        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links="open" options={{ streaming: true }} renderImage={renderImage} current={props.body.current} style={{ ...assistantContactTextStyle(false, seed()), width: '100%', flexShrink: 0 }} styles={contactStyles()} codeBlockActions={[{ id: 'copy' }]} />
       </AssistantTextBubble></If>
     </If>
     <If when={props.part.source.type === 'tool'}><Tool part={props.part} body={props.body} /></If>
     <If when={props.part.source.type === 'card' || props.part.source.type === 'compaction'}>{props.body.renderCard(props.part.source)}</If>
-    <If when={props.part.source.type === 'file' && !isCodeSelectionFilePart({ filename: text(props.part.source.filename), mime: text(props.part.source.mime) }) && !(role() === 'user' && props.filesHidden)}><AttachmentPart part={props.part} body={props.body} /></If>
+    <If when={props.part.source.type === 'file' && !isCodeSelectionFilePart({ filename: text(props.part.source.filename), mime: text(props.part.source.mime) }) && !(role() === 'user' && props.filesHidden)}>
+      <View ref={fileFlightHidden() ? registerFlight : undefined} onLayout={fileFlightHidden() ? landFlight : undefined}
+        accessibilityElementsHidden={fileFlightHidden()} style={fileFlightHidden() ? { opacity: 0 } : undefined}>
+        <AttachmentPart part={props.part} body={props.body} />
+      </View>
+    </If>
     <If when={props.part.source.type === 'skill'}><NativeMessageReference decoration={{ kind: 'skill', label: text(props.part.source.name) || text(props.part.source.id), icon: 'book-open', className: '', skillName: text(props.part.source.name) || text(props.part.source.id) }} onOpenSkill={props.body.onOpenSkill} /></If>
   </View>;
 }
@@ -325,13 +351,13 @@ function SessionBody(props: BodyProps) {
     <If when={isRestartNotice(nativeMessageEntry(props.row.head).info)}><View class="flex-row items-center gap-2"><Icon name="restart" size={14} /><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.response.continuingAfterRestart')}</Text></View></If>
     <If when={plan().hasActivity}>
       <If when={!plan().locked || plan().compaction}>
-      <Button testID={`body-activity-${props.row.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 active:bg-accent" hitSlop={8}
+      <Button testID={`body-activity-${props.row.key}`} class="min-h-0 h-6 -mx-2 px-2 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
         accessibilityLabel={t(expanded() ? 'chat.activity.collapseAria' : 'chat.activity.expandAria')}
         disabled={plan().locked} onPress={() => { if (!props.current() || plan().locked) return; if (!expanded()) requestOutput(); if (props.onToggleActivity) props.onToggleActivity(turnID(), !expanded()); else choice.set({ key: turnID(), expanded: !expanded() }); }}>
-        <If when={plan().compaction}><Icon name="fold-vertical" size={14} /></If>
+        <If when={plan().compaction}><Icon name="fold-vertical" size={14} color={nativeToolPaletteTokens()?.icon ?? token('muted-foreground')} /></If>
         <NativeShimmerText class="text-muted-foreground" active={plan().active} text={plan().compaction ? t(plan().active ? 'chat.activity.compacting' : 'chat.activity.compactionCompleted') : plan().durationMs !== undefined ? t('chat.activity.completed', { duration: formatActivityDuration(plan().durationMs!) }) : t('chat.activity.completedStatus')}
-          style={{ ...nativeChatTextStyle('meta'), color: plan().compaction && plan().active ? nativeAgentPaletteTokens()['--status-info'] : undefined, flexShrink: 1, minWidth: 0, numberOfLines: 1 }} current={props.current} />
-        <If when={!plan().locked && !plan().compaction}><View testID={`body-activity-arrow-${props.row.key}`} style={{ width: 14, height: 14, flexShrink: 0 }}><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></View></If>
+          style={{ ...nativeChatTextStyle('meta'), color: plan().compaction ? (plan().active ? nativeAgentPaletteTokens()['--status-info'] : token('foreground')) : (nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground')), opacity: plan().compaction && !plan().active ? 0.85 : undefined, flexShrink: 1, minWidth: 0, numberOfLines: 1 }} current={props.current} />
+        <If when={!plan().locked && !plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} /></If>
         <If when={plan().compaction && !plan().active && plan().durationMs !== undefined}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{formatActivityDuration(plan().durationMs!)}</Text></If>
         <View class="flex-1" />
         <If when={agents().length > 0}><View testID={`activity-agents-${props.row.key}`} class="flex-row items-center gap-1" style={{ maxWidth: windowSize().width * .4 }}>
@@ -339,10 +365,10 @@ function SessionBody(props: BodyProps) {
           <Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1, flexShrink: 1 }}>{t(plan().active ? 'chat.activity.agentsWorking' : 'chat.activity.agentsInvolved', { count: agents().length })}</Text>
         </View></If>
         <DiffTotals added={plan().header.diffs.added} removed={plan().header.diffs.removed} />
-        <If when={!plan().locked && plan().compaction}><View testID={`body-activity-arrow-${props.row.key}`} style={{ width: 14, height: 14, flexShrink: 0 }}><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></View></If>
+        <If when={!plan().locked && plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} size={12} /></If>
       </Button>
       </If>
-      <If when={expanded() && plan().activity.length > 0}><View class={plan().locked ? 'gap-2' : 'ml-2 pl-3 border-l gap-2'} style={plan().locked ? undefined : nativeToolRailStyle()}><Nodes nodes={plan().activity} body={props} inActivity replyNodes={replyNodes()} /></View></If>
+      <If when={expanded() && plan().activity.length > 0}><View class="gap-2"><Nodes nodes={plan().activity} body={props} inActivity replyNodes={replyNodes()} /></View></If>
       <If when={expanded() && (fill()?.loading || fill()?.failed || fill()?.empty)}><View testID={`activity-fill-${props.row.key}`} role={fill()?.failed ? 'alert' : undefined} class="min-h-9 ml-5 flex-row items-center gap-2">
         <If when={fill()?.loading} else={<If when={fill()?.failed} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}>
           <Text class="text-destructive flex-1" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoadFailed')}</Text>

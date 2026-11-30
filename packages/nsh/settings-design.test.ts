@@ -104,6 +104,15 @@ test('iOS Off and On have separate, nonoverlapping press and accessibility targe
     'expect(app.texts()).toContain("5");',
     'expect(app.accessibility("id:fixture-disabled-toggle-off").disabled).toBe(true);',
     'expect(app.accessibility("id:fixture-disabled-toggle-on").disabled).toBe(true);',
+    'await app.press("id:fixture-preset");',
+    'await app.waitFor("label:Detailed");',
+    'expect(app.shows("label:Close")).toBe(false);',
+    'await app.keyboard.press("Escape");',
+    'await app.waitFor("label:Detailed", { state: "gone" });',
+    'await app.press("id:fixture-preset");',
+    'await app.press("label:Detailed");',
+    'await app.waitFor("label:Detailed", { state: "gone" });',
+    'expect(app.texts()).toContain("Detailed");',
   ], 40_000, [], 'ios');
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);

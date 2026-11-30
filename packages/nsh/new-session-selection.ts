@@ -1,10 +1,11 @@
 import { signal } from 'nsh';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
-import { pickerPreferences } from './chat-models-helpers';
+import { pickerPreferences, preferenceUpdate, type ModelRef } from './chat-models-helpers';
 import { query, type request } from './runtime';
 import { list, record, text, unwrap, type Row } from './model';
 import { projectDraftAgent } from './new-session-ui-helpers';
 import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
+import { t } from './i18n';
 
 /** One present picker owns its reads. No session reads or selection mutations. */
 export function createNewSessionCatalog(directory: string, current: () => boolean, send: typeof request, scope?: string) {
@@ -14,7 +15,7 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
   const seed = cache.peek<Providers>(key('providers')), saved = cache.peek<Row>(key('preferences')), agentSeed = cache.peek<Row[]>(key('agents'));
   const providers = signal<Row[]>(seed?.providers ?? []), agents = signal<Row[]>(agentSeed ?? []), preferences = signal<Row>(saved ?? {});
   const populated = (rows: Row[]) => rows.some(provider => Object.keys(record(provider.models)).length > 0);
-  const providersReady = signal(!!seed && populated(seed.providers)), preferencesReady = signal(!!saved), agentsReady = signal(!!agentSeed?.length);
+  const providersReady = signal(!!seed && (seed.complete || populated(seed.providers))), preferencesReady = signal(!!saved), agentsReady = signal(!!agentSeed);
   const opencode = signal<{ defaultAgent?: string; defaultModel?: string }>(cache.peek(key('opencode')) ?? {});
   const busy = signal(false), refreshing = signal(false), error = signal(''), partial = signal(seed?.partial ?? false), resolved = signal(false);
   let alive = true, serial = 0;
@@ -24,6 +25,16 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     const picked: Row = {};
     for (const name of ['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder', 'defaultVariant', 'defaultModel', 'defaultAgent']) if (value[name] !== undefined) picked[name] = value[name];
     cache.write(key('preferences'), picked); preferences.set(picked); preferencesReady.set(true);
+  }
+  async function persistPreference(action: 'favorite' | 'recent', entry: ModelRef, valid = current, request = send) {
+    const latest = pickerPreferences(await request('/api/config/settings'));
+    if (!valid()) return;
+    if (!latest) throw new Error(t('assistants.state.invalidConfiguration'));
+    const patch = preferenceUpdate(latest, action, entry);
+    const response = record(await request('/api/config/settings', 'PUT', patch));
+    if (!valid()) return;
+    if (response.ok === false || response.success === false) throw new Error(t('assistants.composer.selectionSaveFailed'));
+    setPreferences({ ...latest, ...patch });
   }
   async function load(mode: 'model' | 'agent') {
     if (!alive || !current()) return;
@@ -48,7 +59,7 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
         const partial = body.partial === true || body.complete === false;
         const retainComplete = partial && previous?.complete && populated(previous.providers);
         return { providers: retainComplete ? previous.providers : list(body.providers), partial, complete: !partial || retainComplete === true };
-      }, value => { providers.set(value.providers); partial.set(value.partial); providersReady.set(true); }),
+       }, value => { providers.set(value.providers); partial.set(value.partial); providersReady.set(value.complete || populated(value.providers)); }),
       apply<Row>('preferences', async () => {
         const value = pickerPreferences(await send('/api/config/settings'));
         if (!value || value.failed === true || value.partial === true || value.complete === false) throw new Error('new-session-invalid-settings');
@@ -71,5 +82,5 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     } catch { /* optional layer */ }
   }
   const dispose = () => { alive = false; serial++; };
-  return { providers, agents, preferences, opencode, loadOpencode, providersReady, preferencesReady, agentsReady, setPreferences, busy, refreshing, error, partial, resolved, load, dispose };
+  return { providers, agents, preferences, opencode, loadOpencode, providersReady, preferencesReady, agentsReady, setPreferences, persistPreference, busy, refreshing, error, partial, resolved, load, dispose };
 }

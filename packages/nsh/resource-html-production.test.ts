@@ -13,16 +13,21 @@ import { createResourceGuiFile } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import { createResourceRouteExit, createResourceConnectionClear } from './resource-retirement';
 import { nativeAnchor, type NativeAnchorEvent } from './tests/resource-presentation-native';
+import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 type Node = { type: string | ((props: Record<string, unknown>) => unknown); props: Record<string, unknown>; children: unknown[] };
 const flush = async () => { for (let index = 0; index < 60; index++) await Promise.resolve(); };
-const pending = () => { let resolve!: (value: unknown) => void; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+const pending = () => {
+  let resolve!: (value: unknown) => void, reject!: (cause: Error) => void;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+};
 
 /** Actual ResourcePreviewOwner -> viewer -> controller -> native display ports.
  * This small JSX evaluator replaces only NSH rendering/signals and native I/O;
  * it never executes the engine or treats a mock promise as native WK evidence. */
-function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean } = {}) {
+function production(options: { targetLine?: number; route?: 'files' | 'preview'; globalConnection?: boolean; content?: Partial<model.ResourceContent>; contact?: boolean; path?: string; pendingRead?: boolean; sheet?: boolean } = {}) {
   const scope = { hostID: 'fixture', lease: '00000000-0000-4000-8000-000000000001' };
   let observing: (() => void) | undefined, serial = 0, reads = 0, controller!: ResourceHtmlViewerController;
   let rootLive = true, pops = 0, deadWrites = 0;
@@ -81,6 +86,11 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './Icon': { Icon: 'Icon' },
     './resource-html-viewer-state': { createResourceHtmlViewer: (input: Parameters<typeof createResourceHtmlViewer>[0]) => { controller = createResourceHtmlViewer(input); return controller; } },
     './resource-retirement': { createResourceRouteExit },
+    './native-sheet': { NativeSheet: 'NativeSheet' },
+    './message-text': { NativeMessageText: 'TextView' },
+    './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
+    './speech': { NativeSpeechAction: 'NativeSpeechAction' },
+    '../ui/src/lib/markdown/frontmatter': { stripLeadingFrontmatter },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
@@ -97,7 +107,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
   const owner = evaluate<typeof import('./resources') & { owner: (props: Record<string, unknown>) => Node }>('resources.tsx', '\nexport const owner = ResourcePreviewOwner;');
   modules['./resources'] = owner;
   const navigation = evaluate<typeof import('./resource-navigation')>('resource-navigation.tsx');
-  const props = { kind: options.contact ? 'contact' : 'file', file: { type: 'file', kind: 'contact', hostID: scope.hostID, assistantID: 'fixture-bot', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 22, mime: 'text/plain', filename: 'note.txt', name: 'note.txt' }, directory: '/fixture', get path() { return location(); }, get active() { return visible(); }, targetLine: options.targetLine, expectedHost: scope };
+  const props = { kind: options.contact ? 'contact' : 'file', file: { type: 'file', kind: 'contact', hostID: scope.hostID, assistantID: 'fixture-bot', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 22, mime: 'text/plain', filename: 'note.txt', name: 'note.txt' }, directory: '/fixture', get path() { return location(); }, get active() { return visible(); }, targetLine: options.targetLine, expectedHost: scope, sheetClose: options.sheet ? () => {} : undefined };
   const tree = options.route ? jsx(navigation[options.route === 'files' ? 'ResourceFilesPage' : 'ResourcePreviewPage'] as Node['type'], { ...props, title: 'Files fixture', connectionExit: options.globalConnection ? (exit: Parameters<typeof resourceConnectionClear.register>[1]) => resourceConnectionClear.register(resourceRoute, exit) : undefined, onClose() { pops++; destroyRoot(); } }) : owner.owner(props);
   const evaluated = new WeakMap<object, unknown>(), components = new WeakMap<object, unknown>(), each = new WeakMap<object, Map<unknown, unknown>>();
   function nodes(): Node[] {
@@ -179,6 +189,19 @@ test('production GUI retirement admits inline HTML once; source watcher adoption
   f.failRead(); f.press(f.button('mobile.files.refreshAria')); await flush();
   expect(f.controller().state().mount).toBe(mount); expect(f.find('HTMLNative').props.config).toBe(config);
   expect(f.native.mock.calls.filter(([name]) => name === 'resources.web.present')).toHaveLength(0);
+});
+
+test('session HTML falls back to its inline renderer after a failed GUI preview retires', async () => {
+  const f = production({ sheet: true });
+  await flush();
+  f.guiResult.reject(new Error('Synthetic GUI presentation failure'));
+  await flush();
+  expect(f.guiClose).toHaveBeenCalledOnce();
+  expect(f.controller().state().mount).toBeNull();
+  f.guiRetirement.resolve(undefined);
+  await flush();
+  expect(f.controller().state().mount?.presentation).toBe('inline');
+  expect(f.find('HTMLNative').props.config).toMatchObject({ path: '/fixture/page.html' });
 });
 
 test('production fullScreen registers the exact presenter, locks Back during save, and returns through real Dialog completion', async () => {

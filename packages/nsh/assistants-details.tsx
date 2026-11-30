@@ -1,6 +1,5 @@
 import { cleanup, effect, lifecycle, signal, Text, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
-import { nativeDensity } from './appearance';
 import { BotEditor } from './features';
 import { AssistantChannels } from './assistants-channels';
 import { assistantRequest, assistantScheduledFallback, assistantScheduledTasks, assistantURL, clearAssistantHistory, type AssistantFence } from './assistants-core';
@@ -8,6 +7,7 @@ import { t } from './i18n';
 import { Icon } from './Icon';
 import { record, text, type ChatTarget, type Row } from './model';
 import { createPageOperations } from './page-operations';
+import { SettingsGroup, SettingsRow, settingsAction } from './settings-controls';
 
 export type AssistantDetailsProps = {
   bot: Row;
@@ -103,20 +103,19 @@ export function AssistantDetails(props: AssistantDetailsProps) {
   }
   effect(() => { if (props.active !== false && lifecycle() === 'active' && fence.current()) untracked(() => { void load(); }); else { sequence++; loading.set(false); } });
   return <BotEditor bot={props.bot} active={props.active !== false && operations.displayCurrent()} onDone={props.onDone} onNavigation={next => requestLeave.set(next)}>
-    <If when={!!props.onOpenChat}><Button testID="assistant-settings-back-to-chat" class="p-3 rounded-xl bg-secondary flex-row items-center gap-2" style={nativeDensity().forms.readAction} disabled={!requestLeave()} onPress={() => { void requestLeave()?.(() => props.onOpenChat?.({ kind: 'assistant', id: text(props.bot.id), title: text(props.bot.name), directory: text(props.bot.effectiveWorkspacePath) })); }}><Icon name="chat-thread" /><Text class="text-foreground">{t('assistants.actions.backToChat')}</Text></Button></If>
-    <View class="gap-2" style={nativeDensity().forms.compact}>
-      <Text class="text-xs text-muted-foreground">{t('assistants.settings.scheduledTasks.title')}</Text>
-      <View class="p-4 gap-3 rounded-2xl bg-card" style={nativeDensity().settings.card}>
-        <If when={loading()}><Text class="text-muted-foreground">{t('common.loading')}</Text></If>
-        <Each of={tasks()}>{entry => <Button class="min-h-14 py-2 gap-1" style={nativeDensity().forms.taskRow} disabled={!props.onOpenTask || !fence.current()} accessibilityLabel={t('assistants.settings.scheduledTasks.open', { name: text(record(entry().task).name) })} onPress={() => { if (fence.current()) props.onOpenTask?.(entry()); }}>
-          <Text class="text-foreground font-semibold">{text(record(entry().task).name)}</Text>
-          <Text class="text-xs text-muted-foreground">{scheduleLabel(record(entry().task))} · {taskStatus(record(entry().task))}</Text>
-        </Button>}</Each>
-        <If when={!loading() && !error() && !tasks().length}><Text class="text-muted-foreground">{t('assistants.settings.scheduledTasks.empty')}</Text></If>
-        <If when={!!error()}><Text class="text-destructive">{error()}</Text><Button onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></If>
-      </View>
-    </View>
+    <If when={!!props.onOpenChat}><Button testID="assistant-settings-back-to-chat" class={`${settingsAction} flex-row gap-2`} disabled={!requestLeave()} onPress={() => { void requestLeave()?.(() => props.onOpenChat?.({ kind: 'assistant', id: text(props.bot.id), title: text(props.bot.name), directory: text(props.bot.effectiveWorkspacePath) })); }}><Icon name="chat-thread" /><Text class="text-foreground">{t('assistants.actions.backToChat')}</Text></Button></If>
+    <SettingsGroup label={t('assistants.settings.scheduledTasks.title')}>
+      <If when={loading()}><SettingsRow description={t('common.loading')} /></If>
+      <Each of={tasks()}>{(entry, index) => <SettingsRow label={text(record(entry().task).name)} separated={loading() || index() > 0}
+        description={`${scheduleLabel(record(entry().task))} · ${taskStatus(record(entry().task))}`}
+        labelDisabled={!props.onOpenTask || !fence.current()} accessibilityLabel={t('assistants.settings.scheduledTasks.open', { name: text(record(entry().task).name) })}
+        onLabelPress={() => { if (fence.current()) props.onOpenTask?.(entry()); }} />}</Each>
+      <If when={!loading() && !error() && !tasks().length}><SettingsRow description={t('assistants.settings.scheduledTasks.empty')} /></If>
+      <If when={!!error()}><SettingsRow layout="stacked" separated={tasks().length > 0}>
+        <Text class="text-destructive">{error()}</Text><Button class={settingsAction} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button>
+      </SettingsRow></If>
+    </SettingsGroup>
     <AssistantChannels bot={props.bot} active={props.active !== false && operations.displayCurrent()} />
-    <If when={!!props.historyActions}><View class="gap-2" style={nativeDensity().forms.compact}><Button testID="assistant-clear-history" class="min-h-11 p-3 rounded-xl bg-secondary disabled:opacity-40" style={nativeDensity().forms.readAction} disabled={clearing() || !fence.current()} onPress={() => { void clearHistory(); }}><Text class="text-destructive">{props.historyActions?.clearLabel}</Text></Button><If when={!!historyError()}><Text role="alert" class="text-destructive">{historyError()}</Text></If><If when={!!historyNotice()}><Text class="text-muted-foreground">{historyNotice()}</Text></If></View></If>
+    <If when={!!props.historyActions}><View class="gap-2"><Button testID="assistant-clear-history" class={settingsAction} disabled={clearing() || !fence.current()} onPress={() => { void clearHistory(); }}><Text class="text-destructive">{props.historyActions?.clearLabel}</Text></Button><If when={!!historyError()}><Text role="alert" class="text-destructive">{historyError()}</Text></If><If when={!!historyNotice()}><Text class="text-muted-foreground">{historyNotice()}</Text></If></View></If>
   </BotEditor>;
 }

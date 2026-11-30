@@ -247,7 +247,7 @@ test('only a truly archived card restores; retry reads back without replaying PU
   });
 }, 60000);
 
-test('task settlement leaves the active card on failure, reconciles acknowledged writes by GET, and restores with DELETE', () => {
+test('task settlement works without a capability flag, keeps the card on failure, reconciles writes and restores with DELETE', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const script = [
     'await app.waitFor("id:projects-home-view");',
@@ -256,10 +256,15 @@ test('task settlement leaves the active card on failure, reconciles acknowledged
     'await app.press("id:projects-task-menu-projects_session");',
     'expect(app.shows("id:projects-task-option-settle")).toBe(false);',
     'await app.press("id:projects-task-options-close");',
+    'await app.drag("id:projects-task-projects_session", {x:-96,y:0});',
+    'await app.waitFor("id:projects-task-pin-projects_session");',
+    'expect(app.shows("id:projects-task-settle-projects_session")).toBe(false);',
     'await app.drag("id:projects-task-fixture_extra_1", {x:1,y:36});',
     'expect(app.shows("id:projects-task-settle-fixture_extra_1")).toBe(false);',
     'await app.drag("id:projects-task-fixture_extra_1", {x:-96,y:0});',
     'await app.waitFor("id:projects-task-settle-fixture_extra_1");',
+    'expect(app.shows("id:projects-task-read-fixture_extra_1")).toBe(true);',
+    'expect(app.shows("id:projects-task-pin-fixture_extra_1")).toBe(true);',
     'await app.press("id:projects-task-settle-fixture_extra_1");',
     'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 1, unsettle DELETE 0, archive PUT 0");',
     'expect(app.shows("id:projects-task-fixture_extra_1")).toBe(true);',
@@ -276,6 +281,12 @@ test('task settlement leaves the active card on failure, reconciles acknowledged
     'await app.press("id:projects-task-filter-active");',
     'await app.waitFor("id:projects-task-fixture_extra_1");',
     'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 2, unsettle DELETE 1, archive PUT 0");',
+    'await app.drag("id:projects-task-fixture_extra_1", {x:-96,y:0});',
+    'await app.dragAndHold("id:projects-task-settle-fixture_extra_1", {x:-165,y:0});',
+    'expect(app.layout("id:projects-task-settle-fixture_extra_1").width).toBeGreaterThan(192);',
+    'expect(app.shows("id:projects-task-fixture_extra_1")).toBe(true);',
+    'await app.drop();',
+    'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Settle POST 3, unsettle DELETE 1, archive PUT 0");',
   ].join('\n');
   withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });

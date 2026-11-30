@@ -178,6 +178,39 @@ it('contact bubble delta/done tracks each real bubble independently, not turn bu
   send('yuri:contact-turn-end', { turnID: 'turn', status: 'complete' }); expect(chat.streamingMessageIDs().size).toBe(0);
 });
 
+it.each([false, true])('keeps a completed Bot reply at the tail of partial history (first read lags: %s)', async laggingRead => {
+  const normal = read, turnID = 'question', replyID = `${turnID}:bubble:1`;
+  const question = { messageID: turnID, role: 'user', ordinal: 30, turnID, parts: [{ type: 'text', text: 'Question' }] };
+  const reply = { messageID: replyID, role: 'assistant', ordinal: 31, turnID, status: 'complete', parts: [{ type: 'text', text: 'Short reply.' }] };
+  const history = Array.from({ length: 29 }, (_, index) => ({ messageID: `older-${index}`, role: 'user', ordinal: index + 1, text: 'Older' }));
+  let page = { messages: [...history, question], complete: false, nextCursor: 'older-page', generation: 1, revision: 1 };
+  read = path => path.includes('/contact/messages') ? page : normal(path);
+  const { chat } = await open(true);
+  const { createNativeHistoryRows } = await import('./history-rows');
+  const project = createNativeHistoryRows('bot');
+  const send = (type: string, data: Record<string, unknown> = {}) => emit(type, { assistantID: 'bot', turnID, ...data }, 'global');
+  send('yuri:contact-turn-start');
+  send('yuri:contact-bubble-delta', { bubbleIndex: 0, delta: 'Short reply.', done: false });
+  await vi.advanceTimersByTimeAsync(32);
+  expect(project(chat.visibleMessages()).slice(0, 2).map(row => row.key)).toEqual([replyID, turnID]);
+  const committedPage = { ...page, messages: [...history.slice(1), question, reply], revision: 2 };
+  if (!laggingRead) page = committedPage;
+  send('yuri:contact-bubble-delta', { bubbleIndex: 0, delta: '', done: true });
+  send('yuri:contact-turn-end', { status: 'complete' });
+  await vi.advanceTimersByTimeAsync(120);
+  expect(project(chat.visibleMessages())[0]?.key).toBe(replyID);
+  if (laggingRead) {
+    page = committedPage;
+    send('yuri:assistants-changed');
+    await vi.advanceTimersByTimeAsync(120);
+  }
+  const rows = project(chat.visibleMessages());
+  expect(rows.slice(0, 2).map(row => row.key)).toEqual([replyID, turnID]);
+  expect(rows[0]?.head).toMatchObject({ ordinal: 31, text: 'Short reply.', contextRaw: { status: 'complete' } });
+  expect(rows.filter(row => row.key === replyID)).toHaveLength(1);
+  expect(rows.at(-1)?.key).toBe('older-0');
+});
+
 it('a new empty contact generation clears real bubble streaming and resolves only the new empty snapshot', async () => {
   const { chat } = await open(true); const before = chat.historyGeneration();
   emit('yuri:contact-bubble-delta', { assistantID: 'bot', turnID: 'turn', bubbleIndex: 0, delta: 'Real', done: false }, 'global');

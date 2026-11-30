@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
-it('real message paints skill and file actions, fills a slim image once and opens its shared fullscreen viewer', () => {
+it('renders slim attachments and Bot Markdown media through the production message and preview components', () => {
   const target = process.env.NSH_MESSAGE_MEDIA_TARGET;
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const screenshot = (name: string) => target ? ['await app.wait(500);', `await app.screenshot(${JSON.stringify(path.join(directory, '.nsh', `message-media-${target}-${name}.png`))});`] : [];
@@ -29,6 +29,15 @@ it('real message paints skill and file actions, fills a slim image once and open
       'await app.press("id:image-preview-close");',
       'await app.waitUntil(() => !app.shows("id:image-preview-close"));',
       'expect(app.texts()).toContain("reads:1");',
+      'await app.press("id:media-contact");',
+      'await app.waitFor("text:file-reads:1");',
+      'await app.waitFor("id:attachment-image");',
+      'await app.waitFor("id:message-mermaid");',
+      'await app.waitFor("text:invalid diagram");',
+      ...screenshot('contact'),
+      'await app.press("id:message-mermaid");',
+      'await app.waitFor("id:image-preview-close");',
+      ...screenshot('mermaid'),
     ].join('\n'),
   });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();

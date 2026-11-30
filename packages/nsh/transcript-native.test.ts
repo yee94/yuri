@@ -24,7 +24,7 @@ afterAll(() => {
   if (temporary) rmSync(temporary, { recursive: true, force: true });
   if (engineDirectory) rmSync(engineDirectory, { recursive: true, force: true });
 });
-function run(steps: string[]) {
+function run(steps: string[], host = fixture) {
   const engineTest = path.join(engineDirectory, 'transcript-engine.test.tsx');
   writeFileSync(engineTest, [
     'import { expect, open, test } from "nsh/test";',
@@ -36,7 +36,7 @@ function run(steps: string[]) {
     '} finally { app.dispose(); }',
     '});',
   ].join('\n'));
-  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', engineTest, '--web-host', fixture], {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', engineTest, '--web-host', host], {
     cwd: directory, encoding: 'utf8', timeout: 60_000,
   });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
@@ -157,8 +157,8 @@ test('production transcript uses native inversion with a newest-first display co
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8');
   const list = source.slice(source.indexOf('testID="transcript"'), source.indexOf('keyboardDismissMode="interactive"'));
   expect(/\binverted\b/.test(list), 'native transcript must use bottom-up layout').toBe(true);
-  expect(source).toMatch(/const\s+projectHistoryRows\s*=\s*createNativeHistoryRows\(\s*props\.target\.kind\s*===\s*['"]assistant['"]\s*\?\s*props\.target\.id\s*:\s*undefined\s*\);/);
-  expect(source).toContain('projectHistoryRows(chat.visibleMessages())');
+  expect(source).toMatch(/const\s+projectHistoryRows\s*=\s*createNativeHistoryRows\(\s*props\.target\.kind\s*===\s*['"]assistant['"]\s*\?\s*props\.target\.id\s*:\s*undefined(?:\s*[,)]|\s*;)/);
+  expect(source).toContain('projectHistoryRows(displayedMessages()');
   expect(source).not.toContain('previousBodyRows.slice().reverse()');
   expect(list.includes('maintainVisibleContentPosition'), 'native inversion is the sole follow owner').toBe(false);
   for (const event of ['onScrollDragStart', 'onScroll', 'onScrollEnd', 'onLoadMore', 'onLoadMoreAtStart']) expect(list).toContain(`${event}={listHistoryEvents().${event}}`);
@@ -166,9 +166,15 @@ test('production transcript uses native inversion with a newest-first display co
   expect(source).toContain('generation === footerState().eventGeneration');
   expect(list.includes('onLoadMore='), 'old history loads at the native inverted-list end').toBe(true);
   expect(list).toContain('footer={() => <View');
-  expect(list).toContain('void chat.loadOlder();');
+  expect(source).toContain('loadOlder: chat.loadOlder');
+  const send = source.slice(source.indexOf('function sendDraft()'), source.indexOf('function chooseAttachment()'));
+  expect(send).toContain('if (!contactFlight && chromeState().dock > 0) resumeLatest();');
+  expect(send).not.toMatch(/scrollToIndex\(/);
   expect(list).toContain('chat.historyError()');
   expect(list).toContain('chat.hasGap()');
+  expect(list).toContain('!openingHistory() && chat.olderLoading()');
+  expect(source).toContain('beforeOlderHistoryCommit: () => historyScroll.waitForRest()');
+  expect(source).toContain('testID="history-initial-loading"');
   expect(source.slice(source.indexOf('function Chat('), source.indexOf('testID="transcript"')).includes('<If when={chat.more()}>')).toBe(false);
 });
 
@@ -231,4 +237,25 @@ test('production turn identity and footer use historical model/agent/variant/tim
     'expect(app.texts()).not.toContain("Copy message");',
     'expect(app.texts()).not.toContain("Fork from here");',
   ]);
+}, 75_000);
+
+test('production session clears the composer during dispatch, keeps sending feedback in the turn and removes it on final reply', () => {
+  run([
+    'await app.type("id:composer", "A delayed session prompt");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:Sending message");',
+    'await app.waitUntil(() => app.value("id:composer") === "");',
+    'expect(app.shows("id:chat-send-retry")).toBe(false);',
+    'await app.waitFor("text:The final reply");',
+    'expect(app.shows("id:session-reply-status")).toBe(false);',
+    'expect(app.texts().filter(text => text === "A delayed session prompt").length).toBe(1);',
+  ]);
+}, 75_000);
+
+test('opening a production session with an assistant-only tail automatically loads its user message', () => {
+  const entry = path.join(temporary, 'split-host.ts'), host = path.join(temporary, 'split-host.js');
+  writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};\nexport const createHost = () => createTranscriptHost({ splitTurn: true });\n`);
+  const build = spawnSync('bun', ['build', entry, '--target=browser', '--outfile', host], { encoding: 'utf8' });
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+  run(['expect(app.texts()).toContain("Editable historical input");'], host);
 }, 75_000);

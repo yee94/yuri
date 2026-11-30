@@ -17,7 +17,7 @@ vi.mock('./state', () => ({ app: {}, captureHostRequest: boundary.request, epoch
 vi.mock('./runtime', () => ({ native: boundary.native }));
 vi.mock('./device-appearance', () => ({ deviceAppearance: () => null, loadDeviceAppearance: boundary.loadDevice }));
 vi.mock('./i18n', () => ({ t: (key: string) => key }));
-import { nativeAppearance, nativeCodeTextViewStyles, nativeChatTextStyle } from './appearance';
+import { nativeAppearance, nativeCodeTextViewStyles, nativeChatTextStyle, nativeToolPaletteTokens } from './appearance';
 import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -53,21 +53,23 @@ function textViews(file: string) {
     // event handlers and transport are never mounted or invoked by this harness.
     return (richMode = false, role: 'user' | 'assistant' = 'assistant') => new Script(code).runInNewContext({
       TextView: 'TextView', NativeMessageText: 'TextView', h: (_type: unknown, props: Record<string, unknown>) => props,
-      nativeCodeTextViewStyles, nativeChatTextStyle, nativeTranscriptMarkdownStyles,
+       nativeCodeTextViewStyles, nativeChatTextStyle, nativeTranscriptMarkdownStyles, nativeToolPaletteTokens,
+       token: (key: string) => nativeAppearance.current()?.cssVars.light[key],
       text: (value: unknown) => String(value ?? ''), record: (value: unknown) => value ?? {}, t: (key: string) => key,
       task: () => ({ execution: { prompt: 'task `inline`\n```ts\nconst task = 1\n```' } }),
       turn: () => ({ answer: 'BTW `inline`\n```ts\nconst btw = 1\n```' }),
       props: { card: { summary: 'summary `inline`', error: {} }, job: { id: 'job-fixture', status: 'failed' },
         part: { key: 'part-fixture', source: { type: 'text', text: 'body `inline`\n```ts\nconst body = 1\n```' } },
-        value: 'literal tool `output`', content: 'thought `inline`\n```ts\nconst thought = 1\n```',
+         value: 'literal tool `output`', content: 'thought `inline`\n```ts\nconst thought = 1\n```', source: 'graph TD; A --> B',
         body: { row: { messages: [] }, current: () => true, target: { kind: 'session', id: 's', directory: '/work' } },
         styles: nativeCodeTextViewStyles(), selectable: true },
-       options: () => ({ math: true }), document: () => undefined, referenceContext: () => ({}), nativeMessageReferenceContext: () => ({}), renderImage: () => null,
+        options: () => ({ math: true }), extensions: () => [], document: () => undefined, referenceContext: () => ({}), nativeMessageReferenceContext: () => ({}), renderImage: () => null,
       contactStyles: () => nativeTranscriptMarkdownStyles(role), assistantContactTextStyle: () => nativeChatTextStyle(role), seed: () => '',
       route: { content: '# README\n```ts\nconst readme = 1\n```' },
-      expanded: () => true, failure: () => ({ error: 'error first\nerror second\nerror third' }),
+       expanded: () => true, errorLines: () => ['error first', 'error second', 'error third'],
       content: () => file === 'resources.tsx' ? { text: 'resource `inline`\n```ts\nconst resource = 1\n```' } : 'content `inline`\n```ts\nconst content = 1\n```',
-      rich: () => richMode, name: () => 'fixture.ts',
+       rich: () => richMode, name: () => 'fixture.ts', active: () => true,
+       markdownBody: () => 'resource `inline`\n```ts\nconst resource = 1\n```',
       readme: () => ({ readme: '# README\n```ts\nconst readme = 1\n```' }), readmeLink: boundary.readmeLink,
       execution: () => ({ prompt: 'execution `inline`\n```ts\nconst prompt = 1\n```' }),
       value: (_key: string) => 'system `inline`\n```ts\nconst system = 1\n```', key: 'system',
@@ -96,7 +98,7 @@ it('discovers every production TextView, including import aliases, and explicitl
   expect(Object.fromEntries(codeConsumers.map(({ file, renders }) => [file, renders.length]))).toEqual({
     'application.tsx': 3, 'chat-btw.tsx': 1, 'history-import.tsx': 1, 'resources.tsx': 1, 'schedules.tsx': 1, 'settings-archive.tsx': 2,
     'settings-collections.tsx': 1, 'settings-plugin-runtime.tsx': 1, 'settings-skill-files.tsx': 1,
-    'setup-tour.tsx': 1, 'transcript-body.tsx': 5, 'transcript-tools.tsx': 2, 'message-text.tsx': 1,
+    'setup-tour.tsx': 1, 'transcript-body.tsx': 5, 'transcript-tools.tsx': 2, 'message-text.tsx': 1, 'message-mermaid.tsx': 1,
   });
   expect(textViews('settings-voice-test.tsx')).toHaveLength(1);
 });

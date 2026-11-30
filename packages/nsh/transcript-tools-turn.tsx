@@ -1,4 +1,4 @@
-import { computed, effect, signal, Text, View } from 'nsh';
+import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, signal, Text, token, View } from 'nsh';
 import { record, list, text, type Message } from './model';
 import { query } from './runtime';
 import { createPageOperations } from './page-operations';
@@ -9,6 +9,7 @@ import { nativeChatTextStyle } from './appearance';
 import { nativeTurnErrorPresentation, nativeTurnModelName } from './transcript-tools-turn-model';
 import type { NativeBodyRow } from './transcript-body-model';
 import { t } from './i18n';
+import { NativeShimmerText } from './text-motion';
 
 /** One catalog read per page; it labels historical IDs, never supplies their identity. */
 export function createNativeTurnModelNames(current: () => boolean, directory: string) {
@@ -51,9 +52,47 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
 }
 
 export function NativeTurnMetrics(props: { tps?: string; duration?: string }) {
+  const color = () => token('muted-foreground');
   return <View class="flex-row items-center gap-2">
-    <If when={!!props.tps}><View class="flex-row items-center gap-1"><Icon name="pulse" size={12} /><Text class="text-xs text-muted-foreground">{props.tps}</Text></View></If>
-    <If when={!!props.duration}><View class="flex-row items-center gap-1"><Icon name="hourglass" size={12} /><Text class="text-xs text-muted-foreground">{props.duration}</Text></View></If>
+    <If when={!!props.tps}><View class="flex-row items-center gap-1"><Icon name="pulse" size={12} color={color()} /><Text class="text-xs text-muted-foreground">{props.tps}</Text></View></If>
+    <If when={!!props.duration}><View class="flex-row items-center gap-1"><Icon name="hourglass" size={12} color={color()} /><Text class="text-xs text-muted-foreground">{props.duration}</Text></View></If>
+  </View>;
+}
+
+// Mobile Web's MorphOrb scales its 28px stage to 12px and moves eight dots around a circle.
+const replyOrbSize = 12;
+const replyOrbDot = 3.5 * replyOrbSize / 28;
+const replyOrbRadius = 10.5 * replyOrbSize / 28;
+
+function NativeReplyOrb(props: { current: () => boolean }) {
+  return <View testID="session-reply-orb" style={{ width: replyOrbSize, height: replyOrbSize }} accessible={false} accessibilityElementsHidden>
+    <Each of={[0, 1, 2, 3, 4, 5, 6, 7]}>{index => {
+      const point = (quarter: number) => {
+        const angle = index() * Math.PI / 4 + (quarter - 1) * Math.PI / 2;
+        return { translateX: Math.cos(angle) * replyOrbRadius, translateY: Math.sin(angle) * replyOrbRadius };
+      };
+      const initial = point(0);
+      const motion = createMotion({ initial });
+      effect(() => {
+        if (!props.current() || lifecycle() !== 'active' || reduceMotion()) { motion.reset(); return; }
+        void motion.play({ duration: 4800, iterations: 'infinite', easing: [.4, 0, .2, 1],
+          keyframes: [0, .05, .25, .30, .50, .55, .75, .80, 1].map((offset, step) => ({ offset, ...point(Math.floor(step / 2) % 4) })),
+        });
+        return motion.stop;
+      });
+      cleanup(motion.stop);
+      return <View style={{ position: 'absolute', left: (replyOrbSize - replyOrbDot) / 2, top: (replyOrbSize - replyOrbDot) / 2,
+        width: replyOrbDot, height: replyOrbDot, borderRadius: replyOrbDot / 2, backgroundColor: token('muted-foreground'), transform: motion.transform }} />;
+    }}</Each>
+  </View>;
+}
+
+export function NativeSessionReplyStatus(props: { status: 'sending' | 'working'; current: () => boolean }) {
+  return <View testID="session-reply-status" class="min-h-6 flex-row items-center gap-1.5" accessibilityLiveRegion="polite">
+    <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb current={props.current} /></View>
+    <NativeShimmerText active current={props.current} class="text-muted-foreground"
+      text={t(props.status === 'sending' ? 'chat.assistantStatus.sendingMessage' : 'chat.assistantStatus.working')}
+      style={nativeChatTextStyle('meta')} />
   </View>;
 }
 

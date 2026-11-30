@@ -260,7 +260,7 @@ function productionEngine(steps: string[]) {
       'await app.waitFor("id:settings-search");',
       'await app.waitFor("text:Synthetic authority ready");',
       'await app.press("id:settings-nav-instances");',
-      'await app.waitFor("id:connection-rename-connection-editor-primary");',
+      'await app.waitFor("id:connection-edit-connection-editor-primary");',
       // Exactly one configure and four settings GETs from the application root,
       // all before the instance editor is opened.
       'let initial; for (let attempt = 0; attempt < 20; attempt++) { initial = await readAudit(); if (initial.nativeCounts["notification.configure"] === 1 && initial.settingsReads === 4 && initial.online && initial.authority.ready) break; }',
@@ -273,25 +273,24 @@ function productionEngine(steps: string[]) {
   });
 }
 
-engine('public YuriNativeApp → Settings Instances: dirty native Back cancel retains, discard exits, rename/edit saves update only the list', () => {
+engine('public YuriNativeApp → Settings Instances: one editor preserves dirty Back and metadata-only saves', () => {
   productionEngine([
     'await app.setViewport(350, 640);',
-    'await app.press("id:connection-rename-connection-editor-primary");',
+    'expect(app.shows("id:connection-rename-connection-editor-primary")).toBe(false);',
+    'await app.press("id:connection-edit-connection-editor-primary");',
     'await app.waitFor("id:connection-editor-label");',
-    'const scroll = app.layout("id:connection-editor-scroll"); const header = app.layout("id:connection-editor-actions"); const label = app.layout("id:connection-editor-label");',
-    'expect(header.x - scroll.x).toBe(18); expect(header.width).toBe(scroll.width - 36);',
-    'expect(header.y).toBeLessThan(label.y); expect(label.width).toBeLessThanOrEqual(160);',
-    'expect(app.layout("id:connection-editor-cancel").x).toBeLessThan(app.layout("id:connection-editor-save").x);',
-    'expect(app.shows("id:connection-editor-url")).toBe(false);',
+    'const scroll = app.layout("id:connection-editor-scroll"); const header = app.layout("id:connection-editor-save"); const label = app.layout("id:connection-editor-label");',
+    'expect(header.width).toBe(40); expect(header.height).toBe(40); expect(label.width).toBeLessThanOrEqual(160);',
+    'expect(app.shows("id:connection-editor-url")).toBe(true);',
     'await app.clear("id:connection-editor-label"); await app.type("id:connection-editor-label", "Unsaved rename");',
     'app.onDialog(() => "Cancel"); const dialogsBefore = app.dialogs().length; await app.back();',
     'expect(app.dialogs().length).toBe(dialogsBefore + 1); expect(JSON.stringify(app.dialogs().at(-1))).toContain("Unsaved changes");',
     'expect(app.value("id:connection-editor-label")).toBe("Unsaved rename");',
     'app.onDialog(() => "Discard"); await app.back();',
     'await app.waitFor("id:connection-editor-label", { state: "gone" });',
-    'await app.waitFor("id:connection-rename-connection-editor-primary");',
+    'await app.waitFor("id:connection-edit-connection-editor-primary");',
     'const discarded = await readAudit(); expect(discarded.metadataWrites).toBe(0); assertAuthority(discarded);',
-    'await app.press("id:connection-rename-connection-editor-primary"); await app.waitFor("id:connection-editor-label");',
+    'await app.press("id:connection-edit-connection-editor-primary"); await app.waitFor("id:connection-editor-label");',
     'expect(app.value("id:connection-editor-label")).toBe("Primary synthetic connection");',
     'await app.clear("id:connection-editor-label"); await app.type("id:connection-editor-label", "Saved through rename");',
     'const beforeRename = await readAudit(); await app.press("id:connection-editor-save");',
@@ -299,16 +298,16 @@ engine('public YuriNativeApp → Settings Instances: dirty native Back cancel re
     'const renamed = await readAudit(); assertNoReconnect(beforeRename, renamed, 1); expect(renamed.metadataWrites).toBe(1); expect(renamed.nativeCounts["connection.rename"]).toBe(1);',
     'expect(renamed.list[0].label).toBe("Saved through rename"); expect(renamed.selectedLabel).toBe("Primary synthetic connection"); expect(renamed.connections[1]).toEqual(initial.connections[1]);',
     'await app.press("id:connection-edit-connection-editor-primary"); await app.waitFor("id:connection-editor-url");',
-    'const address = app.layout("id:connection-editor-url"); expect(address.width).toBe(header.width - 30);',
+    'const address = app.layout("id:connection-editor-url"); expect(address.width).toBe(scroll.width - 66);',
     'await app.setViewport(350, 240);',
-    'const headerTop = app.layout("id:connection-editor-actions").y;',
+    'const headerTop = app.layout("id:connection-editor-save").y;',
     'await app.scroll("id:connection-editor-scroll", 100);',
-    'expect(app.layout("id:connection-editor-actions").y).toBeLessThan(headerTop);',
+    'expect(app.layout("id:connection-editor-save").y).toBe(headerTop);',
     'await app.scroll("id:connection-editor-scroll", -100); await app.setViewport(350, 640);',
     'await app.clear("id:connection-editor-label"); await app.type("id:connection-editor-label", "Saved through edit");',
     'const beforeEdit = await readAudit(); await app.press("id:connection-editor-save");',
     'await app.waitFor("id:connection-editor-label", { state: "gone" }); await app.waitFor("text:Saved through edit");',
-    'const edited = await readAudit(); assertNoReconnect(beforeEdit, edited, 1); expect(edited.metadataWrites).toBe(2); expect(edited.nativeCounts["connection.edit"]).toBe(1);',
+    'const edited = await readAudit(); assertNoReconnect(beforeEdit, edited, 1); expect(edited.metadataWrites).toBe(2); expect(edited.nativeCounts["connection.rename"]).toBe(2);',
     'expect(edited.list[0].url).toBe("https://primary.example.invalid"); expect(edited.connections[1]).toEqual(initial.connections[1]);',
   ]);
 }, 100_000);
@@ -329,7 +328,7 @@ engine('public edit cross-origin rejection retains label/URL; explicit reauthori
     'const reauthorize = await readAudit(); assertNoReconnect(failed, reauthorize); expect(reauthorize.nativeCounts["connection.connect"] || 0).toBe(0);',
     'await app.back(); await app.waitFor("id:pairing-link", { state: "gone" }); await app.waitFor("id:connection-editor-url");',
     'expect(app.value("id:connection-editor-label")).toBe("Unsaved cross-origin"); expect(app.value("id:connection-editor-url")).toBe("https://replacement.example.invalid");',
-    'app.onDialog(() => "Discard"); await app.press("id:connection-editor-cancel");',
+    'app.onDialog(() => "Discard"); await app.back();',
     'await app.waitFor("id:connection-editor-label", { state: "gone" }); await app.waitFor("id:connection-edit-connection-editor-primary");',
     'const cancelled = await readAudit(); assertNoReconnect(failed, cancelled, 1); expect(cancelled.metadataWrites).toBe(0); expect(cancelled.connections).toEqual(initial.connections);',
   ]);

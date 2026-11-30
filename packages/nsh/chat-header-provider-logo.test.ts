@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const waferSvg = 'packages/ui/src/assets/provider-logos/wafer.ai.svg';
 const waferPng = 'packages/nsh/assets/provider-logos/wafer.ai.png';
 
-test('native provider logo graph excludes the unsupported Wafer SVG image wrapper', () => {
+test('native provider logo graph bundles the Web artwork catalog with the original Wafer PNG', () => {
   // The shared Web asset intentionally keeps the original embedded artwork.
   expect(readFileSync(path.join(root, waferSvg), 'utf8')).toMatch(/<image\s[^>]*xlink:href="data:image\/png;base64,/);
   const directory = mkdtempSync(path.join(tmpdir(), 'opencode/nsh-provider-logo-'));
@@ -21,6 +21,13 @@ test('native provider logo graph excludes the unsupported Wafer SVG image wrappe
     const inputs = Object.keys(JSON.parse(readFileSync(metafile, 'utf8')).inputs);
     expect(inputs, 'NSH cannot draw the <image> embedded in this SVG').not.toContain(waferSvg);
     expect(inputs).toContain(waferPng);
+    const webDirectory = 'packages/ui/src/assets/provider-logos';
+    for (const file of readdirSync(path.join(root, webDirectory))) {
+      if (!file.endsWith('.svg') || file === 'wafer.ai.svg') continue;
+      const native = `packages/nsh/assets/provider-logos/${file}`;
+      expect(inputs).toContain(native);
+      expect(readFileSync(path.join(root, native)).equals(readFileSync(path.join(root, webDirectory, file))), file).toBe(true);
+    }
     expect(inputs.some(file => file.includes('generate-provider-raster'))).toBe(false);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

@@ -39,6 +39,15 @@ describe('native assistant contracts', () => {
     expect(assistantPreview({ latestMessagePreview: { text: '  Ready\n\n now ' } }, key => key)).toBe('Ready now');
     expect(assistantPreview({ modelID: 'model', defaultPrompt: 'secret' }, key => key)).toBe('assistants.contact.empty');
   });
+  it.each([
+    ['![Critical thinking 配图](https://example.test/cover.png)', 'Critical thinking 配图'],
+    ['![Critical thinking 配图]...', 'Critical thinking 配图...'],
+    ['![Critical thinking 配图](https://example.test/', 'Critical thinking 配图'],
+    ['**进展**\n![配图](https://example.test/cover.png)', '进展 配图'],
+    ['![]()', 'assistants.contact.empty'],
+  ])('formats Markdown in the catalog preview %s', (text, expected) => {
+    expect(assistantPreview({ latestMessagePreview: { text } }, key => key)).toBe(expected);
+  });
   it.each(['image', 'file', 'session', 'assistant', 'schedule'])('formats %s preview with an existing locale key', kind => {
     expect(assistantPreview({ latestMessagePreview: { text: '', fallbackKind: kind } }, key => key)).not.toBe('assistants.contact.empty');
   });

@@ -13,11 +13,13 @@ const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const workspaceRoot = path.resolve(packageRoot, '../..');
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  console.log('node packages/nsh/scripts/build-ios.mjs [--device]\nNSH_BIN: executable (default: PATH nsh)\nNSH_DIST: NSH distribution root containing embed/ios\nNSH_SIGN_IDENTITY + NSH_PROVISIONING_PROFILE: optional device development signing');
+  console.log('node packages/nsh/scripts/build-ios.mjs [--device | --dev]\n--dev: simulator-only hot-reload build (NativeShellDev framework, no bundled JS); connects to YURI_NSH_DEV_SERVER at launch, see scripts/dev-ios.mjs\nNSH_BIN: executable (default: PATH nsh)\nNSH_DIST: NSH distribution root containing embed/ios\nNSH_SIGN_IDENTITY + NSH_PROVISIONING_PROFILE: optional device development signing');
   process.exit(0);
 }
-if (args.some(arg => arg !== '--device')) throw new Error('Only --device is supported; see --help');
+if (args.some(arg => arg !== '--device' && arg !== '--dev')) throw new Error('Only --device and --dev are supported; see --help');
 const device = args.includes('--device');
+const dev = args.includes('--dev');
+if (dev && device) throw new Error('--dev builds the simulator host only; it cannot be combined with --device');
 function run(command, args, capture = false, cwd = workspaceRoot) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' });
   if (result.error) throw result.error;
@@ -30,11 +32,12 @@ const sdkName = device ? 'iphoneos' : 'iphonesimulator';
 const sdk = run('xcrun', ['--sdk', sdkName, '--show-sdk-path'], true);
 const sdkVersion = run('xcrun', ['--sdk', sdkName, '--show-sdk-version'], true);
 if (Number(sdkVersion.split('.')[0]) < 26) throw new Error(`iOS 26+ SDK required; found ${sdkVersion}`);
-const frameworkDir = path.join(dist, 'embed/ios/NativeShell.xcframework', device ? 'ios-arm64' : 'ios-arm64-simulator');
+// The Dev framework adds NshAppView.connectDevServer; production keeps the release framework.
+const frameworkDir = path.join(dist, `embed/ios/${dev ? 'NativeShellDev' : 'NativeShell'}.xcframework`, device ? 'ios-arm64' : 'ios-arm64-simulator');
 await access(path.join(frameworkDir, 'NativeShell.framework/NativeShell'));
 const output = path.join(packageRoot, '.nsh/out');
-const app = path.join(output, 'YuriNative.app');
-const staging = path.join(output, `YuriNative-${device ? 'device' : 'simulator'}.staging.app`);
+const app = path.join(output, dev ? 'YuriNative-Dev.app' : 'YuriNative.app');
+const staging = path.join(output, `YuriNative-${device ? 'device' : dev ? 'dev' : 'simulator'}.staging.app`);
 const bundle = path.join(packageRoot, '.nsh/bundle');
 await mkdir(output, { recursive: true });
 // Remove only this script's staging app. A failed build preserves the last successful app.
@@ -45,19 +48,22 @@ await mkdir(localBrand, { recursive: true });
 for (const name of ['yuri-b-mark-black.svg', 'yuri-b-mark-white.svg', 'yuri-wordmark-black.svg', 'yuri-wordmark-white.svg']) {
   await cp(path.join(workspaceRoot, 'assets/brand/yuri', name), path.join(localBrand, name));
 }
-const sourceStage = await stageNativeApplication({ root: path.join(output, `native-source-${randomUUID()}`), workspaceRoot });
-try {
-  run(nsh, ['build', sourceStage.entry, '--release', '--out', bundle], false, sourceStage.cwd);
-  const assetEvidence = await validateNativeApplicationBundle(bundle, sourceStage.manifest);
-  await writeFile(path.join(output, 'native-application-evidence.json'), JSON.stringify({
-    ...sourceStage.manifest,
-    bundleSHA256: createHash('sha256').update(await readFile(path.join(bundle, 'bundle.nshc'))).digest('hex'),
-    assetEvidence,
-  }, null, 2) + '\n');
-} finally {
-  await rm(sourceStage.root, { recursive: true, force: true });
+// The dev host loads its JS from the hot-reload server, so no bundle is compiled or staged for it.
+if (!dev) {
+  const sourceStage = await stageNativeApplication({ root: path.join(output, `native-source-${randomUUID()}`), workspaceRoot });
+  try {
+    run(nsh, ['build', sourceStage.entry, '--release', '--out', bundle], false, sourceStage.cwd);
+    const assetEvidence = await validateNativeApplicationBundle(bundle, sourceStage.manifest);
+    await writeFile(path.join(output, 'native-application-evidence.json'), JSON.stringify({
+      ...sourceStage.manifest,
+      bundleSHA256: createHash('sha256').update(await readFile(path.join(bundle, 'bundle.nshc'))).digest('hex'),
+      assetEvidence,
+    }, null, 2) + '\n');
+  } finally {
+    await rm(sourceStage.root, { recursive: true, force: true });
+  }
+  await cp(bundle, path.join(staging, 'nsh'), { recursive: true });
 }
-await cp(bundle, path.join(staging, 'nsh'), { recursive: true });
 await stageTerminalOfflineResources(staging, workspaceRoot);
 run(process.execPath, [path.join(packageRoot, 'scripts/build-gui-plugin-preview.mjs'), '--out', path.join(staging, 'gui-plugin-preview')]);
 const fontRoot = path.join(packageRoot, 'assets/fonts/jetbrains-mono');
@@ -89,7 +95,7 @@ if (!device) {
 // Putting iOS application entitlements in the macOS ad hoc signature prevents launch.
 const simulatorLinkFlags = device ? [] : ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__entitlements', '-Xlinker', simulatorEntitlements];
 const frameworks = ['UIKit', 'UserNotifications', 'Foundation', 'Security', 'AuthenticationServices', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];
-run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...sources, '-o', path.join(staging, 'YuriNative')]);
+run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', ...(dev ? ['-D', 'YURI_NSH_DEV'] : []), ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...sources, '-o', path.join(staging, 'YuriNative')]);
 const photoUsage = JSON.parse(await readFile(path.join(packageRoot, 'ios/PhotoLibraryUsage.json'), 'utf8'));
 const photoLocales = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];
 if (Object.keys(photoUsage).length !== photoLocales.length || photoLocales.some(locale => typeof photoUsage[locale] !== 'string' || !photoUsage[locale].trim())) throw new Error('Missing localized photo library usage description');
@@ -167,4 +173,4 @@ if (device && identity) {
 }
 await rm(app, { recursive: true, force: true });
 await rename(staging, app);
-console.log(`Built ${device ? (identity ? 'development-signed device' : 'unsigned device') : 'arm64 simulator'} app: ${app}`);
+console.log(`Built ${device ? (identity ? 'development-signed device' : 'unsigned device') : dev ? 'arm64 simulator hot-reload' : 'arm64 simulator'} app: ${app}`);

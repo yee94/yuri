@@ -24,8 +24,9 @@ export function NativeAttachmentCard(props: AttachmentCardProps) {
 
 /** One mounted source owns its exact read and lease. No file bytes or credentials enter URLs. */
 function AttachmentCardOwner(props: AttachmentCardProps) {
-  const scope = runtimeScopeFrom(app.runtimeScope()), origin = app.connection()?.url ?? '';
-  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', origin));
+  const scope = runtimeScopeFrom(app.runtimeScope());
+  const origin = computed(() => app.connection()?.url);
+  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', origin()));
   const image = () => nativeAttachmentImage(props.file);
   const contact = () => props.target.kind === 'assistant' && !props.compact;
   const name = () => nativeAttachmentName(props.file) || t(contact() ? image() ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file' : 'chat.chatInput.fileFallback');
@@ -67,12 +68,12 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const src = () => { const input = source(); return active() ? input.kind === 'direct' ? input.src : content()?.kind === 'svg' ? `resource:${content()!.lease}` : content()?.thumbnail ?? '' : ''; };
   const renderImage = computed(() => {
     const value = content();
-    if (!value || !scope) return undefined;
+    if (!value || !scope || (value.kind !== 'svg' && (value.kind !== 'image' || !value.thumbnail))) return undefined;
     const valid = () => active() && content()?.lease === value.lease;
     return (fullscreen: boolean) => value.kind === 'svg'
       ? <ResourceSVGImage class="w-full h-full" config={{ lease: value.lease, expectedHost: scope, active: valid() }} />
       : fullscreen ? <ResourceRasterPresentation config={{ lease: value.lease, expectedHost: scope, active: valid() }} />
-      : <Image src={value.thumbnail ?? ''} class="w-full h-full" style={{ objectFit: 'contain' }} />;
+      : <Image src={value.thumbnail ?? ''} class="w-full h-full" style={{ objectFit: props.compact ? 'cover' : 'contain', objectPosition: props.compact ? 'center' : 'left center' }} />;
   });
   return <View testID="native-attachment" class={props.compact ? 'max-w-full' : 'w-full min-w-0'}>
     <If when={image()} else={<Button testID="attachment-file-open" class="flex-row items-center gap-2 px-3 py-2 rounded-xl bg-secondary" style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined} disabled={!active() || !props.onOpen} onPress={() => { if (active()) props.onOpen?.(); }}>
@@ -80,7 +81,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     </Button>}>
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
       <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={props.compact}
-        radius={contact() ? 18 : undefined}
+        radius={contact() ? 18 : undefined} thumbnailPosition={props.compact || content()?.kind === 'svg' ? 'center' : 'left'}
         width={content()?.width} height={content()?.height} frameWidth={props.compact ? 64 : windowSize().width} frameHeight={props.compact ? 64 : 160}
         renderImage={renderImage()} />
       <If when={loading()}><View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'none' }}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></View></If>
