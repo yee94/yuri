@@ -80,6 +80,19 @@ describe('desktop window session persistence', () => {
     expect(JSON.stringify(f.root)).not.toContain('detail');
   });
 
+  it('never snapshots a fullscreen Mini Chat window as the window to restore', async () => {
+    const f = fixture();
+    const main = f.addWindow(1, 'local', '/session/one');
+    const mini = f.addWindow(2, 'local', '/mini-chat.html');
+    mini.__yuriMiniChat = true;
+    await f.save(main);
+    const saved = JSON.stringify(f.root);
+    f.windows.splice(f.windows.indexOf(main), 1);
+    f.state.mainWindow = null;
+    await f.save(mini);
+    expect(JSON.stringify(f.root)).toBe(saved);
+  });
+
   it('retains legacy single-window geometry when there is no saved window session', () => {
     const f = fixture();
     f.root.desktopWindowState = { width: 1000, height: 750 };
