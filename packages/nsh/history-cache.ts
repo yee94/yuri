@@ -1,7 +1,28 @@
 import { record, type ChatTarget, type Connection, type Message, type MessagePage } from './model';
 import type { NativeRevert } from './transcript-actions-core';
+import type { HistoricalChange } from './chat-changes-model';
 
 type Snapshot = MessagePage & { revert: NativeRevert | null };
+type TurnChanges = Map<string, readonly HistoricalChange[]>;
+const turnChangeStatuses = new Set(['added', 'deleted', 'modified', 'renamed']);
+/** Disk keeps the card summary only. File bodies are read lazily when the sheet opens. */
+function turnChangeSummary(file: HistoricalChange): HistoricalChange {
+  return { path: file.path, additions: file.additions ?? 0, deletions: file.deletions ?? 0, ...(file.status ? { status: file.status } : {}), ...(file.isBinary === true ? { isBinary: true } : {}) };
+}
+function parseTurnChanges(value: unknown): TurnChanges {
+  const result: TurnChanges = new Map();
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
+  for (const [turn, rows] of Object.entries(value)) {
+    if (!Array.isArray(rows)) continue;
+    const files = rows.map(row => {
+      const file = record(row);
+      return typeof file.path === 'string' && file.path && typeof file.additions === 'number' && Number.isFinite(file.additions) && typeof file.deletions === 'number' && Number.isFinite(file.deletions)
+        && (file.status === undefined || turnChangeStatuses.has(String(file.status))) ? turnChangeSummary(file as HistoricalChange) : undefined;
+    });
+    if (files.every(Boolean)) result.set(turn, files as HistoricalChange[]);
+  }
+  return result;
+}
 type Validation = { generation: number; at: number };
 type Storage = { getItem: (key: string) => Promise<string | null>; setItem: (key: string, value: string) => Promise<void>; removeItem: (key: string) => Promise<void> };
 type Entry = { key: string; slot: string; bytes: number };
@@ -29,6 +50,11 @@ export function settledHistoryPrefix(messages: readonly Message[]): Message[] {
 /** Presentation seeds only. createChat remains the sole message/stream/cursor authority. */
 export function createNativeHistoryCache(storage: Storage, limits = { sessions: 12, bytes: 32 * 1024 * 1024, durableSessions: 150 }) {
   const memory = new Map<string, { snapshot: Snapshot; bytes: number; validation?: Validation }>();
+  // Settled turn diffs are immutable for a turn-changes signature. They live beside the snapshot
+  // so a cached transcript and its Changes cards present together.
+  const turnChanges = new Map<string, TurnChanges>();
+  const turnChangeFlushes = new Map<string, ReturnType<typeof setTimeout>>();
+  const turnChangeLimit = 200;
   const revisions = new Map<string, number>();
   const retired = new Set<string>();
   const isRetired = (key: string) => retired.has(authorizationOf(key) ?? '');
@@ -87,7 +113,31 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
       total -= entry.bytes; memory.delete(old);
     }
   }
-  return {
+  function turnChangesOf(key: string): TurnChanges {
+    let entry = turnChanges.get(key);
+    if (entry) turnChanges.delete(key);
+    else entry = new Map();
+    turnChanges.set(key, entry);
+    for (const old of turnChanges.keys()) {
+      if (turnChanges.size <= limits.sessions * 2) break;
+      if (old !== key) dropTurnChanges(old);
+    }
+    return entry;
+  }
+  function trimTurnChanges(entry: TurnChanges) {
+    for (const old of entry.keys()) { if (entry.size <= turnChangeLimit) break; entry.delete(old); }
+  }
+  function dropTurnChanges(key: string) {
+    turnChanges.delete(key);
+    const flush = turnChangeFlushes.get(key);
+    if (flush !== undefined) clearTimeout(flush);
+    turnChangeFlushes.delete(key);
+  }
+  function persistedTurnChanges(key: string) {
+    const entry = turnChanges.get(key);
+    return entry?.size ? Object.fromEntries([...entry].map(([turn, files]) => [turn, files.map(turnChangeSummary)])) : undefined;
+  }
+  const api = {
     /** Capture before peek/read; recheck synchronously at the consumer's seed write. */
     captureRead(key: string | null): () => boolean {
       const version = clearVersion;
@@ -131,6 +181,12 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
         for (const message of result.messages) if (originalContent.has(message.id)) message.contextContent = message.content;
         index.entries = [...index.entries.filter(e => e !== entry), entry]; await storage.setItem(indexKey, JSON.stringify(index));
         if (version !== clearVersion || isRetired(key) || revisions.get(key) !== revision) return;
+        const restored = parseTurnChanges(value.turnChanges);
+        if (restored.size) {
+          const entry = turnChangesOf(key);
+          for (const [turn, files] of restored) if (!entry.has(turn)) entry.set(turn, files);
+          trimTurnChanges(entry);
+        }
         if (!memory.has(key) && result.messages.length) retain(key, result, raw.length * 2);
         return result;
       });
@@ -142,7 +198,7 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
       const messages = settledHistoryPrefix(snapshot.messages);
       const data: Snapshot = { ...snapshot, messages, complete: snapshot.complete && messages.length === snapshot.messages.length };
       const originalContentIDs = data.messages.filter(message => message.contextContent && message.contextContent === message.content).map(message => message.id);
-      const raw = JSON.stringify({ version: 1, key, snapshot: data, originalContentIDs }), bytes = raw.length * 2;
+      const raw = JSON.stringify({ version: 1, key, snapshot: data, originalContentIDs, turnChanges: persistedTurnChanges(key) }), bytes = raw.length * 2;
       if (bytes <= limits.bytes) retain(key, data, bytes, data.messages.length === snapshot.messages.length ? validation : undefined);
       else memory.delete(key);
       const work = serialize(async () => {
@@ -167,6 +223,26 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
       });
       return work.finally(() => { if (revisions.get(key) === revision) revisions.delete(key); });
     },
+    peekTurnChanges(key: string | null, turn: string): readonly HistoricalChange[] | undefined {
+      if (!key || isRetired(key)) return;
+      return turnChanges.get(key)?.get(turn);
+    },
+    /** Memory is immediate. Disk joins the retained snapshot record, coalesced per session. */
+    rememberTurnChanges(key: string | null, turn: string, files: readonly HistoricalChange[]) {
+      if (!key || isRetired(key)) return;
+      const entry = turnChangesOf(key);
+      entry.delete(turn); entry.set(turn, files); trimTurnChanges(entry);
+      if (turnChangeFlushes.has(key)) return;
+      const version = clearVersion;
+      turnChangeFlushes.set(key, setTimeout(() => {
+        turnChangeFlushes.delete(key);
+        const retained = memory.get(key);
+        // Without a retained snapshot, the next history write carries these entries.
+        if (!retained || version !== clearVersion || isRetired(key) || !turnChanges.has(key)) return;
+        // A newer history write supersedes this one through the per-key revision.
+        void api.write(key, retained.snapshot, () => true, retained.validation).catch(() => {});
+      }, 300));
+    },
     invalidate(key: string | null): Promise<void> {
       if (!key) return Promise.resolve();
       const revision = ++nextRevision; revisions.set(key, revision); memory.delete(key);
@@ -183,6 +259,7 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
       const pair = JSON.stringify([connectionID, authorizationID]);
       retired.add(pair);
       for (const key of memory.keys()) if (authorizationOf(key) === pair) memory.delete(key);
+      for (const key of [...turnChanges.keys()]) if (authorizationOf(key) === pair) dropTurnChanges(key);
       return serialize(async () => {
         const index = await readIndex();
         const removed = index.entries.filter(entry => authorizationOf(entry.key) === pair);
@@ -197,6 +274,7 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
     clear(): Promise<void> {
       if (clearFlight) return clearFlight;
       clearVersion++; memory.clear();
+      for (const key of [...turnChanges.keys()]) dropTurnChanges(key);
       const work = serialize(async () => {
         const index = await readIndex();
         const next: Index = { ...index, entries: [], garbage: [...new Set([...index.garbage, ...index.entries.map(entry => entry.slot)])], owners: garbageOwners(index, index.entries) };
@@ -207,6 +285,7 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
       clearFlight = work.finally(() => { clearFlight = undefined; });
       return clearFlight;
     },
-    clearMemory() { memory.clear(); },
+    clearMemory() { memory.clear(); for (const key of [...turnChanges.keys()]) dropTurnChanges(key); },
   };
+  return api;
 }

@@ -49,7 +49,7 @@ export function NativeChatTimeline(props: NativeChatTimelineProps) {
     const dismiss = () => { if (current()) props.onOpenChange(false); };
     const close = () => { if (current() && owner.close()) dismiss(); };
     const presentation: TimelinePresentation = { interactive, close, dismiss };
-    return <NativeSheet testID="chat-timeline-sheet" open={state().generation === id && state().phase !== 'closing'} detents={[.72, .98]} initialDetent={1}
+    return <NativeSheet testID="chat-timeline-sheet" open={state().generation === id && state().phase !== 'closing'} detents={[.98]}
       closeOnSwipe={!state().pending} closeOnBackdropPress={!state().pending} closeOnEscape={!state().pending}
       onOpen={() => { if (current()) owner.opened(id); }} onOpenChange={event => { if (!event.open) close(); }} onClose={() => owner.closed(id)} popupClass="bg-background">
       <If when={state().phase === 'open' || state().phase === 'closing'}><NativeTimelineContent props={props} state={state} owner={owner} presentation={presentation} /></If>

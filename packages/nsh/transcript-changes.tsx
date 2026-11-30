@@ -7,7 +7,8 @@ import type { ChatTarget } from './model';
 import type { PageOperation } from './page-operations';
 import type { ChangesSource } from './chat-changes-model';
 import type { TurnRecord } from '../ui/src/components/chat/lib/turns/types';
-import { needsTurnChangesRead, readTurnChanges, turnChangeRows, turnChangesMessageID, turnChangesSignature, type TurnChangeFile } from './transcript-changes-model';
+import { cachedTurnChanges, loadTurnChanges } from './state';
+import { needsTurnChangesRead, readTurnChanges, turnChangeRows, turnChangesCacheKey, turnChangesMessageID, turnChangesSignature, type TurnChangeFile } from './transcript-changes-model';
 
 const previewLimit = 3;
 
@@ -28,27 +29,33 @@ export function NativeTurnChangesCard(props: {
   revertDisabled: boolean;
 }) {
   const expanded = signal(false), reverting = signal(false);
-  const loadedFiles = signal<TurnChangeFile[] | undefined>(undefined);
   const readNeeded = computed(() => needsTurnChangesRead(props.turn));
   const signature = computed(() => turnChangesSignature(props.turn));
+  const cacheKey = computed(() => turnChangesCacheKey(props.turn));
+  // Seed synchronously: a remounted row, older-page insertion or session re-entry presents the
+  // settled card in its final form instead of reading the Host again.
+  const loadedFiles = signal<readonly TurnChangeFile[] | undefined>(untracked(() => readNeeded() ? cachedTurnChanges(props.target, cacheKey()) : undefined));
   let readAttempt = 0, alive = true;
   cleanup(() => { alive = false; readAttempt++; });
-  async function load(operation: PageOperation) {
+  async function load(operation: PageOperation, key: string) {
     const attempt = ++readAttempt;
     const current = () => alive && attempt === readAttempt && operation.current();
+    const turn = props.turn;
     try {
-      const files = await readTurnChanges(operation.request, props.target, props.turn);
+      const files = await loadTurnChanges(props.target, key, () => readTurnChanges(operation.request, props.target, turn));
       if (current()) loadedFiles.set(files);
     } catch {
       // Keep the projected file list when the historical diff is unavailable.
     }
   }
   effect(() => {
-    const operation = props.operation(), needed = readNeeded();
-    signature();
+    const operation = props.operation(), needed = readNeeded(), key = cacheKey();
     untracked(() => {
       readAttempt++;
-      if (operation?.current() && needed && !loadedFiles()) void load(operation);
+      if (!needed) return;
+      const cached = cachedTurnChanges(props.target, key);
+      if (cached) { if (loadedFiles() !== cached) loadedFiles.set(cached); return; }
+      if (operation?.current() && !loadedFiles()) void load(operation, key);
     });
   });
   const files = computed(() => turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? loadedFiles() : undefined));

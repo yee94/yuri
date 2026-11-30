@@ -371,6 +371,50 @@ it('bounds memory LRU separately from durable byte/session retention and evicts 
   const giant = snapshot('huge'); giant.messages[0].text = 'x'.repeat(5000); await cache.write('giant', giant, () => true);
   expect(cache.peek('giant')).toBeUndefined(); expect(await cold.read('giant')).toBeUndefined();
 });
+it('keeps settled turn changes beside the snapshot so a cold seed presents them together', async () => {
+  vi.useFakeTimers();
+  try {
+    const storage = storageFixture(), cache = createNativeHistoryCache(storage), key = authorizationKey();
+    await cache.write(key, snapshot('settled'), () => true);
+    const files = [{ path: 'src/a.ts', additions: 3, deletions: 1, status: 'modified' as const, patch: '@@ -1 +1 @@\n-a\n+b' }];
+    cache.rememberTurnChanges(key, 'turn-a', files);
+    expect(cache.peekTurnChanges(key, 'turn-a')).toBe(files);
+    await vi.advanceTimersByTimeAsync(300);
+    const cold = createNativeHistoryCache(storage);
+    expect(cold.peekTurnChanges(key, 'turn-a')).toBeUndefined();
+    expect((await cold.read(key))?.messages[0].id).toBe('settled');
+    // Disk keeps the card summary; the sheet reads file bodies lazily.
+    expect(cold.peekTurnChanges(key, 'turn-a')).toEqual([{ path: 'src/a.ts', additions: 3, deletions: 1, status: 'modified' }]);
+    // A later history write carries the remembered entries instead of dropping them.
+    await cold.write(key, snapshot('newer'), () => true);
+    const again = createNativeHistoryCache(storage);
+    await again.read(key);
+    expect(again.peekTurnChanges(key, 'turn-a')?.[0].path).toBe('src/a.ts');
+  } finally { vi.useRealTimers(); }
+});
+it('drops turn changes with clear, host memory reset and authorization retirement', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage), key = authorizationKey(), other = authorizationKey('host', 'other');
+  const files = [{ path: 'a.ts', additions: 1, deletions: 0 }];
+  cache.rememberTurnChanges(key, 'turn', files); cache.rememberTurnChanges(other, 'turn', files);
+  await cache.retireAuthorization('host', 'auth');
+  expect(cache.peekTurnChanges(key, 'turn')).toBeUndefined();
+  expect(cache.peekTurnChanges(other, 'turn')).toBe(files);
+  cache.clearMemory();
+  expect(cache.peekTurnChanges(other, 'turn')).toBeUndefined();
+  cache.rememberTurnChanges(other, 'turn', files);
+  await cache.clear();
+  expect(cache.peekTurnChanges(other, 'turn')).toBeUndefined();
+});
+it('ignores malformed persisted turn changes without rejecting the snapshot', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage); await cache.write('scope', snapshot('row'), () => true);
+  const slot = [...storage.values.keys()].find(key => key.includes(':record:'))!;
+  const raw = JSON.parse(storage.values.get(slot)!);
+  storage.values.set(slot, JSON.stringify({ ...raw, turnChanges: { bad: [{ path: 'a.ts', additions: 'x', deletions: 0 }], good: [{ path: 'b.ts', additions: 2, deletions: 0 }] } }));
+  const cold = createNativeHistoryCache(storage);
+  expect((await cold.read('scope'))?.messages[0].id).toBe('row');
+  expect(cold.peekTurnChanges('scope', 'bad')).toBeUndefined();
+  expect(cold.peekTurnChanges('scope', 'good')).toEqual([{ path: 'b.ts', additions: 2, deletions: 0 }]);
+});
 it('rejects malformed or cross-scope records without fabricating authoritative empty data', async () => {
   const storage = storageFixture(), cache = createNativeHistoryCache(storage); await cache.write('scope', snapshot('row'), () => true);
   const slot = [...storage.values.keys()].find(key => key.includes(':record:'))!;

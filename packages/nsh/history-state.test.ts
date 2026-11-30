@@ -72,7 +72,7 @@ it('loads the latest authored user while inbox initialization is still pending',
   }
 });
 
-it('keeps reporting an incomplete initial turn across slow metadata and shell-only history', async () => {
+it('keeps reporting an incomplete initial turn across slow status and shell-only history', async () => {
   const metadata = deferred<unknown>(), older = deferred<unknown>();
   const original = h.call.getMockImplementation()!;
   h.call.mockImplementation((name, input) => name === 'runtime.request' && input.path === '/api/session/active'
@@ -84,14 +84,13 @@ it('keeps reporting an incomplete initial turn across slow metadata and shell-on
     return older.promise;
   };
   const { chat } = await open(true);
-  expect(chat.messages()).toHaveLength(20);
-  expect(chat.initialHistoryPending()).toBe(true);
-  metadata.resolve({ status: 200, body: {} }); await flush();
+  expect(chat.messages()).toHaveLength(40);
   expect(requests().at(-1)?.searchParams.get('cursor')).toBe('authored');
   expect(chat.initialHistoryPending()).toBe(true);
   older.resolve(page(0, null)); await flush();
   expect(chat.initialHistoryPending()).toBe(false);
   expect(chat.messages().find(row => row.projectionInfo?.nativeType === 'user')?.id).toBe('row-0');
+  metadata.resolve({ status: 200, body: {} }); await flush();
 });
 
 it('keeps the displayed history and loading state until the finger-driven scroll rests', async () => {
@@ -345,6 +344,21 @@ function dispatchStream(type: string, body?: Record<string, unknown>, channel = 
   const value = body ? { ...ticket, data: JSON.stringify({ type, data: { sessionID: target.id, ...body } }) } : { ...ticket, type };
   for (const listener of h.listeners.get(channel) ?? []) listener(value);
 }
+
+it('reuses confirmed session metadata across safety polls and revalidates it after disconnect', async () => {
+  h.authorizationID = 'fixture-authorization';
+  await open();
+  const metadataReads = () => h.call.mock.calls.filter(([name, input]) => name === 'runtime.request'
+    && input.path.startsWith(`/api/session/${target.id}?`)).length;
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  const initial = metadataReads();
+  expect(initial).toBeGreaterThan(0);
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(metadataReads()).toBe(initial);
+  dispatchStream('disconnected', undefined, 'runtime.disconnected');
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(metadataReads()).toBe(initial + 1);
+});
 
 it('reuses a fresh 40-row window through first stream ready and revalidates once after a disconnect', async () => {
   h.authorizationID = 'fixture-authorization';

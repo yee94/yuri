@@ -65,7 +65,7 @@ export function NativeBtwSheet(props: BtwContext & { owner: BtwOwner; state: () 
       return { owner: ticket.owner.diagnosticID, ticket: ticket.id, intent: ticket.closeTicket.generation, ownerGeneration: value.presentationGeneration,
         revision: value.revision, open: value.open, active: props.active, current: ticket.owner.isCurrent(), status: value.turns.at(-1)?.status ?? 'none' as const };
     };
-    return <NativeSheet testID="chat-btw-sheet" open={surface()?.id === id() && ticket.open} detents={[.72, .98]} initialDetent={1}
+    return <NativeSheet testID="chat-btw-sheet" open={surface()?.id === id() && ticket.open} detents={[.98]}
       diagnostic={diagnostic()}
       onOpenChange={event => { sync(); presentation.change(ticket, event); }} onClose={() => { sync(); presentation.closed(ticket); }} popupClass="bg-background pb-3">
       <NativeBtwContent owner={ticket.owner} state={state} active={active()} model={props.model} speech={props.speech} onOpenLink={props.onOpenLink} target={props.target} />

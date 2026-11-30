@@ -1,5 +1,6 @@
 import { cleanup, computed, locale, platform, signal, Scroll, Text, token, View, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
-import { Button, NavPage } from 'nsh/base';
+import { Button } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheetSearch } from './sheet-search';
 import { createNewSessionCatalog } from './new-session-selection';

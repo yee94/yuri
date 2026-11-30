@@ -20,8 +20,10 @@ export function UsageRingGrid(props: {
   maxRings?: number;
   now?: number;
   testIDPrefix?: string;
+  layout?: 'chat-header';
 }) {
   const sections = () => buildUsageRingSections(props.items, props.displayMode, props.maxRings ?? MOBILE_MAX_RINGS);
+  const chatHeader = () => props.layout === 'chat-header';
   const warningColor = () => (colorScheme() === 'dark' ? yuriDark : yuriLight).colors.status.warning;
   const trackColor = () => String(token('border'));
   const arcColor = () => String(token('foreground'));
@@ -29,23 +31,28 @@ export function UsageRingGrid(props: {
     <View testID={props.testIDPrefix ? `${props.testIDPrefix}-rings` : undefined} class="gap-3">
       <Each of={sections()} key={(_, index) => String(index)}>{(section, sectionIndex) => {
         const resetLine = () => usageRingResetSummary(section().rings, props.formatReset, props.resetsAt, props.now);
+        const divided = () => sectionIndex() > 0 && !!section().heading;
         return (
-          <View class={sectionIndex() > 0 && section().heading ? 'gap-2 pt-2 border-t border-border' : 'gap-2'}>
-            <View class="flex-row items-start justify-between gap-3">
-              <View class="flex-1 min-w-0 gap-1">
+          <View class={divided() ? chatHeader() ? 'gap-2 pt-3' : 'gap-2 pt-2 border-t border-border' : 'gap-2'}>
+            <If when={chatHeader() && divided()}>
+              <View class="absolute left-0 right-0 top-0 bg-foreground" style={{ height: 0.5, opacity: colorScheme() === 'dark' ? 0.08 : 0.06, pointerEvents: 'none' }} />
+            </If>
+            <View class={chatHeader() ? 'flex-row items-center justify-between gap-3' : 'flex-row items-start justify-between gap-3'}
+              style={{ display: chatHeader() && !section().heading && !resetLine() && !section().rings.length ? 'none' : 'flex' }}>
+              <View class={chatHeader() ? 'flex-1 min-w-0 gap-1.5' : 'flex-1 min-w-0 gap-1'}>
                 <If when={!!section().heading}>
                   <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>
                     {section().heading}
                   </Text>
                 </If>
                 <If when={!!resetLine()}>
-                  <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>{resetLine()}</Text>
+                  <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2, ...(chatHeader() ? { fontSize: 11.2, lineHeight: 15.4 } : {}) }}>{resetLine()}</Text>
                 </If>
               </View>
               <If when={section().rings.length > 0}>
-                <View class="flex-row items-start gap-2.5">
+                <View class={chatHeader() ? 'flex-row items-start gap-3' : 'flex-row items-start gap-2.5'}>
                   <Each of={section().rings} key={ring => ring.item.key}>{ring => (
-                    <View class="items-center gap-1" style={{ width: 48 }}>
+                    <View class="items-center" style={{ width: 48, gap: chatHeader() ? 3 : 4 }}>
                       <View
                         accessible
                         role="progressbar"
@@ -60,18 +67,19 @@ export function UsageRingGrid(props: {
                             trackColor: trackColor(),
                             arcColor: arcColor(),
                             warningColor: warningColor(),
+                            arcOpacity: chatHeader() ? 0.6 : undefined,
                           })}
                           accessible={false}
                           style={{ width: RING_SIZE, height: RING_SIZE }}
                         />
                         <Text
                           class="font-semibold text-foreground"
-                          style={{ position: 'absolute', fontSize: 9, lineHeight: 11, opacity: ring().full ? 1 : 0.78 }}
+                          style={{ position: 'absolute', fontSize: chatHeader() ? 8.32 : 9, lineHeight: 11, opacity: ring().full ? 1 : chatHeader() ? 0.7 : 0.78 }}
                         >
                           {ring().percent}%
                         </Text>
                       </View>
-                      <Text class="text-muted-foreground text-center" style={{ fontSize: 10, lineHeight: 12, numberOfLines: 2 }}>
+                      <Text class="text-muted-foreground text-center" style={{ width: chatHeader() ? '100%' : undefined, fontSize: chatHeader() ? 9.6 : 10, lineHeight: 12, numberOfLines: 2 }}>
                         {ring().ringName}
                       </Text>
                     </View>
@@ -82,18 +90,19 @@ export function UsageRingGrid(props: {
             <If when={!!section().accountError}><Text class="text-xs text-destructive">{section().accountError}</Text></If>
             <If when={section().stale}><Text class="text-xs text-muted-foreground">{props.staleLabel}</Text></If>
             <Each of={section().overflowRows} key={row => row.item.key}>{row => (
-              <View class="flex-row items-baseline justify-between gap-2">
-                <Text class="text-xs text-muted-foreground flex-1" style={{ numberOfLines: 1 }}>
+              <View class={chatHeader() ? 'flex-row items-baseline justify-between gap-3' : 'flex-row items-baseline justify-between gap-2'}>
+                <Text class="text-xs text-muted-foreground flex-1" style={{ numberOfLines: 1, ...(chatHeader() ? { fontSize: 11.2, lineHeight: 16 } : {}) }}>
                   {row().item.subtitle ? `${row().item.subtitle} · ${row().item.label}` : row().item.label}
                 </Text>
                 <Text
-                  class="text-xs font-semibold text-foreground"
+                  class={chatHeader() ? 'text-xs font-medium text-foreground' : 'text-xs font-semibold text-foreground'}
                   style={{
-                    maxWidth: '60%',
+                    maxWidth: chatHeader() ? '55%' : '60%',
                     numberOfLines: 1,
+                    ...(chatHeader() ? { fontSize: 11.2, lineHeight: 16, opacity: 0.8 } : {}),
                   }}
                 >
-                  {row().valueLabel}
+                  {chatHeader() && row().item.window.valueLabel == null && row().percent === null ? '' : row().valueLabel}
                 </Text>
               </View>
             )}</Each>

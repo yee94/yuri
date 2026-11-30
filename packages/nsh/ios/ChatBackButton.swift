@@ -4,6 +4,7 @@ import NativeShell
 @MainActor enum NativeChatBackButton {
     static func install(on surface: NshAppView) {
         surface.register(component: "yuri.chat.backButton") { ChatBackButtonOwner(context: $0) }
+        surface.params["fixedNavigationBack"] = true
     }
 }
 
@@ -29,6 +30,8 @@ import NativeShell
     private var transitioning = false
     private var progress: CGFloat = 0
     private var duration: TimeInterval = 0
+    private var standalone = false
+    private var disabled = false
     var view: UIView { anchor }
 
     init(context: NshComponentContext) {
@@ -57,6 +60,13 @@ import NativeShell
     func setProp(_ name: String, _ value: Any?) {
         switch name {
         case "label": button.accessibilityLabel = value as? String
+        case "identifier": button.accessibilityIdentifier = value as? String ?? "chat-header-back"
+        case "standalone":
+            standalone = (value as? Bool) == true
+            if !transitioning, let screen { settle(screen.navigationController?.topViewController === screen) }
+        case "disabled":
+            disabled = (value as? Bool) == true
+            button.isEnabled = !disabled
         case "duration": duration = max(0, (value as? NSNumber)?.doubleValue ?? 0) / 1000
         case "progress":
             progress = min(1, max(0, CGFloat((value as? NSNumber)?.doubleValue ?? 0)))
@@ -69,7 +79,7 @@ import NativeShell
         guard name == "pop" else { return }
         // Let NSH finish dispatching the command before UIKit calls the stack delegate.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.visible, !self.transitioning, let screen = self.screen,
+            guard let self, self.visible, !self.transitioning, !self.disabled, let screen = self.screen,
                   let navigation = screen.navigationController, navigation.topViewController === screen,
                   navigation.transitionCoordinator == nil else { return }
             navigation.popViewController(animated: true)
@@ -111,6 +121,7 @@ import NativeShell
 
     private func show(_ shown: Bool) {
         guard let screen, let navigation = screen.navigationController else { return }
+        let shown = shown && (standalone || navigation.viewControllers.first !== screen)
         visible = shown
         guard !transitioning else { return }
         if let coordinator = screen.transitionCoordinator,
@@ -130,9 +141,9 @@ import NativeShell
     }
 
     private func settle(_ shown: Bool) {
-        visible = shown
-        overlay.alpha = shown ? 1 : 0
-        if shown, let host = overlay.superview { host.bringSubviewToFront(overlay) }
+        visible = shown && (standalone || screen?.navigationController?.viewControllers.first !== screen)
+        overlay.alpha = visible ? 1 : 0
+        if visible, let host = overlay.superview { host.bringSubviewToFront(overlay) }
         applyCollapse(animated: false)
     }
 
@@ -157,7 +168,7 @@ import NativeShell
     }
 
     @objc private func press() {
-        guard let screen, screen.navigationController?.topViewController === screen, !transitioning else { return }
+        guard visible, !disabled, let screen, screen.navigationController?.topViewController === screen, !transitioning else { return }
         context.emit("press", [:])
     }
 }

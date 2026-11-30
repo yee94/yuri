@@ -1,5 +1,5 @@
 import { cleanup, computed, createAnimatedValue, effect, Overlay, reduceMotion, safeArea, setAccessibilityFocus, signal, untracked, View, windowSize, type GestureResponderEvent, type ViewRef } from 'nsh';
-import { NavPage } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import { t } from './i18n';
 import type { ChatTarget } from './model';

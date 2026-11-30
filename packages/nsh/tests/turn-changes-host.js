@@ -22,6 +22,8 @@ export function createHost() {
         assertFixtureRequestScope(input, scope);
         if (!input.expectedHost) throw new Error('Unscoped turn diff');
         if (++diffReads === 1) return { status: 503, body: {} };
+        // A settled turn diff is immutable for its signature; a cached card must not read it again.
+        if (diffReads > 2) return { status: 500, body: { error: 'Turn diff re-read' } };
         return ok({ data: files.map(file => ({ file, additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-old\n+HISTORICAL_CHANGE' })) });
       }
       if (path === `/api/session/ses_1/message/${opener.id}?${directory}`) return ok({ data: opener });

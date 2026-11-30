@@ -15,11 +15,16 @@ export function turnChangesSignature(turn: TurnRecord) {
   return JSON.stringify([turnChangesMessageID(turn), turn.turnDiffSignature, turn.diffStats?.files, turn.changedFiles?.length]);
 }
 
+/** Settled turn diffs are immutable for this key, matching Web's `staleTime: Infinity` turn query. */
+export function turnChangesCacheKey(turn: TurnRecord) {
+  return JSON.stringify([turn.turnDiffFromMessageId ? 'from' : 'message', turnChangesSignature(turn)]);
+}
+
 export function workspaceTurnChange(file: TurnWorkspaceFileChange): TurnChangeFile {
   return { ...file, path: file.file };
 }
 
-export function turnChangeRows(turn: TurnRecord, directory: string, directories: readonly string[], primary?: TurnChangeFile[]) {
+export function turnChangeRows(turn: TurnRecord, directory: string, directories: readonly string[], primary?: readonly TurnChangeFile[]) {
   const secondary = new Map((turn.turnWorkspaceChanges ?? []).map(file => [file.file, file]));
   const root = normalizeFilePath(directory);
   const labels = directories.length > 1 ? buildWorkspaceRepoLabels([root, ...directories]) : undefined;

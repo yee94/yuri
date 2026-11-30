@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, Image, lifecycle, locale, reduceMotion, Scroll, signal, Text, untracked, View } from 'nsh';
-import { Button, NavPage, Progress, TextView } from 'nsh/base';
+import { Button, Progress, TextView } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
 import claude from './assets/brand/history-import/claude-code.svg';
 import codex from './assets/brand/history-import/codex.svg';

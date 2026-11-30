@@ -4,8 +4,27 @@ import { app, captureHostRequest } from './state';
 import { record, runtimeEventFrom, text } from './model';
 import { runtimeScopeFrom, sameRuntimeScope } from './runtime-scope';
 import { createPageOperations } from './page-operations';
-import { createChangesReader, type ChangesSource } from './chat-changes-model';
+import { createChangesReader, type ChangesSnapshot, type ChangesSource } from './chat-changes-model';
 import { createChangesDraft } from './chat-changes-generation';
+
+type WorkspaceStatus = { snapshot: ChangesSnapshot; at: number };
+const workspaceStatusFreshMs = 10_000, workspaceStatusLimit = 32;
+// Like Web's project git store: the last authoritative status per Host authorization and
+// directory outlives one chat page, so re-entry shows it at once and revalidates only when stale.
+const workspaceStatuses = new Map<string, WorkspaceStatus>();
+function workspaceStatusKey(directory: string) {
+  const connection = app.connection();
+  return connection ? JSON.stringify([connection.id, connection.authorizationID ?? null, normalizeDirectoryKey(directory)]) : null;
+}
+export function clearWorkspaceStatusCache() { workspaceStatuses.clear(); }
+function rememberWorkspaceStatus(key: string | null, snapshot: ChangesSnapshot | null) {
+  if (!key) return;
+  workspaceStatuses.delete(key);
+  // A confirmed non-Git directory drops the entry; it must not keep showing old changes.
+  if (!snapshot) return;
+  workspaceStatuses.set(key, { snapshot, at: Date.now() });
+  for (const old of workspaceStatuses.keys()) { if (workspaceStatuses.size <= workspaceStatusLimit) break; workspaceStatuses.delete(old); }
+}
 
 /** One reader per admitted page operation; display continuity is not read authority. */
 export function createChangesOwner(source: ChangesSource, current: () => boolean) {
@@ -14,16 +33,30 @@ export function createChangesOwner(source: ChangesSource, current: () => boolean
   const revision = signal(0);
   let reader = createChangesReader(source, captureHostRequest(), () => false);
   const selectedReader = signal(reader);
-  let retained: ReturnType<typeof reader.state>['snapshot'] = null;
+  const statusKey = source.kind === 'workspace' ? workspaceStatusKey(source.directory) : null;
+  let retained: ReturnType<typeof reader.state>['snapshot'] = statusKey ? workspaceStatuses.get(statusKey)?.snapshot ?? null : null;
+  let published = retained, publishedGit: boolean | null = null, opening = true;
+  const publish = (next: ReturnType<typeof reader.state>) => {
+    if (next.gitRepository === false && publishedGit !== false) { publishedGit = false; published = null; rememberWorkspaceStatus(statusKey, null); }
+    else if (next.snapshot && next.snapshot !== published) { publishedGit = true; published = next.snapshot; rememberWorkspaceStatus(statusKey, next.snapshot); }
+  };
   effect(() => {
     const lane = operations.operation();
     untracked(() => {
       retained = reader.state().gitRepository === false ? null : reader.state().snapshot ?? retained; reader.cancel();
-      reader = createChangesReader(source, lane?.request ?? (() => Promise.reject(new Error('page_operation_stale'))), () => lane?.current() === true && current(), () => revision.set(revision() + 1));
+      const next = createChangesReader(source, lane?.request ?? (() => Promise.reject(new Error('page_operation_stale'))), () => lane?.current() === true && current(), () => {
+        if (reader === next) publish(next.state());
+        revision.set(revision() + 1);
+      });
+      reader = next;
       selectedReader.set(reader);
       revision.set(revision() + 1);
       if (lane?.current()) {
-        void reader.refresh();
+        // Only the opening lane may reuse a fresh status; a replaced lease or reconnect re-reads.
+        const cached = statusKey && opening ? workspaceStatuses.get(statusKey) : undefined;
+        const fresh = !source.path && !!cached && cached.snapshot === retained && Date.now() - cached.at < workspaceStatusFreshMs;
+        opening = false;
+        if (!fresh) void reader.refresh();
         if (source.path) void reader.select(source.path, source.kind === 'workspace' && source.staged === true);
       }
     });

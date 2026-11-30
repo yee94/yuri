@@ -35,7 +35,7 @@ export function NativeChatMcp(props: { directory: string; active: boolean; open:
     if (value?.status === 'needs_auth' || value?.status === 'needs_client_registration') return colors?.warning ?? token('muted-foreground');
     return token('muted-foreground');
   };
-  return <NativeSheet testID="chat-mcp-sheet" open={props.open} detents={[.72, .98]} initialDetent={1} onOpen={() => interactive.set(true)} onOpenChange={event => props.onOpenChange(event.open)} onClose={() => {
+  return <NativeSheet testID="chat-mcp-sheet" open={props.open} detents={[.98]} onOpen={() => interactive.set(true)} onOpenChange={event => props.onOpenChange(event.open)} onClose={() => {
     interactive.set(false);
     const create = createAfterClose(); createAfterClose.set(false);
     if (create && props.active && operations.displayCurrent()) props.onCreate();

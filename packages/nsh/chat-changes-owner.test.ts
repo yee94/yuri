@@ -59,9 +59,9 @@ vi.mock('nsh', () => ({ ...reactive, cleanup: (work: () => void) => reactive.cle
 vi.mock('./state', () => ({ app: { connection: root.connection, runtimeScope: root.scope }, epoch: root.epoch,
   captureHostOperation: root.captureHostOperation, captureHostRequest: () => root.captureHostOperation().request }));
 
-import { createChangesOwner, createWorkspaceChangesOwners } from './chat-changes-owner';
+import { clearWorkspaceStatusCache, createChangesOwner, createWorkspaceChangesOwners } from './chat-changes-owner';
 const flush = async () => { for (let index = 0; index < 30; index++) await Promise.resolve(); };
-afterEach(() => { reactive.dispose(); root.read.mockReset(); root.ready.set(true); root.connection.set({ id: 'fixture', url: 'https://fixture.example', authorizationID: 'fixture' }); root.scope.set({ hostID: 'fixture', lease: 'fixture-lease' }); });
+afterEach(() => { reactive.dispose(); clearWorkspaceStatusCache(); root.read.mockReset(); root.ready.set(true); root.connection.set({ id: 'fixture', url: 'https://fixture.example', authorizationID: 'fixture' }); root.scope.set({ hostID: 'fixture', lease: 'fixture-lease' }); });
 
 test('closed workspace opens through real page operations and reads branch without another click', async () => {
   root.read.mockResolvedValue({ isClean: false, current: 'fixture-branch', files: [{ path: 'a.ts', index: ' ', working_dir: 'M' }] });
@@ -72,6 +72,22 @@ test('closed workspace opens through real page operations and reads branch witho
   expect(owner.reader.current()).toBe(true);
   expect(owner.state().snapshot?.current).toBe('fixture-branch');
   expect(root.read.mock.calls.map(([path]) => path)).toEqual(['/api/git/status?directory=%2Ffixture']);
+});
+
+test('re-entry presents the last workspace status at once and reuses it while fresh', async () => {
+  root.read.mockResolvedValue({ isClean: false, current: 'fixture-branch', files: [{ path: 'a.ts', index: ' ', working_dir: 'M' }] });
+  const first = createChangesOwner({ kind: 'workspace', directory: '/fixture' }, () => true);
+  await flush();
+  expect(first.state().snapshot?.files[0].path).toBe('a.ts');
+  expect(root.read).toHaveBeenCalledTimes(1);
+  const second = createChangesOwner({ kind: 'workspace', directory: '/fixture' }, () => true);
+  // Seeded synchronously, before any operation or Host read.
+  expect(second.state().snapshot?.files[0].path).toBe('a.ts');
+  await flush();
+  expect(root.read).toHaveBeenCalledTimes(1);
+  // Another authorization never sees it.
+  root.connection.set({ id: 'fixture', url: 'https://fixture.example', authorizationID: 'other' });
+  expect(createChangesOwner({ kind: 'workspace', directory: '/fixture' }, () => false).state().snapshot).toBeNull();
 });
 
 test('path-targeted historical owner selects on admitted open and never reads current Git', async () => {

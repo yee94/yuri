@@ -170,16 +170,18 @@ export function usageRingSvgDataUri(options: {
   full: boolean;
   trackColor: string;
   arcColor: string;
+  arcOpacity?: number;
   warningColor: string;
 }): string {
   const center = RING_SIZE / 2;
   const clamped = Math.max(0, Math.min(100, options.percent));
   const dash = (RING_CIRCUMFERENCE * clamped) / 100;
   const stroke = options.full ? options.warningColor : options.arcColor;
+  const arcOpacity = options.full ? 1 : options.arcOpacity ?? 1;
   const trackOpacity = options.full ? '0.2' : '1';
   const trackStroke = options.full ? options.warningColor : options.trackColor;
   const arc = clamped > 0
-    ? `<circle cx="${center}" cy="${center}" r="${RING_RADIUS}" fill="none" stroke="${stroke}" stroke-width="${RING_STROKE}" stroke-linecap="round" stroke-dasharray="${dash} ${RING_CIRCUMFERENCE}"/>`
+    ? `<circle cx="${center}" cy="${center}" r="${RING_RADIUS}" fill="none" stroke="${stroke}" stroke-opacity="${arcOpacity}" stroke-width="${RING_STROKE}" stroke-linecap="round" stroke-dasharray="${dash} ${RING_CIRCUMFERENCE}"/>`
     : '';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${RING_SIZE}" height="${RING_SIZE}" viewBox="0 0 ${RING_SIZE} ${RING_SIZE}"><g transform="rotate(-90 ${center} ${center})"><circle cx="${center}" cy="${center}" r="${RING_RADIUS}" fill="none" stroke="${trackStroke}" stroke-opacity="${trackOpacity}" stroke-width="${RING_STROKE}"/>${arc}</g></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;

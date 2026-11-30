@@ -17,14 +17,20 @@ const { formatWindowLabel, isUnlimitedOnly } = createUsageQuotaHelpers({
 export function HeaderQuotaPanel(props: { snapshot?: HeaderQuotaSnapshot }) {
   const groups = () => (props.snapshot?.groups ?? []).filter(group =>
     !(group.error && group.rows.length === 0) && !isUnlimitedOnly(group.rows.map(row => row.window)));
-  const resetLabel = (window: Parameters<typeof headerQuotaReset>[0]) => headerQuotaReset(window, props.snapshot?.timeFormat || 'auto', Date.now(), intlLocale());
-  return <If when={groups().length > 0}><View testID="chat-quota-panel" class="pt-2.5 gap-1.5">
+  const resetLabel = (window: Parameters<typeof headerQuotaReset>[0]) => {
+    const locale = intlLocale();
+    return headerQuotaReset(window, props.snapshot?.timeFormat || 'auto', Date.now(), locale, (count, unit) => {
+      const duration = new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' }).format(count);
+      return t('sessions.scheduledTasks.dialog.relativeTime.inDuration', { duration });
+    });
+  };
+  return <If when={groups().length > 0}><View testID="chat-quota-panel" class="pt-2.5">
     <View class="flex-row items-center gap-3 px-2.5 pb-1.5">
       <Icon name="timer" size={18} /><Text class="text-sm text-muted-foreground flex-1">{t('mobile.header.metadata.usage')}</Text>
       <If when={props.snapshot?.loading}><View class="animate-spin"><Icon name="loader-4" size={14} /></View></If>
       <Text class="text-sm text-muted-foreground">{t(props.snapshot?.displayMode === 'remaining' ? 'header.services.remaining' : 'header.services.used')}</Text>
     </View>
-    <Each of={groups()} key={group => group.id}>{group => <View class="rounded-xl bg-muted p-2.5 gap-2">
+    <View class="gap-1.5"><Each of={groups()} key={group => group.id}>{group => <View class="rounded-xl bg-muted p-2.5 gap-2">
       <View class="flex-row items-center gap-2">
         <NativeProviderLogo providerID={group().id} size={16} />
         <Text class="text-sm font-medium text-foreground flex-1" style={{ numberOfLines: 1 }}>{group().name}</Text>
@@ -32,6 +38,7 @@ export function HeaderQuotaPanel(props: { snapshot?: HeaderQuotaSnapshot }) {
       </View>
       <If when={group().rows.length > 0}>
         <UsageRingGrid
+          layout="chat-header"
           testIDPrefix={`chat-quota-${group().id}`}
           items={group().rows.map(row => ({
             key: row.key,
@@ -47,6 +54,6 @@ export function HeaderQuotaPanel(props: { snapshot?: HeaderQuotaSnapshot }) {
           staleLabel={t('chat.questionDelegate.stale')}
         />
       </If>
-    </View>}</Each>
+    </View>}</Each></View>
   </View></If>;
 }

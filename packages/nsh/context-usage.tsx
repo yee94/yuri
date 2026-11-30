@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, lifecycle, List, signal, Text, untracked, View, Clipboard } from 'nsh';
-import { Button, Editor, NavPage } from 'nsh/base';
+import { Button, Editor } from 'nsh/base';
+import { NavPage } from './navigation-page';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { DisplayTimePreference } from '../ui/src/lib/time-format-core';
 import { deriveMessageRole } from '../ui/src/components/chat/message/messageRole';

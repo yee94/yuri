@@ -87,6 +87,7 @@ function uiModule(f: ReturnType<typeof prepared>, boundary?: { id: () => string;
   const modules: Record<string, unknown> = {
     nsh: { signal, computed: (work: () => unknown) => work, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => effects.push(work), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', colorScheme: () => 'light', locale: () => 'en', reduceMotion: () => true, Image: 'Image', View: 'View', Scroll: 'Scroll', Text: 'Text' },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Progress: 'Progress', Sheet: 'Sheet', TextView: 'TextView' },
+    './navigation-page': { NavPage: 'NavPage' },
     './native-sheet': { NativeSheet: 'Sheet' },
     './appearance': { nativeAppearance: { current: () => null }, nativeCodeTextViewStyles: () => ({}) }, './i18n': { language: () => 'en', t: (key: string) => key }, './Icon': { Icon: 'Icon' },
     './state': { app: { connection: () => ({ id: boundary?.id() ?? historyImportTestScope.hostID }), runtimeScope: () => ({ hostID: boundary?.id() ?? historyImportTestScope.hostID, lease: boundary?.lease() ?? historyImportTestScope.lease }) }, epoch: () => boundary?.epoch() ?? 1, captureHostRequest: () => f.send },

@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { createHeaderQuotas, headerQuotaGroup, headerQuotaReset, headerQuotaValue, type HeaderQuotaSnapshot } from './chat-header-quota';
+import { buildUsageRingSections } from './usage-ring-core';
 
 const quota = (id = 'magpie:neutral:cursor', sourceId: string | null = 'neutral') => ({
   providerId: id, providerName: 'Neutral provider', configured: true, ok: true, fetchedAt: 100,
@@ -20,6 +21,27 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
     expect(group.rows[0].window.resetAt).toBe(2000);
     expect(JSON.stringify(group)).not.toContain('not-for-render');
     expect(group.stale).toBe(false);
+  });
+  test('keeps Cursor rings and same-named credit rows attached to their Host account', () => {
+    const value = quota();
+    const windows = Object.fromEntries([['alpha', '$14 / $100'], ['beta', '$27 / $100']].flatMap(([account, credit], accountIndex) => {
+      const owner = { accountIndex, accountName: 'Team' };
+      return [
+        [`${account}:models`, { ...owner, label: 'Cursor Models', usedPercent: accountIndex * 10 }],
+        [`${account}:total`, { ...owner, label: 'Total', usedPercent: accountIndex * 20 }],
+        [`${account}:credit`, { ...owner, label: 'Free credit', valueLabel: credit }],
+      ];
+    }));
+    const group = headerQuotaGroup({ ...value, usage: { ...value.usage, windows } })!;
+    const sections = buildUsageRingSections(group.rows, 'usage');
+    expect(sections.map(section => ({
+      heading: section.heading,
+      rings: section.rings.map(ring => [ring.ringName, ring.percent]),
+      credits: section.overflowRows.map(row => row.valueLabel),
+    }))).toEqual([
+      { heading: 'Team', rings: [['Total', 0], ['Cursor Models', 0]], credits: ['$14 / $100'] },
+      { heading: 'Team', rings: [['Total', 20], ['Cursor Models', 10]], credits: ['$27 / $100'] },
+    ]);
   });
   test('missing/unlimited/failed/stale/expired data never fabricates zero or a new quota window', () => {
     const value = quota();
@@ -42,9 +64,11 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
   test('reset formatting obeys UI locale instead of silently inheriting an English system locale', () => {
     const reset = new Date(2030, 0, 2, 13, 5).getTime(), now = new Date(2030, 0, 1, 12).getTime();
     const window = { usedPercent: null, remainingPercent: null, resetAt: reset, resetAfterSeconds: null, resetAtFormatted: null, resetAfterFormatted: null, windowSeconds: null };
-    expect(headerQuotaReset(window, '24h', now, 'zh-CN')).toContain('月');
+    expect(headerQuotaReset(window, '24h', now, 'zh-CN')).toBe('明天 13:05');
     expect(headerQuotaReset(window, '24h', now, 'zh-CN')).not.toMatch(/Jan|Wed/);
-    expect(headerQuotaReset(window, '24h', now, 'en-US')).toContain('Jan');
+    expect(headerQuotaReset(window, '24h', now, 'en-US')).toBe('tomorrow 13:05');
+    expect(headerQuotaReset({ ...window, resetAt: now + 20 * 60_000 }, '24h', now, 'en-US')).toBe('in 20 minutes');
+    expect(headerQuotaReset({ ...window, resetAt: now + 2 * 3_600_000 }, '24h', now, 'en-US')).toBe('in 2 hours');
   });
   test('one aggregate GET, configured-provider-only reads, settings filters, and explicit refresh bypass', async () => {
     let latest: HeaderQuotaSnapshot | undefined;

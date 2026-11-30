@@ -13,7 +13,8 @@ const errorText = (cause: unknown) => cause instanceof Error ? cause.message : S
 
 function windowFrom(value: unknown): UsageWindow {
   const row = record(value);
-  return { usedPercent: finite(row.usedPercent), remainingPercent: finite(row.remainingPercent), windowSeconds: finite(row.windowSeconds), resetAfterSeconds: finite(row.resetAfterSeconds), resetAt: finite(row.resetAt), resetAtFormatted: text(row.resetAtFormatted) || null, resetAfterFormatted: text(row.resetAfterFormatted) || null, ...(typeof row.valueLabel === 'string' ? { valueLabel: row.valueLabel } : {}), ...(text(row.label) ? { label: text(row.label) } : {}), ...(text(row.accountName) ? { accountName: text(row.accountName) } : {}), ...(text(row.pool) ? { pool: text(row.pool) } : {}) };
+  const accountIndex = finite(row.accountIndex);
+  return { usedPercent: finite(row.usedPercent), remainingPercent: finite(row.remainingPercent), windowSeconds: finite(row.windowSeconds), resetAfterSeconds: finite(row.resetAfterSeconds), resetAt: finite(row.resetAt), resetAtFormatted: text(row.resetAtFormatted) || null, resetAfterFormatted: text(row.resetAfterFormatted) || null, ...(typeof row.valueLabel === 'string' ? { valueLabel: row.valueLabel } : {}), ...(text(row.label) ? { label: text(row.label) } : {}), ...(text(row.accountName) ? { accountName: text(row.accountName) } : {}), ...(accountIndex !== null && Number.isSafeInteger(accountIndex) && accountIndex >= 0 ? { accountIndex } : {}), ...(text(row.pool) ? { pool: text(row.pool) } : {}) };
 }
 
 /** Keep only presentation fields in memory. No credentials, account payload dump, storage or logs. */
@@ -166,13 +167,33 @@ export function headerQuotaValue(row: HeaderQuotaRow, mode: 'usage' | 'remaining
   return row.window.valueLabel ?? (value === null ? '—' : `${Math.round(value)}%`);
 }
 
-export function headerQuotaReset(window: UsageWindow, timeFormat: 'auto' | '12h' | '24h', now = Date.now(), locale?: string) {
+export function headerQuotaReset(window: UsageWindow, timeFormat: 'auto' | '12h' | '24h', now = Date.now(), locale?: string, formatCountdown?: (count: number, unit: 'minute' | 'hour') => string) {
   const fallback = window.resetAfterFormatted || window.resetAtFormatted || '';
   if (!window.resetAt) return fallback;
   const date = new Date(window.resetAt);
   if (!Number.isFinite(date.getTime())) return fallback;
   try {
-    const today = date.toDateString() === new Date(now).toDateString();
-    return new Intl.DateTimeFormat(locale, { ...(today ? {} : { month: 'short', day: 'numeric', weekday: 'short' }), hour: 'numeric', minute: '2-digit', ...(timeFormat === 'auto' ? {} : { hour12: timeFormat === '12h' }) }).format(date);
+    const today = new Date(now);
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const sameDay = date.toDateString() === today.toDateString();
+    const minutes = Math.max(1, Math.round((window.resetAt - now) / 60_000));
+    const clock = { hour: 'numeric', minute: '2-digit', ...(timeFormat === 'auto' ? {} : { hour12: timeFormat === '12h' }) } as const;
+    if (window.resetAt > now) {
+      const relative = typeof Intl.RelativeTimeFormat === 'function' ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }) : undefined;
+      if ((relative || formatCountdown) && (minutes < 60 || sameDay)) {
+        const unit = minutes < 60 ? 'minute' : 'hour';
+        const count = unit === 'minute' ? minutes : Math.round(minutes / 60);
+        return relative?.format(count, unit) ?? formatCountdown?.(count, unit) ?? fallback;
+      }
+      if (relative && date.toDateString() === tomorrow.toDateString()) {
+        return `${relative.format(1, 'day')} ${new Intl.DateTimeFormat(locale, clock).format(date)}`;
+      }
+    }
+    const dayStart = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+    const days = Math.round((dayStart(date) - dayStart(today)) / 86_400_000);
+    const calendar: Intl.DateTimeFormatOptions = days <= 0 ? {} : days <= 6 - ((today.getDay() + 6) % 7)
+      ? { weekday: 'short' } : { month: 'short', day: 'numeric' };
+    return new Intl.DateTimeFormat(locale, { ...calendar, ...clock }).format(date);
   } catch { return fallback; }
 }
