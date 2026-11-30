@@ -1,6 +1,7 @@
 import { cleanup, effect, host, lifecycle, signal, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { AppSettings } from 'nsh/mobile';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { native } from './runtime';
 import { SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsAction } from './settings-controls';
@@ -18,21 +19,21 @@ export function SettingsNativeNotifications(props: {
   call?: NotificationCall;
 }) {
   const call: NotificationCall = props.call ?? native;
-  const status = signal<NotificationStatus | null>(null), busy = signal(false), error = signal(''), notice = signal('');
+  const status = signal<NotificationStatus | null>(null), busy = signal(false), toast = signal<ToastMessage | null>(null);
   let alive = true, refreshRevision = 0;
   const current = () => alive && props.current();
   const disabled = () => busy() || props.disabled === true || props.active === false;
   cleanup(() => { alive = false; ++refreshRevision; });
   async function refresh() {
     const turn = ++refreshRevision;
-    try { const next = notificationStatus(await call('notification.status')); if (current() && turn === refreshRevision) { status.set(next); error.set(''); } }
-    catch { if (current() && turn === refreshRevision) error.set(t('settings.notifications.page.toast.notificationsApiUnavailable')); }
+    try { const next = notificationStatus(await call('notification.status')); if (current() && turn === refreshRevision) status.set(next); }
+    catch { /* Keep the last confirmed permission state during a background read failure. */ }
   }
   async function perform(work: () => Promise<void>, failureKey: I18nKey = 'settings.notifications.page.toast.testNotificationFailed') {
     if (!current() || disabled()) return;
-    busy.set(true); props.onBusyChange?.(true); error.set(''); notice.set('');
+    busy.set(true); props.onBusyChange?.(true); toast.set(null);
     try { await work(); }
-    catch { if (current()) error.set(t(failureKey)); }
+    catch { if (current()) toast.set({ kind: 'error', title: t(failureKey) }); }
     finally { if (current()) { busy.set(false); props.onBusyChange?.(false); } }
   }
   async function enable(next: boolean) {
@@ -43,14 +44,15 @@ export function SettingsNativeNotifications(props: {
       ++refreshRevision;
       status.set(nextStatus);
       if (notificationAuthorized(nextStatus)) await props.onEnabledChange(true);
-      else error.set(t(`settings.notifications.native.${nextStatus.authorization}`));
+      else toast.set({ kind: 'error', title: t(nextStatus.authorization === 'denied'
+        ? 'settings.notifications.page.toast.permissionDenied.title' : 'settings.notifications.page.toast.requestPermissionFailed') });
     }, 'settings.notifications.page.toast.requestPermissionFailed');
   }
   async function test() {
     await perform(async () => {
       const result = await call('notification.test', { hostID: props.hostID, language: currentNotificationLanguage() });
       if (!result || typeof result !== 'object' || (result as Record<string, unknown>).result !== 'scheduled') throw new Error('notification_not_scheduled');
-      if (current()) notice.set(t('settings.notifications.native.scheduled'));
+      if (current()) toast.set({ kind: 'success', title: t('settings.notifications.page.toast.testNotificationSent') });
     });
   }
   effect(() => {
@@ -60,11 +62,8 @@ export function SettingsNativeNotifications(props: {
   const off = host.on('notification.status', () => { if (current() && props.active !== false && lifecycle() === 'active') void refresh(); });
   cleanup(off);
   const enableLabel = () => t('settings.notifications.page.delivery.enableLabel');
-  const deliveryDescription = () => status() && status()!.alert !== 'enabled'
-    ? `${t('settings.notifications.native.alertDisabled')}\n${t('settings.notifications.native.backgroundGap')}`
-    : t('settings.notifications.native.backgroundGap');
   return <>
-    <SettingsGroup testID="notification-background-gap" label={t('settings.notifications.page.delivery.title')} description={deliveryDescription()}>
+    <SettingsGroup label={t('settings.notifications.page.delivery.title')}>
       <If when={props.enabled !== undefined} else={() => <SettingsRow label={enableLabel()} />}>
         <SettingsToggleRow testID="notification-enable" label={enableLabel()} accessibilityLabel={t('settings.notifications.page.delivery.enableAria')}
           checked={props.enabled === true} disabled={disabled() || (!status() && !props.enabled)} onChange={next => { void enable(next); }} />
@@ -84,8 +83,6 @@ export function SettingsNativeNotifications(props: {
         </View>
       </SettingsRow>
     </SettingsGroup>
-    <If when={!!error()}><Text testID="notification-error" class="text-sm text-destructive">{error()}</Text></If>
-    <If when={!!notice()}><Text testID="notification-notice" class="text-sm text-muted-foreground">{notice()}</Text></If>
-    <If when={!status() && !!error()}><Button class={settingsAction} disabled={disabled()} onPress={() => { void refresh(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+    <NativeToast testID={toast()?.kind === 'error' ? 'notification-error' : 'notification-notice'} active={props.active !== false && current()} message={toast()} />
   </>;
 }

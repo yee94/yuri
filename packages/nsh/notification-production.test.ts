@@ -72,7 +72,7 @@ it('uses only the existing global source callback, cheap-gates token traffic and
     '    const event = runtimeEventFrom(payload);',
     '    if (!event) return;',
   ].join('\n'));
-  expect(state).toContain('attentionSource.accept(key, event)'); expect(state).toContain('const changed = catalogDomains(event)');
+  expect(state).toContain('attentionSource.accept(key, attentionEvent)'); expect(state).toContain('const changed = catalogDomains(event)');
   expect(state.slice(state.indexOf('export function createChat'))).not.toContain('notification.');
   expect(rootSource).not.toMatch(/host\.on\(['"]runtime\.event|setInterval|setTimeout|runtime\.stream/);
   expect(pure).toContain("event.key !== 'global'");
@@ -98,7 +98,7 @@ it('mounts a single root in the production app and resolves real catalog identit
   expect(app.match(/createNativeNotificationRoot<Route>\(/g)).toHaveLength(1);
   expect(app.match(/observeRuntime\(/g)).toHaveLength(1);
   expect(app.match(/notifications\.onEvent\(event, scope\)/g)).toHaveLength(1);
-  expect(app).toContain('<NotificationFeedback />');
+  expect(read('notification-root.tsx')).not.toContain('notification-root-feedback');
   expect(app).toContain('sessions: () => app.sessions()');
   expect(app).toContain("text(record(item.task).id) === identity.id");
   expect(app).toContain('assistantChatTarget(bot)');

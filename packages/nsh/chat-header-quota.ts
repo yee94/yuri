@@ -1,5 +1,5 @@
 import { accountHeadingForWindows, tagWindowsWithAccount } from '../ui/src/lib/quota/accountGroups';
-import { QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
+import { orderQuotaProviders, QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
 import { getDisplayModelName } from '../ui/src/lib/quota/model-families';
 import type { UsageWindow } from '../ui/src/types/quota';
 import { record, text, type Row } from './model';
@@ -23,7 +23,8 @@ export function headerQuotaGroup(payload: unknown, selectedModels: Row = {}, now
   if (!result.configured) return null;
   const usage = record(result.usage), accounts = Array.isArray(usage.accounts) ? usage.accounts.map(record).slice(0, 200) : [];
   const entries: [string, UsageWindow][] = Object.entries(record(usage.windows)).slice(0, 1000).map(([key, value]) => [key, windowFrom(value)]);
-  const rows: HeaderQuotaRow[] = tagWindowsWithAccount(entries, accounts.map(account => ({ name: text(account.name) }))).map(([key, window]) => ({ key, label: window.label || key, window }));
+  const accountRefs = accounts.map(account => ({ name: text(account.name), user: text(account.user), kind: text(account.kind), windows: record(account.windows) }));
+  const rows: HeaderQuotaRow[] = tagWindowsWithAccount(entries, accountRefs).map(([key, window]) => ({ key, label: window.label || key, window }));
   const selected = selectedModels[text(result.providerId)];
   for (const [name, value] of Object.entries(record(usage.models)).slice(0, 500)) {
     if (Array.isArray(selected) && selected.length && !selected.includes(name)) continue;
@@ -33,7 +34,9 @@ export function headerQuotaGroup(payload: unknown, selectedModels: Row = {}, now
   const windows = rows.map(row => row.window);
   rows.forEach((row, index) => {
     row.accountHeading = accountHeadingForWindows(windows, index) || undefined;
-    const account = accounts.find(entry => row.window.accountName ? entry.name === row.window.accountName : accounts.length === 1);
+    const account = row.window.accountIndex !== undefined
+      ? accounts[row.window.accountIndex]
+      : accounts.find(entry => row.window.accountName ? entry.name === row.window.accountName : accounts.length === 1);
     row.stale = account?.stale === true || (row.window.resetAt !== null && row.window.resetAt <= now);
     row.accountError = text(account?.error) || undefined;
   });
@@ -48,6 +51,7 @@ function quotaPreferences(payload: unknown): Row {
     timeFormatPreference: value.timeFormatPreference === '12h' || value.timeFormatPreference === '24h' ? value.timeFormatPreference : 'auto',
     usageSelectedModels: models,
     ...(Array.isArray(value.usageDropdownProviders) ? { usageDropdownProviders: value.usageDropdownProviders.filter(item => typeof item === 'string').slice(0, 200) } : {}),
+    usageProviderOrder: Array.isArray(value.usageProviderOrder) ? value.usageProviderOrder.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 200) : [],
     magpieHiddenProviders: Array.isArray(value.magpieHiddenProviders) ? value.magpieHiddenProviders.filter(item => typeof item === 'string').slice(0, 200) : [],
   };
 }
@@ -100,7 +104,8 @@ export function createHeaderQuotas(options: { directory: string; read: (path: st
             if (group) next.set(id, group); else next.delete(id);
           } catch (cause) {
             const previous = next.get(id);
-            next.set(id, { ...(previous || { id, name: knownProviders.get(id) || id, logoID: id, rows: [] }), stale: true, error: errorText(cause) });
+            if (previous) next.set(id, { ...previous, stale: true, error: errorText(cause) });
+            else errors.push(errorText(cause));
           }
         });
       }
@@ -141,7 +146,14 @@ export function createHeaderQuotas(options: { directory: string; read: (path: st
       }
       for (const [id] of next) if (hidden.includes(id)) next.delete(id);
       if (!valid(revision)) return;
-      publish({ loading: false, loaded: true, groups: [...next.values()], errors, displayMode: preferences.usageDisplayMode === 'remaining' ? 'remaining' : 'usage', timeFormat: preferences.timeFormatPreference === '12h' || preferences.timeFormatPreference === '24h' ? preferences.timeFormatPreference : 'auto' });
+      const builtIn = QUOTA_PROVIDERS.flatMap(({ id, name }) => {
+        const group = next.get(id);
+        return group && dropdown.includes(id) ? [{ ...group, name }] : [];
+      });
+      const magpieGroups = [...next.values()].filter(group => group.sourceId);
+      const order = Array.isArray(preferences.usageProviderOrder) ? preferences.usageProviderOrder : [];
+      const groups = orderQuotaProviders([...builtIn, ...magpieGroups], order);
+      publish({ loading: false, loaded: true, groups, errors, displayMode: preferences.usageDisplayMode === 'remaining' ? 'remaining' : 'usage', timeFormat: preferences.timeFormatPreference === '12h' || preferences.timeFormatPreference === '24h' ? preferences.timeFormatPreference : 'auto' });
     })();
     flight = work;
     try { await work; } finally { if (flight === work) flight = undefined; }

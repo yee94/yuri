@@ -1,5 +1,5 @@
 import { cleanup, colorScheme, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
-import { Button, Toggle } from 'nsh/base';
+import { Button, MenuButton, Toggle } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -17,6 +17,12 @@ import { ChatHeaderPopup } from './chat-header-popup';
 import { glassEdge } from './glass-surface';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { headerFadeStyle } from './outer-header';
+
+type HeaderHistory = {
+  ready: () => boolean;
+  seeded: () => boolean;
+  page: NonNullable<Parameters<typeof createChatHeaderMetadata>[0]['messagePage']>;
+};
 
 const circle = 'rounded-full bg-secondary border border-border items-center justify-center active:bg-accent';
 const circleSize = { width: chatHeaderLayout.button, height: chatHeaderLayout.button };
@@ -43,7 +49,7 @@ export function ChatHeaderTitle(props: { title: string }) {
 
 export type HeaderAutoRead = { preferred: boolean; available: boolean; onToggle: () => void };
 /** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
-export function NativeChatHeader(props: { target: ChatTarget; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function NativeChatHeader(props: { target: ChatTarget; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; history?: HeaderHistory; autoRead?: HeaderAutoRead; subtitle?: string; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
   const android = platform.os === 'android';
   const layout = android ? androidChatHeaderLayout : chatHeaderLayout;
   const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
@@ -65,8 +71,11 @@ export function NativeChatHeader(props: { target: ChatTarget; active: boolean; b
     }} /></If>
     <View testID="chat-header-row" class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap }}>
       <View class="items-start justify-center" style={{ width: layout.leadingColumn }}><ChatHeaderBack onPress={props.onBack} /></View>
-      <View class="flex-1 min-w-0 items-center justify-center" style={{ paddingHorizontal: layout.titleInset }}><ChatHeaderTitle title={props.target.title} /></View>
-      <ChatHeaderActions target={props.target} active={props.active} busy={props.busy} current={props.current} operation={props.operation} autoRead={props.autoRead} onOptions={props.onOptions} />
+      <View class="flex-1 min-w-0 items-center justify-center" style={{ paddingHorizontal: layout.titleInset }}>
+        <ChatHeaderTitle title={props.target.title} />
+        <If when={!!props.subtitle}><Text class="text-xs text-muted-foreground text-center" style={{ numberOfLines: 1 }}>{props.subtitle}</Text></If>
+      </View>
+      <ChatHeaderActions target={props.target} active={props.active} busy={props.busy} current={props.current} operation={props.operation} history={props.history} autoRead={props.autoRead} onOptions={props.onOptions} />
     </View>
   </View>;
 }
@@ -91,10 +100,11 @@ function ContextRing(props: { metadata: ChatHeaderMetadata; compact?: boolean })
 
 export type ChatHeaderOption = 'new-session' | 'files' | 'changes' | 'mcp' | 'selection' | 'search' | 'refresh' | 'auto-read' | 'remote-desktop';
 
-export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; autoRead?: HeaderAutoRead; onError?: (error: unknown) => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; history?: HeaderHistory; autoRead?: HeaderAutoRead; onError?: (error: unknown) => void; onOptions: (option: ChatHeaderOption) => void }) {
   const own = props.operation ? undefined : createPageOperations(props.current);
   const operation = props.operation ?? own!.operation;
   const metadata = signal<ChatHeaderMetadata>({ loading: false, errors: [] }), open = signal(false), menu = signal(false);
+  const systemMenu = platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0;
   const current = () => props.current() && operation()?.current() === true && props.active && lifecycle() === 'active';
   let controller: ReturnType<typeof createChatHeaderMetadata> | undefined, assigned: PageOperation | null | undefined;
   cleanup(() => controller?.dispose());
@@ -103,11 +113,12 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
     if (lane !== assigned) {
       controller?.dispose(); controller = undefined; assigned = lane;
       open.set(false); menu.set(false);
-      if (lane) controller = createChatHeaderMetadata({ target: props.target, current: () => assigned === lane && lane.current() && props.current() && props.active && lifecycle() === 'active', read: lane.request, changed: value => { if (assigned === lane && lane.current()) metadata.set(value); } });
+      if (lane && !props.target.remote) controller = createChatHeaderMetadata({ target: props.target, current: () => assigned === lane && lane.current() && props.current() && props.active && lifecycle() === 'active', read: lane.request, messagePage: props.history?.page, changed: value => { if (assigned === lane && lane.current()) metadata.set(value); } });
     }
     const visible = props.active && lifecycle() === 'active', busy = props.busy;
     if (!visible) { open.set(false); menu.set(false); controller?.cancel(); return; }
-    if (!busy) untracked(() => { void controller?.refresh(); });
+    const historyReady = props.history?.ready(), historySeeded = props.history?.seeded();
+    if (!busy && (!props.history || historyReady || historySeeded)) untracked(() => { void controller?.refresh(); });
   });
   function showMetadata(value: boolean) { if (current()) { open.set(value); if (value) { menu.set(false); void controller?.refresh(); void controller?.refreshQuotas(); } } }
   // iOS 26 cancels a touch that begins on a bar-item view before `onPress`; the native owner reports the tap instead.
@@ -123,12 +134,28 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   }
   function setMenu(value: boolean) { if (current()) { menu.set(value); if (value) open.set(false); } }
   function nativePress(id: string) {
+    if (systemMenu && id === 'chat-header-options') return;
     if (id !== 'chat-header-metadata' && id !== 'chat-header-options' || !acceptPress(id)) return;
     const down = downState[id], fresh = !!down && Date.now() - down.at < 1500;
     if (id === 'chat-header-metadata') showMetadata(!(fresh ? down.open : open()));
     else if (id === 'chat-header-options') setMenu(!(fresh ? down.menu : menu()));
   }
-  function select(option: ChatHeaderOption) { if (current()) { menu.set(false); props.onOptions(option); } }
+  function select(option: ChatHeaderOption) {
+    if (!current()) return;
+    menu.set(false);
+    if (option === 'auto-read') {
+      if (props.autoRead?.available) props.autoRead.onToggle();
+    } else props.onOptions(option);
+  }
+  const workspaceItems = () => ([
+    { id: 'new-session', label: t('mobile.menu.newSession'), icon: 'chat-new', symbol: 'bubble.left.and.bubble.right' },
+    { id: 'files', label: t('mobile.menu.files'), icon: 'file-text', symbol: 'doc.text' },
+    { id: 'changes', label: t('mobile.menu.changes'), icon: 'git-branch', symbol: metadata().dirty ? 'exclamationmark.circle.fill' : 'arrow.triangle.branch' },
+    { id: 'mcp', label: t('mobile.menu.mcp'), icon: 'mcp', symbol: 'puzzlepiece.extension' },
+    { id: 'refresh', label: t('sessions.sidebar.session.menu.refreshTranscript'), icon: 'refresh', symbol: 'arrow.clockwise' },
+    { id: 'remote-desktop', label: t('remoteDesktop.title'), icon: 'computer', symbol: 'desktopcomputer' },
+    ...(props.autoRead ? [{ id: 'auto-read', label: t('mobile.menu.autoRead'), icon: 'volume-up', symbol: 'speaker.wave.2', checked: props.autoRead.preferred, disabled: !props.autoRead.available } as const] : []),
+  ] as const).filter(item => !props.target.remote || item.id === 'refresh');
   const contextLabel = () => metadata().pending ? t('contextUsage.pending') : metadata().tokens === undefined ? t('common.unavailable') : `${formatContextTokens(metadata().tokens!)}/${metadata().limit === undefined ? '—' : formatContextTokens(metadata().limit!)}`;
   const percentage = () => metadata().tokens !== undefined && metadata().limit !== undefined && !metadata().pending ? `${(metadata().tokens! / metadata().limit! * 100).toFixed(1)}%` : '';
   const panel = () => chatMetadataGeometry(windowSize().width, windowSize().height, safeArea().top, safeArea().bottom);
@@ -144,27 +171,32 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   });
   return <View class="flex-row items-center shrink-0" style={{ gap: chatHeaderLayout.actionGap, height: size() }}>
     <If when={props.native && platform.os === 'ios'}><NativeChatHeaderPress onPress={event => { if ('id' in event) nativePress(event.id); }} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
-    <If when={props.target.kind === 'session'}><ChatHeaderPopup native={props.native} anchorID="chat-header-metadata" current={current} onError={error => props.onError?.(error)} open={open()} placement="bottom" align="end" offset={panel().offset} margin={panel().margin} popupClass="bg-card rounded-[20px] p-2" popupStyle={{ width: panel().width, maxHeight: panel().maxHeight, backdropFilter: 'blur(20px)', ...glassEdge() }}
+    <If when={props.target.kind === 'session' && !props.target.remote}><ChatHeaderPopup native={props.native} anchorID="chat-header-metadata" current={current} onError={error => props.onError?.(error)} open={open()} placement="bottom" align="end" offset={panel().offset} margin={panel().margin} popupClass="bg-card rounded-[20px] p-2" popupStyle={{ width: panel().width, maxHeight: panel().maxHeight, backdropFilter: 'blur(20px)', ...glassEdge() }}
       onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (acceptPress('chat-header-metadata')) onPress?.(); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} compact={android} /></Button>}>
       <Scroll testID="chat-metadata-panel" style={{ maxHeight: panel().scrollMaxHeight }} contentClass="gap-1">
       <View class="flex-row items-center gap-3 px-3 py-3"><Icon name="git-branch" size={18} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.branch')}</Text><Text class="text-sm font-semibold text-foreground flex-1 text-right" style={{ numberOfLines: 1 }}>{metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : 'common.unavailable')}</Text></View>
       <View class="flex-row items-center gap-3 px-3 py-3"><ContextRing metadata={metadata()} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.context')}</Text><View class="flex-row flex-1 items-baseline justify-end gap-2"><Text class="text-sm font-semibold" style={{ color: contextColor(metadata().contextStale || metadata().pending || metadata().tokens === undefined || metadata().limit === undefined ? undefined : metadata().tokens! / metadata().limit!) }}>{percentage()}</Text><Text testID="chat-metadata-context" class="text-sm text-muted-foreground">{contextLabel()}</Text></View></View>
       <If when={!metadata().loading && !!metadata().model && metadata().limit === undefined}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.metadataUnavailable')}</Text></If>
       <If when={metadata().loading}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If>
-      <Each of={metadata().errors}>{error => <Text class="text-sm text-destructive">{error()}</Text>}</Each>
-      <HeaderQuotaPanel snapshot={metadata().quota} onRefresh={() => { void controller?.refresh(true); void controller?.refreshQuotas(true); }} />
+      <HeaderQuotaPanel snapshot={metadata().quota} />
       </Scroll>
     </ChatHeaderPopup></If>
+    {systemMenu ? <MenuButton testID="chat-header-options" class={buttonClass()} style={buttonSize()}
+      disabled={!current()} accessibilityLabel={t('mobile.menu.titleAria')}
+      items={workspaceItems().map(item => ({ id: item.id, label: item.label, icon: item.symbol, ...('checked' in item ? { checked: item.checked, disabled: item.disabled } : {}) }))}
+      onSelect={({ id }) => {
+        const item = workspaceItems().find(option => option.id === id);
+        if (!item || !current() || ('disabled' in item && item.disabled)) return;
+        open.set(false);
+        chatPressFeedback();
+        select(item.id);
+      }}><Icon name="more-2" size={20} /></MenuButton> :
     <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={error => props.onError?.(error)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass="bg-card rounded-2xl border border-border" popupStyle={{ width: 220, backdropFilter: 'blur(20px)', ...glassEdge() }} onOpenChange={event => { if (current()) { menu.set(event.open); if (event.open) open.set(false); } }}
       trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (acceptPress('chat-header-options')) onPress?.(); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
-      <WorkspaceAction id="new-session" first label={t('mobile.menu.newSession')} icon="chat-new" select={select} />
-      <WorkspaceAction id="files" label={t('mobile.menu.files')} icon="file-text" select={select} />
-      <WorkspaceAction id="changes" label={t('mobile.menu.changes')} icon="git-branch" dirty={metadata().dirty} select={select} />
-      <WorkspaceAction id="mcp" label={t('mobile.menu.mcp')} icon="mcp" select={select} />
-      <WorkspaceAction id="refresh" label={t('sessions.sidebar.session.menu.refreshTranscript')} icon="refresh" select={select} />
-      <WorkspaceAction id="remote-desktop" label={t('remoteDesktop.title')} icon="computer" select={select} />
-      <If when={!!props.autoRead}><WorkspaceAction id="auto-read" label={t('mobile.menu.autoRead')} icon="volume-up" selected={props.autoRead?.preferred} disabled={!props.autoRead?.available} select={() => { if (current()) { menu.set(false); props.autoRead?.onToggle(); } }} /></If>
-    </ChatHeaderPopup>
+      <Each of={workspaceItems()} key={item => item.id}>{(item, index) => <WorkspaceAction id={item().id} first={index() === 0} label={item().label} icon={item().icon}
+        dirty={item().id === 'changes' && metadata().dirty} selected={item().id === 'auto-read' && props.autoRead?.preferred}
+        disabled={item().id === 'auto-read' && !props.autoRead?.available} select={select} />}</Each>
+    </ChatHeaderPopup>}
   </View>;
 }
 

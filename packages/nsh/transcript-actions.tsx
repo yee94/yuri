@@ -34,7 +34,7 @@ export type NativeMessageActionOptions = {
   duration?: string;
 };
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
-const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
+const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50';
 
 export async function confirmNativeHistoryRevert() {
   const result = await AlertDialog.show({ title: t('chat.messageBody.actions.revert'), description: t('chat.revertPopover.files'), actions: [
@@ -82,17 +82,17 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
       <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
       <If when={options().target.kind === 'session'}>
         <If when={message().role === 'user'}>
-          <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void confirmRevert(); }}><Icon name="arrow-go-back" size={16} /></Button>
+          <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void confirmRevert(); }}><Icon name="arrow-go-back" size={16} color={footerColor()} /></Button>
         </If>
         <If when={message().role === 'user' && !!options().onEditDraft}>
-          <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform(captured => captured.actions.edit()); }}><Icon name="edit" size={16} /></Button>
+          <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform(captured => captured.actions.edit()); }}><Icon name="edit" size={16} color={footerColor()} /></Button>
         </If>
         <If when={!!options().onOpenChat}>
-          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform(captured => captured.actions.fork()); }}><Icon name="git-branch" size={16} color={message().role === 'user' ? undefined : footerColor()} /></Button>
+          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform(captured => captured.actions.fork()); }}><Icon name="git-branch" size={16} color={footerColor()} /></Button>
         </If>
       </If>
       <If when={message().role === 'user' && !!(message().text || message().error)}>
-        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} /></Button>
+        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={footerColor()} /></Button>
       </If>
       <If when={message().role !== 'user'}><NativeTurnMetrics tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} /></If>
     </View>

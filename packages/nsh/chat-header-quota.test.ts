@@ -49,7 +49,7 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
   test('one aggregate GET, configured-provider-only reads, settings filters, and explicit refresh bypass', async () => {
     let latest: HeaderQuotaSnapshot | undefined;
     const read = vi.fn(async (path: string) => {
-      if (path === '/api/config/settings') return { usageDropdownProviders: ['codex'], usageDisplayMode: 'remaining', timeFormatPreference: '24h' };
+      if (path === '/api/config/settings') return { usageDropdownProviders: ['codex'], usageProviderOrder: ['missing', 'magpie:neutral:cursor', 'codex'], usageDisplayMode: 'remaining', timeFormatPreference: '24h' };
       if (path === '/api/quota/providers') return { providers: ['codex', 'claude', 'unsupported'] };
       if (path === '/api/quota/codex') return quota('codex', null);
       if (path.startsWith('/api/quota/magpie?')) return source();
@@ -60,7 +60,7 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
     expect(read).toHaveBeenCalledTimes(4);
     expect(read.mock.calls.some(([path]) => path === '/api/quota/claude')).toBe(false);
     expect(latest).toMatchObject({ displayMode: 'remaining', timeFormat: '24h', errors: [], loaded: true, loading: false });
-    expect(latest?.groups).toHaveLength(2);
+    expect(latest?.groups.map(group => [group.id, group.name])).toEqual([['magpie:neutral:cursor', 'Neutral provider'], ['codex', 'Codex']]);
     await controller.refresh(true);
     expect(read.mock.calls.some(([path]) => path === '/api/quota/magpie?directory=%2Fworkspace%2Fa%20b&refresh=1')).toBe(true);
   });
@@ -121,7 +121,8 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
       return source();
     } });
     await controller.refresh();
-    expect(latest?.groups.find(group => group.id === 'codex')).toMatchObject({ error: 'provider offline', rows: [] });
+    expect(latest?.groups.some(group => group.id === 'codex')).toBe(false);
+    expect(latest?.errors).toContain('provider offline');
     expect(latest?.groups.find(group => group.sourceId === 'neutral')?.rows).toHaveLength(2);
     hidden = true; await controller.refresh();
     expect(latest?.groups.some(group => group.sourceId === 'neutral')).toBe(false);

@@ -16,8 +16,13 @@ const settle = async () => { for (let index = 0; index < 40; index++) await Prom
 /** Full production Changes JSX; native primitives are observation boundaries, not a renderer. */
 function fixture(owner?: Owner, initialWidth = 402) {
   let width = initialWidth;
+  let composerDirectory: string | undefined;
   const cleanups: Array<() => void> = [], documents: model.HistoricalChange[] = [];
-  const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
+  const signal = <T>(initial: T | string) => {
+    let value = initial;
+    if (initial === null && composerDirectory) { value = composerDirectory; composerDirectory = undefined; }
+    return Object.assign(() => value, { set: (next: T) => { value = next; } });
+  };
   const h = (type: unknown, props: Element['props'] | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children });
   const imports: Record<string, unknown> = {
     nsh: { cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(),
@@ -26,11 +31,18 @@ function fixture(owner?: Owner, initialWidth = 402) {
       Storage: { getItem: async () => null, setItem: async () => {} }, View: 'View', Text: 'Text', Scroll: 'Scroll', List: 'List', Overlay: 'Overlay', Image: 'Image' },
     'nsh/base': { Button: 'Button', DiffView: 'DiffView' }, './native-sheet': { NativeSheet: 'Sheet' },
     '../ui/src/components/chat/changedFiles': { extractGitChangedFiles: () => [], summarizeGitChangedFiles: () => ({ count: 1, insertions: 1, deletions: 1 }) },
+    '../ui/src/components/chat/lib/turns/workspaceTurnChanges': {},
+    './chat-haptics': { chatPressFeedback: () => {} }, './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './state': { epoch: () => 1 },
-    './page-operations': { createPageOperations: () => ({ current: () => true }) }, './model': { runtimeEventFrom: () => null },
     './appearance': { nativeChatTextStyle: () => ({ fontFamily: 'monospace', fontSize: 13 }) },
     './chat-changes-model': model, './chat-changes-layout': layout,
-    './chat-changes-owner': { createChangesOwner: () => { if (!owner) throw new Error('Missing test owner'); return owner; } },
+    './chat-changes-owner': {
+      workspaceChangesDirectories: (directory: string) => [directory],
+      createWorkspaceChangesOwners: (source: { directory: string }) => {
+        if (!owner) throw new Error('Missing test owner');
+        return { directories: [source.directory], requestedDirectory: source.directory, initialDirectory: source.directory, owners: new Map([[source.directory, owner]]) };
+      },
+    },
     './chat-changes-workspace': { NativeWorkspaceChanges: 'Workspace' }, '../ui/src/lib/toolHelpers': { isImageFile: () => false },
   };
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-changes.tsx');
@@ -59,10 +71,9 @@ function fixture(owner?: Owner, initialWidth = 402) {
       if (!owner) throw new Error('Missing test owner');
       const root = entry === 'sheet' ? exports.NativeChangesSheet!({ source: owner.reader.source, owner, open: true, active: true, onClose: () => {}, diffLayoutPreference: preference }) : exports.NativeComposerChanges!({ directory: owner.reader.source.directory, active: true, diffLayoutPreference: preference });
       if (entry === 'composer') {
-        // Observe the already selected reader through the Composer's actual Sheet props;
+        // Seed the already open directory so Composer passes its selected reader to the Sheet;
         // opening/closing gestures remain covered by the main-owned engine suite.
-        const sheet = root.children.find(child => !!child && typeof child === 'object' && 'type' in child && typeof child.type === 'function' && child.type.name === 'NativeChangesSheet') as Element;
-        sheet.props.open = true;
+        composerDirectory = owner.reader.source.directory;
       }
       const diff = nodes(root).find(node => node.type === 'DiffView'); if (!diff) throw new Error('Missing production DiffView'); return diff;
     },
@@ -73,7 +84,7 @@ function fixture(owner?: Owner, initialWidth = 402) {
 test('single-file diff actions match the web toolbar: preview, wrap and layout icons, with retry only after failure', async () => {
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-changes.tsx'), 'utf8');
   const previewPress = source.slice(source.indexOf('testID="changes-open-preview"'), source.indexOf('testID="changes-wrap"'));
-  expect(previewPress).toContain('onPress={() => props.onOpenPreview?.(state().path)}');
+  expect(previewPress).toContain('props.onOpenPreview?.(state().path)');
   expect(previewPress).not.toContain('first()');
   expect(source).toContain("diffLayoutOverride = layout() === 'split' ? 'unified' : 'split'");
   const reader = model.createChangesReader({ kind: 'workspace', directory: '/fixture' }, async requestPath => (

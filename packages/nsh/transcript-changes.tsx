@@ -28,7 +28,7 @@ export function NativeTurnChangesCard(props: {
   revertDisabled: boolean;
 }) {
   const expanded = signal(false), reverting = signal(false);
-  const result = signal<{ files?: TurnChangeFile[]; failed?: true }>({});
+  const loadedFiles = signal<TurnChangeFile[] | undefined>(undefined);
   const readNeeded = computed(() => needsTurnChangesRead(props.turn));
   const signature = computed(() => turnChangesSignature(props.turn));
   let readAttempt = 0, alive = true;
@@ -36,30 +36,31 @@ export function NativeTurnChangesCard(props: {
   async function load(operation: PageOperation) {
     const attempt = ++readAttempt;
     const current = () => alive && attempt === readAttempt && operation.current();
-    result.set({ files: result().files });
     try {
       const files = await readTurnChanges(operation.request, props.target, props.turn);
-      if (current()) result.set({ files });
-    } catch { if (current()) result.set({ files: result().files, failed: true }); }
+      if (current()) loadedFiles.set(files);
+    } catch {
+      // Keep the projected file list when the historical diff is unavailable.
+    }
   }
   effect(() => {
     const operation = props.operation(), needed = readNeeded();
     signature();
     untracked(() => {
       readAttempt++;
-      if (operation?.current() && needed && !result().files) void load(operation);
+      if (operation?.current() && needed && !loadedFiles()) void load(operation);
     });
   });
-  const files = computed(() => turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? result().files : undefined));
-  const count = () => files().length || (readNeeded() && !result().files ? props.turn.diffStats?.files ?? 0 : 0);
+  const files = computed(() => turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? loadedFiles() : undefined));
+  const count = () => files().length || (readNeeded() && !loadedFiles() ? props.turn.diffStats?.files ?? 0 : 0);
   const hidden = () => files().length - previewLimit;
   const totals = computed(() => {
-    if (readNeeded() && !result().files) return undefined;
+    if (readNeeded() && !loadedFiles()) return undefined;
     if (!props.turn.turnDiffFromMessageId && !readNeeded()) return props.turn.diffStats;
     return files().reduce((sum, file) => ({ additions: sum.additions + (file.additions ?? 0), deletions: sum.deletions + (file.deletions ?? 0) }), { additions: 0, deletions: 0 });
   });
   const messageID = () => turnChangesMessageID(props.turn);
-  const complete = () => !readNeeded() || !!result().files;
+  const complete = () => !readNeeded() || !!loadedFiles();
   const canOpen = (file?: TurnChangeFile) => files().length > 0 && (complete() || !!file?.repoDirectory);
   function open(file?: TurnChangeFile) {
     if (!canOpen(file) || !props.operation()?.current()) return;
@@ -72,18 +73,17 @@ export function NativeTurnChangesCard(props: {
     try { await props.onRevert(messageID()); }
     finally { if (alive) reverting.set(false); }
   }
-  return <If when={count() > 0 || result().failed === true}>
+  return <If when={count() > 0}>
     <View testID={`turn-changes-${props.turn.turnId}`} class="rounded-2xl bg-card p-1.5">
       <View class="flex-row items-center gap-2 px-2 py-1.5">
         <View class="h-7 w-7 rounded-lg bg-secondary items-center justify-center"><Icon name="file-edit" size={15} /></View>
         <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-xs font-semibold text-foreground" style={{ numberOfLines: 1 }}>{count() > 0 ? t(count() === 1 ? 'chat.changedFiles.editedFilesSingle' : 'chat.changedFiles.editedFilesPlural', { count: count() }) : t('chat.changedFiles.title')}</Text>
+          <Text class="text-xs font-semibold text-foreground" style={{ numberOfLines: 1 }}>{t(count() === 1 ? 'chat.changedFiles.editedFilesSingle' : 'chat.changedFiles.editedFilesPlural', { count: count() })}</Text>
           <ChangeCounts additions={totals()?.additions} deletions={totals()?.deletions} />
         </View>
         <If when={!!props.onRevert}><Button testID="turn-changes-undo" class="min-h-9 px-1.5 flex-row gap-1 items-center active:bg-accent rounded-lg disabled:opacity-40" disabled={props.revertDisabled || reverting() || !props.operation()?.current()} onPress={() => { void revert(); }}><Text class="text-xs text-muted-foreground">{t('chat.changedFiles.actions.revert')}</Text><Icon name="arrow-go-back" size={13} /></Button></If>
         <Button testID="turn-changes-open" class="min-h-9 px-2.5 items-center justify-center rounded-lg bg-secondary active:bg-accent disabled:opacity-40" disabled={!canOpen() || !props.operation()?.current()} onPress={() => open()}><Text class="text-xs font-semibold text-foreground">{t('chat.changedFiles.actions.viewChanges')}</Text></Button>
       </View>
-      <If when={result().failed === true}><Button testID="turn-changes-retry" class="min-h-9 px-2 flex-row items-center gap-1.5" disabled={!props.operation()?.current()} onPress={() => { const operation = props.operation(); if (operation?.current()) void load(operation); }}><Icon name="refresh" size={14} /><Text class="text-xs text-muted-foreground">{t('chat.changedFiles.actions.retryDiff')}</Text></Button></If>
       <If when={files().length > 0}><View class="rounded-xl bg-background overflow-hidden">
         <Each of={expanded() ? files() : files().slice(0, previewLimit)} key={file => file.path}>{file => {
           const separator = () => file().path.lastIndexOf('/') + 1;

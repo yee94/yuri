@@ -1,8 +1,9 @@
 import type { RuntimeScope } from './runtime-scope';
+import { appendComposerQuote, EMPTY_COMPOSER_QUOTES, messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 
 export type BtwScope = Readonly<{ runtime: RuntimeScope; sessionID: string; directory: string }>;
-export type BtwTurn = Readonly<{ id: number; question: string; answer: string; status: 'pending' | 'complete' | 'failed' | 'cancelled'; error: string | null }>;
-export type BtwState = Readonly<{ open: boolean; draft: string; turns: readonly BtwTurn[]; revision: number; presentationGeneration: number }>;
+export type BtwTurn = Readonly<{ id: number; question: string; quotes: readonly string[]; answer: string; status: 'pending' | 'complete' | 'failed' | 'cancelled'; error: string | null; durationMs?: number }>;
+export type BtwState = Readonly<{ open: boolean; draft: string; quotes: readonly string[]; turns: readonly BtwTurn[]; revision: number; presentationGeneration: number }>;
 export type BtwAction = Readonly<{ owner: object; revision: number }>;
 export type BtwCloseTicket = Readonly<{ owner: object; generation: number }>;
 export type BtwRequest = (path: string, method: string, body: unknown) => Promise<unknown>;
@@ -25,16 +26,21 @@ export function createBtwGenerate(scope: BtwScope, request: BtwRequest): BtwGene
 }
 
 const instructions = 'The user is asking a quick side question about the conversation so far. Answer directly and concisely in markdown from what you already know. Do not call any tools and do not take any actions.';
-function promptFor(turns: readonly BtwTurn[], question: string) {
+export function nativeBtwQuestion(turn: Pick<BtwTurn, 'quotes' | 'question'>) {
+  const prefix = messageWithComposerQuotes(turn.quotes, '');
+  return prefix ? `${prefix}\n\n${turn.question}` : turn.question;
+}
+function promptFor(turns: readonly BtwTurn[], turn: BtwTurn) {
   const earlier = turns.filter(turn => turn.status === 'complete' && turn.answer).slice(-12);
-  return earlier.length ? [instructions, 'Earlier in this side conversation:', earlier.map(turn => `User: ${turn.question}\n\nAssistant: ${turn.answer}`).join('\n\n'), 'Follow-up question:', question].join('\n\n') : [instructions, question].join('\n\n');
+  const question = nativeBtwQuestion(turn);
+  return earlier.length ? [instructions, 'Earlier in this side conversation:', earlier.map(turn => `User: ${nativeBtwQuestion(turn)}\n\nAssistant: ${turn.answer}`).join('\n\n'), 'Follow-up question:', question].join('\n\n') : [instructions, question].join('\n\n');
 }
 
 /** One captured Chat/Host lease; no main transcript, draft, history or queue access. */
 export function createBtwOwner(scope: BtwScope, generate: BtwGenerate, current: () => boolean, notify: () => void = () => {}) {
   const identity = Object.freeze({ ...scope, runtime: Object.freeze({ ...scope.runtime }) });
   const owner = {};
-  let state: BtwState = { open: false, draft: '', turns: [], revision: 0, presentationGeneration: 0 };
+  let state: BtwState = { open: false, draft: '', quotes: EMPTY_COMPOSER_QUOTES, turns: [], revision: 0, presentationGeneration: 0 };
   let request: object | null = null, sequence = 0, disposed = false;
   const valid = () => !disposed && current();
   const publish = (patch: Partial<BtwState>) => { state = { ...state, ...patch, revision: state.revision + 1 }; notify(); };
@@ -50,26 +56,28 @@ export function createBtwOwner(scope: BtwScope, generate: BtwGenerate, current: 
   function close(action?: BtwAction) {
     if (action && !accepts(action)) return false;
     request = null;
-    publish({ open: false, draft: '', turns: [], presentationGeneration: state.presentationGeneration + 1 });
+    publish({ open: false, draft: '', quotes: EMPTY_COMPOSER_QUOTES, turns: [], presentationGeneration: state.presentationGeneration + 1 });
     return true;
   }
   async function run(turn: BtwTurn, history: readonly BtwTurn[]) {
     const ticket = {}; request = ticket;
+    const startedAt = Date.now();
     const owns = () => valid() && request === ticket;
     try {
-      const answer = await generate(promptFor(history, turn.question));
+      const answer = await generate(promptFor(history, turn));
       if (!owns()) return;
       if (typeof answer !== 'string' || !answer.trim()) throw new Error('empty_generate_response');
-      publish({ turns: state.turns.map(value => value.id === turn.id ? { ...value, answer: answer.trim(), status: 'complete', error: null } : value) });
+      publish({ turns: state.turns.map(value => value.id === turn.id ? { ...value, answer: answer.trim(), status: 'complete', error: null, durationMs: Date.now() - startedAt } : value) });
     } catch (error) {
       if (owns()) publish({ turns: state.turns.map(value => value.id === turn.id ? { ...value, status: 'failed', error: error instanceof Error ? error.message : 'generate_failed' } : value) });
     } finally { if (request === ticket) request = null; }
   }
-  function ask(question: string, action?: BtwAction, newPresentation = false): boolean {
+  function ask(question: string, action?: BtwAction, newPresentation = false, fromComposer = false): boolean {
     if (!accepts(action) || request || !question.trim() || !identity.sessionID) return false;
     const history = state.turns;
-    const turn: BtwTurn = { id: ++sequence, question: question.trim(), answer: '', status: 'pending', error: null };
-    publish({ open: true, turns: [...history, turn].slice(-50), presentationGeneration: state.presentationGeneration + (newPresentation || !state.open ? 1 : 0) });
+    const turn: BtwTurn = { id: ++sequence, question: question.trim(), quotes: fromComposer ? state.quotes : EMPTY_COMPOSER_QUOTES, answer: '', status: 'pending', error: null };
+    publish({ open: true, turns: [...history, turn].slice(-50), presentationGeneration: state.presentationGeneration + (newPresentation || !state.open ? 1 : 0),
+      ...(fromComposer ? { draft: '', quotes: EMPTY_COMPOSER_QUOTES } : {}) });
     void run(turn, history);
     return true;
   }
@@ -85,11 +93,21 @@ export function createBtwOwner(scope: BtwScope, generate: BtwGenerate, current: 
     edit(text: string, action?: BtwAction) { if (!accepts(action)) return false; publish({ draft: text }); return true; },
     ask: (question: string, action?: BtwAction) => ask(question, action),
     acceptIntent: (question: string) => question.trim() ? ask(question, undefined, true) : false,
-    submit(action?: BtwAction) { if (!ask(state.draft, action)) return false; publish({ draft: '' }); return true; },
+    addQuote(text: string) {
+      if (!valid() || !identity.sessionID || !text.trim()) return false;
+      publish({ open: true, quotes: appendComposerQuote(state.quotes, text), presentationGeneration: state.presentationGeneration + (state.open ? 0 : 1) });
+      return true;
+    },
+    removeQuote(index: number, action?: BtwAction) {
+      if (!accepts(action)) return false;
+      publish({ quotes: state.quotes.filter((_, position) => position !== index) });
+      return true;
+    },
+    submit(action?: BtwAction) { return ask(state.draft, action, false, true); },
     retry(action?: BtwAction) {
       const last = state.turns.at(-1);
-      if (!accepts(action) || request || !last || last.status === 'complete') return false;
-      const turn: BtwTurn = { ...last, answer: '', error: null, status: 'pending' };
+      if (!accepts(action) || request || !last) return false;
+      const turn: BtwTurn = { ...last, answer: '', error: null, status: 'pending', durationMs: undefined };
       publish({ turns: [...state.turns.slice(0, -1), turn] });
       void run(turn, state.turns.slice(0, -1));
       return true;

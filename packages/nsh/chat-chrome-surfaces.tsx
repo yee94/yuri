@@ -43,20 +43,21 @@ export function NativeReadOnlyPromptBanner(props: {
 }
 
 /** Keep the expanded footprint: chrome motion must not resize the inverted List. */
-export function NativeComposerChrome(props: { state: ChatChromeState; bottom: number; children: JSX.Element; compact: JSX.Element; onHeight?: (height: number) => void }) {
+export function NativeComposerChrome(props: { state: ChatChromeState; bottom: number; children: JSX.Element; compact: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean }) {
   const material = platform.os === 'android' ? androidChatComposerSurface : nativeComposerSurface;
   const height = signal(120);
+  const fullscreen = () => props.fullscreenTop !== undefined;
   const expanded = () => Math.min(1, props.state.swap.progress * 2);
   const compact = () => Math.max(0, props.state.swap.progress * 2 - 1);
   const duration = () => props.state.swap.phase === 'snapping' ? 240 : 0;
-  return <View testID="chat-composer-chrome" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, pointerEvents: 'box-none' }}>
-    <View testID="chat-composer-expanded" accessibilityElementsHidden={props.state.swap.progress >= .5}
-      onLayout={event => { if (event.bounds.size.height > 0) { height.set(event.bounds.size.height); props.onHeight?.(event.bounds.size.height); } }}
-      style={{ opacity: 1 - expanded(), transform: [{ translateY: expanded() * height() * 1.1 }], pointerEvents: props.state.swap.progress >= .5 ? 'none' : 'box-none', transitionProperty: 'all', transitionDuration: duration() }}>
+  return <View testID="chat-composer-chrome" class={fullscreen() ? 'bg-background' : undefined} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top: props.fullscreenTop, zIndex: fullscreen() ? 1 : undefined, pointerEvents: fullscreen() ? 'auto' : 'box-none' }}>
+    <View testID="chat-composer-expanded" accessibilityElementsHidden={props.covered || props.state.swap.progress >= .5}
+      onLayout={event => { if (!fullscreen() && event.bounds.size.height > 0) { height.set(event.bounds.size.height); props.onHeight?.(event.bounds.size.height); } }}
+      style={{ flex: fullscreen() ? 1 : undefined, opacity: props.covered ? 0 : (1 - expanded()) * (props.voiceHeld ? .02 : 1), transform: [{ translateY: expanded() * height() * 1.1 }], pointerEvents: props.covered || props.state.swap.progress >= .5 ? 'none' : 'box-none', transitionProperty: 'all', transitionDuration: duration() }}>
       {props.children}
     </View>
-    <View testID="chat-composer-compact" accessibilityElementsHidden={props.state.swap.progress < 1}
-      class="flex-row items-center gap-1 px-2" style={{ ...material, ...glassEdge(), ...nativeDensity().chat.compact, position: 'absolute', left: '10%', width: '80%', height: 44, bottom: props.bottom, opacity: compact(), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
+    <View testID="chat-composer-compact" accessibilityElementsHidden={props.covered || fullscreen() || props.state.swap.progress < 1}
+      class="flex-row items-center gap-1 px-2" style={{ ...material, ...glassEdge(), ...nativeDensity().chat.compact, position: 'absolute', left: '10%', width: '80%', height: 44, bottom: props.bottom, display: fullscreen() ? 'none' : 'flex', opacity: props.covered ? 0 : compact() * (props.voiceHeld ? .02 : 1), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: !props.covered && props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
       {props.compact}
     </View>
   </View>;

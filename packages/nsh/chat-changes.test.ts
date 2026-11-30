@@ -66,6 +66,34 @@ test('isolated workspace actions preserve failed commit input and require revert
     ]);
 }, 75_000);
 
+test('multi-directory workspace and composer keep same-path diffs, preview and staging in the owning repo', () => {
+  run('chat-changes-test-app.tsx', 'chat-changes-actions-fixture-host.js', [
+    'await app.press("id:changes-fixture-multi");',
+    'await app.waitFor("text:2 files");',
+    'await app.press("id:composer-changes");',
+    'await app.waitFor("id:composer-change-one/same.ts");',
+    'await app.press("id:composer-change-two/same.ts");',
+    'await app.waitFor("text:SECOND_REPO_WORKING");',
+    'await app.press("id:changes-open-preview");',
+    'await app.waitFor("text:preview:/root/two:same.ts");',
+    'await app.press("id:changes-fixture-multi-workspace");',
+    'await app.waitFor("text:branch-one");',
+    'await app.press("id:changes-working-same.ts");',
+    'await app.waitFor("text:FIRST_REPO");',
+    'await app.press("id:changes-back");',
+    'await app.press("id:changes-repo-/root/two");',
+    'await app.waitFor("text:branch-two");',
+    'await app.press("id:changes-stage-same.ts");',
+    'await app.waitFor("id:changes-staged-same.ts");',
+    'await app.press("id:changes-staged-same.ts");',
+    'await app.waitFor("text:SECOND_REPO_STAGED");',
+    'await app.press("id:changes-back");',
+    'await app.press("id:changes-repo-/root/one");',
+    'await app.press("id:changes-working-same.ts");',
+    'await app.waitFor("text:FIRST_REPO");',
+  ]);
+}, 75_000);
+
 test('isolated Changes native sheet retains draft, failed authority and separate staged/history diff', () => {
   run('chat-changes-test-app.tsx', 'chat-changes-fixture-host.js', [
       'await app.waitFor("text:300 files");',

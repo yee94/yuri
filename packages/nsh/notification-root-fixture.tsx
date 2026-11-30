@@ -41,7 +41,6 @@ function Fixture() {
     catalogReady: async () => {}, resolve: identity => [identity.kind],
     open: (_value, valid) => { if (!valid()) return false; opens.set(opens() + 1); return true; },
   });
-  const Feedback = root.Feedback;
   return <View class="flex-1 p-5 gap-4">
     <Text testID="notification-root-fixture-state">{`sends=${sends()} opens=${opens()} acks=${acks()} reads=${reads()} ready=${root.state().ready}`}</Text>
     <Button testID="notification-root-fixture-admit" onPress={() => { for (const admission of values) root.onEvent({ key: 'global', type: 'yuri:notification-admitted', body: admission, directory: '' }, scope()); }}><Text>Admit eight synthetic proofs</Text></Button>
@@ -51,7 +50,6 @@ function Fixture() {
       void root.recover();
     }}><Text>Resolve synthetic protected receipt</Text></Button>
     <Button testID="notification-root-fixture-rebind" onPress={() => scope.set({ ...scope(), generation: scope().generation + 1 })}><Text>Replace synthetic scope</Text></Button>
-    <Feedback />
   </View>;
 }
 mount(Fixture);

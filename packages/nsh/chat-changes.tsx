@@ -1,24 +1,24 @@
-import { cleanup, computed, effect, host, Image, Keyboard, keyboardFrame, lifecycle, List, Overlay, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, Overlay, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
 import { extractGitChangedFiles, summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
+import { buildWorkspaceRepoLabels, prefixWorkspaceFilePath } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { epoch } from './state';
-import { createPageOperations } from './page-operations';
-import { runtimeEventFrom } from './model';
 import { nativeChatTextStyle } from './appearance';
 import { nativeChangeLocation, nativeSourceHunks, type ChangesSource, type HistoricalChange } from './chat-changes-model';
-import { createChangesOwner } from './chat-changes-owner';
+import { createChangesOwner, createWorkspaceChangesOwners, workspaceChangesDirectories } from './chat-changes-owner';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
 import type { ChangesGenerationContext } from './chat-changes-generation';
 import { isImageFile } from '../ui/src/lib/toolHelpers';
 import { nativeDiffIsNew, nativeDiffLayout, type NativeDiffLayoutPreference } from './chat-changes-layout';
 
 type Owner = ReturnType<typeof createChangesOwner>;
-type ChangesSheetProps = { source: ChangesSource; open: boolean; active: boolean; onClose: () => void; onOpenPreview?: (path: string, line?: number, directory?: string) => void; owner?: Owner; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
+type WorkspaceOwners = ReturnType<typeof createWorkspaceChangesOwners>;
+type ChangesSheetProps = { source: ChangesSource; open: boolean; active: boolean; onClose: () => void; onOpenPreview?: (path: string, line?: number, directory?: string) => void; owner?: Owner; workspace?: WorkspaceOwners; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null };
 const action = 'min-h-11 px-3 flex-row items-center justify-center gap-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40';
 /** Web single-file diff actions are icon-only ghost buttons, not labeled chips. */
 const diffAction = 'min-h-11 min-w-11 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
@@ -26,103 +26,157 @@ let wrapPreferenceSave = Promise.resolve();
 /** Session override of the canonical preference, matching Web diffFileLayout. Not persisted, and not part of the diff identity. */
 let diffLayoutOverride: 'unified' | 'split' | null = null;
 
-/** Same authoritative workspace status and pure summary rules as PendingChangesBar. */
-export function NativeComposerChanges(props: {
-  directory: string; active: boolean;
+type ComposerChangesProps = {
+  directory: string; workspaceDirectories?: readonly string[]; active: boolean;
   expanded?: boolean;
   onExpandedChange?: (open: boolean) => void;
   /** Legacy navigation callback is intentionally not used for diff opening. */
   onOpenFile?: (path: string, staged: boolean) => void;
-  onOpenPreview?: (path: string, line?: number) => void;
+  onOpenPreview?: ChangesSheetProps['onOpenPreview'];
   generationContext?: ChangesGenerationContext;
   diffLayoutPreference?: NativeDiffLayoutPreference | null;
-}) {
-  const operations = createPageOperations(() => props.active), directory = props.directory;
-  const localExpanded = signal(false), opened = signal(false);
+};
+
+/** Same authoritative workspace status and pure summary rules as PendingChangesBar. */
+export function NativeComposerChanges(props: ComposerChangesProps) {
+  const scope = computed(() => ({ directory: props.directory, workspaceDirectories: workspaceChangesDirectories(props.directory, props.workspaceDirectories) }));
+  return <Each of={[scope()]} key={source => JSON.stringify([epoch(), source.directory, source.workspaceDirectories])}>{source => <NativeComposerChangesScope options={props} scope={source()} />}</Each>;
+}
+
+function NativeComposerChangesScope(context: { options: ComposerChangesProps; scope: { directory: string; workspaceDirectories: readonly string[] } }) {
+  const props = context.options;
+  const localExpanded = signal(false), openedDirectory = signal<string | null>(null);
   const expanded = () => props.expanded ?? localExpanded();
   function setExpanded(open: boolean) {
     if (props.expanded === undefined) localExpanded.set(open);
     props.onExpandedChange?.(open);
   }
   const anchor = signal<ViewRef | null>(null);
-  let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
-  const current = () => alive && operations.current() && lifecycle() === 'active' && props.directory === directory;
-  const owner = createChangesOwner({ kind: 'workspace', directory }, current);
+  let alive = true;
+  const current = () => alive && props.active && lifecycle() === 'active';
+  const workspace = createWorkspaceChangesOwners({ kind: 'workspace', ...context.scope }, current);
+  const { directories, owners } = workspace;
+  const multi = directories.length > 1;
+  const labels = multi ? buildWorkspaceRepoLabels(directories) : null;
+  const refresh = () => { for (const owner of owners.values()) void owner.reader.refresh(); };
+  const admitted = () => current() && directories.some(directory => owners.get(directory)!.reader.current());
   effect(() => {
-    const visible = current();
+    const visible = admitted();
     untracked(() => {
-      if (!visible) { owner.reader.cancel(); setExpanded(false); opened.set(false); }
+      if (!visible) { setExpanded(false); openedDirectory.set(null); }
     });
   });
-  const unsubscribe = host.on('runtime.event', payload => {
-    const event = runtimeEventFrom(payload);
-    if (!current() || !event || event.key !== 'global' || timer || event.directory && event.directory !== directory) return;
-    if (event.type !== 'reconnected' && !/^(vcs\.|yuri:git-|yuri:workspace-)/.test(event.type)) return;
-    timer = setTimeout(() => { timer = undefined; void owner.reader.refresh(); }, 120);
-  });
-  cleanup(() => { alive = false; owner.reader.cancel(); unsubscribe(); if (timer) clearTimeout(timer); });
+  cleanup(() => { alive = false; });
+  const summaries = [...owners.values()].map(owner => computed(() => {
+    const snapshot = owner.snapshot();
+    return snapshot && !snapshot.isClean ? summarizeGitChangedFiles(snapshot.files, snapshot.diffStats) : null;
+  }));
   const summary = computed(() => {
-    const value = owner.snapshot();
-    return value && !value.isClean ? summarizeGitChangedFiles(value.files, value.diffStats) : { count: 0, insertions: 0, deletions: 0 };
+    const result = { count: 0, insertions: 0, deletions: 0 };
+    for (const read of summaries) {
+      const value = read();
+      if (!value) continue;
+      result.count += value.count;
+      result.insertions += value.insertions;
+      result.deletions += value.deletions;
+    }
+    return result;
   });
-  effect(() => { if (summary().count === 0) setExpanded(false); });
+  effect(() => { if (summary().count === 0) untracked(() => setExpanded(false)); });
+  const failed = computed(() => [...owners].filter(([, owner]) => !!owner.state().error));
+  const noSnapshot = computed(() => [...owners.values()].every(owner => !owner.snapshot()));
   const files = computed(() => {
     if (!expanded()) return [];
-    const value = owner.snapshot();
-    return value && !value.isClean ? extractGitChangedFiles(value.files, value.diffStats, directory) : [];
+    return [...owners].flatMap(([directory, owner]) => {
+      const snapshot = owner.snapshot();
+      if (!snapshot || snapshot.isClean) return [];
+      return extractGitChangedFiles(snapshot.files, snapshot.diffStats, directory).map(file => ({
+        ...file, directory,
+        key: multi ? JSON.stringify([directory, file.relativePath]) : file.relativePath,
+        displayPath: labels ? prefixWorkspaceFilePath(file.relativePath, directory, labels) : file.relativePath,
+      }));
+    });
   });
-  function open(path: string, staged: boolean) {
-    if (!current()) return;
-    Keyboard.dismiss(); setExpanded(false); opened.set(true); void owner.reader.select(path, staged);
+  const fileKeys = computed(() => files().map(file => file.key));
+  const filesByKey = computed(() => new Map(files().map(file => [file.key, file])));
+  function open(directory: string, path: string, staged: boolean) {
+    const owner = owners.get(directory);
+    if (!current() || !owner?.reader.current()) return;
+    Keyboard.dismiss(); setExpanded(false); openedDirectory.set(directory); void owner.reader.select(path, staged);
   }
   return <View class="gap-1">
     <If when={expanded() && !!anchor()}><Overlay anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={() => setExpanded(false)} onCancel={() => setExpanded(false)} testID="composer-changed-files" class="bg-card rounded-2xl border border-border/30 p-2 gap-2">
-      <List class="max-h-64" style={{ height: Math.min(256, files().length * 44) }} each={files()} keyExtractor={file => file.relativePath}>{file => <Button testID={`composer-change-${file().relativePath}`} class="min-h-11 px-2 flex-row items-center gap-2 active:bg-accent rounded-xl" onPress={() => open(file().relativePath, file().hasStagedChanges && !file().hasWorkingChanges)}><NativeFileTypeIcon path={file().relativePath} size={14} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file().relativePath}</Text><If when={file().insertions > 0}><Text class="text-xs text-success">+{file().insertions}</Text></If><If when={file().deletions > 0}><Text class="text-xs text-destructive">−{file().deletions}</Text></If></Button>}</List>
-      <If when={!!owner.state().error}><Text role="alert" class="text-xs text-destructive">{owner.state().error}</Text><Button testID="composer-changes-expanded-retry" class={action} disabled={owner.state().loading} onPress={() => { void owner.reader.refresh(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
+      <List class="max-h-64" style={{ height: Math.min(256, fileKeys().length * 44) }} each={fileKeys()} keyExtractor={key => key}>{key => {
+        const file = () => filesByKey().get(key());
+        return <If when={!!file()}><Button testID={`composer-change-${file()?.displayPath}`} class="min-h-11 px-2 flex-row items-center gap-2 active:bg-accent rounded-xl" onPress={() => {
+          const item = file();
+          if (item) open(item.directory, item.relativePath, item.hasStagedChanges && !item.hasWorkingChanges);
+        }}><NativeFileTypeIcon path={file()?.relativePath ?? ''} size={14} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file()?.displayPath}</Text><If when={(file()?.insertions ?? 0) > 0}><Text class="text-xs text-success">+{file()?.insertions}</Text></If><If when={(file()?.deletions ?? 0) > 0}><Text class="text-xs text-destructive">−{file()?.deletions}</Text></If></Button></If>;
+      }}</List>
+      <Each of={failed()} key={([directory]) => directory}>{item => {
+        const [directory, owner] = item();
+        return <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{labels ? `${labels.get(directory) ?? directory} · ${owner.state().error}` : owner.state().error}</Text><Button testID={multi ? `composer-changes-retry-${directory}` : 'composer-changes-expanded-retry'} class={action} disabled={owner.state().loading} onPress={() => { void owner.reader.refresh(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></View>;
+      }}</Each>
     </Overlay></If>
     <If when={summary().count > 0}>
       <View ref={view => anchor.set(view)}>
       <Button testID="composer-changes" class="min-h-7 min-w-0 flex-row items-center gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => {
-        if (!current()) return;
-        const next = !expanded(); setExpanded(next); if (next) void owner.reader.refresh();
+        if (!admitted()) return;
+        const next = !expanded(); setExpanded(next); if (next) refresh();
       }}><Icon name="file-edit" size={12} /><Text class="text-xs text-foreground" style={{ flexShrink: 0 }}>{t(summary().count === 1 ? 'chat.pendingChanges.fileCountSingle' : 'chat.pendingChanges.fileCountPlural', { count: summary().count })}</Text><If when={summary().insertions > 0}><Text class="text-xs text-success" style={{ numberOfLines: 1 }}>+{summary().insertions}</Text></If><If when={summary().deletions > 0}><Text class="text-xs text-destructive" style={{ numberOfLines: 1 }}>-{summary().deletions}</Text></If><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={12} /></Button>
       </View>
     </If>
-    <If when={!!owner.state().error && !owner.state().snapshot && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={owner.state().loading} onPress={() => { void owner.reader.refresh(); }}><Text class="text-xs text-muted-foreground">{t('mobile.menu.changes')} · {t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
-    <NativeChangesSheet source={owner.reader.source} owner={owner} open={opened()} active={props.active} onClose={() => { opened.set(false); owner.reader.cancel(); }} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} />
+    <If when={failed().length > 0 && (multi ? summary().count === 0 : noSnapshot()) && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={failed().every(([, owner]) => owner.state().loading)} onPress={() => {
+      for (const [, owner] of failed()) if (!owner.state().loading) void owner.reader.refresh();
+    }}><Text class="text-xs text-muted-foreground">{t('mobile.menu.changes')} · {t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
+    <If when={openedDirectory() !== null}><NativeChangesSheet source={{ kind: 'workspace', directory: openedDirectory()!, workspaceDirectories: directories }} workspace={workspace} open active={props.active} onClose={() => openedDirectory.set(null)} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
 }
 
 /** Workspace, staged, historical turn and Host identities own separate lifetimes. */
 export function NativeChangesSheet(props: ChangesSheetProps) {
-  const identity = (source: ChangesSource) => JSON.stringify([epoch(), source.kind, source.directory, source.path, source.targetLine, source.kind === 'workspace' ? source.staged : [source.sessionID, source.messageID, source.revision]]);
-  return <Each of={[props.source]} key={identity}>{source => <NativeChangesSheetPage source={source()} open={props.open} active={props.active} onClose={props.onClose} onOpenPreview={props.onOpenPreview} owner={props.owner} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} />}</Each>;
+  const identity = (source: ChangesSource) => JSON.stringify([epoch(), source.kind, source.directory, source.path, source.targetLine, source.kind === 'workspace' ? [source.staged, source.workspaceDirectories] : [source.sessionID, source.messageID, source.revision]]);
+  return <Each of={[props.source]} key={identity}>{source => <NativeChangesSheetPage source={source()} open={props.open} active={props.active} onClose={props.onClose} onOpenPreview={props.onOpenPreview} owner={props.owner} workspace={props.workspace} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} />}</Each>;
 }
 
 function NativeChangesSheetPage(props: ChangesSheetProps) {
   const generation = epoch(); let alive = true, wasOpen = false;
   const closing = signal(false);
-  let pendingPreview: { path: string; line?: number } | undefined;
+  let pendingPreview: { path: string; line?: number; directory?: string } | undefined;
   const available = () => Math.max(0, windowSize().height - safeArea().top - 8 - keyboardFrame().height);
   const current = () => alive && epoch() === generation && props.open && props.active && lifecycle() === 'active';
-  const owner = props.owner ?? createChangesOwner(props.source, current);
-  function close(preview?: { path: string; line?: number }) {
+  const workspace = props.workspace ?? (!props.owner && props.source.kind === 'workspace' ? createWorkspaceChangesOwners(props.source, current) : undefined);
+  const owners = workspace?.owners ?? new Map([[props.source.directory, props.owner ?? createChangesOwner(props.source, current)]]);
+  const initialDirectory = owners.has(props.source.directory) ? props.source.directory : workspace!.initialDirectory;
+  const selected = signal(initialDirectory), visited = signal([initialDirectory]);
+  const owner = () => owners.get(selected())!;
+  const directories = workspace?.directories ?? [initialDirectory];
+  const multi = directories.length > 1;
+  const labels = multi ? buildWorkspaceRepoLabels(directories) : null;
+  const generationContext = (directory: string) => {
+    const context = props.generationContext;
+    if (!context || !props.workspace || directory === props.workspace.requestedDirectory) return context;
+    return { ...context, sessionID: undefined };
+  };
+  function selectDirectory(directory: string) {
+    if (!current() || closing() || selected() === directory) return;
+    if (!visited().includes(directory)) visited.set([...visited(), directory]);
+    selected.set(directory);
+  }
+  function close(preview?: { path: string; line?: number; directory?: string }) {
     if (closing()) return;
     pendingPreview = preview;
-    owner.reader.cancel(); closing.set(true);
+    if (!props.workspace) owner().reader.cancel();
+    closing.set(true);
   }
   function dismissed() {
     const preview = pendingPreview, callback = props.onOpenPreview;
     const valid = alive && epoch() === generation && props.active && lifecycle() === 'active';
-    const source = owner.reader.source;
-    const file = preview && source.kind === 'turn' ? source.files.find(item => item.path === preview.path) : undefined;
+    if (props.workspace) owner().reader.back();
     pendingPreview = undefined; wasOpen = false;
     // Parent navigation may unmount this page. It must run only after the system's completion.
     props.onClose();
-    if (valid && preview) {
-      if (file?.repoDirectory) callback?.(file.repoRelativePath ?? preview.path, preview.line, file.repoDirectory);
-      else callback?.(preview.path, preview.line);
-    }
+    if (valid && preview) callback?.(preview.path, preview.line, preview.directory);
   }
   effect(() => {
     const visible = props.open && props.active && lifecycle() === 'active';
@@ -133,22 +187,50 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
       Keyboard.dismiss();
     });
   });
-  cleanup(() => { alive = false; pendingPreview = undefined; owner.reader.cancel(); });
+  cleanup(() => { alive = false; pendingPreview = undefined; if (!props.workspace) for (const bound of owners.values()) bound.reader.cancel(); });
   return <Sheet detents={[1]} open={props.open && props.active && !closing()} closeOnSwipe onOpenChange={event => { if (!event.open) close(); }} onClose={dismissed} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: available(), marginBottom: keyboardFrame().height }} backdropClass="bg-background/50">
-    <If when={props.open && props.active}><View testID="native-changes-sheet" class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height > 0 ? 0 : safeArea().bottom, paddingLeft: safeArea().left, paddingRight: safeArea().right, pointerEvents: closing() ? 'none' : 'auto' }}><Each of={[owner.reader]} key={reader => reader}>{() => <NativeChangesContent owner={owner} active={!closing()} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} onClose={() => close()} onOpenPreview={props.onOpenPreview ? (path, line) => close({ path, line }) : undefined} />}</Each></View></If>
+    <If when={props.open && props.active}><View testID="native-changes-sheet" class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height > 0 ? 0 : safeArea().bottom, paddingLeft: safeArea().left, paddingRight: safeArea().right, pointerEvents: closing() ? 'none' : 'auto' }}>
+      <Each of={[owner().reader]} key={reader => reader}>{() => <NativeChangesHeader owner={owner()} repoLabel={labels?.get(selected())} onClose={() => close()} />}</Each>
+      <If when={multi && !owner().state().path}>
+        <View class="border-b border-border/30" style={{ height: 52 }}>
+          <Scroll horizontal contentClass="px-3 py-1 flex-row gap-2 items-center"><Each of={directories}>{directory => {
+            const bound = owners.get(directory())!;
+            const isSelected = () => selected() === directory();
+            const changeCount = () => bound.snapshot()?.isClean === false ? bound.snapshot()?.files.length ?? 0 : 0;
+            return <Button testID={`changes-repo-${directory()}`} accessibilityLabel={directory()} class={`min-h-11 rounded-lg px-3 flex-row items-center gap-2 ${isSelected() ? 'bg-secondary' : 'active:bg-accent'}`} onPress={() => selectDirectory(directory())}>
+              <Text class={isSelected() ? 'text-sm font-semibold text-foreground' : 'text-sm text-muted-foreground'} style={{ numberOfLines: 1 }}>{labels?.get(directory()) ?? directory()}</Text>
+              <If when={changeCount() > 0}><Text class="text-xs text-muted-foreground">{changeCount()}</Text></If>
+              <If when={!!bound.state().error}><Icon name="error-warning" size={14} /></If>
+            </Button>;
+          }}</Each></Scroll>
+        </View>
+      </If>
+      <Each of={visited()}>{dir => {
+        const directory = dir(), bound = owners.get(directory)!;
+        return <View class="flex-1" style={{ display: selected() === directory ? 'flex' : 'none' }}><Each of={[bound.reader]} key={reader => reader}>{() => <NativeChangesContent owner={bound} active={!closing()} generationContext={generationContext(directory)} diffLayoutPreference={props.diffLayoutPreference} onOpenPreview={props.onOpenPreview ? (path, line) => {
+          const source = bound.reader.source;
+          const file = source.kind === 'turn' ? source.files.find(item => item.path === path) : undefined;
+          close({ path: file?.repoDirectory ? file.repoRelativePath ?? path : path, line, directory: source.kind === 'workspace' ? directory : file?.repoDirectory });
+        } : undefined} />}</Each></View>;
+      }}</Each>
+    </View></If>
   </Sheet>;
 }
 
-function NativeChangesContent(props: { owner: Owner; active: boolean; onClose: () => void; onOpenPreview?: (path: string, line?: number) => void; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null }) {
+function NativeChangesHeader(props: { owner: Owner; repoLabel?: string; onClose: () => void }) {
+  const { reader, state } = props.owner;
+  return <View class="min-h-14 px-3 flex-row items-center gap-2 border-b border-border/30">
+      <If when={!!state().path}><Button testID="changes-back" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={20} /></Button></If>
+      <If when={!!state().path}><NativeFileTypeIcon path={state().path} /></If>
+      <View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{state().path ? props.repoLabel ? `${props.repoLabel}/${state().path}` : state().path : t('mobile.nav.changes')}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{reader.source.kind === 'turn' ? t('diffView.scope.lastTurn') : state().path && state().staged ? t('diffView.scope.staged') : t('chat.pendingChanges.changedInWorkspace')}</Text></View>
+      <Button testID="changes-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button>
+    </View>;
+}
+
+function NativeChangesContent(props: { owner: Owner; active: boolean; onOpenPreview?: (path: string, line?: number) => void; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null }) {
   const { reader, state } = props.owner;
   const history = computed(() => reader.source.kind === 'turn' ? [...reader.source.files].sort((a, b) => a.path.localeCompare(b.path)) : []);
   return <View class="flex-1">
-    <View class="min-h-14 px-3 flex-row items-center gap-2 border-b border-border/30">
-      <If when={!!state().path}><Button testID="changes-back" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('header.actions.backAria')} onPress={reader.back}><Icon name="arrow-left" size={20} /></Button></If>
-      <If when={!!state().path}><NativeFileTypeIcon path={state().path} /></If>
-      <View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{state().path || t('mobile.nav.changes')}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{reader.source.kind === 'turn' ? t('diffView.scope.lastTurn') : state().path && state().staged ? t('diffView.scope.staged') : t('chat.pendingChanges.changedInWorkspace')}</Text></View>
-      <Button testID="changes-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button>
-    </View>
     <If when={reader.source.kind === 'workspace'}><View class="flex-1" style={{ display: state().path ? 'none' : 'flex' }}><NativeWorkspaceChanges owner={props.owner} active={props.active} generationContext={props.generationContext} /></View></If>
     <If when={!state().path}>
       <If when={reader.source.kind === 'turn'}><List class="flex-1 px-2" each={history()} keyExtractor={file => file.path}>{file => <Button testID={`changes-history-file-${file().path}`} class="min-h-11 px-2 flex-row items-center gap-2 rounded-lg active:bg-accent" onPress={() => { void reader.select(file().path); }}><NativeFileTypeIcon path={file().path} /><Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file().path}</Text><If when={(file().additions ?? 0) > 0}><Text class="text-xs text-success">+{file().additions}</Text></If><If when={(file().deletions ?? 0) > 0}><Text class="text-xs text-destructive">−{file().deletions}</Text></If></Button>}</List><If when={history().length === 0}><Text class="p-4 text-muted-foreground">{t('diffView.state.noLastTurnChanges')}</Text></If></If>

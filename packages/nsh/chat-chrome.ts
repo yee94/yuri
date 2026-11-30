@@ -28,6 +28,7 @@ export function createNativeChatChrome(publish: (state: ChatChromeState) => void
     update(applyComposerSwapCommit(state.swap, releaseDirection));
   }
   return {
+    atLatest: () => !frame || !user && distance(frame) <= 8,
     begin(event: { offset: { y: number } }) {
       user = true; intent = 0; direction = null;
       if (frame) previousDistance = distance({ ...frame, offset: event.offset });

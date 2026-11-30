@@ -63,11 +63,12 @@ export function nativeTurnModelName(message: Pick<Message, 'modelID' | 'provider
 export function nativeUserActionsVisible(row: NativeBodyRow) {
   return nativeMessageRole(row.head) === 'user' && nativeMessageEntry(row.head).info.nativeType !== 'synthetic' && normalizeUserDisplayParts(nativeMessageEntry(row.head).parts).length > 0;
 }
-export function nativeTurnErrorPresentation(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1]) {
-  if (nativeMessageRole(row.tail) !== 'assistant') return undefined;
+export function nativeTurnErrorPresentation(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1], executionError?: string) {
   const last = row.turn?.assistantMessageIds.at(-1);
-  if (last && row.tail.id !== last) return undefined;
-  return resolveAssistantErrorPresentation(nativeMessageEntry(row.tail).info.error, translate);
+  const inline = nativeMessageRole(row.tail) === 'assistant' && (!last || row.tail.id === last)
+    ? resolveAssistantErrorPresentation(nativeMessageEntry(row.tail).info.error, translate) : undefined;
+  return inline ?? (executionError && row.isLastTurn && (!last || row.tail.id === last)
+    ? resolveAssistantErrorPresentation({ message: executionError }, translate) : undefined);
 }
 export function nativePendingHeader(row: NativeBodyRow, live: boolean, hasStreaming: boolean) {
   const turn = row.turn;

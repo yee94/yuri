@@ -1,5 +1,5 @@
 import { colorScheme, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
-import { Popover } from 'nsh/base';
+import { MenuButton, Popover } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import type { IconName } from '../ui/src/components/icon/icons';
@@ -32,10 +32,24 @@ type HeaderMenu = {
   label: string;
   testID: string;
   active: boolean;
-  options: readonly { testID: string; label: string; accessibilityLabel?: string; icon: IconName; selected?: boolean; disabled?: boolean; onSelect: () => void }[];
+  options: readonly { testID: string; label: string; accessibilityLabel?: string; icon: IconName; symbol: string; selected?: boolean; disabled?: boolean; onSelect: () => void }[];
 };
 
 export function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; triggerClass?: string; triggerStyle?: ViewStyle; renderTrigger: (open: boolean, duration: number) => JSX.Element }) {
+  const triggerClass = () => props.triggerClass ?? 'max-w-full flex-row items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-ring';
+  // The headless phone reports iOS 0.0 and has no system menu presenter.
+  if (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0) {
+    return <MenuButton testID={props.menu.testID} disabled={!props.menu.active} accessibilityLabel={props.menu.label}
+      class={`self-start ${triggerClass()}`} style={props.triggerStyle}
+      items={props.menu.options.map(option => ({ id: option.testID, label: option.label, icon: option.symbol, checked: option.selected, disabled: option.disabled }))}
+      onSelect={({ id }) => {
+        if (!props.menu.active) return;
+        const option = props.menu.options.find(item => item.testID === id);
+        if (option && !option.disabled) option.onSelect();
+      }}>
+      {props.renderTrigger(false, 0)}
+    </MenuButton>;
+  }
   const open = signal(false);
   let trigger: ViewRef | null = null;
   const optionRefs = new Map<number, ViewRef>();
@@ -68,7 +82,7 @@ export function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'en
         if (!props.menu.active || open() || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
         initialIndex = event.key === 'ArrowDown' ? 0 : props.menu.options.length - 1;
         open.set(true);
-      }} class={props.triggerClass ?? 'max-w-full flex-row items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-ring'} style={props.triggerStyle}>
+      }} class={triggerClass()} style={props.triggerStyle}>
       {props.renderTrigger(open(), motion())}
     </View>}>
     <Scroll role="menu" contentClass="gap-1" style={{ height: Math.max(0, Math.min(available(), props.menu.options.length * 48 - 4)) }}>
@@ -126,7 +140,7 @@ export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; coll
       ...headerFadeStyle(fadeHeight()),
     }} /></If>
     <View class="flex-row items-center" style={{ height: props.titleMenu ? 40 : metrics().height, marginTop: props.titleMenu ? 12 : 0, transform: props.titleMenu ? [{ translateY: 10 * (1 - menuProgress()) }] : undefined, width: '100%', alignSelf: 'center', paddingHorizontal: props.paddingHorizontal ?? 20, gap: props.titleMenu ? 16 : 8, ...(props.maxWidth ? { maxWidth: props.maxWidth } : {}) }}>
-      <View class="flex-1" style={{ transform: [{ scale: props.titleMenu ? 1 - 0.375 * menuProgress() : metrics().titleScale }], transformOrigin: 'left center' }}>
+      <View class={props.titleMenu ? 'flex-1 flex-col items-start' : 'flex-1'} style={{ transform: [{ scale: props.titleMenu ? 1 - 0.375 * menuProgress() : metrics().titleScale }], transformOrigin: 'left center' }}>
         <If when={props.titleMenu} else={<Text role="header" class="font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>}>
           {menu => <OuterHeaderTitleMenu title={props.title} size={props.titleSize ?? 32} progress={menuProgress()} menu={menu()} />}
         </If>

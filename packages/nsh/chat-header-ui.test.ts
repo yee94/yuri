@@ -6,7 +6,7 @@ import { expect, test } from 'vitest';
 import { prepareInteractionEngineDriver } from './tests/chat-interaction-engine-driver';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-test('native header opens real metadata, refreshes, closes, and preserves both toolbar callbacks', () => {
+test('native header shows ordered account quotas through partial failures and preserves toolbar interactions', () => {
   const steps = [
     'await app.waitFor("id:chat-header-metadata");',
     'await app.waitFor("text:13:05");',
@@ -15,10 +15,14 @@ test('native header opens real metadata, refreshes, closes, and preserves both t
     'await app.waitFor("text:700/1.0K");',
     'await app.waitFor("text:70.0%");',
     'await app.waitFor("text:Cursor · Fixture");',
-    'await app.waitFor("text:ACCOUNT ALPHA");',
+    'await app.waitFor("text:Account Alpha");',
     'await app.waitFor("text:8%");',
-    'await app.press("id:chat-metadata-refresh");',
-    'await app.waitFor("text:700/1.0K");',
+    'await app.waitFor("text:Account Beta");',
+    'await app.waitFor("text:Codex · Fixture");',
+    'const usage = app.texts();',
+    'expect(usage.filter(value => ["Cursor · Fixture", "Account Alpha", "8%", "Account Beta", "31%", "16%", "Codex · Fixture"].includes(value))).toEqual(["Cursor · Fixture", "Account Alpha", "8%", "Account Beta", "31%", "16%", "Codex · Fixture"]);',
+    'for (const hidden of ["Unable to read OpenCode credentials", "Magpie discovery is incomplete", "Account diagnostic", "Provider diagnostic", "Unlimited · Fixture"]) expect(usage.some(value => value.includes(hidden))).toBe(false);',
+    'expect(app.shows("id:chat-metadata-refresh")).toBe(false);',
     'await app.press("id:chat-header-metadata");',
     'await app.press("id:request-count");',
     'const beforeTyping = app.texts().find(value => value.startsWith("Calls "));',
@@ -62,19 +66,21 @@ test('native header opens real metadata, refreshes, closes, and preserves both t
 test('Android sessions have one in-page header while iOS retains the system navigation bar', () => {
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8').split('function Chat(props:')[1].split('function ResourceCard(')[0];
   expect(source).toContain("const androidSession = platform.os === 'android' && session;");
-  expect(source).toContain('headerVisible={!androidSession}');
+  expect(source).toContain('headerVisible={session && !androidSession}');
   expect(source).toContain('headerRight={session && !androidSession ? <ChatHeaderActions');
   expect(source).toContain('<If when={androidSession}>{renderHeader()}</If>');
-  expect(source).toContain('header={session ? (androidSession ? undefined : renderHeader())');
+  expect(source).toContain('header={session && !androidSession ? renderHeader() : undefined}');
   expect(source).toContain('<NativeChatHeaderCollapse');
   expect(source).toContain('onBack={goBack}');
-  expect(source).toContain("headerBackVisible={platform.os !== 'android'}");
+  expect(source).toContain('headerBackVisible={false}');
+  expect(source).toContain("ios={iosSession ? { headerLeftSymbol: 'chevron.backward' } : undefined}");
+  expect(source).toContain('headerLeft={iosSession ? <ChatHeaderBack onPress={goBack} /> : undefined}');
   expect(source).not.toContain('headerRightSymbol');
   for (const action of ['new-session', 'files', 'changes', 'mcp', 'selection', 'refresh', 'auto-read', 'remote-desktop']) expect(source).toContain(`action === '${action}'`);
   const header = readFileSync(path.join(directory, 'chat-header.tsx'), 'utf8');
-  expect(header).not.toContain('<WorkspaceAction id="selection"');
-  expect(header).toContain('<WorkspaceAction id="remote-desktop"');
-  expect(header).toContain('<WorkspaceAction id="auto-read"');
+  expect(header).not.toContain("{ id: 'selection',");
+  expect(header).toContain("{ id: 'remote-desktop',");
+  expect(header).toContain("{ id: 'auto-read',");
   expect(header).not.toContain('bg-card/90');
   expect(header).not.toContain('windowSize().height * .72');
 });

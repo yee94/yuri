@@ -52,11 +52,14 @@ const root = vi.hoisted(() => {
   }
   return { connection, scope, epoch, ready, read, captureHostOperation };
 });
-vi.mock('nsh', () => ({ ...reactive, cleanup: (work: () => void) => reactive.cleanups.push(work) }));
+const runtimeListeners = vi.hoisted(() => new Set<(payload: unknown) => void>());
+vi.mock('nsh', () => ({ ...reactive, cleanup: (work: () => void) => reactive.cleanups.push(work),
+  host: { on: (_event: string, listener: (payload: unknown) => void) => { runtimeListeners.add(listener); return () => runtimeListeners.delete(listener); } },
+}));
 vi.mock('./state', () => ({ app: { connection: root.connection, runtimeScope: root.scope }, epoch: root.epoch,
   captureHostOperation: root.captureHostOperation, captureHostRequest: () => root.captureHostOperation().request }));
 
-import { createChangesOwner } from './chat-changes-owner';
+import { createChangesOwner, createWorkspaceChangesOwners } from './chat-changes-owner';
 const flush = async () => { for (let index = 0; index < 30; index++) await Promise.resolve(); };
 afterEach(() => { reactive.dispose(); root.read.mockReset(); root.ready.set(true); root.connection.set({ id: 'fixture', url: 'https://fixture.example', authorizationID: 'fixture' }); root.scope.set({ hostID: 'fixture', lease: 'fixture-lease' }); });
 
@@ -124,6 +127,57 @@ test('reader identity consumers rebind once per operation, not per status notifi
   opened.set(true); await flush();
   expect(owner.reader).not.toBe(previous); expect(readers.at(-1)).toBe(owner.reader);
   expect(owner.state().snapshot?.current).toBe('fresh-branch');
+});
+
+test('workspace owners coalesce member hints, preserve healthy status on partial failure and fence retired readers', async () => {
+  vi.useFakeTimers();
+  try {
+    const status = (directory: string) => ({ isClean: false, current: directory, files: [{ path: 'same.ts', index: ' ', working_dir: 'M' }] });
+    let secondaryFails = false;
+    root.read.mockImplementation(async (route: string) => {
+      const { pathname, searchParams } = new URL(route, 'https://fixture.example');
+      const directory = searchParams.get('directory')!;
+      if (pathname === '/api/git/check') return { isGitRepository: true };
+      if (directory === '/two' && secondaryFails) throw new Error('offline');
+      return status(directory);
+    });
+    const visible = reactive.signal(true);
+    const workspace = createWorkspaceChangesOwners({ kind: 'workspace', directory: '/one', workspaceDirectories: ['/one', '/two', '/two/'] }, visible);
+    await flush();
+    expect(workspace.directories).toEqual(['/one', '/two']);
+    const [first, second] = [...workspace.owners.values()];
+    expect(root.read.mock.calls.map(([route]) => route)).toEqual(['/api/git/status?directory=%2Fone', '/api/git/status?directory=%2Ftwo']);
+    const prior = second.snapshot();
+    const send = (directory: string, type: string, expectedHost = root.scope()) => runtimeListeners.forEach(listener => listener({ key: 'global', expectedHost, data: JSON.stringify({ directory, payload: { type } }) }));
+    secondaryFails = true;
+    send('/unrelated', 'yuri:git-changed');
+    send('/one', 'yuri:git-changed', { hostID: 'fixture', lease: 'retired-lease' });
+    send('/two/', 'yuri:git-changed');
+    send('/two', 'yuri:git-changed');
+    send('/one', 'vcs.branch.updated');
+    await vi.advanceTimersByTimeAsync(120);
+    expect(root.read.mock.calls.map(([route]) => route).slice(2)).toEqual(['/api/git/status?directory=%2Ftwo', '/api/git/status?directory=%2Fone', '/api/git/check?directory=%2Ftwo']);
+    expect(first.state()).toMatchObject({ error: '', snapshot: { current: '/one' } });
+    expect(second.state().error).toBe('offline');
+    expect(second.snapshot()).toBe(prior);
+    secondaryFails = false;
+    const projectEvent = (type: string, properties: Record<string, string>) => runtimeListeners.forEach(listener => listener({ key: 'global', expectedHost: root.scope(), data: JSON.stringify({ type, properties }) }));
+    projectEvent('yuri:session-work', { type: 'session.execution.succeeded', directory: '/one' });
+    projectEvent('yuri:session-work', { type: 'session.idle', directory: '/one' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(root.read.mock.calls.map(([route]) => route).slice(-2)).toEqual(['/api/git/status?directory=%2Fone', '/api/git/status?directory=%2Ftwo']);
+    expect(second.state().error).toBe('');
+    projectEvent('yuri:worktree-topology-changed', { directory: '/other-worktree', projectDirectory: '/two' });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(root.read.mock.calls.map(([route]) => route).slice(-2)).toEqual(['/api/git/status?directory=%2Fone', '/api/git/status?directory=%2Ftwo']);
+    const requests = root.read.mock.calls.length;
+    send('/two', 'yuri:git-changed');
+    visible.set(false);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(root.read).toHaveBeenCalledTimes(requests);
+    for (let index = 0; index < 50; index++) { visible.set(true); await flush(); visible.set(false); }
+    expect(root.read).toHaveBeenCalledTimes(requests + 100);
+  } finally { vi.useRealTimers(); }
 });
 
 // Execute the production Workspace setup/cleanup, replacing only its final JSX return.

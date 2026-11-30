@@ -19,7 +19,6 @@ export function UsageRingGrid(props: {
   staleLabel: string;
   maxRings?: number;
   now?: number;
-  valueColor?: (usedPercent: number | null) => string;
   testIDPrefix?: string;
 }) {
   const sections = () => buildUsageRingSections(props.items, props.displayMode, props.maxRings ?? MOBILE_MAX_RINGS);
@@ -35,8 +34,8 @@ export function UsageRingGrid(props: {
             <View class="flex-row items-start justify-between gap-3">
               <View class="flex-1 min-w-0 gap-1">
                 <If when={!!section().heading}>
-                  <Text class="text-xs font-semibold text-muted-foreground" style={{ numberOfLines: 1 }}>
-                    {section().heading!.toLocaleUpperCase()}
+                  <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>
+                    {section().heading}
                   </Text>
                 </If>
                 <If when={!!resetLine()}>
@@ -88,11 +87,10 @@ export function UsageRingGrid(props: {
                   {row().item.subtitle ? `${row().item.subtitle} · ${row().item.label}` : row().item.label}
                 </Text>
                 <Text
-                  class="text-xs font-semibold"
+                  class="text-xs font-semibold text-foreground"
                   style={{
                     maxWidth: '60%',
                     numberOfLines: 1,
-                    color: props.valueColor ? props.valueColor(row().item.window.usedPercent) : String(token('foreground')),
                   }}
                 >
                   {row().valueLabel}

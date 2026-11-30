@@ -9,6 +9,8 @@ it.skipIf(process.env.NSH_NOTIFICATION_ENGINE !== '1')('renders production Setti
     'await app.waitFor("text:Not requested");',
     'await app.press("id:notification-request");',
     'await app.waitFor("text:enabled=false writes=0 requests=1 tests=0");',
+    'await app.waitFor("id:notification-error");',
+    'expect(app.texts().join("\\n")).toContain("Notification permission denied");',
     'await app.press("id:notification-fixture-authorize");',
     'await app.waitFor("text:Allowed");',
     'await app.press("id:notification-enable-on");',
@@ -16,7 +18,9 @@ it.skipIf(process.env.NSH_NOTIFICATION_ENGINE !== '1')('renders production Setti
     'await app.press("id:notification-test");',
     'await app.waitFor("text:enabled=true writes=1 requests=1 tests=1");',
     'await app.waitFor("id:notification-notice");',
-    'expect(app.texts().join("\\n")).toContain("Remote push is not connected to APNs");',
+    'expect(app.texts().join("\\n")).toContain("Test notification sent successfully");',
+    'await app.wait(3700);',
+    'expect(app.shows("id:notification-notice")).toBe(false);',
   ].join('\n');
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'notification-test-app.tsx'], { cwd: path.dirname(fileURLToPath(import.meta.url)), input: steps, encoding: 'utf8', timeout: 60_000 });
   expect(result.error, result.stdout + result.stderr).toBeUndefined(); expect(result.status, result.stdout + result.stderr).toBe(0);

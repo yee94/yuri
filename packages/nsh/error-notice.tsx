@@ -1,8 +1,37 @@
-import { cleanup, effect, Overlay, safeArea, Scroll, signal, Text, View, windowSize, type JSX } from 'nsh';
+import { cleanup, colorScheme, effect, Overlay, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX } from 'nsh';
 import { Button } from 'nsh/base';
 import { feedbackGeometry } from './error-feedback';
+import { Icon } from './Icon';
 import { t } from './i18n';
 import { native } from './runtime';
+import theme from './theme.json';
+
+export type ToastMessage = { title: string; kind: 'success' | 'error' };
+
+export function NativeToast(props: { testID: string; message: ToastMessage | null; active?: boolean }) {
+  const expired = signal<ToastMessage | null>(null);
+  effect(() => {
+    const message = props.message;
+    if (!message) return;
+    const timer = setTimeout(() => expired.set(message), 3500);
+    return () => clearTimeout(timer);
+  });
+  const visible = () => props.active !== false && props.message && props.message !== expired() ? props.message : null;
+  const inset = () => {
+    const area = safeArea();
+    return Math.max(Math.max(area.left, area.right) + 16, (windowSize().width - 320) / 2);
+  };
+  return <If when={visible()}>{message => <Overlay style={{ top: safeArea().top + 16, left: inset(), right: inset(), pointerEvents: 'none' }}>
+    <View testID={props.testID} role={message().kind === 'error' ? 'alert' : 'summary'} class="flex-row items-center" style={{
+      borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, gap: 10,
+      backgroundColor: token('toast-fill'), backdropFilter: 'blur(20px)',
+      boxShadow: theme.cssVars[colorScheme() === 'dark' ? 'dark' : 'light']['toast-shadow'],
+    }}>
+      <Icon name={message().kind === 'error' ? 'close-circle' : 'checkbox-circle'} size={20} color={token(message().kind === 'error' ? 'destructive' : 'success')} />
+      <Text class="flex-1 min-w-0 text-sm font-medium text-foreground">{message().title}</Text>
+    </View>
+  </Overlay>}</If>;
+}
 
 /** One root overlay: UIKit safeArea is measured, never guessed from CSS env classes. */
 export function NativeFeedbackLayer(props: { children?: JSX.Element; layoutKey?: unknown }) {

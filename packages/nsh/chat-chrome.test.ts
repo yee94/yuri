@@ -48,3 +48,16 @@ test('50 idle or identical scroll frames publish no presentation work', () => {
   for (let index = 0; index < 50; index++) chrome.scroll(frame(0));
   expect(publications).toBe(0); chrome.dispose();
 });
+
+test('send row expansion is eligible only at the resting latest edge', () => {
+  const chrome = createNativeChatChrome(() => {});
+  expect(chrome.atLatest()).toBe(true);
+  chrome.scroll(frame(40));
+  expect(chrome.atLatest()).toBe(false);
+  chrome.begin(frame(40));
+  chrome.scroll(frame(0));
+  expect(chrome.atLatest()).toBe(false);
+  chrome.end();
+  expect(chrome.atLatest()).toBe(true);
+  chrome.dispose();
+});

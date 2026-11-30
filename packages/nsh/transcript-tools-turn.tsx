@@ -96,11 +96,12 @@ export function NativeSessionReplyStatus(props: { status: 'sending' | 'working' 
   </View>;
 }
 
-export function NativeTurnError(props: { row: NativeBodyRow }) {
-  const presentation = computed(() => nativeTurnErrorPresentation(props.row, key => t(key)));
+export function NativeTurnError(props: { row: NativeBodyRow; executionError?: string }) {
+  const presentation = computed(() => nativeTurnErrorPresentation(props.row, key => t(key), props.executionError));
+  const showDiagnostics = () => presentation()?.variant !== 'muted';
   return <If when={!!presentation()}><View class="gap-1">
-    <View class="flex-row items-center gap-2"><Icon name={presentation()!.icon} size={14} /><Text class={presentation()!.variant === 'error' ? 'text-destructive' : 'text-muted-foreground'} style={nativeChatTextStyle('meta')}>{presentation()!.text}</Text></View>
-    <If when={!!presentation()?.detail}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.detail}</Text></If>
-    <If when={!!presentation()?.rawMessage}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.rawMessage}</Text></If>
+    <View class="flex-row items-center gap-2"><Icon name={presentation()!.icon} size={14} /><Text class={`shrink min-w-0 ${presentation()!.variant === 'error' ? 'text-destructive' : 'text-muted-foreground'}`} style={{ ...nativeChatTextStyle('meta'), numberOfLines: showDiagnostics() ? undefined : 1 }}>{presentation()!.text}</Text></View>
+    <If when={showDiagnostics() && !!presentation()?.detail}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.detail}</Text></If>
+    <If when={showDiagnostics() && !!presentation()?.rawMessage}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.rawMessage}</Text></If>
   </View></If>;
 }

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as btw from './chat-btw-model';
 import * as presentation from './chat-btw-presentation';
 import * as sheets from './sheet-presentation';
+import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurationFormat';
 
 type Props = Record<string, any>;
 type Node = { type: string | ((props: Props) => unknown); props: Props; children: Array<() => unknown> };
@@ -50,13 +51,18 @@ function fixture(immediate = false) {
   const font = signal({ fontStatus: 'loading', unsupportedFonts: [] as string[] });
   const modules: Record<string, unknown> = {
     nsh: { signal, effect, computed: (read: () => unknown) => read, untracked, cleanup() {}, Scroll: 'Scroll', Text: 'Text', View: 'View',
-      platform: { os: 'ios' }, keymap: { bind: () => () => {} }, nativeComponent: () => 'Presentation' },
+      platform: { os: 'ios' }, keymap: { bind: () => () => {} }, nativeComponent: () => 'Presentation', token: () => '', windowSize: () => ({ width: 390 }) },
     'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', Sheet: 'FallbackSheet' },
-    './appearance': { nativeChatTextStyle: () => { font(); return {}; }, nativeCodeTextViewStyles: () => { font(); return {}; }, nativeDensity: () => { font(); return { forms: { action: {}, stack: {} }, sheetSpacing: {} }; },
+    './appearance': { nativeChatTextStyle: () => { font(); return {}; }, nativeToolPaletteTokens: () => undefined, nativeDensity: () => { font(); return { chat: {}, sheetSpacing: {} }; },
       nativeAppearance: { current: font, error: () => '', saving: () => false }, refreshNativeAppearance: async () => {}, retryNativeAppearanceFonts: async () => {} },
     './native-density': { nativeSheetSpacing: () => [] }, './sheet-presentation': sheets,
     './i18n': { t: (key: string) => key }, './runtime': { bindRequest: () => { throw new Error('No Host access'); } },
     './chat-btw-model': btw, './chat-btw-presentation': presentation,
+    './Icon': { Icon: 'Icon' }, './composer-send': { NativeComposerSend: 'NativeComposerSend' }, './composer-surface': {},
+    './glass-surface': { glassEdge: () => ({}) }, './message-text': { NativeMessageText: 'NativeMessageText', NativeConversationMessageText: 'NativeConversationMessageText' },
+    './transcript-body-markdown': { nativeTranscriptMarkdownStyles: () => ({}) }, './assistants-send-flight': { nativeSessionUserBubbleStyle: () => ({}) },
+    './speech': { NativeSpeechAction: 'NativeSpeechAction' }, './chat-identity': { NativeModelLogo: 'NativeModelLogo' }, './transcript-tools-turn': { NativeTurnMetrics: 'NativeTurnMetrics' },
+    '../ui/src/components/chat/message/turnDurationFormat': { formatTurnDuration },
   };
   function evaluate(filename: string): Props {
     const output = ts.transpileModule(readFileSync(path.join(directory, filename), 'utf8'), { fileName: filename,
@@ -124,7 +130,7 @@ describe('BTW real NativeSheet props and completion callback ownership', () => {
     expect(f.notice.read().some(node => node.type === 'NativeErrorNotice')).toBe(true);
     expect(f.nativeSheet()).toBe(sheet); expect(f.nativePresentation()).toBe(native);
     expect(f.nodes().find(node => node.type === 'Dialog')).toBe(dialog);
-    expect(f.nodes().find(node => node.type === 'TextView')?.props.markdown).toContain('Synthetic answer `code`');
+    expect(f.nodes().some(node => node.type === 'NativeMessageText' && node.props.markdown.includes('Synthetic answer `code`'))).toBe(true);
     expect(native.props.diagnostic).toMatchObject({ owner: f.owner().diagnosticID, ticket: 1, intent: 1, ownerGeneration: 1, open: true, active: true, current: true, status: 'complete' });
     expect(Object.keys(native.props.diagnostic).sort()).toEqual(['active', 'current', 'intent', 'open', 'owner', 'ownerGeneration', 'revision', 'status', 'ticket']);
     expect(JSON.stringify(native.props.diagnostic)).not.toContain('Synthetic');

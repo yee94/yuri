@@ -259,3 +259,18 @@ test('opening a production session with an assistant-only tail automatically loa
   expect(build.status, build.stdout + build.stderr).toBe(0);
   run(['expect(app.texts()).toContain("Editable historical input");'], host);
 }, 75_000);
+
+test('a failed background notification settings read leaves the home and conversation free of a retry banner', () => {
+  const entry = path.join(temporary, 'notification-offline-host.ts'), host = path.join(temporary, 'notification-offline-host.js');
+  writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};\nexport const createHost = () => createTranscriptHost({ settings: { nativeNotificationsEnabled: 'invalid' } });\n`);
+  const build = spawnSync('bun', ['build', entry, '--target=browser', '--outfile', host], { encoding: 'utf8' });
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+  const noBanner = 'expect(app.shows("id:notification-root-feedback")).toBe(false); expect(app.texts().join("\\n")).not.toContain("Could not read notification settings");';
+  run([
+    'await app.waitFor("text:Historical answer");',
+    noBanner,
+    'await app.back();',
+    'await app.waitFor("text:Native conversation");',
+    noBanner,
+  ], host);
+}, 75_000);

@@ -34,9 +34,13 @@ export const quotaProviders = (results: ProviderResult[], order: readonly string
     ...QUOTA_PROVIDERS,
     ...results.filter((result) => result.source === 'magpie').map((result) => ({ id: result.providerId, name: result.providerName })),
   ];
-  if (order.length === 0) return all;
-  const rank = new Map(order.map((id, index) => [id, index]));
-  return all
+  return orderQuotaProviders(all, order);
+};
+
+export const orderQuotaProviders = <T extends { id: string }>(providers: T[], order: readonly string[]): T[] => {
+  if (order.length === 0) return providers;
+  const rank = new Map(Array.from(new Set(order), (id, index) => [id, index]));
+  return providers
     .map((meta, index) => ({ meta, index, rank: rank.get(meta.id) ?? order.length }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map(({ meta }) => meta);

@@ -1,5 +1,6 @@
 import { cleanup, effect, lifecycle, Scroll, signal, Text, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { SettingsActionHeader, SettingsGroup, SettingsToggleRow, settingsAction, settingsLifetime, settingsPageContent } from './settings-controls';
 import { SettingsTarget } from './settings-target';
@@ -19,6 +20,15 @@ export function SettingsNotifications(props: { target?: string; active?: boolean
     current, changed: next => state.set(next),
   });
   const state = signal(controller.state());
+  const toast = signal<ToastMessage | null>(null);
+  async function update(action: () => Promise<void>) {
+    toast.set(null);
+    await action();
+    if (!current() || props.active === false) return;
+    if (state().error) toast.set({ kind: 'error', title: t(state().error === 'saveUnconfirmed'
+      ? 'filesView.toast.saveFailed' : 'settings.notifications.page.toast.notificationsApiUnavailable') });
+    else if (state().saved) toast.set({ kind: 'success', title: t('filesView.editor.saved') });
+  }
   const blocked = () => props.active === false || state().busy || state().pending !== null || state().snapshot === null;
   const confirmed = nativeNotificationSettings.confirmed();
   let loaded = !!confirmed && current();
@@ -31,11 +41,10 @@ export function SettingsNotifications(props: { target?: string; active?: boolean
   });
   return <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
     <SettingsActionHeader testID="notification-settings-header" actions={
-      <Button testID="settings-notifications-save" class={settingsAction} disabled={blocked() || permissionBusy() || state().syncPending || !Object.keys(state().draft).length} onPress={() => { void controller.save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
+      <Button testID="settings-notifications-save" class={settingsAction} disabled={blocked() || permissionBusy() || state().syncPending || !Object.keys(state().draft).length} onPress={() => { void update(controller.save); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
     } />
-    <If when={!!state().error}><Text testID="notification-preferences-error" class="text-sm text-destructive">{state().error ? t(`settings.notifications.native.${state().error!}`) : ''}</Text></If>
-    <If when={state().saved}><Text class="text-sm text-muted-foreground">{t('filesView.editor.saved')}</Text></If>
-    <If when={!!state().error || !state().snapshot}><Button testID="notification-preferences-retry" class={settingsAction} disabled={state().busy || permissionBusy() || props.active === false} onPress={() => { void controller.refresh(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+    <NativeToast testID="notification-preferences-toast" active={props.active !== false && current()} message={toast()} />
+    <If when={!!state().error}><Button testID="notification-preferences-retry" class={settingsAction} disabled={state().busy || permissionBusy() || props.active === false} onPress={() => { void update(controller.refresh); }}><Text class="text-foreground">{t('chat.history.retry')}</Text></Button></If>
     <SettingsTarget id="notifications.nativeNotificationsEnabled" target={props.target} onReveal={navigation.reveal}>
       <SettingsNativeNotifications hostID={nativeNotificationScope()?.hostID ?? ''} enabled={state().snapshot ? controller.value('nativeNotificationsEnabled') : undefined} active={props.active} current={current} disabled={blocked()} onBusyChange={value => permissionBusy.set(value)} onEnabledChange={value => controller.edit('nativeNotificationsEnabled', value)} />
     </SettingsTarget>

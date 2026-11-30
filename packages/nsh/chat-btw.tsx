@@ -1,11 +1,22 @@
-import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from 'nsh';
-import { Button, Input, TextView } from 'nsh/base';
+import { cleanup, Clipboard, computed, effect, platform, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
+import { Button, Input } from 'nsh/base';
 import { NativeSheet } from './native-sheet';
-import { nativeChatTextStyle, nativeCodeTextViewStyles, nativeDensity } from './appearance';
+import { nativeChatTextStyle, nativeDensity, nativeToolPaletteTokens } from './appearance';
 import { t } from './i18n';
 import { bindRequest } from './runtime';
-import { createBtwGenerate, createBtwOwner, type BtwScope, type BtwOwner } from './chat-btw-model';
+import { createBtwGenerate, createBtwOwner, nativeBtwQuestion, type BtwScope, type BtwOwner, type BtwTurn } from './chat-btw-model';
 import { createBtwPresentation } from './chat-btw-presentation';
+import { Icon } from './Icon';
+import { NativeComposerSend } from './composer-send';
+import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
+import { glassEdge } from './glass-surface';
+import { NativeConversationMessageText, NativeMessageText } from './message-text';
+import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './assistants-send-flight';
+import { NativeSpeechAction, type NativeSpeech } from './speech';
+import { NativeModelLogo } from './chat-identity';
+import { NativeTurnMetrics } from './transcript-tools-turn';
+import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurationFormat';
 
 export function createNativeBtwOwner(scope: BtwScope, current: () => boolean) {
   const revision = signal(0);
@@ -16,10 +27,20 @@ export function createNativeBtwOwner(scope: BtwScope, current: () => boolean) {
   return { owner, state: computed(() => { revision(); return owner.snapshot(); }) };
 }
 
-const action = 'min-h-11 px-4 items-center justify-center rounded-xl bg-secondary active:bg-accent disabled:opacity-40';
+type BtwContext = { speech?: NativeSpeech; model?: { providerID?: string; modelID: string; label: string }; onOpenLink?: (href: string) => void };
+const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent';
+
+export function NativeConversationQuoteChips(props: { quotes: readonly string[]; onRemove: (index: number) => void; disabled?: boolean }) {
+  return <If when={props.quotes.length > 0}><View class="gap-1 pt-2">
+    <Each of={props.quotes} key={quote => quote}>{(quote, index) => <View class="flex-row items-center gap-2 rounded-lg bg-accent/40 pl-2">
+      <Text class="flex-1 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1 }}>{quote().replace(/\s+/g, ' ')}</Text>
+      <Button class="size-8 items-center justify-center rounded-full active:bg-accent" accessibilityLabel={t('chat.btw.removeQuoteAria')} disabled={props.disabled} onPress={() => props.onRemove(index())}><Icon name="close" size={14} /></Button>
+    </View>}</Each>
+  </View></If>;
+}
 
 /** Independent system Sheet: no main transcript layout or scroll writer. */
-export function NativeBtwSheet(props: { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean }) {
+export function NativeBtwSheet(props: BtwContext & { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean }) {
   const revision = signal(0);
   let serial = 0;
   const presentation = createBtwPresentation(() => revision.set(++serial));
@@ -42,17 +63,16 @@ export function NativeBtwSheet(props: { owner: BtwOwner; state: () => ReturnType
     };
     return <NativeSheet testID="chat-btw-sheet" open={surface()?.id === id() && ticket.open} detents={[.72, .98]} initialDetent={1}
       diagnostic={diagnostic()}
-      onOpenChange={event => { sync(); presentation.change(ticket, event); }} onClose={() => { sync(); presentation.closed(ticket); }} popupClass="bg-background gap-3 pb-4">
-      <NativeBtwContent owner={ticket.owner} state={state} active={active()} />
+      onOpenChange={event => { sync(); presentation.change(ticket, event); }} onClose={() => { sync(); presentation.closed(ticket); }} popupClass="bg-background pb-3">
+      <NativeBtwContent owner={ticket.owner} state={state} active={active()} model={props.model} speech={props.speech} onOpenLink={props.onOpenLink} />
     </NativeSheet>;
   }}</Each>;
 }
 
-function NativeBtwContent(props: { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean }) {
+function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean }) {
   const state = props.state;
   const pending = () => state().turns.some(turn => turn.status === 'pending');
   const latest = () => state().turns.at(-1);
-  const actionStyle = () => nativeDensity().forms.action;
   const press = (name: 'close' | 'cancel' | 'retry' | 'submit') => {
     state();
     const owner = props.owner, action = owner.capture();
@@ -63,24 +83,60 @@ function NativeBtwContent(props: { owner: BtwOwner; state: () => ReturnType<BtwO
     const owner = props.owner, action = owner.capture();
     return (event: { value: string }) => { if (props.active) owner.edit(event.value, action); };
   };
-  return <View class="flex-1 gap-3">
-    <View class="flex-row items-center px-4 gap-2"><Text class="flex-1 text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('chat.btw.title')}</Text><Button class={action} style={actionStyle()} accessibilityLabel={t('mobile.surface.closeAria')} onPress={press('close')}><Text>{t('gitView.common.close')}</Text></Button></View>
-    <Text class="px-4 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.description')}</Text>
-    <Scroll testID="chat-btw-history" class="flex-1" contentClass="px-4 gap-3">
-      <Each of={state().turns}>{turn => <View class="gap-2"><Text class="text-foreground" style={nativeChatTextStyle('markdown')}>{turn().question}</Text>
-        <If when={turn().answer}><TextView class="text-foreground" markdown={turn().answer} styles={nativeCodeTextViewStyles()} selectable links="open" /></If>
-        <If when={turn().status === 'pending'}><Text class="text-muted-foreground">{t('chat.btw.pending')}</Text></If>
-        <If when={turn().status === 'failed'}><Text role="alert" class="text-destructive">{t('chat.btw.failed')}</Text></If>
-        <If when={turn().status === 'cancelled'}><Text class="text-muted-foreground">{t('chat.btw.cancelled')}</Text></If>
-      </View>}</Each>
-    </Scroll>
-    <View class="px-4 gap-2" style={nativeDensity().forms.stack}>
-      <Input testID="chat-btw-input" multiline value={state().draft} placeholder={t('chat.btw.placeholder')} onChange={edit()} class="min-h-11 p-3 rounded-xl bg-secondary text-foreground" style={nativeChatTextStyle('composer')} />
-      <View class="flex-row justify-end gap-2">
-        <If when={pending()}><Button class={action} style={actionStyle()} onPress={press('cancel')}><Text>{t('gitView.common.cancel')}</Text></Button></If>
-        <If when={latest()?.status === 'failed' || latest()?.status === 'cancelled'}><Button class={action} style={actionStyle()} disabled={!props.active || pending()} onPress={press('retry')}><Text>{t('diffView.actions.retry')}</Text></Button></If>
-        <Button testID="chat-btw-send" class={action} style={actionStyle()} disabled={!props.active || pending() || !state().draft.trim()} onPress={press('submit')}><Text>{t('chat.chatInput.actions.sendMessageAria')}</Text></Button>
+  const turns = computed(() => state().turns);
+  let scroll: ScrollRef | undefined, following = true;
+  return <View class="flex-1 gap-2">
+    <View class="flex-row items-center px-4"><Text class="flex-1 text-2xl font-semibold text-foreground">{t('chat.btw.title')}</Text><Button testID="chat-btw-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={press('close')}><Icon name="close" size={20} /></Button></View>
+    <Scroll testID="chat-btw-history" class="flex-1" contentClass="px-4" ref={value => { scroll = value; }}
+      onScroll={event => { following = event.contentSize.height - event.size.height - event.offset.y < 48; }}>
+      <View class="gap-5 py-2" onLayout={() => { if (following) scroll?.scrollToEnd({ animated: false }); }}>
+        <If when={!turns().length}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.description')}</Text></If>
+        <Each of={turns()} key={turn => turn.id}>{turn => <NativeBtwTurn turn={turn()} id={`btw:${props.owner.diagnosticID}:${turn().id}`} active={props.active}
+          speech={props.speech} onOpenLink={props.onOpenLink} retry={turn().id === latest()?.id && !pending() ? press('retry') : undefined} />}</Each>
       </View>
-    </View>
+    </Scroll>
+    <View class="px-3"><View class="px-3 pt-1 pb-1" style={{ ...(platform.os === 'android' ? androidChatComposerSurface : nativeComposerSurface), ...glassEdge(), ...nativeDensity().chat.composerSurface }}>
+      <NativeConversationQuoteChips quotes={state().quotes} onRemove={index => { if (props.active) props.owner.removeQuote(index); }} />
+      <Input testID="chat-btw-input" multiline autoFocus={props.active} readonly={!props.active} value={state().draft} placeholder={t('chat.btw.placeholder')} onChange={edit()} class="text-foreground min-h-[52px] max-h-36 py-[10px]" style={{ ...nativeChatTextStyle('composer'), ...nativeDensity().chat.input, backgroundColor: 'transparent', borderWidth: 0 }} />
+      <View class="min-h-10 flex-row items-center gap-2" style={nativeDensity().chat.actions}>
+        <View class="flex-1 min-w-0"><If when={props.model}>{model => <View class="flex-row items-center gap-1.5">
+          <NativeModelLogo providerID={model().providerID} modelID={model().modelID} size={16} />
+          <Text class="text-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1, flexShrink: 1 }}>{model().label}</Text>
+        </View>}</If></View>
+        <NativeComposerSend testIDPrefix="chat-btw-" canAbort={props.active && pending()} hasContent={false} disabled={!props.active || pending() || !state().draft.trim()} inFlight={false} onStop={press('cancel')} onPress={press('submit')} />
+      </View>
+    </View></View>
+  </View>;
+}
+
+function NativeBtwTurn(props: Pick<BtwContext, 'speech' | 'onOpenLink'> & { turn: BtwTurn; id: string; active: boolean; retry?: () => void }) {
+  const copied = signal(false);
+  const color = () => token('muted-foreground');
+  const turn = () => props.turn;
+  const duration = () => { const value = turn().durationMs; return value === undefined ? undefined : formatTurnDuration(value) ?? undefined; };
+  const current = () => props.active;
+  effect(() => { turn().answer; copied.set(false); });
+  async function copy() {
+    const value = turn().answer;
+    if (!current()) return;
+    try { await Clipboard.writeText(value); if (current() && value === turn().answer) copied.set(true); }
+    catch { /* The original message remains available for native selection. */ }
+  }
+  return <View class="gap-2">
+    <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), maxWidth: Math.max(0, windowSize().width - 48) * .85 }}>
+      <NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} />
+    </View></View>
+    <If when={turn().status === 'pending'}><View class="flex-row items-center gap-1.5"><View class="animate-spin"><Icon name="loader-4" size={14} color={color()} /></View><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.pending')}</Text></View></If>
+    <If when={turn().status === 'failed'}><Text role="alert" class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.failed')}</Text></If>
+    <If when={turn().status === 'cancelled'}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.cancelled')}</Text></If>
+    <If when={!!turn().answer}><NativeMessageText markdown={turn().answer} selectable current={current} links={props.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.onOpenLink?.(event.url)}
+      speech={props.speech} speechMessageID={props.id} class="text-foreground/90" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, nativeToolPaletteTokens()?.assistantText)} codeBlockActions={[{ id: 'copy' }]} /></If>
+    <If when={turn().status !== 'pending' && (!!turn().answer || !!props.retry)}><View class="flex-row items-center gap-2">
+      <If when={!!turn().answer}><Button class={iconAction} hitSlop={10} disabled={!props.active} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} onPress={() => { void copy(); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={color()} /></Button>
+        <If when={!!props.speech}><NativeSpeechAction speech={props.speech!} messageID={props.id} text={turn().answer} color={color()} current={current} /></If>
+      </If>
+      <If when={!!props.retry}><Button class={iconAction} hitSlop={10} disabled={!props.active} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={props.retry}><Icon name="refresh" size={16} color={color()} /></Button></If>
+      <NativeTurnMetrics duration={duration()} />
+    </View></If>
   </View>;
 }

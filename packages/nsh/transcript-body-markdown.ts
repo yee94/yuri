@@ -1,6 +1,8 @@
 import type { TextViewStyles } from 'nsh/base';
 import { nativeChatTextStyle, nativeCodeTextViewStyles } from './appearance';
 
+export const nativeRemoteTranscriptMarkdownOptions = { links: false, html: false };
+
 /** Match Web's list/row indent; intrinsic marker width keeps 10. from being ellipsized. */
 export function nativeTranscriptMarkdownStyles(role: 'user' | 'assistant', compact = false, color?: string): TextViewStyles {
   const body = nativeChatTextStyle(role);

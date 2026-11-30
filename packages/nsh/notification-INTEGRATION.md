@@ -39,7 +39,7 @@ const NotificationFeedback = notifications.Feedback;
 `notification-runtime.ts` 是 root/Basic 共用的单一 transport+delivery lease，import 本身不发请求。root 的 scope/settingsRead/call 是依赖注入；Basic 默认仍使用原 `request('/api/config/settings')` 与 partial `PUT` 协议。
 
 1. root 启动/前台恢复、语言或 Host/generation 改变时，单次 GET 成功后投影九个 Boolean notification preferences，再配置 native。无 GET 成功不创建“空成功”。同时在途的相同 scope/language GET 复用同一个 promise。
-2. 普通 refresh 失败保留上次确认的偏好与 native lease，显示错误及手动重试；语言变更先作废旧读取，不把失败当成配置关闭。Host/generation 变化立即使旧 JS lease/catalog 失效，native 的真实 onInvalidate 同步废弃 receipt/fence 并请求 OS 清理旧通知。
+2. 普通 refresh 失败保留上次确认的偏好与 native lease，失败留在 controller 状态内。设置页的主动操作通过安全区顶部 Toast 显示反馈。语言变更先作废旧读取，不把失败当成配置关闭。Host/generation 变化立即使旧 JS lease/catalog 失效，native 的真实 onInvalidate 同步废弃 receipt/fence 并请求 OS 清理旧通知。
 3. Basic 的未保存 draft 只在页面 controller 中，不 configure、不发布全局通知状态。Save 在顶部，写入/系统权限操作期间禁用；权限被拒不把总开关草稿改成 true。关闭已启用的 Host 偏好不依赖 iOS 授权。
 4. 保存只 PUT 用户实际修改的受控 Boolean 字段；不回写默认值，不覆盖其他 Host 设置、Web mode 或模板。ACK 后仍需要一次 GET 对比 submitted patch。只有该 GET 的冻结 snapshot（transport 的 WeakMap receipt）能用于 native configure；不能把 draft 或伪造的 snapshot 交给 synchronize。
 5. PUT 成功后回读/原生配置失败，只重试读回与同步，不自动重放 PUT。未知结果先回读：值一致则确认；不一致保留 draft 和错误，只有用户再次明确 Save 才重写。读取失败保留上一 snapshot。

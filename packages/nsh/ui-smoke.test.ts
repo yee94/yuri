@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { expect, test } from "vitest";
+import { prepareInteractionEngineDriver } from './tests/chat-interaction-engine-driver';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const cli = process.env.NSH_BIN || "nsh";
@@ -22,12 +23,19 @@ function runWithHost(host: string, steps: string[]) {
   }
 }
 
-test('settled turn Changes retries, expands, opens historical diff and confirms undo', () => {
+test('settled turn Changes keeps its preview on failure, then opens historical diff and confirms undo after reopening', () => {
   runWithHost('tests/turn-changes-host.js', [
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
-    'await app.waitFor("id:turn-changes-retry");',
-    'await app.press("id:turn-changes-retry");',
+    'await app.waitFor("text:Response interrupted");',
+    'expect(app.shows("text:aborted")).toBe(false);',
+    'await app.waitFor("id:turn-change-file-src/alpha.ts");',
+    'await app.wait(250);',
+    'expect(app.shows("id:turn-changes-retry")).toBe(false);',
+    'expect(app.enabled("id:turn-changes-open")).toBe(false);',
+    'await app.back();',
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
     'await app.waitFor("text:Edited 4 files");',
     'await app.waitUntil(() => app.enabled("id:turn-changes-open"));',
     'expect(app.shows("id:turn-change-file-src/gamma.ts")).toBe(false);',
@@ -109,12 +117,66 @@ test('confirmed subagent chat replaces the entire composer with its read-only ex
   ]);
 }, 60_000);
 
-test('native chat attachment menu adopts photos and files without losing the draft or signal receiver', () => {
+test('returning to previously visited tabs preserves local UI and loaded content', () => {
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("label:Settings");',
+    'await app.waitFor("id:settings-search");',
+    'await app.type("id:settings-search", "provider");',
+    'await app.press("label:Schedule");',
+    'await app.waitFor("id:scheduled-filter-paused");',
+    'await app.press("id:scheduled-filter-paused");',
+    'await app.press("label:Bots");',
+    'await app.waitFor("id:assistant-catalog");',
+    'expect(app.texts().some(text => text.startsWith("Native Bot "))).toBe(true);',
+    'const botTitle = app.texts().find(text => text.startsWith("Native Bot "));',
+    'await app.press("id:assistant-toggle-search");',
+    'await app.type("id:assistant-search", "Native Bot");',
+    'await app.press("label:Projects");',
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("label:Settings");',
+    'expect(app.value("id:settings-search")).toBe("provider");',
+    'await app.press("label:Schedule");',
+    'expect(app.accessibility("id:scheduled-filter-paused")?.selected).toBe(true);',
+    'await app.press("label:Bots");',
+    'expect(app.value("id:assistant-search")).toBe("Native Bot");',
+    'expect(app.texts()).toContain(botTitle);',
+  ], { countAssistantSnapshots: true });
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
+}, 60_000);
+
+test('Bot chat uses the attachment menu without model or agent controls', () => {
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("label:Bots");',
+    'await app.waitFor("id:assistant-open-bot_1");',
+    'await app.press("id:assistant-open-bot_1");',
+    'await app.waitFor("id:assistant-chat-identity");',
+    'await app.waitFor("id:composer-attach");',
+    'expect(app.shows("id:chat-selection")).toBe(false);',
+    'expect(app.shows("id:chat-agent-selection")).toBe(false);',
+    'await app.press("id:composer-attach");',
+    'await app.waitFor("id:composer-attach-options");',
+    'expect(app.shows("id:composer-attach-photos")).toBe(true);',
+    'await app.press("id:composer-attach-files");',
+    'await app.waitFor("label:Remove bot-note.txt");',
+  ]);
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
+}, 60_000);
+
+test('chat attachment popover adopts photos and files without losing the draft', () => {
   const steps = [
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
     'await app.waitFor("text:Hello from the native engine");',
-    'await app.type("id:composer", "Keep this attachment draft");',
     'await app.press("id:composer-attach");',
     'await app.waitFor("id:composer-attach-options");',
     'const trigger = app.layout("id:composer-attach"), menu = app.layout("id:composer-attach-options");',
@@ -128,16 +190,30 @@ test('native chat attachment menu adopts photos and files without losing the dra
     'await app.waitFor("label:synthetic-attachment-1.png");',
     'await app.waitFor("label:Remove synthetic-attachment-1.png");',
     'await app.waitFor("label:Remove batch-photo.png");',
-    'expect(app.value("id:composer")).toBe("Keep this attachment draft");',
+    'await app.keyboard.press("x");',
+    'expect(app.value("id:composer").trim()).toBe("[\u2003synthetic-attachment-1.png] [\u2003batch-photo.png] x");',
+    'await app.press("label:Remove synthetic-attachment-1.png");',
+    'expect(app.value("id:composer").trim()).toBe("[\u2003batch-photo.png] x");',
+    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.waitFor("label:Exit fullscreen");',
     'await app.press("id:composer-attach");',
     'await app.press("id:composer-attach-files");',
     'await app.waitFor("text:synthetic-attachment-2.txt");',
     'await app.waitFor("label:Remove synthetic-attachment-2.txt");',
-    'expect(app.value("id:composer")).toBe("Keep this attachment draft");',
-  ].join('\n');
-  const result = spawnSync(cli, ['test', 'App.tsx', '--web-host', 'tests/host.js'], { cwd: directory, input: steps, encoding: 'utf8', timeout: 45_000 });
-  expect(result.error, result.stdout + result.stderr).toBeUndefined();
-  expect(result.status, result.stdout + result.stderr).toBe(0);
+    'expect(app.value("id:composer")).toContain("[\u2003synthetic-attachment-2.txt]");',
+    'await app.keyboard.press("y");',
+    'expect(app.value("id:composer").trim()).toBe("[\u2003batch-photo.png] x [\u2003synthetic-attachment-2.txt] y");',
+    'await app.press("label:Remove synthetic-attachment-2.txt");',
+    'expect(app.value("id:composer").trim()).toBe("[\u2003batch-photo.png] x y");',
+    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.waitFor("label:Fullscreen");',
+  ];
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/host.js', steps);
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
 }, 60_000);
 
 test("native engine opens a real TSX chat and sends through the native boundary", () => {
@@ -160,6 +236,38 @@ test("native engine opens a real TSX chat and sends through the native boundary"
   );
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 60_000);
+
+test('session composer expands below the header and preserves the draft across toggles', () => {
+  runWithHost('tests/host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("text:Hello from the native engine");',
+    'expect(app.shows("id:composer-fullscreen-toggle")).toBe(false);',
+    'await app.type("id:composer", "Draft before expansion");',
+    'const input = app.layout("id:composer"), inset = app.layout("id:transcript-composer-inset").height;',
+    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.waitFor("label:Exit fullscreen");',
+    'const expanded = app.layout("id:composer"), header = app.layout("id:chat-header-title");',
+    'expect(expanded.height).toBeGreaterThan(input.height + 100);',
+    'expect(expanded.y).toBeGreaterThanOrEqual(header.y + header.height);',
+    'expect(app.layout("id:transcript-composer-inset").height).toBe(inset);',
+    'expect(app.value("id:composer")).toBe("Draft before expansion");',
+    'await app.type("id:composer", " and while expanded");',
+    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.waitFor("label:Fullscreen");',
+    'expect(app.layout("id:composer").height).toBeLessThan(expanded.height);',
+    'expect(app.value("id:composer")).toBe("Draft before expansion and while expanded");',
+    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.clear("id:composer");',
+    'expect(app.shows("id:composer-fullscreen-toggle")).toBe(false);',
+    'expect(app.layout("id:composer").height).toBeLessThan(expanded.height);',
+    'await app.type("id:composer", "Send from fullscreen");',
+    'await app.press("id:composer-fullscreen-toggle");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:Message accepted by native transport");',
+    'expect(app.shows("id:composer-fullscreen-toggle")).toBe(false);',
+  ]);
 }, 60_000);
 
 test('native model picker restores model, thinking variant and Agent from the authoritative selection', () => {
