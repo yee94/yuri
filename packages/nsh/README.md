@@ -44,6 +44,12 @@ bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过
 
 设备架构构建使用 `ios:build:device`。未提供开发签名配置时产物为 unsigned；`NSH_SIGN_IDENTITY` 和 `NSH_PROVISIONING_PROFILE` 指定开发证书与匹配的 development profile。构建脚本校验 application identifier、开发设备和到期时间，不自动发布或上传 TestFlight。
 
+## iOS 通知与实时活动
+
+- 模拟器构建内嵌 `YuriLiveActivity.appex`，可验锁屏和灵动岛。真机签名时，主 App `com.yee94.yuri.nsh` 的 profile 提供 `aps-environment`，扩展 `com.yee94.yuri.nsh.LiveActivity` 使用 `NSH_WIDGET_PROVISIONING_PROFILE` 指定的同团队 profile。App Store 构建要求两份 profile。开发构建缺少扩展 profile 时只安装主 App。
+- Push Relay 通过 `YURI_PUSH_RELAY_APNS_APPS_JSON` 为 `com.yee94.yuri.nsh` 配置 APNs 权限。使用直连时，Host 的 APNs topic 需匹配 NSH。开发签名使用 APNs sandbox，分发签名使用 production。默认 Workers 数据 Relay 不承载 APNs。
+- 更新 Host 和签名后的原生安装包后，在 App 中启用系统通知。用同一台真机检查前台抑制、后台与冷启动点击，再验证任务进行中的锁屏／灵动岛、后台更新及结束。实时活动的原生改动随安装器发布。
+
 ## Android
 
 Android Host 与 iOS 共用同一份 TSX 与 `nsh.json`，由 `com.longbridge.nsh.NshView` 渲染，

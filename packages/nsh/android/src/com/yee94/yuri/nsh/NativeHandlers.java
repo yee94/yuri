@@ -460,6 +460,12 @@ public final class NativeHandlers {
         }
 
         @Override
+        public Map<String, Object> uploadPlain(HostLease.Scope expected, byte[] data, String name, String mime, Object remoteTarget)
+                throws Exception {
+            return attachments().uploadPlain(expected, data, name, mime, remoteTarget);
+        }
+
+        @Override
         public AttachmentRuntime.Operation contactOperation(HostLease.Scope expected, String assistantID,
                 Integer expectedGeneration, String requestID, AttachmentReceiptJournal.DraftContext context,
                 AttachmentReceiptJournal journal) throws Exception {

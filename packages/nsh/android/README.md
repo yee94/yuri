@@ -53,7 +53,8 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `navigation.anchor` | 唯一 surface 坐标；Android 无 AX identifier 时返回 `null` |
 | `feedback.layout` | 只读顶部 inset/平台 Toolbar 几何 |
 | `schedule.dateContext` | IANA 时区偏移与 DST transition，`java.time` |
-| `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验和上传，部分失败保留成功结果；25 MiB/非空校验、SHA-256、receipt journal 与阶段 CAS |
+| `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS |
+| `runtime.uploadStagedAttachment` / `previewStagedAttachment` / `discardStagedAttachment` | 普通会话只在提交时上传本机草稿附件，沿用 25 MiB 校验、SHA-256 和目标 Host 授权。图片预览读取本机缩略图，草稿移除后释放设备副本 |
 | `camera.scan` | 由 `QrScanner`（Agent 1）提供；本目录不重复注册 |
 
 注册的 NSH 原生组件：

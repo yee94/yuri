@@ -46,7 +46,7 @@
 | `composer*.ts*` | 原生命令、magic 模板、五域引用搜索、范围重定位与发送编译 |
 | `composer-references.ts#normalizeNativeReferenceDeletion` / `composer-reference-keyboard-native.ts#beforeChange` | 实际 Input 删除触及已登记引用时扩展为整块删除，既有草稿 owner 同步清 sidecar；控制光标回到删除起点，IME composing 旁路，不改变程序化文本编辑的既有语义 |
 | `native-composer-inline-chips.tsx` / `ios/ComposerInlineChips.swift` / `android/ComposerInlineChipBridge.java` | 原 Input 的引用图标和标签色；iOS 使用 TextKit 定位 overlay，不改变逻辑字符和选区，合同与真实 UIKit 证据见 `tests/composer-inline-chips-uikit/README.md` |
-| `composer-attachments.ts` / `drafts.ts` | 普通会话的附件引用沿用 Web 的文件名格式和删除规则。上传成功后从原选区插入引用，引用与预览在同一草稿操作里更新。移除任一侧同步另一侧。投递去除图标占位并展开图片的 Host 路径，队列编辑恢复短文件名。 |
+| `composer-attachments.ts` / `drafts.ts` | 普通会话选取附件后从原选区插入引用，引用与本机预览在同一草稿操作里更新。移除任一侧同步另一侧。提交时上传本机附件，投递展开图片的 Host 路径，队列编辑恢复短文件名。 |
 | `composer-command-router.ts` / `chat-composer-commands.ts` | Chat/新会话共用的本地命令 identity、上下文准入、候选与提交分流和正文 CAS；Chat 只装配既有历史、compact、导航、模型、BTW 与 Timeline owner，不拥有传输或主发送 flight |
 | `composer-send.tsx` | 手机端单一发送/停止触区、语义反色圆盘与提交中反馈 |
 | `voice-activity-icon.tsx` | 会话听写与朗读共用的原生图标，沿用 WebView 的固定语音绿、双层呼吸光晕和减少动态效果设置 |
@@ -105,7 +105,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 
 附件 picker 的 busy 回调须通过闭包调用原 NSH signal 的 `set`，保留接收对象；直接传递 `attaching.set` 会在真实引擎中抛出 `not a live signal`，无法进入原生选择器。`ui-smoke.test.ts` 覆盖完整 Chat 菜单取消、照片/文件连续采用和正文保留；`new-session-native.test.ts` 的 attachments 场景覆盖新草稿附件与返回重开。两者使用真实 NSH 引擎和合成 Host，不替代系统选择器及真实上传的设备验收。
 
-普通会话与新会话的回形针菜单贴靠各自的触发按钮。iOS 使用和 WebView 原生输入栏相同的无标题 UIKit `UIMenu`，复用照片和文件的 SF Symbols。照片可一次选择最多 10 张，原生侧逐张读取和上传，草稿按返回顺序追加成功项，部分失败时保留已上传照片并显示错误。Bot 联系人附件继续使用单份附件的回执协议。
+普通会话与新会话的回形针菜单贴靠各自的触发按钮。iOS 使用和 WebView 原生输入栏相同的无标题 UIKit `UIMenu`，复用照片和文件的 SF Symbols。照片可一次选择最多 10 张，原生侧按顺序读入应用私有目录，草稿只持久化不透明引用。点击发送或入队后才上传，远程会话经已校验的目标 Host 写入。部分上传成功时逐份保存回执，重试复用已取得的 Host URI，只有全部附件准备好才发消息。删除或发送后随草稿持久化清理设备副本。Bot 联系人附件继续使用单份附件的回执协议。
 
 附件加入后，仍在当前可编辑会话时聚焦原输入框。普通会话将光标放在新插入的附件引用后，折叠状态会展开输入框。
 | `scripts/build-ios.mjs` | NSH 字节码、Swift Host、原生 bundle 和开发签名；`--dev` 只构建模拟器热更新宿主（`NativeShellDev` + `YURI_NSH_DEV`，不含 JS） |
@@ -128,7 +128,8 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - Tasks 浮层的窗口高度由输入框 owner 派生并作为数值传入任务列表；任务列表保留实际行高测量，不在嵌套弹层列表内另读窗口环境。相关 UIKit、headless 及构建验证边界见 `NATIVE-INTERACTIONS-VALIDATION.md`。
 
 - 与现有 `packages/ui/src/mobile/mobileTabs.ts` 一致：项目 → 助理 → 计划 → 设置。
-- 聊天由原生 `NavStack` / `NavPage` 管理，UIKit 拥有标题、返回键和返回手势；右侧 slot 只承载操作。`NativeChatHeader` 用于 Android 会话覆盖层及 desktop/headless fallback。UIKit slot 有独立坐标根，`navigation.anchor` 提供真实 surface bounds，浮层不使用局部槽位坐标。原生 `List` 启用 `inverted`：只将分组完成的 body rows 复制后反序供布局消费，authoritative messages、各 turn 的 head/tail 与内部 content 顺序不变。屏幕上旧消息仍在上、新消息在下，初始停在最新端，短对话也贴底。移除正序 `maintainVisibleContentPosition`，由倒序 List 唯一拥有滚动；必须保留 `onLoadMoreAtStart`，在返回最新端时刷新 messages 域并启用原生离底阅读锚点。聊天正文向旧消息端滚动时自动分页，加载状态显示在列表内。列表没有位移时，向旧端下拉会核对分页占位是否可见；每手势最多一页，失败后冷却 1.5 秒并可由下一次手势直接重试。
+- 聊天由原生 `NavStack` / `NavPage` 管理，UIKit 处理返回手势和右侧操作 slot。`NativeChatHeader` 用于 Android 会话覆盖层及 desktop/headless fallback。UIKit slot 有独立坐标根，`navigation.anchor` 提供真实 surface bounds，浮层不使用局部槽位坐标。原生 `List` 启用 `inverted`：只将分组完成的 body rows 复制后反序供布局消费，authoritative messages、各 turn 的 head/tail 与内部 content 顺序不变。屏幕上旧消息仍在上、新消息在下，初始停在最新端，短对话也贴底。移除正序 `maintainVisibleContentPosition`，由倒序 List 唯一拥有滚动；必须保留 `onLoadMoreAtStart`，在返回最新端时刷新 messages 域并启用原生离底阅读锚点。聊天正文向旧消息端滚动时自动分页，加载状态显示在列表内。列表没有位移时，向旧端下拉会核对分页占位是否可见；每手势最多一页，失败后冷却 1.5 秒并可由下一次手势直接重试。
+- 普通会话正文从右往左拖动时，`session-switcher.tsx` 在当前 Chat 上方预览会话列表。横向位移驱动浮层的纵向位移和遮罩，达到屏宽 35% 时可打开，回撤到 22% 以下取消。浮层默认 72% 高，手柄可拉到 98% 或向下关闭。复用 `ProjectsHome` 的项目目录，确认打开后才启用目录刷新。关闭只移除浮层，正文倒序 List 保持自己的滚动位置。手势通过正文的冒泡 responder 识别，以便内层横向滚动先接管。iOS 左缘返回仍由 `NavStack` 处理，键盘、正文选区和已有业务面板打开时暂停会话列表手势。
 - 四 Tab 使用 `nsh/mobile` 的系统 `TabBar`。iOS 26 起，普通会话编辑卡通过 `SessionComposerGlass.swift` 挂到交互式 `UIGlassEffect` 的 `contentView`，系统负责按压光晕和缩放。原有编辑器、语音手势和工具栏随卡片保留，iOS 旧版及 Android 沿用各自的材质降级。
 - 上述系统玻璃描述适用于 iOS。Android 的底部 Tab、会话顶栏按钮及展开／紧凑输入卡使用 `glassEdge()` 的主题填充、描边、分层阴影与内高光，省去导航期间每帧对背景视图树的重录制。按需打开的弹层仍可使用实时模糊。Android 顶栏弹层使用 NSH Popover 的坐标与触摸遮罩；UIKit slot 使用 `navigation.anchor` 和原生触摸去重。
 - Android 会话页隐藏系统 Toolbar，由 `NativeChatHeader` 按 Web `MobileDetailNavigation` 布局绘制一层顶栏：16dp 边距、56dp 内容行、40dp 按钮、15dp 居中单行标题及单层渐隐。渐隐跟随已有会话滚动进度与顶栏一起收起，收起时释放触摸与无障碍焦点；返回仍走 `NavStack`。390dp 的 Android 35 模拟器已核对移动 Web 标题区域和按钮位置、深浅主题、菜单、上下文及返回。真实设备的帧时间、系统字体与 Web 字形的差异仍需设备侧核验。
@@ -143,6 +144,8 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - 任务列表沿用 Web 的全宽平面行、更多菜单和完成态插画。点击、长按和侧滑共用动作准入：运行、待回答或待授权任务不启动新归档，明确重试才进入已有确认流程；横滑只改变当前行，后一行打开时关闭前一行。分支未加载时显示占位，确认非 Git 才显示项目路径。
 - 普通会话与 WebView 共用 Host 的 `/api/yuri/session-unread`。前台首次连接、产品事件流就绪、客户端或上游重连、未读版本通知触发快照读取。临时错误最多重试两次，期间保留上一份快照。保留挂载的项目与任务页随前台 Host 代际切换未读订阅。后台任务结束后，实时完成标记先显示未读，最多保留 15 秒或直到 Host 接手，数量与已提交记录取最大值。当前打开的会话只确认所见版本，写入失败恢复 Host 标记，显式手动未读保留到再次打开。明确不支持该接口的旧 Host 使用原有本地标记。
 - 任务侧滑读态使用中性 `surface.muted`，归档独立使用 Web `solid-destructive`；全滑第一次越过阈值时由 `nsh/mobile` 给一次中等触感，操作仍在松手后触发。任务「更多」仅改本地内容分组和初始内容高度，继续由 `NativeSheet` 的真实 UIKit dismiss completion 放行已选动作及原目标授权复核。Active 权威空态（含只剩置顶）与 Web 共用插画，CTA 调用 ProjectsHome 已有新建入口。公开会话分享在 Web V2 同样关闭，不用原生单条消息分享替代。
+- 移动 WebView 和 NSH 的未读、已归档筛选确认无结果后，居中显示同一张任务清单插画和「没有符合条件的任务」。新建会话按钮只出现在进行中的空状态。
+- NSH 的项目首页和 Bot 首次创建引导沿用移动 WebView 的图标与文案。Bot 空对话使用该 Bot 的头像、名称和说明。计划页与单个计划的历史列表共用带历史图标的空状态。文件读取失败和插件应用列表沿用 Web 的预览插画，原有重试动作由各自页面处理。
 - 文件树和任务卡从同一份项目设置读取自定义或自动发现图标的版本，经 `resources.read` 的 `projectIcon` 来源提交项目 ID、版本和当前授权。iOS 和 Android 在原生侧构造固定 `GET /api/projects/:projectId/icon?v=…`，Direct 和 Relay 复用现有认证字节读取。只把 5 MiB 以内、MIME 受限的图片编码交给本地 NSH `Image`。每个授权的同一版本合并读取，使用有限内存缓存，和附件缩略图共用单并发队列。页面被会话覆盖或切到其他 Tab 时保留已显示的图标，取消该视图对未完成读取的订阅。缺少元数据、请求失败或解码失败时显示已有内置图标。授权或版本变化时切换图标绑定并忽略旧结果。
 - 索引持有的普通任务和 settled 卡片使用 `POST/DELETE …/settle`。索引快照省略 `supportsTaskSettle` 时沿用已知能力，初次连接可以通过现有接口执行任务归档。Host 明确返回 `false` 或接口返回 501 后收起任务归档动作。归档置顶任务时由同一 Host 事务解除置顶；卡片等权威索引回读再换分组。写入失败保留原行，重试先读索引；已确认的写入只重试读。真实归档完全独立，缺失的 `time.settled` 不作推断。
 - 首页的实例入口切换整个已保存连接，提交时核对当前页面仍有效且目标仍可用。合入主干后，`GET /api/hosts` 由 Host 的 remote-hosts gateway 提供，未启用 Hub 的 Host 返回 `supported: false`。跨 Host 路由需要携带目标 `instanceId` 并校验 Host 授权代际。现有 `runtime.request` 没有目标实例请求头，`ChatTarget` 也没有 Hub/Host 身份。
@@ -164,9 +167,10 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - Bot 动画仍用同一 Host、Bot 与 recipe 共享帧时钟。每个头像只向隐藏的 Image 提交一张待解码帧，加载成功后切换可见层，保留上一张完整画面，解码忙时合并中间帧。
 - Bot 目录与对话使用新版 Web 的 Telegram Web K 原始线稿（共享 `ui/src/assets/assistant-wallpaper`，附原始 LICENSE）；原生以固定504×1036pt tile 和两层主题 tint/gradient mask 绘制，图层不接收触摸。整张壁纸的合成 opacity 固定为6%，mask 只负责渐变方向；Android/iOS 都保持淡线背景，不能仅依赖 mask 的 alpha 限制花纹强度。Home 在 safe-area 和 TabBar 外的页面根承载一次，独立 AssistantHome 可自带壁纸；不随列表滚动，也不新增请求、动画 clock 或 scroll writer。目录置顶居中，普通卡片20pt圆角、无边框，深色使用背景混6%白、浅色混3%黑与轻阴影；名称和最新消息各单行省略，沿 Web 移除右侧相对时间。
 - iOS 普通会话和 Bot 对话的返回按钮由 `ChatBackButton.swift` 固定在导航栈根视图的安全区左上方。推入、点击返回和侧滑返回时，按钮在原位淡入淡出。侧滑及取消继续由 NavStack 管理，按钮仍随普通会话滚动顶栏收起。Bot 页隐藏 UIKit 导航栏，避免覆盖可点击的头像和名称。
+- iOS 普通会话由 `ChatHeaderEdge.swift` 在顶栏渐隐层上按页面中线绘制单行标题。标题两侧等量留出上下文圆环和「更多」所需空间，长标题在该范围内省略，标题随顶栏一起收起。
 - iOS 远程桌面使用页面的 NSH 返回项。连接历史、全屏 HTML、模型档位、Changes diff 和文件浏览子视图使用 NSH 导航栏的 UIKit 返回项，点击仍交给各自的导航或预览清理流程。Android 保留页内按钮作为降级路径。
 - Bot 对话使用固定单行的 NSH `Input`，iOS 由 `UITextField` 提供输入、选区及键盘。iOS 26 的附件圆钮和输入框平时分开，按住时玻璃材质高亮并分别放大，由 `UIGlassContainerEffect` 随间距收窄产生粘连。松手或取消后高亮淡出，两块玻璃回弹分开。减少动态效果时保持静止。UIKit 被动观察触摸，编辑和附件菜单继续由 NSH `Input` 和 `MenuButton` 处理。已选附件在上方预览，键盘发送键沿用 Bot 草稿与发送流程。
-- Bot 对话由页内顶栏定位 56pt live 头像和渐隐层。iOS 头像在顶部安全区下方 8pt，状态栏和头像／名称区域以主题背景遮住滚过的消息，渐隐从名称下方开始。Android 头像在 NSH 导航栏下方并使用系统返回箭头。点击头像或名称打开 Bot 设置。历史区顶部和两侧使用同一页面的安全区。联系人正文独立投影，只接收正文、文件及会话／Bot／计划卡片，跳过内部 settle 标记和普通会话 Activity。日期分隔与同轮接角跟随可见联系人消息。发信使用 Bot 头像配色和纯文本，时间在末行预留；来信 Markdown 保留原生选择、链接和复制，时间仍有底部预留区。独立图片不画文字气泡外轮廓。组头像显示在组末尾，跨可视区的 sticky rail 尚未复刻。
+- Bot 对话由页内顶栏定位 56pt live 头像和渐隐层。iOS 头像在顶部安全区下方 8pt，顶栏沿用移动 Web 的半透明主题渐隐，从顶部 95% 不透明度渐变到名称下方的全透明。Android 头像在 NSH 导航栏下方并使用系统返回箭头。点击头像或名称打开 Bot 设置。历史区顶部和两侧使用同一页面的安全区。联系人正文独立投影，只接收正文、文件及会话／Bot／计划卡片，跳过内部 settle 标记和普通会话 Activity。日期分隔与同轮接角跟随可见联系人消息。发信使用 Bot 头像配色和纯文本，时间在末行预留；来信 Markdown 保留原生选择、链接和复制，时间仍有底部预留区。独立图片不画文字气泡外轮廓。组头像显示在组末尾，跨可视区的 sticky rail 尚未复刻。
 - Bot 对话的收发气泡沿用 Web 的本地时间，固定显示 24 小时制 `HH:mm`。
 - Bot 对话的展开和折叠输入栏共用原生附件菜单，模型在 Bot 设置中配置。Bot 设置正文沿用共享分组，已取得的计划任务在读取不完整时继续显示，页面返回由顶部导航处理。
 - Bot 纯文字提交在 durable write-ahead 后展示临时气泡，以服务端回显的同一 `messageID` 接回历史。相同草稿修订先退出输入框，失败后回到原草稿及重试路径。只有当次发送测量输入框和落点。减少动画、用户开始拖动、页面退役或落点超时均会停止飞入；滚动继续归原有 inverted List。Bot 的会话、Bot 与计划卡片共用宽 304pt、基准高 148pt 的框架，各自显示状态、模型或计划时间。同一页面租约下，本地会话卡按真实目录合并分支读，分支事件和重连会更新已挂载卡片，读取失败保留当前租约的上次成功结果。卡片点击复用原导航，远程会话卡携带 Host 身份时禁止回落到本地同 ID 会话。真实 Host 长历史和键盘动画仍需验收。
@@ -180,6 +184,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - Bot 目录的 `List.children` 只创建一次可复用 cell；卡片必须持续读取 entry accessor，正文、头像可见性与动作共享当前条目。改绑、快照替换、generation 或禁用变化取消未完成触摸并关闭 rail，迟到回调不能操作替换条目；release/terminate 明确结束活动触摸，press 回调 token 随新触摸和绑定退休失效，完成 swipe 后的刷新不阻断当前无触摸动作。联系人菜单沿 Web 长按入口打开既有原生 ActionSheet，普通行保留侧滑编辑/删除，不另放 more 按钮。原 row View 以公开 `accessibilityActions/onAccessibilityAction` 提供 activate 与菜单动作；其明确 AX 来源不借用触摸 suppression，旧绑定的 AX 回调仍失效。会话 header 的独立设置入口不变。Node/VM 回归见 `assistants-cell-reuse.test.ts`，不替代 UIKit 实际行 frame、长按/侧滑和 VoiceOver 操作验证。
 - Bot 目录的最新消息摘要复用 Web 的 `getAssistantMessagePreview`。图片和链接显示描述文字，附件名称及卡片标题保留原样。
 - 普通会话与助手的展开和折叠输入栏共用 `chat-hold-to-talk`。Host 开启语音输入后，空且未聚焦的输入区短点打开键盘，长按 300ms 开始识别。触发前移动超过 12pt 放弃，录音中按下方弧面左右半区或相对起点 ±64pt 选择取消／编辑，回到中间恢复发送。仅切换意图时震动，松手才提交。麦克风点按提供转写到草稿的入口。新会话编辑页继续使用系统听写。
+- 语音遮罩挂在当前页面的根浮层。准备、录音和转写期间隐藏顶栏及返回按钮，暂停返回手势，识别结束后恢复。长按期间原触点继续控制滑动和松手，点按录音仍可用麦克风按钮结束。
 - 输入框聚焦或草稿含任意字符时，语音触摸层卸载，原生编辑器继续处理选择、复制和粘贴。聊天录音复用 Settings 的 `voiceRecognition` 原生传输与当前 Host 的 ASR 配置。手势、实时字幕与音量限制在本页，松开发送复用原有草稿和消息提交。离开页面、切 Host、禁用语音或系统中止触摸时撤销当前录音。原生桥每 200ms 从已有 PCM 样本计算音量，流式识别供应商提供实时字幕，批量识别供应商在松手后返回最终文本。
 - iOS 录音开始和停止时会切换音频类别。正常的类别变化和新增音频设备保留本轮识别，音频设备断开、系统录音中断和媒体服务重置会取消本轮。
 - iOS 和 Android 的火山 ASR 与 TTS 经当前 Host 的认证连接（直连或 Relay）向 `/api/voice/session` 申请短期票据，票据请求只含 `kind`。设备用独立的原生 WebSocket 直连火山，传输 16 kHz 录音 PCM 或朗读文本和 24 kHz 合成 PCM。票据接口缺失、返回旧版 SPA 或明确指定 Host 传输时使用现有 Host 路由。直连出错时当前录音不会降级上传到 Host。
@@ -232,6 +237,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 
 ## Chat 浮层、历史锚点与发送反馈
 
+- iOS `NativeSheet` 保留 UIKit 的滑入、展开和下滑关闭。iOS 26.1 起，每个停靠档位使用与 Dialog 背景相同的纯色材质，覆盖入场回弹时露出的系统亮边。
 - 所有直接半浮层入口统一使用 `NativeSheet`；iOS 以公开 `Dialog presentation="pageSheet"` 呈现，registration 只通过自身 responder ancestry 配置确切 controller。`isModalInPresentation` 与 delegate 在 UIKit 执行 pending 关闭保护。每代 root 一直保留到真实 dismiss completion，关闭中重开必须排队，迟到 generation 不得释放新代。系统容器不再采用旧 `popupStyle` 的固定高度、键盘 margin 或圆角；内容装饰仍保留。`AlertDialog` 继续使用系统 Alert/ActionSheet；`@`/`/`、Tasks/Changes summary 等锚定内容仍为 Overlay，不宣称已迁移成系统菜单。
 - 新会话只保留一个系统 Sheet，不再外套透明 fullScreen Dialog 和窗口内 Sheet。业务 intent owner 保留 Agent/模型/项目切换、退出期内容与 active fence；通用 `NativeSheet` 拥有实际 UIKit 生命周期。三个真实 Input 的 AX registration 仍归 `NewSessionPickerOwners`，旧专用 presentation owner 已删除。系统 Select 保留搜索、分组、清除和自绘行；仅真实呈现完成后接纳键盘/点击，支持上下、首尾、翻页、Enter/Space、typeahead 和 Escape，IME composition 时释放导航绑定。
 - `chat-chrome.ts` 复用 Web `mobileComposerSwap.ts` 的意图/返回区/pin 规则；滚动事件 O(1)，相同帧不发布。Header 与唯一 expanded Input 仅做 transform/opacity；compact 胶囊恢复同一编辑器，不复制草稿。输入 focus/键盘、录音、附件与已打开业务面板 pin expanded。Composer 是底部 overlay，倒序 List 的 header 保留实测 expanded 占位；收起不缩放 List 视口、不写补偿 offset。返回最新通过唯一 List ref 的 `scrollToIndex({index:0, viewPosition:1})`，不使用会到旧端的 `scrollToEnd`，也不再重复扣除占位。UIKit 载体证据与未验项见 `SYSTEM-SHEETS-VALIDATION.md`。
@@ -244,6 +250,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - NSH TSX `List.each` 按 `===` 匹配条目；`keyExtractor` 只为 viewability token 命名，不能像 React key 一样保住替换对象。生产 List 因此只接收 `bodyRowKeys()` 的 primitive ID，cell 内通过 `bodyRowsByKey()` 读取最新分组投影。跨页扩展同一 assistant run 时 row 对象和 head 可以改变，但 List 项身份不能改变；否则原生侧把阅读中的整行当删除/插入，可能丢失锚点。删除或回收期间的暂时缺失由 cell 内 `If` 处理，不保存旧正文 fallback，也不增加 offset 补偿 writer。
 - 发送与停止复用手机端单一 32pt 触区：可发送时为 24pt foreground 实底圆盘，background 箭头占 56%；提交中仍保留圆盘、50% 加载图标。可停止且草稿/附件为空时同位置改为实底圆盘与 38% 实心圆角方块；有跟进内容时恢复发送。空白且空闲时才显示 16pt 禁用 ghost 纸飞机，不改变既有发送、队列和停止协议。
 - 普通会话和 Bot 共用原生气泡飞入。普通消息在持久发送准备完成后隐藏这一版草稿，使用同一消息 ID 显示临时行并原位接收 Host 正文。飞行层只画简单气泡和文本，落点保留真实行高度，平时不测量。可见队列项由送达事件或「发送」操作取得起点，等待同 ID 消息；拖动历史、离开页面或送达失败终止飞行。发送反馈放在最新回合内，首个回复或活动状态接手后切换文案，确认终态立即移除。临时发送状态只参与展示，不参与队列或历史写入。
+- 普通会话贴底时，回复尾部以最终宽度测量正文和行距。每次合并后的高度变化与反向位移在同一批提交，后续 280ms 由原生动画消除位移。持续到达的正文从当前视觉位置接续，旧消息和文字只沿 Y 轴移动，倒序 List 继续独占滚动偏移。手势开始、离开页面或减少动态效果时使用自然高度。发送飞行层使用已测落点的固定宽高，背景横向变形不改变文字行宽。
 - `history-layout.test.ts` 必须显式 `NSH_HISTORY_IOS=1` 在 UIKit 运行：真实拖动触发第一页，确认响应到达后仍保持旧行，松手后再插入。连续采用八页，每页测量 30 次阅读行位置，限制 1.1pt。NSH 0.4 headless `measure()` 与 UIKit 倒序补偿几何不同，不能拿 headless 的该测量代替设备结果。此 fixture 使用变高文本行和生产投影/意图模块，真实 Host 全量 Markdown 与晚到图片需另行验收。
 - 同文件的 `history-grouped-layout-fixture.tsx` 专门覆盖八页共同扩展同一 assistant 分组及行内阅读标记；不能只用交替 user/assistant 的独立行替代。生产接线由 `history-rows.test.ts` 约束 primitive ID 与最新投影读取，证据与未验项见 `HISTORY-RESET-VALIDATION.md`。该合成 UIKit 场景仍不等于真实 Host 的复杂 Activity、图片、软键盘及逐帧验收。
 - 独立 `history-uikit-fixture.tsx` 无连接/Keychain/业务桥。录像逐帧结果见 `HISTORY-VIDEO-VALIDATION.md`；合成数据通过不代替生产 Host。搜索结果携带 exact messageID 到 Chat，`history-focus` 串行读取 opaque 页并对所属真实 row 发一次 List 命令；失败显式重试、回退隐藏和 exhausted-not-found 分离，不能跳 tail 假装找到。超高 grouped row 内部精确文字落点仍需 UIKit 验证。
@@ -344,15 +351,18 @@ Apps 的 TS owner 位于 `gui-plugin-native-context-factory.ts`。iOS 库存探�
 - `createChat` 仍是唯一 writer。普通本地会话重开同步展示 `history-cache` 的内存窗口。同一 runtime generation 和授权域内，最近 10 秒由 Host 确认的空闲、连续、已结束窗口可跳过消息 GET，仍读取会话元数据、活动状态、队列、权限与表单。只有在元数据读取成功且消息校验仍有效时才恢复 `messagesResolved`。确认过的空窗口也可驻留内存。冷启动磁盘、过期或有缺口的窗口使用原 GET/分页/合并路径校验，失败保留已展示内容。磁盘种子仅用于展示。显式刷新、消息变化、revert、断开重连等会触发校验，单次打开的初始 stream ready 与在途消息读取合并，回放中的变化保留一次后续读取。原生远程会话和助理对话仍按各自读路径加载。
 - 初始/翻页成功与 exact-fill 后将 settled 连续前缀交给 `history-cache`。未结束回复、stream overlay 及其后的不连续行不进入缓存。截短的前缀没有新鲜校验，历史缓存也不恢复 stream IDs 或 busy。输入/token 更新不写历史盘，原 slim/full 保留规则继续适用。
 - 会话顶部上下文摘要从 `createChat` 已加载窗口取最近 20 条消息的原始投影。元数据和模型目录独立读取，标题栏无需另拉消息页。项目列表里的手动同步使该会话的内存校验过期。
+- 快速重开仍等待 Host 活动态确认。若看到新的进行中状态或活动读取失败，展示旧正文并在同一轮读取中校验消息。项目和任务列表继续订阅根 Host 的进行中及已读／未读状态，`session.created` 和运行期已确认的会话身份可在项目索引收录前接上完成提示。打开尚未出现在未读快照里的会话时，等 Host 返回对应修订号再确认已读。
 - durable key 使用原生连接 ID + `authorizationID` + target kind/目录/ID，不使用 URL 或临时 lease。授权未知的旧连接禁用历史缓存；重新授权严格隔离。同一保存连接改变 direct/relay URL 不换缓存域，但分别配对生成的两个连接记录不推测为同一 Host，尚不支持把它们合并为跨连接的稳定设备域。
 - 内存保留 12 会话且序列化估算不超过 32 MiB；盘按 32 MiB / 150 会话 LRU 有界保留。单条超预算快照跳过，不逐页增长到无界缓存。所有 Storage 操作共用串行 lane，使用 candidate journal → 内容 → 权威 index → garbage 清理，失败/中断保留旧 index；下一次访问清理 pending/garbage。事务期间会临时同时持有新旧内容，32 MiB 是提交后内容预算，不是峰值磁盘/JS heap 保证。损坏缓存只是 miss/读取失败，不能伪造服务端空成功。
 - Host 退役只清运行期 cache；磁盘按授权域保留。写入捕获 generation 并在真正提交前复核，revert 边界同步废弃 seed/迟到写入；后台恢复后的新 lane 可继续提交。仅有序历史展示缓存，不缓存权限、表单、队列、Goal 或历史推断的运行状态。未来系统清理/删除所有连接的磁盘回收入口尚未接入；当前由 byte/session LRU 淘汰旧授权域。
 - Sheet 搜索统一为 17pt、最小 50pt 原生 Input 与 44pt 清除触区；保留现有键盘导航/composition/AX registration。Goal 维持只读内容，使用单一内容 Scroll 与固定底部状态/动作；Tasks viewport 使用原生行测量总高，不再按固定 48pt 为每行预留空白。
 - 非 iOS Goal Sheet 的 popup 必须提供确定的可用高度（扣顶部 safe-area、键盘与原有 12pt 间距），不能只有 maxHeight，否则内部 flex-1 Scroll 没有有界主轴，可能只显示标题。iOS 仍由 NativeSheet 过滤业务 popup 高度和键盘 margin，使用 UIKit 系统 detent/键盘管理；纯布局 props 检查不代替引擎或 UIKit 的实际可见性验证。
 
-只有前台、当前聊天运行 4 秒 safety poll。会话流合并相关事件、按资源刷新，输入草稿不触发请求或全局列表派生。隐藏聊天通过 `active` 停止同步；切换 Host 或进入后台时释放事件流。
+只有前台、当前聊天运行 4 秒 safety poll。已有快照、正在读取旧页或事件刷新已排期时跳过该轮，避免轮询额外触发一轮请求。旧消息分页只等待会影响历史游标的读取，与同轮未完成的表单、队列或权限请求并行。会话流合并相关事件、按资源刷新，输入草稿不触发请求或全局列表派生。隐藏聊天通过 `active` 停止同步；切换 Host 或进入后台时释放事件流。
 
 Chat 直接消费唯一 canonical appearance 的 `messageStreamTransport`，未知为 null 时不启动会话流，不新增 settings GET 或偏好 owner。direct auto 优先真实 `/api/global/event/ws`，失败窗口串行回落 `/api/event?directory=…` SSE；Relay auto 选择 SSE，显式 ws 只尝试真实 session WS。根 `/api/yuri/events` 保持原 SSE。Chat start/stop/event 共同携带捕获的 `expectedHost` 与独立 `ownerID`，同 lease 的旧 cleanup 不能关闭替换流。WS replay 在 ready 前按原 writer 接纳，ready 先发布已缓冲正文，再调度权威 GET；失败保 prior/busy。SSE `id:` 只作为不持久化的 transport cursor，缺失游标或服务器 replay miss 均不能证明完整恢复。原生/fixture 验证边界及主装配端口见 `tests/session-message-stream-contract.md`。
+
+根事件流恢复后，原生传输打开先补读运行状态和 Shell 清单，随后到达的 `yuri:event-stream-ready` 只启用实时事件。Host 单独发出 `yuri:session-work-ready` 表示上游恢复，仍触发补读。当前连接的认证设置读取成功即可恢复在线状态，通知目录仍等待它的各域快照完成。
 
 发送未知结果保留相同 message ID、文本、delivery 与附件快照，先 reconcile 再重试。失败不丢草稿；后续用户编辑不会被较早请求清空。联系人 generation 变化时清除旧历史，不跨 reset 合并。
 
@@ -374,7 +384,14 @@ Chat 直接消费唯一 canonical appearance 的 `messageStreamTransport`，未�
 | 文件目录与文本、Git 文件 diff | 原生列表、TextView 与内置 DiffView |
 | 会话照片/文件附件 | 原生 picker、摘要校验与原生上传；Bot 沿用独立附件回执 |
 | 第三方 Solid/DOM GUI 插件、Eficy 执行 | 独立 GUI 文档已用真实 SDK 和合成插件验证文件、Apps catalog 和页面挂载。真实 Host、Eficy 与 iOS WK 网络仍待联调 |
-| 远程桌面、交互终端、自定义语音提供商、APNs、Widget、Share Extension | 尚未与现有移动客户端对齐 |
+| iOS APNs、Live Activity | 复用 Host 的推送接口及旧版 ActivityKit 状态与 WidgetKit 界面，见 [iOS 通知与实时活动](#ios-通知与实时活动) |
+| 远程桌面、交互终端、自定义语音提供商、主屏幕小组件、Share Extension | 尚未与现有移动客户端对齐 |
+
+### iOS 通知与实时活动
+
+- 系统通知开关使用 Host 确认后的设置及系统权限。带 APS 权限的安装包注册设备 token。Host 为 NSH 的 APNs 点击附上连接授权绑定，NSH 只在匹配当前授权且目录可验证后打开会话、助理或计划。前台继续抑制通知横幅。
+- iOS 17 起使用旧版的锁屏和灵动岛界面。NSH 从 Host 实时会话成员及待处理请求生成一条汇总活动，复用旧版五秒启动、状态更新及完成／错误撤下规则。活动 token 由 Swift 写入同一个 Host，后台更新和结束沿用该 Host 的 APNs 通道。
+- 旧版安装包兼容原推送 payload。NSH 需要同时升级 Host 与原生安装包。签名和 Push Relay 配置见 [NSH README](./README.md#ios-通知与实时活动)。
 
 表中尚未对齐的能力仍属于交付范围，不是可删减项。只有检查过的测试、构建和设备行为可以作为验收证据；headless 通过不代表 UIKit 布局、真实 Relay 部署、生产 Host 或相机/通知验证完成。Chat 的逐轮证据与视觉差异见 `CHAT-VALIDATION.md`。
 
@@ -429,6 +446,8 @@ NSH headless 已测 402×874 的 Logo／状态位置、恢复返回欢迎页、�
 欢迎历史页不是 NavStack 路由，由欢迎页持有全屏 `Overlay`（与 Web 的 `MobileWindowMotion` 同层级）。单一原生进度控制横向位移、页面透明度及遮罩透明度；普通进退为 200ms、`cubic-bezier(0.32, 0.72, 0, 1)`。Web 的手势不是 UIKit 边缘 pop：可在页面内向右拖，超过 8pt 横向意图后接管；释放用 10% 宽度（限定 40–64pt）或 12pt 加 0.65pt/ms 的甩动阈值判定，按剩余距离续动（至少 80ms），取消回到原位。减少动态效果跳过补间。退场完成前隐藏并锁住下层欢迎控件；菜单先消费后退，选项 Sheet 从「连接历史」进入时等实际 `onClose`，欢迎页被覆盖或退役后废弃旧动效完成。头部返回、叠层后退及手势共享同一关闭逻辑。
 
 欢迎页和历史页共用欢迎入口专用底部 `Overlay`，承载链接、密码、重命名、删除和配对过期表单。按移动 Web 的 `MobileResizableSheet fitContent`、`MobileWindowMotion` 与同设备截图校正：手机宽度贴边、16pt 顶角、内容定高，宽屏最大 512pt；空表单按 25pt 横向内边距、42pt 输入、48pt 连接按钮和 52pt 历史行布局。正文允许自然折行。向下拖正文只能从滚动顶部开始，输入触摸保留给输入框；手柄支持扩展／收起与下拖关闭，复用 Web 的高度吸附判定。所有关闭入口都受忙态限制。软键盘由 `env(keyboard-inset-height)` 抬升容器，内层只缩滚动区；聚焦字段在空间缩小时就近滚入可视区。下层在退场完成前保持不可操作、对辅助技术隐藏；弹层挂载后将无障碍焦点移到标题，退出后回到来源按钮或历史页。
+
+连接历史使用透明的 iOS 系统导航栏。已保存设备的连接失败按连接 ID 暂存，首页最近设备与历史行共用右侧错误标记，图标为红色实心圆内嵌白色感叹号。点按感叹号打开锚定提示，点击设备行或首页继续按钮可重连。重试和删除清除对应设备的旧错误。扫码、链接及密码表单的错误提示使用普通前景色。
 
 首屏 `canScanQr` 使用已有原生能力 owner 提供的布尔值；未注入时维持既有扫码入口。不可扫码时，首屏没有历史实例就把「使用连接链接」作为主按钮，历史页和过期配对只保留链接入口。暗色简中无扫码使用实机基线校正 48pt 主按钮、正文和次按钮字号及间距；实际 UIKit 字形与视觉位置仍需用同设备复拍验证。
 

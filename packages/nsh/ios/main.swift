@@ -30,6 +30,15 @@ import NativeShell
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         (window?.rootViewController as? YuriController)?.receive(url) ?? false
     }
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        (window?.rootViewController as? YuriController)?.iosPush?.registered(deviceToken)
+    }
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        (window?.rootViewController as? YuriController)?.iosPush?.registrationFailed()
+    }
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        if NativeIOSPush.signedForPush { application.applicationIconBadgeNumber = 0 }
+    }
     func applicationDidEnterBackground(_ application: UIApplication) {
         (window?.rootViewController as? YuriController)?.suspendResourcePreview()
     }
@@ -59,6 +68,7 @@ import NativeShell
     private var scheduleDate: ScheduleDateBridge?
     private var diagnostics: DiagnosticsBridge?
     private var notifications: NotificationBridge?
+    private(set) var iosPush: NativeIOSPush?
     private var passkeys: PasskeyBridge?
     private var shutdownTask: Task<Void, Never>?
     private var authorizationCacheCleanup: AuthorizationCacheCleanupBridge?
@@ -109,6 +119,12 @@ import NativeShell
                     return NotificationHostScope(hostID: selected.id, isCurrent: transport.isCurrent, authorizationID: selected.authorizationID)
                 })
                 self.notifications = notifications
+                let iosPush = NativeIOSPush(app: surface, runtime: bridge)
+                self.iosPush = iosPush
+                notifications.onConfigure = { [weak iosPush] in iosPush?.configure($0) }
+                notifications.hasBackgroundPush = { [weak iosPush] in iosPush?.alertAccepted == true }
+                NotificationLaunchDelegate.shared.receiveRemote = { [weak iosPush] in iosPush?.receiveRemote($0) == true }
+                bridge.onPushSelectionRetired = { [weak iosPush] in await iosPush?.retireSelection() }
                 let cacheCleanup = AuthorizationCacheCleanupBridge(app: surface, pending: { [weak bridge] in
                     Set((bridge?.store.pendingAuthorizationRetirements ?? []).map {
                         AuthorizationCacheCleanup.Identity(connectionID: $0.connectionID, authorizationID: $0.authorizationID)
@@ -230,11 +246,25 @@ import NativeShell
                 }
                 let attachmentStorage = surface.storageDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("nsh", isDirectory: true).appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.yee94.yuri.nsh", isDirectory: true)
-                let attachments = AttachmentBridge(controller: self, runtime: bridge, journal: AttachmentReceiptJournal(directory: attachmentStorage))
+                let attachments = AttachmentBridge(controller: self, runtime: bridge, journal: AttachmentReceiptJournal(directory: attachmentStorage),
+                    stagedFolder: attachmentStorage.appendingPathComponent("draft-attachments", isDirectory: true))
                 self.attachments = attachments
                 surface.handle("runtime.pickAttachment") { [weak attachments] input async throws -> Any? in
                     guard let attachments else { throw CancellationError() }
                     return try await attachments.pick(input)
+                }
+                surface.handle("runtime.uploadStagedAttachment") { [weak attachments, weak bridge] input async throws -> Any? in
+                    guard let attachments, let bridge else { throw CancellationError() }
+                    return try await attachments.uploadStaged(input, upload: bridge.uploadStagedAttachment)
+                }
+                surface.handle("runtime.previewStagedAttachment") { [weak attachments] input async throws -> Any? in
+                    guard let attachments else { throw CancellationError() }
+                    return try await attachments.previewStaged(input)
+                }
+                surface.handle("runtime.discardStagedAttachment") { [weak attachments] input async throws -> Any? in
+                    guard let attachments else { throw CancellationError() }
+                    try attachments.discardStaged(input)
+                    return nil
                 }
                 surface.handle("runtime.cancelAttachment") { [weak attachments] input async throws -> Any? in
                     guard let attachments else { throw CancellationError() }
@@ -290,6 +320,7 @@ import NativeShell
         NSLayoutConstraint.activate([message.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24), message.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24), message.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
     }
     @discardableResult func receive(_ url: URL) -> Bool {
+        if url.scheme == "yuri-nsh" { loadViewIfNeeded(); return iosPush?.receiveActivity(url) == true }
         guard url.scheme == "yuri", url.host == "connect", url.absoluteString.count <= 16384 else { return false }
         pendingLink = url
         confirmLinkIfReady()

@@ -23,6 +23,18 @@ struct SpeechResourceResponse {
     var synthesizeVolcengine: ((_ text: String) async throws -> SpeechResourceResponse?)? = nil
 }
 
+@MainActor struct NativeIOSPushTransport {
+    let hostID: String
+    let authorizationID: String
+    let current: () -> Bool
+    let request: (String, String, [String: Any]) async throws -> (Int, [String: Any])
+
+    var binding: String {
+        SHA256.hash(data: Data("yuri.nsh.push\0\(hostID)\0\(authorizationID)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 private actor ResourceBytesBuffer {
     private let limit: Int
     private var bytes = Data()
@@ -62,6 +74,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var guiResources: [UUID: () -> Void] = [:]
     private let guiNetworkLeases = GuiNetworkLeases()
     private var speechTasks: [UUID: Task<SpeechResourceResponse, Error>] = [:]
+    private var voiceSettingsFlight: (id: UUID, task: Task<SpeechResourceResponse, Error>)?
     private var desktopSockets: [UUID: () -> Void] = [:]
     private var desktopRequests: [UUID: Task<(Int, Any), Error>] = [:]
     private var recognitionResources: [UUID: () -> Void] = [:]
@@ -76,6 +89,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     /// Native-only exact old authorization cleanup. Never fired for ordinary
     /// invalidation, rename/select, background, or an uncommitted store write.
     var onAuthorizationRetired: ((String, String) async throws -> Void)?
+    var onPushSelectionRetired: (() async -> Void)?
     private var failedAuthorizationRetirements = Set<AuthorizationRetirement>()
     private var retiringAuthorizations = Set<AuthorizationRetirement>()
     var authorizationRetirementStatus: [String: Any] {
@@ -122,11 +136,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         app.handle("connection.select") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
             try self.requireForeground()
-            try self.store.select(try self.string(input, "id")); self.stop(); return self.snapshot
+            let id = try self.string(input, "id")
+            if id != self.store.selected?.id { try await self.retirePushSelection() }
+            try self.store.select(id); self.stop(); return self.snapshot
         }
         app.handle("connection.disconnect") { [weak self] _ async throws -> Any? in
             guard let self else { return nil }
             try self.requireForeground()
+            try await self.retirePushSelection()
             try self.store.unselect(); self.stop(); return self.snapshot
         }
         app.handle("connection.remove") { [weak self] input async throws -> Any? in
@@ -134,6 +151,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             try self.requireForeground()
             let id = try self.string(input, "id")
             let current = self.store.selected?.id == id
+            if current { try await self.retirePushSelection() }
             try self.store.remove(id)
             if current { self.stop() }
             await self.retryAuthorizationRetirements()
@@ -222,6 +240,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         runtimeRequests.values.forEach { $0.cancel() }; runtimeRequests.removeAll()
         resourceTasks.values.forEach { $0.cancel() }; resourceTasks.removeAll()
         speechTasks.values.forEach { $0.cancel() }; speechTasks.removeAll()
+        voiceSettingsFlight = nil
         desktopRequests.values.forEach { $0.cancel() }; desktopRequests.removeAll()
         let previousDesktop = Array(desktopSockets.values); desktopSockets.removeAll()
         previousDesktop.forEach { $0() }
@@ -234,6 +253,12 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         Task { for tunnel in previous { await tunnel.close() } }
     }
     private func requireForeground() throws { guard hostAuthority.isForeground else { throw RuntimeHostScopeFailure.background } }
+    private func retirePushSelection() async throws {
+        let captured = generation
+        await onPushSelectionRetired?()
+        guard generation == captured else { throw CancellationError() }
+        try requireForeground()
+    }
     /// Retries cleanup only, never repeats removal/reauthorization or revives its
     /// committed authority. Pending native receipts survive all runtime switches.
     func retryAuthorizationRetirements() async {
@@ -461,12 +486,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 throw NativeFailure.message("invalid_remote_request")
             }
             let target = try RemoteTarget(args["remoteTarget"])
-            guard !connection.token.isEmpty else { throw NativeFailure.message("remote_authorization_required") }
-            var wire = try makeRequest(target.route(path, method: method), connection: connection, method: method, body: args["body"])
-            wire.setValue(target.instanceId, forHTTPHeaderField: "x-yuri-target-instance")
-            if let scopeGeneration = target.scopeGeneration {
-                wire.setValue(scopeGeneration, forHTTPHeaderField: "x-yuri-target-scope-generation")
-            }
+            let wire = try remoteWire(target, path: path, method: method, connection: connection, body: args["body"])
             let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
             if status != 200 { return ["status": status, "body": catalog] }
             try target.confirm(catalog)
@@ -484,8 +504,62 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             let (status, body) = try await transport.request(path, method, args["body"] as? [String: Any])
             return ["status": status, "body": body]
         }
+        if path == "/api/voice/settings", method == "GET", args["body"] == nil {
+            let (status, value) = try await scopedHostJSON(connection, scope: admission.generation, expectedHost: admission.expectedHost) {
+                let response = try await self.readVoiceSettings(connection)
+                let plainText = try self.responseKind(path: path, status: response.status, contentType: response.mime)
+                return try self.decoded(response.data, status: response.status, plainText: plainText)
+            }
+            return ["status": status, "body": value]
+        }
+        let writesVoiceSettings = method == "PUT" && ["/api/voice/settings", "/api/voice/volcengine"].contains(path)
+        if writesVoiceSettings { voiceSettingsFlight = nil }
+        defer { if writesVoiceSettings { voiceSettingsFlight = nil } }
         let (status, value) = try await scopedJSON(makeRequest(path, connection: connection, method: method, body: args["body"]), connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
         return ["status": status, "body": value]
+    }
+
+    private func readVoiceSettings(_ connection: SavedConnection) async throws -> SpeechResourceResponse {
+        if let flight = voiceSettingsFlight { return try await flight.task.value }
+        let id = UUID(), scope = generation
+        let task = Task {
+            try Task.checkCancellation()
+            try self.checkHost(connection, generation: scope, expected: nil)
+            let request = try self.makeRequest("/api/voice/settings", connection: connection)
+            let limit = 65536
+            if self.hostIO != nil {
+                let (status, body) = try await self.json(request, connection: connection)
+                let data = try JSONSerialization.data(withJSONObject: body, options: .fragmentsAllowed)
+                guard data.count <= limit else { throw SpeechFailure.invalid }
+                return SpeechResourceResponse(status: status, mime: "application/json", data: data, pitch: nil, volume: nil)
+            }
+            if let relay = connection.relay {
+                let buffer = ResourceBytesBuffer(limit: limit)
+                let response = try await self.tunnel(for: relay).stream(path: self.route(request), headers: request.allHTTPHeaderFields ?? [:], timeout: 60,
+                    onResponse: { _, headers in
+                        if let raw = headers.first(where: { $0.key.lowercased() == "content-length" })?.value, let count = Int(raw), count > limit { throw SpeechFailure.invalid }
+                    }, onData: { data in try await buffer.receive(data) })
+                let mime = response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? ""
+                return SpeechResourceResponse(status: response.status, mime: mime, data: await buffer.value(), pitch: nil, volume: nil)
+            }
+            let (response, data) = try await Self.boundedBytes(request, session: self.session, limit: limit)
+            return SpeechResourceResponse(status: response.statusCode, mime: response.value(forHTTPHeaderField: "Content-Type") ?? "", data: data, pitch: nil, volume: nil)
+        }
+        voiceSettingsFlight = (id, task)
+        speechTasks[id] = task
+        defer {
+            speechTasks.removeValue(forKey: id)
+            if voiceSettingsFlight?.id == id { voiceSettingsFlight = nil }
+        }
+        return try await task.value
+    }
+
+    private func remoteWire(_ target: RemoteTarget, path: String, method: String, connection: SavedConnection, body: Any? = nil) throws -> URLRequest {
+        guard !connection.token.isEmpty else { throw NativeFailure.message("remote_authorization_required") }
+        var wire = try makeRequest(target.route(path, method: method), connection: connection, method: method, body: body)
+        wire.setValue(target.instanceId, forHTTPHeaderField: "x-yuri-target-instance")
+        if let scopeGeneration = target.scopeGeneration { wire.setValue(scopeGeneration, forHTTPHeaderField: "x-yuri-target-scope-generation") }
+        return wire
     }
 
     private struct RemoteTarget {
@@ -1241,6 +1315,21 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             catch { throw ResourceWebPreviewFailure.response }
         })
     }
+    func iosPushTransport(expectedHost: RuntimeHostScope? = nil) throws -> NativeIOSPushTransport {
+        let admission = try admit(expectedHost, required: expectedHost != nil)
+        let connection = admission.connection
+        guard let authorizationID = connection.authorizationID else { throw CancellationError() }
+        return NativeIOSPushTransport(hostID: connection.id, authorizationID: authorizationID, current: { [weak self] in
+            guard let self else { return false }
+            return (try? self.checkHost(connection, generation: admission.generation, expected: admission.expectedHost)) != nil
+        }, request: { [weak self] method, path, body in
+            guard let self else { throw CancellationError() }
+            let wire = try self.makeRequest(path, connection: connection, method: method, body: body)
+            let (status, value) = try await self.scopedJSON(wire, connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
+            return (status, value as? [String: Any] ?? [:])
+        })
+    }
+
     func resourceTransport(expectedHost: RuntimeHostScope? = nil) throws -> ResourceTransport {
         let admission = try admit(expectedHost, required: expectedHost != nil)
         let connection = admission.connection, scope = admission.generation
@@ -1285,18 +1374,22 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }, isCurrent: current)
         transport.speech = { [weak self] path, text in
             guard let self, current() else { throw CancellationError() }
-            let settings = path == "/api/voice/settings" && text == nil
-            guard settings || (["/api/tts/speak", "/api/tts/say/speak", "/api/dictation/tts/speak"].contains(path) && text.map({ !$0.isEmpty && $0.utf8.count <= 4096 }) == true) else { throw NativeFailure.message("无效的朗读请求") }
-            let limit = settings ? 65536 : 16 * 1024 * 1024
-            var request = try self.makeRequest(path, connection: connection, method: settings ? "GET" : "POST", body: text.map { ["text": $0] })
-            request.setValue(settings ? "application/json" : "audio/*", forHTTPHeaderField: "Accept")
+            if path == "/api/voice/settings", text == nil {
+                let response = try await self.readVoiceSettings(connection)
+                try Task.checkCancellation(); guard current() else { throw CancellationError() }
+                return response
+            }
+            guard ["/api/tts/speak", "/api/tts/say/speak", "/api/dictation/tts/speak"].contains(path), let text, !text.isEmpty, text.utf8.count <= 4096 else { throw NativeFailure.message("无效的朗读请求") }
+            let limit = 16 * 1024 * 1024
+            var request = try self.makeRequest(path, connection: connection, method: "POST", body: ["text": text])
+            request.setValue("audio/*", forHTTPHeaderField: "Accept")
             let ticket = UUID()
             let task = Task { () throws -> SpeechResourceResponse in
                 try Task.checkCancellation(); guard current() else { throw CancellationError() }
                 let result: SpeechResourceResponse
                 if let relay = connection.relay {
                     let buffer = ResourceBytesBuffer(limit: limit)
-                    let response = try await self.tunnel(for: relay).stream(path: self.route(request), method: settings ? "GET" : "POST", headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody, timeout: 60,
+                    let response = try await self.tunnel(for: relay).stream(path: self.route(request), method: "POST", headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody, timeout: 60,
                         onResponse: { _, headers in
                             if let raw = headers.first(where: { $0.key.lowercased() == "content-length" })?.value, let count = Int(raw), count > limit { throw NativeFailure.message("朗读响应超过限制") }
                         }, onData: { try await buffer.receive($0) })
@@ -1431,43 +1524,43 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             try journal.remove(requestID: record.requestID, uploadID: record.uploadID)
         })
     }
-    func attachmentUploader(expectedHost: RuntimeHostScope? = nil, assistantID: String? = nil) throws -> (Data, String, String) async throws -> [String: Any] {
-        let admission = try admit(expectedHost, required: assistantID != nil)
+    func uploadStagedAttachment(_ expectedHost: RuntimeHostScope, _ remoteTarget: Any?, _ data: Data, _ name: String, _ mime: String) async throws -> [String: Any] {
+        let admission = try admit(expectedHost, required: true)
         let connection = admission.connection
         let scope = admission.generation
-        if let assistantID {
-            _ = assistantID
-            throw AttachmentUploadFailure.invalid // contacts must capture/probe before picker presentation
-        }
-        return { [weak self] data, name, mime in
-            guard let self else { throw CancellationError() }
-            try self.checkHost(connection, generation: scope, expected: admission.expectedHost)
-            guard !data.isEmpty, data.count <= 25 * 1024 * 1024 else { throw NativeFailure.message("附件须为非空文件，且不超过 25 MiB") }
-            let digest = await Task.detached(priority: .userInitiated) { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }.value
-            try Task.checkCancellation()
-            try self.checkHost(connection, generation: scope, expected: admission.expectedHost)
-            let identifier = UUID().uuidString.lowercased()
-            var request = try self.makeRequest("/api/fs/prompt-attachments/\(identifier)?storage=temporary", connection: connection, method: "PUT")
-            request.httpBody = data
-            request.timeoutInterval = 120
-            request.setValue(mime, forHTTPHeaderField: "Content-Type")
-            request.setValue(String(data.count), forHTTPHeaderField: "X-Yuri-Content-Length")
-            request.setValue(digest, forHTTPHeaderField: "X-Yuri-Sha256")
-            request.setValue(mime, forHTTPHeaderField: "X-Yuri-Mime")
-            let componentCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
-            request.setValue(name.addingPercentEncoding(withAllowedCharacters: componentCharacters), forHTTPHeaderField: "X-Yuri-Filename")
-            let (status, body) = try await self.scopedJSON(request, connection: connection, scope: scope, expectedHost: admission.expectedHost)
-            try Task.checkCancellation()
-            try self.checkHost(connection, generation: scope, expected: admission.expectedHost)
-            guard status == 200, let result = body as? [String: Any], result["success"] as? Bool == true,
-                  let hostPath = result["path"] as? String,
-                  result["sha256"] as? String == digest, result["size"] as? Int == data.count else { throw NativeFailure.message("附件上传失败 (\(status))，请重新选择文件重试") }
-            let localPath: String
-            if hostPath.hasPrefix("/") { localPath = hostPath }
-            else if hostPath.range(of: "^[A-Za-z]:[/\\\\]", options: .regularExpression) != nil { localPath = "/" + hostPath.replacingOccurrences(of: "\\", with: "/") }
-            else { throw NativeFailure.message("Host 返回了无效的附件绝对路径") }
-            return ["uri": URL(fileURLWithPath: localPath).absoluteString, "name": name, "mime": mime]
-        }
+        let target = try remoteTarget.map(RemoteTarget.init)
+        guard !data.isEmpty, data.count <= 25 * 1024 * 1024 else { throw NativeFailure.message("附件须为非空文件，且不超过 25 MiB") }
+        let digest = await Task.detached(priority: .userInitiated) { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }.value
+        try Task.checkCancellation()
+        try checkHost(connection, generation: scope, expected: admission.expectedHost)
+        let identifier = UUID().uuidString.lowercased()
+        let path = "/api/fs/prompt-attachments/\(identifier)?storage=temporary"
+        var request: URLRequest
+        if let target {
+            request = try remoteWire(target, path: path, method: "PUT", connection: connection)
+            let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection, method: "GET"), connection: connection, scope: scope, expectedHost: admission.expectedHost)
+            guard status == 200 else { throw NativeFailure.message("remote_unavailable") }
+            try target.confirm(catalog)
+        } else { request = try makeRequest(path, connection: connection, method: "PUT") }
+        request.httpBody = data
+        request.timeoutInterval = 120
+        request.setValue(mime, forHTTPHeaderField: "Content-Type")
+        request.setValue(String(data.count), forHTTPHeaderField: "X-Yuri-Content-Length")
+        request.setValue(digest, forHTTPHeaderField: "X-Yuri-Sha256")
+        request.setValue(mime, forHTTPHeaderField: "X-Yuri-Mime")
+        let componentCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+        request.setValue(name.addingPercentEncoding(withAllowedCharacters: componentCharacters), forHTTPHeaderField: "X-Yuri-Filename")
+        let (status, body) = try await scopedJSON(request, connection: connection, scope: scope, expectedHost: admission.expectedHost)
+        try Task.checkCancellation()
+        try checkHost(connection, generation: scope, expected: admission.expectedHost)
+        guard status == 200, let result = body as? [String: Any], result["success"] as? Bool == true,
+              let hostPath = result["path"] as? String,
+              result["sha256"] as? String == digest, result["size"] as? Int == data.count else { throw NativeFailure.message("附件上传失败 (\(status))，请重新选择文件重试") }
+        let localPath: String
+        if hostPath.hasPrefix("/") { localPath = hostPath }
+        else if hostPath.range(of: "^[A-Za-z]:[/\\\\]", options: .regularExpression) != nil { localPath = "/" + hostPath.replacingOccurrences(of: "\\", with: "/") }
+        else { throw NativeFailure.message("Host 返回了无效的附件绝对路径") }
+        return ["uri": URL(fileURLWithPath: localPath).absoluteString, "name": name, "mime": mime]
     }
     private static let deviceDedupeDefaultsKey = "com.yee94.yuri.nsh.deviceDedupeId"
     private static func mobileDedupeKey() -> String {
@@ -1630,12 +1723,16 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         try checkCurrent()
         if status == 401 || status == 403 { throw NativeFailure.message("auth_required") }
         guard status == 200 else { throw NativeFailure.message("host_unavailable") }
+        let invalidated = editingID == nil || store.selected?.id == editingID
+        if invalidated, store.selected != nil {
+            try await retirePushSelection()
+            try checkCurrent()
+        }
         // Persist only after validation succeeds; failed writes preserve the selected connection.
         if let editingID, let editingVersion {
             let requestedLabel = (args["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             try store.replace(id: editingID, version: editingVersion, url: url, token: token, label: requestedLabel.isEmpty ? label : requestedLabel, relay: relay)
         } else { try store.save(url: url, token: token, label: label, relay: relay) }
-        let invalidated = editingID == nil || store.selected?.id == editingID
         if invalidated { stop() }
         await retryAuthorizationRetirements()
         var value = snapshot

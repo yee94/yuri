@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { access, cp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
@@ -14,7 +14,7 @@ const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const workspaceRoot = path.resolve(packageRoot, '../..');
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  console.log('node packages/nsh/scripts/build-ios.mjs [--device | --dev]\n--dev: simulator-only hot-reload build (NativeShellDev framework, no bundled JS); connects to YURI_NSH_DEV_SERVER at launch, see scripts/dev-ios.mjs\nNSH_BIN: executable (default: PATH nsh)\nNSH_DIST: NSH distribution root containing embed/ios\nNSH_SIGN_IDENTITY + NSH_PROVISIONING_PROFILE: optional device development signing');
+  console.log('node packages/nsh/scripts/build-ios.mjs [--device | --dev]\n--dev: simulator-only hot-reload build (NativeShellDev framework, no bundled JS); connects to YURI_NSH_DEV_SERVER at launch, see scripts/dev-ios.mjs\nNSH_BIN: executable (default: PATH nsh)\nNSH_DIST: NSH distribution root containing embed/ios\nNSH_IOS_BUILD_OUTPUT: override the build output directory\nNSH_SIGN_IDENTITY + NSH_PROVISIONING_PROFILE: optional device development signing\nNSH_WIDGET_PROVISIONING_PROFILE: signed Live Activity extension profile');
   process.exit(0);
 }
 if (args.some(arg => arg !== '--device' && arg !== '--dev')) throw new Error('Only --device and --dev are supported; see --help');
@@ -37,14 +37,13 @@ if (Number(sdkVersion.split('.')[0]) < 26) throw new Error(`iOS 26+ SDK required
 // The Dev framework adds NshAppView.connectDevServer; production keeps the release framework.
 const frameworkDir = path.join(dist, `embed/ios/${dev ? 'NativeShellDev' : 'NativeShell'}.xcframework`, device ? 'ios-arm64' : 'ios-arm64-simulator');
 await access(path.join(frameworkDir, 'NativeShell.framework/NativeShell'));
-const output = path.join(packageRoot, '.nsh/out');
+const output = process.env.NSH_IOS_BUILD_OUTPUT ? path.resolve(process.env.NSH_IOS_BUILD_OUTPUT) : path.join(packageRoot, '.nsh/out');
 const app = path.join(output, dev ? 'YuriNative-Dev.app' : 'YuriNative.app');
-const staging = path.join(output, `YuriNative-${device ? 'device' : dev ? 'dev' : 'simulator'}.staging.app`);
-const bundle = path.join(packageRoot, '.nsh/bundle');
+const staging = path.join(output, `YuriNative-${device ? 'device' : dev ? 'dev' : 'simulator'}-${randomUUID()}.staging.app`);
+const bundle = path.join(staging, 'nsh');
 await mkdir(output, { recursive: true });
-// Remove only this script's staging app. A failed build preserves the last successful app.
-await rm(staging, { recursive: true, force: true });
 await mkdir(staging, { recursive: true });
+process.once('exit', () => rmSync(staging, { recursive: true, force: true }));
 const localBrand = path.join(packageRoot, 'assets/brand');
 await mkdir(localBrand, { recursive: true });
 for (const name of ['yuri-b-mark-black.svg', 'yuri-b-mark-white.svg', 'yuri-wordmark-black.svg', 'yuri-wordmark-white.svg']) {
@@ -64,7 +63,6 @@ if (!dev) {
   } finally {
     await rm(sourceStage.root, { recursive: true, force: true });
   }
-  await cp(bundle, path.join(staging, 'nsh'), { recursive: true });
   await writeShellOtaConfig(release, dist, 'ios', staging);
 }
 await stageTerminalOfflineResources(staging, workspaceRoot);
@@ -89,6 +87,26 @@ run('xcrun', ['actool', brandCatalog, '--compile', staging, '--platform', sdkNam
 run('xcrun', ['ibtool', '--compile', path.join(staging, 'LaunchScreen.storyboardc'), path.join(packageRoot, 'ios/LaunchScreen.storyboard'), '--minimum-deployment-target', '15.0', '--target-device', 'iphone', '--target-device', 'ipad', '--module', 'YuriNative', '--errors', '--warnings', '--notices']);
 const sources = (await readdir(path.join(packageRoot, 'ios'))).filter(name => name.endsWith('.swift')).sort().map(name => path.join(packageRoot, 'ios', name));
 sources.push(path.join(workspaceRoot, 'packages/mobile/ios/App/App/YuriViewExportRenderer.swift'));
+const sharedIOS = path.join(workspaceRoot, 'packages/mobile/ios/App');
+const activityAttributes = path.join(sharedIOS, 'YuriWidget/YuriActivityAttributes.swift');
+sources.push(activityAttributes, path.join(sharedIOS, 'App/YuriLiveActivityManager.swift'));
+const widgetBundleID = 'com.yee94.yuri.nsh.LiveActivity';
+const widget = path.join(staging, 'PlugIns', 'YuriLiveActivity.appex');
+await mkdir(widget, { recursive: true });
+run('xcrun', ['--sdk', sdkName, 'swiftc', '-parse-as-library', '-application-extension', '-O', '-sdk', sdk,
+  '-target', `arm64-apple-ios17.0${device ? '' : '-simulator'}`, '-module-name', 'YuriLiveActivityWidget', '-D', 'YURI_NSH_ACTIVITY_WIDGET',
+  '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
+  activityAttributes, path.join(sharedIOS, 'YuriWidget/YuriLiveActivity.swift'), path.join(packageRoot, 'ios/LiveActivityWidget/Widget.swift'),
+  '-o', path.join(widget, 'YuriLiveActivity')]);
+const widgetInfo = path.join(widget, 'Info.plist');
+await writeFile(widgetInfo, JSON.stringify({
+  CFBundleDevelopmentRegion: 'en', CFBundleDisplayName: 'Yuri Live Activity', CFBundleExecutable: 'YuriLiveActivity', CFBundleIdentifier: widgetBundleID,
+  CFBundleInfoDictionaryVersion: '6.0', CFBundleName: 'YuriLiveActivity', CFBundlePackageType: 'XPC!',
+  CFBundleShortVersionString: release.version.split('-')[0], CFBundleVersion: String(release.build),
+  CFBundleSupportedPlatforms: [device ? 'iPhoneOS' : 'iPhoneSimulator'], MinimumOSVersion: '17.0', UIDeviceFamily: [1, 2],
+  NSExtension: { NSExtensionPointIdentifier: 'com.apple.widgetkit-extension' },
+}));
+run('plutil', ['-convert', 'xml1', widgetInfo]);
 const simulatorEntitlements = path.join(output, 'simulator-entitlements.plist');
 if (!device) {
   await writeFile(simulatorEntitlements, JSON.stringify({ 'application-identifier': 'com.yee94.yuri.nsh', 'keychain-access-groups': ['com.yee94.yuri.nsh'], 'get-task-allow': true }));
@@ -98,7 +116,18 @@ if (!device) {
 // Putting iOS application entitlements in the macOS ad hoc signature prevents launch.
 const simulatorLinkFlags = device ? [] : ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__entitlements', '-Xlinker', simulatorEntitlements];
 const frameworks = ['UIKit', 'UserNotifications', 'Foundation', 'Security', 'AuthenticationServices', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];
-run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', ...(dev ? ['-D', 'YURI_NSH_DEV'] : []), ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...sources, '-o', path.join(staging, 'YuriNative')]);
+const swiftStage = path.join(output, `swift-source-${randomUUID()}`);
+await mkdir(swiftStage);
+try {
+  const swiftSources = await Promise.all(sources.map(async source => {
+    const destination = path.join(swiftStage, path.basename(source));
+    await cp(source, destination);
+    return destination;
+  }));
+  run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', ...(dev ? ['-D', 'YURI_NSH_DEV'] : []), ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...swiftSources, '-o', path.join(staging, 'YuriNative')]);
+} finally {
+  await rm(swiftStage, { recursive: true, force: true });
+}
 const photoUsage = JSON.parse(await readFile(path.join(packageRoot, 'ios/PhotoLibraryUsage.json'), 'utf8'));
 const photoLocales = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];
 if (Object.keys(photoUsage).length !== photoLocales.length || photoLocales.some(locale => typeof photoUsage[locale] !== 'string' || !photoUsage[locale].trim())) throw new Error('Missing localized photo library usage description');
@@ -121,7 +150,9 @@ const plist = {
   NSLocalNetworkUsageDescription: '连接你选择的局域网 Yuri Host。',
   NSPhotoLibraryAddUsageDescription: photoUsage.en,
   NSAppTransportSecurity: { NSAllowsArbitraryLoads: true },
-  CFBundleURLTypes: [{ CFBundleURLName: 'com.yee94.yuri.nsh.pairing', CFBundleURLSchemes: ['yuri'] }],
+  NSSupportsLiveActivities: !device || !process.env.NSH_SIGN_IDENTITY || Boolean(process.env.NSH_WIDGET_PROVISIONING_PROFILE),
+  CFBundleURLTypes: [{ CFBundleURLName: 'com.yee94.yuri.nsh.pairing', CFBundleURLSchemes: ['yuri'] },
+    { CFBundleURLName: widgetBundleID, CFBundleURLSchemes: ['yuri-nsh'] }],
 };
 const info = path.join(staging, 'Info.plist');
 const compiledIconInfo = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', iconInfo], true));
@@ -165,13 +196,44 @@ if (device && identity) {
     'keychain-access-groups': [expectedID],
   };
   if (store) signingEntitlements['beta-reports-active'] = true;
+  const pushEnvironment = entitlements['aps-environment'];
+  if (appID === expectedID && pushEnvironment === (store ? 'production' : 'development')) {
+    signingEntitlements['aps-environment'] = pushEnvironment;
+    plist.YuriAPNSEnvironment = pushEnvironment;
+  }
+  if (store && !plist.YuriAPNSEnvironment) throw new Error('App Store signing requires a profile with production APS for the exact app ID');
   if (requestedWebcredentials.length) {
     const domains = requestedWebcredentials.map(domain => `webcredentials:${domain}`);
     const permitted = entitlements['com.apple.developer.associated-domains'];
     if (!Array.isArray(permitted) || domains.some(domain => !permitted.includes('*') && !permitted.includes(domain))) throw new Error('Provisioning profile does not authorize the requested webcredentials domains');
     signingEntitlements['com.apple.developer.associated-domains'] = domains;
-    await writeFile(info, JSON.stringify({ ...plist, ...compiledIconInfo, YuriWebcredentialsDomains: domains }));
-    run('plutil', ['-convert', 'xml1', info]);
+    plist.YuriWebcredentialsDomains = domains;
+  }
+  await writeFile(info, JSON.stringify({ ...plist, ...compiledIconInfo }));
+  run('plutil', ['-convert', 'xml1', info]);
+  if (process.env.NSH_WIDGET_PROVISIONING_PROFILE) {
+    const widgetProfile = path.resolve(process.env.NSH_WIDGET_PROVISIONING_PROFILE);
+    const decodedWidget = path.join(output, 'widget-profile.plist');
+    await writeFile(decodedWidget, run('security', ['cms', '-D', '-i', widgetProfile], true));
+    const permitted = JSON.parse(run('plutil', ['-extract', 'Entitlements', 'json', '-o', '-', decodedWidget], true));
+    const widgetAppID = `${prefixes[0]}.${widgetBundleID}`;
+    const expiration = Date.parse(run('plutil', ['-extract', 'ExpirationDate', 'raw', '-o', '-', decodedWidget], true));
+    if (permitted['application-identifier'] !== widgetAppID || permitted['get-task-allow'] !== !store ||
+        permitted['com.apple.developer.team-identifier'] !== signingEntitlements['com.apple.developer.team-identifier'] ||
+        !Number.isFinite(expiration) || expiration <= Date.now()) throw new Error('Widget profile must match the app team, extension identifier and signing mode');
+    const widgetEntitlements = path.join(output, 'widget-entitlements.plist');
+    await writeFile(widgetEntitlements, JSON.stringify({
+      'application-identifier': widgetAppID,
+      'com.apple.developer.team-identifier': permitted['com.apple.developer.team-identifier'],
+      'get-task-allow': !store,
+    }));
+    run('plutil', ['-convert', 'xml1', widgetEntitlements]);
+    await cp(widgetProfile, path.join(widget, 'embedded.mobileprovision'));
+    run('codesign', ['--force', '--sign', identity, '--entitlements', widgetEntitlements, '--timestamp=none', widget]);
+  } else if (store) {
+    throw new Error('App Store signing requires NSH_WIDGET_PROVISIONING_PROFILE for the Live Activity extension');
+  } else {
+    await rm(widget, { recursive: true });
   }
   const entitlementsPath = path.join(output, 'development-entitlements.plist');
   await writeFile(entitlementsPath, JSON.stringify(signingEntitlements));
@@ -179,6 +241,7 @@ if (device && identity) {
   await cp(profile, path.join(staging, 'embedded.mobileprovision'));
   run('codesign', ['--force', '--sign', identity, '--entitlements', entitlementsPath, '--timestamp=none', staging]);
 } else if (!device) {
+  run('codesign', ['--force', '--sign', '-', '--timestamp=none', widget]);
   run('codesign', ['--force', '--sign', '-', '--timestamp=none', staging]);
 }
 await rm(app, { recursive: true, force: true });

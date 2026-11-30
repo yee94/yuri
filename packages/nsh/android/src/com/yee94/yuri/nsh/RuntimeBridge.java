@@ -84,6 +84,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private QrScannerBridge qrScanner;
 
     private int generation;
+    private int voiceSettingsGeneration;
+    private CompletableFuture<HostLease.JsonResponse> voiceSettingsFlight;
     private int connectionAttempt;
     private NshView view;
     private Runnable onInvalidate;
@@ -308,6 +310,12 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     @Override
     public Map<String, Object> uploadPlain(HostLease.Scope expected, byte[] data, String name, String mime)
             throws Exception {
+        return uploadPlain(expected, data, name, mime, null);
+    }
+
+    @Override
+    public Map<String, Object> uploadPlain(HostLease.Scope expected, byte[] data, String name, String mime, Object remoteTarget)
+            throws Exception {
         HostAdmission admission = admitAttachments(expected, true);
         ConnectionEditorConnection connection = admission.connection;
         if (data == null || data.length == 0 || data.length > ATTACHMENT_LIMIT) {
@@ -319,8 +327,17 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
         String digest = AttachmentUploadPolicy.sha256(data);
         String identifier = UUID.randomUUID().toString().toLowerCase(Locale.ROOT);
-        Request request = makeRequest("/api/fs/prompt-attachments/" + identifier + "?storage=temporary",
-            connection, "PUT", null, false);
+        String path = "/api/fs/prompt-attachments/" + identifier + "?storage=temporary";
+        Request request;
+        if (remoteTarget == null) {
+            request = makeRequest(path, connection, "PUT", null, false);
+        } else {
+            RemoteTarget target = new RemoteTarget(remoteTarget);
+            request = remoteWire(target, path, "PUT", connection, null);
+            HostLease.JsonResponse catalog = executeScopedJSON(makeRequest("/api/hosts", connection, "GET", null, false), admission);
+            if (catalog.status != 200) throw new RuntimeBridgeFailure("remote_unavailable");
+            target.confirm(catalog.body);
+        }
         request.body = data;
         request.timeoutMs = 120000;
         request.headers.put("Content-Type", mime);
@@ -717,7 +734,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             Object payload = body == null ? null : new LinkedHashMap<String, Object>(body);
             Request request = makeRequest(path, connection, verb, payload, false);
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
-            HostLease.JsonResponse response = executeJSON(request, connection, null);
+            HostLease.JsonResponse response = "/api/voice/settings".equals(path) && "GET".equals(verb) && body == null
+                ? readVoiceSettings(request, connection, leaseGeneration) : executeJSON(request, connection, null);
             if (!alive()) throw RuntimeHostScopeFailure.stale();
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
             return response;
@@ -1142,12 +1160,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 throw new RuntimeBridgeFailure("invalid_remote_request");
             }
             RemoteTarget target = new RemoteTarget(args.get("remoteTarget"));
-            if (admission.connection.token == null || admission.connection.token.isEmpty()) {
-                throw new RuntimeBridgeFailure("remote_authorization_required");
-            }
-            Request wire = makeRequest(target.route(path, method), admission.connection, method, args.get("body"), false);
-            wire.headers.put("x-yuri-target-instance", target.instanceId);
-            if (target.scopeGeneration != null) wire.headers.put("x-yuri-target-scope-generation", target.scopeGeneration);
+            Request wire = remoteWire(target, path, method, admission.connection, args.get("body"));
             Request discovery = makeRequest("/api/hosts", admission.connection, "GET", null, false);
             HostLease.JsonResponse catalog = executeScopedJSON(discovery, admission);
             if (catalog.status != 200) return jsonReply(catalog);
@@ -1173,15 +1186,60 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             return value;
         }
         Request request = makeRequest(path, admission.connection, method, args.get("body"), false);
-        return jsonReply(executeScopedJSON(request, admission));
+        boolean writesVoiceSettings = "PUT".equals(method) && Set.of("/api/voice/settings", "/api/voice/volcengine").contains(path);
+        if (writesVoiceSettings) invalidateVoiceSettingsRead();
+        try {
+            return jsonReply(executeScopedJSON(request, admission));
+        } finally {
+            if (writesVoiceSettings) invalidateVoiceSettingsRead();
+        }
     }
 
     private HostLease.JsonResponse executeScopedJSON(Request request, HostAdmission admission) throws Exception {
         checkHost(admission.connection, admission.generation, admission.expectedHost);
         try {
+            if ("/api/voice/settings".equals(route(request)) && "GET".equals(request.method) && request.body == null) {
+                return readVoiceSettings(request, admission.connection, admission.generation);
+            }
             return executeJSON(request, admission.connection, null);
         } finally {
             checkHost(admission.connection, admission.generation, admission.expectedHost);
+        }
+    }
+
+    private void invalidateVoiceSettingsRead() {
+        synchronized (stateLock) { voiceSettingsFlight = null; }
+    }
+
+    private HostLease.JsonResponse readVoiceSettings(Request request, ConnectionEditorConnection connection, int scope) throws Exception {
+        CompletableFuture<HostLease.JsonResponse> flight;
+        boolean startsRead;
+        synchronized (stateLock) {
+            if (generation != scope) throw RuntimeHostScopeFailure.stale();
+            startsRead = voiceSettingsFlight == null || voiceSettingsGeneration != scope;
+            if (startsRead) {
+                voiceSettingsGeneration = scope;
+                voiceSettingsFlight = new CompletableFuture<>();
+            }
+            flight = voiceSettingsFlight;
+        }
+        if (startsRead) {
+            try {
+                HostLease.JsonResponse response = executeJSON(request, connection, null);
+                flight.complete(response);
+                return response;
+            } catch (Throwable failure) {
+                flight.completeExceptionally(failure);
+                throw failure;
+            } finally {
+                synchronized (stateLock) { if (voiceSettingsFlight == flight) voiceSettingsFlight = null; }
+            }
+        }
+        try {
+            return flight.get();
+        } catch (java.util.concurrent.ExecutionException failure) {
+            if (failure.getCause() instanceof Exception) throw (Exception) failure.getCause();
+            throw failure;
         }
     }
 
@@ -1190,6 +1248,15 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         value.put("status", response.status);
         value.put("body", response.body);
         return value;
+    }
+
+    private Request remoteWire(RemoteTarget target, String path, String method, ConnectionEditorConnection connection, Object body)
+            throws Exception {
+        if (connection.token == null || connection.token.isEmpty()) throw new RuntimeBridgeFailure("remote_authorization_required");
+        Request wire = makeRequest(target.route(path, method), connection, method, body, false);
+        wire.headers.put("x-yuri-target-instance", target.instanceId);
+        if (target.scopeGeneration != null) wire.headers.put("x-yuri-target-scope-generation", target.scopeGeneration);
+        return wire;
     }
 
     private static final class RemoteTarget {

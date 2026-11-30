@@ -153,14 +153,16 @@ Projects 的 Apps 库存和完整目录在独立 WK 中离屏读取。库存只�
 ## Attachments
 
 `runtime.pickAttachment({kind: 'images' | 'files'})` uses PHPicker or the document
-picker. Cancellation returns `null`. A regular session can select up to ten photos in one operation, uploaded sequentially in selection order. Single selections return `{uri, name, mime}`. Multiple selections return an array, or `{attachments, incomplete: true}` when some uploads succeed and some fail.
-File bytes never cross the TSX boundary. Swift reads regular files with no-follow
-semantics, rejects directories/symlinks/empty files, limits reads to 25 MiB, hashes
-the data with SHA-256, and sends a raw PUT to
+picker. Cancellation returns `null`. A regular session can select up to ten photos in order. Selections return opaque `local-attachment:` draft references backed by protected app-private files. `runtime.previewStagedAttachment` decodes a bounded local thumbnail. Multiple selections return an array, or `{attachments, incomplete: true}` after a partial local import.
+Original bytes stay native. Swift reads regular files with no-follow semantics,
+rejects directories/symlinks/empty files and limits reads to 25 MiB. On submission,
+`runtime.uploadStagedAttachment` hashes the data with SHA-256 and sends a raw PUT to
 `/api/fs/prompt-attachments/:attachmentID?storage=temporary` with the four
 `X-Yuri-*` metadata headers. Filename headers use `encodeURIComponent`-equivalent
 encoding. Returned digest and length must match before the Host path becomes an
-encoded `file://` URI. A connection switch invalidates the captured upload scope.
+encoded `file://` URI. Remote sessions use the same verified Hub target as the prompt.
+A connection switch invalidates the captured upload scope. `runtime.discardStagedAttachment`
+removes a local file after the draft commits its removal.
 
 Passing `assistantID`, `requestId`, `expectedHost` and the captured contact/draft context selects the contact receipt
 protocol frozen in the Host assistants documentation. Before presentation,

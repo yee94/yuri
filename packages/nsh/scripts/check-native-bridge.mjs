@@ -16,7 +16,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'yuri-nsh-bridge-'));
 const credential = `yuri_client_${randomUUID()}`;
 let passwordIssued = false;
-let attachmentVerified = false;
+let directAttachments = 0;
+let remoteAttachments = 0;
 let redemptions = 0;
 let networkRequests = 0;
 let trustedOriginReads = 0;
@@ -36,15 +37,22 @@ const server = createServer(async (req, res) => {
     if (args.password === 'slow-fixture') return setTimeout(() => json({ clientToken: credential }), 300);
     return json({ clientToken: credential });
   }
-  if (url.pathname.startsWith('/api/fs/prompt-attachments/')) {
+  const directAttachment = url.pathname.startsWith('/api/fs/prompt-attachments/');
+  const remoteAttachment = url.pathname.startsWith('/api/hosts/fixture-host/api/fs/prompt-attachments/');
+  if (directAttachment || remoteAttachment) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
     const digest = createHash('sha256').update(body).digest('hex');
-    attachmentVerified = req.method === 'PUT' && url.searchParams.get('storage') === 'temporary'
+    const verified = req.method === 'PUT' && url.searchParams.get('storage') === 'temporary'
       && req.headers.authorization === `Bearer ${credential}` && req.headers['x-yuri-sha256'] === digest
       && Number(req.headers['x-yuri-content-length']) === body.length && req.headers['x-yuri-mime'] === 'text/plain'
-      && decodeURIComponent(req.headers['x-yuri-filename']) === '附件 #.txt';
+      && decodeURIComponent(req.headers['x-yuri-filename']) === '附件 #.txt'
+      && req.headers['x-yuri-target-instance'] === (remoteAttachment ? 'fixture-instance' : undefined)
+      && req.headers['x-yuri-target-scope-generation'] === (remoteAttachment ? 'fixture-scope' : undefined);
+    if (!verified) return json({ error: 'invalid_attachment_wire' }, 409);
+    if (remoteAttachment) remoteAttachments++;
+    else directAttachments++;
     return json({ success: true, path: '/fixture/附件 #.txt', sha256: digest, size: body.length, mime: 'text/plain' });
   }
   if (url.pathname === '/api/config/settings') {
@@ -351,11 +359,14 @@ final class ProbeProtocol: URLProtocol {
         let authorized = try await call("runtime.request", ["path": "/api/config/settings"]) as? [String: Any]
         try require((authorized?["body"] as? [String: Any])?["authorized"] as? Bool == true, "missing bearer")
         func verifyRemote(_ label: String) async throws {
-            let scope = try RuntimeHostScope(bridge.snapshot["runtimeScope"]).publicValue
+            let lease = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
+            let scope = lease.publicValue
             let target = ["hubId": "fixture-hub", "hostId": "fixture-host", "instanceId": "fixture-instance", "scopeGeneration": "fixture-scope"]
             let args: [String: Any] = ["expectedHost": scope, "remoteTarget": target, "path": "/api/session?directory=%2Fremote", "method": "POST", "body": ["title": "remote"]]
             let response = try await call("runtime.remoteRequest", args) as? [String: Any]
             try require(response?["status"] as? Int == 200 && (response?["body"] as? [String: Bool])?["verified"] == true, "Remote wire mismatch: \\(label)")
+            let upload = try await bridge.uploadStagedAttachment(lease, target, Data("remote attachment".utf8), "附件 #.txt", "text/plain")
+            try require((upload["uri"] as? String)?.removingPercentEncoding == "file:///fixture/附件 #.txt", "Remote upload did not return its Host URI")
             for field in ["hubId", "instanceId", "scopeGeneration"] {
                 var changed = target
                 changed[field] = "old"
@@ -382,8 +393,8 @@ final class ProbeProtocol: URLProtocol {
         try await verifyRemote("direct")
         let file = try await call("runtime.request", ["path": "/api/fs/read?path=fixture"]) as? [String: Any]
         try require(file?["body"] as? String == "native fixture 文本", "file response was not text")
-        let upload = try bridge.attachmentUploader()
-        let attachment = try await upload(Data("attachment fixture".utf8), "附件 #.txt", "text/plain")
+        let uploadScope = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
+        let attachment = try await bridge.uploadStagedAttachment(uploadScope, nil, Data("attachment fixture".utf8), "附件 #.txt", "text/plain")
         try require((attachment["uri"] as? String)?.removingPercentEncoding == "file:///fixture/附件 #.txt", "invalid Host file URI")
         func verifyResources(_ label: String) async throws {
             let transport = try bridge.resourceTransport()
@@ -414,7 +425,7 @@ final class ProbeProtocol: URLProtocol {
         try await Task.sleep(nanoseconds: 30_000_000)
         _ = try await call("connection.select", ["id": savedID])
         do { _ = try await stale.value; throw NativeFailure.message("Stale request was accepted") } catch is CancellationError {}
-        do { _ = try await upload(Data("stale".utf8), "stale.txt", "text/plain"); throw NativeFailure.message("Stale upload was accepted") } catch is CancellationError {}
+        do { _ = try await bridge.uploadStagedAttachment(uploadScope, nil, Data("stale".utf8), "stale.txt", "text/plain"); throw NativeFailure.message("Stale upload was accepted") } catch RuntimeHostScopeFailure.stale {}
         let pendingConnect = Task { try await call("connection.connect", ["url": origin, "password": "slow-fixture"]) }
         try await Task.sleep(nanoseconds: 30_000_000)
         _ = try await call("connection.select", ["id": savedID])
@@ -439,8 +450,8 @@ final class ProbeProtocol: URLProtocol {
         let relayFile = try await call("runtime.request", ["path": "/api/fs/read?path=fixture"]) as? [String: Any]
         try require(relayFile?["body"] as? String == "native fixture 文本", "relay file text failed")
         try await verifyRemote("relay")
-        let relayUpload = try bridge.attachmentUploader()
-        _ = try await relayUpload(Data("relay attachment".utf8), "附件 #.txt", "text/plain")
+        let relayUploadScope = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
+        _ = try await bridge.uploadStagedAttachment(relayUploadScope, nil, Data("relay attachment".utf8), "附件 #.txt", "text/plain")
         try await verifyResources("relay")
         app.events.removeAll()
         let relayStreamScope = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
@@ -497,7 +508,7 @@ final class ProbeProtocol: URLProtocol {
   await run('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary, path.join(root, 'ios/PasskeyPolicy.swift'), path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/AttachmentUploadPolicy.swift'), path.join(root, 'ios/AttachmentReceiptJournal.swift'), path.join(root, 'ios/VoiceRecognitionCore.swift'), path.join(root, 'ios/VoiceRecognitionRuntime.swift'), path.join(root, 'ios/VolcengineTTS.swift'), path.join(root, 'ios/RuntimeBridge.swift'), path.join(root, 'ios/SessionMessageStream.swift'), path.join(root, 'ios/SessionMessageStreamDirect.swift'), path.join(root, 'ios/connection-editor.swift'), path.join(root, 'ios/ResourceWebPreviewBridge.swift'), path.join(root, 'ios/GuiPluginPreviewBridge.swift'), path.join(root, 'ios/GuiPluginDeviceBridge.swift'), path.join(root, 'ios/GuiPluginResourceResolver.swift'), path.join(root, 'ios/GuiPluginRuntime.swift'), path.join(root, 'ios/GuiNetworkWire.swift'), path.join(root, 'ios/GuiNetworkGateway.swift'), path.join(root, 'ios/GuiNetworkLease.swift'), path.join(root, 'ios/RelayTunnel.swift'), path.join(root, 'ios/TerminalBridge.swift'), path.join(root, 'ios/TerminalTransport.swift'), path.join(temporary, 'StoreFixture.swift'), path.join(temporary, 'Check.swift'), '-o', path.join(temporary, 'check')]);
   await run(path.join(temporary, 'check'), [`http://127.0.0.1:${server.address().port}`, relayLink]);
   if (!passwordIssued) throw new Error('Password endpoint did not receive required client-token issuance fields');
-  if (!attachmentVerified) throw new Error('Attachment upload did not satisfy size/digest/MIME/name/bearer contract');
+  if (directAttachments !== 2 || remoteAttachments !== 2) throw new Error('Attachment upload did not satisfy direct/Relay target and integrity contracts');
   if (redemptions !== 1) throw new Error(`Pairing must redeem once; observed ${redemptions}`);
 } finally {
   wire.stop(true);
