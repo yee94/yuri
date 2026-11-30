@@ -449,10 +449,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const iconAction = 'size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
   const readAloud = () => <If when={!!speech && canReadAloud()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} file current={canReadAloud} /> : null}</If>;
   const closePreviewSheet = () => sheetClose ? <Button testID="session-resource-close" class={iconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={sheetClose}><Icon name="close" size={20} color={browserIconColor()} /></Button> : null;
-  const previewHeader = (controls: JSX.Element) => hasUIKitNavigation() && fs() && props.onClose
-    ? <SubviewNavigation barOnly title={name()} backID="session-resource-back" onBack={() => { void back(); }}
-      actions={<View class="flex-row">{controls}{closePreviewSheet()}</View>} />
-    : <View class="min-h-14 px-3 flex-row items-center border-b border-border/50">
+  const previewHeader = (controls: JSX.Element) => <View class="min-h-14 px-3 flex-row items-center border-b border-border/50">
     {props.onClose ? <Button testID="session-resource-back" class={iconAction} accessibilityLabel={t(fs() ? 'header.actions.backAria' : 'mobile.surface.closeAria')} onPress={() => { void back(); }}><Icon name={fs() ? 'arrow-left' : 'close'} size={20} color={browserIconColor()} /></Button> : null}
     <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
     {controls}
