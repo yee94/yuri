@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import zlib
 
 enum VoiceRecognitionFailure: String, Error { case invalid, unavailable, permissionDenied, audio, limit, transport, settingsChanged }
 
@@ -33,8 +34,8 @@ enum VoiceRecognitionMessage { case text(String), closed }
     let send: (String) async throws -> Void
     let close: () -> Void
 }
-/// RuntimeBridge supplies captured, authenticated same-Host operations only. No endpoint,
-/// provider key, audio or session ticket crosses the JavaScript boundary.
+/// RuntimeBridge supplies captured Host operations and opens the ticket-bound provider socket.
+/// No provider key, audio or session ticket crosses the JavaScript boundary.
 @MainActor struct VoiceRecognitionTransport {
     let settings: () async throws -> VoiceRecognitionResponse
     /// Exact POST /api/stt/transcribe, audio/wav, no configuration headers.
@@ -42,6 +43,167 @@ enum VoiceRecognitionMessage { case text(String), closed }
     /// Exact /api/dictation/ws via existing native direct / authorized E2EE Relay.
     let open: () async throws -> VoiceRecognitionSocket
     let isCurrent: () -> Bool
+    var openVolcengine: (() async throws -> (VolcengineASRTicket, VolcengineSpeechSocket)?)? = nil
+}
+
+struct VolcengineSpeechTicket {
+    static let path = "/api/voice/session"
+    let url: URL
+    let resource: String
+
+    static func body(_ response: VoiceRecognitionResponse) throws -> [String: Any]? {
+        if response.status == 404 { return nil }
+        guard (200..<300).contains(response.status), response.data.count <= 65536 else { throw VoiceRecognitionFailure.transport }
+        if response.mime.lowercased().contains("text/html") { return nil }
+        guard response.mime.lowercased().hasPrefix("application/json"),
+              let body = try JSONSerialization.jsonObject(with: response.data) as? [String: Any] else { throw VoiceRecognitionFailure.transport }
+        return body["transport"] as? String == "host" ? nil : body
+    }
+
+    init(_ body: [String: Any], path: String, now: Double = Date().timeIntervalSince1970 * 1000) throws {
+        guard body["transport"] as? String == "volcengine-direct",
+              let token = body["token"] as? String, token.utf8.count <= 16384, token.range(of: #"\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z"#, options: .regularExpression) != nil,
+              let app = body["appId"] as? String, app.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil,
+              let resource = body["resourceId"] as? String, resource.range(of: #"\A[A-Za-z0-9._-]{1,128}\z"#, options: .regularExpression) != nil,
+              let expiration = Self.number(body["expiresAt"], range: now...(now + 360000)), expiration > now + 5000 else { throw VoiceRecognitionFailure.transport }
+        var parts = URLComponents()
+        parts.scheme = "wss"; parts.host = "openspeech.bytedance.com"; parts.path = path
+        parts.percentEncodedQuery = "api_app_key=\(app)&api_access_key=Jwt%3B%20\(token)&api_resource_id=\(resource)"
+        guard let url = parts.url else { throw VoiceRecognitionFailure.transport }
+        self.url = url; self.resource = resource
+    }
+
+    static func number(_ value: Any?, range: ClosedRange<Double>) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), range.contains(number.doubleValue) else { return nil }
+        return number.doubleValue
+    }
+}
+
+struct VolcengineASRTicket {
+    let speech: VolcengineSpeechTicket
+    let context: String
+
+    init(_ body: [String: Any]) throws {
+        speech = try VolcengineSpeechTicket(body, path: "/api/v3/sauc/bigmodel_async")
+        let context = body["asrContext"] as? String ?? ""
+        guard (body["asrContext"] == nil || body["asrContext"] is String), context.utf16.count <= 2000, !context.contains("\0") else { throw VoiceRecognitionFailure.transport }
+        self.context = context.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+@MainActor struct VolcengineSpeechSocket {
+    let receive: () async throws -> Data
+    let send: (Data) async throws -> Void
+    let close: () -> Void
+}
+
+@MainActor private protocol RecognitionStream: AnyObject {
+    func start() async throws
+    func append(_ data: Data) async throws
+    func finish() async throws -> String
+    func cancel()
+}
+
+enum VolcengineASRWire {
+    static let maximumFrame = 1024 * 1024
+
+    static func encode(_ payload: Data, audio: Bool = false, final: Bool = false) -> Data {
+        var frame = Data([0x11, (audio ? 0x20 : 0x10) | (final ? 2 : 0), audio ? 0 : 0x10, 0])
+        let size = UInt32(payload.count)
+        for shift in [24, 16, 8, 0] { frame.append(UInt8(truncatingIfNeeded: size >> shift)) }
+        frame.append(payload)
+        return frame
+    }
+
+    static func start(context: String) throws -> Data {
+        var request: [String: Any] = ["model_name": "bigmodel", "result_type": "full", "enable_itn": true, "enable_punc": true, "enable_nonstream": true, "show_utterances": true]
+        if !context.isEmpty {
+            let corpus = try JSONSerialization.data(withJSONObject: ["context_type": "dialog_ctx", "context_data": [["text": context]]])
+            request["corpus"] = ["context": String(decoding: corpus, as: UTF8.self)]
+        }
+        return encode(try JSONSerialization.data(withJSONObject: ["user": ["uid": "yuri"], "audio": ["format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1], "request": request]))
+    }
+
+    static func decode(_ frame: Data) throws -> (text: String?, final: Bool) {
+        let bytes = [UInt8](frame)
+        guard (8...maximumFrame).contains(bytes.count), bytes[0] >> 4 == 1, bytes[1] >> 4 == 9 else { throw VoiceRecognitionFailure.transport }
+        let flags = bytes[1] & 15
+        let offset = Int(bytes[0] & 15) * 4 + (flags & 1 == 0 ? 0 : 4) + (flags & 4 == 0 ? 0 : 4)
+        guard bytes[0] & 15 > 0, offset + 4 <= bytes.count else { throw VoiceRecognitionFailure.transport }
+        let count = bytes[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+        guard count == bytes.count - offset - 4 else { throw VoiceRecognitionFailure.transport }
+        var payload = Data(bytes[(offset + 4)...])
+        switch bytes[2] & 15 {
+        case 0: break
+        case 1: payload = try gunzip(payload)
+        default: throw VoiceRecognitionFailure.transport
+        }
+        guard let body = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else { throw VoiceRecognitionFailure.transport }
+        if let code = body["code"], !["0", "1000", "20000000"].contains(String(describing: code)) { throw VoiceRecognitionFailure.transport }
+        guard body["result"] == nil || body["result"] is [String: Any] else { throw VoiceRecognitionFailure.transport }
+        let text = (body["result"] as? [String: Any])?["text"]
+        guard text == nil || (text as? String)?.utf8.count ?? maximumFrame <= 65536 else { throw VoiceRecognitionFailure.transport }
+        return (text as? String, flags & 2 != 0)
+    }
+
+    static func gunzip(_ data: Data) throws -> Data {
+        var stream = z_stream()
+        guard inflateInit2_(&stream, 31, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw VoiceRecognitionFailure.transport }
+        defer { inflateEnd(&stream) }
+        var input = [UInt8](data), output = [UInt8](repeating: 0, count: maximumFrame)
+        let size = output.count
+        let status = input.withUnsafeMutableBufferPointer { source in
+            output.withUnsafeMutableBufferPointer { target in
+                stream.next_in = source.baseAddress; stream.avail_in = UInt32(source.count)
+                stream.next_out = target.baseAddress; stream.avail_out = UInt32(size)
+                return inflate(&stream, Z_FINISH)
+            }
+        }
+        guard status == Z_STREAM_END else { throw VoiceRecognitionFailure.transport }
+        return Data(output.prefix(Int(stream.total_out)))
+    }
+}
+
+@MainActor private final class VolcengineASRStream: RecognitionStream {
+    let ticket: VolcengineASRTicket, socket: VolcengineSpeechSocket
+    let current: () -> Bool, partial: (String) -> Void
+    var reader: Task<Void, Error>?, finishing = false, text = ""
+    init(ticket: VolcengineASRTicket, socket: VolcengineSpeechSocket, current: @escaping () -> Bool, partial: @escaping (String) -> Void) {
+        self.ticket = ticket; self.socket = socket; self.current = current; self.partial = partial
+    }
+    func start() async throws {
+        try await socket.send(VolcengineASRWire.start(context: ticket.context))
+        reader = Task { [weak self] in
+            guard let self else { throw CancellationError() }
+            do {
+                while self.current() {
+                    let reply = try VolcengineASRWire.decode(try await self.socket.receive())
+                    try Task.checkCancellation(); guard self.current() else { throw CancellationError() }
+                    if let text = reply.text { self.text = text; if !reply.final { self.partial(text) } }
+                    if reply.final { guard self.finishing else { throw VoiceRecognitionFailure.transport }; return }
+                }
+                throw CancellationError()
+            } catch { self.socket.close(); throw VoiceRecognitionFailure.transport }
+        }
+    }
+    func append(_ data: Data) async throws {
+        for offset in stride(from: 0, to: data.count, by: VoiceRecognitionPCM.chunkBytes) {
+            try await socket.send(VolcengineASRWire.encode(data.subdata(in: offset..<min(offset + VoiceRecognitionPCM.chunkBytes, data.count)), audio: true))
+        }
+    }
+    func finish() async throws -> String {
+        guard let reader else { throw VoiceRecognitionFailure.transport }
+        finishing = true
+        let timeout = Task { [socket] in
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+            socket.close()
+        }
+        defer { timeout.cancel() }
+        try await socket.send(VolcengineASRWire.encode(Data(), audio: true, final: true))
+        try await reader.value
+        return text
+    }
+    func cancel() { reader?.cancel(); reader = nil; socket.close() }
 }
 @MainActor protocol VoiceRecognitionAudio: AnyObject {
     func permission() async -> Bool
@@ -92,12 +254,12 @@ enum VoiceRecognitionPCM {
             return min(1, sqrt(squares / Double(bytes.count / 2)) * 4)
         }
     }
-    static func wav(_ pcm: Data) throws -> Data {
-        guard pcm.count % 2 == 0, pcm.count <= maximumBytes else { throw VoiceRecognitionFailure.limit }
+    static func wav(_ pcm: Data, rate: UInt32 = UInt32(sampleRate), limit: Int = maximumBytes) throws -> Data {
+        guard pcm.count % 2 == 0, pcm.count <= limit else { throw VoiceRecognitionFailure.limit }
         var data = Data("RIFF".utf8)
         func append(_ value: UInt32, bytes: Int = 4) { for i in 0..<bytes { data.append(UInt8((value >> (8 * i)) & 255)) } }
         append(UInt32(pcm.count + 36)); data.append(Data("WAVEfmt ".utf8)); append(16)
-        append(1, bytes: 2); append(1, bytes: 2); append(16000); append(32000); append(2, bytes: 2); append(16, bytes: 2)
+        append(1, bytes: 2); append(1, bytes: 2); append(rate); append(rate * 2); append(2, bytes: 2); append(16, bytes: 2)
         data.append(Data("data".utf8)); append(UInt32(pcm.count)); data.append(pcm); return data
     }
     /// AVAudioRecorder may leave RIFF/data lengths unfinished while capturing. Chunk
@@ -129,7 +291,7 @@ enum VoiceRecognitionPCM {
     }
 }
 
-@MainActor private final class VoiceRecognitionStream {
+@MainActor private final class VoiceRecognitionStream: RecognitionStream {
     let socket: VoiceRecognitionSocket
     let id = UUID().uuidString
     var reader: Task<Void, Never>?
@@ -213,7 +375,8 @@ enum VoiceRecognitionPCM {
     private final class Lease {
         let owner: String, revision: Int, expected: String
         let transport: VoiceRecognitionTransport, audio: VoiceRecognitionAudio
-        var settings: VoiceRecognitionSettings?, stream: VoiceRecognitionStream?
+        var settings: VoiceRecognitionSettings?, stream: RecognitionStream?
+        var usedDirectSpeech = false
         var pcm = Data(), recording = false, cancelled = false
         var failure: Error?, result: String?, pumping: Task<Void, Never>?, watchdog: Task<Void, Never>?
         var recordingDeadline: TimeInterval?
@@ -331,8 +494,10 @@ enum VoiceRecognitionPCM {
         if let failure = value.failure { throw failure }
         // Re-read before billing/replay. This Host API has no settings revision/CAS;
         // never substitute a draft or silently accept a changed provider.
-        let saved = try VoiceRecognitionSettings(try await value.transport.settings(), expected: value.expected); try check(value)
-        guard saved.authority == value.settings?.authority else { throw VoiceRecognitionFailure.settingsChanged }
+        if !value.usedDirectSpeech {
+            let saved = try VoiceRecognitionSettings(try await value.transport.settings(), expected: value.expected); try check(value)
+            guard saved.authority == value.settings?.authority else { throw VoiceRecognitionFailure.settingsChanged }
+        }
         let text: String
         if value.expected == "openai-compatible" {
             text = try VoiceRecognitionPCM.transcript(try await value.transport.transcribe(VoiceRecognitionPCM.wav(value.pcm)))
@@ -347,14 +512,24 @@ enum VoiceRecognitionPCM {
         }
         try check(value); value.result = text; value.pcm.removeAll(); try value.audio.cancel(); return text
     }
-    private func openStream(_ value: Lease) async throws -> VoiceRecognitionStream {
-        let socket = try await value.transport.open()
-        do { try check(value) } catch { socket.close(); throw error }
-        let stream = VoiceRecognitionStream(socket: socket, current: { [weak self, weak value] in
+    private func openStream(_ value: Lease) async throws -> RecognitionStream {
+        let isCurrent = { [weak self, weak value] in
             guard let self, let value else { return false }; return self.current(value)
-        }, partial: { [weak self, weak value] text in
+        }
+        let onPartial = { [weak self, weak value] (text: String) in
             guard let self, let value, self.current(value) else { return }; self.partial(value.owner, value.revision, text)
-        })
+        }
+        let stream: RecognitionStream
+        if value.expected == "volcengine", let (ticket, socket) = try await value.transport.openVolcengine?() {
+            do { try check(value) } catch { socket.close(); throw error }
+            value.usedDirectSpeech = true
+            stream = VolcengineASRStream(ticket: ticket, socket: socket, current: isCurrent, partial: onPartial)
+        } else {
+            guard !value.usedDirectSpeech else { throw VoiceRecognitionFailure.transport }
+            let socket = try await value.transport.open()
+            do { try check(value) } catch { socket.close(); throw error }
+            stream = VoiceRecognitionStream(socket: socket, current: isCurrent, partial: onPartial)
+        }
         // Install before suspension so cancellation closes an in-flight start too.
         value.stream = stream
         do { try await stream.start(); try check(value); return stream } catch { stream.cancel(); if value.stream === stream { value.stream = nil }; throw error }

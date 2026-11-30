@@ -82,7 +82,7 @@ test('two rapid play gestures cannot share an operation after asynchronous stop 
   expect(segments).toHaveLength(1);
   expect(segments[0][1].text).toBe('Second response.');
 });
-test('failure retains interrupted segment for retry, explicit restart starts from beginning', async () => {
+test('failure retains the interrupted segment for retry', async () => {
   let count = 0;
   const x = setup(async name => {
     if (name === 'speech.prepare') return settings;
@@ -97,6 +97,34 @@ test('failure retains interrupted segment for retry, explicit restart starts fro
   const all = x.call.mock.calls.filter(([n]) => n === 'speech.segment').map(([, v]) => v.text);
   expect(all[2]).toBe(before[1]);
   expect(x.controller.canResume('one', text)).toBe(false);
+});
+test.each([false, true])('manual interruption restores the right passage with restart=%s', async restart => {
+  const interrupted = deferred(), resumed = deferred();
+  let count = 0;
+  const x = setup(async name => {
+    if (name === 'speech.prepare') return settings;
+    if (name === 'speech.segment' && ++count === 2) return interrupted.promise;
+    if (name === 'speech.segment' && count === 3) return resumed.promise;
+  });
+  const text = 'First passage.\n\nSecond passage.\n\nThird passage.';
+  const segments = () => x.call.mock.calls.filter(([name]) => name === 'speech.segment').map(([, value]) => value);
+  const first = x.controller.play('reply', text);
+  await vi.waitFor(() => expect(segments()).toHaveLength(2));
+  x.controller.event('speech.playing', segments()[1]);
+  await x.controller.stop();
+  expect(x.controller.canResume('reply', text)).toBe(true);
+  expect(x.controller.canResume('another-reply', text)).toBe(false);
+  expect(x.controller.canResume('reply', `${text} Changed.`)).toBe(false);
+  interrupted.resolve();
+  expect(await first).toBe('cancelled');
+  const second = x.controller.play('reply', text, restart);
+  await vi.waitFor(() => expect(segments()).toHaveLength(3));
+  expect(segments()[2].text).toBe(restart ? 'First passage.' : 'Second passage.');
+  x.controller.event('speech.playing', segments()[2]);
+  expect(x.passage).toHaveBeenLastCalledWith(restart ? { source: text, start: 0, end: 12 } : { source: text, start: 12, end: 25 });
+  resumed.resolve();
+  expect(await second).toBe('completed');
+  expect(x.controller.canResume('reply', text)).toBe(false);
 });
 test('Host/background invalidation discards config and resume; stale events and disposal are harmless', async () => {
   const pending = deferred();

@@ -1,5 +1,5 @@
-import { cleanup, computed, effect, host, lifecycle, reduceMotion, signal, untracked, Text, View, token, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
-import { Button, AlertDialog } from 'nsh/base';
+import { cleanup, computed, effect, host, lifecycle, platform, reduceMotion, signal, Text, untracked, View, token, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { Button, Menu, MenuButton, MenuItem } from 'nsh/base';
 import { native } from './runtime';
 import { captureHostRequest } from './state';
 import type { PageOperation } from './page-operations';
@@ -11,7 +11,7 @@ import { createSpeechController, type SpeechState, type SpeechIntent, type Speec
 let owners = 0;
 export type NativeSpeech = ReturnType<typeof createNativeSpeech>;
 /** Create inside Chat's lifecycle scope; pass the same owner to every action row. */
-export function createNativeSpeech(input: { current: () => boolean; preferredModel?: () => { providerID?: string; modelID?: string }; operation?: () => PageOperation | null }) {
+export function createNativeSpeech(input: { current: () => boolean; preferredModel?: () => { providerID?: string; modelID?: string }; operation?: () => PageOperation | null; onError?: (key: 'voice.status.error' | 'chat.messageBody.tts.failed') => void }) {
   const initialRequest = captureHostRequest();
   const state = signal<SpeechState>({ status: 'unloaded' });
   const passage = signal<SpeechPassage | null>(null), following = signal(true);
@@ -30,7 +30,13 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     owner: `speech-${Date.now()}-${++owners}`, current, call: async (name, body) => {
       if (!['speech.release', 'speech.stop'].includes(name) && !current()) throw new Error('speech_operation_stale');
       return native(name, body);
-    }, changed: value => { if (controller === next && !disposed) state.set(value); },
+    }, changed: value => {
+      if (controller !== next || disposed) return;
+      state.set(value);
+      if (current() && lifecycle() === 'active' && value.status === 'error') {
+        input.onError?.(value.settings ? 'chat.messageBody.tts.failed' : 'voice.status.error');
+      }
+    },
     passage: value => { if (controller === next && !disposed) passage.set(value); },
     summarize: async text => {
       const preferred = input.preferredModel?.();
@@ -67,7 +73,6 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     play: (...args: Parameters<ReturnType<typeof createSpeechController>['play']>) => controller?.play(...args) ?? Promise.resolve('cancelled' as const),
     stop: (...args: Parameters<ReturnType<typeof createSpeechController>['stop']>) => controller?.stop(...args) ?? Promise.resolve(),
     awake: (enabled: boolean) => controller?.awake(enabled) ?? Promise.resolve(false),
-    canResume: (id: string, text: string) => controller?.canResume(id, text) ?? false,
     subscribeIntent(listener: (intent: SpeechIntent) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
 }
@@ -76,32 +81,53 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
 export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string; file?: boolean; current?: () => boolean }) {
   const own = () => props.speech.state().messageID === props.messageID;
   const active = () => own() && ['loading', 'playing'].includes(props.speech.state().status);
-  const failed = () => own() && props.speech.state().status === 'error';
-  const resume = () => props.speech.canResume(props.messageID, props.text);
+  const visible = () => props.speech.state().settings?.visible && !!props.text.trim();
+  const label = () => props.file ? t(active() ? 'filesView.tts.stopSpeaking' : 'filesView.tts.readAloud') : t(active() ? 'chat.messageBody.tts.stopSpeaking' : 'chat.messageBody.tts.readAloud');
+  const testID = () => `speech-${props.messageID}`;
+  const triggerClass = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent';
+  const triggerStyle = { overflow: 'visible' } as const;
+  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} size={16} color={props.color} />;
+  const menu = computed(() => {
+    if (!visible() || active() || props.current?.() === false) return [];
+    const { speech, messageID, text } = props;
+    const controller = speech.capture();
+    return controller?.canResume(messageID, text) ? [{ controller, messageID, text, state: speech.state() }] : [];
+  });
+  const targetCurrent = (messageID: string, text: string) => props.current?.() !== false && messageID === props.messageID && text === props.text;
   async function press() {
     const captured = props.speech.capture();
     if (!captured || props.current?.() === false) return;
     const { messageID, text } = props;
     if (active()) { await captured.stop(); return; }
-    const current = () => props.current?.() !== false && messageID === props.messageID && text === props.text;
-    const targetCurrent = props.current ? current : undefined;
-    if (!resume()) { await captured.play(messageID, text, false, 'manual', targetCurrent); return; }
-    const result = await AlertDialog.show({ title: t('chat.messageBody.tts.readAloud'), actions: [
-      { id: 'resume', label: t('chat.messageBody.tts.resume') },
-      { id: 'restart', label: t('chat.messageBody.tts.restart') },
-      { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
-    ] });
-    if (current() && (result.action === 'resume' || result.action === 'restart')) {
-      await captured.play(messageID, text, result.action === 'restart', 'manual', targetCurrent);
-    }
+    if (captured.canResume(messageID, text)) return;
+    await captured.play(messageID, text, false, 'manual', props.current ? () => targetCurrent(messageID, text) : undefined);
   }
-  return <If when={props.speech.state().settings?.visible && !!props.text.trim()}><View class="flex-row items-center gap-1">
-    <Button testID={`speech-${props.messageID}`} class="h-6 w-6 items-center justify-center rounded-lg active:bg-accent" style={{ overflow: 'visible' }} hitSlop={10}
-      accessibilityLabel={props.file ? t(active() ? 'filesView.tts.stopSpeaking' : 'filesView.tts.readAloud') : t(active() ? 'chat.messageBody.tts.stopSpeaking' : 'chat.messageBody.tts.readAloud')}
-      onPress={() => { void press().catch(() => {}); }}>
-      <NativeVoiceActivityIcon kind="speaker" active={active()} size={16} color={props.color} />
-    </Button>
-    <If when={failed()}><Text testID={`speech-error-${props.messageID}`} class="text-xs text-destructive">{t('chat.messageBody.tts.failed')}</Text></If>
+  return <If when={visible()}><View class="flex-row items-center gap-1">
+    <If when={menu().length === 0}>
+      <Button testID={testID()} class={triggerClass} style={triggerStyle} hitSlop={10} accessibilityLabel={label()}
+        onPress={() => { void press().catch(() => {}); }}>{icon()}</Button>
+    </If>
+    <Each of={menu()}>{entry => {
+      const selected = entry();
+      const items = () => [
+        { id: 'resume', label: t('chat.messageBody.tts.resume'), icon: 'play' },
+        { id: 'restart', label: t('chat.messageBody.tts.restart'), icon: 'arrow.counterclockwise' },
+      ];
+      function select(id: string) {
+        const { controller, messageID, text, state } = selected;
+        if ((id !== 'resume' && id !== 'restart') || props.speech.capture() !== controller || props.speech.state() !== state || active() ||
+            !targetCurrent(messageID, text) || !controller.canResume(messageID, text)) return;
+        void controller.play(messageID, text, id === 'restart', 'manual', props.current ? () => targetCurrent(messageID, text) : undefined).catch(() => {});
+      }
+      if (platform.os === 'ios' || platform.os === 'android') return <MenuButton testID={testID()} class={triggerClass} style={triggerStyle} accessibilityLabel={label()}
+        items={items()} onSelect={({ id }) => select(id)}>{icon()}</MenuButton>;
+      return <Menu placement="top" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-md"
+        trigger={<View testID={testID()} role="button" focusable class={triggerClass} style={triggerStyle} hitSlop={10} accessibilityLabel={label()}>{icon()}</View>}>
+        <Each of={items()} key={item => item.id}>{item => <MenuItem class="min-h-11 justify-center rounded-lg px-3 hover:bg-accent active:bg-accent" onSelect={() => select(item().id)}>
+          <Text class="text-sm text-card-foreground">{item().label}</Text>
+        </MenuItem>}</Each>
+      </Menu>;
+    }}</Each>
   </View></If>;
 }
 
@@ -163,11 +189,4 @@ export function createNativeSpeechFollow(input: {
     onTouchEnd: () => touching.set(false),
     pause() { if (ownsCurrent()) input.speech.following.set(false); },
   };
-}
-
-/** Mount once beside the transcript so a failed settings read is not an invisible default. */
-export function NativeSpeechSettingsError(props: { speech: NativeSpeech }) {
-  return <If when={props.speech.state().failed && !props.speech.state().settings}><Button testID="speech-settings-retry" class="px-3 py-2 rounded-xl bg-secondary active:bg-accent" onPress={() => { void props.speech.prepare(); }}>
-    <Text class="text-sm text-destructive">{t('chat.messageBody.tts.failed')}</Text>
-  </Button></If>;
 }

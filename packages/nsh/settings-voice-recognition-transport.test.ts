@@ -51,14 +51,14 @@ beforeAll(() => {
   const contracts = path.join(temporary, 'Contracts.swift'); writeFileSync(contracts, store + '\n' + seam);
   runner = path.join(temporary, 'runner');
   const inputs = ['swiftc', '-parse-as-library', '-swift-version', '5', '-warnings-as-errors', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary,
-    contracts, ...['PasskeyPolicy.swift', 'connection-editor.swift', 'RuntimeHostScope.swift', 'AttachmentUploadPolicy.swift', 'AttachmentReceiptJournal.swift', 'ResourceBridge.swift', 'ResourceWebPreviewBridge.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift', 'GuiPluginRuntime.swift', 'VoiceRecognitionCore.swift', 'VoiceRecognitionRuntime.swift', 'RuntimeBridge.swift', 'SessionMessageStream.swift', 'SessionMessageStreamDirect.swift', 'RelayTunnel.swift', 'TerminalBridge.swift', 'TerminalTransport.swift'].map(file => path.join(root, 'ios', file))];
+    contracts, ...['PasskeyPolicy.swift', 'connection-editor.swift', 'RuntimeHostScope.swift', 'AttachmentUploadPolicy.swift', 'AttachmentReceiptJournal.swift', 'ResourceBridge.swift', 'ResourceWebPreviewBridge.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift', 'GuiPluginRuntime.swift', 'VoiceRecognitionCore.swift', 'VoiceRecognitionRuntime.swift', 'VolcengineTTS.swift', 'RuntimeBridge.swift', 'SessionMessageStream.swift', 'SessionMessageStreamDirect.swift', 'RelayTunnel.swift', 'TerminalBridge.swift', 'TerminalTransport.swift'].map(file => path.join(root, 'ios', file))];
   run([...inputs, path.join(root, 'tests/settings-voice-recognition-transport.swift'), '-o', runner]);
   retirementRunner = path.join(temporary, 'retirement-runner');
   run([...inputs, path.join(root, 'tests/runtime-authorization-retirement.swift'), '-o', retirementRunner]);
 }, 90_000);
 afterAll(() => { if (temporary) rmSync(temporary, { recursive: true, force: true }); });
 
-const scenarios = ['routes', 'file-limit', 'bad-credential', 'response-oversize', 'response-html', 'response-unauthorized', 'response-redirect', 'response-private-error',
+const scenarios = ['provider-asr', 'provider-tts', 'provider-expired', 'provider-legacy', 'provider-retire', 'routes', 'file-limit', 'bad-credential', 'response-oversize', 'response-html', 'response-unauthorized', 'response-redirect', 'response-private-error',
   'cancel-http', 'generation-http', 'select-http', 'cancel-file', 'generation-file', 'cancel-open', 'generation-open', 'late-open', 'cancel-receive', 'generation-receive', 'close-receive', 'cancel-send', 'generation-send',
   'incoming-limit', 'outgoing-limit', 'closed', 'stale', 'rename', 'credential-change', 'isolation'];
 for (const mode of ['direct', 'relay']) {

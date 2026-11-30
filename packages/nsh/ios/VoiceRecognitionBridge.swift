@@ -128,7 +128,12 @@ import NativeShell
         }
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
                      AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification, AVAudioSession.routeChangeNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.invalidate() } })
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                // Starting and stopping the recorder can change its own audio category.
+                if name == AVAudioSession.routeChangeNotification,
+                   (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) != AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { return }
+                Task { @MainActor [weak self] in self?.invalidate() }
+            })
         }
     }
     deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }

@@ -6,7 +6,7 @@ import java.util.Map;
 
 /**
  * Ported from VoiceRecognitionTransport in ios/VoiceRecognitionCore.swift: captured, authenticated
- * same-Host operations only. No endpoint, provider key, audio or session ticket crosses into the app.
+ * same-Host operations. Provider keys, tickets and audio stay outside JavaScript.
  *
  * <p>Batch transcription posts raw WAV through {@link VoiceRecognitionRuntime.RawUpload}, which
  * RuntimeBridge implements; a lease without it reports {@code unavailable} instead of silently
@@ -29,6 +29,10 @@ public final class VoiceRecognitionTransport {
 
     public boolean supportsTranscription() {
         return lease instanceof VoiceRecognitionRuntime.RawUpload;
+    }
+
+    public Map<String, Object> speechTicket() throws VoiceRecognitionFailure {
+        return VolcengineSpeechTicket.request(lease, "asr");
     }
 
     /** Exact GET /api/voice/settings. */

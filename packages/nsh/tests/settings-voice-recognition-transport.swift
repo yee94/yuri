@@ -33,12 +33,21 @@ import NativeShell
     var hostWait: CheckedContinuation<(Int, Any), Error>?
     var speechGET: (() -> Void)?
     var delayHTTP = false, delayOpen = false, httpCancelled = false, openCancelled = false
+    var speechKind = "", speechTicketMode = "", providerRequests = [URLRequest]()
+    var binarySends = [Data](), binaryClosed = false
+    var binaryWait: CheckedContinuation<Data, Error>?
     var httpWait: CheckedContinuation<VoiceRecognitionResponse, Error>?
     var openWait: CheckedContinuation<VoiceRecognitionSocket, Error>?
     func json(_ object: [String: Any], status: Int = 200) throws -> VoiceRecognitionResponse {
         VoiceRecognitionResponse(status: status, mime: "application/json; charset=utf-8", data: try JSONSerialization.data(withJSONObject: object))
     }
     func response(_ path: String) throws -> VoiceRecognitionResponse {
+        if path == "/api/voice/session" {
+            if speechTicketMode == "legacy" { return VoiceRecognitionResponse(status: 200, mime: "text/html", data: Data("SPA".utf8)) }
+            return try json(["transport": "volcengine-direct", "token": "test.ticket.signature", "appId": "fixture", "resourceId": "seed-tts-2.0",
+                "expiresAt": speechTicketMode == "expired" ? 1 : Date().timeIntervalSince1970 * 1000 + 60000,
+                "voice": "zh_female_vv_uranus_bigtts", "speed": 1.25, "pitch": 1.1, "volume": 0.7])
+        }
         if path == "/auth/url-token" {
             switch badMint {
             case "denied": return try json(["error": "synthetic"], status: 401)
@@ -84,6 +93,10 @@ import NativeShell
     var io: VoiceRecognitionRuntimeIO {
         VoiceRecognitionRuntimeIO(http: { request, relay, limit in
             self.http.append(HTTP(request: request, relay: relay, limit: limit))
+            if request.url?.path == "/api/voice/session", let body = request.httpBody,
+               let payload = try JSONSerialization.jsonObject(with: body) as? [String: String], Set(payload.keys) == ["kind"] {
+                self.speechKind = payload["kind"] ?? ""
+            }
             if request.url?.path == "/api/voice/settings" { self.speechGET?() }
             if self.delayHTTP {
                 return try await withTaskCancellationHandler(operation: {
@@ -99,6 +112,25 @@ import NativeShell
                 }, onCancel: { Task { @MainActor in self.openCancelled = true } })
             }
             let socket = MemorySocket(); self.sockets.append(socket); return socket.socket()
+        }, providerSocket: { request in
+            self.providerRequests.append(request)
+            var replies = [50, 150, 352, 364, 152]
+            return VolcengineSpeechSocket(receive: {
+                if self.speechKind == "asr" { throw CancellationError() }
+                if self.speechTicketMode == "retire" { return try await withCheckedThrowingContinuation { self.binaryWait = $0 } }
+                let event = replies.removeFirst()
+                let id = event == 50 ? Data() : self.binarySends[1].subdata(in: 12..<48)
+                let payload = event == 352 ? Data([1, 0, 2, 0]) : Data("{}".utf8)
+                var frame = Data([0x11, event == 352 ? 0xb4 : 0x94, 0, 0])
+                func append(_ value: Int) {
+                    for shift in [24, 16, 8, 0] { frame.append(UInt8(truncatingIfNeeded: value >> shift)) }
+                }
+                append(event); append(id.count); frame.append(id); append(payload.count); frame.append(payload)
+                return frame
+            }, send: { self.binarySends.append($0) }, close: {
+                self.binaryClosed = true
+                self.binaryWait?.resume(throwing: CancellationError()); self.binaryWait = nil
+            })
         })
     }
 }
@@ -150,6 +182,49 @@ import NativeShell
             try check(false, "admission unexpectedly accepted")
         }
         switch scenario {
+        case "provider-retire":
+            let resource = try runtime.resourceTransport(expectedHost: expectedHost)
+            io.speechTicketMode = "retire"
+            let work = Task { try await resource.synthesizeVolcengine?("retired fixture text") }
+            try await eventually { io.binaryWait != nil }
+            runtime.setForeground(false)
+            do { _ = try await work.value; try check(false, "retired synthesis completed") } catch is CancellationError {}
+            try check(io.binaryClosed && io.binarySends.count == 1 && io.http.count == 1 && io.upgrades.isEmpty, "retirement leaked socket or sent text")
+        case "provider-asr", "provider-tts", "provider-expired", "provider-legacy":
+            let kind = scenario == "provider-asr" ? "asr" : "tts"
+            if kind == "asr" {
+                guard let (ticket, socket) = try await transport.openVolcengine?() else { try check(false, "missing ASR ticket"); return }
+                try await socket.send(VolcengineASRWire.start(context: ticket.context))
+                try await socket.send(VolcengineASRWire.encode(Data([1, 0]), audio: true))
+                try await socket.send(VolcengineASRWire.encode(Data(), audio: true, final: true))
+                socket.close()
+                try check(io.binarySends.map { $0[1] } == [0x10, 0x20, 0x22], "incorrect ASR sequence")
+            } else {
+                let resource = try runtime.resourceTransport(expectedHost: expectedHost)
+                io.speechTicketMode = scenario == "provider-expired" ? "expired" : scenario == "provider-legacy" ? "legacy" : ""
+                if scenario == "provider-expired" {
+                    do { _ = try await resource.synthesizeVolcengine?("fixture text"); try check(false, "accepted expired ticket") }
+                    catch VoiceRecognitionFailure.transport {}
+                } else {
+                    let response = try await resource.synthesizeVolcengine?("fixture text")
+                    if scenario == "provider-legacy" { try check(response == nil, "legacy response did not permit fallback") }
+                    else {
+                        try check(response?.pitch == "1.1" && response?.volume == "0.7", "incorrect ticket playback settings")
+                        try check(response?.data.suffix(4) == Data([1, 0, 2, 0]), "missing audio")
+                        try check(response?.data[24..<28] == Data([0xc0, 0x5d, 0, 0]), "incorrect sample rate")
+                        try check(io.binarySends.map { $0[7] } == [1, 100, 200, 102, 2], "incorrect TTS sequence")
+                        try check(io.binarySends[2].range(of: Data("fixture text".utf8)) != nil, "text did not reach provider")
+                    }
+                }
+            }
+            try check(io.http.count == 1 && io.speechKind == kind && io.upgrades.isEmpty, "unexpected Host speech traffic")
+            try check(io.http[0].request.url?.path == "/api/voice/session" && io.http[0].request.httpMethod == "POST", "incorrect ticket endpoint")
+            try check(io.http[0].relay == relay && io.http[0].request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-client", "ticket missed captured Host transport")
+            if scenario == "provider-asr" || scenario == "provider-tts" {
+                try check(io.providerRequests.count == 1 && io.providerRequests[0].url?.host == "openspeech.bytedance.com", "incorrect provider destination")
+                try check(io.providerRequests[0].url?.absoluteString.contains("api_access_key=Jwt%3B%20test.ticket.signature") == true, "JWT authorization prefix must be URL-encoded")
+                try check(io.providerRequests[0].value(forHTTPHeaderField: "Authorization") == nil && io.binaryClosed, "provider received Host authorization or socket leaked")
+            } else { try check(io.providerRequests.isEmpty, "invalid or legacy ticket opened provider socket") }
         case let value where value.hasPrefix("resource-start-"):
             var payload: [String: Any] = ["path": "/fixture/private.txt", "requestId": "resource-old-owner", "expectedHost": expectedHost.publicValue]
             if value == "resource-start-a-b-a" {

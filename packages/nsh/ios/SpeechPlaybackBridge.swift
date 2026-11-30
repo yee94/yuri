@@ -201,7 +201,11 @@ import NativeShell
             var audio: NativeSpeechAudio?
             if let route = settings.route {
                 guard let read = transport.speech else { throw SpeechFailure.unavailable }
-                let task = Task { try await read(route, text) }; fetching = task
+                let task = Task {
+                    if settings.provider == "volcengine", let response = try await transport.synthesizeVolcengine?(text) { return response }
+                    try Task.checkCancellation(); guard current() else { throw CancellationError() }
+                    return try await read(route, text)
+                }; fetching = task
                 let response = try await task.value
                 guard current() else { throw CancellationError() }
                 fetching = nil

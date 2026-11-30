@@ -1,7 +1,15 @@
 package com.yee94.yuri.nsh;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.zip.GZIPOutputStream;
 
 /** Settings/segment/awake parity with SpeechPlaybackBridge.swift value types. */
 public final class SpeechPayloadTest {
@@ -10,7 +18,79 @@ public final class SpeechPayloadTest {
         segments();
         awake();
         audioHeaders();
+        directSpeech();
         System.out.println("SpeechPayloadTest OK");
+    }
+
+    private static void directSpeech() throws Exception {
+        Map<String, Object> ticket = new LinkedHashMap<>(Map.of("transport", "volcengine-direct", "appId", "fixture",
+            "resourceId", "seed-tts-2.0", "token", "test.ticket.signature", "expiresAt", System.currentTimeMillis() + 60000));
+        VolcengineSpeechTicket parsed = new VolcengineSpeechTicket(ticket, "/api/v3/tts/bidirection");
+        Check.isTrue(parsed.url.startsWith("wss://openspeech.bytedance.com/api/v3/tts/bidirection?"), "fixed provider origin");
+        ticket.put("expiresAt", 1);
+        Check.failure("transport", () -> new VolcengineSpeechTicket(ticket, "/api/v3/tts/bidirection"), "expired ticket");
+
+        byte[] pcm = {1, 0, 2, 0};
+        byte[] text = "{\"result\":{\"text\":\"recognized\"}}".getBytes(StandardCharsets.UTF_8);
+        byte[] compressed = gzip(text);
+        byte[] asr = ByteBuffer.allocate(12 + compressed.length).put(new byte[] {0x11, (byte) 0x93, 0x11, 0}).putInt(-2)
+            .putInt(compressed.length).put(compressed).array();
+        VolcengineASRStream.Reply result = VolcengineASRStream.decode(asr);
+        Check.equal("recognized", result.text, "ASR provider transcript");
+        Check.isTrue(result.finalFrame, "ASR provider final");
+        Check.equal((byte) 0x22, VolcengineASRStream.frame(new byte[0], true, true)[1], "ASR final send");
+
+        class FixtureSocket implements VolcengineTTS.Socket {
+            final ArrayDeque<byte[]> replies = new ArrayDeque<>();
+            final List<Integer> events = new ArrayList<>();
+            String id;
+            @Override public void send(byte[] frame) {
+                ByteBuffer input = ByteBuffer.wrap(frame);
+                int event = input.getInt(4);
+                events.add(event);
+                input.position(8);
+                if (event == 1) replies.add(reply(50, "", false, new byte[0]));
+                if (event == 100) {
+                    byte[] session = new byte[input.getInt()];
+                    input.get(session);
+                    id = new String(session, StandardCharsets.UTF_8);
+                    replies.add(reply(150, id, false, new byte[0]));
+                }
+                if (event == 200) {
+                    String payload = new String(frame, StandardCharsets.UTF_8);
+                    Check.isTrue(payload.contains("fixture text") && payload.contains("\"speech_rate\":25"), "text and rate sent to provider");
+                }
+                if (event == 102) {
+                    try { replies.add(reply(352, id, true, gzip(pcm))); }
+                    catch (java.io.IOException error) { throw new AssertionError(error); }
+                    replies.add(reply(364, id, false, new byte[0]));
+                    replies.add(reply(152, id, false, "{}".getBytes(StandardCharsets.UTF_8)));
+                }
+            }
+            @Override public byte[] receive() { return replies.remove(); }
+        }
+        FixtureSocket socket = new FixtureSocket();
+        byte[] wav = VolcengineTTS.synthesize("fixture text", "fixture_voice", "seed-tts-2.0", 1.25, socket, () -> true);
+        Check.equal(List.of(1, 100, 200, 102, 2), socket.events, "TTS provider event sequence");
+        Check.equal(24000, ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN).getInt(24), "TTS PCM sample rate");
+        Check.isTrue(java.util.Arrays.equals(pcm, java.util.Arrays.copyOfRange(wav, 44, wav.length)), "TTS gzipped PCM plays intact");
+        FixtureSocket cancelled = new FixtureSocket();
+        Check.failure("cancelled", () -> VolcengineTTS.synthesize("fixture text", "fixture_voice", "seed-tts-2.0", 1, cancelled,
+            () -> cancelled.events.isEmpty()), "retired operation stops before text");
+        Check.equal(List.of(1), cancelled.events, "retired operation sent no text");
+    }
+
+    private static byte[] reply(int event, String session, boolean gzip, byte[] payload) {
+        byte[] id = session.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(16 + id.length + payload.length)
+            .put(new byte[] {0x11, (byte) (event == 352 ? 0xb4 : 0x94), (byte) (gzip ? 1 : 0), 0})
+            .putInt(event).putInt(id.length).put(id).putInt(payload.length).put(payload).array();
+    }
+
+    private static byte[] gzip(byte[] bytes) throws java.io.IOException {
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        try (GZIPOutputStream compressor = new GZIPOutputStream(encoded)) { compressor.write(bytes); }
+        return encoded.toByteArray();
     }
 
     private static Map<String, Object> settingsBody() {

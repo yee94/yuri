@@ -134,7 +134,11 @@ public final class VoiceRecognitionCore {
         }
 
         static byte[] wav(byte[] pcm) throws VoiceRecognitionFailure {
-            if (pcm.length % 2 != 0 || pcm.length > MAXIMUM_BYTES) throw VoiceRecognitionFailure.of("limit");
+            return wav(pcm, SAMPLE_RATE, MAXIMUM_BYTES);
+        }
+
+        static byte[] wav(byte[] pcm, int sampleRate, int limit) throws VoiceRecognitionFailure {
+            if (pcm.length % 2 != 0 || pcm.length > limit) throw VoiceRecognitionFailure.of("limit");
             ByteArrayOutputStream out = new ByteArrayOutputStream(pcm.length + 44);
             out.writeBytes(new byte[] { 'R', 'I', 'F', 'F' });
             append(out, pcm.length + 36, 4);
@@ -142,8 +146,8 @@ public final class VoiceRecognitionCore {
             append(out, 16, 4);
             append(out, 1, 2);
             append(out, 1, 2);
-            append(out, SAMPLE_RATE, 4);
-            append(out, 32_000, 4);
+            append(out, sampleRate, 4);
+            append(out, sampleRate * 2, 4);
             append(out, 2, 2);
             append(out, 16, 2);
             out.writeBytes(new byte[] { 'd', 'a', 't', 'a' });
@@ -211,7 +215,14 @@ public final class VoiceRecognitionCore {
     }
 
     /** One dictation stream: bounded waits, tagged messages and an adaptive finish deadline. */
-    static final class Stream {
+    interface RecognitionStream {
+        void start() throws VoiceRecognitionFailure;
+        void append(byte[] bytes) throws VoiceRecognitionFailure;
+        String finish() throws VoiceRecognitionFailure;
+        void cancel();
+    }
+
+    static final class Stream implements RecognitionStream {
         final VoiceRecognitionRuntime.Socket socket;
         final String id = UUID.randomUUID().toString();
         private final Current current;
@@ -244,7 +255,7 @@ public final class VoiceRecognitionCore {
             thread.start();
         }
 
-        void start() throws VoiceRecognitionFailure {
+        public void start() throws VoiceRecognitionFailure {
             waitFor(10_000, () -> ready);
             Map<String, Object> message = new LinkedHashMap<>();
             message.put("type", "start");
@@ -254,7 +265,7 @@ public final class VoiceRecognitionCore {
             waitFor(15_000, () -> started);
         }
 
-        void append(byte[] data) throws VoiceRecognitionFailure {
+        public void append(byte[] data) throws VoiceRecognitionFailure {
             for (int offset = 0; offset < data.length; offset += CHUNK_BYTES) {
                 int end = Math.min(offset + CHUNK_BYTES, data.length);
                 byte[] chunk = new byte[end - offset];
@@ -272,7 +283,7 @@ public final class VoiceRecognitionCore {
             }
         }
 
-        String finish() throws VoiceRecognitionFailure {
+        public String finish() throws VoiceRecognitionFailure {
             int finalSeq;
             synchronized (this) {
                 finishing = true;
@@ -303,7 +314,7 @@ public final class VoiceRecognitionCore {
             }
         }
 
-        void cancel() {
+        public void cancel() {
             Thread thread;
             synchronized (this) {
                 if (closed) return;
@@ -443,7 +454,8 @@ public final class VoiceRecognitionCore {
         final VoiceRecognitionAudio audio;
         final ByteArrayOutputStream pcm = new ByteArrayOutputStream();
         volatile Settings settings;
-        volatile Stream stream;
+        volatile RecognitionStream stream;
+        volatile boolean usedDirectSpeech;
         volatile boolean recording;
         boolean cancelled;
         boolean starting;
@@ -581,7 +593,7 @@ public final class VoiceRecognitionCore {
                 check(value);
                 append(bytes, value);
                 listener.level(value.owner, value.revision, Pcm.level(bytes));
-                Stream stream;
+                RecognitionStream stream;
                 synchronized (lock) {
                     stream = value.stream;
                 }
@@ -714,7 +726,7 @@ public final class VoiceRecognitionCore {
             byte[] tail = value.audio.readPCM();
             check(value);
             append(tail, value);
-            Stream stream;
+            RecognitionStream stream;
             synchronized (lock) {
                 stream = value.stream;
             }
@@ -736,10 +748,12 @@ public final class VoiceRecognitionCore {
         if (failure != null) throw failure;
         // Re-read before billing/replay. This Host API has no settings revision/CAS; never
         // substitute a draft or silently accept a changed provider.
-        Settings saved = Settings.parse(value.transport.settings(), value.provider);
-        check(value);
-        if (value.settings == null || !saved.authority.equals(value.settings.authority)) {
-            throw VoiceRecognitionFailure.of("settingsChanged");
+        if (!value.usedDirectSpeech) {
+            Settings saved = Settings.parse(value.transport.settings(), value.provider);
+            check(value);
+            if (value.settings == null || !saved.authority.equals(value.settings.authority)) {
+                throw VoiceRecognitionFailure.of("settingsChanged");
+            }
         }
         String text;
         if (value.provider.equals("openai-compatible")) {
@@ -749,7 +763,7 @@ public final class VoiceRecognitionCore {
             }
             text = Pcm.transcript(value.transport.transcribe(Pcm.wav(captured)));
         } else {
-            Stream stream;
+            RecognitionStream stream;
             synchronized (lock) {
                 stream = value.stream;
             }
@@ -790,16 +804,18 @@ public final class VoiceRecognitionCore {
         return text;
     }
 
-    private Stream openStream(Lease value) throws VoiceRecognitionFailure {
-        VoiceRecognitionRuntime.Socket socket = value.transport.open();
+    private RecognitionStream openStream(Lease value) throws VoiceRecognitionFailure {
+        Map<String, Object> ticket = value.provider.equals("volcengine") ? value.transport.speechTicket() : null;
+        if (ticket == null && value.usedDirectSpeech) throw VoiceRecognitionFailure.of("transport");
+        RecognitionStream stream = ticket != null
+                ? new VolcengineASRStream(ticket, () -> current(value), text -> listener.partial(value.owner, value.revision, text))
+                : new Stream(value.transport.open(), () -> current(value), text -> listener.partial(value.owner, value.revision, text));
         try {
             check(value);
         } catch (VoiceRecognitionFailure failure) {
-            socket.close();
+            stream.cancel();
             throw failure;
         }
-        Stream stream = new Stream(socket, () -> current(value),
-                text -> listener.partial(value.owner, value.revision, text));
         // Install before suspending so cancellation closes an in-flight start too.
         synchronized (lock) {
             value.stream = stream;
@@ -807,6 +823,7 @@ public final class VoiceRecognitionCore {
         try {
             stream.start();
             check(value);
+            if (ticket != null) value.usedDirectSpeech = true;
             return stream;
         } catch (VoiceRecognitionFailure failure) {
             stream.cancel();
@@ -836,7 +853,7 @@ public final class VoiceRecognitionCore {
         }
         value.cancelled = true;
         value.recording = false;
-        Stream stream;
+        RecognitionStream stream;
         Thread pump;
         CompletableFuture<String> processing;
         synchronized (lock) {

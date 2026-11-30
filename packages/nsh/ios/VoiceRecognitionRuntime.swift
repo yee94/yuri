@@ -7,6 +7,7 @@ import CoreFoundation
 @MainActor struct VoiceRecognitionRuntimeIO {
     let http: (URLRequest, RelayConfiguration?, Int) async throws -> VoiceRecognitionResponse
     let socket: (URLRequest, RelayConfiguration?, String?) async throws -> VoiceRecognitionSocket
+    var providerSocket: ((URLRequest) async throws -> VolcengineSpeechSocket)? = nil
 }
 
 enum VoiceRecognitionWire {

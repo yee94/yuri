@@ -41,7 +41,8 @@ test('production admission consumes authoritative hydration/reset/stream signals
   expect(source.match(/createNativeSpeech\(/g)).toHaveLength(1);
   expect(source).toContain('chat.messagesResolved()');
   expect(source).toContain('chat.historyGeneration()');
-  expect(source).toContain('streaming={chat.streamingMessageIDs().has(row().tail.id)}');
+  expect(source).toContain('const streaming = computed(() => chat.streamingMessageIDs().has(item().id))');
+  expect(source).toContain('streaming={streaming()}');
   expect(source).toContain('await autoRead.beginRecognition();');
   const body = readFileSync(path.join(cwd, 'transcript-body.tsx'), 'utf8');
   expect(body).toContain('<NativeAutoReadBody');

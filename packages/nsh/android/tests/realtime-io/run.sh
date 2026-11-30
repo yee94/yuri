@@ -19,6 +19,8 @@ SOURCES="$SRC/HostLease.java $SRC/HostLeaseProvider.java
  $SRC/VoiceRecognitionFailure.java $SRC/VoiceRecognitionRuntime.java $SRC/VoiceRecognitionAudio.java
  $SRC/VoiceRecognitionTransport.java $SRC/VoiceRecognitionCore.java $SRC/VoiceRecognitionRecorder.java
  $SRC/VoiceRecognitionPermissions.java $SRC/VoiceRecognitionBridge.java
+ $SRC/RuntimeBridgeWebSocket.java $SRC/RuntimeHostUri.java $SRC/RuntimeBridgeJson.java $SRC/RuntimeBridgeFailure.java
+ $SRC/VolcengineSpeechTicket.java $SRC/VolcengineASRStream.java $SRC/VolcengineTTS.java
  $SRC/SpeechFailure.java $SRC/SpeechVoiceCatalogPolicy.java $SRC/SpeechPlaybackBridge.java
  $ROOT/Check.java $ROOT/TerminalProtocolTest.java $ROOT/TerminalCatalogStoreTest.java
  $ROOT/TerminalStreamInboxTest.java $ROOT/TerminalTransportTest.java $ROOT/VoiceRecognitionPayloadTest.java

@@ -243,6 +243,7 @@ public final class SpeechPlaybackBridge {
     private CountDownLatch completion;
     private SpeechFailure completionFailure;
     private HostLease transportLease;
+    private VolcengineTTS synthesis;
     private BroadcastReceiver noisy;
 
     public SpeechPlaybackBridge(Activity activity, HostLeaseProvider leases, NshView view) {
@@ -407,6 +408,11 @@ public final class SpeechPlaybackBridge {
             this.settings = parsed;
             this.preparing = 0;
         }
+        captured.onRetire(() -> {
+            VolcengineTTS operation;
+            synchronized (lock) { operation = transportLease == captured ? synthesis : null; }
+            if (operation != null) operation.cancel();
+        });
         return parsed.publicValue();
     }
 
@@ -443,11 +449,21 @@ public final class SpeechPlaybackBridge {
             String route = capturedSettings.route();
             if (route != null) {
                 if (!(transport instanceof TextPost)) throw SpeechFailure.of("unavailable");
-                HostLease.RawResponse response;
+                HostLease.RawResponse response = null;
                 try {
-                    response = ((TextPost) transport).postText(route, segment.text);
+                    if (capturedSettings.provider.equals("volcengine")) {
+                        VolcengineTTS operation = new VolcengineTTS();
+                        synchronized (lock) {
+                            if (!current.get()) throw SpeechFailure.of("cancelled");
+                            synthesis = operation;
+                        }
+                        try { response = operation.read(capturedTransport, segment.text, current::get); }
+                        finally { synchronized (lock) { if (synthesis == operation) synthesis = null; } }
+                    }
+                    if (!current.get()) throw SpeechFailure.of("cancelled");
+                    if (response == null) response = ((TextPost) transport).postText(route, segment.text);
                 } catch (Exception error) {
-                    throw SpeechFailure.of("audio");
+                    throw SpeechFailure.of(current.get() ? "audio" : "cancelled");
                 }
                 if (!current.get()) throw SpeechFailure.of("cancelled");
                 audio = new Audio(response, capturedSettings);
@@ -636,7 +652,10 @@ public final class SpeechPlaybackBridge {
         MediaPlayer playing;
         File file;
         TextToSpeech engine;
+        VolcengineTTS operation;
         synchronized (lock) {
+            operation = synthesis;
+            synthesis = null;
             pending = completion;
             completion = null;
             completionFailure = null;
@@ -646,6 +665,7 @@ public final class SpeechPlaybackBridge {
             temporary = null;
             engine = tts;
         }
+        if (operation != null) operation.cancel();
         onMain(() -> {
             if (engine != null) {
                 try {
