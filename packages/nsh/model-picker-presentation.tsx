@@ -1,5 +1,6 @@
 import { platform, safeArea, signal, Text, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
+import { hasUIKitNavigation, SubviewNavigation } from './subview-navigation';
 import { inlineModelVariants, modelVariants, pickerSheetHeight, variantLabel, type PickerModel } from './chat-models-helpers';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -44,5 +45,9 @@ export function NativeModelVariants(props: { entry: PickerModel; selected?: stri
 }
 
 export function NativeModelVariantHeader(props: { entry: PickerModel; onBack: () => void; onClose: () => void }) {
+  if (hasUIKitNavigation()) return <SubviewNavigation barOnly title={modelLabel(props.entry)}
+    backID="model-variant-back" onBack={props.onBack}
+    titleView={<View class="min-w-0 flex-row items-center gap-2"><NativeModelLogo providerID={props.entry.providerID} modelID={props.entry.modelID} size={16} /><Text class="min-w-0 text-sm text-foreground" style={{ numberOfLines: 1 }}>{modelLabel(props.entry)}</Text></View>}
+    actions={<Button testID="model-picker-close" class="size-10 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={18} /></Button>} />;
   return <View class="min-h-11 flex-row items-center px-2 gap-2"><Button testID="model-variant-back" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('header.actions.backAria')} onPress={props.onBack}><Icon name="arrow-left" size={18} /></Button><NativeModelLogo providerID={props.entry.providerID} modelID={props.entry.modelID} size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{modelLabel(props.entry)}</Text><Button testID="model-picker-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={18} /></Button></View>;
 }

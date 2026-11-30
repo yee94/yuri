@@ -1,7 +1,10 @@
 /** Synthetic artwork/content carrier; mounts production NSH components without a Host. */
-import { batch, colorScheme, computed, effect, List, mount, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
+import { batch, colorScheme, computed, effect, keyboardFrame, List, mount, platform, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { AssistantConversationHeader, AssistantWallpaper, AssistantIdentity, AssistantTranscriptRow, assistantTranscriptTopInset } from './assistants-workspace';
+import { ChatHeaderBack } from './chat-header';
+import { AssistantComposerField } from './assistants-composer-field';
+import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import { assistantQueueFrom, queuedAssistantMessage } from './assistants-presentation';
 import { AssistantSwipeRow } from './assistants-swipe';
 import { AssistantAvatar } from './assistants-avatar-live';
@@ -159,10 +162,21 @@ mount(() => <NavStack state={nav} class="flex-1">{route => {
   if (route === 'tail') return <TailFixture />;
   if (route === 'session-flight') return <SessionFlightFixture />;
   if (route === 'settings') return <NavPage testID="workspace-header-settings" title="Settings" class="flex-1" />;
-  return <NavPage testID="workspace-header-page" headerVisible={false} headerBackVisible={false} headerTransparent class="flex-1 bg-background">
+  const ios = platform.os === 'ios';
+  const android = platform.os === 'android';
+  const draft = signal('');
+  const sent = signal('');
+  return <NavPage testID="workspace-header-page" headerVisible={ios || android} headerBackVisible={android} headerTransparent
+    ios={ios ? { headerLeftSymbol: 'chevron.backward' } : undefined}
+    headerLeft={ios ? <ChatHeaderBack onPress={() => nav.pop()} /> : undefined} class="flex-1 bg-background">
     <AssistantWallpaper />
     <View testID="workspace-header-left-edge" class="absolute left-0" style={{ top: 240, width: 6, height: 40 }} />
     <View testID="workspace-header-content" style={{ marginTop: assistantTranscriptTopInset(safeArea().top) }}><Text>{`Insets ${safeArea().top}/${safeArea().left}/${safeArea().right}`}</Text></View>
     <AssistantConversationHeader bot={bot} active={false} onBack={() => nav.pop()} onOpenSettings={() => nav.push('settings')} />
+    <View class="absolute inset-x-0 bottom-0 px-3" style={{ paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 8px)' : 'calc(env(safe-area-inset-bottom) + 8px)' }}>
+      <Text testID="workspace-header-sent">{sent()}</Text>
+      <AssistantComposerField value={draft()} placeholder="Message" onChange={draft.set} onSubmit={() => { sent.set(draft()); draft.set(''); }}
+        attachment={merged => <NativeComposerAttachmentMenu glass={merged() ? 'grouped' : 'standalone'} testID="composer-attach" disabled={false} onSelect={sent.set} />} />
+    </View>
   </NavPage>;
 }}</NavStack>);

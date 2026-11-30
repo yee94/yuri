@@ -27,11 +27,18 @@ function run(steps: string[]) {
 
 test('production native chat steers and removes authoritative queue rows without touching the draft', () => {
   run([
+    'await app.waitFor("id:composer-changes");',
     'const queue = app.layout("id:chat-queue-shell"), composer = app.layout("id:composer-glass");',
+    'const changes = app.layout("id:composer-changes"), status = app.layout("id:composer-status-row");',
+    'expect(changes.x).toBe(status.x + 12);',
+    'expect(changes.width).toBeLessThan(status.width / 2);',
+    'expect(changes.y + changes.height).toBeLessThanOrEqual(queue.y);',
     'expect(queue.x - composer.x).toBe(8);',
     'expect(composer.x + composer.width - queue.x - queue.width).toBe(8);',
     'expect(queue.y + queue.height - composer.y).toBe(16);',
     'const rows = app.layout("id:chat-queue-list");',
+    'const actions = app.layout("id:queue-steer-q-steer");',
+    'expect(actions.x + actions.width).toBeLessThanOrEqual(queue.x + queue.width);',
     'expect(rows.y + rows.height).toBeLessThan(composer.y);',
     'await app.type("id:composer", "Keep this new draft");',
     'await app.press("id:queue-steer-q-steer");',

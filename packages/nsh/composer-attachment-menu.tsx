@@ -3,6 +3,7 @@ import { Button, MenuButton, Popover } from 'nsh/base';
 import { Icon } from './Icon';
 import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
+import { nativeComposerSurface } from './composer-surface';
 
 const choices = [
   { id: 'images', label: 'chat.chatInput.actions.attachPhotos', icon: 'photo.on.rectangle' },
@@ -15,12 +16,14 @@ export function NativeComposerAttachmentMenu(props: {
   testID: string;
   disabled: boolean;
   iconSize?: number;
+  glass?: 'standalone' | 'grouped';
   onSelect: (kind: AttachmentKind) => void;
 }) {
   if (platform.os === 'ios') {
     // UIKit displays the items bottom-up when the menu opens from the composer.
     const items = [...choices].reverse();
-    return <MenuButton testID={props.testID} disabled={props.disabled} class={triggerClass}
+    return <MenuButton testID={props.testID} disabled={props.disabled} class={props.glass ? 'size-11 shrink-0 rounded-full items-center justify-center disabled:opacity-40' : triggerClass}
+      style={props.glass && props.glass !== 'grouped' ? { ...nativeComposerSurface, borderRadius: 22 } : undefined}
       accessibilityLabel={t('chat.chatInput.actions.addAttachment')}
       items={items.map(choice => ({ ...choice, label: t(choice.label) }))}
       onSelect={({ id }) => {

@@ -100,9 +100,10 @@ export function nativeLayoutDensity(padding = 100, os?: string) {
       composerSurface: { paddingHorizontal: 12 * scale, paddingTop: 4 * scale, paddingBottom: 4 * scale },
       status: { gap: 8 * scale, paddingHorizontal: 12 * scale, paddingVertical: 2 * scale },
       actions: { minHeight: Math.max(36, 40 * scale), gap: 6 * scale },
+      composerActionInset: 4 * scale,
       input: { maxHeight: 104 * nativeDensityScale(padding) },
       welcome: { paddingHorizontal: 24 * scale, paddingVertical: 16 * scale, gap: 16 * scale },
-      compact: { paddingHorizontal: 8 * scale, gap: 4 * scale },
+      compact: { paddingHorizontal: 10 * scale, gap: 12 * scale },
       send: { target: 32 * scale, disc: 24 * scale, ghost: 16 * scale, hitSlop: Math.max(6, (44 - 32 * scale) / 2) },
     },
   };

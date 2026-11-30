@@ -4,7 +4,7 @@ import { createHost as createBase } from './host.js';
 export function createHost() {
   const base = createBase();
   let items = [
-    { id: 'q-steer', sessionID: 'ses_1', type: 'user', delivery: 'queue', payload: { text: 'Neutral steering input' } },
+    { id: 'q-steer', sessionID: 'ses_1', type: 'user', delivery: 'queue', payload: { text: '[screenshot.png] ' + 'Queued description '.repeat(20), files: [{ uri: 'file:///fixture/screenshot.png', name: 'screenshot.png', mime: 'image/png' }] } },
     { id: 'q-remove', sessionID: 'ses_1', type: 'user', delivery: 'queue', payload: { text: 'Neutral removable input' } },
     { id: 'q-edit', sessionID: 'ses_1', type: 'user', delivery: 'queue', payload: { text: 'Neutral editable input', files: [{ uri: 'file:///fixture/queued.txt', name: 'queued.txt', mime: 'text/plain' }] } },
   ];
@@ -12,6 +12,7 @@ export function createHost() {
   return { call(name, input) {
     if (name !== 'runtime.request') return base.call(name, input);
     const pathname = input.path.split('?')[0];
+    if (pathname === '/api/git/status') return { status: 200, body: { isClean: false, files: [{ path: 'src/chat.ts', index: ' ', working_dir: 'M' }] } };
     const match = /^\/api\/session\/ses_1\/inbox\/([^/]+)$/.exec(pathname);
     if (pathname === '/api/session/ses_1/inbox') return { status: 200, body: { data: items } };
     if (match) {

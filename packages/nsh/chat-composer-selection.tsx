@@ -18,6 +18,7 @@ import { nativeCatalogCache } from './catalog-cache';
 import { createNewSessionCatalog } from './new-session-selection';
 import { openModelVariantMemory } from './model-variant-memory';
 import { Icon } from './Icon';
+import { nativeDensity } from './appearance';
 
 export function NativeComposerSelection(props: {
   target: ChatTarget;
@@ -188,7 +189,7 @@ export function NativeComposerSelection(props: {
       }
     } finally { if (current(ticket) && operation === mutation) pending.set(false); }
   }
-  return <View class="flex-row items-center gap-1.5" style={{ flexShrink: 1, minWidth: 0 }}>
+  return <View class="flex-row items-center" style={{ flexShrink: 1, minWidth: 0, gap: nativeDensity().chat.actions.gap }}>
     <View focusable={false} onTouchStartCapture={event => { touchOrigin = { x: event.pageX, y: event.pageY }; }} onTouchMoveCapture={event => { if (event.touches.length > 1 || touchOrigin && Math.hypot(event.pageX - touchOrigin.x, event.pageY - touchOrigin.y) > LONG_PRESS_MOVE_PX) cancelHold(); }} onTouchCancel={cancelHold} onMouseLeave={cancelHold}>
     <Button testID="chat-agent-selection" class="flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" style={{ height: 26, minHeight: 26, maxHeight: 26 }} hitSlop={6} disabled={pending() || !!optimisticModel() || !ready() || !props.active} accessibilityLabel={agent() || t('sessions.scheduledTasks.editor.agent.label')}
       onPressDown={() => { clearHold(); suppressPress = false; const ticket = page; holdTimer = setTimeout(() => { holdTimer = undefined; suppressPress = true; if (current(ticket) && !pending()) open('agent'); }, LONG_PRESS_MS); }} onPressUp={clearHold} onPress={() => { if (!suppressPress) void cycleAgent(); }}>

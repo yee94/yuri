@@ -36,7 +36,7 @@ export function slashCommand(value: string): SlashCommand | undefined {
   const match = /^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(value.trim());
   return match ? { name: match[1]!, text: match[2] ?? '' } : undefined;
 }
-export type RuntimeEvent = { key: 'global' | 'chat'; type: string; body: Row; directory: string; id?: string; created?: number };
+export type RuntimeEvent = { key: 'global' | 'chat'; type: string; body: Row; directory: string; id?: string; created?: number; sequence?: number };
 
 export function projectsFrom(settings: unknown): Project[] {
   return list(record(unwrap(settings)).projects).map(p => {
@@ -163,10 +163,35 @@ export function runtimeEventFrom(payload: unknown): RuntimeEvent | null {
 }
 function eventFrom(key: RuntimeEvent['key'], event: Row, directory: string): RuntimeEvent | null {
   const durable = record(event.durable);
-  if (durable.kind === 'sync' || durable.type === 'sync' || durable.source === 'sync' || durable.sync === true || text(durable.aggregateID).startsWith('sync:')) return null;
+  if (text(durable.kind ?? durable.type ?? durable.source).toLowerCase() === 'sync' || durable.sync === true || text(durable.aggregateID).startsWith('sync:')) return null;
   const body = event.data && typeof event.data === 'object' ? record(event.data) : event.properties ? record(event.properties) : event;
   if (!text(event.type)) return null;
-  return { key, type: text(event.type).replace(/\.\d+$/, ''), body, directory: directory || text(body.directory) || text(record(event.location).directory) || text(record(event.location).path), id: text(event.id) || undefined, created: typeof event.created === 'number' ? event.created : undefined };
+  const sequence = durable.seq;
+  return { key, type: text(event.type).replace(/\.\d+$/, ''), body, directory: directory || text(body.directory) || text(record(event.location).directory) || text(record(event.location).path), id: text(event.id) || undefined, created: typeof event.created === 'number' ? event.created : undefined,
+    ...(typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence >= 0 ? { sequence } : {}) };
+}
+
+export function sessionWorkLifecycleEvent(event: RuntimeEvent): RuntimeEvent {
+  if (event.key !== 'global' || event.type !== 'yuri:session-work') return event;
+  const { created, sequence } = event.body;
+  return { ...event, type: text(event.body.type), directory: text(event.body.directory), body: record(event.body.properties),
+    created: typeof created === 'number' ? created : undefined,
+    sequence: typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined };
+}
+
+/** A terminal still owns the clock after its run timestamp has been cleared. */
+export function createSessionStatusEventFence() {
+  const ordering = new Map<string, { created?: number; sequence?: number }>();
+  return (id: string, event: RuntimeEvent) => {
+    const { sequence } = event;
+    const created = typeof event.created === 'number' && Number.isFinite(event.created) && event.created > 0 ? event.created : undefined;
+    if (sequence === undefined && created === undefined) return true;
+    const previous = ordering.get(id);
+    if (sequence !== undefined && previous?.sequence !== undefined && sequence <= previous.sequence) return false;
+    if (sequence === undefined && created !== undefined && previous?.created !== undefined && created < previous.created) return false;
+    ordering.set(id, { sequence: sequence ?? previous?.sequence, created: created ?? previous?.created });
+    return true;
+  };
 }
 
 export function remoteChatEventFrom(payload: Row, directory: string | undefined, target: ChatTarget) {

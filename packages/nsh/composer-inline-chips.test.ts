@@ -121,7 +121,7 @@ test('executes the production Android plan without an Android runtime', () => {
 
 test('wires the decoration bridge to both composers and both native hosts', () => {
   for (const [file, ownerID, inputID, references] of [
-    ['application.tsx', 'composer-glass', 'composer', 'chat.references()'],
+    ['application.tsx', 'composer-editor', 'composer', 'chat.references()'],
     ['new-session-page.tsx', 'new-session-composer-glass', 'new-session-composer', 'owner.durable.references()'],
   ]) {
     const source = readFileSync(path.join(root, file), 'utf8');

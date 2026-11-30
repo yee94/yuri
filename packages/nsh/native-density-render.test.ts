@@ -22,7 +22,8 @@ function load(file: string, padding: number) {
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
-    if (id === './state' || id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution') return {};
+    if (id === './state' || id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
+    if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
     if (id === './glass-surface') return { glassEdge: () => ({}) };
     throw new Error('Unexpected density render dependency: ' + id);
@@ -57,8 +58,8 @@ it.each([50, 100, 105, 200])('composer chrome %s%% retains its sole measured-hei
   expect(expanded.children).toEqual(['same-editor']);
   const style = compact.props.style as Record<string, unknown>;
   expect(style.height).toBe(44); expect(style.bottom).toBe(29);
-  expect(style.paddingHorizontal).toBeCloseTo(8 * Math.sqrt(padding / 100));
-  expect(style.gap).toBeCloseTo(4 * Math.sqrt(padding / 100));
+  expect(style.paddingHorizontal).toBeCloseTo(10 * Math.sqrt(padding / 100));
+  expect(style.gap).toBeCloseTo(12 * Math.sqrt(padding / 100));
   (expanded.props.onLayout as (event: unknown) => void)({ bounds: { size: { height: 212.25 } } });
   expect(onHeight.mock.calls).toEqual([[212.25]]);
 });
@@ -73,10 +74,10 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   const size = sendButton.props.style as { width: number; height: number };
   expect(size.width).toBeCloseTo(32 * Math.sqrt(padding / 100));
   expect(size.height + 2 * Number(sendButton.props.hitSlop)).toBeGreaterThanOrEqual(44);
-  expect(sendButton.props.onPress).toBe(send);
   (stopButton.props.onPress as () => void)(); expect(stop).toHaveBeenCalledOnce();
   const pending = controls.NativeComposerSend({ disabled: false, inFlight: true, onPress: send, canAbort: true, hasContent: true, onStop: stop }) as Node;
   expect(pending.props.when).toBe(false);
   expect((pending.props.else as Node).props.disabled).toBe(true);
   expect(send).not.toHaveBeenCalled();
+  (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
 });

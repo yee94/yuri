@@ -31,8 +31,10 @@ function Fixture() {
     <Text class="text-xl font-semibold text-foreground">Native inline reference validation</Text>
     <Text testID="chip-phase" class="text-foreground">{`phase:${phase()}`}</Text>
     <View testID="chip-owner" class="bg-secondary rounded-xl p-3">
-      <NativeComposerInlineChips ownerID="chip-owner" inputID="chip-input" textLength={doc().text.length} text={doc().text} attachments={files()} references={doc().references} active={active()} />
-      <Input testID="chip-input" multiline value={doc().text} class="text-foreground min-h-20" style={{ fontSize: 18, lineHeight: 29, backgroundColor: 'transparent' }} onChange={event => doc.set(editNativeReferences(doc(), event.value))} />
+      <View testID="chip-editor" class={phase() === 7 ? 'min-h-40' : undefined}>
+        <NativeComposerInlineChips ownerID="chip-editor" inputID="chip-input" textLength={doc().text.length} text={doc().text} attachments={files()} references={doc().references} active={active()} />
+        <Input testID="chip-input" multiline value={doc().text} class="text-foreground min-h-20" style={{ fontSize: 18, lineHeight: 29, backgroundColor: 'transparent' }} onChange={event => doc.set(editNativeReferences(doc(), event.value))} />
+      </View>
     </View>
     <NativeMessageText testID="chip-message" markdown="消息中的 **[skill:review]** 和 [photo.png]" referenceContext={nativeMessageReferenceContext([], '')} selectable class="text-foreground" />
   </View>;
