@@ -20,7 +20,7 @@ NSH_DIST=/path/to/nsh node packages/nsh/tests/composer-inline-chips-uikit/run.mj
 NSH_DIST=/path/to/nsh NSH_CHIP_SCHEME=dark node packages/nsh/tests/composer-inline-chips-uikit/run.mjs
 ```
 
-结果在 `.nsh/composer-inline-chips-uikit/<run>/`。`chip-audit.json` 的 `attachments` 字段为历史字段名，实际统计可见 overlay 图标数量；七阶段预期为 `[0,1,2,1,0,1,0]`：空引用、插入 skill、加入 file、编辑移除 skill、停用、恢复、清空。检查逻辑文字不出现 `U+FFFC`，并输出第二/第五阶段截图供人工看图。
+结果在 `.nsh/composer-inline-chips-uikit/<run>/`。`chip-audit.json` 的 `attachments` 字段统计可见 overlay 图标数量。预期为 `[0,1,2,1,0,1,0,2,1]`，最后两阶段插入图片和 PDF 引用，再移除图片。检查逻辑文字保留引用原文且无 `U+FFFC`。截图 `chips-phase7.png` 展示同一输入行的图片和文件引用。
 
 `chip-geometry.json` 记录实际 UIKit view frame；`VisualChecks.swift` 解码真实截图，在正文和两个 chip 的实际区域量测字形中心（误差须≤2pt）及高亮彩色像素，并检查输入框仍有引用高亮。脚本会失败退出，另输出 `chip-detail.png` 供并排检查。只统计图标数量不能证明对齐和颜色正确。
 

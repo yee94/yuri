@@ -1,6 +1,7 @@
 import { batch, effect, signal, Storage, untracked, type Signal } from 'nsh';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
 import { attachmentFrom, sameAttachmentValue, type AttachmentOwner } from './attachments';
+import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
 import { editNativeReferences, insertNativeReference, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceKind, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 
 type DraftRecord = { version: 1; revision: number; draft: string; references: NativeReference[]; attachments: Attachment[]; pendingSend: Submission | null; queueEdit: QueueEdit | null };
@@ -93,6 +94,10 @@ function submissionFrom(value: unknown, scope: ReferenceScope, owner: Attachment
   }
   if (input.compiled !== undefined) next.compiled = compiledFrom(input.compiled, owner);
   if (input.references !== undefined) next.references = referenceDocumentFrom(input.references, input.text, scope);
+  if (input.quotes !== undefined) {
+    if (!Array.isArray(input.quotes) || !input.quotes.every((quote): quote is string => typeof quote === 'string')) throw new Error('Invalid saved conversation quotes');
+    next.quotes = input.quotes;
+  }
   if (input.preparedText !== undefined) {
     if (typeof input.preparedText !== 'string') throw new Error('Invalid saved prepared text');
     next.preparedText = input.preparedText;
@@ -167,6 +172,32 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   // Keep legacy draft.set consumers on the same atomic text + reference path.
   const draft = Object.assign(() => draftField.value(), { set: setDraftText, update: (work: (previous: string) => string) => setDraftText(work(untracked(draftField.value))) });
   const attachments = filesField.value, pendingSend = pendingField.value, queueEdit = editField.value;
+  function addPickedAttachments(files: Attachment[], selection?: { start: number; end: number }) {
+    if (target.kind !== 'session') { attachments.set([...untracked(attachments), ...files]); return; }
+    const inserted = insertAttachmentCitations(untracked(document), untracked(attachments), files, selection);
+    batch(() => { setDocument({ ...inserted.document, scope }); attachments.set(inserted.files); });
+    return inserted.caret;
+  }
+  function removeAttachment(file: Attachment) {
+    const previous = untracked(attachments);
+    if (!previous.includes(file)) return;
+    const remaining = previous.filter(value => value !== file);
+    batch(() => {
+      if (target.kind === 'session' && !remaining.some(value => value.name.toLowerCase() === file.name.toLowerCase())) {
+        setDocument({ ...removeAttachmentCitation(untracked(document), file.name), scope });
+      }
+      attachments.set(remaining);
+    });
+  }
+  function editAttachmentCitations(next: string) {
+    if (target.kind !== 'session') return null;
+    const files = untracked(attachments);
+    if (!files.length) return null;
+    const edited = reconcileAttachmentCitations(untracked(document), next, files);
+    if (!edited) return null;
+    batch(() => { setDraftText(edited.text); attachments.set(edited.files); });
+    return edited;
+  }
   function applyPersistence(next: boolean | null) {
     if (closed || lane.owner !== owner) return;
     if (next === null || next === persistence) return;
@@ -241,7 +272,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
     void finished.finally(() => { if (lane.owner === owner && !lane.flush && lanes.get(key) === lane) lanes.delete(key); }).catch(() => {});
     return finished;
   }
-  return { key, scope: { ...scope }, draft, references, document, setDocument, setDraftText, insertReference, attachments, pendingSend, queueEdit, status, error, ready, whenReady: () => restoreFlight, restore, retry, flush, close,
+  return { key, scope: { ...scope }, draft, references, document, setDocument, setDraftText, insertReference, attachments, addPickedAttachments, removeAttachment, editAttachmentCitations, pendingSend, queueEdit, status, error, ready, whenReady: () => restoreFlight, restore, retry, flush, close,
     checkpoint: async () => { await flush(); if (!hydrated || status() !== 'ready') throw new Error('draft_checkpoint_unavailable'); return storedRevision; },
     revision: () => revision, draftRevision: () => versions.draft + versions.references,
     matchesDocument: (text: string, refs: readonly NativeReference[] = []) => untracked(draft) === text && sameReferences(untracked(references), refs),

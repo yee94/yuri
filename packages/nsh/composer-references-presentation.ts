@@ -12,6 +12,10 @@ export const referenceRowDensity = {
 export const referenceTitleStyle = { fontSize: 14, lineHeight: 21, fontWeight: '600' } as const;
 export const referenceDescriptionStyle = { fontSize: 13, lineHeight: 19.5, fontWeight: '400' } as const;
 
+export function referenceRowClass(selected: boolean): string {
+  return selected ? 'rounded-lg active:bg-accent bg-foreground/12' : 'rounded-lg active:bg-accent';
+}
+
 export type ReferenceQuerySpan = { text: string; matched: boolean };
 
 /** Literal, case-insensitive, non-overlapping matches, matching autocompleteQueryHighlight.tsx. */

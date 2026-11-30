@@ -11,7 +11,7 @@ import { createModelPickerSheet } from './model-picker-presentation';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { t } from './i18n';
 import { createPageOperations } from './page-operations';
-import { assistantPath, query, sessionPath } from './runtime';
+import { query, sessionPath } from './runtime';
 import { eventSessionID, list, record, runtimeEventFrom, text, unwrap, type ChatTarget, type Row } from './model';
 import { app, captureHostOperation } from './state';
 import { nativeCatalogCache } from './catalog-cache';
@@ -24,7 +24,6 @@ export function NativeComposerSelection(props: {
   active: boolean;
   open: 'model' | 'agent' | null;
   onOpenChange: (value: 'model' | 'agent' | null) => void;
-  onAssistantEdit: () => void;
   onSelection?: (authority: Row) => void;
   onModelWrite?: (pending: Promise<boolean> | undefined) => void;
 }) {
@@ -69,10 +68,10 @@ export function NativeComposerSelection(props: {
     const attempt = ++serial, ticket = page;
     if (!ready()) selectionLoading.set(true);
     try {
-      const value = scope.kind === 'session' ? await request(`/api/session/${encodeURIComponent(scope.id)}?${query(scope.directory)}`) : await request('/api/yuri/assistants/snapshot');
+      const value = await request(`/api/session/${encodeURIComponent(scope.id)}?${query(scope.directory)}`);
       if (!current(ticket) || attempt !== serial) return false;
-      const authority = props.target.kind === 'session' ? record(unwrap(value)) : list(record(value).assistants).find(bot => bot.id === props.target.id);
-      if (!authority || authority.id !== props.target.id) throw new Error(t('common.unavailable'));
+      const authority = record(unwrap(value));
+      if (authority.id !== props.target.id) throw new Error(t('common.unavailable'));
       applyAuthority(authority);
       ready.set(true);
       if (!preserveError) error.set('');
@@ -95,8 +94,8 @@ export function NativeComposerSelection(props: {
         modelWrites = Promise.resolve(true); preferencesWrites = Promise.resolve(); latestModelWrite++;
         optimisticModel.set(null); props.onModelWrite?.(undefined); error.set(''); agents.set([]);
         catalogScope = nextScope;
-        selectionKey = scope.kind === 'session' ? JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]) : undefined;
-        const cached = selectionKey ? nativeCatalogCache.peek<Row>(selectionKey) : undefined;
+        selectionKey = JSON.stringify([catalogScope, scope.directory, 'session-selection', scope.id]);
+        const cached = nativeCatalogCache.peek<Row>(selectionKey);
         selected.set(cached ?? {}); ready.set(!!cached);
         if (cached) props.onSelection?.(cached);
       }
@@ -114,7 +113,7 @@ export function NativeComposerSelection(props: {
   const unsubscribe = host.on('runtime.event', payload => {
     const event = runtimeEventFrom(payload);
     if (!current() || timer || !event || event.directory && event.directory !== props.target.directory) return;
-    if (event.type !== 'reconnected' && (!/^(session\.(updated|model\.|agent\.)|yuri:assistants-changed)/.test(event.type) || props.target.kind === 'session' && eventSessionID(event) !== props.target.id)) return;
+    if (event.type !== 'reconnected' && (!/^session\.(updated|model\.|agent\.)/.test(event.type) || eventSessionID(event) !== props.target.id)) return;
     timer = setTimeout(() => {
       timer = undefined;
       if (event.type === 'reconnected') void catalog()?.load('model');
@@ -123,7 +122,7 @@ export function NativeComposerSelection(props: {
   });
   cleanup(() => { alive = false; page++; serial++; mutation++; unsubscribe(); catalog()?.dispose(); clearHold(); if (timer) clearTimeout(timer); if (labelTimer) clearTimeout(labelTimer); });
   const visibleSelection = () => optimisticModel() ? { ...selected(), model: optimisticModel() } : selected();
-  const model = () => props.target.kind === 'session' ? record(visibleSelection().model) : { id: selected().modelID, providerID: selected().providerID, variant: selected().variant };
+  const model = () => record(visibleSelection().model);
   const agent = () => text(selected().agent);
   const primaryAgents = computed(() => agents().map(agent => ({ name: text(agent.name), mode: agent.mode === 'primary' ? 'primary' as const : agent.mode === 'all' ? 'all' as const : undefined })));
   const agentLabel = () => agent() ? getAgentDisplayName(primaryAgents(), agent()) : t('chat.modelControls.selectAgent');
@@ -136,11 +135,8 @@ export function NativeComposerSelection(props: {
   function open(mode: 'model' | 'agent') {
     if (!current()) return;
     chatPressFeedback();
-    if (props.target.kind === 'assistant') props.onAssistantEdit();
-    else {
-      if (!ready() && !selectionLoading()) void load();
-      props.onOpenChange(mode);
-    }
+    if (!ready() && !selectionLoading()) void load();
+    props.onOpenChange(mode);
   }
   function chooseModel(ref: ModelRef) {
     const modelCatalog = catalog(), hostOperation = captureHostOperation();
@@ -181,11 +177,7 @@ export function NativeComposerSelection(props: {
     const ticket = page, operation = ++mutation;
     pending.set(true); error.set('');
     try {
-      if (props.target.kind === 'session') await request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', { agent: next });
-      else {
-        if (typeof selected().revision !== 'number') throw new Error(t('assistants.composer.selectionSaveFailed'));
-        await request(assistantPath(props.target.id, '').replace(/\/$/, ''), 'PATCH', { expectedRevision: selected().revision, agent: next });
-      }
+      await request(`${sessionPath(props.target.id, 'agent')}?${query(props.target.directory)}`, 'POST', { agent: next });
       if (!current(ticket) || operation !== mutation) return;
       // A completed write is not the display authority; always read it back.
       if (!await load()) throw new Error(t('assistants.composer.selectionSaveFailed'));
@@ -204,15 +196,15 @@ export function NativeComposerSelection(props: {
       <View testID={labelVisible() ? 'chat-agent-cycle-label' : undefined} accessibilityElementsHidden={!labelVisible()} style={{ maxWidth: labelVisible() ? 160 : 0, opacity: labelVisible() ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}><Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(agent()), numberOfLines: 1 }}>{agentLabel()}</Text></View>
     </Button>
     </View>
-    <Button testID="chat-selection" class="max-w-36 flex-row items-center gap-1 rounded-lg active:bg-accent" style={{ height: 26, minHeight: 26, maxHeight: 26, flexShrink: 1, minWidth: 0 }} hitSlop={6} disabled={scope.kind === 'session' && modelLoading()} accessibilityLabel={scope.kind === 'session' && (modelLoading() || modelUnavailable()) ? t(modelLoading() ? 'common.loading' : 'common.unavailable') : `${displayName() || t('chat.modelControls.selectModel')}${effortLabel() ? ` ${effortLabel()}` : ''}`} onPress={() => open('model')}>
-      <If when={scope.kind === 'session' && modelLoading()}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
-      <If when={scope.kind !== 'session' || !modelLoading()}><NativeModelLogo modelID={modelID()} providerID={providerID()} size={16} /></If>
-      <Text class={scope.kind === 'session' && modelLoading() ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: 11, lineHeight: 14, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{scope.kind === 'session' && modelLoading() ? t('common.loading') : error() || (scope.kind === 'session' && modelUnavailable() ? t('common.unavailable') : displayName() || t('sessions.scheduledTasks.editor.model.label'))}</Text>
-      <If when={!!effortLabel() && (scope.kind !== 'session' || !modelLoading())}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effortLabel()}</Text></If>
+    <Button testID="chat-selection" class="max-w-36 flex-row items-center gap-1 rounded-lg active:bg-accent" style={{ height: 26, minHeight: 26, maxHeight: 26, flexShrink: 1, minWidth: 0 }} hitSlop={6} disabled={modelLoading()} accessibilityLabel={modelLoading() || modelUnavailable() ? t(modelLoading() ? 'common.loading' : 'common.unavailable') : `${displayName() || t('chat.modelControls.selectModel')}${effortLabel() ? ` ${effortLabel()}` : ''}`} onPress={() => open('model')}>
+      <If when={modelLoading()}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
+      <If when={!modelLoading()}><NativeModelLogo modelID={modelID()} providerID={providerID()} size={16} /></If>
+      <Text class={modelLoading() ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: 11, lineHeight: 14, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{modelLoading() ? t('common.loading') : error() || (modelUnavailable() ? t('common.unavailable') : displayName() || t('sessions.scheduledTasks.editor.model.label'))}</Text>
+      <If when={!!effortLabel() && !modelLoading()}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effortLabel()}</Text></If>
     </Button>
     <Sheet detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: sheet.height() }} backdropClass="bg-background/50">
       <If when={props.open !== null && props.active}>
-        <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}><ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={scope.kind === 'session' && props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} /></View>
+        <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}><ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} /></View>
       </If>
     </Sheet>
   </View>;

@@ -34,12 +34,12 @@ import NativeShell
             rows.append(["phase": phase, "editors": editors.count, "attachments": attachments, "markers": markers, "text": editor.text ?? "", "selection": [editor.selectedRange.location, editor.selectedRange.length]])
         } else { rows.append(["phase": phase, "editors": 0, "attachments": 0, "markers": 0]) }
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        if phase == 2 || phase == 5 {
+        if phase == 2 || phase == 5 || phase == 7 {
             let renderer = UIGraphicsImageRenderer(bounds: view.bounds)
             let image = renderer.image { _ in _ = view.drawHierarchy(in: view.bounds, afterScreenUpdates: true) }
             try? image.pngData()?.write(to: directory.appendingPathComponent("chips-phase\(phase).png"), options: .atomic)
         }
-        if phase == 6 {
+        if phase == 8 {
             audit?.invalidate(); audit = nil
             let geometry = descendants(surface).map { node -> [String: Any] in
                 let frame = node.convert(node.bounds, to: surface)

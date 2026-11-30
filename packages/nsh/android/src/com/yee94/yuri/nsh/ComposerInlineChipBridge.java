@@ -133,7 +133,10 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             retried = false;
             List<ComposerInlineChipPlan.Chip> chips = new ArrayList<>();
             for (ComposerInlineChipPlan.Chip chip : current.chips) {
-                if (chip.end <= text.length() && text.charAt(chip.start) == '@') chips.add(chip);
+                if (chip.end > text.length()) continue;
+                if (chip.kind.equals("attachment")
+                    ? text.charAt(chip.start) == '[' && text.charAt(chip.end - 1) == ']'
+                    : text.charAt(chip.start) == '@') chips.add(chip);
             }
             if (chips.isEmpty() && applied.isEmpty()) return;
             if (same(chips, text)) return;
@@ -142,9 +145,14 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
                 int color = Color.parseColor(chip.color);
                 ChipIconSpan icon = new ChipIconSpan(icon(chip.icon, color, editor.getTextSize()), editor.getTextSize());
                 ForegroundColorSpan label = new ForegroundColorSpan(color);
-                text.setSpan(icon, chip.start, chip.start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (chip.end > chip.start + 1) text.setSpan(label, chip.start + 1, chip.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                applied.add(new ChipSpans(chip.start, chip.color, icon, label));
+                boolean citation = chip.kind.equals("attachment");
+                int labelStart = chip.start + (citation && text.charAt(chip.start + 1) == '\u2003' ? 2 : 1);
+                int labelEnd = chip.end - (citation ? 1 : 0);
+                ChipIconSpan suffix = citation ? new ChipIconSpan(null, 0) : null;
+                text.setSpan(icon, chip.start, labelStart, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (labelEnd > labelStart) text.setSpan(label, labelStart, labelEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (suffix != null) text.setSpan(suffix, labelEnd, chip.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                applied.add(new ChipSpans(chip, icon, label, suffix));
             }
             editor.invalidate();
         }
@@ -154,9 +162,9 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             for (int index = 0; index < chips.size(); index++) {
                 ComposerInlineChipPlan.Chip chip = chips.get(index);
                 ChipSpans spans = applied.get(index);
-                if (spans.start != chip.start || !spans.color.equals(chip.color)) return false;
+                if (spans.chip.start != chip.start || spans.chip.end != chip.end || !spans.chip.icon.equals(chip.icon) || !spans.chip.color.equals(chip.color)) return false;
                 if (text.getSpanStart(spans.icon) != chip.start) return false;
-                if (chip.end > chip.start + 1 && text.getSpanStart(spans.label) != chip.start + 1) return false;
+                if (text.getSpanEnd(spans.label) != (spans.suffix == null ? chip.end : chip.end - 1)) return false;
             }
             return true;
         }
@@ -189,6 +197,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
             for (ChipSpans spans : applied) {
                 text.removeSpan(spans.icon);
                 text.removeSpan(spans.label);
+                if (spans.suffix != null) text.removeSpan(spans.suffix);
             }
             applied.clear();
         }
@@ -211,16 +220,16 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
     }
 
     private static final class ChipSpans {
-        final int start;
-        final String color;
+        final ComposerInlineChipPlan.Chip chip;
         final ChipIconSpan icon;
         final ForegroundColorSpan label;
+        final ChipIconSpan suffix;
 
-        ChipSpans(int start, String color, ChipIconSpan icon, ForegroundColorSpan label) {
-            this.start = start;
-            this.color = color;
+        ChipSpans(ComposerInlineChipPlan.Chip chip, ChipIconSpan icon, ForegroundColorSpan label, ChipIconSpan suffix) {
+            this.chip = chip;
             this.icon = icon;
             this.label = label;
+            this.suffix = suffix;
         }
     }
 
@@ -231,7 +240,7 @@ public final class ComposerInlineChipBridge implements NativeHandlers.Bridge {
 
         ChipIconSpan(Bitmap bitmap, float textSize) {
             this.bitmap = bitmap;
-            this.size = Math.max(1, Math.round(textSize));
+            this.size = Math.max(0, Math.round(textSize));
         }
 
         @Override

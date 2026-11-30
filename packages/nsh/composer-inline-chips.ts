@@ -1,16 +1,18 @@
 import { referenceKinds, type NativeReference, type ReferenceKind } from './composer-references';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import type { Theme } from '../ui/src/types/theme';
+import { attachmentCitationRanges } from './composer-attachments';
+import type { Attachment } from './model';
 
 /** The Web composer's inline reference icons, drawn inside the trigger run. */
-export type InlineChipIcon = 'file' | 'folder' | 'ai-agent' | 'book-open' | 'chat-thread';
+export type InlineChipIcon = 'file' | 'folder' | 'ai-agent' | 'book-open' | 'chat-thread' | 'file-image' | 'attachment-2';
 export type InlineChipColors = { primary: string; skill: string };
 export type NativeInlineChip = {
   /** UTF-16 offset of the reference trigger (`@`). The native bridge replaces it with the icon. */
   start: number;
   /** UTF-16 end of the reference display. The label starts at `start + 1`. */
   end: number;
-  kind: ReferenceKind;
+  kind: ReferenceKind | 'attachment';
   icon: InlineChipIcon;
   /** Opaque `#rrggbb`; the bridge never parses theme rules itself. */
   color: string;
@@ -82,6 +84,8 @@ export function buildInlineChips(input: {
   references: readonly NativeReference[];
   textLength: number;
   colors: InlineChipColors;
+  text?: string;
+  attachments?: readonly Attachment[];
 }): NativeInlineChip[] {
   const length = input.textLength;
   if (!Number.isInteger(length) || length < 0) return [];
@@ -104,7 +108,11 @@ export function buildInlineChips(input: {
       color: reference.kind === 'skill' ? skill : primary,
     });
   }
-  return chips;
+  if (!input.text || !input.attachments?.length) return chips;
+  const citations = attachmentCitationRanges(input.text, input.attachments)
+    .filter(range => range.end <= length && !chips.some(chip => chip.start < range.end && chip.end > range.start))
+    .map(range => ({ ...range, color: primary }));
+  return [...chips, ...citations].sort((left, right) => left.start - right.start).slice(0, 64);
 }
 
 export function buildInlineChipConfig(input: {
@@ -113,6 +121,8 @@ export function buildInlineChipConfig(input: {
   textLength: number;
   references: readonly NativeReference[];
   colors: InlineChipColors;
+  text?: string;
+  attachments?: readonly Attachment[];
 }): NativeInlineChipConfig {
   return {
     ownerID: input.ownerID,

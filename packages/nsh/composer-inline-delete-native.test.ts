@@ -19,6 +19,9 @@ it('one native backspace removes a whole reference and leaves the caret before t
   );
   steps.push('await app.press("id:seed-composing");', 'await app.press("id:place-caret");', 'await app.keyboard.press("backspace");',
     `expect(app.value("id:atomic-input")).toBe(${JSON.stringify(target ? '前 @revie 后' : '前 @revie')});`);
+  steps.push('await app.press("id:seed-attachment");', 'await app.waitFor("text:files:1");',
+    'await app.press("id:place-caret");', 'await app.keyboard.press("backspace");', 'await app.waitFor("text:files:0");',
+    `expect(app.value("id:atomic-input").trim()).toBe(${JSON.stringify(target ? '前 后' : '前')});`);
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'composer-inline-delete-fixture.tsx', ...(target ? ['--target', target] : [])], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 90_000, input: steps.join('\n'),
   });

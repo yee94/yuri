@@ -1,10 +1,15 @@
-import { effect, signal, Text, View } from 'nsh';
-import { Button, Popover } from 'nsh/base';
+import { effect, platform, signal, Text, View } from 'nsh';
+import { Button, MenuButton, Popover } from 'nsh/base';
 import { Icon } from './Icon';
 import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 
-type AttachmentKind = 'images' | 'files';
+const choices = [
+  { id: 'images', label: 'chat.chatInput.actions.attachPhotos', icon: 'photo.on.rectangle' },
+  { id: 'files', label: 'chat.chatInput.actions.attachFiles', icon: 'folder' },
+] as const;
+type AttachmentKind = typeof choices[number]['id'];
+const triggerClass = 'size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40';
 
 export function NativeComposerAttachmentMenu(props: {
   testID: string;
@@ -12,6 +17,20 @@ export function NativeComposerAttachmentMenu(props: {
   iconSize?: number;
   onSelect: (kind: AttachmentKind) => void;
 }) {
+  if (platform.os === 'ios') {
+    // UIKit displays the items bottom-up when the menu opens from the composer.
+    const items = [...choices].reverse();
+    return <MenuButton testID={props.testID} disabled={props.disabled} class={triggerClass}
+      accessibilityLabel={t('chat.chatInput.actions.addAttachment')}
+      items={items.map(choice => ({ ...choice, label: t(choice.label) }))}
+      onSelect={({ id }) => {
+        if (props.disabled || (id !== 'images' && id !== 'files')) return;
+        chatPressFeedback();
+        props.onSelect(id);
+      }}>
+      <Icon name="attachment-2" size={props.iconSize ?? 20} />
+    </MenuButton>;
+  }
   const open = signal(false);
   effect(() => { if (props.disabled) open.set(false); });
   function select(kind: AttachmentKind) {
@@ -27,7 +46,7 @@ export function NativeComposerAttachmentMenu(props: {
     }}
     trigger={<View testID={props.testID} role="button" focusable={!props.disabled} disabled={props.disabled}
       accessibilityLabel={t('chat.chatInput.actions.addAttachment')} accessibilityState={{ expanded: open() && !props.disabled }}
-      class="size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40" hitSlop={6}>
+      class={triggerClass} hitSlop={6}>
       <Icon name="attachment-2" size={props.iconSize ?? 20} />
     </View>}>
     <View testID={`${props.testID}-options`} role="menu">

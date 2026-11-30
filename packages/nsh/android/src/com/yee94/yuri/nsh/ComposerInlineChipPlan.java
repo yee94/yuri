@@ -41,8 +41,8 @@ public final class ComposerInlineChipPlan {
         }
     }
 
-    private static final Set<String> KINDS = Set.of("file", "directory", "agent", "skill", "session");
-    private static final Set<String> ICONS = Set.of("file", "folder", "ai-agent", "book-open", "chat-thread");
+    private static final Set<String> KINDS = Set.of("file", "directory", "agent", "skill", "session", "attachment");
+    private static final Set<String> ICONS = Set.of("file", "folder", "ai-agent", "book-open", "chat-thread", "file-image", "attachment-2");
     private static final Pattern HEX = Pattern.compile("^#[0-9a-fA-F]{6}$");
 
     private ComposerInlineChipPlan() {}

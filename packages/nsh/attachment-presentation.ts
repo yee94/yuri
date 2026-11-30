@@ -6,13 +6,15 @@ export type NativeAttachmentSource = { kind: 'contact'; file: Extract<Attachment
   | { kind: 'file'; path: string } | { kind: 'direct'; src: string } | { kind: 'unavailable' };
 
 const servePrefix = '/api/fs/serve';
+const rasterMime = /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif)$/i;
+const rasterDataURL = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif);base64,[A-Za-z0-9+/]+={0,2}$/i;
 function decodeImagePath(path: string): string {
   try { return decodeURIComponent(path); } catch { return path; }
 }
 
 /** Display admission does not convert an opaque contact ID into a filesystem path. */
 export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: string, origin = ''): NativeAttachmentSource {
-  if (target.kind === 'assistant' && typeof file.attachmentID === 'string') {
+  if (!target.remote && target.kind === 'assistant' && typeof file.attachmentID === 'string') {
     if (file.kind === 'contact' && (file.hostID !== hostID || file.assistantID !== target.id)) return { kind: 'unavailable' };
     try {
       const descriptor = contactDescriptorFrom({ type: 'file', attachmentID: file.attachmentID, sha256: file.sha256, size: file.size, mime: file.mime,
@@ -21,9 +23,10 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
     } catch { return { kind: 'unavailable' }; }
   }
   const bytes = text(file.data), bytesMime = text(file.mime).toLowerCase();
-  if (bytes && /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp)$/.test(bytesMime) && /^[A-Za-z0-9+/]+={0,2}$/.test(bytes) && bytes.length <= 35 * 1024 * 1024) return { kind: 'direct', src: `data:${bytesMime};base64,${bytes}` };
+  if (bytes && bytes.length <= 35 * 1024 * 1024 && rasterMime.test(bytesMime) && /^[A-Za-z0-9+/]+={0,2}$/.test(bytes)) return { kind: 'direct', src: `data:${bytesMime};base64,${bytes}` };
   const source = (text(file.uri) || text(file.url) || text(record(file.source).uri)).trim();
-  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(source) && source.length <= 35 * 1024 * 1024) return { kind: 'direct', src: source };
+  if (source.length <= 35 * 1024 * 1024 && rasterDataURL.test(source)) return { kind: 'direct', src: source };
+  if (target.remote) return { kind: 'unavailable' };
   try {
     if (source.startsWith('file:')) {
       const url = new URL(source);

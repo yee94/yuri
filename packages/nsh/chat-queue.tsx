@@ -1,7 +1,13 @@
-import { cleanup, colorScheme, lifecycle, reduceMotion, Scroll, signal, Text, token, View, type JSX, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, lifecycle, reduceMotion, Scroll, signal, Text, token, View, type JSX, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
+import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
+import { nativeAppearance } from './appearance';
+import { nativeAttachmentImage, nativeAttachmentName } from './attachment-presentation';
+import { restoreAttachmentCitations } from './composer-attachments';
+import { referenceChipColors } from './composer-inline-chips';
 import { t } from './i18n';
 import { list, record, text, type Row } from './model';
+import { nativeReferenceLabel } from './message-references';
 import type { createChat } from './state';
 import { Icon } from './Icon';
 
@@ -10,6 +16,58 @@ type QueueChat = Pick<Chat, 'inbox' | 'queueError' | 'active' | 'queueBusy' | 's
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 const actionLabel = { fontSize: 11, lineHeight: 11, fontWeight: '500' } as const;
 const composerOverlap = 16;
+const previewStyle = { numberOfLines: 1, lineHeight: 20 } as const;
+
+function QueuePreview(props: { id: string; payload: unknown; onSource: (view: ViewRef | null) => void }) {
+  const preview = computed(() => {
+    const payload = record(props.payload);
+    const source = text(payload.text);
+    const newline = source.indexOf('\n');
+    const line = newline < 0 ? source : source.slice(0, newline) + '...';
+    const files = list(payload.files);
+    const citations = line.includes('[') ? files.flatMap(file => {
+      const name = nativeAttachmentName(file).trim();
+      if (!name) return [];
+      const fileSource = record(file.source);
+      const uri = text(file.uri) || (fileSource.type === 'uri' ? text(fileSource.uri) : '');
+      return [{ name, uri, mime: text(file.mime), image: nativeAttachmentImage(file) }];
+    }) : [];
+    const citationIcons = new Map(citations.map(file => [file.name.toLowerCase(), file.image ? 'image' as const : 'attachment' as const]));
+    const parts = buildMessageReferenceParts(restoreAttachmentCitations(line, citations), { citationIcons, allowPathHeuristics: true });
+    const label = parts?.map(part => part.type === 'text' ? part.text : nativeReferenceLabel(part.decoration)).join('') ?? line;
+    const hasInlineAttachment = parts?.some(part => part.type === 'reference' && (part.decoration.kind === 'image' || part.decoration.kind === 'attachment'));
+    return { line, parts: parts ?? [], label, attachmentCount: hasInlineAttachment ? 0 : files.length };
+  });
+  const colors = computed(() => {
+    const scheme = colorScheme();
+    return referenceChipColors(nativeAppearance.current()?.webTheme?.[scheme], scheme === 'dark');
+  });
+  return <View ref={props.onSource} class="flex-1 min-w-0 flex-row items-center gap-1" accessibilityLabel={preview().label || t('chat.queuedMessage.empty')}>
+    <View testID={`queue-preview-${props.id}`} class="flex-1 min-w-0 flex-row items-center overflow-hidden">
+      <If when={preview().parts.length > 0} else={<Text class="flex-1 min-w-0 text-xs text-foreground" style={previewStyle}>{preview().line || t('chat.queuedMessage.empty')}</Text>}>
+        <Each of={preview().parts} key={(_part, index) => index}>{part => {
+          const plainText = () => {
+            const value = part();
+            return value.type === 'text' ? value.text : '';
+          };
+          const decoration = () => {
+            const value = part();
+            return value.type === 'reference' ? value.decoration : undefined;
+          };
+          const icon = () => decoration()?.icon;
+          const color = () => decoration()?.kind === 'skill' ? colors().skill : colors().primary;
+          return <If when={!!decoration()} else={<Text class="min-w-0 shrink text-xs text-foreground" style={previewStyle}>{plainText()}</Text>}>
+            <View testID={`queue-reference-${decoration()?.kind}`} class="min-w-0 shrink flex-row items-center gap-0.5">
+              <If when={!!icon()}><View class="shrink-0"><Icon name={icon()!} size={12} color={color()} /></View></If>
+              <Text class="min-w-0 shrink text-xs" style={{ ...previewStyle, color: color() }}>{decoration() ? nativeReferenceLabel(decoration()!) : ''}</Text>
+            </View>
+          </If>;
+        }}</Each>
+      </If>
+    </View>
+    <If when={preview().attachmentCount > 0}><View class="flex-row items-center gap-0.5" accessibilityLabel={t('chat.queuedMessage.attachments', { count: preview().attachmentCount })}><Icon name="attachment-2" size={12} color={token('muted-foreground')} /><Text class="text-xs text-muted-foreground">{preview().attachmentCount}</Text></View></If>
+  </View>;
+}
 
 /** The server inbox is separate from history; draft changes never enumerate it. */
 export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element; trailingVisible?: boolean; onFlightSource?: (id: string, view: ViewRef | null) => void; onSteer?: (item: Row) => void }) {
@@ -35,10 +93,7 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
             return <View testID={`queue-row-${text(item().id)}`} class="flex-row min-w-0 items-center gap-1 py-0.5">
             <Button testID={`queue-reorder-disabled-${text(item().id)}`} disabled accessibilityLabel={t('chat.queuedMessage.reorderAria')} class="items-center justify-center" style={{ width: 12, height: 28, flexShrink: 0, opacity: .5 }}><Icon name="draggable" size={12} color={token('muted-foreground')} /></Button>
             <Button testID={`queue-remove-${text(item().id)}`} class="items-center justify-center disabled:opacity-50" style={{ width: 12, height: 28, flexShrink: 0 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.removeAria')} onPress={() => { void chat.cancelInbox(text(item().id)); }}><Icon name="delete-bin" size={12} color={token('muted-foreground')} /></Button>
-             <View ref={view => props.onFlightSource?.(id, view)} class="flex-1 min-w-0 flex-row items-center gap-1" accessibilityLabel={text(record(item().payload).text) || t('chat.queuedMessage.empty')}>
-              <Text testID={`queue-preview-${text(item().id)}`} class="flex-1 min-w-0 text-xs text-foreground" style={{ numberOfLines: 1, lineHeight: 20 }}>{text(record(item().payload).text) ? text(record(item().payload).text).split('\n')[0] + (text(record(item().payload).text).includes('\n') ? '...' : '') : t('chat.queuedMessage.empty')}</Text>
-              <If when={list(record(item().payload).files).length > 0}><View class="flex-row items-center gap-0.5" accessibilityLabel={t('chat.queuedMessage.attachments', { count: list(record(item().payload).files).length })}><Icon name="attachment-2" size={12} color={token('muted-foreground')} /><Text class="text-xs text-muted-foreground">{list(record(item().payload).files).length}</Text></View></If>
-            </View>
+            <QueuePreview id={id} payload={item().payload} onSource={view => props.onFlightSource?.(id, view)} />
             <If when={status()} else={
               <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
                 <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={() => { void chat.editInbox(text(item().id)); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.edit')}</Text></Button>

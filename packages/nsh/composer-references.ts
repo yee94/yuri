@@ -34,6 +34,15 @@ export function editNativeReferences(document: ReferenceDocument, next: string):
   let start = 0, oldEnd = before.length, newEnd = next.length;
   while (start < oldEnd && start < newEnd && before[start] === next[start]) start++;
   while (oldEnd > start && newEnd > start && before[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
+  return rebaseNativeReferences(refs, next, start, oldEnd, newEnd);
+}
+
+export function replaceNativeReferenceText(document: ReferenceDocument, start: number, end: number, replacement: string): ReferenceDocument {
+  const next = document.text.slice(0, start) + replacement + document.text.slice(end);
+  return rebaseNativeReferences(document.references, next, start, end, start + replacement.length);
+}
+
+function rebaseNativeReferences(refs: NativeReference[], next: string, start: number, oldEnd: number, newEnd: number): ReferenceDocument {
   const delta = newEnd - oldEnd;
   const rebased = refs.flatMap(ref => {
     if (ref.end <= start) return [ref];

@@ -10,6 +10,7 @@ export function createNativeReferenceKeyboard(options: {
   scope: () => ReferenceScope;
   text: () => string;
   references?: () => readonly NativeReference[];
+  editAttachmentCitations?: (text: string) => { text: string; caret: number } | null;
   insert: (candidate: ReferenceCandidate, start: number, end: number) => boolean;
   chooseCommand?: (command: NativeSlashCommand, submit: boolean, context: ReferenceKeyboardContext) => boolean | void;
   commandActions?: () => readonly NativeComposerAction[];
@@ -95,13 +96,24 @@ export function createNativeReferenceKeyboard(options: {
   function beforeChange(value?: string): string | void {
     const deletion = value !== undefined && !composing()
       ? normalizeNativeReferenceDeletion({ text: options.text(), references: options.references?.() ?? [] }, value) : null;
-    selectedRange.set(deletion ? { start: deletion.caret } : undefined);
-    caret.set(deletion ? { start: deletion.caret, end: deletion.caret } : null);
+    const next = deletion?.text ?? value;
+    const attachmentEdit = next !== undefined && !composing() ? options.editAttachmentCitations?.(next) : null;
+    const position = attachmentEdit && attachmentEdit.text !== next ? attachmentEdit.caret : deletion?.caret;
+    selectedRange.set(position === undefined ? undefined : { start: position });
+    caret.set(position === undefined ? null : { start: position, end: position });
     dismissed.set(null);
-    return deletion?.text ?? value;
+    return attachmentEdit?.text ?? next;
+  }
+  function restoreSelection(position: number, focus: boolean) {
+    caret.set({ start: position, end: position });
+    selectedRange.set({ start: position });
+    if (focus) input?.focus();
+    input?.setSelection(position);
   }
   return {
     trigger, state, commandTrigger, commandState, commandCore, selectedRange, core, refresh, dismiss,
+    selection: () => caret() ?? undefined, restoreSelection,
+    focus: () => input?.focus(),
     ref: (node: InputRef) => { input = node; },
     onFocus: () => { focused.set(true); refresh(); },
     onBlur: () => { focused.set(false); refresh(); },

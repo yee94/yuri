@@ -7,7 +7,7 @@ import type { NativeReferenceKeyboard } from './composer-reference-keyboard-nati
 import { nativeCommandRows, type NativeCommandContext } from './composer-commands-model';
 import { nativeAutocompleteSurface } from './composer-surface';
 import { glassEdge } from './glass-surface';
-import { referenceDescriptionStyle, referencePanelMetrics, referenceRowDensity, referenceTitleStyle } from './composer-references-presentation';
+import { referenceDescriptionStyle, referencePanelMetrics, referenceRowClass, referenceRowDensity, referenceTitleStyle } from './composer-references-presentation';
 import { NativeAutocompleteRowText } from './composer-references-controls';
 import { Icon } from './Icon';
 
@@ -44,9 +44,10 @@ export function NativeCommandSuggestions(props: {
     <If when={loading() && !rows().length}><Text class="px-3 py-2 text-xs text-muted-foreground">{t('common.loading')}</Text></If>
     <List testID="command-list" ref={node => ref.set(node)} keyboardDismissMode="none" keyboardShouldPersistTaps="always" each={rows()} keyExtractor={row => row.presentation.id}
       style={{ height: referencePanelMetrics(rows(), windowSize().height, props.maxHeight).listHeight }}
-      viewabilityConfig={{ itemVisibleThreshold: 1 }} onViewableItemsChange={info => { visible = new Set(info.viewableItems.filter(item => item.isViewable).map(item => item.key)); }}>{row =>
-      <View testID={`command-${row().command.name}`} role="button" accessible focusable={false} accessibilityState={{ selected: props.keyboard.commandState().id === row().presentation.id }}
-        class="rounded-lg active:bg-accent" style={{ minHeight: referenceRowDensity.minHeight, marginHorizontal: 6, paddingHorizontal: 12, paddingVertical: 6 }}
+      viewabilityConfig={{ itemVisibleThreshold: 1 }} onViewableItemsChange={info => { visible = new Set(info.viewableItems.filter(item => item.isViewable).map(item => item.key)); }}>{row => {
+      const selected = computed(() => props.keyboard.commandState().id === row().presentation.id);
+      return <View testID={`command-${row().command.name}`} role="button" accessible focusable={false} accessibilityState={{ selected: selected() }}
+        class={referenceRowClass(selected())} style={{ minHeight: referenceRowDensity.minHeight, marginHorizontal: 6, paddingHorizontal: 12, paddingVertical: 6 }}
         onPress={() => props.keyboard.chooseCommand(row().presentation.id)}>
         <View class="flex-row items-center gap-2">
           <View class="items-center justify-center" style={{ width: 20, height: 20 }}><Icon name={row().presentation.iconName} size={14} /></View>
@@ -55,8 +56,8 @@ export function NativeCommandSuggestions(props: {
             <If when={!!row().presentation.subtitle}><NativeAutocompleteRowText description value={row().presentation.subtitle!} query={query()} /></If>
           </View>
         </View>
-      </View>
-    }</List>
+      </View>;
+    }}</List>
     <If when={!loading() && !rows().length && !failure()}><Text class="px-3 py-2 text-muted-foreground" style={referenceTitleStyle}>{t('chat.commandAutocomplete.empty')}</Text></If>
   </View>;
 }

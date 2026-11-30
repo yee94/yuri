@@ -33,7 +33,7 @@ import NativeShell
     private var plan: ComposerInlineChipPlan.Config?
     private weak var editor: UITextView?
     private var changeObserver: NSObjectProtocol?
-    private var applied: [(start: Int, label: NSRange, color: String)] = []
+    private var applied: [(start: Int, label: NSRange, plan: ComposerInlineChipPlan.Chip)] = []
     private var appliedLength = -1
     private var appliedFont: UIFont?
     private var iconViews: [UIImageView] = []
@@ -123,7 +123,9 @@ import NativeShell
         retried = false
         let ns = text as NSString
         let chips = plan.chips.filter { chip in
-            chip.end <= ns.length && ns.substring(with: NSRange(location: chip.start, length: 1)) == "@"
+            guard chip.end <= ns.length else { return false }
+            let trigger = ns.character(at: chip.start)
+            return chip.kind == "attachment" ? trigger == 91 && ns.character(at: chip.end - 1) == 93 : trigger == 64
         }
         let font = editor.font ?? UIFont.preferredFont(forTextStyle: .body)
         if appliedLength == length, appliedFont?.isEqual(font) == true, chips.count == plan.chips.count, isApplied(chips) { positionIcons(); return }
@@ -137,22 +139,30 @@ import NativeShell
         storage.removeAttribute(.kern, range: all)
         storage.removeAttribute(Self.marker, range: all)
         storage.addAttribute(.foregroundColor, value: base, range: all)
-        var next: [(start: Int, label: NSRange, color: String)] = []
+        var next: [(start: Int, label: NSRange, plan: ComposerInlineChipPlan.Chip)] = []
         for icon in iconViews { icon.removeFromSuperview() }; iconViews = []
         for chip in chips {
             guard let color = UIColor(composerHex: chip.color), let icon = icon(chip.icon, color: color, em: em) else { continue }
-            let triggerWidth = ("@" as NSString).size(withAttributes: [.font: font]).width
-            storage.addAttributes([.foregroundColor: UIColor.clear, .kern: max(0, em * 1.2 - triggerWidth), Self.marker: chip.kind], range: NSRange(location: chip.start, length: 1))
+            let citation = chip.kind == "attachment"
+            let headLength = citation && ns.character(at: chip.start + 1) == 0x2003 ? 2 : 1
+            let head = NSRange(location: chip.start, length: headLength)
+            let triggerWidth = (ns.substring(with: head) as NSString).size(withAttributes: [.font: font]).width
+            storage.addAttributes([.foregroundColor: UIColor.clear, Self.marker: chip.kind], range: head)
+            storage.addAttribute(.kern, value: em * 1.2 - triggerWidth, range: NSRange(location: chip.start + headLength - 1, length: 1))
             let image = UIImageView(image: icon)
             image.isUserInteractionEnabled = false; image.isAccessibilityElement = false
             image.accessibilityIdentifier = "yuri-inline-chip-icon"
             image.contentMode = .scaleAspectFit
             editor.addSubview(image); iconViews.append(image)
-            let label = NSRange(location: chip.start + 1, length: max(0, chip.end - chip.start - 1))
+            let label = NSRange(location: chip.start + headLength, length: max(0, chip.end - chip.start - headLength - (citation ? 1 : 0)))
             if label.length > 0 {
                 storage.addAttributes([.foregroundColor: color, Self.marker: chip.kind], range: label)
             }
-            next.append((chip.start, label, chip.color))
+            if citation {
+                let width = ("]" as NSString).size(withAttributes: [.font: font]).width
+                storage.addAttributes([.foregroundColor: UIColor.clear, .kern: -width], range: NSRange(location: chip.end - 1, length: 1))
+            }
+            next.append((chip.start, label, chip))
         }
         storage.endEditing()
         applied = next
@@ -200,8 +210,7 @@ import NativeShell
         guard applied.count == chips.count, let editor else { return false }
         let storage = editor.textStorage
         for (index, chip) in chips.enumerated() {
-            guard applied[index].start == chip.start,
-                  applied[index].color == chip.color,
+            guard applied[index].plan == chip,
                   storage.attribute(Self.marker, at: chip.start, effectiveRange: nil) as? String == chip.kind,
                   index < iconViews.count, iconViews[index].superview === editor else { return false }
         }

@@ -85,7 +85,7 @@ function fixture() {
     resourceWithin: (directory: string, project: string) => directory.startsWith(project),
     headerSelection: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '', report: vi.fn(),
     chrome: { expand }, transcriptRef: () => ({ scrollToIndex: scroll }),
-    contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
+    remote: undefined, sessionProject: () => undefined, showChatError: (key: string) => error.set(key), contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
     focusState: () => null, messageFocus: { focus }, history: { props: historyProps, sessionActions, sessionReceipt: signal<unknown>(null) },
     NativeChatTimeline: 'NativeChatTimeline', NativeBtwSheet: 'NativeBtwSheet', h, openChat,
   };
@@ -159,7 +159,7 @@ test('compact admission stays in its owner; the composer remains free and late f
 test('history unknown/idle rejections are displayed without fallback Host commands or automatic replay', async () => {
   const x = fixture(); x.sessionActions.redo.mockRejectedValue(new Error('Session history outcome is unknown'));
   x.setText('/redo tail'); x.api.sendDraft(); expect(x.chat.draft()).toBe(''); await flush();
-  expect(x.error()).toBe('Session history outcome is unknown'); expect(x.sessionActions.redo).toHaveBeenCalledTimes(1);
+  expect(x.error()).toBe('miniChat.actions.failed'); expect(x.sessionActions.redo).toHaveBeenCalledTimes(1);
   expect(x.requests).toEqual([]); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
 });
 test('actual Chat BTW is accepted before main flight, queue/history/selection and uses only mocked generate', async () => {

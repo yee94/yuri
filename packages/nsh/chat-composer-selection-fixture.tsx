@@ -15,7 +15,7 @@ function SelectionFixture() {
     <Button testID="fixture-show" onPress={() => active.set(true)}><Text>Show page</Text></Button>
     <Button testID="fixture-host-change" onPress={() => { void loadConnections({ forceReconnect: true }); }}><Text>Change Host fixture</Text></Button>
     <Button testID="fixture-release" onPress={() => { void request('/fixture/release'); }}><Text>Release deferred write</Text></Button>
-    <If when={ready()}><NativeComposerSelection target={{ kind: 'session', id: 'selection-session', title: 'Selection fixture', directory: '/fixture/project' }} active={active()} open={open()} onOpenChange={value => open.set(value)} onAssistantEdit={() => {}} /></If>
+    <If when={ready()}><NativeComposerSelection target={{ kind: 'session', id: 'selection-session', title: 'Selection fixture', directory: '/fixture/project' }} active={active()} open={open()} onOpenChange={value => open.set(value)} /></If>
   </View>;
 }
 mount(SelectionFixture);

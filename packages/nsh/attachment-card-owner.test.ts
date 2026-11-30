@@ -7,11 +7,13 @@ import { expect, it, vi } from 'vitest';
 import * as presentation from './attachment-presentation';
 import * as scopes from './runtime-scope';
 import { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead } from './resources-request';
+import type { ChatTarget } from './model';
 
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-function fixture() {
+function fixture(remote?: NonNullable<ChatTarget['remote']>) {
   const scope = { hostID: 'fixture-host', lease: 'fixture-authority' };
+  const target: ChatTarget = { kind: 'session', id: 's', title: '', directory: '/work', remote };
   let active = true, file = { name: 'a.png', mime: 'image/png', uri: 'file:///work/a.png' };
   const effects: Array<() => void> = [], cleanup: Array<() => void> = [], reads: Array<(content: unknown) => void> = [];
   const native = vi.fn(async (name: string, _input: Record<string, unknown>) => name === 'resources.read'
@@ -31,7 +33,7 @@ function fixture() {
     nsh: { View: 'View', Text: 'Text', Image: 'Image', computed: (fn: () => unknown) => fn, lifecycle: () => 'active', windowSize: () => ({ width: 390, height: 844 }),
       signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set(next: unknown) { value = next; } }); },
       effect: (fn: () => void) => effects.push(fn), cleanup: (fn: () => void) => cleanup.push(fn), untracked: (fn: () => unknown) => fn() },
-    'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './attachment-presentation': presentation,
+    'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './file-type-icon': { NativeFileTypeIcon: 'FileTypeIcon' }, './attachment-presentation': presentation,
     './native-image-preview': { NativeContentImage: 'ContentImage' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
     './resources-request': { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead }, './runtime': { native }, './runtime-scope': scopes,
     './state': { app: { runtimeScope: () => scope, connection: () => ({ url: 'https://host.example' }) } },
@@ -47,16 +49,29 @@ function fixture() {
     return { type, props, children };
   },
     require: (name: string) => { if (!(name in modules)) throw Error('Unexpected import: ' + name); return modules[name]; } });
-  const tree = exports.NativeAttachmentCard!({ get file() { return file; }, target: { kind: 'session', id: 's', title: '', directory: '/work' }, current: () => active });
+  const open = vi.fn(), remove = vi.fn();
+  const tree = exports.NativeAttachmentCard!({ get file() { return file; }, target, current: () => active, onOpen: open, onRemove: remove, removeTestID: 'remove' });
   const nodes = (value: unknown): Node[] => {
     if (!value || typeof value !== 'object') return [];
     const node = value as Node;
     if (node.type === 'If') return nodes(node.props.when ? node.children[0] : node.props.else);
     return [node, ...node.children.flatMap(child => Array.isArray(child) ? child.flatMap(entry => nodes(entry)) : nodes(child))];
   };
-  return { native, reads, sync: () => effects.forEach(fn => fn()), image: () => nodes(tree).find(node => node.type === 'ContentImage')!,
-    replace() { file = { ...file, name: 'b.png', uri: 'file:///work/b.png' }; }, hide() { active = false; }, dispose: () => cleanup.forEach(fn => fn()) };
+  return { native, reads, open, sync: () => effects.forEach(fn => fn()), image: () => nodes(tree).find(node => node.type === 'ContentImage')!,
+    button: (id: string) => nodes(tree).find(node => node.type === 'Button' && node.props.testID === id),
+    switchToRemote() { target.remote = { hubId: 'hub', hostId: 'remote', instanceId: 'instance' }; },
+    replace(uri = 'file:///work/b.png') { file = { ...file, name: 'b.png', uri }; }, hide() { active = false; }, dispose: () => cleanup.forEach(fn => fn()) };
 }
+
+it('keeps the displayed bitmap and lease when the same attachment source is reprojected', async () => {
+  const f = fixture(); f.sync(); await flush();
+  f.reads[0]({ kind: 'image', lease: 'same', thumbnail: 'ready-thumbnail' }); await flush();
+  f.replace('/work/a.png'); f.sync(); await flush();
+  expect(f.image().props.src).toBe('ready-thumbnail');
+  expect(f.reads).toHaveLength(1);
+  expect(f.native.mock.calls.some(([name]) => name === 'resources.release')).toBe(false);
+  f.dispose(); await flush();
+});
 
 it('retired source cannot adopt a late lease; the replacement owns its image and cleanup releases exactly the held lease', async () => {
   const f = fixture(); f.sync(); await flush();
@@ -73,5 +88,34 @@ it('retired source cannot adopt a late lease; the replacement owns its image and
   expect(f.image().props.src).toBe('');
   expect(renderer(true).props.config).toMatchObject({ lease: 'new', active: false });
   expect(f.native.mock.calls.filter(([name, input]) => name === 'resources.release' && input.lease === 'new')).toHaveLength(1);
+  f.dispose(); await flush();
+});
+
+it('a remote card with local authority available has zero native reads and no resource actions', async () => {
+  const f = fixture({ hubId: 'hub', hostId: 'remote', instanceId: 'instance' });
+  f.sync(); await flush();
+  expect(f.image()).toBeUndefined();
+  const file = f.button('attachment-file-open')!;
+  expect(file.props.disabled).toBe(true);
+  (file.props.onPress as () => void)();
+  expect(f.open).not.toHaveBeenCalled();
+  expect(f.button('remove')).toBeUndefined();
+  const pixel = 'data:image/png;base64,aW1hZ2U=';
+  f.replace(pixel); f.sync(); await flush();
+  expect(f.image().props.src).toBe(pixel);
+  expect(f.image().props.renderImage).toBeUndefined();
+  f.dispose(); await flush();
+  expect(f.native).not.toHaveBeenCalled();
+});
+
+it('a local read cannot deliver a thumbnail after the same path becomes remote', async () => {
+  const f = fixture(); f.sync(); await flush();
+  expect(f.reads).toHaveLength(1);
+  f.switchToRemote();
+  f.reads[0]({ kind: 'image', lease: 'local-file', thumbnail: 'local-thumbnail', width: 10, height: 20 }); await flush();
+  expect(f.image()).toBeUndefined();
+  expect(f.native.mock.calls).toContainEqual(['resources.release', { lease: 'local-file' }]);
+  f.sync(); await flush();
+  expect(f.reads).toHaveLength(1);
   f.dispose(); await flush();
 });
