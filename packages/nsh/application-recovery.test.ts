@@ -15,7 +15,7 @@ import { createChatChromeState, createNativeChatChrome } from './chat-chrome';
 import { resourcePath, resourceWithin } from './resources-model';
 import { createNativeHistoryScroll } from './history-scroll';
 import { createDeviceChatPreferences } from './settings-preferences-device-core';
-import { createSpeechController } from './speech-core';
+import { createSpeechController, retrySpeechSettingsRead } from './speech-core';
 import { createAttachmentPick } from './attachment-pick';
 import { attachmentFrom } from './attachments';
 import { sameRuntimeScope } from './runtime-scope';
@@ -302,7 +302,7 @@ describe('application stable display and replaceable operation owners (no engine
   it('audio replaces its controller after confirmed foreground; a retained controller cannot start speech', async () => {
     const h = setup(), operations = h.createPageOperations(), calls: Array<{ name: string; body: Record<string, unknown> }> = [];
     const native = async (name: string, body: Record<string, unknown>) => { calls.push({ name, body }); if (name === 'speech.prepare') return { visible: true, provider: 'browser', mode: 'raw' }; return {}; };
-    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, native, owners: 0, host: { on: () => () => {} } });
+    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, native, owners: 0, host: { on: () => () => {} } });
     const audio = make({ current: operations.displayCurrent, operation: operations.operation }); await flush();
     const old = audio.capture(); expect(old).toBeDefined();
     h.background(); expect(audio.capture()).toBeUndefined(); h.foreground(); expect(audio.capture()).toBeUndefined();

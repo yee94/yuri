@@ -824,7 +824,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             }
             if ("/api/tts/speak".equals(path) || "/api/tts/say/speak".equals(path)
                     || "/api/dictation/tts/speak".equals(path)) {
-                if (RuntimeHostText.utf8Length(text) > 4096) {
+                if ("/api/tts/speak".equals(path) ? text.length() > 10_000 : RuntimeHostText.utf8Length(text) > 4096) {
                     throw new RuntimeBridgeFailure("invalid_post", "无效的朗读请求");
                 }
                 Map<String, Object> body = new LinkedHashMap<>();
@@ -2272,6 +2272,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         List<PasskeyManagementSession> management;
         synchronized (stateLock) {
             generation += 1;
+            voiceSettingsFlight = null;
             connectionAttempt += 1;
             jobs = new ArrayList<>(streams.values());
             streams.clear();

@@ -37,7 +37,6 @@ import {
   Button,
   createNavStack,
   Input,
-  NavPage,
   NavStack,
   TextView,
   type TextViewRef,
@@ -184,11 +183,12 @@ import { deviceChatPreferences } from './settings-preferences-device';
 import { createAttachmentPick } from './attachment-pick';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechFollowButton } from './speech';
+import { retrySpeechSettingsRead } from './speech-core';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { createNativeAutoRead } from './native-auto-read';
 import { NativeRemoteDesktopPage } from './remote-desktop';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
-import { hasUIKitNavigation } from './subview-navigation';
+import { hasUIKitNavigation, NavPage } from './navigation-page';
 import { NativeNewSessionPage } from './new-session-page';
 import type { NativeNewSessionPageHandoff } from './new-session';
 import { createNewSessionAdmission, type NewSessionAdmissionState } from './new-session-admission';
@@ -207,7 +207,7 @@ import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognit
 import type { VoiceTestAsrAdapter } from './settings-voice-test-core';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { NativeHoldToTalkOverlay, NativeHoldToTalkTouch } from './chat-hold-to-talk-view';
-import { parseSpeechSettings, type SpeechSettings } from '../ui/src/lib/voice/speechSettings';
+import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import { connectErrorKey, homeSurfacePhase, isCameraScanCancelled, parseDirectOrPairingScan } from './mobile-init-model';
 import {
   createWelcomeUiController,
@@ -1713,7 +1713,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     && (!hold || (!editorFocused() && chat.draft() === ''));
   effect(() => {
     const lane = operations.operation(), revision = voiceSettingsRevision();
-    if (remote || !lane?.scope || (platform.os !== 'ios' && platform.os !== 'android')) return;
+    if (!lane?.scope || (platform.os !== 'ios' && platform.os !== 'android')) return;
     const scope = lane.scope;
     let currentRead = true;
     const publish = () => {
@@ -1725,10 +1725,13 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       publish();
       const operation = captureHostOperation();
       void voiceSettingsRead.load(async current => {
-        if (!operation.current() || !sameRuntimeScope(operation.scope, scope)) return false;
-        const settings = parseSpeechSettings(await operation.request('/api/voice/settings'));
-        if (!current() || !operation.current() || voiceSettingsRevision() !== revision) return false;
-        dictationSnapshot = { scope, provider: settings.dictationEnabled ? settings.sttProvider : null };
+        const valid = () => current() && operation.current() && sameRuntimeScope(operation.scope, scope) && voiceSettingsRevision() === revision;
+        if (!valid()) return false;
+        const settings = record(await retrySpeechSettingsRead(() => operation.request('/api/voice/settings'), valid));
+        if (!valid() || typeof settings.dictationEnabled !== 'boolean') return false;
+        const provider = settings.sttProvider;
+        if (provider !== 'local' && provider !== 'volcengine' && provider !== 'openai-compatible') return false;
+        dictationSnapshot = { scope, provider: settings.dictationEnabled ? provider : null };
         return true;
       }, false).then(publish, () => {});
     });
@@ -3141,7 +3144,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (!options.openDraft) return; nav.replace({ kind: 'new-session', project }); }} />,
     'new-session': (route, ctx) => <NativeNewSessionPage project={route.project} directory={route.directory} deviceChatPreferences={deviceChatPreferences} active={ctx.active} onSelection={(directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenChat={(target, handoff) => nav.replace({ kind: 'chat', target, handoff })} />,
     'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={hasUIKitNavigation()} headerBackTitle="" headerTransparent headerClass="tint-foreground" class="flex-1 bg-background"><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} nativeBack={hasUIKitNavigation()} onClose={() => nav.pop()} /></NavPage>,
-    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands(route.directory)} projects={app.projects()} focusDirectory={route.directory} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={(target, options) => { nav.pop(); openChat(target, options); }} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
+    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands(route.directory)} projects={app.projects()} focusDirectory={route.directory} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={(target, options) => { nav.pop(); openChat(target, options); }} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
     'session-switcher': route => <NativeSessionSwitcherPage currentTarget={route.source} current={pageScope()} onClose={() => nav.pop()} navigation={{ ...projectsNavigation, onOpenSearch: () => nav.push({ kind: 'project-search', directory: route.source?.directory }) }} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} />,
     'context-usage': (route, ctx) => <ContextUsageRoute chat={route.chat} target={route.source.target} scope={route.chat.messageScope} current={route.current} active={ctx.active} appearance={nativeAppearance.current()} />,

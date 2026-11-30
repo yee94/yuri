@@ -13,7 +13,7 @@
 
 NSH browser factory 使用已安装 `@yuriai/opencode-gui-client/dist/promise` 的 generated Promise client。浏览器适配器接收 `plugin.list` 和 `plugin.gui` 的响应 JSON，识别真实 Host 的 `{location, data}` 包装，也兼容直接返回的库存数组或 `{code, revision, options}`。解包后仍严格校验库存条目、代码、revision 和 options。错误响应不会计成空库存，合法空数组经真实 registry 得到 unmatched。独立 bundle 回归覆盖两种响应格式及库存计数、目录注册和页面挂载。iOS 模拟器通过一次性配对连接本机 Yuri 后，已验证 Projects 标题栏显示「应用」，目录列出 Runmark 和「需求跟进」，并打开已安装的 Runmark 查看实际总览。资源页的独立验收见 `tests/resource-page-uikit/README.md`。
 
-`resources.tsx` 已接 `bindNativeGuiPluginPreview` 和 `resources-gui.ts`，按任意文件调用实际 registry：`registerFileView → openLink({exact:true}) → filePanel`。移除 `.eficy` unavailable 特判；图片、PDF、HTML、源码仍由原资源 lane 读取。显式 targetLine 跳过自动 GUI，Markdown 内联图片用 `guiPreview={false}` 避免递归探测。页面只在准备、匹配或失败时提供原 Web 对应的源码/预览切换，没有新增插件专属动作。
+`resources.tsx` 通过 `bindNativeGuiPluginPreview` 和 `resources-gui.ts` 调用实际 registry：`registerFileView → openLink({exact:true}) → filePanel`。Markdown、显式 targetLine 和 `guiPreview={false}` 的内联资源直接走原生读取。其余文件仍由实际 registry 判断是否匹配插件，图片、PDF、HTML、源码由原资源 lane 读取。准备、匹配或失败时按入口显示源码/预览控件。
 
 application/main 由 main 所有，已回传可选 sessionId 装配与 12 项合同测试通过。资源入口只继承显式 source session，不猜首个或最近会话。TS/Swift 均允许缺省 sessionId，仍拒绝空串/null；无 session 时真实 Web provider 使用 `setSession(undefined)`，当前 host 不派生 session Panel，因此未匹配时回到原生预览，不造 ID。
 

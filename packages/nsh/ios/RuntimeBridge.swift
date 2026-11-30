@@ -15,6 +15,7 @@ struct SpeechResourceResponse {
     let data: Data
     let pitch: String?
     let volume: String?
+    var subtitles: [[String: Any]] = []
 }
 @MainActor struct ResourceTransport {
     let read: (_ route: String, _ limit: Int) async throws -> (status: Int, mime: String, data: Data)
@@ -530,14 +531,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             if self.hostIO != nil {
                 let (status, body) = try await self.json(request, connection: connection)
                 let data = try JSONSerialization.data(withJSONObject: body, options: .fragmentsAllowed)
-                guard data.count <= limit else { throw SpeechFailure.invalid }
+                guard data.count <= limit else { throw NativeFailure.message("voice_settings_response_too_large") }
                 return SpeechResourceResponse(status: status, mime: "application/json", data: data, pitch: nil, volume: nil)
             }
             if let relay = connection.relay {
                 let buffer = ResourceBytesBuffer(limit: limit)
                 let response = try await self.tunnel(for: relay).stream(path: self.route(request), headers: request.allHTTPHeaderFields ?? [:], timeout: 60,
                     onResponse: { _, headers in
-                        if let raw = headers.first(where: { $0.key.lowercased() == "content-length" })?.value, let count = Int(raw), count > limit { throw SpeechFailure.invalid }
+                        if let raw = headers.first(where: { $0.key.lowercased() == "content-length" })?.value, let count = Int(raw), count > limit { throw NativeFailure.message("voice_settings_response_too_large") }
                     }, onData: { data in try await buffer.receive(data) })
                 let mime = response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? ""
                 return SpeechResourceResponse(status: response.status, mime: mime, data: await buffer.value(), pitch: nil, volume: nil)
@@ -1379,7 +1380,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 try Task.checkCancellation(); guard current() else { throw CancellationError() }
                 return response
             }
-            guard ["/api/tts/speak", "/api/tts/say/speak", "/api/dictation/tts/speak"].contains(path), let text, !text.isEmpty, text.utf8.count <= 4096 else { throw NativeFailure.message("无效的朗读请求") }
+            guard ["/api/tts/speak", "/api/tts/say/speak", "/api/dictation/tts/speak"].contains(path), let text, !text.isEmpty,
+                  (path == "/api/tts/speak" ? text.utf16.count <= 10_000 : text.utf8.count <= 4096) else { throw NativeFailure.message("无效的朗读请求") }
             let limit = 16 * 1024 * 1024
             var request = try self.makeRequest(path, connection: connection, method: "POST", body: ["text": text])
             request.setValue("audio/*", forHTTPHeaderField: "Accept")
@@ -1413,8 +1415,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard let body = try await self.speechTicket(kind: "tts", connection: connection, current: current) else { return nil }
             let ticket = try VolcengineTTSTicket(body)
             let socket = try await self.openVolcengineSocket(ticket.speech.url, current: current)
-            let data = try await VolcengineTTS.synthesize(text, ticket: ticket, socket: socket, current: current)
-            return SpeechResourceResponse(status: 200, mime: "audio/wav", data: data, pitch: String(ticket.pitch), volume: String(ticket.volume))
+            let result = try await VolcengineTTS.synthesize(text, ticket: ticket, socket: socket, current: current)
+            return SpeechResourceResponse(status: 200, mime: "audio/wav", data: result.wav, pitch: String(ticket.pitch), volume: String(ticket.volume), subtitles: result.subtitles)
         }
         return transport
     }

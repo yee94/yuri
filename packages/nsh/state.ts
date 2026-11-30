@@ -15,6 +15,7 @@ import { mergeHistoryMessages, stableHistoryMessages } from './history-messages'
 import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
+import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { createReadSWR } from './read-swr';
 import { sessionCatalogFrom, type SessionCatalogIssues } from './session-catalog';
@@ -508,6 +509,28 @@ export const clearHistoryCache = (): Promise<void> => historyCache.clear();
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const retireHistoryAuthorization = (connectionID: string, authorizationID: string) =>
   historyCache.retireAuthorization(connectionID, authorizationID);
+const turnChangeFlights = new Map<string, Promise<readonly HistoricalChange[]>>();
+// Legacy connections without an authorization generation have no disk partition. They still keep
+// settled turn diffs in memory, which host and authorization changes clear with clearMemory().
+const turnChangesKey = (target: ChatTarget) => {
+  const connection = app.connection();
+  return nativeHistoryCacheKey(connection, target) ?? (connection ? JSON.stringify(['memory', connection.id, target.kind, target.directory, target.id]) : null);
+};
+/** Synchronous, so a transcript seeded from cache presents its Changes cards in the same frame. */
+export const cachedTurnChanges = (target: ChatTarget, turn: string) => historyCache.peekTurnChanges(turnChangesKey(target), turn);
+/** One Host read per settled turn signature, shared by every mounted card. */
+export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Promise<readonly HistoricalChange[]>): Promise<readonly HistoricalChange[]> {
+  const key = turnChangesKey(target);
+  const cached = historyCache.peekTurnChanges(key, turn);
+  if (cached) return Promise.resolve(cached);
+  const flightKey = JSON.stringify([key, turn]);
+  const existing = turnChangeFlights.get(flightKey);
+  if (existing) return existing;
+  const flight = read().then(files => { historyCache.rememberTurnChanges(key, turn, files); return files; })
+    .finally(() => { if (turnChangeFlights.get(flightKey) === flight) turnChangeFlights.delete(flightKey); });
+  turnChangeFlights.set(flightKey, flight);
+  return flight;
+}
 let nextChatOwner = 0;
 export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void> | undefined; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; loadLatestUser?: boolean } = {}) {
   const remote = target.remote === undefined ? undefined : Object.freeze({ ...target.remote });
@@ -546,6 +569,12 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   const cacheKey = remote ? null : nativeHistoryCacheKey(app.connection(), target);
   const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(app.connection(), target) && !switching && runtimeReady();
   const historySWR = createReadSWR(() => operationLane);
+  const historyMetadataSWR = createReadSWR(() => operationLane);
+  let historyMetadataRevision = 0;
+  function invalidateHistoryMetadata() {
+    historyMetadataRevision++;
+    historyMetadataSWR.invalidate();
+  }
   let historyValidatedAt: number | undefined, historyValidationRevision = 0;
   function invalidateHistoryValidation() {
     historyValidationRevision++;
@@ -987,7 +1016,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   async function refreshHistory(valid: () => boolean = current, lane = operationLane) {
     const request = lane.request;
     if (target.kind !== 'session') return null;
-    const revision = historyRevision;
+    const revision = historyRevision, metadataRevision = historyMetadataRevision;
     const session = record(unwrap(await request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
     if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
     if (session.id !== target.id) throw new Error('Invalid session history authority');
@@ -996,7 +1025,10 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const previousParent = parentAuthority();
     if (!previousParent.fresh || previousParent.parentID !== parentID) parentAuthority.set({ parentID, fresh: true });
     const value = session.revert ? nativeRevertFrom(session.revert) : null;
-    if (revision === historyRevision) setRevert(value);
+    if (revision === historyRevision) {
+      setRevert(value);
+      if (metadataRevision === historyMetadataRevision) historyMetadataSWR.markFresh();
+    }
     return revert();
   }
   function historyActionSnapshot(): NativeSessionHistorySnapshot {
@@ -1257,9 +1289,17 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       }
     }) : Promise.resolve();
     const historyRead = !older && target.kind === 'session' && (selected.includes('messages') || selected.includes('status'))
+      && (!passive || !nativeStreamReady || streamDisconnected || !parentAuthority().fresh || !historyMetadataSWR.isFresh())
       ? apply(async () => {
         try { await refreshHistory(valid, lane); }
-        catch (failure) { historyReadFailed = true; if (valid() && historyPresentationListener) batch(() => presentHistory('failure')); throw failure; }
+        catch (failure) {
+          historyReadFailed = true;
+          if (valid()) {
+            invalidateHistoryMetadata();
+            if (historyPresentationListener) batch(() => presentHistory('failure'));
+          }
+          throw failure;
+        }
       }) : Promise.resolve();
     const messageRead = readsMessages ? applyMessageRead(async () => {
           await historyRead;
@@ -2068,6 +2108,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       return;
     }
     if (target.kind === 'session' && event.type.startsWith('session.revert.')) {
+      invalidateHistoryMetadata();
       if (event.type === 'session.revert.staged' && record(event.body.revert).messageID) {
         try { setRevert(nativeRevertFrom(event.body.revert)); } catch (failure) { fail(failure); }
       }
@@ -2082,6 +2123,10 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       }
       else if (event.type === 'session.revert.cleared') setRevert(null);
       schedule(['messages', 'status']); return;
+    }
+    if (target.kind === 'session' && event.type === 'session.metadata.updated') {
+      invalidateHistoryMetadata();
+      return;
     }
     if (/inbox|permission|form/.test(event.type)) blockingRevision++;
     if (target.kind === 'assistant' && event.type === 'yuri:contact-bubble-delta') {
@@ -2106,7 +2151,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     else if (event.type.includes('form')) schedule(['forms']);
     else if (event.type === 'yuri:assistants-changed') schedule(['messages', 'status']);
     else if (target.kind === 'session' && (event.type.startsWith('session.execution.') && event.type !== 'session.execution.started' || event.type === 'session.idle' || event.type === 'session.error')) { if (!nativeStreamReady) void load(false, ['messages', 'inbox', 'status'], operationLane); else schedule(['messages', 'inbox']); }
-    else if (target.kind === 'session' && (event.type.startsWith('yuri:session-') || event.type === 'session.execution.started' || event.type === 'session.retry.scheduled' || event.type === 'session.instructions.updated' || event.type === 'session.metadata.updated' || event.type === 'session.status' || event.type === 'session.usage.updated')) return;
+    else if (target.kind === 'session' && (event.type.startsWith('yuri:session-') || event.type === 'session.execution.started' || event.type === 'session.retry.scheduled' || event.type === 'session.instructions.updated' || event.type === 'session.status' || event.type === 'session.usage.updated')) return;
     else schedule(['messages']);
   }
   const disconnected = remote ? () => {} : host.on('runtime.disconnected', payload => {
@@ -2114,6 +2159,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     streamDisconnected = true;
     nativeStreamReady = false;
     idleConfirmed = false;
+    invalidateHistoryMetadata();
     if (cacheKey && target.kind === 'session') invalidateHistoryValidation();
     if (assistantQueue) resetAssistantQueue();
     streamState.set('disconnected');
