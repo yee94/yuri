@@ -27,7 +27,8 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const scope = runtimeScopeFrom(app.runtimeScope()), origin = app.connection()?.url ?? '';
   const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', origin));
   const image = () => nativeAttachmentImage(props.file);
-  const name = () => nativeAttachmentName(props.file) || t('chat.chatInput.fileFallback');
+  const contact = () => props.target.kind === 'assistant' && !props.compact;
+  const name = () => nativeAttachmentName(props.file) || t(contact() ? image() ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file' : 'chat.chatInput.fileFallback');
   const content = signal<ResourceContent | null>(null), error = signal(false), loading = signal(false);
   let revision = 0, alive = true, requestID: string | undefined, held: string | undefined;
   const active = () => alive && props.current() && lifecycle() === 'active' && sameRuntimeScope(scope, app.runtimeScope());
@@ -74,11 +75,12 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
       : <Image src={value.thumbnail ?? ''} class="w-full h-full" style={{ objectFit: 'contain' }} />;
   });
   return <View testID="native-attachment" class={props.compact ? 'max-w-full' : 'w-full min-w-0'}>
-    <If when={image()} else={<Button testID="attachment-file-open" class="flex-row items-center gap-2 px-3 py-2 rounded-xl bg-secondary" disabled={!active() || !props.onOpen} onPress={() => { if (active()) props.onOpen?.(); }}>
-      <Icon name="attachment-2" size={16} /><Text class="text-sm text-foreground" style={{ flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{name()}</Text>
+    <If when={image()} else={<Button testID="attachment-file-open" class="flex-row items-center gap-2 px-3 py-2 rounded-xl bg-secondary" style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined} disabled={!active() || !props.onOpen} onPress={() => { if (active()) props.onOpen?.(); }}>
+      <Icon name={contact() ? 'file-text' : 'attachment-2'} size={16} /><Text class="text-sm text-foreground" style={{ flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>{name()}</Text>
     </Button>}>
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
       <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={props.compact}
+        radius={contact() ? 18 : undefined}
         width={content()?.width} height={content()?.height} frameWidth={props.compact ? 64 : windowSize().width} frameHeight={props.compact ? 64 : 160}
         renderImage={renderImage()} />
       <If when={loading()}><View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'none' }}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></View></If>

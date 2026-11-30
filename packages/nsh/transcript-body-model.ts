@@ -15,8 +15,10 @@ import { splitTimelineRenderEntries } from '../ui/src/components/chat/lib/turns/
 import { activityTaskAvatarSeeds, slimActivityMessageIds } from '../ui/src/components/chat/message/parts/activityHeaderModel';
 import { projectionToolTime } from '../ui/src/sync/session-tool-content';
 import { assistantReplyExcerpts } from './assistants-presentation';
+import { sameContactLocalDay } from '../ui/src/components/assistants/contactMessageTime';
 
-export type NativeBodyRow = { key: string; head: Message; tail: Message; messages: Message[]; startedAt?: number; isLastTurn: boolean; turn?: TurnRecord; contactReplies?: ReadonlyMap<string, string> };
+export type NativeBodyRow = { key: string; head: Message; tail: Message; messages: Message[]; startedAt?: number; isLastTurn: boolean; turn?: TurnRecord; contactReplies?: ReadonlyMap<string, string>;
+  contact?: { date?: number; joinedBefore: boolean; joinedAfter: boolean } };
 export type NativeBodyPart = { key: string; messageID: string; source: Row; projection: Part };
 export type NativeBodyNode = { kind: 'part'; key: string; part: NativeBodyPart } | { kind: 'process'; key: string; parts: NativeBodyPart[]; active: boolean; counts: ReturnType<typeof summarizeProcessTools>; diffs: ReturnType<typeof summarizeUsedToolDiffs> } | { kind: 'skill'; key: string; parts: NativeBodyPart[]; active: boolean; names: ReturnType<typeof summarizeSkillNames> };
 
@@ -50,6 +52,25 @@ export function nativeRowTurns(rows: readonly NativeBodyRow[]): TurnRecord[] {
 /** Never fabricate a merged Message id. Header and actions retain real source records. */
 export function nativeBodyRows(messages: readonly Message[], previousRows: NativeBodyRow[] = [], assistantID?: string): NativeBodyRow[] {
   const rows: NativeBodyRow[] = [];
+  if (assistantID) {
+    const previous = new Map(previousRows.map(row => [row.key, row]));
+    const visible = messages.filter(message => message.error || contactParts(message).length > 0);
+    const replies = assistantReplyExcerpts(visible, assistantID);
+    const dates = visible.map(contactDate);
+    const result = visible.map((message, index) => {
+      const prior = previous.get(message.id), excerpt = replies.get(message.id);
+      const day = dates[index];
+      const joinedBefore = sameContactSender(visible[index - 1], message) && (!day || !dates[index - 1] || sameContactLocalDay(day, dates[index - 1]!));
+      const joinedAfter = sameContactSender(message, visible[index + 1]) && (!day || !dates[index + 1] || sameContactLocalDay(day, dates[index + 1]!));
+      const date = day && (!dates[index - 1] || !sameContactLocalDay(day, dates[index - 1]!)) ? day.getTime() : undefined;
+      if (prior?.head === message && prior.contactReplies?.get(message.id) === excerpt && prior.contact?.date === date
+        && prior.contact?.joinedBefore === joinedBefore && prior.contact?.joinedAfter === joinedAfter) return prior;
+      return { key: message.id, head: message, tail: message, messages: [message], isLastTurn: false,
+        contact: { date, joinedBefore, joinedAfter },
+        ...(excerpt === undefined ? {} : { contactReplies: new Map([[message.id, excerpt]]) }) };
+    });
+    return result.length === previousRows.length && result.every((row, index) => row === previousRows[index]) ? previousRows : result;
+  }
   const projection = projectTurnRecords(messages.map(nativeMessageEntry), { showTextJustificationActivity: true,
     previousProjection: previousRows.length ? projectTurnIndexes(nativeRowTurns(previousRows)) : undefined });
   const sourceByID = new Map(messages.map(message => [message.id, message]));
@@ -74,26 +95,14 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
   const previousByMessage = new Map(previousRows.flatMap(row => row.messages.map(message => [message.id, row] as const)));
   const presentIDs = new Set(messages.map(message => message.id));
   const usedKeys = new Set<string>();
-  const contactReplies = assistantID ? assistantReplyExcerpts(messages, assistantID) : undefined;
   const stable = rows.map(row => {
-    if (contactReplies?.size) {
-      let replies: Map<string, string> | undefined;
-      for (const message of row.messages) {
-        const excerpt = contactReplies.get(message.id);
-        if (excerpt === undefined) continue;
-        (replies ??= new Map()).set(message.id, excerpt);
-      }
-      if (replies) row.contactReplies = replies;
-    }
     const previous = previousByMessage.get(row.head.id) ?? row.messages.map(message => previousByMessage.get(message.id)).find(Boolean);
     if (!previous || usedKeys.has(previous.key)) return row;
     // A split keeps the old key only on the fragment containing its identity.
     if (!row.messages.some(message => message.id === previous.key) && presentIDs.has(previous.key)) return row;
     usedKeys.add(previous.key);
     row.key = previous.key;
-    const sameReplies = !assistantID || row.contactReplies?.size === previous.contactReplies?.size
-      && (!row.contactReplies || [...row.contactReplies].every(([id, excerpt]) => previous.contactReplies?.get(id) === excerpt));
-    return sameReplies && row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
+    return row.turn === previous.turn && row.startedAt === previous.startedAt && row.isLastTurn === previous.isLastTurn && row.messages.length === previous.messages.length && row.messages.every((message, index) => message === previous.messages[index]) ? previous : row;
   });
   return stable.length === previousRows.length && stable.every((row, index) => row === previousRows[index]) ? previousRows : stable;
 }
@@ -102,6 +111,28 @@ function sourceParts(message: Message): Row[] {
   if (message.content?.length) return [...message.content, ...message.cards.filter(part => !message.content!.includes(part)), ...files];
   // Legacy/contact records have no raw content order. Never use this fallback when it exists.
   return [...(message.text ? [{ type: 'text', text: message.text }] : []), ...(message.reasoning ? [{ type: 'reasoning', text: message.reasoning }] : []), ...message.tools, ...message.cards, ...files];
+}
+const contactEntries = new WeakMap<Message, NativeBodyPart[]>();
+function contactDate(message: Message) {
+  const timestamp = message.time?.created ?? message.contextRaw?.createdAt;
+  const date = typeof timestamp === 'number' ? new Date(timestamp) : undefined;
+  return date && Number.isFinite(date.getTime()) ? date : undefined;
+}
+function sameContactSender(left?: Message, right?: Message) {
+  if (!left || !right || left.error || right.error) return false;
+  const a = left.contextRaw, b = right.contextRaw;
+  return !!a?.turnID && a.turnID === b?.turnID && left.role === right.role && a.role === b?.role && a.fromAssistantID === b?.fromAssistantID;
+}
+export function contactParts(message: Message): NativeBodyPart[] {
+  const cached = contactEntries.get(message);
+  if (cached) return cached;
+  const parts = sourceParts(message).flatMap((source, index) => {
+    if (source.type === 'card' && ['session', 'assistant', 'schedule'].includes(text(source.cardType)) || source.type === 'file') return [projectPart(message, source, index)];
+    const body = text(source.text).trim();
+    return source.type === 'text' && body && !/^(?:yuri|oc)\.settle\./.test(body) ? [projectPart(message, source, index)] : [];
+  });
+  contactEntries.set(message, parts);
+  return parts;
 }
 function projectPart(message: Message, source: Row, index: number): NativeBodyPart {
   const key = `${message.id}:${text(source.id) || `${text(source.type)}:${typeof source.ordinal === 'number' ? source.ordinal : index}`}`;

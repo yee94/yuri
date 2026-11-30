@@ -466,7 +466,8 @@ export function runtimeLifecycle() {
 }
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };
-export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot };
+export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot;
+  onContactDispatch?: (messageID: string, text: string, draftRevision: number) => void };
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage);
 export const clearHistoryCache = (): Promise<void> => historyCache.clear();
@@ -1501,6 +1502,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       } else if (target.kind === 'assistant') {
         await writeAhead();
         const parts = contactSendParts(sendFiles, { hostID: durable.scope.host, target });
+        if (newInput && !parts.length && foreground()) {
+          try { options.onContactDispatch?.(submission.id, sendText, draftAtStart); } catch { /* Presentation cannot prevent a durably prepared send. */ }
+        }
         const result = record(await request(assistantPath(target.id, 'messages'), 'POST', { messageID: submission.id, parts: [{ type: 'text', text: sendText }, ...parts], language: 'zh-CN' }));
         if (result.admitted !== true || result.messageID !== submission.id) throw new Error('Invalid assistant admission');
       } else {

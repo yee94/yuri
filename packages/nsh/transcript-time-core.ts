@@ -1,4 +1,5 @@
 import { formatMessageTimestampForLocale, formatTimeForLocale, type DisplayTimePreference } from '../ui/src/lib/time-format-core';
+import { createContactDateFormatter, sameContactLocalDay } from '../ui/src/components/assistants/contactMessageTime';
 
 /**
  * NSH 0.4 padded numeric 24h hours and uppercase en-GB periods; NSH 0.7.2's
@@ -30,6 +31,19 @@ function intlMissingCjkLocale(locale: string): boolean {
   const tag = locale.toLowerCase();
   const resolved = new Intl.DateTimeFormat(locale, { month: 'short' }).resolvedOptions().locale.toLowerCase();
   return (tag.startsWith('zh') || tag.startsWith('ja')) && resolved.startsWith('en');
+}
+
+export function createNativeContactDateFormatter(locale: string, todayLabel: string, yesterdayLabel: string, now: Date) {
+  if (!intlMissingCjkLocale(locale)) return createContactDateFormatter(locale, todayLabel, yesterdayLabel, now);
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return (timestamp: number) => {
+    const date = new Date(timestamp);
+    if (sameContactLocalDay(date, now)) return todayLabel;
+    if (sameContactLocalDay(date, yesterday)) return yesterdayLabel;
+    const year = date.getFullYear() === now.getFullYear() ? '' : `${date.getFullYear()}年`;
+    return `${year}${date.getMonth() + 1}月${date.getDate()}日`;
+  };
 }
 
 export const formatNativeTimeForLocale: typeof formatTimeForLocale = (timestamp, preference, locale, options = {}) => {

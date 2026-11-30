@@ -142,6 +142,24 @@ describe('production root error ownership', () => {
 describe('production contact attachment pipeline', () => {
   const botTarget = { kind: 'assistant' as const, id: 'bot', title: 'Bot', directory: '' };
   const descriptor = (mime: string, filename: string) => ({ type: 'file' as const, attachmentID: `att_${filename.replace(/\W/g, '_')}`, sha256: 'a'.repeat(64), size: 12, mime, filename, generation: 1 });
+  it('offers the exact durable message ID to contact presentation before POST and sends even if presentation fails', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const chat = state.createChat(botTarget); await chat.draftReady; await chat.load(false, ['messages']);
+    chat.setDraftText('hello');
+    const revision = chat.draftRevision(), normal = handle;
+    const onContactDispatch = vi.fn(() => { throw new Error('presentation unavailable'); });
+    let received: unknown;
+    handle = (path, method, body) => {
+      if (!path.endsWith('/bot/messages') || method !== 'POST') return normal(path, method, body);
+      const receipt = body as { messageID: string; parts: unknown[] };
+      received = { callback: [...onContactDispatch.mock.calls], receipt };
+      return { admitted: true, messageID: receipt.messageID };
+    };
+    expect(await chat.send({ onContactDispatch })).toBe(true);
+    const [{ body }] = requests().filter(input => input.method === 'POST');
+    expect(received).toEqual({ callback: [[body.messageID, 'hello', revision]], receipt: body });
+    expect(chat.draft()).toBe('');
+  });
   it.each([['image/png', 'photo.png'], ['application/pdf', 'report.pdf']])('adopts %s picker descriptor, persists/remounts, sends exact parts and reads contact preview', async (mime, filename) => {
     const state = await import('./state'); await state.loadConnections();
     const first = state.createChat(botTarget); await first.draftReady; await first.load(false, ['messages']);

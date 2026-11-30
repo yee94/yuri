@@ -9,6 +9,7 @@ type Chat = ReturnType<typeof createChat>;
 type QueueChat = Pick<Chat, 'inbox' | 'queueError' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 const actionLabel = { fontSize: 11, lineHeight: 11, fontWeight: '500' } as const;
+const composerOverlap = 16;
 
 /** The server inbox is separate from history; draft changes never enumerate it. */
 export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element; trailingVisible?: boolean }) {
@@ -16,7 +17,11 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
   const hasQueue = () => chat.inbox().length > 0 || !!chat.queueError();
   const disabled = () => !chat.active() || !!chat.queueBusy() || chat.sending();
   return <If when={hasQueue() || props.trailingVisible}>
-    <View testID="chat-queue-shell" class="relative overflow-hidden rounded-[20px] bg-background border border-border/50" style={{ borderColor: colorScheme() === 'dark' ? 'transparent' : undefined, marginBottom: hasQueue() ? -4 : 4 }}>
+    <View testID="chat-queue-shell" class="relative overflow-hidden rounded-[20px] bg-background border border-border/50" style={{
+      borderColor: colorScheme() === 'dark' ? 'transparent' : undefined,
+      marginHorizontal: hasQueue() ? 8 : 0,
+      marginBottom: hasQueue() ? -composerOverlap : 4,
+    }}>
       <If when={colorScheme() === 'dark'}><View accessible={false} class="absolute inset-0 bg-foreground" style={{ opacity: .04, pointerEvents: 'none' }} /></If>
       <View class="px-1.5 py-1">
       <If when={hasQueue()}><View testID="chat-queue">
@@ -52,6 +57,7 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
       <If when={hasQueue() && props.trailingVisible}><View testID="chat-queue-goal-divider" class="my-0.5 border-t border-border/40" /></If>
       <If when={props.trailingVisible}>{props.trailing}</If>
       </View>
+      <If when={hasQueue()}><View accessible={false} style={{ height: composerOverlap, pointerEvents: 'none' }} /></If>
     </View>
   </If>;
 }

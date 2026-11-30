@@ -5,6 +5,7 @@
 ## Web 基准与本轮修改
 
 - 当前 `ChatInput.tsx`：`MemoStatusRow` 在 `QueuedMessageChips` 之前，Goal 通过 `trailing` 放在 queue shell 内。`QueuedMessageChips.tsx` 的手机底卡为 20px 圆角；浅色半透明边框，暗色使用 background/foreground 4% 混色。原生 iOS composer 分支不使用 Web/Android 的负 margin 和 overlap spacer。
+- NSH 排队底卡采用移动 Web 的叠放样式，相对输入卡左右各内收 8pt，底部预留 16pt 装饰区域供输入卡覆盖。列表和 Goal 内容位于重叠区域上方。仅展示 Goal 时沿用独立布局。
 - 已读取当前运行 Web 手机入口的实际 DOM，确认 `px-2`、20px 圆角、暗色透明边框和 body inset。该次浏览器窗口不是 402px 同尺寸基准，不能用来宣称像素对帧通过。
 - 原生改为 Changes/Tasks → queue/Goal 共用底卡 → 单一玻璃 editor。queue-only、Goal-only、两者都有、只有错误、完全空集合分别处理；仅两者都有时显示 divider。
 - inbox 使用单行预览（多行追加 `...`），左侧删除、右侧图标与 edit/steer 标签；steer 保留到权威消费并显示动画，后台/减弱动画停止旋转。删除仍在 steer 状态可见。原生 inbox 不支持排序，与 Web inbox 的禁用拖柄一致，未新增排序协议。

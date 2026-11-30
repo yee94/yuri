@@ -1,12 +1,12 @@
-import type { AssistantContactMessage } from '@/queries/assistantDTO'
+type DatedContactMessage = { messageID: string; createdAt: number; status: string; parts: readonly ({ type: 'text'; text: string } | { type: 'file' | 'card' })[] }
 
-const sameLocalDay = (left: Date, right: Date) => (
+export const sameContactLocalDay = (left: Date, right: Date) => (
   left.getFullYear() === right.getFullYear()
   && left.getMonth() === right.getMonth()
   && left.getDate() === right.getDate()
 )
 
-export function getContactTimeSeparators(messages: readonly AssistantContactMessage[]): Map<string, number> {
+export function getContactTimeSeparators(messages: readonly DatedContactMessage[]): Map<string, number> {
   const separators = new Map<string, number>()
   let previous: Date | null = null
   for (const message of messages) {
@@ -16,7 +16,7 @@ export function getContactTimeSeparators(messages: readonly AssistantContactMess
     if (!visible) continue
     const date = new Date(message.createdAt)
     if (!Number.isFinite(date.getTime())) continue
-    if (!previous || !sameLocalDay(previous, date)) {
+    if (!previous || !sameContactLocalDay(previous, date)) {
       separators.set(message.messageID, message.createdAt)
     }
     previous = date
@@ -31,8 +31,8 @@ export function createContactDateFormatter(locale: string, todayLabel: string, y
   const yearDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric' })
   return (timestamp: number): string => {
     const value = new Date(timestamp)
-    if (sameLocalDay(value, now)) return todayLabel
-    if (sameLocalDay(value, yesterday)) return yesterdayLabel
+    if (sameContactLocalDay(value, now)) return todayLabel
+    if (sameContactLocalDay(value, yesterday)) return yesterdayLabel
     return (value.getFullYear() === now.getFullYear() ? date : yearDate).format(value)
   }
 }
@@ -43,7 +43,7 @@ export function createContactTimeFormatter(locale: string, todayLabel: string, n
   const yearDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric' })
   return (timestamp: number): string => {
     const value = new Date(timestamp)
-    const day = sameLocalDay(value, now)
+    const day = sameContactLocalDay(value, now)
       ? todayLabel
       : (value.getFullYear() === now.getFullYear() ? date : yearDate).format(value)
     return `${day} ${time.format(value)}`

@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, token, untracked, View, windowSize, type JSX } from 'nsh';
+import { computed, effect, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type ViewRef } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { nativeAppearance, nativeAgentPaletteTokens, nativeChatSurfaceStyle, nativeChatTextStyle, nativeToolRailStyle } from './appearance';
 import { t } from './i18n';
@@ -7,7 +7,7 @@ import { Icon } from './Icon';
 import { NativeToolOrb, NativeToolRow, type NativeToolRowProps } from './transcript-tools';
 import type { NativeToolFile } from './transcript-tools-model';
 import { NativeAutoReadBody, type NativeAutoRead } from './native-auto-read';
-import { nativeBodyPlan, nativeMessageEntry, nativeMessageRole, type NativeBodyNode, type NativeBodyPart, type NativeBodyRow } from './transcript-body-model';
+import { contactParts, nativeBodyPlan, nativeMessageEntry, nativeMessageRole, type NativeBodyNode, type NativeBodyPart, type NativeBodyRow } from './transcript-body-model';
 import { PROCESS_TOOL_COUNT_ORDER } from '../ui/src/components/chat/message/parts/processToolGrouping';
 import { formatActivityDuration } from '../ui/src/components/chat/message/parts/formatActivityDuration';
 import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
@@ -38,6 +38,7 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff'> & {
   onToggleActivity?: (turnID: string, expanded: boolean) => void;
   renderCard: (card: Row) => JSX.Element;
   contactBot?: Row;
+  contactFlight?: { hidden: (id: string) => boolean; destination: (id: string, view: ViewRef) => void };
   onOpenAttachment?: (file: Row) => void;
   onOpenSkill?: (name: string) => void;
 };
@@ -195,11 +196,10 @@ function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps }) {
   </If>;
 }
 function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolean; filesHidden: boolean; onClamp: UserClamp; joinedBefore?: boolean; joinedAfter?: boolean }) {
-  const role = () => nativeMessageRole(props.body.row.head) === 'user' ? 'user' as const : 'assistant' as const;
   const contact = () => props.body.target.kind === 'assistant';
+  const role = () => nativeMessageRole(props.body.row.head) === 'user' && (!contact() || props.body.row.head.contextRaw?.role !== 'peer') ? 'user' as const : 'assistant' as const;
   const seed = () => text(props.body.contactBot?.avatarSeed) || props.body.target.id;
   const contactStyles = () => ({ ...nativeTranscriptMarkdownStyles(role()), root: assistantContactTextStyle(role() === 'user', seed()), paragraph: { marginTop: 0, marginBottom: 7 } });
-  const referenceContext = computed(() => nativeMessageReferenceContext(props.body.row.messages.flatMap(message => nativeMessageEntry(message).parts), text(props.part.source.text)));
   const renderImage = (image: { src: string; alt?: string }) => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.body.target} current={props.body.current} />;
   const createdAt = () => {
     const source = props.body.row.messages.find(message => message.id === props.part.messageID);
@@ -220,8 +220,11 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
           </If>
         </View>
       </View>
-      }><AssistantTextBubble outgoing={role() === 'user'} seed={seed()} createdAt={createdAt()} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter}>
-        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links="open" options={{ streaming: true }} referenceContext={role() === 'user' ? referenceContext() : undefined} onOpenSkill={props.body.onOpenSkill} renderImage={renderImage} style={{ ...assistantContactTextStyle(role() === 'user', seed()), width: '100%', flexShrink: 0 }} styles={contactStyles()} codeBlockActions={[{ id: 'copy' }]} />
+      }><AssistantTextBubble outgoing={role() === 'user'} seed={seed()} createdAt={createdAt()} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter}
+        media={role() === 'assistant' && /^!\[(?:\\.|[^\]\\\n])*\]\(\s*(?:<[^>\n]+>|[^\s()]+)(?:\s+"[^"\n]*")?\s*\)$/.test(text(props.part.source.text).trim())}
+        plainText={role() === 'user' ? text(props.part.source.text) : undefined} textID={`body-part-${props.part.key}`}
+        hidden={props.body.contactFlight?.hidden(props.part.messageID)} onFlightLayout={view => props.body.contactFlight?.destination(props.part.messageID, view)}>
+        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links="open" options={{ streaming: true }} renderImage={renderImage} style={{ ...assistantContactTextStyle(false, seed()), width: '100%', flexShrink: 0 }} styles={contactStyles()} codeBlockActions={[{ id: 'copy' }]} />
       </AssistantTextBubble></If>
     </If>
     <If when={props.part.source.type === 'tool'}><Tool part={props.part} body={props.body} /></If>
@@ -250,6 +253,30 @@ function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: b
 }
 /** One body owner per real assistant run; content order and source identities remain authoritative. */
 export function NativeTranscriptBody(props: BodyProps) {
+  if (props.target.kind === 'assistant') return <ContactBody body={props} />;
+  return <SessionBody {...props} />;
+}
+
+function ContactBody(props: { body: BodyProps }) {
+  const body = props.body;
+  const message = () => body.row.head;
+  const parts = computed(() => contactParts(message()));
+  const peer = () => message().contextRaw?.role === 'peer';
+  const excerpt = () => body.row.contactReplies?.get(message().id);
+  return <View class="gap-2" testID={`turn-body-${body.row.key}`}>
+    <If when={!!message().error} else={<>
+      <If when={peer()}><Text class="px-1 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('assistants.contact.peer.from', { name: text(message().contextRaw?.fromAssistantName) || text(message().contextRaw?.fromAssistantID) })}</Text></If>
+      <If when={excerpt() !== undefined}><Text testID={`assistant-reply-origin-${parts()[0]?.key}`} class="px-1 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1 }}>
+        {excerpt() ? t('assistants.contact.turn.replyTo', { excerpt: excerpt()! }) : t('assistants.contact.turn.replyToAttachment')}
+      </Text></If>
+      <Each of={parts()} key={part => part.key}>{(part, index) => <Part part={part()} body={body} inActivity={false} filesHidden={false} onClamp={() => {}}
+        joinedBefore={index() === 0 ? body.row.contact?.joinedBefore : parts()[index() - 1]?.source.type === 'text'}
+        joinedAfter={index() === parts().length - 1 ? body.row.contact?.joinedAfter : parts()[index() + 1]?.source.type === 'text'} />}</Each>
+    </>}><Text role="alert" class="self-center text-center text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{message().error || t('assistants.contact.sendFailed')}</Text></If>
+  </View>;
+}
+
+function SessionBody(props: BodyProps) {
   const plan = computed(() => { const appearance = nativeAppearance.current(); return nativeBodyPlan(props.row, {
     live: props.live, showReasoning: appearance?.showReasoningTraces, mode: appearance?.chatRenderMode, activityMode: appearance?.activityRenderMode,
   }); });
