@@ -10,11 +10,14 @@ import { SettingsTarget } from './settings-target';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { aboutReadResponse, aboutSubmitResponse, aboutUpdateActive, createSettingsAbout, type AboutState, type AboutDependencies } from './settings-about-core';
 import { aboutDiagnosticsCall } from './settings-about-diagnostics';
+import { SettingsClientUpdate } from './settings-client-update';
+import { runningPackage, shellInfo } from 'nsh/updater';
 
 const githubUrl = 'https://github.com/yee94/yuri';
 
 /** Main owns route registration. No request, event or timer is added to the root. */
 export function SettingsAbout(props: { target?: string; active?: boolean; dependencies?: Omit<AboutDependencies, 'changed'> }) {
+  const runningClient = props.dependencies ? null : runningPackage() ?? shellInfo();
   const lifetime = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active');
   let authority: object | null = null;
   const dependencies = (op: SettingsOperation | null): AboutDependencies => {
@@ -96,6 +99,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   const unknown = () => t('settings.yuri.about.state.unknown');
   const clientLabel = () => {
     const client = state().client.value;
+    if (runningClient?.version) return runningClient.build ? `${runningClient.version} (${runningClient.build})` : runningClient.version;
     return client?.version ? client.build ? `${client.version} (${client.build})` : client.version : unknown();
   };
   const managementLabel = () => {
@@ -193,14 +197,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
         </View>
       </SettingsRow>
     </SettingsGroup></SettingsTarget>
-    <SettingsGroup>
-      <SettingsTarget id="about.check-updates" target={props.target} onReveal={navigation.reveal}>
-        <SettingsRow label={t('settings.yuri.about.field.clientVersion')} footer={
-          <Text testID="about-client-unsupported" class="text-xs text-muted-foreground">{t('settings.nsh.about.clientUnsupported')}</Text>
-        } />
-      </SettingsTarget>
-      <SettingsTarget id="about.beta-updates" target={props.target} onReveal={navigation.reveal}><SettingsRow label={t('settings.yuri.about.betaUpdates.label')} separated><SettingsValue>{unknown()}</SettingsValue></SettingsRow></SettingsTarget>
-    </SettingsGroup>
+    <SettingsClientUpdate target={props.target} onReveal={navigation.reveal} active={() => props.active !== false && lifecycle() === 'active'} fixture={!!props.dependencies} />
     <SettingsGroup description={t('settings.yuri.about.diagnostics.description')}>
       <SettingsTarget id="about.diagnostics" target={props.target} onReveal={navigation.reveal}>
         <If when={!!state().diagnostics.value} else={() => <SettingsRow label={diagnosticsLabel()}><SettingsValue>{unknown()}</SettingsValue></SettingsRow>}>

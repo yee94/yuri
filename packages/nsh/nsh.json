@@ -35,6 +35,7 @@
       "connection.disconnect",
       "connection.remove",
       "runtime.request",
+      "runtime.remoteRequest",
       "runtime.stream",
       "runtime.stop",
       "runtime.pickAttachment",

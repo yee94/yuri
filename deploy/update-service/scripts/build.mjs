@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mirrorOtaDistribution } from './ota-distribution.mjs';
+import { mirrorNshOta } from './nsh-ota-distribution.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,6 +101,7 @@ if (process.env.YURI_UPDATE_OTA_FULL_SNAPSHOT === '1') {
     bundleBaseUrl: process.env.YURI_OTA_BUNDLE_BASE_URL || undefined,
   });
   console.log(`Verified complete EdgeOne OTA distribution: ${snapshot.files.length} static files`);
+  await mirrorNshOta({ source: path.join(projectRoot, 'nsh-ota'), output: path.join(outputDirectory, 'nsh-ota') });
 } else if (!skipOtaCopy) {
   const otaSource = path.join(projectRoot, 'ota');
   if (otaChannelsOnly) {

@@ -76,11 +76,11 @@ Settings 与根 recorder 共用 lease；显式导出先 drain 已排队的安全
 
 随机自有临时目录 0700、固定文件名 0600、iOS complete protection；JS 不得到路径。finish 清理 lease，清理失败返回 failed；deinit 再尽力清理自有目录。不跟踪/删除用户在其他 App 保存的外部副本。Foundation 回归验证数据白名单、全批原子性、容量与顺序、stale lease、分享三种终态/Host fence/重复 completion 和真实文件清理；SDK typecheck 不等于 UIKit 已实跑。
 
-## 客户端更新外部先决条件 / 不能宣布完整 1:1 完成
+## 未配置更新源的客户端
 
-客户端只展示实际 Bundle metadata，允许显式重新读取。没有伪造 `check/update/download/install succeeded`，没有调用 Capacitor/Capgo，没有把 disabled 按钮当作已完成能力。
+本 fixture 验证未配置更新源的构建。这类构建展示实际 Bundle metadata 和不可用提示。
 
-仍须提供并验证：NSH 实际发布身份/签名/installer 或 TestFlight 渠道、可信更新 origin/manifest 与验证公钥，以及该 NSH 产物的版本/兼容门禁、manifest 验签、原子安装/失败回退和启动健康确认。当前没有已验证平台目的地，故不能编造 App Store/TestFlight URL 或把其他壳的 OTA 当作 NSH。Beta 选择/回滚、客户端安装仍未完成；不能以 metadata 刷新等同更新能力。这些不得通过猜 ID、发布/下载实际产物来绕过，本任务禁止真实执行。
+配置更新源的构建由 NSH updater 提供客户端版本、检查、Beta 偏好、下载和冷启动试运行。配置和发布见 [生产 OTA](../README.md#生产-ota)。
 
 ## 允许的验证 / main 后续
 

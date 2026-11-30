@@ -8,6 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
+import { readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
+import { resolveNshExecutable } from './nsh-toolchain.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = path.resolve(packageRoot, '../..');
@@ -78,8 +80,9 @@ const javac = javaHome ? path.join(javaHome, 'bin/javac') : await executable('ja
 const jar = javaHome ? path.join(javaHome, 'bin/jar') : await executable('jar');
 const keytool = javaHome ? path.join(javaHome, 'bin/keytool') : await executable('keytool');
 
-const nsh = await executable(process.env.NSH_BIN || 'nsh');
+const nsh = await resolveNshExecutable();
 const dist = process.env.NSH_DIST ? path.resolve(process.env.NSH_DIST) : path.resolve(path.dirname(nsh), '..');
+const release = await readOtaConfig();
 const aar = path.join(dist, 'embed/android/nsh.aar');
 try {
   await access(aar);
@@ -119,6 +122,7 @@ try {
   run(nsh, ['build', sourceStage.entry, '--release', '--out', bundle], { cwd: sourceStage.cwd });
   const assets = path.join(work, 'assets');
   await cp(bundle, path.join(assets, 'nsh'), { recursive: true });
+  await writeShellOtaConfig(release, dist, 'android', assets);
   await stageTerminalOfflineResources(assets, workspaceRoot);
   run(process.execPath, [path.join(packageRoot, 'scripts/build-gui-plugin-preview.mjs'),
     '--out', path.join(assets, 'gui-plugin-preview')]);
@@ -159,7 +163,7 @@ try {
     '-A', assets,
     '--java', generated,
     '--min-sdk-version', '28', '--target-sdk-version', '35',
-    '--version-code', '1', '--version-name', '0.1.0',
+    '--version-code', String(release.build), '--version-name', release.version,
     path.join(compiled, 'app-res.zip'), ...(aarResExists ? [path.join(compiled, 'aar-res.zip')] : []),
   ]);
 
@@ -209,17 +213,22 @@ try {
   const aligned = path.join(work, 'aligned.apk');
   run(tool('zipalign'), ['-P', '16', '-f', '4', unaligned, aligned]);
 
-  // 7. Sign with the debug key, created on demand.
-  const keystore = path.join(os.homedir(), '.android/debug.keystore');
-  if (!(await access(keystore).then(() => true, () => false))) {
+  // 7. Sign with the release key when configured, or create a debug key on demand.
+  const releaseKey = process.env.NSH_ANDROID_KEYSTORE;
+  const keystore = releaseKey || path.join(os.homedir(), '.android/debug.keystore');
+  const alias = releaseKey ? process.env.NSH_ANDROID_KEY_ALIAS : 'androiddebugkey';
+  if (releaseKey && (!alias || !process.env.NSH_ANDROID_STORE_PASSWORD || !process.env.NSH_ANDROID_KEY_PASSWORD)) {
+    throw new Error('Android release signing requires key alias, store password and key password');
+  }
+  if (!releaseKey && !(await access(keystore).then(() => true, () => false))) {
     await mkdir(path.dirname(keystore), { recursive: true });
     run(keytool, ['-genkeypair', '-keystore', keystore, '-storepass', 'android', '-keypass', 'android',
       '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
       '-dname', 'CN=Android Debug,O=Android,C=US']);
   }
   const signed = path.join(work, 'signed.apk');
-  run(tool('apksigner'), ['sign', '--ks', keystore, '--ks-pass', 'pass:android', '--key-pass', 'pass:android',
-    '--ks-key-alias', 'androiddebugkey', '--out', signed, aligned]);
+  run(tool('apksigner'), ['sign', '--ks', keystore, '--ks-pass', releaseKey ? 'env:NSH_ANDROID_STORE_PASSWORD' : 'pass:android',
+    '--key-pass', releaseKey ? 'env:NSH_ANDROID_KEY_PASSWORD' : 'pass:android', '--ks-key-alias', alias, '--out', signed, aligned]);
   await cp(signed, apk);
   const evidence = {
     apk: path.relative(workspaceRoot, apk),

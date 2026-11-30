@@ -52,6 +52,32 @@ const server = createServer(async (req, res) => {
     const authorized = req.headers.authorization === `Bearer ${credential}`;
     return json({ authorized }, authorized ? 200 : 401);
   }
+  if (url.pathname === '/api/hosts') {
+    if (req.headers.authorization !== `Bearer ${credential}`) return json({ error: 'unauthorized' }, 401);
+    return json({ supported: true, hubId: 'fixture-hub', hosts: [
+      { id: 'fixture-host', instanceId: 'fixture-instance', scopeGeneration: 'fixture-scope', generation: 'fixture-wire' },
+      { id: 'legacy-host', instanceId: 'fixture-instance', generation: 'legacy-wire' },
+    ] });
+  }
+  if (url.pathname === '/api/hosts/legacy-host/summaries') return json({ legacy: req.headers['x-yuri-target-instance'] === 'fixture-instance'
+    && req.headers['x-yuri-target-scope-generation'] === undefined });
+  if (url.pathname === '/api/hosts/fixture-host/api/session') {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const verified = req.method === 'POST' && url.searchParams.get('directory') === '/remote'
+      && req.headers.authorization === `Bearer ${credential}`
+      && req.headers['x-yuri-target-instance'] === 'fixture-instance'
+      && req.headers['x-yuri-target-scope-generation'] === 'fixture-scope'
+      && body.title === 'remote';
+    return json({ verified }, verified ? 200 : 409);
+  }
+  if (url.pathname === '/api/global/event') {
+    if (req.headers.authorization !== `Bearer ${credential}`) return json({ error: 'unauthorized' }, 401);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"fixture":"remote-stream"}\n\n');
+    return;
+  }
   if (url.pathname === '/api/client-auth/connection/candidates') {
     if (req.headers.authorization !== `Bearer ${credential}`) return json({}, 401);
     switch (++trustedOriginReads) {
@@ -324,6 +350,36 @@ final class ProbeProtocol: URLProtocol {
         try require(legacy.relay == nil, "legacy direct connection did not decode")
         let authorized = try await call("runtime.request", ["path": "/api/config/settings"]) as? [String: Any]
         try require((authorized?["body"] as? [String: Any])?["authorized"] as? Bool == true, "missing bearer")
+        func verifyRemote(_ label: String) async throws {
+            let scope = try RuntimeHostScope(bridge.snapshot["runtimeScope"]).publicValue
+            let target = ["hubId": "fixture-hub", "hostId": "fixture-host", "instanceId": "fixture-instance", "scopeGeneration": "fixture-scope"]
+            let args: [String: Any] = ["expectedHost": scope, "remoteTarget": target, "path": "/api/session?directory=%2Fremote", "method": "POST", "body": ["title": "remote"]]
+            let response = try await call("runtime.remoteRequest", args) as? [String: Any]
+            try require(response?["status"] as? Int == 200 && (response?["body"] as? [String: Bool])?["verified"] == true, "Remote wire mismatch: \\(label)")
+            for field in ["hubId", "instanceId", "scopeGeneration"] {
+                var changed = target
+                changed[field] = "old"
+                try await rejected("runtime.remoteRequest", args.merging(["remoteTarget": changed]) { _, new in new })
+            }
+            var legacy = target
+            legacy.removeValue(forKey: "scopeGeneration")
+            try await rejected("runtime.remoteRequest", args.merging(["remoteTarget": legacy]) { _, new in new })
+            legacy["hostId"] = "legacy-host"
+            let legacyResponse = try await call("runtime.remoteRequest", ["expectedHost": scope, "remoteTarget": legacy, "path": "/summaries"]) as? [String: Any]
+            try require((legacyResponse?["body"] as? [String: Bool])?["legacy"] == true, "Legacy scope compatibility failed")
+            try await rejected("runtime.remoteRequest", args.merging(["headers": ["Authorization": "override"]]) { _, new in new })
+            for path in ["/api/hosts/fixture-host/api/session", "/api/%2e%2e/projects", "/api/%61uth/session", "//fixture.invalid/api/session"] {
+                try await rejected("runtime.remoteRequest", args.merging(["path": path]) { _, new in new })
+            }
+            try await rejected("runtime.request", ["path": "/api/hosts/fixture-host/api/session", "expectedHost": scope])
+            let key = "remote-global:" + label
+            _ = try await call("runtime.stream", ["path": "/api/global/event", "key": key, "expectedHost": scope])
+            try await eventually("Remote stream did not emit: \\(label)") {
+                app.events.contains { $0.1["key"] as? String == key && ($0.1["data"] as? String)?.contains("remote-stream") == true }
+            }
+            _ = try await call("runtime.stop", ["key": key, "expectedHost": scope])
+        }
+        try await verifyRemote("direct")
         let file = try await call("runtime.request", ["path": "/api/fs/read?path=fixture"]) as? [String: Any]
         try require(file?["body"] as? String == "native fixture 文本", "file response was not text")
         let upload = try bridge.attachmentUploader()
@@ -382,6 +438,7 @@ final class ProbeProtocol: URLProtocol {
         try require(persistedRelay.relay == store.selected?.relay, "relay trust anchor did not round-trip")
         let relayFile = try await call("runtime.request", ["path": "/api/fs/read?path=fixture"]) as? [String: Any]
         try require(relayFile?["body"] as? String == "native fixture 文本", "relay file text failed")
+        try await verifyRemote("relay")
         let relayUpload = try bridge.attachmentUploader()
         _ = try await relayUpload(Data("relay attachment".utf8), "附件 #.txt", "text/plain")
         try await verifyResources("relay")
@@ -433,11 +490,11 @@ final class ProbeProtocol: URLProtocol {
         let reconnected = try await call("runtime.request", ["path": "/api/config/settings"]) as? [String: Any]
         try require((reconnected?["body"] as? [String: Any])?["authorized"] as? Bool == true, "relay reconnect failed")
         bridge.stop()
-        print("Native bridge passed: direct and Relay auth, stale scopes, attachments, SSE, resource limits and redirects; Relay pairing fallback, one-time redemption, trusted HTTPS discovery and anonymous reachability")
+        print("Native bridge passed: direct and Relay auth, remote targets and scope generations, stale scopes, attachments, SSE, resource limits and redirects; Relay pairing fallback, one-time redemption, trusted HTTPS discovery and anonymous reachability")
     }
 }
 `);
-  await run('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary, path.join(root, 'ios/PasskeyPolicy.swift'), path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/AttachmentUploadPolicy.swift'), path.join(root, 'ios/AttachmentReceiptJournal.swift'), path.join(root, 'ios/VoiceRecognitionCore.swift'), path.join(root, 'ios/VoiceRecognitionRuntime.swift'), path.join(root, 'ios/RuntimeBridge.swift'), path.join(root, 'ios/SessionMessageStream.swift'), path.join(root, 'ios/SessionMessageStreamDirect.swift'), path.join(root, 'ios/connection-editor.swift'), path.join(root, 'ios/ResourceWebPreviewBridge.swift'), path.join(root, 'ios/GuiPluginPreviewBridge.swift'), path.join(root, 'ios/GuiPluginDeviceBridge.swift'), path.join(root, 'ios/GuiPluginResourceResolver.swift'), path.join(root, 'ios/GuiPluginRuntime.swift'), path.join(root, 'ios/RelayTunnel.swift'), path.join(root, 'ios/TerminalBridge.swift'), path.join(root, 'ios/TerminalTransport.swift'), path.join(temporary, 'StoreFixture.swift'), path.join(temporary, 'Check.swift'), '-o', path.join(temporary, 'check')]);
+  await run('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary, path.join(root, 'ios/PasskeyPolicy.swift'), path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/AttachmentUploadPolicy.swift'), path.join(root, 'ios/AttachmentReceiptJournal.swift'), path.join(root, 'ios/VoiceRecognitionCore.swift'), path.join(root, 'ios/VoiceRecognitionRuntime.swift'), path.join(root, 'ios/RuntimeBridge.swift'), path.join(root, 'ios/SessionMessageStream.swift'), path.join(root, 'ios/SessionMessageStreamDirect.swift'), path.join(root, 'ios/connection-editor.swift'), path.join(root, 'ios/ResourceWebPreviewBridge.swift'), path.join(root, 'ios/GuiPluginPreviewBridge.swift'), path.join(root, 'ios/GuiPluginDeviceBridge.swift'), path.join(root, 'ios/GuiPluginResourceResolver.swift'), path.join(root, 'ios/GuiPluginRuntime.swift'), path.join(root, 'ios/GuiNetworkWire.swift'), path.join(root, 'ios/GuiNetworkGateway.swift'), path.join(root, 'ios/GuiNetworkLease.swift'), path.join(root, 'ios/RelayTunnel.swift'), path.join(root, 'ios/TerminalBridge.swift'), path.join(root, 'ios/TerminalTransport.swift'), path.join(temporary, 'StoreFixture.swift'), path.join(temporary, 'Check.swift'), '-o', path.join(temporary, 'check')]);
   await run(path.join(temporary, 'check'), [`http://127.0.0.1:${server.address().port}`, relayLink]);
   if (!passwordIssued) throw new Error('Password endpoint did not receive required client-token issuance fields');
   if (!attachmentVerified) throw new Error('Attachment upload did not satisfy size/digest/MIME/name/bearer contract');

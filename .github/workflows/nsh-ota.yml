@@ -1,0 +1,152 @@
+name: Yuri NSH OTA
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        options: [beta, stable]
+        required: true
+      version:
+        type: string
+        required: true
+      build:
+        description: NSH build number, increasing across stable and beta
+        type: number
+        required: true
+      native_only:
+        description: Publish links to already released native installers
+        type: boolean
+        default: false
+      previous_epoch:
+        description: Also publish native installer links for this previous shell epoch
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-ota-production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
+    runs-on: macos-26
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      YURI_NSH_RELEASE_VERSION: ${{ inputs.version }}
+      YURI_NSH_RELEASE_BUILD: ${{ inputs.build }}
+      YURI_NSH_OTA_NATIVE_ONLY: ${{ inputs.native_only && '1' || '0' }}
+      OTA_EPOCH: ${{ vars.YURI_NSH_OTA_EPOCH }}
+      PREVIOUS_EPOCH: ${{ inputs.previous_epoch }}
+      OTA_ORIGIN: ${{ vars.YURI_OTA_MIRROR_URL }}
+      YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
+      YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
+      YURI_NSH_OTA_SHELL_FINGERPRINT: ${{ vars.YURI_NSH_OTA_SHELL_FINGERPRINT }}
+      YURI_NSH_IOS_INSTALL_URL: ${{ vars.YURI_NSH_IOS_INSTALL_URL }}
+      YURI_NSH_ANDROID_INSTALL_URL: ${{ vars.YURI_NSH_ANDROID_INSTALL_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - name: Install pinned NSH publisher
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/longbridge/nsh/releases/download/v0.7.2/nsh-macos-arm64.tar.gz -o nsh-macos-arm64.tar.gz
+          printf '%s\n' 'cac434767b137f0ba98e4bf609bcffa3daaa87f858c0036235a4be4a36986a42  nsh-macos-arm64.tar.gz' | shasum -a 256 -c
+          tar -xzf nsh-macos-arm64.tar.gz
+          printf 'NSH_BIN=%s/nsh/bin/nsh\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Build signed package and manifest
+        env:
+          MANIFEST_SECRET: ${{ secrets.YURI_NSH_OTA_MANIFEST_SECRET }}
+          RELEASE_SECRET: ${{ secrets.YURI_NSH_OTA_RELEASE_SECRET }}
+          RELEASE_CERT: ${{ secrets.YURI_NSH_OTA_RELEASE_CERT }}
+          YURI_EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
+          [[ "$YURI_NSH_RELEASE_BUILD" =~ ^[1-9][0-9]*$ ]]
+          if [[ -n "$PREVIOUS_EPOCH" ]]; then
+            [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 1 && "$PREVIOUS_EPOCH" =~ ^[1-9][0-9]*$ && "$PREVIOUS_EPOCH" -lt "$OTA_EPOCH" ]]
+          fi
+          previous=0
+          if [[ -f deploy/update-service/nsh-ota/last-build ]]; then previous=$(cat deploy/update-service/nsh-ota/last-build); fi
+          [[ "$YURI_NSH_RELEASE_BUILD" -ge "$previous" ]]
+          if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
+            existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"
+            sibling=stable
+            if [[ "$CHANNEL" == stable ]]; then sibling=beta; fi
+            if [[ ! -f "$existing" ]]; then existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$sibling/latest.json"; fi
+            jq -e --arg version "$YURI_NSH_RELEASE_VERSION" '.version == $version and .package == null' "$existing" >/dev/null
+          fi
+          node scripts/mobile-ota/trigger-edgeone-deploy.mjs --check
+          umask 077
+          keys=$(mktemp -d "$RUNNER_TEMP/nsh-keys.XXXXXX")
+          trap 'rm -rf "$keys"' EXIT
+          export YURI_NSH_OTA_MANIFEST_SECRET_FILE="$keys/manifest.secret"
+          export YURI_NSH_OTA_RELEASE_SECRET_FILE="$keys/release.secret"
+          export YURI_NSH_OTA_RELEASE_CERT_FILE="$keys/release.cert"
+          printf '%s' "$MANIFEST_SECRET" > "$YURI_NSH_OTA_MANIFEST_SECRET_FILE"
+          printf '%s' "$RELEASE_SECRET" > "$YURI_NSH_OTA_RELEASE_SECRET_FILE"
+          printf '%s' "$RELEASE_CERT" > "$YURI_NSH_OTA_RELEASE_CERT_FILE"
+          unset MANIFEST_SECRET RELEASE_SECRET RELEASE_CERT
+          export YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH"
+          export YURI_NSH_OTA_ARTIFACT_BASE="$YURI_NSH_OTA_BASE/bundles"
+          tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
+          if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]] && gh release view "$tag" >/dev/null 2>&1; then
+            export YURI_NSH_OTA_EXISTING_PACKAGE="$RUNNER_TEMP/existing.nshpkg"
+            gh release download "$tag" --pattern "yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$YURI_NSH_OTA_EXISTING_PACKAGE"
+          elif [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+            [[ "$YURI_NSH_RELEASE_BUILD" -gt "$previous" ]]
+          fi
+          node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-release"
+      - name: Publish immutable NSH asset
+        if: ${{ !inputs.native_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/nsh-release/yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg"
+          test "$(wc -c < "$artifact")" -lt 25165824
+          tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" "$artifact" --prerelease --latest=false --target "$(git rev-parse HEAD)" --title "NSH OTA $YURI_NSH_RELEASE_VERSION" --notes "$CHANNEL NSH package"
+          else
+            gh release download "$tag" --pattern "$(basename "$artifact")" --output "$RUNNER_TEMP/published.nshpkg"
+            cmp "$artifact" "$RUNNER_TEMP/published.nshpkg"
+          fi
+      - name: Publish signed channel and verify EdgeOne
+        env:
+          YURI_EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          folder="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL"
+          mkdir -p "$folder"
+          cp "$RUNNER_TEMP/nsh-release/manifest/latest.json" "$RUNNER_TEMP/nsh-release/manifest/latest.json.sig" "$folder/"
+          if [[ -n "$PREVIOUS_EPOCH" ]]; then
+            previous="deploy/update-service/nsh-ota/$PREVIOUS_EPOCH/$CHANNEL"
+            mkdir -p "$previous"
+            cp "$folder/latest.json" "$folder/latest.json.sig" "$previous/"
+            git add "$previous"
+          fi
+          printf '%s\n' "$YURI_NSH_RELEASE_BUILD" > deploy/update-service/nsh-ota/last-build
+          git add "$folder" deploy/update-service/nsh-ota/last-build
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "Publish NSH $CHANNEL OTA $YURI_NSH_RELEASE_VERSION [skip ci]"
+            git push origin HEAD:main
+          fi
+          node scripts/mobile-ota/trigger-edgeone-deploy.mjs
+          node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH/$CHANNEL" "$folder"
+          if [[ -n "$PREVIOUS_EPOCH" ]]; then
+            node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/$PREVIOUS_EPOCH/$CHANNEL" "$previous"
+          fi

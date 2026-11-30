@@ -1,0 +1,35 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { expect, test, vi } from 'vitest';
+import { mirrorNshOta } from '../scripts/nsh-ota-distribution.mjs';
+
+test('publishes a signed NSH channel with its exact package and refuses corrupt content', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'nsh-distribution-'));
+  const source = path.join(root, 'input');
+  const channel = path.join(source, '1/beta');
+  const output = path.join(root, 'output');
+  const badOutput = path.join(root, 'corrupt');
+  const packageName = 'yuri-nsh-beta-2.nshpkg';
+  const bytes = Buffer.from('synthetic signed package');
+  const manifest = JSON.stringify({ id: 'com.yee94.yuri.nsh', package: {
+    build: 2, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+    url: `https://updates.example.com/nsh-ota/1/bundles/${packageName}`,
+  } });
+  try {
+    await mkdir(channel, { recursive: true });
+    await writeFile(path.join(channel, 'latest.json'), manifest);
+    await writeFile(path.join(channel, 'latest.json.sig'), 'signature');
+    const request = vi.fn(async () => new Response(bytes));
+    await mirrorNshOta({ source, output, request });
+    expect(request.mock.calls[0][0]).toBe(`https://github.com/yee94/yuri/releases/download/nsh-ota-2/${packageName}`);
+    expect(await readFile(path.join(output, '1/bundles', packageName))).toEqual(bytes);
+    expect(await readFile(path.join(output, '1/beta/latest.json'), 'utf8')).toBe(manifest);
+    expect(await readFile(path.join(output, '1/beta/latest.json.sig'), 'utf8')).toBe('signature');
+    await expect(mirrorNshOta({ source, output: badOutput, request: async () => new Response(Buffer.alloc(bytes.length)) })).rejects.toThrow('integrity mismatch');
+    await expect(readFile(path.join(badOutput, '1/beta/latest.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

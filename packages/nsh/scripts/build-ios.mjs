@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 import { resolveNshExecutable } from './nsh-toolchain.mjs';
+import { readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = path.resolve(packageRoot, '../..');
@@ -28,6 +29,7 @@ function run(command, args, capture = false, cwd = workspaceRoot) {
 }
 const nsh = await resolveNshExecutable();
 const dist = process.env.NSH_DIST ? path.resolve(process.env.NSH_DIST) : path.resolve(path.dirname(nsh), '..');
+const release = await readOtaConfig();
 const sdkName = device ? 'iphoneos' : 'iphonesimulator';
 const sdk = run('xcrun', ['--sdk', sdkName, '--show-sdk-path'], true);
 const sdkVersion = run('xcrun', ['--sdk', sdkName, '--show-sdk-version'], true);
@@ -63,6 +65,7 @@ if (!dev) {
     await rm(sourceStage.root, { recursive: true, force: true });
   }
   await cp(bundle, path.join(staging, 'nsh'), { recursive: true });
+  await writeShellOtaConfig(release, dist, 'ios', staging);
 }
 await stageTerminalOfflineResources(staging, workspaceRoot);
 run(process.execPath, [path.join(packageRoot, 'scripts/build-gui-plugin-preview.mjs'), '--out', path.join(staging, 'gui-plugin-preview')]);
@@ -107,7 +110,7 @@ for (const locale of photoLocales) {
 const plist = {
   CFBundleDevelopmentRegion: 'en', CFBundleDisplayName: 'Yuri Native', CFBundleExecutable: 'YuriNative',
   CFBundleIdentifier: 'com.yee94.yuri.nsh', CFBundleInfoDictionaryVersion: '6.0', CFBundleName: 'YuriNative',
-  CFBundlePackageType: 'APPL', CFBundleShortVersionString: '0.1.0', CFBundleVersion: '1',
+  CFBundlePackageType: 'APPL', CFBundleShortVersionString: release.version.split('-')[0], CFBundleVersion: String(release.build),
   CFBundleSupportedPlatforms: [device ? 'iPhoneOS' : 'iPhoneSimulator'], MinimumOSVersion: '15.0',
   LSRequiresIPhoneOS: true, UIDeviceFamily: [1, 2], UILaunchStoryboardName: 'LaunchScreen',
   UIAppFonts: fontNames,
@@ -127,13 +130,15 @@ run('plutil', ['-convert', 'xml1', info]);
 await access(path.join(staging, 'Assets.car'));
 if (compiledIconInfo.CFBundleIcons?.CFBundlePrimaryIcon?.CFBundleIconName !== 'AppIcon') throw new Error('Compiled asset catalog does not declare the primary AppIcon');
 const identity = process.env.NSH_SIGN_IDENTITY;
+const store = process.env.NSH_IOS_SIGNING_MODE === 'app-store';
+if (store && (!device || !identity || !process.env.NSH_PROVISIONING_PROFILE)) throw new Error('App Store signing requires a device build, signing identity and profile');
 const requestedWebcredentials = (process.env.NSH_WEBCREDENTIALS_DOMAINS ?? '').split(',').map(value => value.trim()).filter(Boolean);
 if (new Set(requestedWebcredentials).size !== requestedWebcredentials.length || requestedWebcredentials.some(domain => {
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(domain) || domain.length > 253 || domain.split('.').some(label => !label || label.length > 63 || label.startsWith('-') || label.endsWith('-'))) return true;
   const url = new URL(`https://${domain}`);
   return url.hostname !== domain || !!url.port || url.pathname !== '/' || !!url.search || !!url.hash;
 })) throw new Error('NSH_WEBCREDENTIALS_DOMAINS must contain unique canonical RP hostnames');
-if (requestedWebcredentials.length && (!device || !identity)) throw new Error('Webcredentials domains require a development-signed device build');
+if (requestedWebcredentials.length && (!device || !identity)) throw new Error('Webcredentials domains require a signed device build');
 if (device && identity) {
   if (!process.env.NSH_PROVISIONING_PROFILE) throw new Error('Development device signing requires NSH_PROVISIONING_PROFILE');
   const profile = path.resolve(process.env.NSH_PROVISIONING_PROFILE);
@@ -142,19 +147,24 @@ if (device && identity) {
   // Extract JSON-compatible fields separately: a complete profile contains Data and Date values.
   const entitlements = JSON.parse(run('plutil', ['-extract', 'Entitlements', 'json', '-o', '-', decoded], true));
   const prefixes = JSON.parse(run('plutil', ['-extract', 'ApplicationIdentifierPrefix', 'json', '-o', '-', decoded], true));
-  const devices = JSON.parse(run('plutil', ['-extract', 'ProvisionedDevices', 'json', '-o', '-', decoded], true));
   const expiration = run('plutil', ['-extract', 'ExpirationDate', 'raw', '-o', '-', decoded], true);
   const appID = entitlements?.['application-identifier'];
   const expectedID = `${prefixes[0]}.com.yee94.yuri.nsh`;
   if (!appID || !(appID === expectedID || (appID.endsWith('*') && expectedID.startsWith(appID.slice(0, -1))))) throw new Error('Provisioning profile does not cover com.yee94.yuri.nsh');
-  if (!devices.length || entitlements['get-task-allow'] !== true) throw new Error('Use an iOS development provisioning profile, not a distribution profile');
+  if (store) {
+    if (appID !== expectedID || entitlements['get-task-allow'] !== false || entitlements['beta-reports-active'] !== true) throw new Error('Use an App Store distribution profile for the exact app ID');
+  } else {
+    const devices = JSON.parse(run('plutil', ['-extract', 'ProvisionedDevices', 'json', '-o', '-', decoded], true));
+    if (!devices.length || entitlements['get-task-allow'] !== true) throw new Error('Use an iOS development provisioning profile, not a distribution profile');
+  }
   if (!Number.isFinite(Date.parse(expiration)) || new Date(expiration) <= new Date()) throw new Error('Provisioning profile has expired or has no valid expiration');
   const signingEntitlements = {
     'application-identifier': expectedID,
     'com.apple.developer.team-identifier': entitlements['com.apple.developer.team-identifier'],
-    'get-task-allow': true,
+    'get-task-allow': !store,
     'keychain-access-groups': [expectedID],
   };
+  if (store) signingEntitlements['beta-reports-active'] = true;
   if (requestedWebcredentials.length) {
     const domains = requestedWebcredentials.map(domain => `webcredentials:${domain}`);
     const permitted = entitlements['com.apple.developer.associated-domains'];
@@ -173,4 +183,4 @@ if (device && identity) {
 }
 await rm(app, { recursive: true, force: true });
 await rename(staging, app);
-console.log(`Built ${device ? (identity ? 'development-signed device' : 'unsigned device') : dev ? 'arm64 simulator hot-reload' : 'arm64 simulator'} app: ${app}`);
+console.log(`Built ${device ? (store ? 'App Store-signed' : identity ? 'development-signed device' : 'unsigned device') : dev ? 'arm64 simulator hot-reload' : 'arm64 simulator'} app: ${app}`);
