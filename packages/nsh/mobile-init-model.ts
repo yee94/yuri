@@ -1,19 +1,17 @@
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { connectionEditorFailureKey } from './connection-editor-core';
-import { feedbackErrorKey } from './error-feedback';
 import type { Connection } from './model';
 
 export type HomeSurfacePhase =
-  | { phase: 'splash'; connectingLabel: string | null; recovery: 'none' | 'network' | 'relay_auth' }
+  | { phase: 'splash'; connectingLabel: string | null; recovery: 'none' | 'network' }
   | { phase: 'welcome'; hasSaved: boolean; latest: Connection | null; pendingReason?: 'pairing' }
-  | { phase: 'connected'; banner: 'none' | 'connecting' | 'auth-expired' | 'relay-auth' | 'offline' };
+  | { phase: 'connected' };
 
 export function homeSurfacePhase(state: {
   connectionsReady: boolean;
   connection: Connection | null;
   connections: readonly Connection[];
   online: boolean;
-  loading: boolean;
   authExpired: boolean;
   relayAuthFailed?: boolean;
   everConnectedForHost?: boolean;
@@ -30,33 +28,22 @@ export function homeSurfacePhase(state: {
     };
   }
   const everConnected = state.everConnectedForHost ?? false;
-  if (!everConnected) {
-    if (state.authExpired) {
-      return {
-        phase: 'welcome',
-        hasSaved: state.connections.length > 0,
-        latest: state.connection,
-        pendingReason: 'pairing',
-      };
-    }
-    if (!state.online || state.relayAuthFailed) {
-      return {
-        phase: 'splash',
-        connectingLabel: state.connection.label,
-        recovery: state.relayAuthFailed ? 'relay_auth' : state.recoveryElapsed ? 'network' : 'none',
-      };
-    }
+  if (state.authExpired) {
+    return {
+      phase: 'welcome',
+      hasSaved: state.connections.length > 0,
+      latest: state.connection,
+      pendingReason: 'pairing',
+    };
   }
-  const banner = state.authExpired
-    ? 'auth-expired'
-    : state.relayAuthFailed
-      ? 'relay-auth'
-      : !state.online
-        ? state.loading
-          ? 'connecting'
-          : 'offline'
-        : 'none';
-  return { phase: 'connected', banner };
+  if (!everConnected && (!state.online || state.relayAuthFailed)) {
+    return {
+      phase: 'splash',
+      connectingLabel: state.connection.label,
+      recovery: state.recoveryElapsed ? 'network' : 'none',
+    };
+  }
+  return { phase: 'connected' };
 }
 
 function errorMessage(error: unknown): string {
@@ -94,7 +81,7 @@ export function connectErrorKey(error: unknown): I18nKey {
       return 'mobile.connect.scan.unsupported';
     default:
       if (msg.startsWith('connection_editor_')) return connectionEditorFailureKey(error);
-      return feedbackErrorKey(error);
+      return 'mobile.connect.error.unreachable';
   }
 }
 

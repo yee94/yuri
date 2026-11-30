@@ -76,6 +76,14 @@ describe('homepage sheet production boundary (presentation completion is simulat
     expect(f.props.navigation.onNewSession).toHaveBeenCalledExactlyOnceWith(f.project);
   });
 
+  it('ignores directory completions from an outgoing sheet intent', () => {
+    const f = mount('directory'), directory = f.node('Directory').props;
+    f.props.intent = { kind: 'edit', project: f.project };
+    directory.onAdded(f.project, { openDraft: true });
+    expect(f.isOpen()).toBe(true);
+    expect(f.props.navigation.onNewSession).not.toHaveBeenCalled();
+  });
+
   it.each(['worktrees', 'new-worktree'] as const)('renders %s in the sheet rather than pushing the app navigation', kind => {
     const f = mount(kind), detail = f.node('Worktrees').props;
     expect(detail.sheet).toBe(true); expect(detail.initialCreateWorktree).toBe(kind === 'new-worktree');

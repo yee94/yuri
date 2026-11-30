@@ -3548,6 +3548,7 @@ export const dict = {
   'settings.notifications.native.saveUnconfirmed': 'The save could not be confirmed. Refresh to check the Host before retrying the save. Your draft is preserved.',
   'settings.notifications.native.syncPending': 'Settings synchronization is incomplete. Retry to read back and update this device without saving again.',
   'settings.nsh.about.clientUnsupported': 'NSH has no configured signed release or trusted update channel. Client updates, Beta and rollback are unavailable.',
+  'settings.nsh.about.clientUpdateReady': 'Update downloaded. Close and reopen Yuri to apply it.',
   'settings.nsh.about.snapshotOnly': 'Exports only version and capability status. Transcript event recording is not connected. No messages, paths, connection identities or credentials are included.',
   'settings.nsh.about.versionFailed': 'Could not refresh this information. The last confirmed value is kept; retry to refresh.',
   'settings.nsh.about.hostReadOnly': 'Read-only Host update status. Installation and restart are not connected in NSH.',

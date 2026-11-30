@@ -10,7 +10,6 @@ import { useDeviceInfo } from '@/lib/device';
 import { isDesktopShell } from '@/lib/desktop';
 import { formatDirectoryName, formatPathForDisplay, cn } from '@/lib/utils';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useNotificationStore } from '@/sync/notification-store';
 import { useAllLiveSessions, useSessionIdsWithPendingRequests } from '@/sync/sync-context';
 import { useAssistantCapabilityQuery } from '@/queries/assistantQueries';
 import { AssistantNavigationUnreadBadge } from '@/components/assistants/AssistantUnreadBadge';
@@ -110,7 +109,6 @@ import {
   DEFAULT_SIDEBAR_VIEW,
   SETTLED_SHELF_PAGE_SIZE,
   deriveTaskBuckets,
-  taskNeedsAttention,
   listVisibleTaskSessions,
   parseSidebarView,
   type SidebarView,
@@ -237,7 +235,6 @@ const readStoredStringArrayMap = (key: string): Map<string, string[]> => {
 
 const EMPTY_SUBTREE_SET: Set<string> = new Set();
 const EMPTY_PATH_LIST: string[] = [];
-const EMPTY_UNSEEN: Readonly<Record<string, number>> = {};
 
 type SidebarRenderSection = ReturnType<typeof useSessionSidebarSections>['sectionsForRender'][number];
 
@@ -506,12 +503,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   // Viewing + running sessions stay in the visible window of already-loaded
   // lists (does not fetch more sessions from the server).
   const alwaysVisibleSessionIds = useAlwaysVisibleSessionIds({ enabled: isVisible });
-  // Hidden surface: no unread-map subscription either — the top in-progress
-  // group recomputes from the live index once the sidebar is visible again.
   const runningSessionIds = useRunningSessionIds({ enabled: isVisible });
-  const unseenBySession = useNotificationStore((state) =>
-    isVisible ? state.index.session.unseenCount : EMPTY_UNSEEN,
-  );
   const isVSCode = React.useMemo(() => isVSCodeRuntime(), []);
   const globalSessionsStatus = useGlobalSessionsStore((state) => state.status);
   const globalActiveSessions = useGlobalSessionsStore(
@@ -1739,7 +1731,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     [remoteProjects, remoteTaskItems]);
   const remoteTaskState = React.useMemo(() => {
     const running = new Set<string>();
-    const unseen: Record<string, number> = {};
     const sessions: Session[] = [];
     const itemById = new Map<string, PinnedItem>();
     for (const item of remoteTaskList) {
@@ -1748,9 +1739,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       if (item.pinned) continue;
       sessions.push(item.node.session);
       if (item.remoteStatus?.running) running.add(id);
-      if (item.remoteStatus?.unread) unseen[id] = item.remoteStatus.unread;
     }
-    return { running, unseen, sessions, itemById };
+    return { running, sessions, itemById };
   }, [remoteTaskList]);
   const pinnedItems = React.useMemo(
     () => {
@@ -1775,9 +1765,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const taskRunningSessionIds = React.useMemo(
     () => remoteTaskState.running.size ? new Set([...runningSessionIds, ...remoteTaskState.running]) : runningSessionIds,
     [remoteTaskState.running, runningSessionIds]);
-  const taskUnseenBySession = React.useMemo(
-    () => Object.keys(remoteTaskState.unseen).length ? { ...unseenBySession, ...remoteTaskState.unseen } : unseenBySession,
-    [remoteTaskState.unseen, unseenBySession]);
   const [taskTransientOrder, setTaskTransientOrder] = React.useState<TransientOrder>(EMPTY_TRANSIENT_ORDER);
   const rankedTaskBuckets = React.useMemo(
     () => taskViewActive
@@ -1789,11 +1776,10 @@ export const SessionSidebar = React.memo(function SessionSidebar({
           settledAtBySessionId: taskIndexMembership?.settledAtById,
           runningSessionIds: taskRunningSessionIds,
           pendingRequestSessionIds,
-          unseenBySession: taskUnseenBySession,
           remoteSessions: remoteTaskState.sessions,
         })
       : null,
-    [pendingRequestSessionIds, pinnedSessionIds, remoteTaskState.sessions, ownedSessions, settledSessionIds, taskIndexMembership, taskRunningSessionIds, taskUnseenBySession, taskViewActive],
+    [pendingRequestSessionIds, pinnedSessionIds, remoteTaskState.sessions, ownedSessions, settledSessionIds, taskIndexMembership, taskRunningSessionIds, taskViewActive],
   );
   // Archived-shelf rows offer "move back"; project-view archives count as shelf rows too.
   const rowSettledSessionIds = React.useMemo(() => {
@@ -1803,7 +1789,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   const readTaskRowState = useEvent((session: Session): TransientRowState => ({
     activityAt: getSessionActivityUpdatedAt(session),
     running: taskRunningSessionIds.has(session.id),
-    attention: taskNeedsAttention(session.id, pendingRequestSessionIds, taskUnseenBySession),
+    attention: pendingRequestSessionIds.has(session.id),
   }));
   const taskBuckets = React.useMemo(() => {
     if (!rankedTaskBuckets) return null;

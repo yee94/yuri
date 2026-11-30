@@ -57,7 +57,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
   { page: 'about', id: 'about.feedback', title: 'settings.yuri.about.actions.submitFeedback', keywords: 'feedback issue 反馈' },
   { page: 'about', id: 'about.host-update', title: 'settings.yuri.about.hostUpdate.title', description: 'settings.yuri.about.hostUpdate.description', keywords: 'host update version 服务 更新 版本' },
   { page: 'about', id: 'about.check-updates', title: 'settings.yuri.about.actions.checkForUpdates', keywords: 'client update native unsupported 客户端 更新' },
-  { page: 'about', id: 'about.beta-updates', title: 'settings.yuri.about.betaUpdates.label', description: 'settings.yuri.about.betaUpdates.description', keywords: 'client beta update unsupported 测试版 更新' },
+  { page: 'about', id: 'about.beta-updates', title: 'settings.yuri.about.betaUpdates.label', description: 'settings.yuri.about.betaUpdates.description', keywords: 'client beta update 测试版 更新' },
   { page: 'about', id: 'about.diagnostics', title: 'settings.yuri.about.diagnostics.label', keywords: 'diagnostics snapshot 诊断 快照' },
   { page: 'about', id: 'about.export-diagnostics', title: 'settings.yuri.about.diagnostics.export', keywords: 'export share diagnostics snapshot 导出 分享 诊断' },
 ];

@@ -59,6 +59,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var tunnels: [String: RelayTunnel] = [:]
     private var resourceTasks: [UUID: Task<(status: Int, mime: String, data: Data), Error>] = [:]
     private var guiResources: [UUID: () -> Void] = [:]
+    private let guiNetworkLeases = GuiNetworkLeases()
     private var speechTasks: [UUID: Task<SpeechResourceResponse, Error>] = [:]
     private var desktopSockets: [UUID: () -> Void] = [:]
     private var desktopRequests: [UUID: Task<(Int, Any), Error>] = [:]
@@ -157,6 +158,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         app.handle("runtime.request") { [weak self] input async throws -> Any? in
             guard let self else { return nil }; return try await self.request(input)
         }
+        app.handle("runtime.remoteRequest") { [weak self] input async throws -> Any? in
+            guard let self else { return nil }; return try await self.request(input, remote: true)
+        }
         app.handle("runtime.stream") { [weak self] input async throws -> Any? in
             guard let self else { return nil }
             guard let body = input as? [String: Any] else { throw RuntimeHostScopeFailure.invalid }
@@ -174,7 +178,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         app.handle("runtime.stop") { [weak self] input async throws -> Any? in
             guard let self, let body = input as? [String: Any],
-                  let key = body["key"] as? String, ["global", "chat"].contains(key) else { throw RuntimeHostScopeFailure.invalid }
+                  let key = body["key"] as? String, ["global", "chat"].contains(key) || Self.isRemoteStreamKey(key) else { throw RuntimeHostScopeFailure.invalid }
             guard Set(body.keys) == (key == "chat" ? ["key", "expectedHost", "ownerID"] : ["key", "expectedHost"]) else { throw RuntimeHostScopeFailure.invalid }
             let expected = try RuntimeHostScope(body["expectedHost"])
             if key == "chat" {
@@ -208,6 +212,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         retireResources()
     }
     private func retireResources() {
+        guiNetworkLeases.revoke()
         let management = passkeySessions; passkeySessions.removeAll(); management.values.forEach { $0.retire() }
         let gui = guiResources; guiResources.removeAll(); gui.values.forEach { $0() }
         generation += 1; connectionAttempt += 1; streams.values.forEach { $0.cancel() }; streams.removeAll(); streamTokens.removeAll()
@@ -441,15 +446,37 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             throw error
         }
     }
-    private func request(_ input: Any?) async throws -> Any {
+    private func request(_ input: Any?, remote: Bool = false) async throws -> Any {
         let path = try string(input, "path")
         let args = input as? [String: Any] ?? [:]
         guard args["method"] == nil || args["method"] is String else { throw NativeFailure.message("不支持的请求方式") }
         let method = args["method"] as? String ?? "GET"
         guard ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) else { throw NativeFailure.message("不支持的请求方式") }
         let expected = try args["expectedHost"].map { try RuntimeHostScope($0) }
-        let admission = try admit(expected, required: method != "GET")
+        let admission = try admit(expected, required: remote || method != "GET")
         let connection = admission.connection
+        if remote {
+            guard Set(args.keys).subtracting(["path", "method", "body", "expectedHost", "remoteTarget"]).isEmpty else {
+                throw NativeFailure.message("invalid_remote_request")
+            }
+            let target = try RemoteTarget(args["remoteTarget"])
+            guard !connection.token.isEmpty else { throw NativeFailure.message("remote_authorization_required") }
+            var wire = try makeRequest(target.route(path, method: method), connection: connection, method: method, body: args["body"])
+            wire.setValue(target.instanceId, forHTTPHeaderField: "x-yuri-target-instance")
+            if let scopeGeneration = target.scopeGeneration {
+                wire.setValue(scopeGeneration, forHTTPHeaderField: "x-yuri-target-scope-generation")
+            }
+            let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
+            if status != 200 { return ["status": status, "body": catalog] }
+            try target.confirm(catalog)
+            let (result, value) = try await scopedJSON(wire, connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
+            return ["status": result, "body": value]
+        }
+        if let route = URLComponents(string: path)?.path.lowercased(), route.hasPrefix("/api/hosts/"),
+           !(method == "GET" && route == "/api/hosts/projects"),
+           !(method == "POST" && route.range(of: #"^/api/hosts/[^/]+/connect$"#, options: .regularExpression) != nil) {
+            throw NativeFailure.message("remote_target_required")
+        }
         if PasskeyWire.management(path, method) {
             guard args["body"] == nil || args["body"] is [String: Any] else { throw PasskeyFailure.invalid }
             let transport = try passkeyTransport(expectedHost: admission.expectedHost)
@@ -458,6 +485,63 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         let (status, value) = try await scopedJSON(makeRequest(path, connection: connection, method: method, body: args["body"]), connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
         return ["status": status, "body": value]
+    }
+
+    private struct RemoteTarget {
+        let hubId: String
+        let hostId: String
+        let instanceId: String
+        let scopeGeneration: String?
+
+        init(_ input: Any?) throws {
+            guard let fields = input as? [String: Any], Set(fields.keys).subtracting(["hubId", "hostId", "instanceId", "scopeGeneration"]).isEmpty,
+                  let hubId = fields["hubId"] as? String, let hostId = fields["hostId"] as? String,
+                  let instanceId = fields["instanceId"] as? String,
+                  hubId.range(of: #"^[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil,
+                  hostId.range(of: #"^[A-Za-z0-9_.:-]{1,512}\z"#, options: .regularExpression) != nil,
+                  hostId != ".", hostId != "..", !instanceId.isEmpty, instanceId.utf8.count <= 512,
+                  instanceId == instanceId.trimmingCharacters(in: .whitespaces),
+                  instanceId.utf8.allSatisfy({ (32...126).contains($0) }) else {
+                throw NativeFailure.message("invalid_remote_target")
+            }
+            self.hubId = hubId
+            self.hostId = hostId
+            self.instanceId = instanceId
+            if let generation = fields["scopeGeneration"] {
+                guard let value = generation as? String, value.range(of: #"^[\x21-\x7e]{1,512}\z"#, options: .regularExpression) != nil else {
+                    throw NativeFailure.message("invalid_remote_target")
+                }
+                scopeGeneration = value
+            } else { scopeGeneration = nil }
+        }
+
+        func confirm(_ input: Any) throws {
+            guard let catalog = input as? [String: Any], catalog["supported"] as? Bool == true,
+                  catalog["hubId"] as? String == hubId else { throw NativeFailure.message("remote_hub_mismatch") }
+            guard let hosts = catalog["hosts"] as? [[String: Any]],
+                  let host = hosts.first(where: { $0["id"] as? String == hostId }), host["instanceId"] as? String == instanceId else {
+                throw NativeFailure.message("remote_instance_mismatch")
+            }
+            guard host["available"] as? Bool != false,
+                  (host["scopeGeneration"] as? String) == scopeGeneration else { throw NativeFailure.message("stale_host") }
+        }
+
+        func route(_ value: String, method: String) throws -> String {
+            let parts = URLComponents(string: value)
+            let path = parts?.path ?? ""
+            let endpoint = path.lowercased()
+            let proxy = value.hasPrefix("/api/")
+                && endpoint.range(of: #"^/api/(?:hosts|client-auth|auth)(?:/|$)"#, options: .regularExpression) == nil
+            let control = (method == "GET" && path == "/summaries")
+                || (["GET", "PUT"].contains(method) && path == "/model-favorites")
+                || (method == "POST" && ["/projects", "/subscriptions"].contains(path))
+                || (["PATCH", "DELETE"].contains(method) && path.range(of: #"^/projects/[^/]+\z"#, options: .regularExpression) != nil)
+                || (method == "DELETE" && path.range(of: #"^/subscriptions/[^/]+\z"#, options: .regularExpression) != nil)
+            guard !value.contains("\\"), !value.contains("\r"), !value.contains("\n"),
+                  value.hasPrefix("/"), !value.hasPrefix("//"), parts?.fragment == nil,
+                  proxy || (control && parts?.percentEncodedQuery == nil) else { throw NativeFailure.message("invalid_remote_path") }
+            return "/api/hosts/\(hostId)\(value)"
+        }
     }
     /// Native management has a separate full UI-session cookie owner. Never
     /// promote a client bearer, use Relay, or alter Host scope classification.
@@ -921,6 +1005,59 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard current() else { throw CancellationError() }
             return GuiPluginPreviewResponse(status: stream.status, mime: stream.mime, data: data, headers: stream.headers)
         }, openGui: open, isHostResourceURL: isHostResourceURL)
+    }
+    func acquireGuiNetwork(expectedHost: RuntimeHostScope) async throws -> GuiNetworkLease {
+        let admission = try admit(expectedHost, required: true)
+        let connection = admission.connection
+        let current = { [weak self] in
+            guard let self else { return false }
+            return (try? self.checkHost(connection, generation: admission.generation, expected: admission.expectedHost)) != nil
+        }
+        let relayURL = connection.relay.flatMap { URL(string: $0.relayUrl) }
+        let direct = Set([connection.relay == nil ? connection.url : nil, relayURL].compactMap { $0 }.compactMap(GuiNetworkWire.Target.init))
+        return try await guiNetworkLeases.acquire(direct: direct, current: current, open: { @MainActor [weak self] in
+            try Task.checkCancellation()
+            guard let self, current() else { throw CancellationError() }
+            let path = GuiNetworkWire.path
+            if let relay = connection.relay {
+                let tunnel = try RelayTunnel(relayUrl: relay.relayUrl, serverId: relay.serverId, hostEncPubJwk: relay.hostEncPubJwk)
+                do {
+                    var mint = try self.makeRequest(path, connection: connection, method: "POST")
+                    mint.url = URL(string: "/auth/url-token", relativeTo: connection.url)?.absoluteURL
+                    let buffer = ResourceBytesBuffer(limit: TerminalTransportWire.responseLimit)
+                    let response = try await tunnel.stream(path: "/auth/url-token", method: "POST", headers: mint.allHTTPHeaderFields ?? [:], timeout: 10,
+                        onData: { try await buffer.receive($0) })
+                    let token = try TerminalTransportWire.token(TerminalHTTPResponse(status: response.status, headers: response.headers, data: await buffer.value()), credential: connection.token)
+                    try Task.checkCancellation()
+                    guard current() else { throw CancellationError() }
+                    let socket = try await tunnel.openWebSocket(path: path, urlToken: token, timeout: 10)
+                    try Task.checkCancellation()
+                    guard current() else { throw CancellationError() }
+                    return GuiNetworkWire.Socket(receive: {
+                        switch try await socket.receive() {
+                        case .text(let value): return .text(value)
+                        case .binary(let value): return .binary(value)
+                        case .closed: throw URLError(.networkConnectionLost)
+                        }
+                    }, send: { frame in
+                        switch frame {
+                        case .text(let value): try await socket.send(value)
+                        case .binary(let value): try await socket.sendBinary(value)
+                        }
+                    }, close: { Task { await tunnel.close() } })
+                } catch {
+                    await tunnel.close()
+                    throw error
+                }
+            }
+            var request = try self.makeRequest(path, connection: connection)
+            guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
+            parts.scheme = connection.url.scheme == "https" ? "wss" : "ws"
+            request.url = parts.url
+            request.timeoutInterval = 20
+            request.setValue(connection.url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
+            return GuiNetworkWire.directSocket(request)
+        })
     }
     private func openGuiPlugin(_ input: GuiPluginPreviewRequest, admission: HostAdmission) async throws -> GuiPluginPreviewByteStream {
         let check = { [self] in try checkHost(admission.connection, generation: admission.generation, expected: admission.expectedHost) }
@@ -1454,8 +1591,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         return value
     }
     private func stream(path: String, key: String, admission: HostAdmission) throws {
-        guard key == "global", path == "/api/yuri/events" else { throw NativeFailure.message("不支持的事件流") }
         let connection = admission.connection, scope = admission.generation, expected = admission.expectedHost
+        let remote = Self.isRemoteStreamKey(key)
+        guard (key == "global" && path == "/api/yuri/events") || (remote && path == "/api/global/event" && !connection.token.isEmpty) else {
+            throw NativeFailure.message("不支持的事件流")
+        }
         try checkHost(connection, generation: scope, expected: expected)
         var request = try makeRequest(path, connection: connection)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -1547,6 +1687,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private static func isRemoteStreamKey(_ value: String) -> Bool {
+        let prefix = "remote-global:"
+        return value.hasPrefix(prefix) && validStreamOwner(String(value.dropFirst(prefix.count)))
+    }
     private static func validStreamOwner(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }
     }

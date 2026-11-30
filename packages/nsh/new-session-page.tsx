@@ -12,6 +12,7 @@ import { createNativeComposerCommandRouter } from './composer-command-router';
 import { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { NativeReferencePicker } from './composer-references-controls';
 import { NativeComposerSend } from './composer-send';
+import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { nativeDensity } from './appearance';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -33,6 +34,7 @@ import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/compon
 import { LONG_PRESS_MS, LONG_PRESS_MOVE_PX } from '../ui/src/lib/touch-gestures/tap';
 import { createNewSessionCatalog } from './new-session-selection';
 import { agentDraftSelection, closestStarter, defaultDraftSelection, draftModelLabel, findDraftAgent, createAgentPress, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterOptions, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
+import { getWorkspacePaths, getWorkspacePrimaryPath, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
 
 type Ownership = ReturnType<typeof createNativeNewSessionOwnership>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
@@ -41,6 +43,7 @@ export interface NativeNewSessionPageProps {
   deviceChatPreferences?: Parameters<typeof createNativeNewSessionOwnership>[0]['deviceChatPreferences'];
   project?: Project;
   directory?: string;
+  sessionMetadata?: Parameters<typeof createNativeNewSessionOwnership>[0]['sessionMetadata'];
   active: boolean;
   projects?: Project[];
   /** Current active owner only; undefined clears the model but retains directory. */
@@ -56,7 +59,9 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   const ownership = signal<Ownership | null>(null), switching = signal(false), error = signal(''), starterGesture = signal(false);
   function open(project?: Project, directory?: string) {
     try {
-      const next = createNativeNewSessionOwnership({ project, directory, active: current, deviceChatPreferences: props.deviceChatPreferences });
+      const initialDirectory = props.directory ?? getWorkspacePrimaryPath(props.project);
+      const sessionMetadata = project?.id === props.project?.id && (directory ?? getWorkspacePrimaryPath(project)) === initialDirectory ? props.sessionMetadata : undefined;
+      const next = createNativeNewSessionOwnership({ project, directory, sessionMetadata, active: current, deviceChatPreferences: props.deviceChatPreferences });
       ownership.set(next);
       // A receipt left in `installed` by an interrupted handoff would freeze Agent/Model forever.
       void next.owner.ready.then(() => next.owner.phase() === 'installed' && !next.transferred() ? next.owner.discardStale() : false).catch(() => {});
@@ -174,7 +179,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   async function attach(kind: 'images' | 'files') {
     if (!current() || attaching() || mode() === 'shell') return;
     const captured = owner.captureOperation();
-    await attachmentPicker.pick(captured, kind);
+    const added = await attachmentPicker.pick(captured, kind);
+    if (added && captured.current() && current() && !panel() && mode() === 'normal' && !recording()) keyboard.focus();
   }
   async function dictate() {
     if (recording()) { speech?.stop(); return; }
@@ -229,7 +235,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           <Input testID="new-session-composer" accessibilityLabel={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} ref={keyboard.ref} class="min-h-[52px] max-h-36 py-[10px] text-foreground" style={{ ...nativeChatTextStyle('composer'), ...nativeDensity().chat.input, backgroundColor: 'transparent', borderWidth: 0 }} multiline readonly={recording() || !current()} value={owner.durable.draft()} selectedRange={keyboard.selectedRange()} onFocus={keyboard.onFocus} onBlur={keyboard.onBlur} submitBehavior={keyboard.submitBehavior()} onSubmit={keyboard.onSubmit} onSelectionChange={keyboard.onSelectionChange} onCompositionChange={keyboard.onCompositionChange} onChange={event => { const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && mode() === 'normal' && value.startsWith('!')) { mode.set('shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }} placeholder={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} />
           <View class="min-h-10 flex-row items-center gap-1.5" style={nativeDensity().chat.actions}>
             <NativeComposerAttachmentMenu testID="new-session-attach" iconSize={18} disabled={!current() || attaching() || mode() === 'shell'} onSelect={kind => { void attach(kind); }} />
-            <Button testID="new-session-dictate" class="size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40" hitSlop={6} disabled={!current() || owner.submitting()} accessibilityLabel={t('chat.dictation.start')} onPress={() => { void dictate(); }}><View style={{ opacity: recording() ? 1 : 0.8 }}><Icon name={recording() ? 'stop' : 'mic'} size={18} /></View></Button>
+            <Button testID="new-session-dictate" class="size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40" hitSlop={6} disabled={!current() || owner.submitting()} accessibilityLabel={t(recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={() => { void dictate(); }}><NativeVoiceActivityIcon kind="mic" active={recording()} size={18} /></Button>
             <If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>
             <View class="flex-1" />
             <NativeNewSessionAgent owner={owner} catalog={catalog} active={selectionEnabled} onOpen={() => { Keyboard.dismiss(); panel.set('agent'); }} onError={() => error.set(newSessionText('operationFailed'))} />
@@ -476,7 +482,16 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
 function NewSessionProjects(props: { owner: Ownership['owner']; projects: () => Project[]; current: () => boolean; onChoose: (project: Project | undefined, directory: string) => Promise<void> }) {
   const directory = signal(props.owner.directory), pending = signal(false);
   async function choose(project: Project | undefined, path: string) { if (!props.current() || pending() || !path.trim()) return; pending.set(true); try { await props.onChoose(project, path.trim()); } finally { pending.set(false); } }
-  return <Scroll class="flex-1" contentClass="p-4 pb-8 gap-3"><Text class="text-base text-foreground font-semibold">{t('sessions.scheduledTasks.dialog.project.label')}</Text><Each of={props.projects()}>{project => <Button testID={`new-session-project-${project().id}`} class={action + ' items-start'} disabled={pending()} selected={props.owner.directory === project().path} onPress={() => { void choose(project(), project().path); }}><Text class="text-foreground">{project().name}</Text><Text class="text-xs text-muted-foreground">{project().path}</Text></Button>}</Each><Input testID="new-session-directory" class="min-h-11 rounded-xl bg-card px-3 text-foreground" value={directory()} onChange={event => directory.set(event.value)} placeholder={t('directoryExplorerDialog.pathInput.placeholder')} accessibilityLabel={t('directoryExplorerDialog.pathInput.placeholder')} autoCapitalize="none" autoCorrect={false} /><NativeNewSessionInputAX field="directory" label={t('directoryExplorerDialog.pathInput.placeholder')} /><Button testID="new-session-directory-choose" class={action} disabled={pending() || !directory().trim()} onPress={() => { const path = directory().trim(), project = [...props.projects()].sort((a, b) => b.path.length - a.path.length).find(item => path === item.path || path.startsWith(`${item.path.replace(/\/$/, '')}/`)); void choose(project ?? { id: '', name: nameOf(path), path }, path); }}><Text class="text-foreground">{t('directoryExplorerDialog.footer.select')}</Text></Button></Scroll>;
+  function chooseDirectory() {
+    const path = normalizeWorkspacePath(directory());
+    const match = (project: Project) => getWorkspacePaths(project).reduce((size, root) => path === root || path.startsWith(root === '/' ? '/' : `${root}/`) ? Math.max(size, root.length) : size, 0);
+    const current = props.owner.project;
+    if (current.id && (path === normalizeWorkspacePath(props.owner.directory) || match(current))) { void choose(current, path); return; }
+    const matches = props.projects().map(project => ({ project, size: match(project) })).filter(entry => entry.size > 0).sort((a, b) => b.size - a.size);
+    const project = matches[0]?.size !== matches[1]?.size ? matches[0]?.project : undefined;
+    void choose(project ?? { id: '', name: nameOf(path), path }, path);
+  }
+  return <Scroll class="flex-1" contentClass="p-4 pb-8 gap-3"><Text class="text-base text-foreground font-semibold">{t('sessions.scheduledTasks.dialog.project.label')}</Text><Each of={props.projects()}>{project => <Button testID={`new-session-project-${project().id}`} class={action + ' items-start'} disabled={pending()} selected={project().id === props.owner.project.id} onPress={() => { void choose(project(), getWorkspacePrimaryPath(project())); }}><Text class="text-foreground">{project().name}</Text><Text class="text-xs text-muted-foreground">{getWorkspacePrimaryPath(project())}</Text></Button>}</Each><Input testID="new-session-directory" class="min-h-11 rounded-xl bg-card px-3 text-foreground" value={directory()} onChange={event => directory.set(event.value)} placeholder={t('directoryExplorerDialog.pathInput.placeholder')} accessibilityLabel={t('directoryExplorerDialog.pathInput.placeholder')} autoCapitalize="none" autoCorrect={false} /><NativeNewSessionInputAX field="directory" label={t('directoryExplorerDialog.pathInput.placeholder')} /><Button testID="new-session-directory-choose" class={action} disabled={pending() || !directory().trim()} onPress={chooseDirectory}><Text class="text-foreground">{t('directoryExplorerDialog.footer.select')}</Text></Button></Scroll>;
 }
 
 function NewSessionRecovery(props: { owner: Ownership['owner']; current: () => boolean; pending: () => boolean; perform: (work: () => Promise<unknown>) => Promise<void> }) {

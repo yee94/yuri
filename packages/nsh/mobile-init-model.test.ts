@@ -5,19 +5,20 @@ const conn = { id: 'h1', label: 'Mac Studio', url: 'wss://relay.example/ws', las
 
 describe('mobile initialization state machine & connect error mapping', () => {
   test('separates cold startup splash, 8s recovery, relayAuthFailed, transient reconnects, welcome, and connected states', () => {
-    expect(homeSurfacePhase({ connectionsReady: false, connection: null, connections: [], online: false, loading: true, authExpired: false })).toEqual({ phase: 'splash', connectingLabel: null, recovery: 'none' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: null, connections: [], online: false, loading: false, authExpired: false })).toEqual({ phase: 'welcome', hasSaved: false, latest: null });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: null, connections: [conn], online: false, loading: false, authExpired: false })).toEqual({ phase: 'welcome', hasSaved: true, latest: conn });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: true, authExpired: false })).toEqual({ phase: 'splash', connectingLabel: 'Mac Studio', recovery: 'none' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: false, authExpired: false, recoveryElapsed: true })).toEqual({ phase: 'splash', connectingLabel: 'Mac Studio', recovery: 'network' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: false, authExpired: false, relayAuthFailed: true })).toEqual({ phase: 'splash', connectingLabel: 'Mac Studio', recovery: 'relay_auth' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: false, authExpired: true })).toEqual({ phase: 'welcome', hasSaved: true, latest: conn, pendingReason: 'pairing' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: true, loading: true, authExpired: true })).toEqual({ phase: 'welcome', hasSaved: true, latest: conn, pendingReason: 'pairing' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: true, loading: false, authExpired: false, everConnectedForHost: true })).toEqual({ phase: 'connected', banner: 'none' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: true, authExpired: false, everConnectedForHost: true })).toEqual({ phase: 'connected', banner: 'connecting' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: false, authExpired: false, everConnectedForHost: true })).toEqual({ phase: 'connected', banner: 'offline' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: false, authExpired: true, everConnectedForHost: true })).toEqual({ phase: 'connected', banner: 'auth-expired' });
-    expect(homeSurfacePhase({ connectionsReady: true, connection: conn, connections: [conn], online: false, loading: false, authExpired: false, relayAuthFailed: true, everConnectedForHost: true })).toEqual({ phase: 'connected', banner: 'relay-auth' });
+    const saved = { connectionsReady: true, connection: conn, connections: [conn], online: false, authExpired: false };
+    const connected = { ...saved, everConnectedForHost: true };
+    expect(homeSurfacePhase({ ...saved, connectionsReady: false, connection: null, connections: [] })).toEqual({ phase: 'splash', connectingLabel: null, recovery: 'none' });
+    expect(homeSurfacePhase({ ...saved, connection: null, connections: [] })).toEqual({ phase: 'welcome', hasSaved: false, latest: null });
+    expect(homeSurfacePhase({ ...saved, connection: null })).toEqual({ phase: 'welcome', hasSaved: true, latest: conn });
+    expect(homeSurfacePhase(saved)).toEqual({ phase: 'splash', connectingLabel: 'Mac Studio', recovery: 'none' });
+    expect(homeSurfacePhase({ ...saved, recoveryElapsed: true })).toEqual({ phase: 'splash', connectingLabel: 'Mac Studio', recovery: 'network' });
+    expect(homeSurfacePhase({ ...saved, relayAuthFailed: true })).toEqual({ phase: 'splash', connectingLabel: 'Mac Studio', recovery: 'none' });
+    expect(homeSurfacePhase({ ...saved, relayAuthFailed: true, recoveryElapsed: true })).toEqual({ phase: 'splash', connectingLabel: 'Mac Studio', recovery: 'network' });
+    expect(homeSurfacePhase({ ...saved, authExpired: true })).toEqual({ phase: 'welcome', hasSaved: true, latest: conn, pendingReason: 'pairing' });
+    expect(homeSurfacePhase({ ...connected, online: true })).toEqual({ phase: 'connected' });
+    expect(homeSurfacePhase(connected)).toEqual({ phase: 'connected' });
+    expect(homeSurfacePhase({ ...connected, authExpired: true })).toEqual({ phase: 'welcome', hasSaved: true, latest: conn, pendingReason: 'pairing' });
+    expect(homeSurfacePhase({ ...connected, relayAuthFailed: true, recoveryElapsed: true })).toEqual({ phase: 'connected' });
   });
 
   test('maps structured native connect and camera errors without exposing raw payloads', () => {

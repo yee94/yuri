@@ -1,4 +1,4 @@
-import { cleanup, computed, Image, lifecycle, signal, View } from 'nsh';
+import { cleanup, computed, effect, Image, lifecycle, signal, untracked, View } from 'nsh';
 import type { JSX } from 'nsh/types';
 import { id, type Project } from './model';
 import { scheduleResourceRead } from './resources-request';
@@ -59,19 +59,25 @@ function subscribe(scope: RuntimeScope, key: string, projectID: string, updatedA
 export function NativeProjectIcon(props: { project?: ProjectMark; active: boolean; size: number; fallback: JSX.Element }) {
   const identity = computed(() => {
     const scope = app.runtimeScope(), projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
-    return scope && projectID && version && props.active && lifecycle() === 'active'
+    return scope && projectID && version
       ? JSON.stringify([scope.hostID, scope.lease, projectID, version]) : '';
   });
   return <Each of={[identity()]} key={key => key}>{binding => {
     const scope = app.runtimeScope(), projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
     if (!binding() || !scope || !projectID || !version) return props.fallback;
-    const source = signal<string | null>(null), ready = signal(false);
     const key = binding();
-    const subscription = subscribe(scope, key, projectID, version);
+    const cached = cache && sameRuntimeScope(cache.scope, scope) ? cache.images.get(key) : undefined;
+    const source = signal<string | null>(cached ?? null), ready = signal(false);
     let live = true;
-    void subscription.result.then(value => { if (live && identity() === key) source.set(value); });
-    cleanup(() => { live = false; subscription.release(); });
+    cleanup(() => { live = false; });
     const current = () => live && identity() === key;
+    effect(() => {
+      if (!props.active || lifecycle() !== 'active' || !current() || untracked(source)) return;
+      const subscription = subscribe(scope, key, projectID, version);
+      let reading = true;
+      void subscription.result.then(value => { if (reading && current()) source.set(value); });
+      return () => { reading = false; subscription.release(); };
+    });
     return <View style={{ width: props.size, height: props.size, pointerEvents: 'none' }} accessible={false}>
       <If when={current() && !!source()}>
         <Image testID="native-project-image" src={source()!} accessible={false} fadeDuration={0}

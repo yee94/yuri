@@ -11,7 +11,7 @@
 
 ## 唯一根 source 与 main 的 viewed 接线
 
-`state.observeRuntime(onChange)` 现拥有唯一持续 attention ingest。保留原 catalog dirty-domains、120ms coalescing、前台与 epoch fence，不新增 socket、poll 或请求。只在前台、非 switching 的 global started/status/终态事件通过 cheap gate 后才读取 `app.sessions`；`createProjectsAttentionSource` 按 scope 与数组引用缓存 ID Map，未知身份、child、chat-channel 事件不产生未读。token/draft 不读取或遍历目录、索引、历史。Projects 自身 runtime listener 不再 ingest 未读，只消费 snapshot/清已读；无 event.id 的 failed/error/idle 别名也按已观察执行周期只计一次，直到 started/busy/retry 的新周期边界。
+`state.observeRuntime(onChange)` 现拥有唯一持续 attention ingest。保留原 catalog dirty-domains、120ms coalescing、前台与 epoch fence。已读与未读通过现有 Host HTTP/SSE 资源同步，首次前台连接和版本通知读取快照。只在前台、非 switching 的 global started/status/终态事件通过 cheap gate 后才读取 `app.sessions`；`createProjectsAttentionSource` 按 scope 与数组引用缓存 ID Map，未知身份、child、chat-channel 事件不产生本地未读。token/draft 不读取或遍历目录、索引、历史。Projects 自身 runtime listener 消费 snapshot；无 event.id 的 failed/error/idle 别名按已观察执行周期只计一次，直到 started/busy/retry 的新周期边界。
 
 application 由 main 独占，精确合同：
 

@@ -34,6 +34,15 @@ actor NativeSocketInbox {
         maxMessageBytes = 1024 * 1024
         maxMessages = 4096; bufferedByteBudget = 8 * 1024 * 1024
     }
+    /// GUI TCP egress frames are at most one 16 KiB chunk plus the 4-byte stream ID.
+    /// The budget covers 32 streams at 128 KiB credit without widening other domains.
+    static func guiNetwork() -> NativeSocketInbox {
+        NativeSocketInbox(guiNetwork: ())
+    }
+    private init(guiNetwork: Void) {
+        maxMessageBytes = 16 * 1024 + 4
+        maxMessages = 4096; bufferedByteBudget = 5 * 1024 * 1024
+    }
 
     func waitUntilOpen() async throws {
         if let failure { throw failure }
@@ -241,7 +250,7 @@ actor RelayTunnel {
     }
 
     static func allowsWebSocketPath(_ path: String) -> Bool {
-        path == "/api/remote-desktop/ws" || path == "/api/dictation/ws" || path == "/api/terminal/ws"
+        path == "/api/remote-desktop/ws" || path == "/api/dictation/ws" || path == "/api/terminal/ws" || path == "/api/gui-network/ws"
     }
 
     /// Only the paired desktop, dictation and terminal endpoints are exposed. The Host independently checks
@@ -267,7 +276,7 @@ actor RelayTunnel {
         guard webSockets.count < 4, pending.count + webSockets.count < Self.maxStreams,
               nextStream <= UInt64(UInt32.max) else { throw Failure.limit }
         let id = UInt32(nextStream); nextStream += 2
-        let inbox = sessionStream ? NativeSocketInbox.sessionStream() : NativeSocketInbox(maxMessageBytes: path == "/api/terminal/ws" ? 1024 * 1024 : 512 * 1024); webSockets[id] = inbox
+        let inbox = sessionStream ? NativeSocketInbox.sessionStream() : path == "/api/gui-network/ws" ? NativeSocketInbox.guiNetwork() : NativeSocketInbox(maxMessageBytes: path == "/api/terminal/ws" ? 1024 * 1024 : 512 * 1024); webSockets[id] = inbox
         var query = URLComponents(); query.queryItems = [URLQueryItem(name: "yuri_url_token", value: urlToken)]
         if let lastEventID, !lastEventID.isEmpty { query.queryItems?.append(URLQueryItem(name: "lastEventId", value: lastEventID)) }
         let head = try JSONSerialization.data(withJSONObject: ["path": path, "query": query.percentEncodedQuery ?? ""])
@@ -293,8 +302,8 @@ actor RelayTunnel {
                 guard text.utf8.count <= limit else { throw Failure.limit }
                 try await self.sendWebSocket(id, inbox: inbox, bytes: Data(text.utf8), type: 8)
             }, sendBinary: { bytes in
-                guard path == "/api/terminal/ws" else { throw Failure.invalidRequest }
-                guard bytes.count <= 1024 * 1024 else { throw Failure.limit }
+                guard path == "/api/terminal/ws" || path == "/api/gui-network/ws" else { throw Failure.invalidRequest }
+                guard bytes.count <= (path == "/api/gui-network/ws" ? 16 * 1024 + 4 : 1024 * 1024) else { throw Failure.limit }
                 try await self.sendWebSocket(id, inbox: inbox, bytes: bytes, type: 9)
             },
             close: { await self.closeWebSocket(id, error: CancellationError()) })

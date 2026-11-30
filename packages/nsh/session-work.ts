@@ -2,8 +2,10 @@ import { eventBusy, eventSessionID, record, text, unwrap, type RuntimeEvent, typ
 
 type Identity = Pick<Session, 'id' | 'title' | 'directory' | 'parentID'>;
 type Shell = { id: string; sessionID: string; directory: string; startedAt?: number; command: string };
-type Snapshot = { authoritative: boolean; executing: ReadonlySet<string>; running: ReadonlySet<string>; identities: ReadonlyMap<string, Identity>; shells: readonly Shell[] };
-export const emptySessionWork: Snapshot = { authoritative: false, executing: new Set(), running: new Set(), identities: new Map(), shells: [] };
+type Snapshot = { authoritative: boolean; executing: ReadonlySet<string>; running: ReadonlySet<string>; executionStartedAt: ReadonlyMap<string, number>; runStartedAt: ReadonlyMap<string, number>; identities: ReadonlyMap<string, Identity>; shells: readonly Shell[] };
+export const emptySessionWork: Snapshot = { authoritative: false, executing: new Set(), running: new Set(), executionStartedAt: new Map(), runStartedAt: new Map(), identities: new Map(), shells: [] };
+
+const workTimestamp = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 
 function rows(value: unknown): unknown[] {
   const data = unwrap(value);
@@ -15,12 +17,13 @@ function shellFrom(value: unknown, directory: string): Shell | undefined {
   const row = record(value), metadata = record(row.metadata), startedAt = record(row.time).started;
   const id = text(row.id), sessionID = text(metadata.sessionID);
   if (!id || !sessionID || row.status !== 'running' || metadata.background === true || !directory) return;
-  return { id, sessionID, directory, command: text(row.command), startedAt: typeof startedAt === 'number' && Number.isFinite(startedAt) ? startedAt : undefined };
+  return { id, sessionID, directory, command: text(row.command), startedAt: workTimestamp(startedAt) };
 }
 
 /** One owner per foreground Host lease. Its projection serves navigation, never send or queue admission. */
 export function createSessionWork(input: { current: () => boolean; request: (path: string) => Promise<unknown>; publish: (snapshot: Snapshot) => void }) {
   let executing: ReadonlySet<string> = new Set(), catalog = new Map<string, Identity>();
+  let executionStartedAt: ReadonlyMap<string, number> = emptySessionWork.executionStartedAt;
   let identities = new Map<string, Identity>(), last = emptySessionWork;
   const inventory = new Map<string, Shell>(), boundaries = new Map<string, number | null>();
   const boundaryFlights = new Map<string, { dirty: boolean }>(), identityFlights = new Set<string>(), retryIdentityAt = new Map<string, number>();
@@ -61,22 +64,29 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
       }).sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0));
       const owners = new Set([...inventory.values()].map(shell => shell.sessionID));
       for (const id of boundaries.keys()) if (!owners.has(id)) boundaries.delete(id);
-      const running = new Set<string>(), missing = new Set<string>();
-      for (const id of [...executing, ...shells.map(shell => shell.sessionID)]) {
+      const running = new Set<string>(), missing = new Set<string>(), starts = new Map<string, number>();
+      const addRunning = (id: string, startedAt: number | undefined) => {
         let ancestor: string | undefined = id;
-        while (ancestor && !running.has(ancestor)) {
+        while (ancestor) {
+          const previous = starts.get(ancestor);
+          const earlier = startedAt !== undefined && (previous === undefined || startedAt < previous);
+          if (running.has(ancestor) && !earlier) break;
           running.add(ancestor);
+          if (earlier) starts.set(ancestor, startedAt);
           const row = identity(ancestor);
           if (!row) missing.add(ancestor);
           ancestor = row?.parentID;
         }
-      }
+      };
+      for (const id of executing) addRunning(id, executionStartedAt.get(id));
+      for (const shell of shells) addRunning(shell.sessionID, shell.startedAt);
       for (const id of retryIdentityAt.keys()) if (!missing.has(id)) retryIdentityAt.delete(id);
       const nextRunning = running.size === last.running.size && [...running].every(id => last.running.has(id)) ? last.running : running;
       const nextShells = shells.length === last.shells.length && shells.every((shell, index) => shell === last.shells[index]) ? last.shells : shells;
+      const runStartedAt = starts.size === last.runStartedAt.size && [...starts].every(([id, at]) => last.runStartedAt.get(id) === at) ? last.runStartedAt : starts;
       const authoritative = liveEvents && loadedActive;
-      if (last.authoritative !== authoritative || last.executing !== executing || last.running !== nextRunning || last.identities !== identities || last.shells !== nextShells) {
-        last = { authoritative, executing, running: nextRunning, identities, shells: nextShells };
+      if (last.authoritative !== authoritative || last.executing !== executing || last.running !== nextRunning || last.executionStartedAt !== executionStartedAt || last.runStartedAt !== runStartedAt || last.identities !== identities || last.shells !== nextShells) {
+        last = { authoritative, executing, running: nextRunning, executionStartedAt, runStartedAt, identities, shells: nextShells };
         input.publish(last);
       }
       for (const id of missing) {
@@ -127,6 +137,9 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
         const next = new Set(Object.keys(data));
         for (const [id, busy] of touched) { if (busy) next.add(id); else next.delete(id); }
         if (next.size !== executing.size || [...next].some(id => !executing.has(id))) executing = next;
+        if ([...executionStartedAt.keys()].some(id => !next.has(id))) {
+          executionStartedAt = new Map([...executionStartedAt].filter(([id]) => next.has(id)));
+        }
         loadedActive = true;
         schedule();
       } catch { /* Keep the last live membership until the Host can confirm a replacement. */ }
@@ -175,7 +188,19 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
     event(event: RuntimeEvent) {
       const busy = eventBusy(event), id = eventSessionID(event);
       if (id && busy !== undefined && (event.type.startsWith('session.') || event.type === 'yuri:session-status')) {
+        const created = workTimestamp(event.created);
+        const previous = executionStartedAt.get(id);
+        if (created !== undefined && previous !== undefined && created < previous) return;
         activeRead?.set(id, busy);
+        if (event.type === 'session.execution.started' && created !== undefined && created !== previous) {
+          executionStartedAt = new Map(executionStartedAt).set(id, created);
+          schedule();
+        } else if (!busy && previous !== undefined) {
+          const next = new Map(executionStartedAt);
+          next.delete(id);
+          executionStartedAt = next;
+          schedule();
+        }
         if (executing.has(id) !== busy) {
           const next = new Set(executing);
           if (busy) next.add(id); else next.delete(id);

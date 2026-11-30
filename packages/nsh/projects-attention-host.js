@@ -27,6 +27,7 @@ export function createHost(player) {
       const route = fixtureRequest(input), { path, params } = route;
       const reply = body => ({ status: 200, body });
       reads.push(input.path);
+      if (path === '/api/yuri/session-unread') { route.expect('GET'); return { status: 404, body: {} }; }
       if (path === '/api/debug/location') { route.expect('GET'); return reply([{ directory }]); }
       if (path === '/api/form' || path === '/api/permission/request') {
         route.expect('GET', ['location[directory]'], ['location[directory]']);

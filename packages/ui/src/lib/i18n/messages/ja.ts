@@ -3546,6 +3546,7 @@ export const dict: Record<I18nKey, string> = {
   'settings.notifications.native.saveUnconfirmed': '保存結果を確認できません。保存を再試行する前に Host を再読み込みして確認してください。下書きは保持されています。',
   'settings.notifications.native.syncPending': '通知設定の同期が完了していません。保存を繰り返さず、再読み込みと端末の更新を再試行してください。',
   'settings.nsh.about.clientUnsupported': 'NSH には署名済みリリースや信頼できる更新チャネルが設定されていません。クライアント更新、Beta、ロールバックは利用できません。',
+  'settings.nsh.about.clientUpdateReady': '更新をダウンロードしました。Yuri を終了して開き直すと適用されます。',
   'settings.nsh.about.snapshotOnly': 'バージョンと機能の状態のみを書き出します。会話イベントの記録は未接続です。メッセージ、パス、接続識別情報、認証情報は含みません。',
   'settings.nsh.about.versionFailed': '情報を更新できませんでした。前回確認した値を保持しています。再試行してください。',
   'settings.nsh.about.hostReadOnly': 'Host の更新状態は読み取り専用です。NSH のインストールと再起動の操作は未接続です。',

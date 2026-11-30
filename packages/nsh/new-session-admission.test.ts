@@ -81,7 +81,7 @@ function productionRetry(f: Awaited<ReturnType<typeof fixture>>) {
   find(source); if (!callback) throw new Error('Missing production admission Retry callback');
   const expression = ts.createPrinter().printNode(ts.EmitHint.Expression, callback, source);
   return vm.runInNewContext(ts.transpileModule(`(${expression})`, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText,
-    { admission: f.admission, admissionState: () => f.states.at(-1) ?? 'idle', chat: f.chat }) as () => void;
+    { admission: f.admission, admissionState: () => f.states.at(-1) ?? 'idle', chat: f.chat, readOnlyPrompt: () => false }) as () => void;
 }
 
 describe('navigation-owned new-session admission', () => {

@@ -69,6 +69,7 @@ test('shell inventory filters user shells and older rounds, preserves failed Loc
   await first; await flush();
   expect(state.shells.map(row => row.id)).toEqual(['current']);
   expect(state.running.has('parent')).toBe(true);
+  expect(state.runStartedAt.get('parent')).toBe(200);
   fail = true; await owner.refresh(); await flush();
   expect(state.shells.map(row => row.id)).toEqual(['current']);
   fail = false;
@@ -78,4 +79,28 @@ test('shell inventory filters user shells and older rounds, preserves failed Loc
   await pending; await flush();
   expect(state.shells).toEqual([]);
   expect(state.running.size).toBe(0);
+  expect(state.runStartedAt.size).toBe(0);
+});
+
+test('only current execution starts contribute timing to their family', async () => {
+  let state = emptySessionWork;
+  const owner = createSessionWork({ current: () => true, request: async () => [], publish: next => { state = next; } });
+  owner.setCatalog([
+    { id: 'parent', title: 'Parent', directory: '/project' },
+    { id: 'child', title: 'Child', directory: '/project', parentID: 'parent' },
+  ]);
+  const event = (type: string, sessionID: string, created: number) => owner.event({ key: 'global', type, created, directory: '/project', body: { sessionID } });
+  event('session.execution.started', 'parent', 100);
+  event('session.execution.started', 'child', 200);
+  event('session.retry.scheduled', 'child', 300);
+  await flush();
+  expect(state.runStartedAt.get('parent')).toBe(100);
+  event('session.execution.succeeded', 'parent', 400);
+  await flush();
+  expect(state.runStartedAt.get('parent')).toBe(200);
+  event('session.execution.succeeded', 'child', 500);
+  event('session.execution.started', 'child', 600);
+  event('session.execution.succeeded', 'child', 500);
+  await flush();
+  expect(state.runStartedAt.get('parent')).toBe(600);
 });

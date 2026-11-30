@@ -1,19 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { createProjectsAttention, createProjectsAttentionSource, projectsInProgress } from './projects-attention';
+import { createProjectsAttention, createProjectsAttentionSource } from './projects-attention';
 import type { RuntimeEvent } from './model';
 
 const event = (type: string, id?: string, sessionID = 'root'): RuntimeEvent => ({ key: 'global', type, body: { sessionID }, directory: '/repo', id });
 describe('authoritative Projects attention', () => {
-  it('keeps completed-unread in progress, clears only the opened session, and never guesses from history', () => {
+  it('retains unread completions and clears only the opened session', () => {
     const source = createProjectsAttention();
     source.activate('host');
-    const rows = [{ id: 'a', updated: 1, activity: 30 }, { id: 'b', updated: 100, activity: 20 }, { id: 'c', updated: 200, activity: 10 }];
-    expect(projectsInProgress(rows, [], [], source.snapshot('host').unseenBySession)).toEqual([]);
-    source.ingest('host', event('session.execution.succeeded', 'a-done', 'a'), rows[0]);
-    source.ingest('host', event('session.execution.succeeded', 'b-done', 'b'), rows[1]);
-    expect(projectsInProgress(rows, [], ['c'], source.snapshot('host').unseenBySession).map(row => row.id)).toEqual(['a', 'b', 'c']);
+    expect(source.snapshot('host').unseenBySession).toEqual({});
+    source.ingest('host', event('session.execution.succeeded', 'a-done', 'a'), { id: 'a' });
+    source.ingest('host', event('session.execution.succeeded', 'b-done', 'b'), { id: 'b' });
+    expect(source.snapshot('host').unseenBySession).toEqual({ a: 1, b: 1 });
     source.markSessionViewed('host', 'a');
-    expect(projectsInProgress(rows, [], [], source.snapshot('host').unseenBySession).map(row => row.id)).toEqual(['b']);
+    expect(source.snapshot('host').unseenBySession).toEqual({ b: 1 });
   });
   it('deduplicates succeeded plus idle, fences Host scopes and excludes child/unknown identities', () => {
     const source = createProjectsAttention(), root = { id: 'root' };
@@ -40,10 +39,6 @@ describe('authoritative Projects attention', () => {
     source.ingest('A', event('session.execution.failed'), root);
     expect(source.snapshot('A').unseenBySession).toEqual({ root: 1 });
     source.setViewedSession('A', 'root'); expect(source.snapshot('A').unseenBySession).toEqual({});
-  });
-  it('filters archived/child/pinned attention and orders by activity without ranking by identity', () => {
-    const rows = [{ id: 'z', updated: 100, activity: 30 }, { id: 'a', updated: 300, activity: 10 }, { id: 'pin', updated: 100 }, { id: 'archived', updated: 400, archived: true }, { id: 'child', updated: 500, parentID: 'z' }];
-    expect(projectsInProgress(rows, ['pin'], ['a', 'pin', 'archived', 'child'], { z: 1 }).map(row => row.id)).toEqual(['z', 'a']);
   });
   it('deduplicates failed/error/idle without event IDs within a run, including an already viewed terminal', () => {
     const source = createProjectsAttention(), root = { id: 'root' }; source.activate('A');

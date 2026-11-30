@@ -81,7 +81,7 @@ test('task model distinguishes unknown Git, ready branch and confirmed non-repos
   }
 });
 
-test('unread tab keeps only unread tasks and reports the filtered total', () => {
+test('unread only changes task badges and filter membership, preserving activity order', () => {
   fixtures.gitStatus = new Map();
   fixtures.counts = { b: 2 };
   const sessions = ['a', 'b'].map((id) => ({ id, title: id, directory: '/home/user/project', time: { created: 1, updated: 1 } }) as Session);
@@ -106,10 +106,17 @@ test('unread tab keeps only unread tasks and reports the filtered total', () => 
   }
   try {
     act(() => root.render(<Harness status="active" />));
-    expect((latest as MobileTaskViewModel | null)?.items.map((node) => node.id)).toEqual(['host-a:b', 'host-b:b', 'b', 'host-c:b', 'a']);
+    const order = ['host-a:b', 'host-b:b', 'host-c:b', 'a', 'b'];
+    const items = () => (latest as MobileTaskViewModel | null)?.items;
+    expect(items()?.map((node) => node.id)).toEqual(order);
     act(() => root.render(<Harness status="unread" />));
-    expect((latest as MobileTaskViewModel | null)?.items.map((node) => node.id)).toEqual(['host-b:b', 'b']);
+    expect(items()?.map((node) => node.id)).toEqual(['host-b:b', 'b']);
     expect((latest as MobileTaskViewModel | null)?.total).toBe(2);
+    fixtures.counts = {};
+    act(() => root.render(<Harness status="unread" />));
+    expect(items()?.map((node) => node.id)).toEqual(['host-b:b']);
+    act(() => root.render(<Harness status="active" />));
+    expect(items()?.map((node) => node.id)).toEqual(order);
   } finally {
     act(() => root.unmount());
     fixtures.counts = {};

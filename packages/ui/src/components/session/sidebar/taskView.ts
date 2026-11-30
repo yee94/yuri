@@ -30,7 +30,6 @@ type TaskBucketInput = {
   settledAtBySessionId?: ReadonlyMap<string, number>;
   runningSessionIds: ReadonlySet<string>;
   pendingRequestSessionIds: ReadonlySet<string>;
-  unseenBySession: Readonly<Record<string, number>>;
   /**
    * Unpinned rows from remote Hosts. Each remote Host's own snapshot is the
    * membership authority, so the local index and settle projection never filter them.
@@ -51,12 +50,6 @@ const isSubtask = (session: Session): boolean => Boolean((session as Session & {
 /** Archived and subtask rows never appear in the task view. */
 export const isTaskViewSession = (session: Session): boolean => !isArchived(session) && !isSubtask(session);
 
-export const taskNeedsAttention = (
-  sessionId: string,
-  pendingRequestSessionIds: ReadonlySet<string>,
-  unseenBySession: Readonly<Record<string, number>>,
-): boolean => pendingRequestSessionIds.has(sessionId) || (unseenBySession[sessionId] ?? 0) > 0;
-
 const byActivityDesc = (a: Session, b: Session): number => getSessionActivityUpdatedAt(b) - getSessionActivityUpdatedAt(a);
 
 /**
@@ -73,7 +66,6 @@ export const deriveTaskBuckets = ({
   settledAtBySessionId,
   runningSessionIds,
   pendingRequestSessionIds,
-  unseenBySession,
   remoteSessions,
 }: TaskBucketInput): TaskBuckets => {
   const active: Session[] = [];
@@ -98,9 +90,8 @@ export const deriveTaskBuckets = ({
 
   if (remoteSessions) active.push(...remoteSessions);
 
-  const attentionRank = (session: Session): number => (
-    taskNeedsAttention(session.id, pendingRequestSessionIds, unseenBySession) ? 0 : 1
-  );
+  // New messages lift sessions through activity time. Marking them read keeps their rank.
+  const attentionRank = (session: Session): number => pendingRequestSessionIds.has(session.id) ? 0 : 1;
   active.sort((a, b) => attentionRank(a) - attentionRank(b) || byActivityDesc(a, b));
   // Newest archive first: real archive time, else the Host settle time.
   const archivedAtOf = (session: Session): number => (

@@ -1,14 +1,15 @@
 import { effect, signal, Storage, untracked } from 'nsh';
+import { buildSessionWorkspaceMetadataPatch, buildWorkspacePromptContext, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, isWorkspaceId, readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { openDraft, draftKey, sameAttachment } from './drafts';
 import { compileNativePrompt, magicCommand } from './composer';
 import { referenceRoute, sameReferenceScope, validateNativeReferences, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 import { app, captureHostRequest, epoch, isCurrentHostScope, type createChat, type SendOptions } from './state';
 import { createPageOperations, type PageOperation } from './page-operations';
 import { query, sessionPath } from './runtime';
-import { activeFrom, id, inboxFrom, nameOf, record, rowsFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type Project, type Submission } from './model';
+import { activeFrom, id, inboxFrom, nameOf, record, rowsFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type Project, type Row, type Submission } from './model';
 
 export type NativeNewSessionSelection = { model?: { providerID: string; id: string; variant?: string }; agent?: string };
-type Receipt = { version: 1; revision: number; selection: NativeNewSessionSelection; admission?: 'preparing' | 'unknown' | 'acknowledged'; configuration?: { model?: 'unknown' | 'acknowledged'; agent?: 'unknown' | 'acknowledged' } } & (
+type Receipt = { version: 1; revision: number; selection: NativeNewSessionSelection; workspaceId?: string; workspaceContext?: string; admission?: 'preparing' | 'unknown' | 'acknowledged'; configuration?: { model?: 'unknown' | 'acknowledged'; agent?: 'unknown' | 'acknowledged' } } & (
   | { phase: 'draft' }
   | { phase: 'creating'; inputID: string }
   | { phase: 'created' | 'installed'; inputID: string; target: ChatTarget }
@@ -16,8 +17,8 @@ type Receipt = { version: 1; revision: number; selection: NativeNewSessionSelect
 type Lane = { tail: Promise<unknown>; owner: number };
 const lanes = new Map<string, Lane>();
 let nextOwner = 0;
-const localTarget = (directory: string): ChatTarget => ({ kind: 'session', id: 'new-session-draft', title: '', directory });
-const receiptKey = (hostID: string, directory: string) => `nsh:new-session:v1:${encodeURIComponent(JSON.stringify([hostID, directory]))}`;
+const localTarget = (directory: string, workspaceId: string | undefined): ChatTarget => ({ kind: 'session', id: workspaceId ? `new-session-draft:${workspaceId}` : 'new-session-draft', title: '', directory });
+const receiptKey = (hostID: string, directory: string, workspaceId: string | undefined) => `nsh:new-session:v1:${encodeURIComponent(JSON.stringify(workspaceId ? [hostID, directory, workspaceId] : [hostID, directory]))}`;
 
 function selectionFrom(value: unknown): NativeNewSessionSelection {
   const row = record(value), model = record(row.model);
@@ -29,10 +30,13 @@ function receiptFrom(raw: string | null, directory: string): Receipt {
   if (raw === null) return { version: 1, revision: 0, phase: 'draft', selection: {} };
   const row = record(JSON.parse(raw));
   if (row.version !== 1 || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0) throw new Error('new-session-invalid-receipt');
+  if (row.workspaceId !== undefined && (typeof row.workspaceId !== 'string' || !row.workspaceId.trim()) || row.workspaceContext !== undefined && (typeof row.workspaceContext !== 'string' || !row.workspaceContext || !row.workspaceId)) throw new Error('new-session-invalid-receipt');
   if (row.admission !== undefined && row.admission !== 'preparing' && row.admission !== 'unknown' && row.admission !== 'acknowledged') throw new Error('new-session-invalid-receipt');
   const configuration = record(row.configuration);
   if (row.configuration !== undefined && (!row.configuration || typeof row.configuration !== 'object' || Array.isArray(row.configuration) || Object.keys(configuration).some(key => !['model', 'agent'].includes(key)) || Object.values(configuration).some(value => value !== 'unknown' && value !== 'acknowledged'))) throw new Error('new-session-invalid-receipt');
   const base = { version: 1 as const, revision: Number(row.revision), selection: selectionFrom(row.selection),
+    ...(typeof row.workspaceId === 'string' ? { workspaceId: row.workspaceId } : {}),
+    ...(typeof row.workspaceContext === 'string' ? { workspaceContext: row.workspaceContext } : {}),
     ...(row.admission ? { admission: row.admission as Receipt['admission'] } : {}),
     ...(row.configuration !== undefined ? { configuration: configuration as Receipt['configuration'] } : {}) };
   if (row.phase === 'draft') return { ...base, phase: 'draft' };
@@ -48,7 +52,7 @@ function relocate(document: ScopedReferenceDocument, scope: ReferenceScope): Sco
   return { text: document.text, scope: { ...scope }, references: document.references.map(ref => ({ ...ref, ...(ref.scope ? { scope: { ...scope } } : {}) })) };
 }
 
-export type NativeNewSessionHandoff = { target: ChatTarget; hostID: string; generation: number; inputID: string };
+export type NativeNewSessionHandoff = { target: ChatTarget; hostID: string; generation: number; inputID: string; workspaceContext?: string };
 type NativeChat = ReturnType<typeof createChat>;
 
 /** Only consumes an already installed stable-ID submission; never recreates it or POSTs a prompt itself. */
@@ -111,25 +115,36 @@ export async function sendNewSessionHandoff(chat: NativeChat, handoff: NativeNew
       if (!current() || chat.pendingSend() !== pending) return false;
     }
   }
-  const prepare = options.prepare ?? (pending.inputMode !== 'shell' && (magicCommand(pending.text) || pending.references?.references.length) ? (input: Parameters<typeof compileNativePrompt>[0]) => {
+  const workspaceContext = pending.inputMode !== 'shell' && !pending.command ? handoff.workspaceContext : undefined;
+  const withWorkspaceContext = (compiled: NonNullable<Submission['compiled']>) => ({ ...compiled, text: [compiled.text, workspaceContext].filter(Boolean).join('\n\n') });
+  if (workspaceContext && pending.compiled && !pending.compiled.text.endsWith(workspaceContext)) {
+    pending = { ...pending, compiled: withWorkspaceContext(pending.compiled) };
+    chat.pendingSend.set(pending);
+    await chat.flushDraft();
+    if (!current() || chat.pendingSend() !== pending) return false;
+  }
+  const compile = options.prepare ?? (pending.inputMode !== 'shell' && (workspaceContext || magicCommand(pending.text) || pending.references?.references.length) ? (input: Parameters<typeof compileNativePrompt>[0]) => {
     if (!request) throw new Error('new-session-request-owner-required');
     return compileNativePrompt(input, request);
   } : undefined);
+  const prepare: SendOptions['prepare'] = workspaceContext && compile ? async input => withWorkspaceContext(await compile(input)) : compile;
   const admitted = await chat.retrySend({ ...options, ...(prepare ? { prepare } : {}) });
   return admitted === true && current();
 }
 
 /** Headless draft owner. Opening/typing/selecting never creates a remote session. */
-export function openNativeNewSession(options: { project?: Project; directory?: string; active: () => boolean; operation?: () => PageOperation | null; deviceChatPreferences?: () => { persistChatDraft: boolean } | null }) {
+export function openNativeNewSession(options: { project?: Project; directory?: string; sessionMetadata?: Row; active: () => boolean; operation?: () => PageOperation | null; deviceChatPreferences?: () => { persistChatDraft: boolean } | null }) {
   const lifetime = createPageOperations();
   const operation = signal<PageOperation | null>(null);
   const connection = app.connection();
   if (!connection) throw new Error('new-session-no-host');
   const hostID = connection.id;
-  const generation = epoch(), directory = options.directory ?? options.project?.path ?? '';
-  const project: Project = { id: options.project?.id ?? '', name: options.project?.name ?? nameOf(directory), path: directory };
+  const generation = epoch(), directory = options.directory ?? getWorkspacePrimaryPath(options.project);
+  const project: Project = options.project ? { ...options.project, ...(options.project.paths ? { paths: [...options.project.paths] } : {}) } : { id: '', name: nameOf(directory), path: directory };
+  const workspaceId = project.id.trim() || undefined;
+  const draftWorkspaceId = isWorkspaceId(project.id) || isMultiPathWorkspace(project) || isBlankWorkspace(project) ? workspaceId : undefined;
   const draftOptions = options.deviceChatPreferences ? { persistChatDraft: () => options.deviceChatPreferences!()?.persistChatDraft ?? null } : {};
-  const durable = openDraft(hostID, localTarget(directory), draftOptions), key = receiptKey(hostID, directory), owner = ++nextOwner;
+  const durable = openDraft(hostID, localTarget(directory, draftWorkspaceId), draftOptions), key = receiptKey(hostID, directory, draftWorkspaceId), owner = ++nextOwner;
   const lane = lanes.get(key) ?? { tail: Promise.resolve(), owner };
   lane.owner = owner; lanes.set(key, lane);
   const receipt = signal<Receipt>({ version: 1, revision: 0, phase: 'draft', selection: {} });
@@ -262,10 +277,15 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
           }
           // Persist exact text/sidecars/files before the create write-ahead record.
           await durable.flush(); assertCurrent(captured);
-          value = await write({ ...value, phase: 'creating', inputID: submission.id }, captured);
+          const workspacePatch = buildSessionWorkspaceMetadataPatch(workspaceId);
+          const metadata = workspacePatch ? { ...options.sessionMetadata, yuri: { ...record(options.sessionMetadata?.yuri), ...record(workspacePatch.yuri) } } : options.sessionMetadata;
+          const expectedWorkspaceId = readSessionWorkspaceId({ metadata });
+          const workspaceContext = workspaceId ? buildWorkspacePromptContext({ ...project, label: project.name }, directory) : null;
+          value = await write({ ...value, phase: 'creating', inputID: submission.id,
+            ...(expectedWorkspaceId ? { workspaceId: expectedWorkspaceId } : {}), ...(workspaceContext ? { workspaceContext } : {}) }, captured);
           assertCurrent(captured);
           knownCreated.set(null);
-          const response = record(unwrap(await captured.request('/api/session', 'POST', { location: { directory: project.path } })));
+          const response = record(unwrap(await captured.request('/api/session', 'POST', { location: { directory }, ...(metadata ? { metadata } : {}) })));
           if (!text(response.id)) throw new Error('Server returned no session ID');
           const created: ChatTarget = { kind: 'session', id: text(response.id), title: text(response.title) || project.name, directory };
           knownCreated.set(created);
@@ -309,7 +329,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
         assertCurrent(captured);
         if (value.phase !== 'installed') throw new Error('new-session-invalid-receipt');
         status.set('ready');
-        return { target: { ...value.target }, hostID, generation, inputID: value.inputID };
+        return { target: { ...value.target }, hostID, generation, inputID: value.inputID, ...(value.workspaceContext ? { workspaceContext: value.workspaceContext } : {}) };
       } catch (failure) {
         if (captured.current()) { status.set('error'); error.set(failure instanceof Error ? failure.message : 'new-session-submit-failed'); }
         throw failure;
@@ -377,6 +397,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
     assertCurrent(captured);
     const authority = record(unwrap(session));
     if (authority.id !== selectedID || (text(record(authority.location).directory) || text(authority.directory)) !== directory) throw new Error('new-session-recovery-directory-mismatch');
+    if (value.workspaceId && readSessionWorkspaceId(authority) !== value.workspaceId) throw new Error('new-session-recovery-directory-mismatch');
     if (rowsFrom(messages).length || rowsFrom(inbox).length || activeFrom(active, selectedID)) throw new Error('new-session-recovery-not-empty');
     const target: ChatTarget = { kind: 'session', id: selectedID, title: text(authority.title) || project.name, directory };
     knownCreated.set(target);

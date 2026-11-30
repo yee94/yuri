@@ -55,6 +55,8 @@ without carrying another machine's open state.
 The existing branch, context, provider/account/model usage presentation remains
 shared with local chat. Mobile usage shows up to two rings per account and keeps
 the remaining windows as label/value rows; desktop keeps up to three rings.
+The shared account projection uses Magpie's account windows to distinguish
+accounts with the same display name while retaining the compact Host window list.
 Mobile reset summaries use minutes or hours for near deadlines and show
 tomorrow with the clock time; ring tooltips keep the clock time.
 These component tests do not establish iOS production

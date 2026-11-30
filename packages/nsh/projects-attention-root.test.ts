@@ -17,7 +17,7 @@ const declarations = ['acceptsRootStream', 'catalogDomains', 'sessionWorkLifecyc
   return declaration.getText(file);
 });
 const compiled = ts.transpileModule(declarations.join('\n'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
-function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void) {
+function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void, unread?: (method: string, body: unknown) => unknown) {
   const attention = createProjectsAttention();
   let event!: (payload: unknown) => void, active = true;
   const effects: Array<() => void> = [], cleanup: Array<() => void> = [];
@@ -28,7 +28,13 @@ function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; genera
       : path.startsWith('/api/form?') ? { data: [{ id: 'pending', sessionID: 'root', metadata: { kind: 'question' } }] } : { data: [] };
   });
   const host = { on: vi.fn((_name: string, listener: typeof event) => { event = listener; return vi.fn(); }) };
-  const wire = vi.fn(async (name: string, input: Record<string, unknown>) => { if (name !== 'runtime.request') throw new Error(name); return { status: 200, body: await send(input.path as string) }; });
+  const wire = vi.fn(async (name: string, input: Record<string, unknown>) => {
+    if (name !== 'runtime.request') throw new Error(name);
+    if (String(input.path).startsWith('/api/yuri/session-unread')) return unread
+      ? { status: 200, body: await unread(String(input.method), input.body) }
+      : { status: 404, body: {} };
+    return { status: 200, body: await send(input.path as string) };
+  });
   const scope = createProjectsScopeVM(wire, 'host');
   const context = scope.context;
   const runtimeScope = scope.state.app.runtimeScope;
@@ -86,7 +92,7 @@ it('production root seam bootstraps once, reuses its sole event listener and pre
   const f = fixture(), key = JSON.stringify([1, 'host']);
   await vi.waitFor(() => expect(readProjectsBlocking(f.attention.snapshot(key).blockingByDirectory, '/repo', 'root').questionsKnown).toBe(true));
   expect(f.send).toHaveBeenCalledTimes(3); expect(f.host.on).toHaveBeenCalledTimes(1);
-  expect(f.wire.mock.calls.map(([, input]) => input.expectedHost)).toEqual(Array(3).fill({ hostID: 'host', lease: 'projects-fixture-lease' }));
+  expect(f.wire.mock.calls.every(([, input]) => JSON.stringify(input.expectedHost) === JSON.stringify({ hostID: 'host', lease: 'projects-fixture-lease' }))).toBe(true);
   for (let i = 0; i < 1000; i++) f.emit('session.text.delta', { sessionID: 'root', delta: 'x' });
   expect(f.send).toHaveBeenCalledTimes(3);
   f.attention.setViewedSession(key, 'root'); expect(readProjectsBlocking(f.attention.snapshot(key).blockingByDirectory, '/repo', 'root').hasPendingQuestion).toBe(true);
@@ -125,4 +131,83 @@ it('completion on the product stream marks an unseen session unread once per tur
   work('session.execution.succeeded', {});
   expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 2 });
   f.cleanup.forEach(dispose => dispose());
+});
+
+it('adopts persisted unread on entry, acknowledges its revision, and follows unread changes from WebView', async () => {
+  const entry = (revision: number, unreadCount: number, manual = false) => ({ directory: '/repo', revision, unreadCount, hasError: false, manual });
+  let snapshot = { revision: 4, sessions: { root: entry(4, 1) } };
+  const unread = vi.fn((method: string, body: unknown) => {
+    if (method === 'PUT') {
+      expect(body).toEqual({ unread: false, expectedRevision: 4 });
+      snapshot = { revision: 5, sessions: { root: entry(5, 0) } };
+    }
+    return snapshot;
+  });
+  const f = fixture(undefined, unread), key = JSON.stringify([1, 'host']);
+  try {
+    const counts = () => f.attention.snapshot(key).unseenBySession;
+    await vi.waitFor(() => expect(counts()).toEqual({ root: 1 }));
+    f.attention.setViewedSession(key, 'root');
+    await vi.waitFor(() => expect(unread).toHaveBeenCalledWith('PUT', { unread: false, expectedRevision: 4 }));
+    snapshot = { revision: 6, sessions: { root: entry(6, 1, true) } };
+    f.emit('yuri:session-unread-changed', { revision: 6 });
+    await vi.waitFor(() => expect(counts()).toEqual({ root: 1 }));
+    expect(unread.mock.calls.filter(([method]) => method === 'PUT')).toHaveLength(1);
+  } finally { f.cleanup.forEach(dispose => dispose()); }
+});
+
+it('keeps live completion visible until the Host commits and a stale read cannot erase newer unread', async () => {
+  const entry = (revision: number, unreadCount: number, manual = false) => ({ directory: '/repo', revision, unreadCount, hasError: false, manual });
+  let snapshot = { revision: 0, sessions: {} as Record<string, ReturnType<typeof entry>> };
+  let resolveRead!: (value: unknown) => void;
+  const unread = vi.fn((method: string, body: unknown) => {
+    if (method === 'PUT') {
+      expect(body).toEqual({ unread: false, expectedRevision: 1 });
+      return new Promise(resolve => { resolveRead = resolve; });
+    }
+    return snapshot;
+  });
+  const f = fixture(undefined, unread), key = JSON.stringify([1, 'host']);
+  try {
+    const counts = () => f.attention.snapshot(key).unseenBySession;
+    vm.runInContext("app.sessions.set([{ id: 'root', directory: '/repo' }]);", f.context);
+    await vi.waitFor(() => expect(unread).toHaveBeenCalledWith('GET', undefined));
+    f.emit('session.execution.succeeded', { sessionID: 'root' });
+    expect(counts()).toEqual({ root: 1 });
+    snapshot = { revision: 1, sessions: { root: entry(1, 1) } };
+    f.emit('yuri:session-unread-changed', { revision: 1 });
+    await vi.waitFor(() => expect(unread.mock.calls.filter(([method]) => method === 'GET')).toHaveLength(2));
+    await Promise.resolve();
+    expect(counts()).toEqual({ root: 1 });
+    f.attention.setViewedSession(key, 'root');
+    await vi.waitFor(() => expect(resolveRead).toBeDefined());
+    expect(counts()).toEqual({});
+    snapshot = { revision: 3, sessions: { root: entry(3, 1, true) } };
+    f.emit('yuri:session-unread-changed', { revision: 3 });
+    await vi.waitFor(() => expect(counts()).toEqual({ root: 1 }));
+    resolveRead({ revision: 2, sessions: { root: entry(2, 0) } });
+    await Promise.resolve(); await Promise.resolve();
+    expect(counts()).toEqual({ root: 1 });
+    expect(unread.mock.calls.filter(([method]) => method === 'PUT')).toHaveLength(1);
+  } finally { f.cleanup.forEach(dispose => dispose()); }
+});
+
+it('stores manual unread on the Host and restores its marker when acknowledging fails', async () => {
+  const entry = { directory: '/repo', revision: 1, unreadCount: 1, manual: true, hasError: false };
+  const unread = vi.fn((method: string, body: unknown) => {
+    if (method === 'GET') return { revision: 0, sessions: {} };
+    if (JSON.stringify(body) === JSON.stringify({ unread: true })) return { revision: 1, sessions: { root: entry } };
+    throw new Error('Host temporarily unavailable');
+  });
+  const f = fixture(undefined, unread), key = JSON.stringify([1, 'host']);
+  try {
+    const counts = () => f.attention.snapshot(key).unseenBySession;
+    f.attention.markSessionUnread(key, 'root');
+    await vi.waitFor(() => expect(counts()).toEqual({ root: 1 }));
+    expect(unread).toHaveBeenCalledWith('PUT', { unread: true });
+    f.attention.setViewedSession(key, 'root');
+    expect(counts()).toEqual({});
+    await vi.waitFor(() => expect(counts()).toEqual({ root: 1 }));
+    expect(unread).toHaveBeenLastCalledWith('PUT', { unread: false, expectedRevision: 1 });
+  } finally { f.cleanup.forEach(dispose => dispose()); }
 });

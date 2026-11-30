@@ -9,6 +9,21 @@ function storageFixture() {
   return { values, getItem: vi.fn(async (key: string) => values.get(key) ?? null), setItem: vi.fn(async (key: string, value: string) => { values.set(key, value); }), removeItem: vi.fn(async (key: string) => { values.delete(key); }) };
 }
 const authorizationKey = (connection = 'host', authorization = 'auth', id = 'session') => JSON.stringify([connection, authorization, 'session', '/repo', id]);
+it('publishes validation in memory only and does not revive it after an in-flight disk write', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage), key = authorizationKey();
+  const validation = { generation: 2, at: 100 };
+  const write = cache.write(key, snapshot('settled'), () => true, validation);
+  expect(cache.validation(key)).toEqual(validation);
+  cache.invalidateValidation(key);
+  await write;
+  expect(cache.validation(key)).toBeUndefined();
+  const cold = createNativeHistoryCache(storage);
+  expect((await cold.read(key))?.messages[0].id).toBe('settled');
+  expect(cold.validation(key)).toBeUndefined();
+  await cache.write(key, { ...snapshot('settled'), complete: true, messages: [{ ...message('live'), contextLive: true }] }, () => true, validation);
+  expect(cache.peek(key)).toMatchObject({ messages: [], complete: false });
+  expect(cache.validation(key)).toBeUndefined();
+});
 it('rejects a completed disk seed at the final consumer when clear runs between Promise delivery callbacks', async () => {
   const storage = storageFixture(), cache = createNativeHistoryCache(storage), key = authorizationKey();
   await cache.write(key, snapshot('old'), () => true); cache.clearMemory();

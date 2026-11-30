@@ -20,6 +20,9 @@
       "ring": "#054dfd",
       "destructive": "#fc533a",
       "success": "#12c905",
+      "toast-fill": "rgb(255 255 255 / 0.48)",
+      "toast-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.6), 0 1px 3px -1px rgb(33 33 33 / 0.12), 0 6px 14px -8px rgb(33 33 33 / 0.20)",
+      "voice-active-fill": "#38cd80",
       "chat-user": "#ebebeb"
     },
     "dark": {
@@ -40,6 +43,9 @@
       "ring": "#1456f7",
       "destructive": "#fc533a",
       "success": "#12c905",
+      "toast-fill": "rgb(38 38 44 / 0.46)",
+      "toast-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 3px -1px rgb(18 18 18 / 0.40), 0 6px 14px -8px rgb(18 18 18 / 0.60)",
+      "voice-active-fill": "#3bcc80",
       "chat-user": "#202020"
     }
   }

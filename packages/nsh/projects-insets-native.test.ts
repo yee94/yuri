@@ -12,10 +12,10 @@ test.each(['empty', 'visible', 'absent'] as const)('actual Home Projects Tab giv
   const source = readFileSync(path.join(root, 'application.tsx'), 'utf8');
   const ast = ts.createSourceFile('application.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const surface = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'ProjectsHomeSurface')!;
-  const home = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'Home')!;
+  const home = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'ConnectedHomeTabs')!;
   let tab: ts.JsxElement | undefined;
   const visit = (node: ts.Node) => {
-    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(ast) === 'View' && node.openingElement.getText(ast).includes("display: app.tab() === 0")) tab = node;
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(ast) === 'View' && node.openingElement.getText(ast).includes('display: shown(0)')) tab = node;
     ts.forEachChild(node, visit);
   };
   visit(home); expect(tab).toBeDefined();
@@ -27,9 +27,11 @@ import { ProjectsHomeSheet } from ${JSON.stringify(path.join(root, 'projects-hom
 import { app } from ${JSON.stringify(path.join(root, 'state'))};
 import { projectsFixtureAdmission } from ${JSON.stringify(path.join(root, 'tests/projects-fixture-admission'))};
 const noop = () => {};
+const openChat = noop, GuiAppsButton = noop;
 const projectsNavigation = { onOpenChat: noop, onOpenProject: noop, onOpenFiles: noop, onOpenChanges: noop, onAddProject: noop, onEditProject: noop };
 const nav = { routes: () => [{}], push: noop };
-const tabBarHeight = signal(0), tourHistoryMonitor = signal(${taskState === 'absent' ? 'null' : '{ current: () => true }'});
+const props = { bottomInset: 0 }, shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
+const tourHistoryMonitor = signal(${taskState === 'absent' ? 'null' : '{ current: () => true }'});
 // Match the real task entry's conditional footprint; task data/lifecycle belong to its own owner.
 function NativeHistoryImportTaskEntry() { return <If when={${taskState === 'visible'}}><View class="min-h-11"><Text>Visible synthetic task entry</Text></View></If>; }
 ${surface.getText(ast)}

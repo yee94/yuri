@@ -2,6 +2,7 @@ import { record, type ChatTarget, type Connection, type Message, type MessagePag
 import type { NativeRevert } from './transcript-actions-core';
 
 type Snapshot = MessagePage & { revert: NativeRevert | null };
+type Validation = { generation: number; at: number };
 type Storage = { getItem: (key: string) => Promise<string | null>; setItem: (key: string, value: string) => Promise<void>; removeItem: (key: string) => Promise<void> };
 type Entry = { key: string; slot: string; bytes: number };
 type Index = { version: 1; entries: Entry[]; garbage: string[]; pending?: string; retired?: string[]; owners?: Record<string, string | null> };
@@ -16,14 +17,18 @@ export function nativeHistoryCacheKey(connection: Connection | null, target: Cha
 }
 
 /** A cached prefix must stay contiguous and must never restore an unfinished reply as live. */
+export function isSettledHistoryMessage(message: Message): boolean {
+  return message.contextLive !== true && (message.role === 'user' || Number.isFinite(message.time?.completed));
+}
+
 export function settledHistoryPrefix(messages: readonly Message[]): Message[] {
-  const end = messages.findIndex(message => message.contextLive === true || message.role !== 'user' && !Number.isFinite(message.time?.completed));
-  return (end < 0 ? messages : messages.slice(0, end)).slice();
+  const end = messages.findIndex(message => !isSettledHistoryMessage(message));
+  return messages.slice(0, end < 0 ? undefined : end);
 }
 
 /** Presentation seeds only. createChat remains the sole message/stream/cursor authority. */
 export function createNativeHistoryCache(storage: Storage, limits = { sessions: 12, bytes: 32 * 1024 * 1024, durableSessions: 150 }) {
-  const memory = new Map<string, { snapshot: Snapshot; bytes: number }>();
+  const memory = new Map<string, { snapshot: Snapshot; bytes: number; validation?: Validation }>();
   const revisions = new Map<string, number>();
   const retired = new Set<string>();
   const isRetired = (key: string) => retired.has(authorizationOf(key) ?? '');
@@ -73,9 +78,9 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
   function garbageOwners(index: Index, entries: Entry[]): Record<string, string | null> {
     return { ...index.owners, ...Object.fromEntries(entries.map(entry => [entry.slot, authorizationOf(entry.key) ?? null])) };
   }
-  function retain(key: string, snapshot: Snapshot, bytes: number) {
+  function retain(key: string, snapshot: Snapshot, bytes: number, validation?: Validation) {
     memory.delete(key);
-    if (bytes <= limits.bytes) memory.set(key, { snapshot, bytes });
+    if (bytes <= limits.bytes) memory.set(key, { snapshot, bytes, validation });
     let total = [...memory.values()].reduce((sum, entry) => sum + entry.bytes, 0);
     for (const [old, entry] of memory) {
       if (memory.size <= limits.sessions && total <= limits.bytes) break;
@@ -93,6 +98,17 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
       const entry = memory.get(key);
       if (entry) { memory.delete(key); memory.set(key, entry); }
       return entry?.snapshot;
+    },
+    validation(key: string | null): Validation | undefined { return key ? memory.get(key)?.validation : undefined; },
+    markValidated(key: string, snapshot: Snapshot, validation?: Validation) {
+      const entry = memory.get(key);
+      if (entry && entry.snapshot.cursor === snapshot.cursor && entry.snapshot.complete === snapshot.complete
+        && entry.snapshot.revert === snapshot.revert && entry.snapshot.messages.length === snapshot.messages.length
+        && entry.snapshot.messages.every((row, index) => row === snapshot.messages[index])) entry.validation = validation;
+    },
+    invalidateValidation(key: string | null) {
+      const entry = key ? memory.get(key) : undefined;
+      if (entry) entry.validation = undefined;
     },
     async read(key: string | null): Promise<Snapshot | undefined> {
       if (!key || isRetired(key)) return;
@@ -115,22 +131,24 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
         for (const message of result.messages) if (originalContent.has(message.id)) message.contextContent = message.content;
         index.entries = [...index.entries.filter(e => e !== entry), entry]; await storage.setItem(indexKey, JSON.stringify(index));
         if (version !== clearVersion || isRetired(key) || revisions.get(key) !== revision) return;
-        retain(key, result, raw.length * 2);
+        if (!memory.has(key) && result.messages.length) retain(key, result, raw.length * 2);
         return result;
       });
     },
-    write(key: string | null, snapshot: Snapshot, current: () => boolean): Promise<void> {
+    write(key: string | null, snapshot: Snapshot, current: () => boolean, validation?: Validation): Promise<void> {
       if (!key || isRetired(key) || !current()) return Promise.resolve();
       const revision = ++nextRevision, version = clearVersion; revisions.set(key, revision);
       // Serialization happens only after successful history/exact-fill commits, never per token/input.
-      const data: Snapshot = { ...snapshot, messages: settledHistoryPrefix(snapshot.messages) };
+      const messages = settledHistoryPrefix(snapshot.messages);
+      const data: Snapshot = { ...snapshot, messages, complete: snapshot.complete && messages.length === snapshot.messages.length };
       const originalContentIDs = data.messages.filter(message => message.contextContent && message.contextContent === message.content).map(message => message.id);
       const raw = JSON.stringify({ version: 1, key, snapshot: data, originalContentIDs }), bytes = raw.length * 2;
+      if (bytes <= limits.bytes) retain(key, data, bytes, data.messages.length === snapshot.messages.length ? validation : undefined);
+      else memory.delete(key);
       const work = serialize(async () => {
         if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision || bytes > limits.bytes) return;
         const index = await readIndex(); await clean(index);
         if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) return;
-        retain(key, data, bytes);
         const reserved = new Set([...index.entries.map(entry => entry.slot), ...index.garbage, ...(index.pending ? [index.pending] : [])]);
         let slot: string;
         do { slot = `${prefix}${Date.now().toString(36)}-${++nextSlot}-${Math.random().toString(36).slice(2)}`; } while (reserved.has(slot));

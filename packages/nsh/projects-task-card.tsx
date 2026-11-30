@@ -42,12 +42,13 @@ function taskProjectIconColor(key: string | undefined): string {
   }
 }
 
-function TaskRunningStatus(props: { startedAt?: number }) {
+function TaskRunningStatus(props: { startedAt?: number; observedRunningAt?: number; active: boolean }) {
   const svg = () => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 11"><circle cx="5.5" cy="5.5" r="4.65" stroke="${token('border')}" fill="none" stroke-width="1.7"/><circle cx="5.5" cy="5.5" r="4.65" stroke="${projectsStatusColor('info')}" fill="none" stroke-width="1.7" stroke-dasharray="8.2 29.3" stroke-linecap="round"/></svg>`);
   const elapsed = signal(0);
+  const startAt = () => props.startedAt ?? props.observedRunningAt;
   effect(() => {
-    const start = props.startedAt;
-    if (start === undefined || lifecycle() !== 'active') return;
+    const start = startAt();
+    if (start === undefined || !props.active || lifecycle() !== 'active') return;
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
       const since = Math.max(0, Date.now() - start);
@@ -63,8 +64,8 @@ function TaskRunningStatus(props: { startedAt?: number }) {
     return `${hours}h${minutes % 60 ? `${minutes % 60}m` : ''}`;
   };
   return <View class="flex-row items-center gap-1">
-    <View accessibilityLabel={t('sessions.sidebar.session.status.active')}><Image accessible={false} src={svg()} style={{ width: 11, height: 11, animationName: lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 900, animationIterationCount: 'infinite', animationTimingFunction: 'linear' }} /></View>
-    <If when={props.startedAt !== undefined}><Text class="font-medium" style={{ ...meta, color: projectsStatusColor('info') }}>{t('sessions.sidebar.task.runningFor', { duration: duration() })}</Text></If>
+    <View accessibilityLabel={t('sessions.sidebar.session.status.active')}><Image accessible={false} src={svg()} style={{ width: 11, height: 11, animationName: props.active && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 900, animationIterationCount: 'infinite', animationTimingFunction: 'linear' }} /></View>
+    <If when={startAt() !== undefined}><Text class="font-medium" style={{ ...meta, color: projectsStatusColor('info') }}>{t('sessions.sidebar.task.runningFor', { duration: props.startedAt === undefined ? `≥${duration()}` : duration() })}</Text></If>
   </View>;
 }
 
@@ -73,7 +74,7 @@ export function ProjectsTaskCard(props: {
   id: string; identity: string; title: string; project?: string; projectIcon?: string; projectColor?: string;
   projectMark?: Pick<Project, 'id' | 'iconImage'>;
   branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
-  activity: string; startedAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
+  activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; revealed: string | null; actions: readonly TaskRailAction[];
   onReveal: (id: string | null) => void; onSelect: () => void; onMenu: () => void; onAction: (id: TaskRailAction['id']) => void;
 }) {
@@ -198,7 +199,7 @@ export function ProjectsTaskCard(props: {
           <If when={props.indicator === 'completed-unread'}><View class="rounded-full" style={{ width: 8, height: 8, backgroundColor: projectsStatusColor('info') }} accessibilityLabel={t('sessions.sidebar.session.status.unread')} /></If>
           <Text class="flex-1 text-muted-foreground" style={{ fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>
           <If when={waiting()} else={<If when={props.indicator === 'running' && props.current} else={<Text class="text-muted-foreground" style={meta}>{props.activity}</Text>}>
-            <TaskRunningStatus startedAt={props.startedAt} />
+            <TaskRunningStatus startedAt={props.startedAt} observedRunningAt={props.observedRunningAt} active={props.current} />
           </If>}>
             <View class="flex-row items-center gap-1" style={{ maxWidth: '55%' }}>
               <Icon name={props.indicator === 'question' ? 'question' : 'shield'} size={12} color={projectsStatusColor('warning')} />

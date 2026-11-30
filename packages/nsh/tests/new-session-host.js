@@ -151,7 +151,7 @@ export function createHost({ hostID = 'new-session-fixture', lease = 'new-sessio
       if (path === '/api/session' && method === 'POST') {
         route.expect('POST');
         if (!input.body || !input.body.location || typeof input.body.location.directory !== 'string' || !input.body.location.directory) throw new Error('Invalid new-session fixture create directory');
-        const session = { id: `ses_draft_${++creates}`, title: 'Created draft fixture', location: input.body.location, time: { updated: creates } };
+        const session = { id: `ses_draft_${++creates}`, title: 'Created draft fixture', location: input.body.location, ...(input.body.metadata ? { metadata: input.body.metadata } : {}), time: { updated: creates } };
         sessions.set(session.id, session); inbox.set(session.id, []);
         if (loseCreate) { loseCreate = false; throw new Error('Fixture lost session creation response'); }
         return ok({ data: session });

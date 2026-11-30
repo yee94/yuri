@@ -15,6 +15,7 @@ import * as orderTouch from './projects-order-touch';
 import * as presentation from './projects-presentation';
 import * as homeSummary from './projects-summary';
 import * as timeCore from '../ui/src/lib/time-format-core';
+import * as remoteSummaries from '../ui/src/lib/remote-projects/summaries';
 import * as worktreeNames from '../ui/src/lib/worktrees/worktreeNames';
 import * as branchNameGenerator from '../ui/src/lib/git/branchNameGenerator';
 import * as sessionMenuModel from '../ui/src/mobile/sessionMenuModel';
@@ -22,6 +23,7 @@ import * as sessionOwnership from '../ui/src/components/session/sidebar/sessionO
 import * as workspacePaths from '../ui/src/lib/workspacePaths';
 import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import * as archiveProtocol from './settings-protocol';
+import * as readSWR from './read-swr';
 import { emptySessionWork } from './session-work';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx'), 'utf8');
@@ -52,6 +54,8 @@ beforeEach(() => {
     // createProjectsController and the page-operation fencing remain production code.
     'nsh/base': {}, 'nsh/mobile': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     './runtime': { request, query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${encodeURIComponent(id)}/${suffix}` },
+    './read-swr': readSWR,
+    './projects-remote-list': {},
      './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation, sessionWork: () => emptySessionWork,
        captureHostRequest: () => request,
        captureHostOperation: () => { const captured = generation, id = app.connection().id; return { current: () => captured === generation && id === app.connection().id, request: async (path: string, method?: string, body?: unknown) => { if (captured !== generation || id !== app.connection().id) throw new Error('host_operation_stale'); return body !== undefined ? request(path, method, body) : method !== undefined ? request(path, method) : request(path); } }; },
@@ -62,6 +66,7 @@ beforeEach(() => {
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,
       '../ui/src/lib/time-format-core': timeCore,
+      '../ui/src/lib/remote-projects/summaries': remoteSummaries,
       '../ui/src/lib/worktrees/worktreeNames': worktreeNames,
       '../ui/src/lib/git/branchNameGenerator': branchNameGenerator,
        '../ui/src/mobile/sessionMenuModel': sessionMenuModel,
@@ -69,13 +74,13 @@ beforeEach(() => {
        '../ui/src/lib/workspacePaths': workspacePaths,
        '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata,
        './projects-worktree-picker': {},
-       './projects-remote-catalog-sheet': {},
        './projects-worktree-form': {},
        './appearance': {},
         './outer-header': { OuterHeader: () => null, createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {} }), OUTER_HEADER_MENU_HEIGHT: 62 },
         './projects-task-card': {},
         './projects-task-presentation': {},
         './projects-icon': {},
+        './navigation-actions': {},
        './glass-surface': { glassEdge: () => ({}) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
@@ -90,6 +95,23 @@ beforeEach(() => {
 afterEach(() => { dispose.forEach(stop => stop()); vi.useRealTimers(); });
 
 describe('native projects authority', () => {
+  it('reuses a fresh project snapshot on Tab return and revalidates after a hidden index event', async () => {
+    let visible = true;
+    const controller = module.createProjectsController(() => visible);
+    const countIndexReads = () => request.mock.calls.filter(([path]) => path === '/api/yuri/session-index').length;
+    await controller.refresh(false);
+    visible = false; effects.forEach(work => work());
+    visible = true; effects.forEach(work => work());
+    await controller.refresh(false);
+    expect(countIndexReads()).toBe(1);
+    visible = false; effects.forEach(work => work());
+    emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-index-changed' }) });
+    expect(countIndexReads()).toBe(1);
+    visible = true; effects.forEach(work => work());
+    await controller.refresh(false);
+    expect(countIndexReads()).toBe(2);
+  });
+
   it('deduplicates project branch lookups and preserves confirmed state across failures and retired reads', async () => {
     const controller = module.createProjectsController(() => true, true);
     const status = '/api/git/status?directory=%2Frepo&mode=light';
@@ -139,6 +161,25 @@ describe('native projects authority', () => {
     expect(controller.byDirectory().get('/other')?.map(row => row.id)).toEqual(['available']);
     expect(controller.indexReady()).toBe(true);
   });
+  it('retains indexed execution time when a directory page replaces the display row', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const task = row('task');
+    const normal = handle;
+    let indexRow = { ...task, metadata: { yuri: { sessionStatus: { type: 'busy', changedAt: 20 } } } };
+    handle = path => {
+      if (path === '/api/yuri/session-index') return { available: true, directories: [{ directory: '/repo', sessions: [indexRow] }] };
+      if (path.startsWith('/api/session?')) return { data: [task], cursor: { next: null } };
+      return normal(path);
+    };
+    await controller.refresh();
+    await controller.loadDirectory('/repo', true);
+    expect(controller.sessions()[0]?.metadata).toBeUndefined();
+    expect(controller.buckets()['/repo']?.indexedRunStarts?.get('task')).toBe(20);
+    indexRow = { ...indexRow, metadata: { yuri: { sessionStatus: { type: 'idle', changedAt: 30 } } } };
+    await controller.refresh();
+    expect(controller.buckets()['/repo']?.indexedRunStarts?.has('task')).toBe(false);
+  });
+
   it('retains an explicitly loaded twelve-row window through a five-row head refresh, but complete authority removes its old tail', async () => {
     const controller = module.createProjectsController();
     const wire = Array.from({ length: 12 }, (_, i) => ({ ...row(`window-${i}`), time: { updated: 100 - i } }));

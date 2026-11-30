@@ -3548,6 +3548,7 @@ export const dict: Record<I18nKey, string> = {
   'settings.notifications.native.saveUnconfirmed': '无法确认保存结果。请先刷新核对 Host，再决定是否重新保存。草稿已保留。',
   'settings.notifications.native.syncPending': '通知设置同步尚未完成。请重试回读并更新此设备，不会再次保存。',
   'settings.nsh.about.clientUnsupported': 'NSH 尚未配置已签名发布包或可信更新渠道。客户端更新、Beta 和回滚暂不可用。',
+  'settings.nsh.about.clientUpdateReady': '更新已下载，关闭并重新打开 Yuri 后生效。',
   'settings.nsh.about.snapshotOnly': '仅导出版本和能力状态，尚未接入会话事件记录。不包含消息、路径、连接身份或凭据。',
   'settings.nsh.about.versionFailed': '无法刷新此信息。已保留上次确认的值，请重试刷新。',
   'settings.nsh.about.hostReadOnly': '仅支持读取 Host 更新状态。NSH 尚未接入安装和重启操作。',

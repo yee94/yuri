@@ -22,6 +22,7 @@ export function createHost(player) {
     try {
       const route = fixtureRequest(input), { path, params } = route;
       const reply = body => ({ status: 200, body });
+      if (path === '/api/yuri/session-unread') { route.expect('GET'); return { status: 404, body: {} }; }
       if (path === '/api/yuri/session-index') {
         route.expect('GET');
         return reply({ available: true, pinnedSessionIds: [], directories: [{ directory: '/fixture/repo', sessions: [root, other].filter(row => !removed.has(row.id)), hasMore: false }] });

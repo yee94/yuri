@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, keymap, lifecycle, Scroll, signal, Text, token, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, keymap, lifecycle, Scroll, signal, Text, token, untracked, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
 import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
 import { OUTER_HEADER_EXPANDED } from './outer-header-core';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
@@ -122,6 +122,10 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
   let scroll: ScrollRef | undefined;
   const headerCollapse = createOuterHeaderCollapse();
   const showTitle = () => props.showTitle !== false;
+  effect(() => {
+    if (active()) return;
+    untracked(() => { if (focused()) input?.blur(); focused.set(false); composing.set(false); });
+  });
 
   function updateSearch(value: string) {
     if (value === search()) return;

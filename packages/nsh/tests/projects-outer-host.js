@@ -11,12 +11,26 @@ export function createHost() {
     const path = input.path, method = input.method;
     let body;
     if (path === '/api/fs/home') body = { home: '/workspace' };
-    else if (path.startsWith('/api/fs/list')) body = { entries: [{ name: 'focus', path: '/workspace/focus', isDirectory: true }] };
+    else if (path.startsWith('/api/fs/list')) body = { entries: [
+      { name: 'focus', path: '/workspace/focus', isDirectory: true },
+      { name: 'second', path: '/workspace/second', isDirectory: true },
+      { name: 'third', path: '/workspace/third', isDirectory: true },
+    ] };
     else if (path === '/api/git/identities') body = [{ id: 'fixture-profile', name: 'Fixture SSH profile' }];
     else if (path === '/api/fs/clone') {
       cloneCount++;
       if (cloneCount !== 1) throw new Error('Clone was replayed after registry failure');
       body = { success: true, path: input.body.destinationPath };
+    } else if (path === '/api/yuri/workspaces' && method === 'POST') {
+      const { label, paths, activate, prepend, createWorkspace } = input.body;
+      if (activate !== true || prepend !== true || createWorkspace !== true) throw new Error('Unexpected workspace registration flags');
+      if (label === 'Combined' && JSON.stringify(paths) !== '["/workspace/second","/workspace/third"]') throw new Error('Unexpected staged directories or order');
+      if (label === 'Blank' && JSON.stringify(paths) !== '[]') throw new Error('Blank workspace must have no attached directories');
+      if (label !== 'Blank' && label !== 'Combined') throw new Error('Unexpected workspace name');
+      const id = `ws_${label.toLowerCase()}`;
+      const project = { id, label, path: paths[0] ?? `/host/workspaces/${id}`, paths };
+      projects = [project, ...projects];
+      return { status: 201, body: { project, settings: { projects, activeProjectId: id } } };
     } else if (path === '/api/config/settings' && method === 'GET') body = { projects };
     else if (path === '/api/config/settings' && method === 'PUT') {
       if (++saves === 1) return { status: 409, body: { message: 'Fixture registry conflict' } };

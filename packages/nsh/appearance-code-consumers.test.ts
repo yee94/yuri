@@ -58,24 +58,26 @@ function textViews(file: string) {
       text: (value: unknown) => String(value ?? ''), record: (value: unknown) => value ?? {}, t: (key: string) => key,
       task: () => ({ execution: { prompt: 'task `inline`\n```ts\nconst task = 1\n```' } }),
       turn: () => ({ answer: 'BTW `inline`\n```ts\nconst btw = 1\n```' }),
-      props: { card: { summary: 'summary `inline`', error: {} }, job: { id: 'job-fixture', status: 'failed' },
+       props: { target: { kind: 'session', id: 's', directory: '/work' }, card: { summary: 'summary `inline`', error: {} }, job: { id: 'job-fixture', status: 'failed' },
         part: { key: 'part-fixture', source: { type: 'text', text: 'body `inline`\n```ts\nconst body = 1\n```' } },
          value: 'literal tool `output`', content: 'thought `inline`\n```ts\nconst thought = 1\n```', source: 'graph TD; A --> B',
         body: { row: { messages: [] }, current: () => true, target: { kind: 'session', id: 's', directory: '/work' } },
         styles: nativeCodeTextViewStyles(), selectable: true },
-        options: () => ({ math: true }), extensions: () => [], document: () => undefined, referenceContext: () => ({}), nativeMessageReferenceContext: () => ({}), renderImage: () => null,
+       options: () => ({ math: true }), extensions: () => [], document: () => undefined, marked: () => undefined, referenceContext: () => ({}), nativeMessageReferenceContext: () => ({}), renderImage: () => null,
       contactStyles: () => nativeTranscriptMarkdownStyles(role), assistantContactTextStyle: () => nativeChatTextStyle(role), seed: () => '',
       route: { content: '# README\n```ts\nconst readme = 1\n```' },
        expanded: () => true, errorLines: () => ['error first', 'error second', 'error third'],
       content: () => file === 'resources.tsx' ? { text: 'resource `inline`\n```ts\nconst resource = 1\n```' } : 'content `inline`\n```ts\nconst content = 1\n```',
        rich: () => richMode, name: () => 'fixture.ts', active: () => true,
        markdownBody: () => 'resource `inline`\n```ts\nconst resource = 1\n```',
+       speech: undefined, viewerOwner: 'resource-preview', speechFollow: undefined,
       readme: () => ({ readme: '# README\n```ts\nconst readme = 1\n```' }), readmeLink: boundary.readmeLink,
       execution: () => ({ prompt: 'execution `inline`\n```ts\nconst prompt = 1\n```' }),
       value: (_key: string) => 'system `inline`\n```ts\nconst system = 1\n```', key: 'system',
       message: () => ({ role, text: 'archive `inline`\n```ts\nconst archive = 1\n```', reasoning: 'archive thought `inline`' }),
       presentation: () => ({ content: 'reasoning `inline`\n```ts\nconst reasoning = 1\n```' }),
-      role: () => role, clamped: () => true, measured: { set: boundary.layout },
+       role: () => role, clamped: () => true, measured: { set: boundary.layout },
+       markdownLinks: () => 'open', markdownOptions: (_body: unknown, streaming = true) => ({ streaming }), running: () => false, summary: () => 'Compaction `summary`',
       details: () => ({ output: 'tool task `inline`\n```ts\nconst output = 1\n```' }),
       rowStyle: () => ({ fontSize: 12, lineHeight: 18, fontFamily: 'Tool Body Fixture' }),
       state: () => ({ partial: 'literal `inline`\n```ts\nconst literal = 1\n```' }), voiceTestTranscriptDocument,
@@ -96,9 +98,9 @@ const stableProps = (props: Record<string, unknown>) => JSON.parse(JSON.stringif
 
 it('discovers every production TextView, including import aliases, and explicitly accounts for all code and literal consumers', () => {
   expect(Object.fromEntries(codeConsumers.map(({ file, renders }) => [file, renders.length]))).toEqual({
-    'application.tsx': 3, 'chat-btw.tsx': 1, 'history-import.tsx': 1, 'resources.tsx': 1, 'schedules.tsx': 1, 'settings-archive.tsx': 2,
+    'application.tsx': 2, 'chat-btw.tsx': 1, 'history-import.tsx': 1, 'resources.tsx': 1, 'schedules.tsx': 1, 'settings-archive.tsx': 2,
     'settings-collections.tsx': 1, 'settings-plugin-runtime.tsx': 1, 'settings-skill-files.tsx': 1,
-    'setup-tour.tsx': 1, 'transcript-body.tsx': 5, 'transcript-tools.tsx': 2, 'message-text.tsx': 1, 'message-mermaid.tsx': 1,
+    'setup-tour.tsx': 1, 'transcript-body.tsx': 6, 'transcript-tools.tsx': 2, 'message-text.tsx': 1, 'message-mermaid.tsx': 1,
   });
   expect(textViews('settings-voice-test.tsx')).toHaveLength(1);
 });

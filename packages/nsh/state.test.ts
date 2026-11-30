@@ -139,6 +139,50 @@ describe('production root error ownership', () => {
   });
 });
 
+describe('production session attachment citations', () => {
+  it('inserts citations at the selection, persists them and keeps both removal paths linked', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const chat = state.createChat(target); chat.active.set(true); await chat.restoreDraft();
+    chat.setDraftText('See this');
+    const picked = chat.captureAttachment(undefined, { start: 4, end: 8 });
+    expect(picked.adopt([
+      { uri: 'file:///host/one.png', name: 'diagram.png', mime: 'image/png' },
+      { uri: 'file:///host/two.pdf', name: 'report.pdf', mime: 'application/pdf' },
+    ])).toBe(true);
+    expect(chat.draft()).toBe('See [\u2003diagram.png] [\u2003report.pdf] ');
+    await picked.commit();
+    const reopened = state.createChat(target); reopened.active.set(true); await reopened.restoreDraft();
+    expect(reopened.draft()).toBe(chat.draft());
+    const change = reopened.editAttachmentCitations(reopened.draft().replace('diagram', 'diagra'));
+    expect(change?.text).toBe('See [\u2003report.pdf] ');
+    expect(reopened.attachments().map(file => file.name)).toEqual(['report.pdf']);
+    reopened.removeAttachment(reopened.attachments()[0]!);
+    expect(reopened.draft().trim()).toBe('See');
+    expect(reopened.attachments()).toEqual([]);
+  });
+
+  it('sends the host image path and preserves the display names when editing a queued prompt', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const { inboxDraft } = await import('./inbox');
+    const chat = state.createChat(target); chat.active.set(true); await chat.restoreDraft();
+    chat.setDraftText('See');
+    const picked = chat.captureAttachment();
+    expect(picked.adopt([
+      { uri: 'file:///host/photo%20one.png', name: 'diagram.png', mime: 'image/png' },
+      { uri: 'file:///host/report.pdf', name: 'report.pdf', mime: 'application/pdf' },
+    ])).toBe(true);
+    const original = chat.draft(), normal = handle;
+    handle = (path, method, body) => path.includes('/prompt?')
+      ? { id: (body as { id: string }).id, sessionID: target.id, type: 'user', payload: body }
+      : normal(path, method, body);
+    expect(await chat.send({ delivery: 'queue' })).toBe(true);
+    const payload = requests().find(input => input.path.includes('/prompt?')).body;
+    expect(payload.text.trim()).toBe('See [/host/photo one.png] [report.pdf]');
+    expect(inboxDraft({ payload }).text).toBe(original);
+    expect(chat.attachments()).toEqual([]);
+  });
+});
+
 describe('production contact attachment pipeline', () => {
   const botTarget = { kind: 'assistant' as const, id: 'bot', title: 'Bot', directory: '' };
   const descriptor = (mime: string, filename: string) => ({ type: 'file' as const, attachmentID: `att_${filename.replace(/\W/g, '_')}`, sha256: 'a'.repeat(64), size: 12, mime, filename, generation: 1 });
@@ -305,7 +349,7 @@ describe('root Projects attention observer', () => {
       return Reflect.get(rows, key, receiver);
     } });
     state.app.sessions.set(catalog); const changed = vi.fn(); state.observeRuntime(changed);
-    await flush(); expect(requests()).toEqual([expect.objectContaining({ path: '/api/debug/location', method: 'GET' })]); harness.call.mockClear();
+    await flush(); expect(requests().map(input => input.path)).toEqual(['/api/debug/location', '/api/yuri/session-unread']); harness.call.mockClear();
     const originalGet = Map.prototype.get;
     const get = vi.spyOn(Map.prototype, 'get').mockImplementation(function (this: Map<unknown, unknown>, key: unknown) { if (key === 'root-500') lookups++; return originalGet.call(this, key); });
     try {
@@ -314,17 +358,17 @@ describe('root Projects attention observer', () => {
       emit('session.execution.started', { sessionID: 'root-500' }, 'global');
       expect({ scans, rowReads, lookups }).toEqual({ scans: 1, rowReads: 1000, lookups: 1 });
       for (let index = 0; index < 50; index++) emit('session.execution.failed', { sessionID: 'root-500', error: { message: 'Failed fixture turn' } }, 'global');
-      expect({ scans, rowReads, lookups }).toEqual({ scans: 1, rowReads: 1000, lookups: 51 });
+      expect({ scans, rowReads, lookups }).toEqual({ scans: 1, rowReads: 1000, lookups: 53 });
       const key = JSON.stringify([state.epoch(), state.app.connection()?.id]); expect(attention.projectsAttention.snapshot(key).unseenBySession).toEqual({ 'root-500': 1 });
       state.app.sessions.set([]); emit('session.execution.started', { sessionID: 'root-500' }, 'global');
-      expect(lookups).toBe(52); expect(requests()).toEqual([]);
+      expect(lookups).toBe(54); expect(requests()).toEqual([]);
     } finally { get.mockRestore(); }
   });
   it('the root observer deduplicates no-ID error aliases, honors real viewed/foreground and never invents unknown parents', async () => {
     const state = await import('./state'); await state.loadConnections(); const { projectsAttention } = await import('./projects-attention');
     state.app.sessions.set([{ id: 's', title: 'Root', directory: '/repo', updated: 1 }, { id: 'child', title: 'Child', directory: '/repo', updated: 2, parentID: 's' }]);
     state.observeRuntime(vi.fn()); const scope = JSON.stringify([state.epoch(), state.app.connection()?.id]);
-    await flush(); expect(requests()).toEqual([expect.objectContaining({ path: '/api/debug/location', method: 'GET' })]); harness.call.mockClear();
+    await flush(); expect(requests().map(input => input.path)).toEqual(['/api/debug/location', '/api/yuri/session-unread']); harness.call.mockClear();
     for (const listener of harness.listeners.get('runtime.event') ?? []) listener({ key: 'chat', data: JSON.stringify({ type: 'session.execution.failed', data: { sessionID: 's' } }) });
     harness.lifecycle = 'inactive'; emit('session.execution.failed', { sessionID: 's' }, 'global');
     expect(projectsAttention.snapshot(scope).unseenBySession).toEqual({});
@@ -1254,7 +1298,7 @@ describe('native chat authority and lifecycle', () => {
   it('catalog tips fetch only their owning domain; token events never fetch catalogs', async () => {
     const state = await import('./state'); await state.loadConnections(); state.observeRuntime(() => { void state.refresh(); });
     bindGlobalFixture();
-    await flush(); expect(requests()).toEqual([expect.objectContaining({ path: '/api/debug/location', method: 'GET' })]); harness.call.mockClear();
+    await flush(); expect(requests().map(input => input.path)).toEqual(['/api/debug/location', '/api/yuri/session-unread']); harness.call.mockClear();
     for (let count = 0; count < 100; count++) emit('message.updated', { sessionID: 's' }, 'global');
     await vi.advanceTimersByTimeAsync(120); expect(requests()).toHaveLength(0);
     for (let count = 0; count < 100; count++) emit('yuri:assistants-changed', { revision: count }, 'global');

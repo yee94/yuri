@@ -27,7 +27,6 @@ describe('task view partition', () => {
       settledSessionIds: new Set(settled.map((item) => item.id)),
       runningSessionIds: none,
       pendingRequestSessionIds: none,
-      unseenBySession: {},
     });
     expect(buckets.settled).toHaveLength(344);
 
@@ -45,9 +44,8 @@ describe('task view partition', () => {
       settledSessionIds: new Set(['running', 'waiting', 'quiet']),
       runningSessionIds: new Set(['running']),
       pendingRequestSessionIds: new Set(['waiting']),
-      unseenBySession: {},
     });
-    expect(buckets.active.map((item) => item.id).sort()).toEqual(['running', 'waiting']);
+    expect(buckets.active.map((item) => item.id)).toEqual(['waiting', 'running']);
     expect(buckets.settled.map((item) => item.id)).toEqual(['quiet']);
   });
 
@@ -59,13 +57,12 @@ describe('task view partition', () => {
       indexedSessionIds: new Set(['local']),
       runningSessionIds: none,
       pendingRequestSessionIds: none,
-      unseenBySession: { 'remote-unread': 1 },
       remoteSessions: [
         session('remote-new', { time: { created: 1, updated: 20 } }),
-        session('remote-unread', { time: { created: 1, updated: 5 } }),
+        session('remote-old', { time: { created: 1, updated: 5 } }),
       ],
     });
-    expect(buckets.active.map((item) => item.id)).toEqual(['remote-unread', 'remote-new', 'local']);
+    expect(buckets.active.map((item) => item.id)).toEqual(['remote-new', 'local', 'remote-old']);
     expect(buckets.settled).toEqual([]);
   });
 
@@ -85,7 +82,6 @@ describe('task view partition', () => {
         settledSessionIds: none,
         runningSessionIds: type === 'busy' ? new Set([remote.id]) : none,
         pendingRequestSessionIds: none,
-        unseenBySession: {},
       }).active.map(({ id }) => id);
     };
     expect(order(10, 'idle')).toEqual(['local', 'remote']);
@@ -101,7 +97,6 @@ describe('task view partition', () => {
       indexedSessionIds: new Set(['indexed']),
       runningSessionIds: new Set(['live-old']),
       pendingRequestSessionIds: none,
-      unseenBySession: {},
     });
     expect(buckets.active.map((item) => item.id).sort()).toEqual(['indexed', 'live-old']);
     expect(buckets.settled).toEqual([]);
@@ -121,7 +116,6 @@ describe('task view partition', () => {
       settledAtBySessionId: new Map([['settled-mid', 200]]),
       runningSessionIds: none,
       pendingRequestSessionIds: none,
-      unseenBySession: {},
     });
     expect(buckets.active.map((item) => item.id)).toEqual(['open']);
     expect(buckets.settled.map((item) => item.id)).toEqual(['archived-new', 'settled-mid', 'archived-old']);

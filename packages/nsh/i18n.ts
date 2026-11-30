@@ -81,20 +81,6 @@ const mobileOverrides: Record<string, Partial<Record<I18nKey, string>>> = {
   },
 };
 
-type RemoteProjectKey = "mobile.projects.remote.title" | "mobile.projects.remote.readOnly";
-const remoteProjectCopy: Record<string, Record<RemoteProjectKey, string>> = {
-  en: { "mobile.projects.remote.title": "Remote projects", "mobile.projects.remote.readOnly": "Read-only" },
-  "zh-CN": { "mobile.projects.remote.title": "远程项目", "mobile.projects.remote.readOnly": "只读" },
-  "zh-TW": { "mobile.projects.remote.title": "遠端專案", "mobile.projects.remote.readOnly": "唯讀" },
-  ja: { "mobile.projects.remote.title": "リモートプロジェクト", "mobile.projects.remote.readOnly": "読み取り専用" },
-  ko: { "mobile.projects.remote.title": "원격 프로젝트", "mobile.projects.remote.readOnly": "읽기 전용" },
-  fr: { "mobile.projects.remote.title": "Projets distants", "mobile.projects.remote.readOnly": "Lecture seule" },
-  es: { "mobile.projects.remote.title": "Proyectos remotos", "mobile.projects.remote.readOnly": "Solo lectura" },
-  pl: { "mobile.projects.remote.title": "Projekty zdalne", "mobile.projects.remote.readOnly": "Tylko do odczytu" },
-  "pt-BR": { "mobile.projects.remote.title": "Projetos remotos", "mobile.projects.remote.readOnly": "Somente leitura" },
-  uk: { "mobile.projects.remote.title": "Віддалені проєкти", "mobile.projects.remote.readOnly": "Лише читання" },
-};
-
 function dictionaryLocale(value: string): string {
   const [base, regionOrScript] = value.toLowerCase().split(/[-_]/);
   if (base === "zh") {
@@ -106,14 +92,12 @@ function dictionaryLocale(value: string): string {
 }
 
 export function t(
-  key: I18nKey | RemoteProjectKey,
+  key: I18nKey,
   params: Record<string, string | number> = {},
 ): string {
   const selected = language() === "system" ? locale() : language();
   const normalized = dictionaryLocale(selected);
-  const value = key === "mobile.projects.remote.title" || key === "mobile.projects.remote.readOnly"
-    ? remoteProjectCopy[normalized][key]
-    : mobileOverrides[normalized]?.[key] ?? dictionaries[normalized][key] ?? en[key];
+  const value = mobileOverrides[normalized]?.[key] ?? dictionaries[normalized][key] ?? en[key];
   return value.replace(/\{(\w+)\}/g, (whole, name: string) =>
     String(params[name] ?? whole),
   );

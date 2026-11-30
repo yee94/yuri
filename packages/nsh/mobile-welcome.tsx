@@ -21,7 +21,7 @@ import {
   type GestureResponderEvent,
   type ViewRef,
 } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { Button, Input, MenuButton } from 'nsh/base';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import { Icon } from './Icon';
 import { YuriMark, YuriWordmark } from './branding';
@@ -159,10 +159,10 @@ export function StartupConnectionSplash(props: {
           <YuriMark pixelSize={120} testID="startup-recovery-logo" />
           <View class="w-full items-center gap-2">
             <Text style={{ color: p().foreground, fontSize: 16, fontWeight: '600', textAlign: 'center' }}>
-              {t(recovery() === 'relay_auth' ? 'sessionAuth.error.relayAuthTitle' : 'sessionAuth.error.networkTitle')}
+              {t('sessionAuth.error.networkTitle')}
             </Text>
             <Text style={{ color: p()['muted-foreground'], fontSize: 14, lineHeight: 21, textAlign: 'center' }}>
-              {t(recovery() === 'relay_auth' ? 'sessionAuth.error.relayAuthDescription' : 'sessionAuth.error.networkDescription')}
+              {t('sessionAuth.error.networkDescription')}
             </Text>
           </View>
           <Button testID="startup-recovery-switch"
@@ -1436,6 +1436,22 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
   };
 
   const selectedMenuConnection = computed(() => props.connections().find(item => item.id === c.menuId()) ?? null);
+  const systemMenu = platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0;
+  const historyActions = (connectionID: string) => [
+    { id: `rename:${connectionID}`, label: t('mobile.connect.history.rename'), icon: 'pencil' },
+    { id: `remove:${connectionID}`, label: t('mobile.connect.history.remove'), icon: 'trash', destructive: true },
+  ];
+  const historyActionStyle = () => ({ width: 36, height: 36, alignItems: 'center' as const, justifyContent: 'center' as const, borderRadius: 10, opacity: disabled() ? 0.5 : 1 });
+  function selectHistoryAction(connectionID: string | undefined, id: string) {
+    c.menuId.set(null);
+    c.menuAnchor.set(null);
+    if (disabled() || (id !== 'rename' && id !== 'remove')) return;
+    const target = props.connections().find(item => item.id === connectionID);
+    if (!target) return;
+    c.editingId.set(target.id);
+    if (id === 'rename') c.name.set(target.label);
+    openPanel(id);
+  }
 
   return (
     <View testID="welcome-history" class="flex-1 bg-background">
@@ -1541,19 +1557,20 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
                     </Button>
                   </If>
 
-                  <View ref={ref => { anchorNode = ref; }}>
+                  {systemMenu ? <MenuButton testID={`welcome-history-actions-${saved().id}`} disabled={disabled()}
+                    accessibilityLabel={t('mobile.connect.history.actions', { name: saved().label })}
+                    style={historyActionStyle()} items={historyActions(saved().id)} onSelect={({ id }) => {
+                      const connectionID = saved().id;
+                      if (id === `rename:${connectionID}`) selectHistoryAction(connectionID, 'rename');
+                      if (id === `remove:${connectionID}`) selectHistoryAction(connectionID, 'remove');
+                    }}>
+                    <Icon name="more" size={20} color={p().foreground} />
+                  </MenuButton> : <View ref={ref => { anchorNode = ref; }}>
                     <Button
                       testID={`welcome-history-actions-${saved().id}`}
                       disabled={disabled()}
                       accessibilityLabel={t('mobile.connect.history.actions', { name: saved().label })}
-                      style={{
-                        width: 36,
-                        height: 36,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        borderRadius: 10,
-                        opacity: disabled() ? 0.5 : 1,
-                      }}
+                      style={historyActionStyle()}
                       onPress={() => {
                         if (disabled()) return;
                         c.menuAnchor.set(anchorNode);
@@ -1562,7 +1579,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
                     >
                       <Icon name="more" size={20} color={p().foreground} />
                     </Button>
-                  </View>
+                  </View>}
                 </View>
               );
             }}
@@ -1658,14 +1675,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
                 alignItems: 'center',
                 gap: 8,
               }}
-              onPress={() => {
-                const target = selectedMenuConnection();
-                c.menuId.set(null);
-                if (!target) return;
-                c.editingId.set(target.id);
-                c.name.set(target.label);
-                openPanel('rename');
-              }}
+              onPress={() => selectHistoryAction(selectedMenuConnection()?.id, 'rename')}
             >
               <Icon name="edit" size={16} color={p().foreground} />
               <Text style={{ color: p().foreground, fontSize: 13, fontWeight: '500' }}>
@@ -1682,13 +1692,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
                 alignItems: 'center',
                 gap: 8,
               }}
-              onPress={() => {
-                const target = selectedMenuConnection();
-                c.menuId.set(null);
-                if (!target) return;
-                c.editingId.set(target.id);
-                openPanel('remove');
-              }}
+              onPress={() => selectHistoryAction(selectedMenuConnection()?.id, 'remove')}
             >
               <Icon name="delete-bin" size={16} color={p().destructive} />
               <Text style={{ color: p().destructive, fontSize: 13, fontWeight: '500' }}>

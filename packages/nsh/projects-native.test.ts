@@ -5,6 +5,22 @@ import { expect, test } from 'vitest';
 import { withProjectsNativeFixture } from './tests/projects-native-runner.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 
+function runHomePopoverFixture(steps: string[]) {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    const testEntry = 'home-popover.test.tsx';
+    writeFileSync(path.join(fixture.directory, testEntry), [
+      'import { expect, open, test } from "nsh/test";',
+      'test("Projects Home popover on the non-iOS surface", async () => {',
+      `const app = await open(${JSON.stringify(fixture.entry)}, { platform: 'web' });`,
+      'try {', ...steps, '} finally { app.dispose(); }', '});',
+    ].join('\n'));
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', testEntry, '--web-host', fixture.host], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}
+
 // Mount frames come from the real NSH layout engine; headless has no UIKit drawing.
 test.each([50, 100, 105, 200])('Projects native layout preserves symmetric insets and rotation at %i%% density', padding => {
   const root = path.dirname(fileURLToPath(import.meta.url));
@@ -75,7 +91,7 @@ test('projects render through the native engine and open a real session target',
   });
 }, 60000);
 
-test('project and task cards share versioned artwork and reject a URL result', () => {
+test('project artwork survives session return and shares the versioned cache with task cards', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string; host: string }) => {
     const source = readFileSync(path.join(root, 'projects-native.fixture.tsx'), 'utf8')
@@ -86,7 +102,12 @@ test('project and task cards share versioned artwork and reject a URL result', (
     { id: 'p', label: 'Native projects fixture', path: '/repo', iconImage: { updatedAt, source, mime: 'image/svg+xml' } },
   ] }));
   const admission = projectsFixtureAdmission(() => projectIcon(10, 'auto'));`)
+      .replace('const settleAudit = signal', 'const covered = signal(false);\n  const settleAudit = signal')
+      .replace('<ProjectsHome active={visible()} onOpenChat={target => { opened.set(target.title); targetDirectory.set(target.directory); }}',
+        '<ProjectsHome active={visible() && !covered()} onOpenChat={target => { opened.set(target.title); targetDirectory.set(target.directory); covered.set(true); }}')
       .replace('<Text>{audit()}</Text>', `<Text>{audit()}</Text>
+        <If when={covered()}><Button testID="fixture-return-to-projects" onPress={() => { void captureHostRequest()('/fixture/projects-refresh-on-return').then(() => covered.set(false)); }}><Text>Back to projects</Text></Button></If>
+        <Button testID="fixture-release-return-refresh" onPress={() => { void captureHostRequest()('/fixture/projects-release-return-refresh'); }}><Text>Release background refresh</Text></Button>
         <Button testID="fixture-icon-reads" onPress={() => { void captureHostRequest()('/fixture/project-icon-reads').then(value => audit.set(String(value))); }}><Text>Audit icons</Text></Button>
         <Button testID="fixture-icon-change" onPress={() => projectIcon(11, 'custom')}><Text>Change icon</Text></Button>
         <Button testID="fixture-icon-invalid" onPress={() => projectIcon(12, 'custom')}><Text>Invalid icon</Text></Button>`);
@@ -94,6 +115,17 @@ test('project and task cards share versioned artwork and reject a URL result', (
     const script = [
       'await app.waitFor("id:projects-card-p");',
       'await app.waitFor("id:native-project-image");',
+      'await app.press("id:project-session-projects_session >> nth=0");',
+      'await app.waitFor("id:fixture-return-to-projects");',
+      'expect(app.shows("id:native-project-image")).toBe(true);',
+      'await app.press("id:fixture-return-to-projects");',
+      'await app.waitFor("id:fixture-return-to-projects", {state:"gone"});',
+      'expect(app.shows("id:native-project-image")).toBe(true);',
+      'expect(app.shows("text:Extra fixture row 0")).toBe(true);',
+      'expect(app.shows("text:Conversation refreshed in background")).toBe(false);',
+      'await app.press("id:fixture-release-return-refresh");',
+      'await app.waitFor("text:Conversation refreshed in background");',
+      'expect(app.shows("id:native-project-image")).toBe(true);',
       'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
       'await app.waitFor("id:projects-task-projects_session");',
       'await app.waitFor("id:native-project-image >> nth=1");',
@@ -107,9 +139,10 @@ test('project and task cards share versioned artwork and reject a URL result', (
       'await app.press("id:fixture-icon-reads"); await app.waitFor("text:icon reads:3");',
       'expect(app.shows("id:native-project-image")).toBe(false);',
     ].join('\n');
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host, '--trace'], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
-    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.status, (result.stdout + result.stderr).slice(-5000)).toBe(0);
+    expect((result.stdout + result.stderr).includes('test_id: Some("outer-header-loading")')).toBe(false);
   });
 }, 60000);
 
@@ -192,11 +225,11 @@ test('Home switches to Tasks, filters live unread, and retries the same archived
 }, 60000);
 
 test('Home instance picker dispatches only an explicit available saved connection', () => {
-  const directory = path.dirname(fileURLToPath(import.meta.url));
-  const script = [
+  runHomePopoverFixture([
     'await app.waitFor("id:projects-open-menu");',
     'await app.press("id:projects-open-menu");',
     'await app.waitFor("id:projects-option-remote");',
+    'expect(app.shows("id:projects-option-remote-projects")).toBe(false);',
     'expect(app.accessibility("id:projects-open-menu")?.expanded).toBe(true);',
     'expect(app.enabled("id:projects-option-fixture")).toBe(false);',
     'expect(app.enabled("id:projects-option-unavailable")).toBe(false);',
@@ -204,12 +237,43 @@ test('Home instance picker dispatches only an explicit available saved connectio
     'await app.press("id:projects-option-remote");',
     'await app.waitFor("text:Selected instance: remote");',
     'await app.waitFor("id:projects-option-remote", {state:"gone"});',
-  ].join('\n');
-  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
-    expect(result.error, result.stdout + result.stderr).toBeUndefined();
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-  });
+  ]);
+}, 60000);
+
+test('Tasks display the Host execution time on first open', () => {
+  runHomePopoverFixture([
+    'await app.waitFor("id:projects-indicator-projects_session-running >> nth=0");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.waitFor("id:projects-task-projects_session");',
+    'expect(app.texts()).toContain("Running 7m");',
+  ]);
+}, 60000);
+
+test('Tasks show elapsed time even when the index has no busy status', () => {
+  runHomePopoverFixture([
+    'await app.waitFor("id:projects-indicator-projects_session-running >> nth=0");',
+    'await app.press("id:fixture-enable-work-lifecycle");',
+    'await app.press("id:fixture-tasks-start-without-index");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.waitFor("text:Running 5m");',
+    'expect(app.texts().some(text => /^Running ≥\\d+s$/.test(text))).toBe(true);',
+  ]);
+}, 60000);
+
+test('Projects Home only shows the Pinned card for explicitly pinned sessions', () => {
+  runHomePopoverFixture([
+    'await app.waitFor("id:projects-indicator-projects_session-running >> nth=0");',
+    'expect(app.shows("id:projects-pinned-card")).toBe(false);',
+    'await app.press("id:project-session-menu-projects_session >> nth=0");',
+    'await app.press("id:projects-session-option-pin");',
+    'await app.waitFor("id:projects-pinned-card");',
+    'expect(app.shows("text:Pinned")).toBe(true);',
+    'expect(app.shows("id:project-session-touch-__pinned__-projects_session")).toBe(true);',
+    'await app.press("id:project-session-menu-projects_session >> nth=0");',
+    'await app.press("id:projects-session-option-pin");',
+    'await app.waitFor("id:projects-pinned-card", {state:"gone"});',
+    'expect(app.shows("id:projects-indicator-projects_session-running >> nth=0")).toBe(true);',
+  ]);
 }, 60000);
 
 test('only a truly archived card restores; retry reads back without replaying PUT and preserves Search and page failure', () => {
@@ -302,15 +366,21 @@ test('task card long press opens More; the rail dismisses and read actions share
     'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
     'const row = "id:projects-task-fixture_extra_1", read = "id:projects-task-read-fixture_extra_1";',
     'await app.waitFor(row);',
+    'const newer = "id:projects-task-fixture_extra_0"; await app.waitFor(newer);',
+    'const followsNewer = () => app.layout(row).y > app.layout(newer).y;',
+    'expect(followsNewer()).toBe(true);',
     'await app.longPress(row); await app.waitFor("id:projects-task-option-toggleRead");',
     'await app.press("id:projects-task-options-close");',
     'await app.drag(row, {x:-90,y:0}); await app.waitFor(read);',
     'await app.drag(read, {x:80,y:0}); await app.waitFor(read, {state:"gone"});',
     'await app.drag(row, {x:-90,y:0}); await app.waitFor(read);',
     'await app.press(read);',
+    'expect(followsNewer()).toBe(true);',
     'await app.press("id:projects-task-filter-unread"); await app.waitFor(row);',
     'await app.press("id:projects-task-menu-fixture_extra_1"); await app.press("id:projects-task-option-toggleRead");',
     'await app.waitFor(row, {state:"gone"});',
+    'await app.press("id:projects-task-filter-active"); await app.waitFor(row);',
+    'expect(followsNewer()).toBe(true);',
   ].join('\n');
   withProjectsNativeFixture(directory, 'home', fixture => {
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
@@ -384,38 +454,6 @@ export function createHost(player) {
     const build = spawnSync('bun', ['build', source, '--target=browser', '--format=esm', '--outfile', host], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000 });
     expect(build.status, build.stdout + build.stderr).toBe(0);
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
-    expect(result.error, result.stdout + result.stderr).toBeUndefined();
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-  });
-}, 60000);
-
-test('Home shows a scoped read-only Hub catalog and separates offline, transport, authorization and identity failures', () => {
-  const directory = path.dirname(fileURLToPath(import.meta.url));
-  const script = [
-    'await app.waitFor("id:project-session-projects_session >> nth=0");',
-    'await app.press("id:projects-open-menu"); await app.press("id:projects-option-remote-projects");',
-    'await app.waitFor("text:Read-only"); await app.waitFor("text:Remote workspace");',
-    'await app.waitFor("text:Offline workspace"); expect(app.texts()).toContain("/another/dir");',
-    'expect(app.texts().filter(text => text === "/same/repo").length).toBe(2);',
-    'expect(app.texts().join("\\n")).not.toContain("private_fixture_marker");',
-    'await app.press("id:projects-remote-refresh"); await app.waitFor("id:projects-remote-unavailable");',
-    'expect(app.shows("text:Remote workspace")).toBe(true);',
-    'await app.press("id:projects-remote-refresh"); await app.waitFor("text:Remote workspace", {state:"gone"});',
-    'expect(app.shows("text:Offline workspace")).toBe(false);',
-    'await app.press("id:projects-remote-refresh");',
-    'expect(app.shows("text:Unexpected Hub project")).toBe(false);',
-    'expect(app.shows("text:No projects yet")).toBe(false);',
-    'expect(app.texts().join("\\n")).not.toContain("private_fixture_error");',
-    'await app.press("id:projects-remote-close");',
-    'await app.waitFor("id:project-session-projects_session >> nth=0");',
-    'await app.press("id:projects-open-menu"); await app.press("id:projects-option-remote-projects");',
-    'await app.waitFor("id:projects-remote-unavailable");',
-    'expect(app.shows("text:No projects yet")).toBe(false);',
-    'await app.press("id:projects-remote-close");',
-    'await app.waitFor("id:project-session-projects_session >> nth=0");',
-  ].join('\n');
-  withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
@@ -506,6 +544,30 @@ test('native project clone keeps input after registry conflict and retry does no
     'await app.waitFor("text:Draft: /workspace/new-repo");',
     'await app.back();',
     'await app.waitFor("id:fixture-directory");',
+  ]);
+}, 60000);
+
+test('native project homepage sheet registers ordered member directories and a blank workspace on the current Host', () => {
+  outerTest([
+    'const sheet = "id:projects-home-options-sheet";',
+    'const toggle = "id:projects-directory-workspace-toggle";',
+    'const name = "id:projects-directory-workspace-name";',
+    'const submit = "id:projects-directory-submit";',
+    'await app.press("id:fixture-workspace-sheet"); await app.waitFor(sheet);',
+    'await app.press(toggle); await app.waitFor(name);',
+    'expect(app.shows("id:projects-directory-mode-toggle")).toBe(false);',
+    'await app.press(submit); await app.waitFor("text:Enter a workspace name.");',
+    'await app.type(name, "Combined");',
+    'for (const dir of ["focus", "second", "third"]) await app.press(`id:projects-directory-stage:/workspace/${dir}`);',
+    'await app.press("id:projects-directory-unstage:/workspace/focus");',
+    'await app.waitFor("text:second · Primary");',
+    'await app.press(submit);',
+    'await app.waitFor(sheet, {state: "gone"}); await app.waitFor("text:Draft: Combined | /workspace/second | 2");',
+    'await app.back(); await app.waitFor("id:fixture-workspace-sheet");',
+    'await app.press("id:fixture-workspace-sheet"); await app.waitFor(sheet);',
+    'await app.press(toggle); await app.waitFor(name); await app.type(name, "Blank");',
+    'await app.press(submit);',
+    'await app.waitFor(sheet, {state: "gone"}); await app.waitFor("text:Draft: Blank | /host/workspaces/ws_blank | 0");',
   ]);
 }, 60000);
 

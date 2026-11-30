@@ -12,4 +12,5 @@ test('forwards scoped lifecycle information and excludes transcript and command 
   expect(sessionWorkEvent({ payload: { type: 'session.status', data: { sessionID: 'child', status: { type: 'retry', message: 'fixture error' } } } })).toMatchObject({
     type: 'session.status', properties: { sessionID: 'child', status: 'retry' },
   });
+  expect(sessionWorkEvent({ payload: { type: 'session.execution.started', created: 123, data: { sessionID: 'child' } } })).toMatchObject({ created: 123 });
 });

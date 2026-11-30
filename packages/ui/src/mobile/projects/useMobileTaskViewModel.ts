@@ -115,11 +115,9 @@ export function useMobileTaskViewModel(
   return React.useMemo(() => {
     if (!enabled) return null;
     const remoteById = new Map((remoteTasks ?? []).map((item) => [item.node.session.id, item]));
-    const unseen = { ...unseenBySession };
     const remoteOpen: Session[] = [];
     const remotePinned: Session[] = [];
-    for (const [id, item] of remoteById) {
-      unseen[id] = item.remoteStatus?.unread ?? 0;
+    for (const item of remoteById.values()) {
       (item.pinned ? remotePinned : remoteOpen).push(item.node.session);
     }
     const buckets = deriveTaskBuckets({
@@ -130,7 +128,6 @@ export function useMobileTaskViewModel(
       settledAtBySessionId: indexMembership?.settledAtById,
       runningSessionIds,
       pendingRequestSessionIds,
-      unseenBySession: unseen,
       remoteSessions: remoteOpen,
     });
     const pinnedSessions = derivePinnedSessions([...model.allSessions, ...remotePinned],
@@ -146,7 +143,7 @@ export function useMobileTaskViewModel(
       if (remote) return {
         id: session.id, title: session.title?.trim() || untitled,
         projectLabel: remote.secondaryMeta?.projectLabel ?? unassigned, project: null,
-        unread: unseen[session.id] > 0, pinned: Boolean(remote.pinned), active: false,
+        unread: (remote.remoteStatus?.unread ?? 0) > 0, pinned: Boolean(remote.pinned), active: false,
       };
       const owner = model.ownership.bySessionId.get(session.id);
       const meta = owner ? model.projectMetaById.get(owner.projectId) : undefined;
@@ -179,7 +176,10 @@ export function useMobileTaskViewModel(
       next.set(session.id, node);
       return node;
     };
-    const isUnread = (session: Session): boolean => (unseen[session.id] ?? 0) > 0;
+    const isUnread = (session: Session): boolean => {
+      const remote = remoteById.get(session.id);
+      return (remote ? remote.remoteStatus?.unread ?? 0 : unseenBySession[session.id] ?? 0) > 0;
+    };
     const open = [...pinnedSessions, ...buckets.active];
     const scoped = status === 'archived' ? buckets.settled : open;
     const matching = status === 'unread' ? scoped.filter(isUnread) : scoped;

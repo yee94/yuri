@@ -59,7 +59,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   };
   const active = source(true), keyboardHeight = source(0), lifecycle = source('active'), onBack = vi.fn(), nativeCommand = vi.fn();
   const uiRequest = vi.fn(async (path: string, method?: string, body?: unknown) => uiResponse(path, method, body));
-  const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, selectedRange: () => undefined, onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
+  const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), selectedRange: () => undefined, onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
   const commandPorts: Array<Parameters<typeof createNativeReferenceKeyboard>[0]> = [];
   const imports: Record<string, unknown> = {
     nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios' }, nativeComponent: (name: string, spec: unknown) => {
@@ -84,6 +84,8 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
     './attachment-card': { NativeAttachmentCard: 'AttachmentCard' },
     './composer-attachment-menu': { NativeComposerAttachmentMenu: 'AttachmentMenu' },
+    './voice-activity-icon': { NativeVoiceActivityIcon: 'VoiceActivityIcon' },
+    '../ui/src/lib/workspacePaths': await import('../ui/src/lib/workspacePaths'),
   };
   const sourceFile = readFileSync(fileURLToPath(new URL('./new-session-page.tsx', import.meta.url)), 'utf8');
   // Observe the actual production expressions lazily, as NSH's signal-bound
@@ -164,6 +166,18 @@ describe('new-session production page callback boundary', () => {
     expect(owner.durable.draft()).toBe('前 ');
     expect(owner.durable.references()).toEqual([]);
   });
+  it('focuses the new session composer only after a file is added', async () => {
+    const file = { uri: 'attachment://picked', name: 'picked.txt', mime: 'text/plain' };
+    const call = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(file);
+    const page = await pageFixture(undefined, { call });
+    const select = page.find('new-session-attach').props.onSelect as (kind: 'files') => void;
+    select('files'); await flush();
+    expect(page.keyboard.focus).not.toHaveBeenCalled();
+    select('files'); await flush();
+    expect(page.owners[0].owner.durable.attachments()).toEqual([file]);
+    expect(page.keyboard.focus).toHaveBeenCalledTimes(1);
+    page.unmount();
+  });
   it.each(['hidden', 'unmount'])('actual attachment callback captures original session scope and exactly cancels on %s', async reason => {
     let resolve!: (value: unknown) => void; const result = new Promise<unknown>(done => { resolve = done; });
     const call = vi.fn(async (name: string, body: Record<string, unknown>) => {
@@ -183,6 +197,7 @@ describe('new-session production page callback boundary', () => {
     await flush(); expect(call.mock.calls[1][0]).toBe('runtime.cancelAttachment');
     resolve({ uri: 'attachment://late', name: 'late.txt', mime: 'text/plain' }); await flush();
     expect(owner.owner.durable.attachments()).toEqual([]); expect(owner.owner.durable.draft()).toBe('Keep draft and owner');
+    expect(page.keyboard.focus).not.toHaveBeenCalled();
     expect(page.owners).toHaveLength(1); expect(requests()).toEqual([]);
     if (reason === 'hidden') page.unmount();
   });

@@ -34,5 +34,6 @@ export function sessionWorkEvent(event) {
       ...(data.reason === 'shutdown' ? { reason: 'shutdown' } : {}),
     };
   }
-  return { type, directory, properties };
+  const created = payload.created;
+  return { type, directory, properties, ...(Number.isFinite(created) && created > 0 ? { created } : {}) };
 }

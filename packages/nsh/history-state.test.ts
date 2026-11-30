@@ -282,6 +282,7 @@ it('reopens the merged loaded window synchronously, validates in background, and
   h.authorizationID = 'fixture-authorization';
   const { state, chat } = await open(); await chat.loadOlder(); await flush();
   const previous = chat.messages(); expect(previous).toHaveLength(40);
+  vi.setSystemTime(Date.now() + 10_000);
   const gate = deferred<unknown>(); read = () => gate.promise;
   const reopened = state.createChat(target);
   expect(reopened.messages()).toEqual(previous); expect(reopened.loading()).toBe(false);
@@ -289,14 +290,83 @@ it('reopens the merged loaded window synchronously, validates in background, and
   await flush(); gate.resolve(page(20)); await flush();
   expect(reopened.messages()).toHaveLength(40); expect(reopened.messagesResolved()).toBe(true);
   expect(reopened.messages()[0]).toBe(previous[0]);
-  const writes = h.historyWrites, network = requests().length;
+  const network = requests().length;
+  const afterValidation = h.historyWrites;
   for (let i = 0; i < 50; i++) reopened.setDraftText(`edit ${i}`);
-  await flush(); expect(h.historyWrites).toBe(writes); expect(requests()).toHaveLength(network);
+  await flush(); expect(h.historyWrites).toBe(afterValidation); expect(requests()).toHaveLength(network);
   for (let i = 0; i < 10; i++) await reopened.load(false, ['messages']);
-  await flush(); expect(h.historyWrites).toBe(writes);
+  await flush(); expect(h.historyWrites).toBe(afterValidation);
   await state.loadConnections({ forceReconnect: true }); h.authorizationID = 'new-authorization'; await state.loadConnections({ forceReconnect: true });
   read = () => new Promise(() => {}); const newAuthorization = state.createChat(target);
   expect(newAuthorization.messages()).toEqual([]);
+});
+
+function dispatchStream(type: string, body?: Record<string, unknown>, channel = 'runtime.event') {
+  const ticket = issuedStream(h.call);
+  const value = body ? { ...ticket, data: JSON.stringify({ type, data: { sessionID: target.id, ...body } }) } : { ...ticket, type };
+  for (const listener of h.listeners.get(channel) ?? []) listener(value);
+}
+
+it('reuses a fresh 40-row window through first stream ready and revalidates once after a disconnect', async () => {
+  h.authorizationID = 'fixture-authorization';
+  const { state, chat } = await open(); await chat.loadOlder(); await flush();
+  const previous = chat.messages();
+  const requestCount = requests().length;
+  const reopen = state.createChat(target, { loadLatestUser: true });
+  expect(reopen.messages()[0]).toBe(previous[0]);
+  expect(reopen.messagesResolved()).toBe(false);
+  expect(reopen.canSend()).toBe(false);
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  expect(requests()).toHaveLength(requestCount);
+  expect(reopen.messagesResolved()).toBe(true);
+  expect(reopen.canSend()).toBe(true);
+  dispatchStream('disconnected', undefined, 'runtime.disconnected');
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  expect(requests()).toHaveLength(requestCount + 1);
+  expect(reopen.messages()[0]).toBe(previous[0]);
+});
+
+it('keeps a confirmed empty window visible during expiry and failure, then retries on reopen', async () => {
+  h.authorizationID = 'fixture-authorization';
+  read = () => page(0, null, 0);
+  const { state } = await open();
+  const warm = state.createChat(target);
+  expect(warm.historySeedShown()).toBe(true);
+  expect(warm.loading()).toBe(false);
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  expect(requests()).toHaveLength(1);
+  expect(warm.messagesResolved()).toBe(true);
+
+  vi.setSystemTime(Date.now() + 10_000);
+  read = () => { throw new Error('history unavailable'); };
+  const expired = state.createChat(target);
+  expect(expired.historySeedShown()).toBe(true);
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  expect(requests()).toHaveLength(2);
+  expect(expired.messagesResolved()).toBe(false);
+  expect(expired.historySeedShown()).toBe(true);
+  expect(expired.messageReadError()).toBe('history unavailable');
+
+  read = () => page(20);
+  const recovered = state.createChat(target); await flush();
+  expect(requests()).toHaveLength(3);
+  expect(recovered.messages()).toHaveLength(20);
+});
+
+it('coalesces first ready with an expired read and does one trailing read for a replayed change', async () => {
+  h.authorizationID = 'fixture-authorization';
+  const { state } = await open();
+  vi.setSystemTime(Date.now() + 10_000);
+  const gate = deferred<unknown>(); read = () => gate.promise;
+  const reopened = state.createChat(target); await flush();
+  expect(requests()).toHaveLength(2);
+  dispatchStream('session.idle', {});
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  expect(requests()).toHaveLength(2);
+  read = () => page(21);
+  gate.resolve(page(20)); await vi.advanceTimersByTimeAsync(120);
+  expect(requests()).toHaveLength(3);
+  expect(reopened.messages().at(-1)?.id).toBe('row-40');
 });
 
 it('cold native storage can seed while the message GET waits, even after metadata has already returned', async () => {

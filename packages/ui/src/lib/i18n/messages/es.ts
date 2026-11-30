@@ -3548,6 +3548,7 @@ export const dict: Record<I18nKey, string> = {
   'settings.notifications.native.saveUnconfirmed': 'No se pudo confirmar el guardado. Actualiza el Host antes de volver a guardar. Tu borrador se conserva.',
   'settings.notifications.native.syncPending': 'La sincronización de notificaciones está incompleta. Reintenta la lectura y la actualización de este dispositivo sin volver a guardar.',
   'settings.nsh.about.clientUnsupported': 'NSH no tiene una versión firmada ni un canal de actualización fiable configurados. Las actualizaciones del cliente, Beta y la reversión no están disponibles.',
+  'settings.nsh.about.clientUpdateReady': 'Actualización descargada. Cierra y vuelve a abrir Yuri para aplicarla.',
   'settings.nsh.about.snapshotOnly': 'Solo exporta versiones y capacidades. El registro de eventos de conversación no está conectado. No incluye mensajes, rutas, identidades de conexión ni credenciales.',
   'settings.nsh.about.versionFailed': 'No se pudo actualizar esta información. Se conserva el último valor confirmado. Vuelve a intentarlo.',
   'settings.nsh.about.hostReadOnly': 'Estado de actualización del Host de solo lectura. La instalación y el reinicio no están conectados en NSH.',

@@ -48,7 +48,7 @@ export function ProjectsHomeSheet(props: {
         registerHeader={header.register} onNavigation={onNavigation} onBack={() => close()} onOpen={() => {}} onConnect={() => {}} />;
       return <NavStack state={navigation} class="flex-1">{() => target.kind === 'directory'
         ? <ProjectDirectoryPage headerVisible={false} onPendingChange={pending => onNavigation({ blocked: pending, back: () => {} })}
-          onAdded={(project, options) => { if (options.openDraft) close(() => props.navigation.onNewSession?.(project)); }} />
+          onAdded={(project, options) => { if (options.openDraft && props.intent === target && current()) close(() => props.navigation.onNewSession?.(project)); }} />
         : <ProjectDetail {...props.navigation} project={target.project} initialCreateWorktree={target.kind === 'new-worktree'} sheet
           onSheetClose={() => close()} onPendingChange={pending => onNavigation({ blocked: pending, back: () => {} })}
           onEditProject={project => replace({ kind: 'edit', project })}

@@ -70,6 +70,7 @@ import NativeShell
         surface.onError = { [weak self] message in self?.showFailure(message) }
         NativeSheetPresentation.install(on: surface)
         NativeDatePicker.install(on: surface)
+        NativeTabAvatar.install(on: surface)
         NativeChatHeaderCollapse.install(on: surface)
         NativeChatHeaderEdge.install(on: surface)
         NativeChatHeaderPress.install(on: surface)
@@ -183,6 +184,10 @@ import NativeShell
                         isCurrent: { expected in expected == io.expectedHost && io.isCurrent() },
                         resource: io.resource, readGui: io.readGui, openGui: io.openGui)
                     captured.isHostResourceURL = io.isHostResourceURL
+                    captured.acquireNetwork = { [weak bridge] in
+                        guard let bridge else { throw CancellationError() }
+                        return try await bridge.acquireGuiNetwork(expectedHost: expectedHost)
+                    }
                     return captured
                 })
                 self.guiPluginPreview = guiPluginPreview

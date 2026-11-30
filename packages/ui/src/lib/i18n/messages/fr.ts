@@ -3545,6 +3545,7 @@ export const dict = {
   'settings.notifications.native.saveUnconfirmed': 'L’enregistrement n’a pas pu être confirmé. Actualisez le Host avant de réessayer. Votre brouillon est conservé.',
   'settings.notifications.native.syncPending': 'La synchronisation des notifications est incomplète. Réessayez la lecture et la mise à jour de cet appareil sans enregistrer de nouveau.',
   'settings.nsh.about.clientUnsupported': 'NSH ne dispose ni de version signée configurée ni de canal de mise à jour fiable. Les mises à jour du client, Beta et le retour en arrière sont indisponibles.',
+  'settings.nsh.about.clientUpdateReady': 'Mise à jour téléchargée. Fermez et rouvrez Yuri pour l’appliquer.',
   'settings.nsh.about.snapshotOnly': 'Exporte uniquement les versions et les capacités. L’enregistrement des événements de conversation n’est pas connecté. Aucun message, chemin, identifiant de connexion ou secret n’est inclus.',
   'settings.nsh.about.versionFailed': 'Impossible d’actualiser ces informations. La dernière valeur confirmée est conservée. Réessayez.',
   'settings.nsh.about.hostReadOnly': 'État de mise à jour du Host en lecture seule. L’installation et le redémarrage ne sont pas connectés dans NSH.',

@@ -1,16 +1,20 @@
 import { eventBusy, eventSessionID, type RuntimeEvent, type Session } from './model';
 import { createProjectsBlocking, isProjectsBlockingEvent, isProjectsBlockingRefreshEvent, projectsBlockingSessionID, type ProjectsAttentionRequest, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
+import { createProjectsUnread } from './projects-unread';
+
+type UnreadRequest = Parameters<typeof createProjectsUnread>[0]['request'];
 
 export type ProjectsAttentionSnapshot = { unseenBySession: Readonly<Record<string, number>>; currentSessionID: string | null; blockingByDirectory: ProjectsBlockingSnapshot };
 const emptySnapshot: ProjectsAttentionSnapshot = { unseenBySession: {}, currentSessionID: null, blockingByDirectory: {} };
 const attentionEventTypes = new Set(['session.execution.started', 'session.status', 'session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error']);
+const unreadRefreshEvents = new Set(['yuri:session-unread-changed', 'yuri:event-stream-ready', 'reconnected']);
 export function isProjectsAttentionEvent(event: RuntimeEvent) {
-  return event.key === 'global' && (attentionEventTypes.has(event.type) || isProjectsBlockingEvent(event) || isProjectsBlockingRefreshEvent(event));
+  return event.key === 'global' && (attentionEventTypes.has(event.type) || unreadRefreshEvents.has(event.type) || isProjectsBlockingEvent(event) || isProjectsBlockingRefreshEvent(event));
 }
 /** Root owner must set the actually viewed Chat, including cover/background/back. */
 export function createProjectsAttention() {
   let activeKey: string | null = null;
-  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking> };
+  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread> };
   const scopes = new Map<string, Scope>();
   function scope(key: string) {
     let value = scopes.get(key);
@@ -26,6 +30,7 @@ export function createProjectsAttention() {
   function retire(key: string) {
     if (activeKey === key) activeKey = null;
     const value = scopes.get(key); if (!value || value.retired) return;
+    value.unread?.dispose(); value.unread = undefined;
     value.retired = true; value.blocking.dispose(); value.snapshot = emptySnapshot; value.settled.clear(); value.events.clear();
     value.listeners.forEach(listener => listener());
     if (!value.listeners.size) scopes.delete(key);
@@ -39,6 +44,7 @@ export function createProjectsAttention() {
   function markSessionViewed(key: string, id: string) {
     if (activeKey !== key) return;
     const value = scope(key);
+    if (value.unread) { value.unread.read(id); return; }
     if (!value.snapshot.unseenBySession[id]) return;
     const unseenBySession = { ...value.snapshot.unseenBySession }; delete unseenBySession[id];
     value.snapshot = { ...value.snapshot, unseenBySession }; value.listeners.forEach(listener => listener());
@@ -46,6 +52,7 @@ export function createProjectsAttention() {
   function markSessionUnread(key: string, id: string) {
     if (activeKey !== key || !id) return;
     const value = scope(key);
+    if (value.unread) { void value.unread.markUnread(id); return; }
     if (value.snapshot.unseenBySession[id]) return;
     value.snapshot = { ...value.snapshot, unseenBySession: { ...value.snapshot.unseenBySession, [id]: 1 } };
     value.listeners.forEach(listener => listener());
@@ -69,6 +76,7 @@ export function createProjectsAttention() {
     if (value.settled.has(id)) return;
     value.settled.add(id);
     if (value.snapshot.currentSessionID === id) return;
+    if (value.unread) { value.unread.complete(id); return; }
     value.snapshot = { ...value.snapshot, unseenBySession: { ...value.snapshot.unseenBySession, [id]: (value.snapshot.unseenBySession[id] ?? 0) + 1 } };
     value.listeners.forEach(listener => listener());
   }
@@ -79,6 +87,14 @@ export function createProjectsAttention() {
       return () => { value.listeners.delete(listener); if (!value.listeners.size && (value.retired || activeKey !== key) && scopes.get(key) === value) scopes.delete(key); };
     },
     activate, retire, markSessionViewed, markSessionUnread, setViewedSession, ingest,
+    refreshUnread(key: string, request: UnreadRequest, current: () => boolean, onWriteFailure?: (error: unknown) => void) {
+      if (activeKey !== key) return;
+      const value = scope(key);
+      value.unread ??= createProjectsUnread({ request, current, onWriteFailure, viewed: () => value.snapshot.currentSessionID, publish: unseenBySession => {
+        value.snapshot = { ...value.snapshot, unseenBySession }; value.listeners.forEach(listener => listener());
+      } });
+      void value.unread.refresh();
+    },
     ingestBlocking(key: string, event: RuntimeEvent, directory?: string) { if (activeKey === key) scopes.get(key)?.blocking.accept(event, directory); },
     refreshBlocking(key: string, send: ProjectsAttentionRequest, current: () => boolean) {
       if (activeKey !== key) return Promise.resolve();
@@ -92,23 +108,31 @@ export function createProjectsAttention() {
 export const projectsAttention = createProjectsAttention();
 
 /** One root event consumer; token/draft paths cannot read or rebuild this identity index. */
-export function createProjectsAttentionSource(input: { attention: ReturnType<typeof createProjectsAttention>; sessions: () => readonly Session[]; request?: ProjectsAttentionRequest; current?: (key: string) => boolean }) {
+export function createProjectsAttentionSource(input: { attention: ReturnType<typeof createProjectsAttention>; sessions: () => readonly Session[]; request?: UnreadRequest; current?: (key: string) => boolean; syncUnread?: boolean; onUnreadWriteFailure?: (error: unknown) => void }) {
   let indexedScope: string | undefined, rows: readonly Session[] | undefined;
   let activeScope: string | undefined;
   const identities = new Map<string, Session>();
   function dispose() { if (activeScope) input.attention.pauseBlocking(activeScope); activeScope = undefined; indexedScope = undefined; rows = undefined; identities.clear(); }
   function refresh(key: string) { if (input.request && activeScope === key) void input.attention.refreshBlocking(key, input.request, () => activeScope === key && (input.current?.(key) ?? true)); }
+  function refreshUnread(key: string) {
+    if (input.syncUnread && input.request && activeScope === key) input.attention.refreshUnread(key, input.request,
+      () => activeScope === key && (input.current?.(key) ?? true), input.onUnreadWriteFailure);
+  }
   return {
     setActive(key: string | undefined, active: boolean) {
       const next = active ? key : undefined;
       if (activeScope === next) return;
       if (activeScope) input.attention.pauseBlocking(activeScope);
       activeScope = next;
-      if (next) refresh(next);
+      if (next) { refresh(next); refreshUnread(next); }
     },
     accept(key: string, event: RuntimeEvent) {
       if (!isProjectsAttentionEvent(event)) return;
       if (input.request && activeScope !== key) return;
+      if (unreadRefreshEvents.has(event.type)) {
+        refreshUnread(key);
+        if (!isProjectsBlockingRefreshEvent(event)) return;
+      }
       if (isProjectsBlockingRefreshEvent(event)) { refresh(key); return; }
       const blocking = isProjectsBlockingEvent(event);
       const id = blocking ? projectsBlockingSessionID(event) : eventSessionID(event);
@@ -124,9 +148,4 @@ export function createProjectsAttentionSource(input: { attention: ReturnType<typ
     },
     dispose,
   };
-}
-
-export function projectsInProgress<T extends { id: string; parentID?: string; archived?: boolean; updated: number; activity?: number }>(rows: T[], pins: string[], running: string[], unseen: Readonly<Record<string, number>>) {
-  const pinned = new Set(pins), live = new Set(running);
-  return rows.filter(row => !row.parentID && !row.archived && !pinned.has(row.id) && (live.has(row.id) || (unseen[row.id] ?? 0) > 0)).sort((a, b) => (b.activity ?? b.updated) - (a.activity ?? a.updated));
 }

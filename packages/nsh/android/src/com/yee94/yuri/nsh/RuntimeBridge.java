@@ -148,7 +148,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             return snapshot();
         }));
         target.handle("connection.connect", (data, reply) -> async(reply, () -> connect(data)));
-        target.handle("runtime.request", (data, reply) -> async(reply, () -> request(data)));
+        target.handle("runtime.request", (data, reply) -> async(reply, () -> request(data, false)));
+        target.handle("runtime.remoteRequest", (data, reply) -> async(reply, () -> request(data, true)));
         target.handle("runtime.stream", (data, reply) -> async(reply, () -> startStream(data)));
         target.handle("runtime.stop", (data, reply) -> async(reply, () -> stopStream(data)));
         // camera.scan is owned here (QrScanner) but is not part of the runtime surface; it
@@ -1116,7 +1117,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     // ----------------------------------------------------------------- host calls
 
-    private Object request(Object input) throws Exception {
+    private Object request(Object input, boolean remote) throws Exception {
         String path = string(input, "path");
         Map<String, Object> args = RuntimeBridgeJson.object(input);
         if (args == null) throw new RuntimeBridgeFailure("invalid_request", "缺少参数：path");
@@ -1128,7 +1129,31 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             throw new RuntimeBridgeFailure("invalid_http_method", "不支持的请求方式");
         }
         RuntimeHostScope expected = args.get("expectedHost") == null ? null : RuntimeHostScope.parse(args.get("expectedHost"));
-        HostAdmission admission = admit(expected, !"GET".equals(method));
+        HostAdmission admission = admit(expected, remote || !"GET".equals(method));
+        if (remote) {
+            if (!Set.of("path", "method", "body", "expectedHost", "remoteTarget").containsAll(args.keySet())) {
+                throw new RuntimeBridgeFailure("invalid_remote_request");
+            }
+            RemoteTarget target = new RemoteTarget(args.get("remoteTarget"));
+            if (admission.connection.token == null || admission.connection.token.isEmpty()) {
+                throw new RuntimeBridgeFailure("remote_authorization_required");
+            }
+            Request wire = makeRequest(target.route(path, method), admission.connection, method, args.get("body"), false);
+            wire.headers.put("x-yuri-target-instance", target.instanceId);
+            if (target.scopeGeneration != null) wire.headers.put("x-yuri-target-scope-generation", target.scopeGeneration);
+            Request discovery = makeRequest("/api/hosts", admission.connection, "GET", null, false);
+            HostLease.JsonResponse catalog = executeScopedJSON(discovery, admission);
+            if (catalog.status != 200) return jsonReply(catalog);
+            target.confirm(catalog.body);
+            return jsonReply(executeScopedJSON(wire, admission));
+        }
+        RuntimeHostUri.Parts parts = RuntimeHostUri.parse(path);
+        String decoded = parts == null ? null : RuntimeHostUri.percentDecode(parts.path);
+        String endpoint = decoded == null ? "" : decoded.toLowerCase(Locale.ROOT);
+        if (endpoint.startsWith("/api/hosts/") && !("GET".equals(method) && "/api/hosts/projects".equals(endpoint))
+                && !("POST".equals(method) && endpoint.matches("/api/hosts/[^/]+/connect"))) {
+            throw new RuntimeBridgeFailure("remote_target_required");
+        }
         if (isPasskeyManagement(path, method)) {
             Object body = args.get("body");
             if (body != null && !(body instanceof Map)) throw new PasskeyFailure(PasskeyFailure.INVALID);
@@ -1141,11 +1166,85 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             return value;
         }
         Request request = makeRequest(path, admission.connection, method, args.get("body"), false);
-        HostLease.JsonResponse response = executeJSON(request, admission.connection, null);
+        return jsonReply(executeScopedJSON(request, admission));
+    }
+
+    private HostLease.JsonResponse executeScopedJSON(Request request, HostAdmission admission) throws Exception {
+        checkHost(admission.connection, admission.generation, admission.expectedHost);
+        try {
+            return executeJSON(request, admission.connection, null);
+        } finally {
+            checkHost(admission.connection, admission.generation, admission.expectedHost);
+        }
+    }
+
+    private static Map<String, Object> jsonReply(HostLease.JsonResponse response) {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("status", response.status);
         value.put("body", response.body);
         return value;
+    }
+
+    private static final class RemoteTarget {
+        final String hubId;
+        final String hostId;
+        final String instanceId;
+        final String scopeGeneration;
+
+        RemoteTarget(Object input) throws RuntimeBridgeFailure {
+            Map<String, Object> fields = RuntimeBridgeJson.object(input);
+            if (fields == null || !Set.of("hubId", "hostId", "instanceId", "scopeGeneration").containsAll(fields.keySet())
+                    || !(fields.get("hubId") instanceof String) || !(fields.get("hostId") instanceof String)
+                    || !(fields.get("instanceId") instanceof String)
+                    || (fields.containsKey("scopeGeneration") && !(fields.get("scopeGeneration") instanceof String))) {
+                throw new RuntimeBridgeFailure("invalid_remote_target");
+            }
+            hubId = (String) fields.get("hubId");
+            hostId = (String) fields.get("hostId");
+            instanceId = (String) fields.get("instanceId");
+            scopeGeneration = (String) fields.get("scopeGeneration");
+            if (!RuntimeHostText.identifier(hubId) || !hostId.matches("[A-Za-z0-9_.:-]{1,512}")
+                    || ".".equals(hostId) || "..".equals(hostId) || !instanceId.matches("[ -~]{1,512}")
+                    || !instanceId.equals(instanceId.trim()) || (scopeGeneration != null && !scopeGeneration.matches("[!-~]{1,512}"))) {
+                throw new RuntimeBridgeFailure("invalid_remote_target");
+            }
+        }
+
+        void confirm(Object input) throws RuntimeBridgeFailure {
+            Map<String, Object> fields = RuntimeBridgeJson.object(input);
+            if (fields == null || !Boolean.TRUE.equals(fields.get("supported")) || !hubId.equals(fields.get("hubId"))) {
+                throw new RuntimeBridgeFailure("remote_hub_mismatch");
+            }
+            if (fields.get("hosts") instanceof List) {
+                for (Object entry : (List<?>) fields.get("hosts")) {
+                    Map<String, Object> host = RuntimeBridgeJson.object(entry);
+                    if (host == null || !hostId.equals(host.get("id")) || !instanceId.equals(host.get("instanceId"))) continue;
+                    if (Boolean.FALSE.equals(host.get("available")) || !java.util.Objects.equals(scopeGeneration, host.get("scopeGeneration"))) {
+                        throw new RuntimeBridgeFailure("stale_host");
+                    }
+                    return;
+                }
+            }
+            throw new RuntimeBridgeFailure("remote_instance_mismatch");
+        }
+
+        String route(String value, String method) throws RuntimeBridgeFailure {
+            RuntimeHostUri.Parts parts = RuntimeHostUri.parse(value);
+            String path = parts == null ? null : RuntimeHostUri.percentDecode(parts.path);
+            if (path == null || parts.fragment != null || !value.startsWith("/") || value.startsWith("//")
+                    || value.indexOf('\\') >= 0 || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+                throw new RuntimeBridgeFailure("invalid_remote_path");
+            }
+            String endpoint = path.toLowerCase(Locale.ROOT);
+            boolean proxy = value.startsWith("/api/") && !endpoint.matches("/api/(?:hosts|client-auth|auth)(?:/.*)?");
+            boolean control = ("GET".equals(method) && "/summaries".equals(path))
+                || (Set.of("GET", "PUT").contains(method) && "/model-favorites".equals(path))
+                || ("POST".equals(method) && Set.of("/projects", "/subscriptions").contains(path))
+                || (Set.of("PATCH", "DELETE").contains(method) && path.matches("/projects/[^/]+"))
+                || ("DELETE".equals(method) && path.matches("/subscriptions/[^/]+"));
+            if (!proxy && !(control && parts.query == null)) throw new RuntimeBridgeFailure("invalid_remote_path");
+            return "/api/hosts/" + hostId + value;
+        }
     }
 
     private Object startStream(Object input) throws Exception {
@@ -1180,7 +1279,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         Map<String, Object> body = RuntimeBridgeJson.object(input);
         if (body == null) throw RuntimeHostScopeFailure.invalid();
         Object keyValue = body.get("key");
-        if (!"global".equals(keyValue) && !"chat".equals(keyValue)) throw RuntimeHostScopeFailure.invalid();
+        if (!(keyValue instanceof String) || (!"global".equals(keyValue) && !"chat".equals(keyValue)
+                && !isRemoteStreamKey((String) keyValue))) throw RuntimeHostScopeFailure.invalid();
         String key = (String) keyValue;
         Set<String> expectedKeys = new LinkedHashSet<>();
         expectedKeys.add("key");
@@ -1210,10 +1310,12 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     }
 
     private void stream(String path, String key, HostAdmission admission) throws Exception {
-        if (!"global".equals(key) || !"/api/yuri/events".equals(path)) {
+        ConnectionEditorConnection connection = admission.connection;
+        boolean remote = isRemoteStreamKey(key);
+        if (!("global".equals(key) && "/api/yuri/events".equals(path))
+                && !(remote && "/api/global/event".equals(path) && connection.token != null && !connection.token.isEmpty())) {
             throw new RuntimeBridgeFailure("unsupported_stream", "不支持的事件流");
         }
-        ConnectionEditorConnection connection = admission.connection;
         int scope = admission.generation;
         RuntimeHostScope expected = admission.expectedHost;
         checkHost(connection, scope, expected);
@@ -2162,6 +2264,11 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     private static boolean validStreamOwner(String value) {
         return value != null && RuntimeHostText.identifier(value) && !value.isEmpty();
+    }
+
+    private static boolean isRemoteStreamKey(String value) {
+        String prefix = "remote-global:";
+        return value.startsWith(prefix) && validStreamOwner(value.substring(prefix.length()));
     }
 
     private static Map<String, Object> scopeMap(HostLease.Scope scope) {

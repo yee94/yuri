@@ -3,13 +3,18 @@ import { projectsFixtureAuthority } from './projects-fixture-authority.js';
 /** Projects-only native engine fixture; never loaded by the production app. */
 export function createHost(player) {
   const authority = projectsFixtureAuthority('fixture');
+  const executionStartedAt = Date.now() - 440_000;
   let directoryReads = 0;
   let failedArchivePage = false;
   let restoreWrites = 0, restoreReads = 0, archiveHeadReads = 0;
   let settleWrites = 0, unsettleWrites = 0, settledTask = false, failSettleRead = false;
-  let remoteCatalogReads = 0, iconReads = 0;
+  let iconReads = 0;
+  let pinnedSessionIds = [];
+  let returnRefresh, releaseReturnRefresh;
+  let unindexedTasksStarted = false;
   return { call(name, input) {
     if (name === 'connection.list' && input && Object.keys(input).length === 0) return authority.snapshot();
+    if (name === 'runtime.stream' || name === 'runtime.stop') { authority.accept(input); return true; }
     if (name === 'resources.read') {
       authority.accept(input);
       if (input.source?.kind !== 'projectIcon' || input.source.projectID !== 'p' || !input.requestId) throw new Error('Invalid project icon request');
@@ -23,10 +28,17 @@ export function createHost(player) {
     if (name !== 'runtime.request') throw new Error('Unexpected native call');
     authority.accept(input);
     const path = input.path;
+    if (path === '/api/yuri/session-unread') return { status: 404, body: {} };
     if (path === '/api/yuri/sessions/archived-head/archive' && input.method === 'PUT') {
       if (input.body?.archivedAt !== 0 || input.body?.directory !== '/repo') throw new Error('Invalid archive restore request');
       restoreWrites++;
       return { status: 200, body: {} };
+    }
+    if (path === '/api/yuri/session-index/session/projects_session/pin') {
+      if (input.method === 'POST') pinnedSessionIds = ['projects_session'];
+      else if (input.method === 'DELETE') pinnedSessionIds = [];
+      else throw new Error('Unexpected pin method');
+      return { status: 204, body: null };
     }
     if (path === '/api/yuri/session-index/session/fixture_extra_1/settle') {
       if (input.method === 'POST') {
@@ -43,50 +55,58 @@ export function createHost(player) {
     }
     if ((input.method || 'GET') !== 'GET' || input.body !== undefined) throw new Error('Unexpected Projects home fixture write');
     const session = { id: 'projects_session', title: 'Native projects conversation', location: { directory: '/repo' }, time: { updated: Date.now() } };
-    const sessions = [session, ...Array.from({ length: 4 }, (_, index) => ({ ...session, id: `fixture_extra_${index}`, title: `Extra fixture row ${index}`, time: { updated: 4 - index } }))];
+    const sessions = [{ ...session, metadata: { yuri: { sessionStatus: { type: 'busy', changedAt: executionStartedAt } } } }, ...Array.from({ length: 4 }, (_, index) => ({ ...session, id: `fixture_extra_${index}`, title: `Extra fixture row ${index}`, time: { updated: 4 - index } }))];
     const linkedDirectory = '/linked/first';
     const linked = { ...session, id: 'linked-session', title: 'Linked session', location: { directory: linkedDirectory }, time: { updated: 1 },
       metadata: { yuri: { worktree: { projectId: 'p', projectDirectory: '/repo', worktreeRoot: linkedDirectory, path: linkedDirectory, branch: 'native-first-branch', name: 'first' } } } };
     let body;
     if (path === '/fixture/projects-read-count') body = `directory reads:${directoryReads}`;
     else if (path === '/fixture/project-icon-reads') body = `icon reads:${iconReads}`;
-    else if (path === '/api/hosts') {
-      remoteCatalogReads++;
-      if (remoteCatalogReads === 2) return { status: 503, body: { error: 'private_fixture_error' } };
-      if (remoteCatalogReads === 3) return { status: 401, body: { error: 'private_fixture_error' } };
-      if (remoteCatalogReads === 5) return { status: 404, body: {} };
-      const replacement = remoteCatalogReads === 4;
-      body = {
-        supported: true, hubId: replacement ? 'other-hub' : 'fixture-hub',
-        hosts: [
-          { id: 'a', name: 'Machine A', source: 'ssh', state: 'connected', instanceId: 'instance-a' },
-          { id: 'b', name: 'Machine B', source: 'ssh', state: 'offline', available: false, instanceId: 'instance-b' },
-        ],
-        projects: [
-          { id: 'a/repo', hostId: 'a', instanceId: 'instance-a', remoteProjectId: 'same', path: '/same/repo', paths: ['/same/repo', '/another/dir'],
-            label: replacement ? 'Unexpected Hub project' : 'Remote workspace', remoteState: 'ok', ignored: 'private_fixture_marker' },
-          { id: 'b/repo', hostId: 'b', instanceId: 'instance-b', remoteProjectId: 'same', path: '/same/repo', label: 'Offline workspace', remoteState: 'host-unavailable' },
-        ],
-      };
+    else if (path === '/fixture/projects-refresh-on-return') {
+      returnRefresh = new Promise(resolve => { releaseReturnRefresh = resolve; });
+      body = true;
     }
+    else if (path === '/fixture/projects-release-return-refresh') { releaseReturnRefresh?.(); body = true; }
     else if (path === '/fixture/projects-restore-audit') body = `Restore PUT ${restoreWrites}, verify GET ${restoreReads}, archive head GET ${archiveHeadReads}`;
     else if (path === '/fixture/projects-settle-audit') body = `Settle POST ${settleWrites}, unsettle DELETE ${unsettleWrites}, archive PUT ${restoreWrites}`;
     else if (path === '/fixture/projects-task-complete') {
       player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({ type: 'session.execution.succeeded', data: { sessionID: 'projects_session' } }) });
       body = true;
     }
+    else if (path === '/fixture/projects-task-start-without-index') {
+      unindexedTasksStarted = true;
+      for (const [sessionID, created] of [['fixture_extra_0', Date.now() - 320_000], ['fixture_extra_1', undefined]]) {
+        player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({
+          type: 'yuri:session-work', properties: { type: 'session.execution.started', directory: '/repo', created, properties: { sessionID } },
+        }) });
+      }
+      body = true;
+    }
     else if (path === '/api/debug/location') body = [{ directory: '/repo' }];
+    else if (path === '/api/config/settings') body = { projects: [{ id: 'p', label: 'Native projects fixture', path: '/repo' }] };
+    else if (path === '/api/yuri/assistants/snapshot') body = { assistants: [] };
+    else if (path === '/api/yuri/scheduled-tasks') body = { tasks: [] };
+    else if (path.startsWith('/api/shell?')) body = { data: [] };
+    else if (path === '/api/session/projects_session' || path.startsWith('/api/session/fixture_extra_')) body = { ...session, id: path.split('/').at(-1) };
     else if (path === '/api/form?location%5Bdirectory%5D=%2Frepo' || path === '/api/permission/request?location%5Bdirectory%5D=%2Frepo') body = { data: [] };
     else if (path === '/api/yuri/session-index') {
       if (failSettleRead) { failSettleRead = false; return { status: 503, body: { error: 'fixture settle read-back failure' } }; }
-      body = { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo',
+      body = { available: true, pinnedSessionIds, directories: [{ directory: '/repo',
         sessions: sessions.map(row => row.id === 'fixture_extra_3' || (row.id === 'fixture_extra_1' && settledTask)
            ? { ...row, time: { ...row.time, settled: 200 } } : row), hasMore: false },
          { directory: linkedDirectory, sessions: [linked], hasMore: true }] };
+      if (returnRefresh) {
+        const ready = returnRefresh;
+        returnRefresh = undefined;
+        body.directories[0].sessions[0].title = 'Conversation refreshed in background';
+        return ready.then(() => ({ status: 200, body }));
+      }
     }
     else if (path === '/api/session-folders/order') body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
     else if (path.startsWith('/api/yuri/message-queue/worktrees/order')) body = { projectDirectory: '/repo', revision: 2, orderedPaths: ['/repo/second', '/repo/first'] };
-    else if (path === '/api/session/active') body = { data: { projects_session: { type: 'running' } } };
+    else if (path === '/api/session/active') body = { data: { projects_session: { type: 'running' },
+      ...(unindexedTasksStarted ? { fixture_extra_0: { type: 'running' }, fixture_extra_1: { type: 'running' } } : {}),
+    } };
     else if (path.startsWith('/api/git/check?')) body = { isGitRepository: true };
     else if (path === '/api/git/status?directory=%2Frepo&mode=light') body = { current: 'main' };
     else if (path.startsWith('/api/git/worktrees')) body = [{ path: '/repo', branch: 'main', name: 'repo' }, { path: '/repo/first', branch: 'native-first-branch', name: 'first' }, { path: '/repo/second', branch: 'native-second-branch', name: 'second' }];

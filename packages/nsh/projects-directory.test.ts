@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as model from './model';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
+import * as workspacePaths from '../ui/src/lib/workspacePaths';
+import * as remoteProjectTypes from '../ui/src/lib/remote-projects/types';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects-directory.tsx'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -17,15 +19,67 @@ let handle: (path: string, method?: string, body?: unknown) => unknown;
 let request: ReturnType<typeof vi.fn>;
 let app: { projects: ReturnType<typeof signal<model.Project[]>> };
 beforeEach(() => {
-  generation = 1; app = { projects: signal([]) };
+  generation = 1; app = { projects: signal([]), runtimeScope: () => null } as typeof app;
   handle = (path, method, body) => path === '/api/fs/home' ? { home: '/workspace' } : path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [] };
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
   const exports = {}, imports: Record<string, unknown> = {
     nsh: { signal, computed: (work: () => unknown) => work, cleanup: () => {} }, 'nsh/base': {}, './native-select': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
-    '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath }, './runtime': { request }, './state': { app, epoch: () => generation, captureHostRequest: () => request },
+    '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath }, './runtime': { request, bindRemoteRequest: () => request }, '../ui/src/lib/remote-projects/types': remoteProjectTypes, './state': { app, epoch: () => generation, captureHostRequest: () => request },
+    '../ui/src/lib/workspacePaths': workspacePaths,
   };
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console });
   module = exports as typeof module;
+});
+
+describe('current Host workspace creation', () => {
+  it('receives the Host-canonical member order and permits overlap with a single project', async () => {
+    const controller = module.createProjectDirectoryController();
+    controller.clone.set(true); controller.toggleWorkspace();
+    expect(controller.clone()).toBe(false);
+    controller.workspaceName.set('  Shared repo  ');
+    controller.toggleWorkspacePath('/workspace//alias/');
+    controller.toggleWorkspacePath('/workspace/alias');
+    expect(controller.workspacePaths()).toEqual([]);
+    controller.toggleWorkspacePath('/workspace/alias');
+    controller.toggleWorkspacePath('/workspace/second/');
+    const single = { id: 'single', path: '/workspace/repo', label: 'Original' };
+    const project = { id: 'ws_fixture', path: '/workspace/repo', paths: ['/workspace/repo', '/workspace/second'], label: 'Shared repo' };
+    handle = () => ({ project, settings: { projects: [project, single], activeProjectId: project.id } });
+    expect(await controller.addWorkspace()).toEqual({ id: project.id, path: project.path, paths: project.paths, name: project.label });
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/yuri/workspaces', 'POST', {
+      paths: ['/workspace/alias', '/workspace/second'], label: 'Shared repo', activate: true, prepend: true, createWorkspace: true,
+    });
+    expect(app.projects().map(row => row.id)).toEqual([project.id, single.id]);
+  });
+
+  it('requires a workspace name, keeps the draft on failure, and trusts the Host backing directory for a blank workspace', async () => {
+    const controller = module.createProjectDirectoryController(); controller.toggleWorkspace();
+    expect(await controller.addWorkspace()).toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+    expect(controller.error()).toBe('workspace.create.nameRequired');
+    controller.workspaceName.set('Scratch');
+    const project = { id: 'ws_empty', path: '/host/data/workspaces/ws_empty', paths: [], label: 'Scratch' };
+    handle = () => ({ project, settings: { projects: [], activeProjectId: project.id } });
+    expect(await controller.addWorkspace()).toBeUndefined();
+    expect(app.projects()).toEqual([]);
+    expect(controller.workspaceName()).toBe('Scratch');
+    handle = () => ({ project, settings: { projects: [project], activeProjectId: project.id } });
+    expect(await controller.addWorkspace()).toMatchObject({ path: project.path, paths: [] });
+    expect(request).toHaveBeenLastCalledWith('/api/yuri/workspaces', 'POST', { paths: [], label: 'Scratch', activate: true, prepend: true, createWorkspace: true });
+  });
+
+  it('blocks duplicate submission and discards a completed write from a retired Host', async () => {
+    const controller = module.createProjectDirectoryController(); controller.toggleWorkspace(); controller.workspaceName.set('Scratch');
+    const late = deferred(); handle = () => late.promise;
+    const work = controller.addWorkspace();
+    expect(await controller.addWorkspace()).toBeUndefined();
+    expect(request).toHaveBeenCalledOnce();
+    generation++;
+    const project = { id: 'ws_retired', path: '/previous/workspaces/ws_retired', paths: [], label: 'Scratch' };
+    late.resolve({ project, settings: { projects: [project], activeProjectId: project.id } });
+    expect(await work).toBeUndefined();
+    expect(app.projects()).toEqual([]);
+  });
 });
 
 describe('native project directory acquisition (no NSH engine)', () => {
@@ -105,6 +159,13 @@ describe('native project directory acquisition (no NSH engine)', () => {
     handle = () => { throw Object.assign(new Error('missing'), { status: 404 }); };
     const before = request.mock.calls.length; await controller.add('/workspace/vanished', { quick: true });
     expect(request.mock.calls.slice(before).some(([, method]) => method === 'POST')).toBe(false);
+  });
+  it('registers a standalone project even when an explicit workspace has the same primary path', async () => {
+    const controller = module.createProjectDirectoryController(); await controller.initialize();
+    const workspace = { id: 'ws_existing', path: '/workspace/repo', paths: ['/workspace/repo'], label: 'Workspace' };
+    handle = (path, method, body) => path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [workspace] };
+    expect((await controller.add('/workspace/repo'))?.id).toBe(createProjectIdFromPath('/workspace/repo'));
+    expect(app.projects().map(row => row.id)).toEqual([createProjectIdFromPath('/workspace/repo'), workspace.id]);
   });
   it('rejects malformed confirmation without publishing a fictional project', async () => {
     const controller = module.createProjectDirectoryController(); await controller.initialize();

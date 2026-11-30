@@ -3564,6 +3564,7 @@ export const dict: Record<I18nKey, string> = {
   'settings.notifications.native.saveUnconfirmed': 'Nie udało się potwierdzić zapisu. Odśwież dane Hosta przed ponownym zapisem. Szkic został zachowany.',
   'settings.notifications.native.syncPending': 'Synchronizacja powiadomień jest niekompletna. Ponów odczyt i aktualizację urządzenia bez ponownego zapisywania.',
   'settings.nsh.about.clientUnsupported': 'NSH nie ma skonfigurowanego podpisanego wydania ani zaufanego kanału aktualizacji. Aktualizacje klienta, Beta i przywracanie wersji są niedostępne.',
+  'settings.nsh.about.clientUpdateReady': 'Pobrano aktualizację. Zamknij i ponownie otwórz Yuri, aby ją zastosować.',
   'settings.nsh.about.snapshotOnly': 'Eksportuje tylko wersje i stan funkcji. Rejestrowanie zdarzeń rozmowy nie jest podłączone. Nie zawiera wiadomości, ścieżek, tożsamości połączeń ani danych uwierzytelniających.',
   'settings.nsh.about.versionFailed': 'Nie udało się odświeżyć informacji. Zachowano ostatnią potwierdzoną wartość. Spróbuj ponownie.',
   'settings.nsh.about.hostReadOnly': 'Stan aktualizacji Hosta jest tylko do odczytu. Instalacja i ponowne uruchamianie nie są podłączone w NSH.',

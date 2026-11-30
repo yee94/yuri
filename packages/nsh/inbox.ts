@@ -1,4 +1,5 @@
 import { list, record, text, type Attachment, type Row } from './model';
+import { restoreAttachmentCitations } from './composer-attachments';
 
 /** Editing is a durable draft transfer + DELETE, never a fictional PATCH text. */
 export function inboxDraft(item: Row): { text: string; files: Attachment[] } {
@@ -12,5 +13,5 @@ export function inboxDraft(item: Row): { text: string; files: Attachment[] } {
     if (!uri || /^data:/i.test(uri)) throw new Error('此附件缺少可恢复的文件引用，不能安全编辑队列');
     return { uri, name: text(file.name), mime: text(file.mime) || 'application/octet-stream' };
   });
-  return { text: payload.text, files };
+  return { text: restoreAttachmentCitations(payload.text, files), files };
 }

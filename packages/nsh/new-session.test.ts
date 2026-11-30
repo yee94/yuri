@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildWorkspacePromptContext } from '../ui/src/lib/workspacePaths';
+import { stripSystemReminders } from '../ui/src/lib/systemReminder';
 import type { NativeNewSessionHandoff } from './new-session';
 import type { Row } from './model';
 
@@ -36,7 +38,7 @@ beforeEach(async () => {
   harness.get.mockReset().mockImplementation(async (key: string) => harness.storage.get(key) ?? null);
   harness.set.mockReset().mockImplementation(async (key: string, value: string) => { harness.storage.set(key, value); });
   handle = (path, method, body) => {
-    if (path === '/api/session' && method === 'POST') return { data: { ...authority } };
+    if (path === '/api/session' && method === 'POST') { authority.metadata = body.metadata; return { data: { ...authority } }; }
     if (path.includes('/model?') && method === 'POST') { authority.model = body.model; return null; }
     if (path.includes('/agent?') && method === 'POST') { authority.agent = body.agent; return null; }
     if (path.includes('/prompt?')) { const item = { id: body.id, sessionID: 'created', type: 'user', payload: { text: body.text } }; inbox.push(item); return item; }
@@ -138,9 +140,47 @@ describe('native new-session durable draft and handoff', () => {
   it('an explicit worktree directory wins over project.path and attachment-only drafts can send', async () => {
     const draft = await open({ project, directory: '/repo/worktree', active: () => true }); await draft.ready; draft.setAttachments([file]);
     const token = (await draft.submit())!; expect(token.target.directory).toBe('/repo/worktree');
-    expect(creates()[0]?.body).toEqual({ location: { directory: '/repo/worktree' } });
+    expect(creates()[0]?.body).toEqual({ location: { directory: '/repo/worktree' }, metadata: { yuri: { workspaceId: 'project' } } });
     const chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session'); expect(await sendNewSessionHandoff(chat, token)).toBe(true);
     expect(prompts()[0]?.path).toContain('directory=%2Frepo%2Fworktree'); expect(prompts()[0]?.body.files).toEqual([{ uri: file.uri, name: file.name }]);
+  });
+  it('a workspace defaults to its primary member and keeps its first prompt context across staging recovery', async () => {
+    const workspace = { id: 'ws_team', name: 'Team', path: '/stale-primary', paths: ['/main/', '/secondary'] };
+    const source = await open({ project: workspace, active: () => true }); await source.ready;
+    expect(source.directory).toBe('/main'); source.setDraftText('Review ');
+    source.insertReference({ kind: 'file', value: 'src/a.ts', label: 'src/a.ts', scope: source.durable.scope });
+    const persist = harness.set.getMockImplementation()!;
+    harness.set.mockImplementation(async (key, raw) => {
+      if (key.startsWith('nsh:new-session:') && JSON.parse(raw).phase === 'installed') throw new Error('disk');
+      return persist(key, raw);
+    });
+    await expect(source.submit()).rejects.toThrow('disk');
+    const stableID = source.inputID(); await source.close(); harness.set.mockImplementation(persist);
+    const recovered = await open({ project: { ...workspace, name: 'Renamed', paths: ['/main', '/replacement'] }, active: () => true }); await recovered.ready;
+    const token = (await recovered.submit())!, chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session');
+    expect(token.inputID).toBe(stableID); expect(creates()).toHaveLength(1);
+    expect(creates()[0].body).toEqual({ location: { directory: '/main' }, metadata: { yuri: { workspaceId: 'ws_team' } } });
+    expect(chat.draft()).toBe('Review @src/a.ts ');
+    expect(await sendNewSessionHandoff(chat, token)).toBe(true);
+    const context = buildWorkspacePromptContext({ ...workspace, label: workspace.name }, '/main');
+    expect(prompts()[0].body).toMatchObject({ id: stableID, text: expect.stringContaining(context!), files: [{ uri: 'file:///main/src/a.ts', name: 'a.ts' }] });
+    expect(stripSystemReminders(String(prompts()[0].body.text))).toBe('Review @src/a.ts');
+    expect(await sendNewSessionHandoff(chat, token)).toBe(true); expect(prompts()).toHaveLength(1);
+    await recovered.complete(token);
+    chat.setDraftText('Follow-up'); expect(await chat.send()).toBe(true);
+    expect(prompts()[1].body.text).toBe('Follow-up');
+  });
+  it('declared workspaces with the same directory have isolated draft journals and retain worktree metadata', async () => {
+    const workspace = { id: 'ws_team', name: 'Team', path: '/main', paths: ['/main', '/secondary'] };
+    const other = await open({ project: { ...workspace, id: 'ws_other' }, directory: '/secondary', active: () => true }); await other.ready;
+    other.setDraftText('Other workspace'); await other.durable.flush();
+    const metadata = { feature: true, yuri: { worktree: { path: '/secondary', projectDirectory: '/main' }, preference: 'keep' } };
+    const draft = await open({ project: workspace, directory: '/secondary', sessionMetadata: metadata, active: () => true }); await draft.ready;
+    expect(draft.durable.draft()).toBe(''); draft.setDraftText('Check secondary');
+    const token = (await draft.submit())!;
+    expect(token.target.directory).toBe('/secondary'); expect(token.workspaceContext).toContain('Shell commands start in /secondary');
+    expect(creates()[0].body).toEqual({ location: { directory: '/secondary' }, metadata: { ...metadata, yuri: { ...metadata.yuri, workspaceId: 'ws_team' } } });
+    expect(other.durable.draft()).toBe('Other workspace');
   });
   it('invalid attachment bodies fail persistence before any session creation', async () => {
     const draft = await open(); await draft.ready; draft.setAttachments([{ ...file, uri: 'data:text/plain;base64,YQ==' }]);
@@ -152,7 +192,7 @@ describe('native new-session durable draft and handoff', () => {
     draft.insertReference({ kind: 'agent', value: 'explore', label: 'explore' }); draft.insertReference({ kind: 'skill', value: 'review', label: 'Review' }); draft.durable.attachments.set([file]);
     await draft.select({ agent: 'build', model: { providerID: 'p', id: 'm', variant: 'high' } });
     const first = draft.submit(); expect(draft.submit()).toBe(first); const token = (await first)!;
-    expect(creates()).toHaveLength(1); expect(creates()[0]?.body).toEqual({ location: { directory: '/repo' } }); expect(prompts()).toEqual([]);
+    expect(creates()).toHaveLength(1); expect(creates()[0]?.body).toEqual({ location: { directory: '/repo' }, metadata: { yuri: { workspaceId: 'project' } } }); expect(prompts()).toEqual([]);
     const chat = await mountChat(token);
     expect(chat.pendingSend()?.id).toBe(token.inputID); expect(chat.references()).toHaveLength(3); expect(chat.attachments()).toEqual([file]);
     expect(chat.referenceDocument().scope).toEqual(chat.referenceScope); expect(chat.pendingSend()?.references?.scope).toEqual(chat.referenceScope);
@@ -200,10 +240,14 @@ describe('native new-session durable draft and handoff', () => {
   });
   it('explicit recovery binds only an authoritative empty idle session in the same directory', async () => {
     const draft = await open(); await draft.ready; draft.setDraftText('text'); const original = handle;
-    handle = (path, method, body) => { if (path === '/api/session') throw new Error('lost'); return original(path, method, body); };
+    handle = (path, method, body) => { if (path === '/api/session') { original(path, method, body); throw new Error('lost'); } return original(path, method, body); };
     await expect(draft.submit()).rejects.toThrow('lost'); const inputID = draft.inputID();
     handle = original; authority.location = { directory: '/wrong' };
     await expect(draft.recoverCreatedSession('created')).rejects.toThrow('directory-mismatch'); expect(draft.creationUnknown()).toBe(true);
+    const workspaceMetadata = authority.metadata;
+    authority.location = { directory: '/repo' }; authority.metadata = { yuri: { workspaceId: 'other' } };
+    await expect(draft.recoverCreatedSession('created')).rejects.toThrow('directory-mismatch'); expect(draft.creationUnknown()).toBe(true);
+    authority.metadata = workspaceMetadata;
     authority.location = { directory: '/repo' }; inbox.push({ id: 'other', sessionID: 'created' });
     await expect(draft.recoverCreatedSession('created')).rejects.toThrow('not-empty'); expect(draft.inputID()).toBe(inputID);
     inbox = []; await draft.recoverCreatedSession('created'); expect(draft.phase()).toBe('created');

@@ -10,10 +10,13 @@ import { createSettingsHeader, SettingsConfirmButton, SettingsPageActions, Setti
 import { readSettingsCollection, settingsObject, settingsRows } from './settings-protocol';
 import { settingsProjectColors, settingsProjectIcons, settingsProjectPatch } from './settings-projects-core';
 import { createProjectSettingsEditor, emptyProjectSettings, projectSettingsActionIcons, projectSettingsActionsValid, projectSettingsErrorKey, projectSettingsIdentityMatches, projectSettingsSetupEditable, type ProjectSettingsAction, type ProjectSettingsSection } from './project-settings';
+import { ProjectWorkspaceFields } from './settings-projects-workspace';
+import { listWorkspaceDirectory, patchProjectWorkspace, projectWorkspacePaths, readProjectWorkspace, sameWorkspacePaths } from './settings-projects-workspace-core';
 
 const projectSettingsRevision = signal(0);
 
 type ProjectsProps = SettingsCallbacks & SettingsRoute & { directory?: string };
+type WorkspaceDraft = { baseline: string[]; paths: string[]; verifying: boolean };
 export type ProjectSettingsNavigation = { blocked: boolean; back: () => void };
 
 /** The route owner must use this page rather than wrapping the content in another NavPage. */
@@ -32,6 +35,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   const auxiliary = signal(emptyProjectSettings()), confirming = signal(false), expanded = signal<Record<string, boolean>>({});
   const iconPicker = signal<string | null>(null);
   const identityReadback = signal(false), git = signal<boolean | null>(null), gitError = signal('');
+  const workspace = signal<WorkspaceDraft | null>(null);
   let editor: ReturnType<typeof createProjectSettingsEditor> | undefined;
   let expectedIdentity: Row | null = null;
   const editing = !!props.entity;
@@ -41,27 +45,38 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   const auxiliaryDisabled = (section: ProjectSettingsSection) => busy() || !auxiliary().ready[section] || !!auxiliary().pending;
   const setupInputDisabled = () => confirming() || !projectSettingsSetupEditable(auxiliary());
   const dirty = () => { auxiliary(); return Object.keys(changes()).length > 0 || !!editor?.dirty('actions') || !!editor?.dirty('setup') || !!auxiliary().pending || identityReadback(); };
+  const workspaceDirty = () => { const value = workspace(); return !!value && (value.verifying || !sameWorkspacePaths(value.baseline, value.paths)); };
   function update(key: string, next: unknown) {
     if (disabled()) return;
     draft.set({ ...draft(), [key]: next }); changes.set({ ...changes(), [key]: next });
   }
   async function loadModels(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
+    const directory = value('path');
+    const current = () => operation.current() && directory === value('path');
     modelError.set('');
     try {
-      const providers = await readSettingsCollection(operation.request, 'providers', value('path'));
-      if (!operation.current()) return;
+      const providers = await readSettingsCollection(operation.request, 'providers', directory);
+      if (!current()) return;
       models.set(providers.flatMap(provider => Object.entries(record(provider.models)).map(([id, model]) => ({ value: `${text(provider.id)}/${id}`, title: `${text(provider.name) || text(provider.id)} / ${text(record(model).name) || id}` }))));
-    } catch { if (operation.current()) modelError.set(t('common.unavailable')); }
+    } catch { if (current()) modelError.set(t('common.unavailable')); }
   }
   async function loadRepository(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
+    const directory = value('path');
+    const current = () => operation.current() && directory === value('path');
     gitError.set('');
     try {
-      const result = settingsObject(await operation.request(`/api/git/check?directory=${encodeURIComponent(value('path'))}`));
+      const result = settingsObject(await operation.request(`/api/git/check?directory=${encodeURIComponent(directory)}`));
       if (typeof result.isGitRepository !== 'boolean') throw new Error(t('common.unavailable'));
-      if (operation.current()) git.set(result.isGitRepository);
-    } catch (error) { if (operation.current()) gitError.set(error instanceof Error ? error.message : t('common.unavailable')); }
+      if (current()) git.set(result.isGitRepository);
+    } catch (error) { if (current()) gitError.set(error instanceof Error ? error.message : t('common.unavailable')); }
+  }
+  function loadProjectResources(selected: Row, operation: SettingsOperation) {
+    editor?.replaceLane(null);
+    auxiliary.set(emptyProjectSettings()); expanded.set({}); git.set(null); models.set([]);
+    editor = createProjectSettingsEditor(operation.request, operation.current, { id: text(selected.id), path: text(selected.path) }, next => auxiliary.set(next));
+    void editor.load(); void loadModels(operation); void loadRepository(operation);
   }
   async function load(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
@@ -74,10 +89,7 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
         const selected = rows.find(project => project.id === props.entity);
         if (!selected) throw new Error(t('common.unavailable'));
         if (!state.ready()) draft.set(selected);
-        if (!editor) {
-          editor = createProjectSettingsEditor(operation.request, operation.current, { id: text(selected.id), path: text(selected.path) }, next => auxiliary.set(next));
-          void editor.load(); void loadModels(operation); void loadRepository(operation);
-        }
+        if (!editor) loadProjectResources(selected, operation);
       }
       state.ready.set(true);
     }, operation);
@@ -97,17 +109,19 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   async function back(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
     if (busy()) return;
-    if (!dirty()) { props.onBack(); return; }
+    const inWorkspace = !!workspace();
+    const leave = inWorkspace ? closeWorkspace : props.onBack;
+    if (!(inWorkspace ? workspaceDirty() : dirty())) { leave(); return; }
     confirming.set(true);
     try {
       const answer = await AlertDialog.show({ title: t('filesView.unsaved.title'), description: t('sessions.scheduledTasks.workspace.confirm.discardChanges'), actions: [
         { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
         { id: 'discard', label: t('filesView.unsaved.discard'), role: 'destructive' },
       ] });
-      if (operation.current() && answer.action === 'discard') props.onBack();
+      if (operation.current() && answer.action === 'discard') leave();
     } finally { if (operation.current()) confirming.set(false); }
   }
-  effect(() => { props.onNavigation?.({ blocked: busy() || dirty(), back: () => { void back(); } }); });
+  effect(() => { props.onNavigation?.({ blocked: busy() || dirty() || !!workspace(), back: () => { void back(); } }); });
   for (const section of ['actions', 'setup'] as const) effect(() => {
     const operation = state.operation();
     const snapshot = auxiliary();
@@ -143,6 +157,88 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
       if (!operation.current()) return;
       identityReadback.set(true);
       await readIdentity(operation);
+    }, operation);
+  }
+  async function openWorkspace() {
+    if (!state.current() || disabled() || dirty() || !projectWorkspacePaths(draft())) return;
+    const projectID = text(draft().id);
+    await state.perform(async lane => {
+      const project = await readProjectWorkspace(lane, projectID).catch(() => null);
+      if (!lane.current()) return;
+      const paths = project && projectWorkspacePaths(project);
+      if (!paths) throw new Error(t('common.unavailable'));
+      workspace.set({ baseline: paths, paths, verifying: false });
+    });
+  }
+  function closeWorkspace() {
+    workspace.set(null);
+    state.error.set(''); state.notice.set('');
+  }
+  const canEditWorkspace = () => state.current() && !busy() && workspace()?.verifying === false;
+  function changeWorkspacePaths(change: (paths: string[]) => string[]) {
+    const current = workspace();
+    if (!current || !canEditWorkspace()) return;
+    state.error.set('');
+    workspace.set({ ...current, paths: change(current.paths) });
+  }
+  async function workspaceDirectory(input?: string, add = false) {
+    const draft = workspace(), operation = state.operation();
+    if (!draft || !canEditWorkspace() || !operation?.current()) return;
+    let listing: Awaited<ReturnType<typeof listWorkspaceDirectory>> | undefined;
+    await state.perform(async lane => {
+      let result: Awaited<ReturnType<typeof listWorkspaceDirectory>>;
+      try { result = await listWorkspaceDirectory(lane, input); }
+      catch { if (lane.current()) throw new Error(t('directoryExplorerDialog.toast.unableToAccessDirectory')); return; }
+      if (!lane.current() || workspace() !== draft) return;
+      if (add && !draft.paths.includes(result.path)) workspace.set({ ...draft, paths: [...draft.paths, result.path] });
+      listing = result;
+    }, operation);
+    return listing;
+  }
+  async function saveWorkspace() {
+    const form = workspace(), projectID = text(draft().id), operation = state.operation();
+    if (busy() || !form || !workspaceDirty() || !projectID || !operation?.current()) return;
+    await state.perform(async lane => {
+      const failure = () => new Error(t('workspace.paths.toast.updateFailed'));
+      const read = () => readProjectWorkspace(lane, projectID);
+      const commit = (selected: Row) => {
+        const [project] = projectsFrom({ projects: [selected] });
+        if (!project) throw failure();
+        const primaryChanged = selected.path !== draft().path;
+        draft.set(selected);
+        const visible = app.projects();
+        app.projects.set(visible.some(row => row.id === projectID) ? visible.map(row => row.id === projectID ? project : row) : [...visible, project]);
+        projectSettingsRevision.set(projectSettingsRevision() + 1);
+        closeWorkspace();
+        state.notice.set(t('filesView.editor.saved'));
+        if (primaryChanged) loadProjectResources(selected, lane);
+      };
+      if (!form.verifying) {
+        const current = await read().catch(() => null);
+        if (!lane.current()) return;
+        if (!current || !sameWorkspacePaths(projectWorkspacePaths(current), form.baseline)) throw failure();
+        workspace.set({ ...form, verifying: true });
+        let selected: Row | undefined;
+        try { selected = await patchProjectWorkspace(lane, projectID, form.paths); }
+        catch (error) {
+          if (!lane.current()) return;
+          const status = record(error).status;
+          if (status === 400 || status === 401 || status === 403 || status === 404 || status === 405 || status === 422) {
+            workspace.set(form);
+            throw failure();
+          }
+        }
+        if (!lane.current()) return;
+        if (selected) { commit(selected); return; }
+      }
+      const selected = await read().catch(() => null);
+      if (!lane.current()) return;
+      if (!selected) throw failure();
+      if (!sameWorkspacePaths(projectWorkspacePaths(selected), form.paths)) {
+        workspace.set({ ...form, verifying: false });
+        throw failure();
+      }
+      commit(selected);
     }, operation);
   }
   function actionUpdate(id: string, patch: Partial<ProjectSettingsAction>) {
@@ -182,13 +278,16 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
   const showSectionFeedback = (section: ProjectSettingsSection) => !!auxiliary().errors[section] || auxiliary().saved === section;
   const none = () => ({ value: '', title: t('settings.projects.page.field.none') });
   const modelOptions = () => [none(), ...models(), ...(value('defaultModel') && !models().some(item => item.value === value('defaultModel')) ? [{ value: value('defaultModel'), title: value('defaultModel') }] : [])];
-  return <View class="flex-1"><Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!dirty()) void load(); })}>
+  const saveLabel = () => workspace()
+    ? t(workspace()?.verifying ? 'settings.voice.volcengine.retry' : 'projectEditDialog.actions.save')
+    : t(committed() ? 'gitView.common.done' : identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save');
+  const canSave = () => state.current() && !busy() && (workspace() ? workspaceDirty() : committed() || Object.keys(changes()).length > 0 || identityReadback());
+  return <View class="flex-1"><Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (!workspace() && !dirty()) void load(); })}>
     <If when={editing && state.ready()}>
       <SettingsPageActions register={props.registerHeader}>
-        <SettingsConfirmButton inNavigationBar={props.inNavigationBar} testID={committed() ? 'settings-project-done' : 'settings-project-save'}
-          label={t(committed() ? 'gitView.common.done' : identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}
-          disabled={busy() || !committed() && !Object.keys(changes()).length && !identityReadback()}
-          onPress={() => { if (committed()) void back(); else void save(); }} />
+        <SettingsConfirmButton inNavigationBar={props.inNavigationBar} testID={workspace() ? 'settings-workspace-save' : committed() ? 'settings-project-done' : 'settings-project-save'}
+          label={saveLabel()} disabled={!canSave()}
+          onPress={() => { if (workspace()) void saveWorkspace(); else if (committed()) void back(); else void save(); }} />
       </SettingsPageActions>
     </If>
     <If when={!!state.error() || !!state.notice()}><SettingsFeedback state={state} /></If>
@@ -201,13 +300,23 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
         <If when={state.ready() && !projects().length}><SettingsRow label={t('settings.projects.page.empty.noProjects')} /></If>
       </SettingsGroup>
     </If>
-    <If when={editing && state.ready()}>
+    <If when={!!workspace()}>
+      <ProjectWorkspaceFields paths={workspace()?.paths ?? []} disabled={!canEditWorkspace()} onDirectory={workspaceDirectory}
+        onRemove={path => changeWorkspacePaths(paths => paths.filter(value => value !== path))}
+        onPrimary={path => changeWorkspacePaths(paths => paths.includes(path) ? [path, ...paths.filter(value => value !== path)] : paths)} />
+    </If>
+    <If when={editing && state.ready() && !workspace()}>
       <SettingsGroup>
         <SettingsRow label={t('settings.projects.page.field.projectName')} description={value('path')}>
           <SettingsTextInput testID="settings-project-label" accessibilityLabel={t('settings.projects.page.field.projectName')}
             placeholder={t('settings.projects.page.field.projectNamePlaceholder')} autoCapitalize="none" autoCorrect={false}
             value={value('label')} disabled={disabled()} onChange={next => update('label', next)} />
         </SettingsRow>
+        <If when={projectWorkspacePaths(draft()) !== null}>
+          <SettingsRow testID="settings-workspace-edit-row" label={t('workspace.paths.sectionTitle')}
+            description={t('workspace.paths.count', { count: projectWorkspacePaths(draft())?.length ?? 0 })}
+            separated labelDisabled={disabled() || dirty()} onLabelPress={() => { void openWorkspace(); }} />
+        </If>
         <SettingsRow label={t('settings.yuri.defaults.field.defaultModel')} separated>
           <SettingsSelect label={t('settings.yuri.defaults.field.defaultModel')} value={value('defaultModel')} items={modelOptions()}
             disabled={disabled()} searchable onChange={next => update('defaultModel', next || null)} />
@@ -277,5 +386,5 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
         <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'bg-accent' : 'bg-secondary')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
       </Sheet>
     </If>
-  </Scroll><If when={state.busy() && (!editing || !state.ready())}><SettingsSheetLoading /></If></View>;
+  </Scroll><If when={state.busy() && (!editing || !state.ready() || !!workspace())}><SettingsSheetLoading /></If></View>;
 }

@@ -3547,6 +3547,7 @@ export const dict: Record<I18nKey, string> = {
   'settings.notifications.native.saveUnconfirmed': '저장 결과를 확인하지 못했습니다. 다시 저장하기 전에 새로고침으로 Host를 확인하세요. 초안은 보존됩니다.',
   'settings.notifications.native.syncPending': '알림 설정 동기화가 완료되지 않았습니다. 다시 저장하지 않고 읽기와 기기 업데이트를 재시도하세요.',
   'settings.nsh.about.clientUnsupported': 'NSH에 서명된 릴리스 또는 신뢰할 수 있는 업데이트 채널이 설정되지 않았습니다. 클라이언트 업데이트, Beta 및 롤백을 사용할 수 없습니다.',
+  'settings.nsh.about.clientUpdateReady': '업데이트를 다운로드했습니다. Yuri를 종료한 후 다시 열어 적용하세요.',
   'settings.nsh.about.snapshotOnly': '버전과 기능 상태만 내보냅니다. 대화 이벤트 기록은 아직 연결되지 않았습니다. 메시지, 경로, 연결 식별 정보 또는 자격 증명은 포함되지 않습니다.',
   'settings.nsh.about.versionFailed': '정보를 새로 고치지 못했습니다. 마지막으로 확인된 값을 유지합니다. 다시 시도하세요.',
   'settings.nsh.about.hostReadOnly': 'Host 업데이트 상태는 읽기 전용입니다. NSH에서 설치 및 재시작 작업은 아직 연결되지 않았습니다.',
