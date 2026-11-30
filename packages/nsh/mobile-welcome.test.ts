@@ -394,7 +394,8 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     const isBusy = makeSignal(false);
     const error = makeSignal<string | null>(null);
     const pendingConnection = makeSignal<{ id: string; label: string; reason: 'pairing' | 'password' } | null>(null);
-    const onConnectSaved = vi.fn(async () => {});
+    let finishConnection!: (message?: string) => void;
+    const onConnectSaved = vi.fn(() => new Promise<string | undefined>(resolve => { finishConnection = resolve; }));
     const onCancelPending = vi.fn(() => pendingConnection.set(null));
     const onRenameConnection = vi.fn(async () => true);
     const onRemoveConnection = vi.fn(async () => true);
@@ -427,10 +428,14 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     expect(collectText(findByTestId(tree, 'welcome-history-row-z'))).not.toContain('mobile.connect.connecting');
 
     isBusy.set(false);
-    error.set('offline');
+    finishConnection('offline');
+    await vi.waitFor(() => expect(controller.connectionErrors().get('a')).toBe('offline'));
     tree = render();
-    expect(findByTestId(tree, 'welcome-history-retry-a')).toBeDefined();
-    expect(findByTestId(tree, 'welcome-history-retry-z')).toBeUndefined();
+    const errorButton = findByTestId(tree, 'welcome-history-error-a');
+    expect(errorButton).toBeDefined();
+    expect(walk(errorButton?.children ?? [], node => node.props.name === 'error-warning-fill')).toHaveLength(1);
+    expect(findByTestId(tree, 'welcome-history-error-z')).toBeUndefined();
+    expect(collectText(findByTestId(tree, 'welcome-history'))).not.toContain('offline');
 
     // Open actions menu on row a and pick Rename
     (findByTestId(tree, 'welcome-history-actions-a')?.props.onPress as () => void)();

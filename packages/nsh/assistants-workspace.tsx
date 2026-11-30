@@ -74,13 +74,10 @@ export function AssistantConversationHeader(props: { bot: Row; active: boolean; 
   const side = () => Math.max(safeArea().left, safeArea().right) + layout.edge + layout.button + assistantIdentityGap;
   const scrimColor = () => String(token('background')).slice(0, 7);
   const scrimHeight = () => safeArea().top + assistantNavigationInset + 160;
-  const identityScrimStop = () => 100 * (assistantTranscriptTopInset(safeArea().top) - 12) / scrimHeight();
   return <View testID="assistant-conversation-header" class="absolute top-0 left-0 right-0" style={{ zIndex: 2, paddingTop: top(), paddingHorizontal: side(), pointerEvents: 'box-none' }}>
     <View class="absolute top-0 left-0 right-0" accessible={false} accessibilityElementsHidden style={{ height: scrimHeight(), pointerEvents: 'none', ...(platform.os === 'android'
       ? { backgroundImage: `linear-gradient(to bottom, ${scrimColor()}f2, ${scrimColor()}cc 35%, ${scrimColor()}73 65%, ${scrimColor()}00)` }
-      : { backgroundColor: String(token('background')), maskImage: platform.os === 'ios'
-        ? `linear-gradient(to bottom, black ${identityScrimStop()}%, transparent 100%)`
-        : 'linear-gradient(to bottom, #000000f2, #000000cc 35%, #00000073 65%, #00000000)' }) }} />
+      : { backgroundColor: String(token('background')), maskImage: 'linear-gradient(to bottom, #000000f2, #000000cc 35%, #00000073 65%, #00000000)' }) }} />
     <If when={platform.os !== 'ios' && platform.os !== 'android'}><View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
       <ChatHeaderBack onPress={props.onBack} />
     </View></If>

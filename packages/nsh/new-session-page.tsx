@@ -81,7 +81,9 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
       await previous.disposePage();
       if (!alive || !operation.current()) return;
       open(project, directory);
-    } catch { if (alive) error.set(newSessionText('storageFailed')); }
+    } catch (failure) {
+      reportOwnedError(failure, { scope: operation.scope, current: () => current() && operation.current() });
+    }
     finally { if (alive) switching.set(false); }
   }
   effect(() => {
@@ -236,7 +238,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5"><Button testID="new-session-project" class="h-[26px] px-1.5 flex-row items-center gap-1.5 rounded-lg active:bg-accent disabled:opacity-40" style={{ maxWidth: '46%' }} hitSlop={8} disabled={!selectionEnabled()} accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => { Keyboard.dismiss(); panel.set('project'); }}><View style={{ opacity: 0.8 }}><Icon name="folder" size={14} /></View><Text class="text-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, flexShrink: 1, numberOfLines: 1 }}>{owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}</Text></Button></View>
         <View testID="new-session-composer-glass" ref={node => anchor.set(node)} class="px-3 pt-1 pb-1" style={{ ...nativeComposerSurface, ...glassEdge(), ...nativeDensity().chat.composerSurface }}>
-          <View class="flex-row flex-wrap gap-2"><Each of={owner.durable.attachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={{ kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory }} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.setAttachments(owner.durable.attachments().filter(file => file !== attachment()))} />}</Each></View>
+          <View class="flex-row flex-wrap gap-2"><Each of={owner.durable.attachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={{ kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory }} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>
           <NativeInputMetadata ownerID="new-session-composer-glass" inputID="new-session-composer" label={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} active={current() && !panel()} />
           <NativeComposerSpellcheck ownerID="new-session-composer-glass" inputID="new-session-composer" />
           <NativeComposerInlineChips ownerID="new-session-composer-glass" inputID="new-session-composer" textLength={owner.durable.draft().length} references={owner.durable.references()} active={current()} />

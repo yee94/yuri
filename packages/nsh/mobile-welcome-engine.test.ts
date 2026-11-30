@@ -25,7 +25,7 @@ const props = {
   connections: () => saved() ? [{ id: 'fixture', label: 'Saved', url: 'https://fixture.invalid', lastUsedAt: 100 }] : [],
   isBusy: busy, error, setError: (value: string | null) => error.set(value), pendingConnection: () => null,
   onCancelPending() {}, onScanQr: noop, onRedeemPairing: noop,
-  onConnectSaved: async () => { count.set(count() + 1); busy.set(true); await new Promise(resolve => setTimeout(resolve, 1000)); busy.set(false); },
+  onConnectSaved: async () => { count.set(count() + 1); busy.set(true); await new Promise(resolve => setTimeout(resolve, 1000)); busy.set(false); return 'Test server is unreachable'; },
   onSubmitPassword: noop, onRenameConnection: async () => true, onRemoveConnection: async () => true,
 };
 host.on('fixture.control', value => {
@@ -64,6 +64,26 @@ for (const colorScheme of ['dark', 'light']) test('no-camera first screen and sh
   expect([input.x, input.width, input.height, submit.y - input.y - input.height, submit.height]).toEqual([25, 300, 42, 14, 48]);
   expect([history.x, history.width, history.height, history.y - submit.y - submit.height]).toEqual([25, 352, 52, 24]);
   expect(app.layout('id:welcome-pairing-help')!.height).toBeGreaterThanOrEqual(25);
+});
+test('saved connection errors open on tap without retrying, and appear in history', async () => {
+  const app = await setup();
+  await app.host.send('fixture.control', 'load');
+  await app.press('id:welcome-continue');
+  const marker = 'id:welcome-saved-device-error';
+  const message = 'text:Test server is unreachable';
+  await app.waitFor(marker);
+  expect(app.shows(message)).toBe(false);
+  await app.press(marker);
+  await app.waitFor(message);
+  await app.back();
+  expect(app.shows(message)).toBe(false);
+  await app.press('id:welcome-saved-device');
+  await app.waitFor('id:welcome-history-error-fixture');
+  await app.press('id:welcome-history-error-fixture');
+  await app.waitFor(message);
+  await app.back();
+  expect(app.shows('id:welcome-history-error-fixture')).toBe(true);
+  expect(app.shows('text:State open calls 1')).toBe(true);
 });
 test('options owns backdrop, resize, body dismiss, and busy guards', async () => {
   const app = await setup();

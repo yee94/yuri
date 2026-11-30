@@ -109,21 +109,35 @@ it('renders the Bot header and conversation using production components', async 
         'test("Session send flight and live status", async () => {',
         `const app = await open(${entry});`,
         'await app.press("id:workspace-open-session-flight");',
+        ...(process.env.NSH_ASSISTANT_WORKSPACE_LONG_HISTORY ? ['await app.press("id:session-flight-long");'] : []),
         'const prior = app.layout("id:body-part-prior-user:text:0");',
         'await app.press("id:session-flight-send");',
         'expect(app.value("id:session-flight-composer")).toBe("");',
         'await app.waitFor("id:session-flight-started");',
+        'const flightFrame = app.layout("id:send-flight-text-frame");',
         'await app.waitFor("id:session-send-flight", { state: "gone" });',
         'expect(Number(app.texts().find(text => text.startsWith("Send layout samples ")).split(" ").at(-1))).toBe(1);',
         'expect(app.layout("id:body-part-prior-user:text:0").y).toBeLessThan(prior.y);',
         'await app.waitFor("text:正在发送消息");',
         'await app.waitFor("id:body-part-flight-user:text:0");',
         'const bubble = app.layout("id:body-part-flight-user:text:0");',
+        'if (flightFrame) expect(Math.abs(flightFrame.width - bubble.width - 24)).toBeLessThan(1);',
         'const status = app.layout("id:session-reply-status");',
         'expect(status.y - bubble.y - bubble.height).toBeGreaterThanOrEqual(0);',
         'expect(status.y - bubble.y - bubble.height).toBeLessThan(30);',
         'await app.press("id:session-flight-first-packet");',
         'await app.waitFor("text:正在工作");',
+        ...(ios ? [
+          'await app.waitUntil(() => app.texts().some(text => text.startsWith("Reply offsets ")));',
+          'const offsets = JSON.parse(app.texts().find(text => text.startsWith("Reply offsets ")).slice(14));',
+          'expect(Math.max(...offsets)).toBeGreaterThan(70);',
+          'expect(new Set(offsets.filter(value => value > 5)).size).toBeGreaterThan(5);',
+          'expect(offsets.at(-1)).toBe(0);',
+        ] : []),
+        'await app.wait(300);',
+        'const liftedBubble = app.layout("id:body-part-flight-user:text:0");',
+        'expect(liftedBubble.y).toBeLessThan(bubble.y - 45);',
+        'expect([liftedBubble.x, liftedBubble.width, liftedBubble.height]).toEqual([bubble.x, bubble.width, bubble.height]);',
         'expect(app.count("id:session-reply-status")).toBe(1);',
         'const orb = app.layout("id:session-reply-orb");',
         'expect([orb.width, orb.height]).toEqual([12, 12]);',
@@ -181,11 +195,12 @@ it('renders the Bot header and conversation using production components', async 
       ].join('\n'));
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script,
       ...(target ? ['--target', target, ...(device ? ['--device', device] : [])] : []),
-      ...(landscape ? ['--filter', 'Bot header'] : []),
+      ...(landscape ? ['--filter', 'Bot header'] : process.env.NSH_ASSISTANT_WORKSPACE_FILTER ? ['--filter', process.env.NSH_ASSISTANT_WORKSPACE_FILTER] : []),
     ], {
       cwd: stage.cwd, encoding: 'utf8', timeout: 120_000,
     });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    if (process.env.NSH_ASSISTANT_WORKSPACE_FILTER) process.stdout.write(result.stdout);
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally { await rm(parent, { recursive: true, force: true }); }
 }, 135_000);

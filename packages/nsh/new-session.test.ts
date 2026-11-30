@@ -186,6 +186,26 @@ describe('native new-session durable draft and handoff', () => {
     const draft = await open(); await draft.ready; draft.setAttachments([{ ...file, uri: 'data:text/plain;base64,YQ==' }]);
     await expect(draft.submit()).rejects.toThrow(); expect(creates()).toEqual([]); expect(draft.durable.attachments()[0]?.uri).toContain('data:');
   });
+  it('keeps the first attachment on-device through draft restore and uploads only in the submitted Chat handoff', async () => {
+    const first = await open(); await first.ready;
+    const local = { ...file, uri: 'local-attachment:00000000-0000-4000-8000-000000000004' };
+    first.durable.addPickedAttachments([local]);
+    await first.close();
+    const draft = await open(); await draft.ready;
+    expect(draft.durable.attachments()).toEqual([local]);
+    expect(creates()).toEqual([]);
+    expect(harness.call.mock.calls.some(([name]) => name === 'runtime.uploadStagedAttachment')).toBe(false);
+    const bridge = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => name === 'runtime.uploadStagedAttachment' ? { uri: 'file:///host/note.txt' } : bridge(name, input));
+    const token = (await draft.submit())!;
+    const chat = await mountChat(token);
+    const { sendNewSessionHandoff } = await import('./new-session');
+    expect(await sendNewSessionHandoff(chat, token)).toBe(true);
+    expect(harness.call.mock.calls.filter(([name]) => name === 'runtime.uploadStagedAttachment')).toHaveLength(1);
+    expect(prompts()[0]?.body.files).toEqual([{ uri: 'file:///host/note.txt', name: 'note.txt' }]);
+    await draft.complete(token);
+    expect(draft.durable.attachments()).toEqual([]);
+  });
   it('first submit is single-flight, creates only once, stages full data and delegates admission to real createChat', async () => {
     const draft = await open(); await draft.ready;
     draft.setDraftText('Read '); draft.insertReference({ kind: 'file', value: 'src/a.ts', label: 'src/a.ts', scope: draft.durable.scope });

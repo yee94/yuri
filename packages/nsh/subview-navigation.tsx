@@ -14,13 +14,15 @@ export function SubviewNavigation(props: {
   actions?: JSX.Element;
   titleView?: JSX.Element;
   barOnly?: boolean;
+  transparent?: boolean;
   children?: JSX.Element;
 }) {
   const navigation = createNavStack(['content']);
   const content = <NavStack state={navigation} class="flex-1">{() => <NavPage
     title={props.title}
     headerTitle={props.titleView}
-    headerClass="bg-background text-foreground tint-foreground"
+    headerTransparent={props.transparent}
+    headerClass={props.transparent ? 'text-foreground tint-foreground' : 'bg-background text-foreground tint-foreground'}
     headerBackVisible={false}
     ios={{ headerLeftSymbol: 'chevron.backward' }}
     headerLeft={<Button testID={props.backID} accessibilityLabel={props.backLabel ?? t('header.actions.backAria')} onPress={props.onBack} />}

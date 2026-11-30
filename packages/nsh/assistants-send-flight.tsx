@@ -137,7 +137,7 @@ export function NativeSendFlight(props: { flight: ReturnType<typeof createNative
           opacity: progress.interpolate({ inputRange: [0, .1, .85, 1], outputRange: [0, .04, 1, 1] }),
           transformOrigin: 'top right', transform: [{ scaleX: textX.mul(-1 / width).add(1) }],
         }}><If when={outline}>{src => <Image src={src()} style={{ position: 'absolute', left: -8, top: 0, width: width + 16, height, objectFit: 'fill' }} />}</If></View>
-        <View style={{ height, overflow: 'hidden', paddingHorizontal: contact ? 10 : 12, paddingTop: contact ? 5 : 6, transform: [{ translateX: textX }] }}>
+        <View testID="send-flight-text-frame" style={{ width, height, overflow: 'hidden', paddingHorizontal: contact ? 10 : 12, paddingTop: contact ? 5 : 6, transform: [{ translateX: textX }] }}>
           <Text style={{ ...textStyle, color: progress.interpolate({ inputRange: [0, .45, 1], outputRange: [foreground, foreground, String(textStyle.color ?? foreground)] }) }}>{flight.pending()?.text}</Text>
         </View>
       </View>;

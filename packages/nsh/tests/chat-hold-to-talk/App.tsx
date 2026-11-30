@@ -1,5 +1,5 @@
 import { mount, setColorScheme, signal, Text, View } from 'nsh';
-import { Button } from 'nsh/base';
+import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
 import { createChatHoldToTalk } from '../../chat-hold-to-talk';
 import { NativeHoldToTalkOverlay, NativeHoldToTalkTouch } from '../../chat-hold-to-talk-view';
 
@@ -18,7 +18,9 @@ function App() {
       return { provider: 'local', finish: async () => ({ text: '先总结今天的改动。' }), cancel };
     },
   });
-  return <View class="flex-1 bg-background">
+  const recording = () => owner.phase() !== 'idle';
+  return <NavPage title="Voice fixture" headerVisible={!recording()} headerTransparent popOnBack={!recording()} popOnSwipe={!recording()} class="flex-1 bg-background">
+    <If when={!recording()}><View testID="fixture-chat-header" class="absolute top-0 left-4"><Text>Chat controls</Text></View></If>
     <View class="absolute left-4 right-4" style={{ top: 65 }}>
       <Text class="text-foreground">按住说话 · NSH</Text>
       <Text class="text-foreground">{`focus:${focus()} cancel:${cancelled()} impact:${feedback()}`}</Text>
@@ -28,9 +30,10 @@ function App() {
       <Button><Text class="text-foreground">输入消息，按住转文字</Text></Button>
       <NativeHoldToTalkTouch owner={owner} testID="fixture-voice-hold" />
     </View>
-    <If when={owner.phase() !== 'idle'}><NativeHoldToTalkOverlay owner={owner} /></If>
-  </View>;
+    <If when={recording()}><NativeHoldToTalkOverlay owner={owner} /></If>
+  </NavPage>;
 }
 
 setColorScheme('light');
-mount(App);
+const nav = createNavStack<'root' | 'voice'>(['root', 'voice']);
+mount(() => <NavStack state={nav} class="flex-1">{route => route === 'voice' ? <App /> : <NavPage title="Home" />}</NavStack>);

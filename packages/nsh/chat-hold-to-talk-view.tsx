@@ -1,4 +1,4 @@
-import { Animated, AnimatedValue, Canvas, cleanup, effect, Path2D, reduceMotion, safeArea, Text, View, windowSize, type ViewRef } from 'nsh';
+import { Animated, AnimatedValue, Canvas, cleanup, effect, Overlay, Path2D, reduceMotion, safeArea, Text, View, windowSize, type ViewRef } from 'nsh';
 import voiceTheme from '../ui/src/lib/theme/themes/carbonfox-light.json';
 import { t } from './i18n';
 import type { createChatHoldToTalk } from './chat-hold-to-talk';
@@ -111,7 +111,7 @@ export function NativeHoldToTalkOverlay(props: { owner: HoldToTalk }) {
   });
   const loading = () => props.owner.phase() !== 'recording';
   const hint = () => props.owner.intent() === 'cancel' ? 'chat.dictation.releaseCancel' : props.owner.intent() === 'edit' ? 'chat.dictation.releaseEdit' : 'chat.dictation.releaseSend';
-  return <View testID="voice-hold-overlay" class="absolute inset-0" style={{ zIndex: 70, opacity, pointerEvents: 'none' }}>
+  return <Overlay testID="voice-hold-overlay" class="inset-0" style={{ position: 'fixed', opacity, pointerEvents: 'none' }}>
     <Canvas accessible={false} class="absolute inset-0" draw={(cx, { width, height }) => {
       const gradient = cx.createLinearGradient(0, 0, 0, height);
       for (const [stop, alpha] of [[0, .94], [.3, .82], [.5, .48], [.7, .82], [1, .94]]) gradient.addColorStop(stop, shade(alpha));
@@ -133,5 +133,5 @@ export function NativeHoldToTalkOverlay(props: { owner: HoldToTalk }) {
       </If>
     </View>
     <If when={props.owner.held()}><VoiceTargets owner={props.owner} /><View accessible accessibilityLiveRegion="polite" accessibilityLabel={t(hint())} style={{ width: 0, height: 0 }} /></If>
-  </View>;
+  </Overlay>;
 }

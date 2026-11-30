@@ -6,7 +6,7 @@ import { compileNativePrompt, magicCommand } from './composer';
 import { referenceRoute, sameReferenceScope, validateNativeReferences, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 import { app, captureHostRequest, epoch, isCurrentHostScope, type createChat, type SendOptions } from './state';
 import { createPageOperations, type PageOperation } from './page-operations';
-import { query, sessionPath } from './runtime';
+import { native, query, sessionPath } from './runtime';
 import { activeFrom, id, inboxFrom, nameOf, record, rowsFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type Project, type Row, type Submission } from './model';
 
 export type NativeNewSessionSelection = { model?: { providerID: string; id: string; variant?: string }; agent?: string };
@@ -145,7 +145,12 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
   const workspaceId = project.id.trim() || undefined;
   const draftWorkspaceId = isWorkspaceId(project.id) || isMultiPathWorkspace(project) || isBlankWorkspace(project) ? workspaceId : undefined;
   const draftOptions = options.deviceChatPreferences ? { persistChatDraft: () => options.deviceChatPreferences!()?.persistChatDraft ?? null } : {};
-  const durable = openDraft(hostID, localTarget(directory, draftWorkspaceId), draftOptions), key = receiptKey(hostID, directory, draftWorkspaceId), owner = ++nextOwner;
+  const durable = openDraft(hostID, localTarget(directory, draftWorkspaceId), { ...draftOptions,
+    discardLocalAttachment: async uri => {
+      const lane = operation();
+      if (lane?.current() && lane.scope) await native('runtime.discardStagedAttachment', { uri, expectedHost: lane.scope });
+    },
+  }), key = receiptKey(hostID, directory, draftWorkspaceId), owner = ++nextOwner;
   const lane = lanes.get(key) ?? { tail: Promise.resolve(), owner };
   lane.owner = owner; lanes.set(key, lane);
   const receipt = signal<Receipt>({ version: 1, revision: 0, phase: 'draft', selection: {} });

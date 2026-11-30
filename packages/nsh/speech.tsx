@@ -29,6 +29,14 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     const next = createSpeechController({
     owner: `speech-${Date.now()}-${++owners}`, current, call: async (name, body) => {
       if (!['speech.release', 'speech.stop'].includes(name) && !current()) throw new Error('speech_operation_stale');
+      if (name === 'speech.prepare') {
+        try { return await native(name, body); }
+        catch (failure) {
+          if (!current() || lifecycle() !== 'active') throw failure;
+          await new Promise<void>(resolve => setTimeout(resolve, 400));
+          if (!current() || lifecycle() !== 'active') throw failure;
+        }
+      }
       return native(name, body);
     }, changed: value => {
       if (controller !== next || disposed) return;

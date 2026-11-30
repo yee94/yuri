@@ -10,6 +10,7 @@ import { app, epoch } from './state';
 import { createPageOperations } from './page-operations';
 import { createReadSWR } from './read-swr';
 import { createScheduledCatalog, createScheduledHistory, scheduledRunTarget, sortScheduledTasks, taskIdentity, taskKey, type ScheduledTaskRun, type TaskIdentity } from './schedules-state';
+import { ScheduledHistoryEmpty } from './features-history';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { assistantContacts, readAssistantSnapshot, snapshotBots } from './assistants-core';
 import { formatCompactRunDuration, resolveRunDurationMs } from '../ui/src/lib/scheduledTaskRunDuration';
@@ -235,7 +236,7 @@ function History(props: { identity?: TaskIdentity; header?: JSX.Element; onScrol
     </View></If></View>}
     empty={() => <>
       <If when={!history.loaded() && history.loading()}><View class="flex-row items-center gap-2 px-4 py-3"><View class={reduceMotion() ? '' : 'animate-spin'}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View><Text class="text-sm text-muted-foreground">{t('sessions.scheduledTasks.history.loading')}</Text></View></If>
-      <If when={history.loaded() && !history.error()}><View class="items-center gap-1 rounded-xl border border-dashed border-border p-6"><Icon name="history" size={20} color={token('muted-foreground')} /><Text class="mt-1 text-sm font-medium text-foreground">{t('sessions.scheduledTasks.history.empty.title')}</Text><Text class="text-xs text-center text-muted-foreground">{t('sessions.scheduledTasks.history.empty.description')}</Text></View></If>
+      <If when={history.loaded() && !history.error()}><ScheduledHistoryEmpty /></If>
     </>}
     footer={() => <>
       <If when={!!history.error() && history.runs().length > 0}><View class="flex-row flex-wrap items-center justify-between gap-2 rounded-xl border border-border p-3"><Text class="text-sm text-destructive">{t('sessions.scheduledTasks.history.error.more')}</Text><Button class={action} onPress={() => { void history.retry(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button></View></If>

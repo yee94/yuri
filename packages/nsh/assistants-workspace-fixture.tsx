@@ -1,5 +1,5 @@
 /** Synthetic artwork/content carrier; mounts production NSH components without a Host. */
-import { batch, colorScheme, computed, effect, keyboardFrame, List, mount, platform, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
+import { AnimatedValue, batch, colorScheme, computed, effect, keyboardFrame, List, mount, platform, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { AssistantConversationHeader, AssistantWallpaper, AssistantIdentity, AssistantTranscriptRow, assistantTranscriptTopInset } from './assistants-workspace';
 import { AssistantComposerField } from './assistants-composer-field';
@@ -16,6 +16,8 @@ import { NativeSendFlight, NativeSendFlightRow, createNativeSendFlight } from '.
 import { AssistantTailHeight } from './assistants-tail-height';
 import { NativeSessionReplyStatus } from './transcript-tools-turn';
 import { nativeSessionReplyStatus } from './transcript-tools-turn-model';
+import { createNativeHistoryList } from './history-list';
+import { createSessionReplyMotion, SessionReplyMotionRow } from './session-reply-motion';
 
 language.set('zh-CN');
 const bot = { id: 'artwork-fixture', name: 'Magpie 助理', avatarSeed: 'yuri-avatar:v1:round:capsule:cyan:neutral:1:fixture' };
@@ -24,12 +26,28 @@ const nav = createNavStack<'workspace' | 'header' | 'settings' | 'tail' | 'sessi
 
 function SessionFlightFixture() {
   const target = { kind: 'session' as const, id: 'flight-session', directory: '/workspace/project', title: 'Session flight' };
-  const draft = signal('试一下普通会话消息'), stage = signal(0), flew = signal(false), samples = signal(0);
+  const draft = signal('试一下普通会话消息。这是一条需要自动换行的长消息，用来比较飞行动画与落地后文字的布局。发送完成后，AI 会再回复一条多段消息。'), stage = signal(0), flew = signal(false), samples = signal(0);
   const flight = createNativeSendFlight(false);
   const user = messageFrom({ id: 'flight-user', role: 'user', text: draft() })!;
   const prior = messageFrom({ id: 'prior-user', role: 'user', text: '上一条消息' })!;
-  const assistant = (finish?: string) => messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content: [{ type: 'text', text: '已收到消息' }] })!;
-  const rows = computed(() => nativeBodyRows([prior, ...(stage() > 0 ? [user] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]).reverse());
+  const longHistory = signal(false);
+  const earlier = Array.from({ length: 60 }, (_, index) => messageFrom({ id: `earlier-${index}`, role: 'user', text: `更早的消息 ${index + 1}` })!);
+  const assistant = (finish?: string) => messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content: [{ type: 'text', text: finish ? '已收到消息' : '已收到消息。\n\n这是回复的第二段。\n\n这是回复的第三段。' }] })!;
+  const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]).reverse());
+  const history = createNativeHistoryList(rows);
+  const motion = createSessionReplyMotion(() => true, history.indexOf);
+  const replySamples = signal('');
+  function firstPacket() {
+    stage.set(2);
+    const start = performance.now(), samples: number[] = [];
+    const sample = async () => {
+      const offset = motion.offset('flight-reply');
+      samples.push(offset instanceof AnimatedValue ? Math.round(await offset.getValue()) : 0);
+      if (performance.now() - start < 400) requestAnimationFrame(() => { void sample(); });
+      else replySamples.set(`Reply offsets ${JSON.stringify(samples)}`);
+    };
+    requestAnimationFrame(() => { void sample(); });
+  }
   const status = computed(() => nativeSessionReplyStatus(rows()[0], { sending: false, pendingID: stage() ? user.id : undefined, live: stage() === 2 }));
   let editor: InputRef | null = null;
   effect(() => { if (flight.moving()) flew.set(true); });
@@ -37,15 +55,26 @@ function SessionFlightFixture() {
   effect(() => { const height = flight.rowHeight(user.id); if (height !== undefined && height > 1) { heights.add(height); samples.set(heights.size); } });
   return <NavPage headerVisible={false} class="flex-1 bg-background">
     <View class="flex-row pt-16 px-4 gap-3">
-      <Button testID="session-flight-first-packet" onPress={() => stage.set(2)}><Text>First packet</Text></Button>
+      <Button testID="session-flight-first-packet" onPress={firstPacket}><Text>First packet</Text></Button>
+      <Button testID="session-flight-long" onPress={() => longHistory.set(true)}><Text>Long</Text></Button>
       <Button testID="session-flight-final" onPress={() => stage.set(3)}><Text>Final reply</Text></Button>
       <Text>Send layout samples {samples()}</Text>
     </View>
-    <List inverted class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={rows()} keyExtractor={row => row.key}>
-      {row => <NativeSendFlightRow flight={flight} id={row().head.id} render={measure => <View class="gap-2" style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height)}>
-        <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} />
-        <If when={rows()[0]?.key === row().key ? status() : null}>{value => <NativeSessionReplyStatus status={value()} current={() => true} />}</If>
-      </View>} />}
+    <List inverted onLoadMoreAtStart={() => {}} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}>
+      {key => {
+        const observed = history.observe(key);
+        return <If when={observed()}>{row => <Each of={[key()]} key={id => id}>{id =>
+          <NativeSendFlightRow flight={flight} id={row().head.id} render={measure =>
+            <SessionReplyMotionRow motion={motion} rowKey={id()} track={(history.indexOf(id()) ?? Infinity) < 2} entering={id() === 'flight-reply'} gap={20}>
+              <View class={row().head.role === 'user' ? 'pt-2' : 'gap-2'} style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height + 20)}>
+                <View style={{ backgroundColor: row().head.id === user.id ? '#ff00bb' : undefined }}>
+                  <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} />
+                </View>
+                <If when={rows()[0]?.key === row().key ? status() : null}>{value => <NativeSessionReplyStatus status={value()} current={() => true} />}</If>
+              </View>
+            </SessionReplyMotionRow>} />
+        }</Each>}</If>;
+      }}
     </List>
     <View class="flex-row items-center px-4 pb-12 gap-2">
       <Input testID="session-flight-composer" ref={node => { editor = node; }} class="flex-1" value={draft()} />
@@ -57,6 +86,7 @@ function SessionFlightFixture() {
     </View>
     <If when={flew()}><View testID="session-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
     <If when={!!flight.pending()}><NativeSendFlight flight={flight} /></If>
+    <If when={!!replySamples()}><Text style={{ position: 'absolute', opacity: 0 }}>{replySamples()}</Text></If>
   </NavPage>;
 }
 

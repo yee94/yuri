@@ -1,6 +1,6 @@
-import { cleanup, computed, effect, host, lifecycle, List, signal, Text, untracked, View, type InputRef } from 'nsh';
+import { cleanup, computed, effect, host, lifecycle, List, signal, Text, token, untracked, View, type InputRef } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
-import { nativeDensity } from './appearance';
+import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { runtimeEventFrom, text, type ChatTarget, type Row } from './model';
@@ -172,7 +172,16 @@ export function AssistantHome(props: AssistantHomeProps) {
       const next = new Set(info.viewableItems.filter(item => item.isViewable).map(item => text(item.item.bot.id)));
       if (next.size !== visibleIDs().size || [...next].some(id => !visibleIDs().has(id))) visibleIDs.set(next);
     }} viewabilityConfig={{ itemVisibleThreshold: 0.01 }}
-      empty={<If when={enabled() === true && !catalog().pinned}><If when={!!search().trim()} else={<View class="p-5 gap-3 bg-card rounded-3xl"><Icon name="ai-agent" size={24} /><Text class="text-xl text-foreground">{t('assistants.onboarding.title')}</Text><Text class="text-muted-foreground">{t('assistants.onboarding.description')}</Text><Button class="p-3 bg-secondary rounded-xl" onPress={props.onCreate}><Text class="text-foreground">{t('assistants.onboarding.action')}</Text></Button></View>}><Text class="text-muted-foreground p-5">{t('commandPalette.empty.noResults')}</Text></If></If>}>
+      empty={<If when={enabled() === true && !catalog().pinned}><If when={!!search().trim()} else={
+        <View testID="assistant-onboarding" class="rounded-3xl bg-card p-6">
+          <View class="size-9 items-center justify-center rounded-xl bg-accent"><Icon name="ai-agent" size={20} color={token('accent-foreground')} /></View>
+          <Text role="header" class="mt-5 text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), fontSize: 18, lineHeight: 23.4, fontWeight: '650', letterSpacing: -.45 }}>{t('assistants.onboarding.title')}</Text>
+          <Text class="mt-2 text-muted-foreground" style={nativeChatTextStyle('uiLabel')}>{t('assistants.onboarding.description')}</Text>
+          <Button class="mt-6 min-h-11 w-full flex-row items-center justify-center gap-2 rounded-xl bg-secondary px-4 active:bg-accent" onPress={props.onCreate}>
+            <Icon name="add" size={18} /><Text class="font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('assistants.onboarding.action')}</Text>
+          </Button>
+        </View>
+      }><Text class="text-muted-foreground p-5">{t('commandPalette.empty.noResults')}</Text></If></If>}>
       {entry => card(entry)}
     </List>
   </View>;

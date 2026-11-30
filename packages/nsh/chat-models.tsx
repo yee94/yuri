@@ -193,24 +193,28 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
   };
   const variantLabel = (variant?: string) => formatPickerVariantLabel(variant, t('chat.modelControls.default'));
   const contextText = (entry: PickerModel) => contextLabel(entry.model, language() === 'system' ? locale() : language());
-  const renderModel = (entry: PickerModel, showProvider = false) => <View class={sameModel(entry, selectedModel()) ? 'bg-accent/15 rounded-lg' : ''}>
-    <View class="flex-row items-center gap-1 px-2">
-      <Button testID={`model-${entry.providerID}-${entry.modelID}`} class="flex-1 flex-row items-center active:bg-accent disabled:opacity-40" style={{ minHeight: showProvider ? 66 : 54, paddingVertical: 6 }} disabled={pending() || loading() || !selectionReady() || !!retryOperation} onPress={() => selectModel(entry, resolveVariant(entry, showProvider))}>
-        <View class="flex-1 gap-0.5">
-          <If when={showProvider}><Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 10, opacity: 0.6, numberOfLines: 1 }}>{text(entry.provider.name) || entry.providerID}</Text></If>
-          <View class="flex-row items-center gap-1.5"><NativeModelLogo modelID={entry.modelID} providerID={entry.providerID} size={14} /><Text class="text-foreground" style={{ fontSize: 14, lineHeight: 21, fontWeight: '500', flexShrink: 1, numberOfLines: 1 }}>{modelLabel(entry)}</Text><If when={sameModel(entry, selectedModel())}><Icon name="check" size={16} /></If></View>
-          <View class="flex-row items-center gap-1.5">
-            <If when={contextText(entry)}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5 }}>{contextText(entry)}</Text></If>
-            <If when={contextText(entry) && modelCapabilities(entry.model).length > 0}><View class="bg-border/50" style={{ width: 1, height: 12 }} /></If>
-            <View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry.model)}>{capability => <View class="items-center justify-center" style={{ width: 16, height: 16, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${capability().label}`)}><Icon name={capability().icon} size={12} /></View>}</Each></View>
+  const renderModel = (entry: PickerModel, showProvider = false) => {
+    const pressed = signal(false);
+    const pressFeedback = { onPressDown: () => pressed.set(true), onPressUp: () => pressed.set(false) };
+    return <View>
+      <View class="mx-1 px-1 rounded-lg flex-row items-center gap-1 hover:bg-accent" classList={{ 'bg-accent': pressed() }}>
+        <Button testID={`model-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="flex-1 flex-row items-center disabled:opacity-40" style={{ minHeight: showProvider ? 66 : 54, paddingVertical: 6 }} disabled={pending() || loading() || !selectionReady() || !!retryOperation} onPress={() => selectModel(entry, resolveVariant(entry, showProvider))}>
+          <View class="flex-1 gap-0.5">
+            <If when={showProvider}><Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 10, opacity: 0.6, numberOfLines: 1 }}>{text(entry.provider.name) || entry.providerID}</Text></If>
+            <View class="flex-row items-center gap-1.5"><NativeModelLogo modelID={entry.modelID} providerID={entry.providerID} size={14} /><Text class="text-foreground" style={{ fontSize: 14, lineHeight: 21, fontWeight: '500', flexShrink: 1, numberOfLines: 1 }}>{modelLabel(entry)}</Text><If when={sameModel(entry, selectedModel())}><Icon name="check" size={16} /></If></View>
+            <View class="flex-row items-center gap-1.5">
+              <If when={contextText(entry)}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5 }}>{contextText(entry)}</Text></If>
+              <If when={contextText(entry) && modelCapabilities(entry.model).length > 0}><View class="bg-border/50" style={{ width: 1, height: 12 }} /></If>
+              <View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry.model)}>{capability => <View class="items-center justify-center" style={{ width: 16, height: 16, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${capability().label}`)}><Icon name={capability().icon} size={12} /></View>}</Each></View>
+            </View>
           </View>
-        </View>
-      </Button>
-      <If when={modelVariants(entry).length > 0}><Button testID={`model-variant-${entry.providerID}-${entry.modelID}`} class="min-h-11 px-1 flex-row items-center gap-1" accessibilityLabel={t(expandedModel() === modelKey(entry) ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expandedModel() === modelKey(entry) ? '' : modelKey(entry))}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5, fontWeight: '500' }}>{variantLabel(displayVariant(entry, showProvider))}</Text><Icon name={expandedModel() === modelKey(entry) ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
-      <Button testID={`model-favorite-${entry.providerID}-${entry.modelID}`} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry); }}><View style={{ opacity: favorite(entry) ? 1 : 0.6 }}><Icon name={favorite(entry) ? 'star-fill' : 'star'} size={16} /></View></Button>
-    </View>
-    <If when={expandedModel() === modelKey(entry) && modelVariants(entry).length > 0}><NativeModelVariants entry={entry} selected={displayVariant(entry, showProvider)} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry.providerID}-${entry.modelID}`} onSelect={variant => selectModel(entry, variant)} onMore={() => variantTarget.set({ ...entry, variant: displayVariant(entry, showProvider) })} /></If>
-  </View>;
+        </Button>
+        <If when={modelVariants(entry).length > 0}><Button testID={`model-variant-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 px-1 flex-row items-center gap-1" accessibilityLabel={t(expandedModel() === modelKey(entry) ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expandedModel() === modelKey(entry) ? '' : modelKey(entry))}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5, fontWeight: '500' }}>{variantLabel(displayVariant(entry, showProvider))}</Text><Icon name={expandedModel() === modelKey(entry) ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
+        <Button testID={`model-favorite-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry); }}><View style={{ opacity: favorite(entry) ? 1 : 0.6 }}><Icon name={favorite(entry) ? 'star-fill' : 'star'} size={16} /></View></Button>
+      </View>
+      <If when={expandedModel() === modelKey(entry) && modelVariants(entry).length > 0}><NativeModelVariants entry={entry} selected={displayVariant(entry, showProvider)} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry.providerID}-${entry.modelID}`} onSelect={variant => selectModel(entry, variant)} onMore={() => variantTarget.set({ ...entry, variant: displayVariant(entry, showProvider) })} /></If>
+    </View>;
+  };
   void load();
   const modelInset = tab === 'model' ? 'px-4' : 'px-2';
   const usesSystemGrabber = props.embedded && platform.os === 'ios';

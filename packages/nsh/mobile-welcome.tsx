@@ -50,7 +50,7 @@ export type MobileConnectionWelcomeProps = {
   onCancelPending: () => void;
   onScanQr: () => Promise<void>;
   onRedeemPairing: (link: string) => Promise<void>;
-  onConnectSaved: (saved: Connection) => Promise<void>;
+  onConnectSaved: (saved: Connection) => Promise<string | void>;
   onSubmitPassword: (password: string) => Promise<void>;
   onRenameConnection: (id: string, label: string) => Promise<boolean>;
   onRemoveConnection: (id: string) => Promise<boolean>;
@@ -63,6 +63,7 @@ export type WelcomeUiController = ReturnType<typeof createWelcomeUiController>;
 export function createWelcomeUiController() {
   const panel = signal<WelcomePanel>(null);
   const attemptId = signal<string | null>(null);
+  const connectionErrors = signal(new Map<string, string>());
   const editingId = signal<string | null>(null);
   const isScanning = signal(false);
   const isPasting = signal(false);
@@ -77,6 +78,14 @@ export function createWelcomeUiController() {
   return {
     panel,
     attemptId,
+    connectionErrors,
+    setConnectionError(id: string, message?: string) {
+      if (connectionErrors().get(id) === message) return;
+      const next = new Map(connectionErrors());
+      if (message) next.set(id, message);
+      else next.delete(id);
+      connectionErrors.set(next);
+    },
     editingId,
     isScanning,
     isPasting,
@@ -90,6 +99,7 @@ export function createWelcomeUiController() {
     resetAll() {
       panel.set(null);
       attemptId.set(null);
+      connectionErrors.set(new Map());
       editingId.set(null);
       isScanning.set(false);
       isPasting.set(false);
@@ -105,6 +115,43 @@ export function createWelcomeUiController() {
 
 function colors() {
   return welcomePalette();
+}
+
+async function connectWelcomeSaved(props: MobileConnectionWelcomeProps, saved: Connection) {
+  const c = props.controller;
+  c.attemptId.set(saved.id);
+  c.setConnectionError(saved.id);
+  c.password.set('');
+  props.setError(null);
+  const message = await props.onConnectSaved(saved);
+  if (message) c.setConnectionError(saved.id, message);
+}
+
+function WelcomeConnectionError(props: { testID: string; message: string; disabled: boolean }) {
+  const p = computed(colors);
+  const anchor = signal<ViewRef | null>(null);
+  let button: ViewRef | null = null;
+  const close = () => anchor.set(null);
+  effect(() => { if (props.disabled || lifecycle() !== 'active') close(); });
+  return <View style={{ pointerEvents: 'box-none' }}>
+    <Button testID={props.testID} ref={ref => { button = ref; }} disabled={props.disabled}
+      accessibilityLabel={t('mobile.connect.history.failed')}
+      style={{ width: 40, height: 44, alignItems: 'center', justifyContent: 'center' }}
+      onPress={() => anchor.set(anchor() ? null : button)}>
+      <View class="items-center justify-center">
+        <View class="absolute rounded-full" style={{ width: 12, height: 12, backgroundColor: 'white' }} />
+        <Icon name="error-warning-fill" size={20} color={p().destructive} />
+      </View>
+    </Button>
+    <If when={!!anchor() && !props.disabled}>
+      <Overlay testID={`${props.testID}-tooltip`} anchor={anchor()!} placement="bottom" align="end"
+        offset={6} margin={12} onPressOutside={close} onCancel={close}>
+        <View style={{ maxWidth: 280, borderRadius: 12, borderWidth: 1, borderColor: p().border, backgroundColor: p().card, padding: 12 }}>
+          <Text role="alert" style={{ color: p().foreground, fontSize: 13 }}>{props.message}</Text>
+        </View>
+      </Overlay>
+    </If>
+  </View>;
 }
 
 function StartupBusyDot(props: { color: string; delay: number }) {
@@ -630,7 +677,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                   {t('mobile.connect.pairing.reconnectHint')}
                 </Text>
                 <If when={!!props.error()}>
-                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().destructive, fontSize: 13 }}>
+                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().foreground, fontSize: 13 }}>
                     {props.error() ?? ''}
                   </Text>
                 </If>
@@ -699,12 +746,12 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                     backgroundColor: p().card,
                     color: p().foreground,
                     borderWidth: 1,
-                    borderColor: props.error() ? p().destructive : p().border,
+                    borderColor: p().border,
                     fontSize: 16,
                   }}
                 />
                 <If when={!!props.error()}>
-                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().destructive, fontSize: 13 }}>
+                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().foreground, fontSize: 13 }}>
                     {props.error() ?? ''}
                   </Text>
                 </If>
@@ -763,12 +810,12 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                     backgroundColor: p().card,
                     color: p().foreground,
                     borderWidth: 1,
-                    borderColor: props.error() ? p().destructive : p().border,
+                    borderColor: p().border,
                     fontSize: 16,
                   }}
                 />
                 <If when={!!props.error()}>
-                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().destructive, fontSize: 13 }}>
+                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().foreground, fontSize: 13 }}>
                     {props.error() ?? ''}
                   </Text>
                 </If>
@@ -799,7 +846,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                   {t('mobile.connect.history.removeHint', { name: editing()?.label ?? '' })}
                 </Text>
                 <If when={!!props.error()}>
-                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().destructive, fontSize: 13 }}>
+                  <Text testID="welcome-sheet-error" role="alert" style={{ color: p().foreground, fontSize: 13 }}>
                     {props.error() ?? ''}
                   </Text>
                 </If>
@@ -822,6 +869,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                     if (!target || props.isBusy()) return;
                     void props.onRemoveConnection(target.id).then(removed => {
                       if (removed) {
+                        c.setConnectionError(target.id);
                         c.panel.set(null);
                         c.attemptId.set(null);
                       }
@@ -885,8 +933,8 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                         paddingHorizontal: 12,
                         backgroundColor: p().muted,
                         color: p().foreground,
-                        borderWidth: inputFocused() ? 2 : props.error() ? 1 : 0,
-                        borderColor: inputFocused() ? p().ring : p().destructive,
+                        borderWidth: inputFocused() ? 2 : 0,
+                        borderColor: p().ring,
                         fontSize: 16,
                       }}
                     />
@@ -914,7 +962,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                   </View>
 
                   <If when={!!(props.error() || c.pasteError())}>
-                    <Text testID="welcome-sheet-error" role="alert" style={{ color: p().destructive, fontSize: 13 }}>
+                    <Text testID="welcome-sheet-error" role="alert" style={{ color: p().foreground, fontSize: 13 }}>
                       {props.error() || c.pasteError()}
                     </Text>
                   </If>
@@ -982,6 +1030,7 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
   const c = props.controller;
   const p = computed(colors);
   const latest = computed(() => props.connections()[0]);
+  const latestError = () => c.connectionErrors().get(latest()?.id ?? '');
   const scanSupported = () => props.canScanQr?.() ?? true;
   const linkPrimary = () => !latest() && !scanSupported();
   const sheetOpen = computed(() => c.panel() !== null || props.pendingConnection() !== null);
@@ -1119,14 +1168,6 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
   const compactHeight = computed(() => windowSize().height > 0 && windowSize().height <= 680);
   const headingFontSize = computed(() => Math.min(48, Math.max(40, (windowSize().width || 402) * 0.11)));
 
-  const connectSaved = async (saved: Connection) => {
-    if (disabled()) return;
-    c.attemptId.set(saved.id);
-    c.password.set('');
-    props.setError(null);
-    await props.onConnectSaved(saved);
-  };
-
   const triggerScan = async () => {
     if (disabled() || !scanSupported()) return;
     c.attemptId.set(null);
@@ -1222,33 +1263,39 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
 
           <View class="w-full" style={{ flexDirection: 'column', gap: linkPrimary() ? 16 : 12, paddingBottom: linkPrimary() ? 4 : 0 }}>
             <If when={!!latest()}>
-              <Button
-                testID="welcome-saved-device"
-                disabled={disabled()}
-                style={{
-                  minHeight: 76,
-                  padding: 16,
-                  marginBottom: 8,
-                  borderRadius: 10,
-                  backgroundColor: p().muted,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 16,
-                  opacity: disabled() ? 0.5 : 1,
-                }}
-                onPress={openHistory}
-              >
-                <Icon name="computer" size={28} color={p().foreground} />
-                <View class="flex-1 min-w-0">
-                  <Text style={{ color: p().foreground, fontSize: 13, fontWeight: '500', numberOfLines: 1 }}>
-                    {latest()?.label ?? ''}
-                  </Text>
-                  <Text style={{ color: p()['muted-foreground'], fontSize: 12, fontWeight: '400', numberOfLines: 1 }}>
-                    {latestStatus()}
-                  </Text>
-                </View>
-                <Icon name="arrow-right-s" size={20} color={p()['muted-foreground']} />
-              </Button>
+              <View style={{ marginBottom: 8 }}>
+                <Button
+                  testID="welcome-saved-device"
+                  disabled={disabled()}
+                  style={{
+                    minHeight: 76,
+                    padding: 16,
+                    borderRadius: 10,
+                    backgroundColor: p().muted,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 16,
+                    opacity: disabled() ? 0.5 : 1,
+                  }}
+                  onPress={openHistory}
+                >
+                  <Icon name="computer" size={28} color={p().foreground} />
+                  <View class="flex-1 min-w-0" style={{ paddingRight: latestError() ? 40 : 0 }}>
+                    <Text style={{ color: p().foreground, fontSize: 13, fontWeight: '500', numberOfLines: 1 }}>
+                      {latest()?.label ?? ''}
+                    </Text>
+                    <Text style={{ color: p()['muted-foreground'], fontSize: 12, fontWeight: '400', numberOfLines: 1 }}>
+                      {latestStatus()}
+                    </Text>
+                  </View>
+                  <Icon name="arrow-right-s" size={20} color={p()['muted-foreground']} />
+                </Button>
+                <If when={!!latestError()}>
+                  <View class="absolute right-10 top-0 bottom-0 justify-center" style={{ pointerEvents: 'box-none' }}>
+                    <WelcomeConnectionError testID="welcome-saved-device-error" message={latestError()!} disabled={disabled()} />
+                  </View>
+                </If>
+              </View>
 
               <Button
                 testID="welcome-continue"
@@ -1264,15 +1311,13 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
                 }}
                 onPress={() => {
                   const target = latest();
-                  if (target) void connectSaved(target);
+                  if (target && !disabled()) void connectWelcomeSaved(props, target);
                 }}
               >
                 <Text style={{ color: p().background, fontSize: 17, fontWeight: '500' }}>
                   {props.isBusy() && c.attemptId() === latest()?.id
                     ? t('mobile.connect.connecting')
-                    : props.error() && c.attemptId() === latest()?.id
-                      ? t('desktopHostSwitcher.actions.retry')
-                      : t('mobile.connect.history.continue')}
+                    : t('mobile.connect.history.continue')}
                 </Text>
               </Button>
             </If>
@@ -1322,7 +1367,7 @@ export function MobileConnectionWelcome(props: MobileConnectionWelcomeProps & { 
             </If>
 
             <If when={!!props.error() && !sheetOpen() && !historyOpen()}>
-              <Text testID="welcome-error" role="alert" style={{ color: p().destructive, fontSize: 13 }}>
+              <Text testID="welcome-error" role="alert" style={{ color: p().foreground, fontSize: 13 }}>
                 {props.error() ?? ''}
               </Text>
             </If>
@@ -1411,14 +1456,6 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
   const scanSupported = () => props.canScanQr?.() ?? true;
   const sheetOpen = computed(() => c.panel() !== null || props.pendingConnection() !== null);
 
-  const connectSaved = async (saved: Connection) => {
-    if (disabled()) return;
-    c.attemptId.set(saved.id);
-    c.password.set('');
-    props.setError(null);
-    await props.onConnectSaved(saved);
-  };
-
   const triggerScan = async () => {
     if (disabled() || !scanSupported()) return;
     c.attemptId.set(null);
@@ -1457,7 +1494,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
 
   const content = (
     <View testID="welcome-history" class="flex-1 bg-background">
-      <View class="flex-1" style={{ backgroundColor: p().background }}>
+      <View class="flex-1" style={{ backgroundColor: p().background, paddingTop: nativeBack ? safeArea().top + 44 : 0 }}>
         <If when={!nativeBack}><View
           style={{
             paddingTop: Math.max(4, safeArea().top),
@@ -1496,14 +1533,16 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
           <If when={!nativeBack}><Text style={{ color: p().foreground, fontSize: 15, fontWeight: '600', marginBottom: 12 }}>
             {t('mobile.connect.history.title')}
           </Text></If>
-          <Text style={{ color: p()['muted-foreground'], fontSize: 13, fontWeight: '400', marginBottom: 24, lineHeight: 19 }}>
-            {t(props.connections().length ? 'mobile.connect.history.description' : 'mobile.connect.saved.empty')}
-          </Text>
+          <If when={props.connections().length === 0}>
+            <Text style={{ color: p()['muted-foreground'], fontSize: 13, fontWeight: '400', lineHeight: 19 }}>
+              {t('mobile.connect.saved.empty')}
+            </Text>
+          </If>
 
           <Each of={props.connections()}>
             {saved => {
               const rowBusy = () => props.isBusy() && c.attemptId() === saved().id && !sheetOpen();
-              const rowFailed = () => !!props.error() && c.attemptId() === saved().id && !sheetOpen() && !props.isBusy();
+              const rowError = () => c.connectionErrors().get(saved().id);
               let anchorNode: ViewRef | null = null;
               return (
                 <View
@@ -1529,7 +1568,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
                       gap: 16,
                       opacity: disabled() ? 0.5 : 1,
                     }}
-                    onPress={() => { void connectSaved(saved()); }}
+                    onPress={() => { if (!disabled()) void connectWelcomeSaved(props, saved()); }}
                   >
                     <Icon name={rowBusy() ? 'loader-4' : 'computer'} size={28} color={p().foreground} />
                     <View class="flex-1 min-w-0">
@@ -1547,16 +1586,8 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
                     </View>
                   </Button>
 
-                  <If when={rowFailed()}>
-                    <Button
-                      testID={`welcome-history-retry-${saved().id}`}
-                      disabled={disabled()}
-                      accessibilityLabel={t('desktopHostSwitcher.actions.retry')}
-                      style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 10 }}
-                      onPress={() => { void connectSaved(saved()); }}
-                    >
-                      <Icon name="error-warning-fill" size={20} color={p().destructive} />
-                    </Button>
+                  <If when={!!rowError()}>
+                    <WelcomeConnectionError testID={`welcome-history-error-${saved().id}`} message={rowError()!} disabled={disabled()} />
                   </If>
 
                   {systemMenu ? <MenuButton testID={`welcome-history-actions-${saved().id}`} disabled={disabled()}
@@ -1587,8 +1618,8 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
             }}
           </Each>
 
-          <If when={!!props.error() && !c.attemptId() && !sheetOpen()}>
-            <Text testID="welcome-history-error" role="alert" style={{ color: p().destructive, fontSize: 13, marginTop: 12 }}>
+          <If when={!!props.error() && !sheetOpen()}>
+            <Text testID="welcome-history-error" role="alert" style={{ color: p().foreground, fontSize: 13, marginTop: 12 }}>
               {props.error() ?? ''}
             </Text>
           </If>
@@ -1707,7 +1738,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
 
     </View>
   );
-  return nativeBack ? <SubviewNavigation title={t('mobile.connect.history.title')} backID="welcome-history-back" onBack={props.onCloseHistory}
+  return nativeBack ? <SubviewNavigation transparent title={t('mobile.connect.history.title')} backID="welcome-history-back" onBack={props.onCloseHistory}
     titleView={<View ref={props.onBackRef} accessible role="header" accessibilityLabel={t('mobile.connect.history.title')}>
       <Text class="text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{t('mobile.connect.history.title')}</Text>
     </View>}>
