@@ -325,5 +325,5 @@ const formatRemainingTime = (seconds: number): string => {
 const calculateExpectedUsagePercent = (elapsedRatio: number): number => {
   return Math.min(100, Math.max(0, elapsedRatio * 100));
 };
-return { clampPercent, formatQuotaValueLabel, formatQuotaResetLabel, resolveUsageTone, formatWindowLabel, calculatePace, formatRemainingTime, calculateExpectedUsagePercent };
+return { clampPercent, formatQuotaValueLabel, formatQuotaResetLabel, resolveUsageTone, formatWindowLabel, calculatePace, formatRemainingTime, calculateExpectedUsagePercent, isUnlimitedOnly };
 }

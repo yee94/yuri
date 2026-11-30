@@ -80,6 +80,18 @@ enum VoiceRecognitionPCM {
     static let maximumSeconds: TimeInterval = 60
     static let maximumBytes = 16000 * 2 * 60
     static let chunkBytes = 6400
+    static func level(_ pcm: Data) -> Double {
+        pcm.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            guard bytes.count >= 2 else { return 0 }
+            var squares = 0.0
+            for offset in stride(from: 0, to: bytes.count - 1, by: 2) {
+                let raw = UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
+                let sample = Double(Int16(bitPattern: raw)) / 32768
+                squares += sample * sample
+            }
+            return min(1, sqrt(squares / Double(bytes.count / 2)) * 4)
+        }
+    }
     static func wav(_ pcm: Data) throws -> Data {
         guard pcm.count % 2 == 0, pcm.count <= maximumBytes else { throw VoiceRecognitionFailure.limit }
         var data = Data("RIFF".utf8)
@@ -216,11 +228,13 @@ enum VoiceRecognitionPCM {
     private let foreground: () -> Bool
     private let now: () -> TimeInterval
     private let partial: (String, Int, String) -> Void
+    private let level: (String, Int, Double) -> Void
     private let invalidated: (String, Int) -> Void
     private var lease: Lease?
     init(capture: @escaping (RuntimeHostScope) throws -> VoiceRecognitionTransport, audio: @escaping () -> VoiceRecognitionAudio, beforeCapture: @escaping () -> Void = {},
-         foreground: @escaping () -> Bool, partial: @escaping (String, Int, String) -> Void = { _, _, _ in }, invalidated: @escaping (String, Int) -> Void = { _, _ in }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+         foreground: @escaping () -> Bool, partial: @escaping (String, Int, String) -> Void = { _, _, _ in }, level: @escaping (String, Int, Double) -> Void = { _, _, _ in }, invalidated: @escaping (String, Int) -> Void = { _, _ in }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.capture = capture; makeAudio = audio; self.beforeCapture = beforeCapture; self.foreground = foreground; self.partial = partial; self.invalidated = invalidated; self.now = now
+        self.level = level
     }
     func start(_ input: Any?) async throws -> [String: Any] {
         try Task.checkCancellation()
@@ -283,6 +297,7 @@ enum VoiceRecognitionPCM {
                     if self.now() >= deadline { throw VoiceRecognitionFailure.limit }
                     let bytes = try await value.audio.readPCM(); try self.check(value)
                     try self.append(bytes, value)
+                    if value.recording { self.level(value.owner, value.revision, VoiceRecognitionPCM.level(bytes)) }
                     if let stream = value.stream {
                         do { try await stream.append(bytes) }
                         catch { stream.cancel(); value.stream = nil }

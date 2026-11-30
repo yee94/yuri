@@ -6,7 +6,15 @@ export type SpeechState = { status: 'unloaded' | 'loading-settings' | 'idle' | '
 export type SpeechPlaybackResult = 'completed' | 'cancelled' | 'unavailable' | 'failed';
 export type SpeechOperationSource = 'manual' | 'auto-read' | 'lifecycle';
 export type SpeechIntent = { kind: 'play' | 'stop' | 'invalidate' | 'dispose'; source: SpeechOperationSource };
-type Checkpoint = { id: string; text: string; chunks: string[]; index: number };
+export type SpeechPassage = { source: string; start: number; end: number };
+type Checkpoint = { id: string; text: string; chunks: string[]; index: number; offset: number; trackable: boolean };
+export const normalizeSpeechText = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '').replace(/./gu, character => character.toLowerCase());
+export function nativeSpokenText(markdown: string) {
+  return sanitizeForTTS(markdown
+    .replace(/^[ \t]*~~~[^\n]*\n[\s\S]*?^[ \t]*~~~[ \t]*$/gm, '')
+    .replace(/(?<!!)\[([^\]\n]+)\]\((?:\\.|[^()\\]|\([^()]*\))*\)/g, '$1')
+    .replace(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/gm, ''), true);
+}
 const providers = ['browser', 'local', 'say', 'openai', 'openai-compatible', 'volcengine'];
 export function speechSettings(value: unknown): SpeechSettings {
   const v = value as Partial<SpeechSettings> | null;
@@ -19,17 +27,20 @@ export function createSpeechController(input: {
   current: () => boolean;
   call: (name: string, data: Record<string, unknown>) => Promise<unknown>;
   changed: (state: SpeechState) => void;
+  passage?: (value: SpeechPassage | null) => void;
   summarize?: (text: string) => Promise<string | null>;
 }) {
   let state: SpeechState = { status: 'unloaded' }, disposed = false, generation = 0, revision = 0;
   let preparing: Promise<void> | undefined, checkpoint: Checkpoint | undefined;
   let preparation = 0;
+  let audible: { revision: number; valid: () => boolean; passage: SpeechPassage | null } | undefined;
   let awakeRevision = 0, awakeGeneration = 0, awakeRequested = false;
   const listeners = new Set<(intent: SpeechIntent) => void>();
   const notify = (kind: SpeechIntent['kind'], source: SpeechOperationSource) => listeners.forEach(listener => listener({ kind, source }));
   const current = () => !disposed && input.current();
   const set = (next: SpeechState) => { state = next; if (!disposed) input.changed(next); };
   const call = (name: string, extra: Record<string, unknown> = {}) => input.call(`speech.${name}`, { owner: input.owner, ...extra });
+  const clearPassage = () => { audible = undefined; input.passage?.(null); };
   async function prepare() {
     if (!current() || state.settings) return;
     if (preparing) return preparing;
@@ -47,6 +58,7 @@ export function createSpeechController(input: {
   }
   async function halt() {
     generation++;
+    clearPassage();
     const next = ++revision;
     set({ ...state, status: state.settings ? 'idle' : 'unloaded', failed: false });
     try { await call('stop', { revision: next }); }
@@ -71,17 +83,17 @@ export function createSpeechController(input: {
         || (result.enabled && (!enabled || !result.supported)) || (enabled && result.supported && !result.enabled)) throw new Error('Invalid speech awake response');
     return result.enabled;
   }
-  async function play(id: string, text: string, restart = false, source: SpeechOperationSource = 'manual'): Promise<SpeechPlaybackResult> {
-    if (!current()) return 'cancelled';
+  async function play(id: string, text: string, restart = false, source: SpeechOperationSource = 'manual', targetCurrent = () => true): Promise<SpeechPlaybackResult> {
+    if (!current() || !targetCurrent()) return 'cancelled';
     notify('play', source);
     const request = generation + 1;
     try { await halt(); } catch { if (current() && request === generation) { set({ ...state, status: 'error', messageID: id, failed: true }); return 'failed'; } return 'cancelled'; }
-    if (!current() || request !== generation) return 'cancelled';
+    const valid = () => current() && request === generation && targetCurrent();
+    if (!valid()) return 'cancelled';
     await prepare();
     const settings = state.settings;
-    if (!current() || request !== generation) return 'cancelled';
+    if (!valid()) return 'cancelled';
     if (!settings || (!settings.visible && source !== 'auto-read')) return state.failed ? 'failed' : 'unavailable';
-    const valid = () => current() && request === generation;
     set({ settings, status: 'loading', messageID: id });
     try {
       if (restart || checkpoint?.id !== id || checkpoint.text !== text) {
@@ -91,28 +103,38 @@ export function createSpeechController(input: {
           try { source = await input.summarize?.(text) || text; } catch { source = text; }
           if (!valid()) return 'cancelled';
         }
-        checkpoint = { id, text, chunks: splitSpeechText(sanitizeForTTS(source, true)), index: 0 };
+        checkpoint = { id, text, chunks: splitSpeechText(nativeSpokenText(source)), index: 0, offset: 0, trackable: source === text };
       }
       const progress = checkpoint!;
       while (valid() && progress.index < progress.chunks.length) {
         set({ settings, status: 'loading', messageID: id });
-        await call('segment', { revision: ++revision, text: progress.chunks[progress.index], source: source === 'auto-read' ? 'auto-read' : 'manual' });
+        const segmentRevision = ++revision;
+        const chunk = progress.chunks[progress.index];
+        const end = progress.offset + normalizeSpeechText(chunk).length;
+        audible = { revision: segmentRevision, valid, passage: progress.trackable ? { source: progress.text, start: progress.offset, end } : null };
+        await call('segment', { revision: segmentRevision, text: chunk, source: source === 'auto-read' ? 'auto-read' : 'manual' });
         if (!valid()) return 'cancelled';
+        clearPassage();
         progress.index++;
+        progress.offset = end;
       }
       if (valid()) { checkpoint = undefined; set({ settings, status: 'idle' }); return 'completed'; }
       return 'cancelled';
     } catch {
-      if (valid()) { set({ settings, status: 'error', messageID: id, failed: true }); return 'failed'; }
+      if (valid()) { clearPassage(); set({ settings, status: 'error', messageID: id, failed: true }); return 'failed'; }
       return 'cancelled';
     }
   }
   function event(name: string, payload: unknown) {
     const value = payload as { owner?: unknown; revision?: unknown } | null;
     if (!value || value.owner !== input.owner || disposed) return;
-    if (name === 'speech.playing' && value.revision === revision && current()) set({ ...state, status: 'playing' });
+    if (name === 'speech.playing' && audible && value.revision === audible.revision && audible.valid() && state.status === 'loading') {
+      set({ ...state, status: 'playing' });
+      input.passage?.(audible.passage);
+    }
     if (name === 'speech.invalidated') {
       notify('invalidate', 'lifecycle');
+      clearPassage();
       awakeGeneration++; awakeRequested = false;
       generation++; preparation++; checkpoint = undefined; preparing = undefined;
       set({ status: 'unloaded' });
@@ -122,6 +144,6 @@ export function createSpeechController(input: {
     state: () => state, prepare, play, stop, awake, event,
     subscribeIntent(listener: (intent: SpeechIntent) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     canResume: (id: string, text: string) => checkpoint?.id === id && checkpoint.text === text && checkpoint.index < checkpoint.chunks.length,
-    async dispose() { if (disposed) return; notify('dispose', 'lifecycle'); disposed = true; listeners.clear(); generation++; awakeGeneration++; awakeRequested = false; checkpoint = undefined; await call('release'); },
+    async dispose() { if (disposed) return; notify('dispose', 'lifecycle'); disposed = true; clearPassage(); listeners.clear(); generation++; awakeGeneration++; awakeRequested = false; checkpoint = undefined; await call('release'); },
   };
 }

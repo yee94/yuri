@@ -10,6 +10,7 @@ type Input = {
   current: () => boolean;
   /** Controller owner should close the tester when native cancels on interruption/limit. */
   invalidated?: () => void;
+  level?: (value: number) => void;
 };
 type Capture = { owner: string; revision: number; provider: Provider; partial: (text: string) => void; cancelled: boolean; invalidated: boolean; finishing: Promise<{ text: string }> | null };
 const providers: readonly Provider[] = ['local', 'openai-compatible', 'volcengine'];
@@ -37,11 +38,14 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
     await input.call('voiceRecognition.cancel', { owner: value.owner, revision: value.revision });
     if (capture === value) capture = null;
   };
-  const subscriptions = ['voiceRecognition.partial', 'voiceRecognition.invalidated'].map(name => input.on(name, raw => {
+  const subscriptions = ['voiceRecognition.partial', 'voiceRecognition.invalidated', ...(input.level ? ['voiceRecognition.level'] : [])].map(name => input.on(name, raw => {
     const value = object(raw), active = capture;
     if (!value || !active || value.owner !== active.owner || value.revision !== active.revision) return;
     if (name === 'voiceRecognition.invalidated') { active.invalidated = true; input.invalidated?.(); return; }
-    if (current(active) && typeof value.text === 'string' && value.text.length <= 65536) active.partial(value.text);
+    if (!current(active)) return;
+    if (name === 'voiceRecognition.level') {
+      if (typeof value.level === 'number' && value.level >= 0 && value.level <= 1) input.level?.(value.level);
+    } else if (typeof value.text === 'string' && value.text.length <= 65536) active.partial(value.text);
   }));
   const adapter: VoiceTestAsrAdapter & { dispose: () => Promise<void> } = {
     supports: provider => !disposed && !!expectedHost && available.includes(provider),

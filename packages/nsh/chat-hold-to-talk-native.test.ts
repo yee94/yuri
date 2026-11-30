@@ -1,0 +1,85 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, it } from 'vitest';
+import { stageNativeApplication } from './scripts/stage-native-application.mjs';
+
+const directory = path.dirname(fileURLToPath(import.meta.url));
+it('keeps the native responder through a slide and releases only the selected intent', async () => {
+  const root = await mkdtemp(path.join(directory, '.nsh/chat-voice-'));
+  try {
+    const stage = await stageNativeApplication({ root: path.join(root, 'source'), entry: 'packages/nsh/tests/chat-hold-to-talk/App.tsx' });
+    const ios = process.env.NSH_CHAT_VOICE_IOS_DEVICE;
+    const drag = (x: number, captureState: string) => [
+      `await app.dragAndHold("id:fixture-voice-hold", { x: ${x}, y: ${x ? -130 : 0} }, { hold: 350 });`,
+      'await app.waitFor("id:voice-hold-overlay");',
+      'await app.waitFor("text:先总结今天的改动");',
+      capture(captureState),
+      'await app.drop();',
+    ];
+    const script = 'hold.test.ts';
+    const capture = (state: string) => process.env.NSH_CHAT_VOICE_SCREENSHOTS
+      ? `await app.screenshot(${JSON.stringify(path.join(process.env.NSH_CHAT_VOICE_SCREENSHOTS, `nsh-voice-${state}.png`))});` : '';
+    await writeFile(path.join(stage.cwd, script), [
+      'import { expect, open, test } from "nsh/test";',
+      'test("native hold to talk", async () => {',
+      `const app = await open(${JSON.stringify(`./${stage.entry}`)});`,
+      'await app.waitFor("id:fixture-voice-hold");',
+      'await app.drag("id:fixture-voice-hold", { x: 0, y: 0 }, { hold: 80 });',
+      'await app.waitFor("text:focus:1 cancel:0 impact:");',
+      ...drag(-95, 'cancel'),
+      'await app.waitFor("text:focus:1 cancel:1 impact:medium");',
+      'expect(app.shows("id:voice-hold-overlay")).toBe(false);',
+      ...drag(95, 'edit'),
+      'await app.waitFor("text:edit: 先总结今天的改动。");',
+      ...drag(0, 'center'),
+      'await app.waitFor("text:send: 先总结今天的改动。");',
+      '});',
+    ].join('\n'));
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script, ...(ios ? ['--target', 'ios', '--device', ios] : [])],
+      { cwd: stage.cwd, encoding: 'utf8', timeout: 85000, maxBuffer: 8 * 1024 * 1024 });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, `${result.stdout}\n${result.stderr}`.slice(-8500)).toBe(0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 95000);
+
+it('connects the session and assistant composers to their existing send endpoints', async () => {
+  const root = await mkdtemp(path.join(directory, '.nsh/chat-voice-chat-'));
+  try {
+    const fixture = path.join(root, 'host.js');
+    const built = spawnSync('bun', ['build', 'tests/chat-hold-to-talk/host.js', '--target=browser', '--outfile', fixture], { cwd: directory, encoding: 'utf8' });
+    expect(built.status, built.stderr).toBe(0);
+    const script = path.join(root, 'production.test.ts');
+    await writeFile(script, [
+      'import { expect, open, test } from "nsh/test";',
+      'test("native voice send", async () => {',
+      `const app = await open(${JSON.stringify(path.join(directory, 'App.tsx'))}, { platform: "android" });`,
+      'await app.waitFor("text:Native conversation");',
+      'await app.press("text:Native conversation");',
+      'await app.waitFor("id:composer-voice-hold");',
+      'await app.dragAndHold("id:composer-voice-hold", { x: -95, y: -130 }, { hold: 350 });',
+      'await app.waitFor("text:先总结");',
+      'await app.drop();',
+      'await app.waitFor("id:composer-voice-hold");',
+      'expect(app.shows("text:先总结今天的改动。")).toBe(false);',
+      'await app.dragAndHold("id:composer-voice-hold", { x: 0, y: 0 }, { hold: 350 });',
+      'await app.waitFor("text:先总结");',
+      'await app.drop();',
+      'await app.waitFor("text:Voice prompt accepted", { timeout: 10000 });',
+      'await app.back();',
+      'await app.press("label:Bots");',
+      'await app.waitFor("text:Native Bot");',
+      'await app.press("text:Native Bot");',
+      'await app.waitFor("id:composer-voice-hold");',
+      'await app.dragAndHold("id:composer-voice-hold", { x: 0, y: 0 }, { hold: 350 });',
+      'await app.waitFor("text:先总结");',
+      'await app.drop();',
+      'await app.waitFor("text:Voice contact accepted", { timeout: 10000 });',
+      '});',
+    ].join('\n'));
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', script, '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, `${result.stdout}\n${result.stderr}`.slice(-8500)).toBe(0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 70000);

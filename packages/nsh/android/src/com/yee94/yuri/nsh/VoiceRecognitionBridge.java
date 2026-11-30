@@ -61,6 +61,10 @@ public final class VoiceRecognitionBridge {
                         payload.put("revision", (long) revision);
                         view.send("voiceRecognition.invalidated", payload);
                     }
+
+                    @Override public void level(String owner, int revision, double level) {
+                        view.send("voiceRecognition.level", Map.of("owner", owner, "revision", (long) revision, "level", level));
+                    }
                 });
     }
 

@@ -9,10 +9,35 @@ function deferred() {
 }
 function setup(work?: (name: string, value: Record<string, unknown>) => Promise<unknown>) {
   let state: SpeechState = { status: 'unloaded' }, valid = true;
+  const passage = vi.fn();
   const call = vi.fn(async (name: string, value: Record<string, unknown>) => work ? work(name, value) : name === 'speech.prepare' ? settings : undefined);
-  const controller = createSpeechController({ owner: 'neutral-owner', current: () => valid, call, changed: value => { state = value; } });
-  return { controller, call, state: () => state, invalidate: () => { valid = false; } };
+  const controller = createSpeechController({ owner: 'neutral-owner', current: () => valid, call, changed: value => { state = value; }, passage });
+  return { controller, call, passage, state: () => state, invalidate: () => { valid = false; } };
 }
+
+test('tracking follows the native start of each current segment and clears on stop', async () => {
+  const first = deferred(), second = deferred();
+  const x = setup(async (name, value) => name === 'speech.prepare' ? settings : name === 'speech.segment' ? (value.text === 'One.' ? first.promise : second.promise) : undefined);
+  const source = 'One.\n\n**Two.**';
+  const playback = x.controller.play('reply', source);
+  const segments = () => x.call.mock.calls.filter(([name]) => name === 'speech.segment').map(([, value]) => value);
+  await vi.waitFor(() => expect(segments()).toHaveLength(1));
+  expect(x.passage.mock.calls.every(([value]) => value === null)).toBe(true);
+  x.controller.event('speech.playing', segments()[0]);
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 0, end: 3 });
+  first.resolve();
+  await vi.waitFor(() => expect(segments()).toHaveLength(2));
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  x.controller.event('speech.playing', segments()[0]);
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  x.controller.event('speech.playing', segments()[1]);
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 3, end: 6 });
+  await x.controller.stop();
+  x.controller.event('speech.playing', segments()[1]);
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  second.resolve();
+  expect(await playback).toBe('cancelled');
+});
 test('one settings read per page; unknown provider and failures do not become defaults', async () => {
   const x = setup();
   await Promise.all([x.controller.prepare(), x.controller.prepare()]);

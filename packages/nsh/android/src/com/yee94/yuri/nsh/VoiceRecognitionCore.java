@@ -34,6 +34,8 @@ public final class VoiceRecognitionCore {
     public interface Listener {
         void partial(String owner, int revision, String text);
 
+        default void level(String owner, int revision, double level) {}
+
         void invalidated(String owner, int revision);
     }
 
@@ -119,6 +121,17 @@ public final class VoiceRecognitionCore {
     /** WAV container and transcript parsing, ported from VoiceRecognitionPCM. */
     static final class Pcm {
         private Pcm() {}
+
+        static double level(byte[] pcm) {
+            if (pcm.length < 2) return 0;
+            double squares = 0;
+            for (int offset = 0; offset + 1 < pcm.length; offset += 2) {
+                short raw = (short) ((pcm[offset] & 255) | (pcm[offset + 1] & 255) << 8);
+                double sample = raw / 32768.0;
+                squares += sample * sample;
+            }
+            return Math.min(1, Math.sqrt(squares / (pcm.length / 2)) * 4);
+        }
 
         static byte[] wav(byte[] pcm) throws VoiceRecognitionFailure {
             if (pcm.length % 2 != 0 || pcm.length > MAXIMUM_BYTES) throw VoiceRecognitionFailure.of("limit");
@@ -567,6 +580,7 @@ public final class VoiceRecognitionCore {
                 byte[] bytes = value.audio.readPCM();
                 check(value);
                 append(bytes, value);
+                listener.level(value.owner, value.revision, Pcm.level(bytes));
                 Stream stream;
                 synchronized (lock) {
                     stream = value.stream;

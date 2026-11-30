@@ -107,6 +107,7 @@ import NativeShell
         core = VoiceRecognitionCore(capture: capture, audio: { VoiceRecognitionRecorder() }, beforeCapture: beforeCapture,
             foreground: { UIApplication.shared.applicationState == .active },
             partial: { [weak app] owner, revision, text in app?.send("voiceRecognition.partial", ["owner": owner, "revision": revision, "text": text]) },
+            level: { [weak app] owner, revision, level in app?.send("voiceRecognition.level", ["owner": owner, "revision": revision, "level": level]) },
             invalidated: { [weak app] owner, revision in app?.send("voiceRecognition.invalidated", ["owner": owner, "revision": revision]) })
         app.handle("voiceRecognition.capabilities") { input async throws -> Any? in
             guard let object = input as? [String: Any], object.isEmpty else { throw VoiceRecognitionFailure.invalid }
