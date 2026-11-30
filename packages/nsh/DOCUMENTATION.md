@@ -40,7 +40,7 @@
 | `notification-root-core.ts` / `notification-global-admission.ts` | 保留 APNs 原控制器的设置、live admission 与 launch 恢复；失败分别按 settings、live eventID、launch receipt 所有，成功只清自身失败。后台配置和投递失败留在控制器状态内，通知设置中的主动操作使用 Toast |
 | `model.ts` | OpenCode projection / contact / inbox / event 的纯数据适配 |
 | `runtime.ts` | NSH 到 Swift Host 的窄请求边界 |
-| `drafts.ts` | Host/草稿范围的文本、附件、引用与未知发送快照持久化及恢复 CAS |
+| `drafts.ts` / `draft-storage.ts` | Host/草稿范围的文本、附件、引用与未知发送快照持久化及恢复 CAS。安装原生草稿桥的 iOS、Android 将草稿和首次发送回执写入应用私有文件，使用原子替换。读取旧 NSH Storage 记录时先确认文件写入，再移除旧记录。草稿存储失败通过现有通知反馈。 |
 | `attachments.ts` / `attachment-pick.ts` / `ios/AttachmentReceiptJournal.swift` | session URI 与携带 generation 的 contact descriptor 隔离、state 原 revision/page/generation adopter、lost ACK 原操作 GET 核对、原 scope 精确退役与重启 metadata write-ahead；复用 NSH 设备存储目录与 Keychain 原授权引用，草稿预览不转换为文件系统路径，详见 `ios/README.md#attachments` |
 | `new-session*.ts*` | 未发送的新会话页面、本地选择与恢复、首次创建 receipt、Chat admission 及导航所有权转移 |
 | `composer*.ts*` | 原生命令、magic 模板、五域引用搜索、范围重定位与发送编译 |
@@ -163,10 +163,10 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - Bot 静态头像调用现有纯 `assistantAvatarSvg` 导出，保留已保存 recipe 的造型与颜色。TS 配置包含 DOM 类型以检查该共享模块的其他函数签名；客户端不调用它的浏览器渲染器。
 - Bot 动画仍用同一 Host、Bot 与 recipe 共享帧时钟。每个头像只向隐藏的 Image 提交一张待解码帧，加载成功后切换可见层，保留上一张完整画面，解码忙时合并中间帧。
 - Bot 目录与对话使用新版 Web 的 Telegram Web K 原始线稿（共享 `ui/src/assets/assistant-wallpaper`，附原始 LICENSE）；原生以固定504×1036pt tile 和两层主题 tint/gradient mask 绘制，图层不接收触摸。整张壁纸的合成 opacity 固定为6%，mask 只负责渐变方向；Android/iOS 都保持淡线背景，不能仅依赖 mask 的 alpha 限制花纹强度。Home 在 safe-area 和 TabBar 外的页面根承载一次，独立 AssistantHome 可自带壁纸；不随列表滚动，也不新增请求、动画 clock 或 scroll writer。目录置顶居中，普通卡片20pt圆角、无边框，深色使用背景混6%白、浅色混3%黑与轻阴影；名称和最新消息各单行省略，沿 Web 移除右侧相对时间。
-- iOS 普通会话和 Bot 对话的返回按钮均由 NSH 系统导航栏的 leading item 承载，使用 UIKit 的 `chevron.backward` 和系统边距，避开默认返回项在交互式转场中的位置插值。侧滑返回由 NavStack 管理。
+- iOS 普通会话和 Bot 对话的返回按钮由 `ChatBackButton.swift` 固定在导航栈根视图的安全区左上方。推入、点击返回和侧滑返回时，按钮在原位淡入淡出。侧滑及取消继续由 NavStack 管理，按钮仍随普通会话滚动顶栏收起。Bot 页隐藏 UIKit 导航栏，避免覆盖可点击的头像和名称。
 - iOS 远程桌面使用页面的 NSH 返回项。连接历史、全屏 HTML、模型档位、Changes diff 和文件浏览子视图使用 NSH 导航栏的 UIKit 返回项，点击仍交给各自的导航或预览清理流程。Android 保留页内按钮作为降级路径。
 - Bot 对话使用固定单行的 NSH `Input`，iOS 由 `UITextField` 提供输入、选区及键盘。iOS 26 的附件圆钮和输入框平时分开，按住时玻璃材质高亮并分别放大，由 `UIGlassContainerEffect` 随间距收窄产生粘连。松手或取消后高亮淡出，两块玻璃回弹分开。减少动态效果时保持静止。UIKit 被动观察触摸，编辑和附件菜单继续由 NSH `Input` 和 `MenuButton` 处理。已选附件在上方预览，键盘发送键沿用 Bot 草稿与发送流程。
-- Bot 对话由页内顶栏定位 56pt live 头像和渐隐层。移动端头像在 NSH 导航栏下方，左右居中。Android 使用 NSH 导航栏的返回箭头。点击头像或名称打开 Bot 设置。历史区顶部和两侧使用同一页面的安全区。联系人正文独立投影，只接收正文、文件及会话／Bot／计划卡片，跳过内部 settle 标记和普通会话 Activity。日期分隔与同轮接角跟随可见联系人消息。发信使用 Bot 头像配色和纯文本，时间在末行预留；来信 Markdown 保留原生选择、链接和复制，时间仍有底部预留区。独立图片不画文字气泡外轮廓。组头像显示在组末尾，跨可视区的 sticky rail 尚未复刻。
+- Bot 对话由页内顶栏定位 56pt live 头像和渐隐层。iOS 头像在顶部安全区下方 8pt，状态栏和头像／名称区域以主题背景遮住滚过的消息，渐隐从名称下方开始。Android 头像在 NSH 导航栏下方并使用系统返回箭头。点击头像或名称打开 Bot 设置。历史区顶部和两侧使用同一页面的安全区。联系人正文独立投影，只接收正文、文件及会话／Bot／计划卡片，跳过内部 settle 标记和普通会话 Activity。日期分隔与同轮接角跟随可见联系人消息。发信使用 Bot 头像配色和纯文本，时间在末行预留；来信 Markdown 保留原生选择、链接和复制，时间仍有底部预留区。独立图片不画文字气泡外轮廓。组头像显示在组末尾，跨可视区的 sticky rail 尚未复刻。
 - Bot 对话的收发气泡沿用 Web 的本地时间，固定显示 24 小时制 `HH:mm`。
 - Bot 对话的展开和折叠输入栏共用原生附件菜单，模型在 Bot 设置中配置。Bot 设置正文沿用共享分组，已取得的计划任务在读取不完整时继续显示，页面返回由顶部导航处理。
 - Bot 纯文字提交在 durable write-ahead 后展示临时气泡，以服务端回显的同一 `messageID` 接回历史。相同草稿修订先退出输入框，失败后回到原草稿及重试路径。只有当次发送测量输入框和落点。减少动画、用户开始拖动、页面退役或落点超时均会停止飞入；滚动继续归原有 inverted List。Bot 的会话、Bot 与计划卡片共用宽 304pt、基准高 148pt 的框架，各自显示状态、模型或计划时间。同一页面租约下，本地会话卡按真实目录合并分支读，分支事件和重连会更新已挂载卡片，读取失败保留当前租约的上次成功结果。卡片点击复用原导航，远程会话卡携带 Host 身份时禁止回落到本地同 ID 会话。真实 Host 长历史和键盘动画仍需验收。

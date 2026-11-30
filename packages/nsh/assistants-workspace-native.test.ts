@@ -20,7 +20,7 @@ const checkHeader = (screenshot: string | undefined, target: string | undefined,
   'const identity = headerApp.layout("id:assistant-chat-identity");',
   'const content = headerApp.layout("id:workspace-header-content");',
   'expect(page.y).toBe(0);',
-  `expect(Math.abs(avatar.y - top - ${target === 'ios' || target === 'android' ? 64 : 8})).toBeLessThan(1);`,
+  `expect(Math.abs(avatar.y - top - ${target === 'android' ? 64 : 8})).toBeLessThan(1);`,
   'expect(avatar.height).toBe(56);',
   'expect(Math.abs(avatar.x + avatar.width / 2 - (page.x + page.width / 2))).toBeLessThan(1);',
   ...(target === 'ios' || target === 'android' ? [

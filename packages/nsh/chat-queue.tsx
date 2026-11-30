@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, lifecycle, reduceMotion, Scroll, signal, Text, token, View, type JSX, type ViewRef } from 'nsh';
+import { colorScheme, computed, lifecycle, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { nativeAppearance } from './appearance';
@@ -118,27 +118,10 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
   </If>;
 }
 
-export function NativeDraftFeedback(props: { chat: Chat }) {
-  const chat = props.chat, pending = signal(false), error = signal('');
-  let alive = true;
-  cleanup(() => { alive = false; });
-  async function perform(work: () => Promise<unknown>) {
-    if (pending() || !chat.active()) return;
-    pending.set(true); error.set('');
-    try { await work(); }
-    catch (cause) { if (alive && chat.active()) error.set(String(cause)); }
-    finally { if (alive) pending.set(false); }
-  }
-  return <View class="gap-2">
-    <If when={chat.draftStatus() === 'loading'}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></If>
-    <If when={chat.draftStatus() === 'error'}><View testID="draft-storage-error" class="gap-2">
-      <Text role="alert" class="text-xs text-destructive">{chat.draftError()}</Text>
-      <Button testID="draft-storage-retry" class={action} disabled={pending() || chat.sending() || !chat.active()} onPress={() => { void perform(chat.retryDraft); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
-    </View></If>
-    <If when={!!chat.queueEdit()}><View testID="queue-edit-recovery" class="gap-2">
+export function NativeQueueEditRecovery(props: { chat: Chat }) {
+  const chat = props.chat;
+  return <If when={!!chat.queueEdit()}><View testID="queue-edit-recovery" class="gap-2">
       <Text role="alert" class="text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationStatusUnknown')}</Text>
-      <Button testID="queue-edit-retry" class={action} disabled={pending() || !!chat.queueBusy() || chat.sending() || !chat.active()} onPress={() => { const edit = chat.queueEdit(); if (edit) void perform(() => chat.editInbox(edit.id)); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
-    </View></If>
-    <If when={!!error()}><Text role="alert" class="text-xs text-destructive">{error()}</Text></If>
-  </View>;
+      <Button testID="queue-edit-retry" class={action} disabled={!!chat.queueBusy() || chat.sending() || !chat.active()} onPress={() => { const edit = chat.queueEdit(); if (edit) void chat.editInbox(edit.id); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
+    </View></If>;
 }

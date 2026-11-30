@@ -2,7 +2,6 @@
 import { batch, colorScheme, computed, effect, keyboardFrame, List, mount, platform, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { AssistantConversationHeader, AssistantWallpaper, AssistantIdentity, AssistantTranscriptRow, assistantTranscriptTopInset } from './assistants-workspace';
-import { ChatHeaderBack } from './chat-header';
 import { AssistantComposerField } from './assistants-composer-field';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import { assistantQueueFrom, queuedAssistantMessage } from './assistants-presentation';
@@ -162,13 +161,10 @@ mount(() => <NavStack state={nav} class="flex-1">{route => {
   if (route === 'tail') return <TailFixture />;
   if (route === 'session-flight') return <SessionFlightFixture />;
   if (route === 'settings') return <NavPage testID="workspace-header-settings" title="Settings" class="flex-1" />;
-  const ios = platform.os === 'ios';
   const android = platform.os === 'android';
   const draft = signal('');
   const sent = signal('');
-  return <NavPage testID="workspace-header-page" headerVisible={ios || android} headerBackVisible={android} headerTransparent
-    ios={ios ? { headerLeftSymbol: 'chevron.backward' } : undefined}
-    headerLeft={ios ? <ChatHeaderBack onPress={() => nav.pop()} /> : undefined} class="flex-1 bg-background">
+  return <NavPage testID="workspace-header-page" headerVisible={android} headerBackVisible={android} headerTransparent class="flex-1 bg-background">
     <AssistantWallpaper />
     <View testID="workspace-header-left-edge" class="absolute left-0" style={{ top: 240, width: 6, height: 40 }} />
     <View testID="workspace-header-content" style={{ marginTop: assistantTranscriptTopInset(safeArea().top) }}><Text>{`Insets ${safeArea().top}/${safeArea().left}/${safeArea().right}`}</Text></View>

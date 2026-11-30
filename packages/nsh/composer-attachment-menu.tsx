@@ -10,19 +10,21 @@ const choices = [
   { id: 'files', label: 'chat.chatInput.actions.attachFiles', icon: 'folder' },
 ] as const;
 type AttachmentKind = typeof choices[number]['id'];
-const triggerClass = 'size-8 rounded-full items-center justify-center active:bg-accent disabled:opacity-40';
+const triggerClass = 'rounded-full items-center justify-center active:bg-accent disabled:opacity-40';
 
 export function NativeComposerAttachmentMenu(props: {
   testID: string;
   disabled: boolean;
   iconSize?: number;
+  expanded?: boolean;
   glass?: 'standalone' | 'grouped';
   onSelect: (kind: AttachmentKind) => void;
 }) {
+  const buttonClass = () => `${props.expanded ? 'w-9 h-11 shrink-0' : 'size-8'} ${triggerClass}`;
   if (platform.os === 'ios') {
     // UIKit displays the items bottom-up when the menu opens from the composer.
     const items = [...choices].reverse();
-    return <MenuButton testID={props.testID} disabled={props.disabled} class={props.glass ? 'size-11 shrink-0 rounded-full items-center justify-center disabled:opacity-40' : triggerClass}
+    return <MenuButton testID={props.testID} disabled={props.disabled} class={props.glass ? 'size-11 shrink-0 rounded-full items-center justify-center disabled:opacity-40' : buttonClass()}
       style={props.glass && props.glass !== 'grouped' ? { ...nativeComposerSurface, borderRadius: 22 } : undefined}
       accessibilityLabel={t('chat.chatInput.actions.addAttachment')}
       items={items.map(choice => ({ ...choice, label: t(choice.label) }))}
@@ -49,7 +51,7 @@ export function NativeComposerAttachmentMenu(props: {
     }}
     trigger={<View testID={props.testID} role="button" focusable={!props.disabled} disabled={props.disabled}
       accessibilityLabel={t('chat.chatInput.actions.addAttachment')} accessibilityState={{ expanded: open() && !props.disabled }}
-      class={triggerClass} hitSlop={6}>
+      class={buttonClass()} hitSlop={props.expanded ? { left: 4 } : 6}>
       <Icon name="attachment-2" size={props.iconSize ?? 20} />
     </View>}>
     <View testID={`${props.testID}-options`} role="menu">
