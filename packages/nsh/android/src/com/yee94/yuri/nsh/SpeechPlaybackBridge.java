@@ -128,6 +128,10 @@ public final class SpeechPlaybackBridge {
         }
 
         static Segment parse(Object input, String owner, int revision) throws SpeechFailure {
+            return parse(input, owner, revision, null);
+        }
+
+        static Segment parse(Object input, String owner, int revision, String provider) throws SpeechFailure {
             if (!(input instanceof Map)) throw SpeechFailure.of("invalid");
             Map<?, ?> value = (Map<?, ?>) input;
             if (!Set.of("owner", "revision", "text", "source").containsAll(value.keySet())) throw SpeechFailure.of("invalid");
@@ -136,7 +140,7 @@ public final class SpeechPlaybackBridge {
             if (next == null || next <= revision) throw SpeechFailure.of("invalid");
             Object text = value.get("text");
             if (!(text instanceof String) || ((String) text).trim().isEmpty()
-                    || TerminalCatalogStore.utf8((String) text) > 4096) {
+                    || ("volcengine".equals(provider) ? ((String) text).length() > 10_000 : TerminalCatalogStore.utf8((String) text) > 4096)) {
                 throw SpeechFailure.of("invalid");
             }
             Object source = value.containsKey("source") ? value.get("source") : "manual";
@@ -427,8 +431,8 @@ public final class SpeechPlaybackBridge {
             currentSettings = settings;
             transport = transportLease;
         }
-        Segment segment = Segment.parse(data, capturedOwner, currentRevision);
         if (currentSettings == null || transport == null) throw SpeechFailure.of("invalid");
+        Segment segment = Segment.parse(data, capturedOwner, currentRevision, currentSettings.provider);
         segment.validatePlayback(currentSettings.visible, transport.isCurrent(), foreground);
         stop();
         synchronized (lock) {
@@ -446,6 +450,7 @@ public final class SpeechPlaybackBridge {
         try {
             byte[] bytes = null;
             Audio audio = null;
+            List<Map<String, Object>> subtitles = List.of();
             String route = capturedSettings.route();
             if (route != null) {
                 if (!(transport instanceof TextPost)) throw SpeechFailure.of("unavailable");
@@ -457,7 +462,10 @@ public final class SpeechPlaybackBridge {
                             if (!current.get()) throw SpeechFailure.of("cancelled");
                             synthesis = operation;
                         }
-                        try { response = operation.read(capturedTransport, segment.text, current::get); }
+                        try {
+                            VolcengineTTS.Response result = operation.read(capturedTransport, segment.text, current::get);
+                            if (result != null) { response = result.audio(); subtitles = result.subtitles(); }
+                        }
                         finally { synchronized (lock) { if (synthesis == operation) synthesis = null; } }
                     }
                     if (!current.get()) throw SpeechFailure.of("cancelled");
@@ -471,7 +479,7 @@ public final class SpeechPlaybackBridge {
             }
             if (!current.get()) throw SpeechFailure.of("cancelled");
             if (bytes != null) {
-                play(bytes, audio, capturedOwner, next, current);
+                play(bytes, audio, subtitles, capturedSettings.provider.equals("volcengine"), capturedOwner, next, current);
             } else {
                 speak(segment.text, capturedSettings, capturedOwner, next, current);
             }
@@ -484,7 +492,7 @@ public final class SpeechPlaybackBridge {
     }
 
     /** Host audio: MediaPlayer, with speed and pitch moved together like Web playbackRate. */
-    private void play(byte[] bytes, Audio audio, String capturedOwner, int next, Current current) throws SpeechFailure {
+    private void play(byte[] bytes, Audio audio, List<Map<String, Object>> subtitles, boolean volcengine, String capturedOwner, int next, Current current) throws SpeechFailure {
         File file = new File(activity.getCacheDir(), "yuri-speech-" + UUID.randomUUID().toString() + ".audio");
         try (FileOutputStream output = new FileOutputStream(file)) {
             output.write(bytes);
@@ -523,8 +531,17 @@ public final class SpeechPlaybackBridge {
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("owner", capturedOwner);
         event.put("revision", (long) next);
+        if (!subtitles.isEmpty()) event.put("subtitles", subtitles);
         view.send("speech.playing", event);
-        await(current);
+        Runnable position = subtitles.isEmpty() ? null : () -> {
+            try {
+                if (created.isPlaying()) view.send("speech.position", Map.of("owner", capturedOwner,
+                    "revision", (long) next, "position", created.getCurrentPosition() / 1000.0));
+            } catch (IllegalStateException ignored) {
+                // Playback may have just retired on the main thread.
+            }
+        };
+        await(current, volcengine ? 720_000L : PLAYBACK_TIMEOUT_MILLIS, position);
     }
 
     /** Browser provider: the device synthesizer, resolved by exact unique voice name. */
@@ -616,6 +633,10 @@ public final class SpeechPlaybackBridge {
 
     /** Waits for the current playback, bounded by the same 180 s watchdog as iOS. */
     private void await(Current current) throws SpeechFailure {
+        await(current, PLAYBACK_TIMEOUT_MILLIS, null);
+    }
+
+    private void await(Current current, long timeoutMillis, Runnable position) throws SpeechFailure {
         CountDownLatch pending;
         synchronized (lock) {
             pending = completion;
@@ -623,7 +644,16 @@ public final class SpeechPlaybackBridge {
         if (pending == null) throw SpeechFailure.of("audio");
         boolean done;
         try {
-            done = pending.await(PLAYBACK_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+            if (position == null) {
+                done = pending.await(timeoutMillis, TimeUnit.MILLISECONDS);
+            } else {
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+                done = pending.getCount() == 0;
+                while (!done && current.get() && System.nanoTime() < deadline) {
+                    position.run();
+                    done = pending.await(80, TimeUnit.MILLISECONDS);
+                }
+            }
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw SpeechFailure.of("cancelled");

@@ -63,14 +63,17 @@ public final class SpeechPayloadTest {
                 if (event == 102) {
                     try { replies.add(reply(352, id, true, gzip(pcm))); }
                     catch (java.io.IOException error) { throw new AssertionError(error); }
-                    replies.add(reply(364, id, false, new byte[0]));
+                    replies.add(reply(364, id, false, "{\"text\":\"fixture text\",\"words\":[{\"word\":\"fixture\",\"startTime\":0.1,\"endTime\":0.3}]}".getBytes(StandardCharsets.UTF_8)));
                     replies.add(reply(152, id, false, "{}".getBytes(StandardCharsets.UTF_8)));
                 }
             }
             @Override public byte[] receive() { return replies.remove(); }
         }
         FixtureSocket socket = new FixtureSocket();
-        byte[] wav = VolcengineTTS.synthesize("fixture text", "fixture_voice", "seed-tts-2.0", 1.25, socket, () -> true);
+        VolcengineTTS.Result synthesis = VolcengineTTS.synthesize("fixture text", "fixture_voice", "seed-tts-2.0", 1.25, socket, () -> true);
+        byte[] wav = synthesis.wav();
+        Check.equal(1, synthesis.subtitles().size(), "TTS subtitle frame count");
+        Check.equal("fixture text", synthesis.subtitles().get(0).get("text"), "TTS subtitle text");
         Check.equal(List.of(1, 100, 200, 102, 2), socket.events, "TTS provider event sequence");
         Check.equal(24000, ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN).getInt(24), "TTS PCM sample rate");
         Check.isTrue(java.util.Arrays.equals(pcm, java.util.Arrays.copyOfRange(wav, 44, wav.length)), "TTS gzipped PCM plays intact");

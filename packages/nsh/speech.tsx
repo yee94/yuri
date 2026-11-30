@@ -6,7 +6,7 @@ import type { PageOperation } from './page-operations';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { createSpeechController, type SpeechState, type SpeechIntent, type SpeechPassage } from './speech-core';
+import { createSpeechController, retrySpeechSettingsRead, type SpeechState, type SpeechIntent, type SpeechPassage } from './speech-core';
 
 let owners = 0;
 export type NativeSpeech = ReturnType<typeof createNativeSpeech>;
@@ -29,14 +29,7 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     const next = createSpeechController({
     owner: `speech-${Date.now()}-${++owners}`, current, call: async (name, body) => {
       if (!['speech.release', 'speech.stop'].includes(name) && !current()) throw new Error('speech_operation_stale');
-      if (name === 'speech.prepare') {
-        try { return await native(name, body); }
-        catch (failure) {
-          if (!current() || lifecycle() !== 'active') throw failure;
-          await new Promise<void>(resolve => setTimeout(resolve, 400));
-          if (!current() || lifecycle() !== 'active') throw failure;
-        }
-      }
+      if (name === 'speech.prepare') return retrySpeechSettingsRead(() => native(name, body), () => current() && lifecycle() === 'active');
       return native(name, body);
     }, changed: value => {
       if (controller !== next || disposed) return;
@@ -65,7 +58,7 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
   }
   if (!input.operation) replace();
   effect(() => { if (input.operation) { const operation = input.operation(); untracked(() => { if (assigned !== operation) replace(operation); }); } });
-  const subscriptions = ['speech.playing', 'speech.invalidated'].map(name => host.on(name, payload => controller?.event(name, payload)));
+  const subscriptions = ['speech.playing', 'speech.position', 'speech.invalidated'].map(name => host.on(name, payload => controller?.event(name, payload)));
   let wasActive = false;
   effect(() => {
     const active = lifecycle() === 'active' && input.current(), status = state().status;

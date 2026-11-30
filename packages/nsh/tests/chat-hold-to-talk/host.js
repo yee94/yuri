@@ -1,11 +1,13 @@
 import { createHost as createTranscriptHost } from '../transcript-host.js';
-import { speechDefaults } from '../../../ui/src/lib/voice/speechSettings.ts';
 
 export function createHost(player) {
   const base = createTranscriptHost();
-  let capture, sent, contact;
+  let capture, sent, contact, settingsReads = 0;
   return { call(name, input) {
-    if (name === 'runtime.request' && input.path === '/api/voice/settings') return { status: 200, body: { ...speechDefaults, dictationEnabled: true } };
+    if (name === 'runtime.request' && input.path === '/api/voice/settings') {
+      if (++settingsReads === 1) return { status: 503, body: {} };
+      return { status: 200, body: { sttProvider: 'local', dictationEnabled: true } };
+    }
     if (name === 'speech.prepare') return { provider: 'browser', mode: 'final', visible: false };
     if (name === 'speech.stop' || name === 'speech.release') return true;
     if (name === 'voiceRecognition.capabilities') return { providers: ['local'], maximumSeconds: 60, maximumBytes: 1920000 };

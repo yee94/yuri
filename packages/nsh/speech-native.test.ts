@@ -76,7 +76,9 @@ test('captured transport remains fixed-route, bounded, authenticated and cancell
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ios/RuntimeBridge.swift'), 'utf8');
   const speech = source.split('transport.speech =')[1].split('return transport')[0];
   for (const route of ['/api/voice/settings', '/api/tts/speak', '/api/tts/say/speak', '/api/dictation/tts/speak']) expect(speech).toContain(route);
-  for (const guard of ['current()', '65536', '16 * 1024 * 1024', '4096', 'self.makeRequest', 'request.httpBody', 'self.tunnel(for: relay).stream', 'boundedBytes', 'onCancel: { task.cancel() }']) expect(speech).toContain(guard);
+  for (const guard of ['current()', 'self.readVoiceSettings(connection)', '16 * 1024 * 1024', '4096', 'self.makeRequest', 'request.httpBody', 'self.tunnel(for: relay).stream', 'boundedBytes', 'onCancel: { task.cancel() }']) expect(speech).toContain(guard);
+  const settings = source.split('private func readVoiceSettings')[1].split('private func remoteWire')[0];
+  for (const guard of ['65536', 'self.checkHost', 'ResourceBytesBuffer(limit: limit)', 'boundedBytes']) expect(settings).toContain(guard);
   expect(source).toContain('speechTasks.values.forEach { $0.cancel() }');
 });
 

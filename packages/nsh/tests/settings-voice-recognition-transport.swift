@@ -120,7 +120,12 @@ import NativeShell
                 if self.speechTicketMode == "retire" { return try await withCheckedThrowingContinuation { self.binaryWait = $0 } }
                 let event = replies.removeFirst()
                 let id = event == 50 ? Data() : self.binarySends[1].subdata(in: 12..<48)
-                let payload = event == 352 ? Data([1, 0, 2, 0]) : Data("{}".utf8)
+                let payload: Data
+                switch event {
+                case 352: payload = Data([1, 0, 2, 0])
+                case 364: payload = Data(#"{"text":"fixture text","words":[{"word":"fixture","startTime":0.1,"endTime":0.3}]}"#.utf8)
+                default: payload = Data("{}".utf8)
+                }
                 var frame = Data([0x11, event == 352 ? 0xb4 : 0x94, 0, 0])
                 func append(_ value: Int) {
                     for shift in [24, 16, 8, 0] { frame.append(UInt8(truncatingIfNeeded: value >> shift)) }
@@ -182,6 +187,29 @@ import NativeShell
             try check(false, "admission unexpectedly accepted")
         }
         switch scenario {
+        case "speech-settings-flight":
+            let resource = try runtime.resourceTransport(expectedHost: expectedHost)
+            let args: [String: Any] = ["path": "/api/voice/settings", "expectedHost": expectedHost.publicValue]
+            io.delayHost = true
+            let dictation = Task { try await call("runtime.request", args) }
+            try await eventually { io.hostWait != nil }
+            var speechEntered = false
+            let speech = Task {
+                speechEntered = true
+                return try await resource.speech?("/api/voice/settings", nil)
+            }
+            try await eventually { speechEntered }
+            try check(io.hostRequests.count == 1, "dictation and speech used separate Host requests")
+            io.delayHost = false
+            io.hostWait?.resume(returning: (200, ["configured": true])); io.hostWait = nil
+            let result = try await speech.value
+            let reply = try await dictation.value as? [String: Any]
+            try check(result?.status == 200 && (reply?["body"] as? [String: Bool])?["configured"] == true, "shared read lost its response")
+            try check(io.hostRequests.count == 1, "shared settings read dispatched twice")
+            var write = args; write["method"] = "PUT"; write["body"] = ["speechRate": 1.2]
+            _ = try await call("runtime.request", write)
+            _ = try await call("runtime.request", args)
+            try check(io.hostRequests.map(\.httpMethod) == ["GET", "PUT", "GET"], "save confirmation did not make a fresh request")
         case "provider-retire":
             let resource = try runtime.resourceTransport(expectedHost: expectedHost)
             io.speechTicketMode = "retire"
@@ -212,6 +240,9 @@ import NativeShell
                         try check(response?.pitch == "1.1" && response?.volume == "0.7", "incorrect ticket playback settings")
                         try check(response?.data.suffix(4) == Data([1, 0, 2, 0]), "missing audio")
                         try check(response?.data[24..<28] == Data([0xc0, 0x5d, 0, 0]), "incorrect sample rate")
+                        try check(response?.subtitles.first?["text"] as? String == "fixture text", "missing subtitle")
+                        let words = response?.subtitles.first?["words"] as? [[String: Any]]
+                        try check(words?.first?["startTime"] as? Double == 0.1, "incorrect subtitle time")
                         try check(io.binarySends.map { $0[7] } == [1, 100, 200, 102, 2], "incorrect TTS sequence")
                         try check(io.binarySends[2].range(of: Data("fixture text".utf8)) != nil, "text did not reach provider")
                     }

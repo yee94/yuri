@@ -19,7 +19,12 @@ enum VolcengineTTS {
     private static let sampleRate: UInt32 = 24000
     private static let audioLimit = 16 * 1024 * 1024 - 44
 
-    @MainActor static func synthesize(_ text: String, ticket: VolcengineTTSTicket, socket: VolcengineSpeechSocket, current: () -> Bool) async throws -> Data {
+    struct Result {
+        let wav: Data
+        let subtitles: [[String: Any]]
+    }
+
+    @MainActor static func synthesize(_ text: String, ticket: VolcengineTTSTicket, socket: VolcengineSpeechSocket, current: () -> Bool) async throws -> Result {
         defer { socket.close() }
         let session = UUID().uuidString
         var audio: [String: Any] = ["format": "pcm", "sample_rate": sampleRate, "speech_rate": Int(floor((ticket.speed - 1) * 100 + 0.5))]
@@ -49,6 +54,7 @@ enum VolcengineTTS {
             try await send(event, sessionID: session, payload: ["user": ["uid": "yuri"], "namespace": "BidirectionalTTS", "event": event, "req_params": params])
         }
         var pcm = Data()
+        var subtitles: [[String: Any]] = [], subtitleBytes = 0
         var expected: UInt32 = 50
         try await send(1)
         while true {
@@ -75,7 +81,17 @@ enum VolcengineTTS {
             case (152, 352) where reply.type == 11:
                 guard reply.payload.count <= audioLimit - pcm.count else { throw VoiceRecognitionFailure.limit }
                 pcm.append(reply.payload)
-            case (152, 364), (_, 350), (_, 351):
+            case (152, 364):
+                if subtitles.count < 1000, reply.payload.count <= 512 * 1024 - subtitleBytes,
+                   let payload = (try? JSONSerialization.jsonObject(with: reply.payload)) as? [String: Any],
+                   let text = payload["text"] as? String, let words = payload["words"] as? [[String: Any]] {
+                    subtitles.append(["text": text, "words": words.compactMap { word -> [String: Any]? in
+                        guard let value = word["word"] as? String, let start = word["startTime"], let end = word["endTime"] else { return nil }
+                        return ["word": value, "startTime": start, "endTime": end]
+                    }])
+                    subtitleBytes += reply.payload.count
+                }
+            case (_, 350), (_, 351):
                 break
             case (152, 152):
                 guard let result = try JSONSerialization.jsonObject(with: reply.payload) as? [String: Any],
@@ -83,7 +99,7 @@ enum VolcengineTTS {
                       !pcm.isEmpty, pcm.count.isMultiple(of: 2) else { throw VoiceRecognitionFailure.transport }
                 try? await send(2)
                 try check()
-                return try VoiceRecognitionPCM.wav(pcm, rate: sampleRate, limit: audioLimit)
+                return Result(wav: try VoiceRecognitionPCM.wav(pcm, rate: sampleRate, limit: audioLimit), subtitles: subtitles)
             default:
                 throw VoiceRecognitionFailure.transport
             }

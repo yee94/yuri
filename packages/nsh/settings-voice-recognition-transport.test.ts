@@ -58,7 +58,7 @@ beforeAll(() => {
 }, 90_000);
 afterAll(() => { if (temporary) rmSync(temporary, { recursive: true, force: true }); });
 
-const scenarios = ['provider-asr', 'provider-tts', 'provider-expired', 'provider-legacy', 'provider-retire', 'routes', 'file-limit', 'bad-credential', 'response-oversize', 'response-html', 'response-unauthorized', 'response-redirect', 'response-private-error',
+const scenarios = ['speech-settings-flight', 'provider-asr', 'provider-tts', 'provider-expired', 'provider-legacy', 'provider-retire', 'routes', 'file-limit', 'bad-credential', 'response-oversize', 'response-html', 'response-unauthorized', 'response-redirect', 'response-private-error',
   'cancel-http', 'generation-http', 'select-http', 'cancel-file', 'generation-file', 'cancel-open', 'generation-open', 'late-open', 'cancel-receive', 'generation-receive', 'close-receive', 'cancel-send', 'generation-send',
   'incoming-limit', 'outgoing-limit', 'closed', 'stale', 'rename', 'credential-change', 'isolation'];
 for (const mode of ['direct', 'relay']) {

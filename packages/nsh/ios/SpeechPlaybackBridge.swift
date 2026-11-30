@@ -49,12 +49,13 @@ struct NativeSpeechSegment {
     let text: String
     let revision: Int
     let source: String
-    init(_ input: Any?, owner: String, revision: Int) throws {
+    init(_ input: Any?, owner: String, revision: Int, provider: String? = nil) throws {
         guard let value = input as? [String: Any], Set(value.keys).isSubset(of: ["owner", "revision", "text", "source"]),
                value["owner"] as? String == owner, !owner.isEmpty,
                let number = value["revision"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                number.doubleValue == Double(number.intValue), number.intValue > revision,
-               let text = value["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 4096 else { throw SpeechFailure.invalid }
+               let text = value["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               (provider == "volcengine" ? text.utf16.count <= 10_000 : text.utf8.count <= 4096) else { throw SpeechFailure.invalid }
         let source = value["source"] ?? "manual"
         guard let source = source as? String, ["manual", "auto-read", "settings-preview"].contains(source) else { throw SpeechFailure.invalid }
         self.text = text; self.revision = number.intValue; self.source = source
@@ -117,6 +118,7 @@ import NativeShell
     private var node: AVAudioPlayerNode?
     private var temporary: URL?
     private var watchdog: Task<Void, Never>?
+    private var playbackClock: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     init(app: NshAppView, captureVoices: ((RuntimeHostScope) throws -> NativeSpeechVoiceScope)? = nil, capture: @escaping () throws -> ResourceTransport) {
         self.app = app; self.capture = capture
@@ -179,6 +181,7 @@ import NativeShell
     }
     private func stop() {
         watchdog?.cancel(); watchdog = nil
+        playbackClock?.cancel(); playbackClock = nil
         fetching?.cancel(); fetching = nil
         let pending = completion; completion = nil
         synthesizer?.delegate = nil; synthesizer?.stopSpeaking(at: .immediate); synthesizer = nil
@@ -189,7 +192,7 @@ import NativeShell
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
     private func segment(_ input: Any?) async throws {
-        let segment = try NativeSpeechSegment(input, owner: owner, revision: revision)
+        let segment = try NativeSpeechSegment(input, owner: owner, revision: revision, provider: settings?.provider)
         let text = segment.text, next = segment.revision
         guard let settings, let transport else { throw SpeechFailure.invalid }
         try segment.validatePlayback(visible: settings.visible, current: transport.isCurrent(), foreground: UIApplication.shared.applicationState == .active)
@@ -199,6 +202,7 @@ import NativeShell
         do {
             var bytes: Data?
             var audio: NativeSpeechAudio?
+            var subtitles: [[String: Any]] = []
             if let route = settings.route {
                 guard let read = transport.speech else { throw SpeechFailure.unavailable }
                 let task = Task {
@@ -211,6 +215,7 @@ import NativeShell
                 fetching = nil
                 audio = try NativeSpeechAudio(status: response.status, mime: response.mime, data: response.data, pitch: response.pitch, volume: response.volume, settings: settings)
                 bytes = response.data
+                subtitles = response.subtitles
             }
             guard current() else { throw CancellationError() }
             let browserVoice = settings.route == nil ? try NativeBrowserSpeechVoice.resolve(name: settings.voice,
@@ -220,7 +225,7 @@ import NativeShell
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 completion = continuation
                 watchdog = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds: 180_000_000_000) } catch { return }
+                    do { try await Task.sleep(nanoseconds: settings.provider == "volcengine" ? 720_000_000_000 : 180_000_000_000) } catch { return }
                     if current() { self?.finish(SpeechFailure.audio) }
                 }
                 do {
@@ -233,7 +238,12 @@ import NativeShell
                         utterance.rate = rate; utterance.pitchMultiplier = Float(settings.pitch); utterance.volume = Float(settings.volume)
                         let synth = AVSpeechSynthesizer(); synthesizer = synth; synth.delegate = self; synth.speak(utterance)
                     }
-                    if bytes != nil { app?.send("speech.playing", ["owner": capturedOwner, "revision": next]) }
+                    if bytes != nil {
+                        var event: [String: Any] = ["owner": capturedOwner, "revision": next]
+                        if !subtitles.isEmpty { event["subtitles"] = subtitles }
+                        app?.send("speech.playing", event)
+                        if !subtitles.isEmpty { trackPosition(owner: capturedOwner, revision: next, current: current) }
+                    }
                 } catch { finish(error) }
             }
             guard current() else { throw CancellationError() }
@@ -241,6 +251,19 @@ import NativeShell
             if current() { stop() }
             if let failure = error as? SpeechFailure, case .unavailable = failure { throw failure }
             throw error is CancellationError ? CancellationError() : SpeechFailure.audio
+        }
+    }
+    private func trackPosition(owner: String, revision: Int, current: @escaping () -> Bool) {
+        playbackClock = Task { [weak self] in
+            while !Task.isCancelled && current(), let self {
+                let position: Double?
+                if let player = self.player, player.isPlaying { position = player.currentTime }
+                else if let node = self.node, let render = node.lastRenderTime, let time = node.playerTime(forNodeTime: render) {
+                    position = time.sampleRate > 0 ? Double(time.sampleTime) / time.sampleRate : nil
+                } else { position = nil }
+                if let position, position >= 0 { self.app?.send("speech.position", ["owner": owner, "revision": revision, "position": position]) }
+                do { try await Task.sleep(nanoseconds: 80_000_000) } catch { return }
+            }
         }
     }
     private func play(_ bytes: Data, pitch: Double, volume: Double, current: @escaping () -> Bool) throws {

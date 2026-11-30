@@ -100,6 +100,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
   const modules: Record<string, unknown> = {
     nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Progress', 'Radio', 'RadioGroup', 'TextView', 'Sheet', 'NavPage'].map(key => [key, key])),
+    './navigation-page': { NavPage: 'NavPage' },
     './native-select': { NativeSelect: 'Select' },
     './native-switch': { NativeSwitch: 'Switch' },
     './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },

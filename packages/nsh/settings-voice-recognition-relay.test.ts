@@ -28,7 +28,8 @@ beforeAll(async () => {
   await writeFile(path.join(temporary, 'NativeShell.swift'), `import Foundation
 @MainActor public final class NshAppView {
  public init() {}
- public func handle(_ name: String, _ handler: @escaping @MainActor (Any?) async throws -> Any?) {}
+ public var handlers: [String: @MainActor (Any?) async throws -> Any?] = [:]
+ public func handle(_ name: String, _ handler: @escaping @MainActor (Any?) async throws -> Any?) { handlers[name] = handler }
  public func send(_ name: String, _ data: Any? = nil) {}
 }`);
   await run('xcrun', ['swiftc', '-swift-version', '5', '-emit-library', '-emit-module', '-module-name', 'NativeShell', path.join(temporary, 'NativeShell.swift'), '-o', path.join(temporary, 'libNativeShell.dylib')]);
@@ -62,7 +63,7 @@ afterAll(async () => {
   }
   if (temporary) await rm(temporary, { recursive: true, force: true });
 });
-for (const mode of ['direct', 'relay']) for (const scenario of ['voice-messages', 'voice-denied']) {
+for (const mode of ['direct', 'relay']) for (const scenario of ['voice-settings-flight', 'voice-messages', 'voice-denied']) {
   test(`production ASR ${mode}: ${scenario} through authenticated loopback and real Host mux`, async () => {
     expect(await run(path.join(temporary, 'runner'), [configURL, mode, scenario], 15_000)).toBe(`PASS ${mode} ${scenario}`);
     expect(fixtureErrors).toBe('');

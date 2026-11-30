@@ -14,11 +14,28 @@ import NativeShell
         let relay = mode == "relay" ? RelayConfiguration(relayUrl: config["relayUrl"] as! String, serverId: config["serverId"] as! String, hostEncPubJwk: config["hostEncPubJwk"] as! [String: String]) : nil
         let store = try ConnectionStore(memoryData: nil)
         try store.save(url: origin, token: "fixture-only:\(mode):\(scenario)", label: "Synthetic ASR transport", relay: relay)
-        let runtime = RuntimeBridge(app: NshAppView(), store: store)
+        let app = NshAppView()
+        let runtime = RuntimeBridge(app: app, store: store)
         runtime.setForeground(true)
         defer { runtime.stop() }
         let scope = try RuntimeHostScope(runtime.snapshot["runtimeScope"])
         let transport = try runtime.voiceRecognitionTransport(expectedHost: scope)
+        if scenario == "voice-settings-flight" {
+            let resource = try runtime.resourceTransport(expectedHost: scope)
+            let args: [String: Any] = ["path": "/api/voice/settings", "expectedHost": scope.publicValue]
+            guard let request = app.handlers["runtime.request"], let readSpeech = resource.speech else { throw VoiceRecognitionFailure.transport }
+            let dictation = Task { try await request(args) as? [String: Any] }
+            let speech = Task { try await readSpeech("/api/voice/settings", nil) }
+            let reply = try await dictation.value
+            let audioSettings = try await speech.value
+            try require((reply?["body"] as? [String: Int])?["reads"] == 1)
+            try require(audioSettings.status == 200)
+            let settings = try JSONSerialization.jsonObject(with: audioSettings.data) as? [String: Int]
+            try require(settings?["reads"] == 1)
+            let fresh = try await request(args) as? [String: Any]
+            try require((fresh?["body"] as? [String: Int])?["reads"] == 2)
+            print("PASS \(mode) \(scenario)"); return
+        }
         let settings = try await transport.settings()
         try require(settings.status == 200)
         if scenario == "voice-denied" {

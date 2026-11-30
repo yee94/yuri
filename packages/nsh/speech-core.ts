@@ -1,5 +1,6 @@
 import { sanitizeForTTS } from '../ui/src/lib/voice/summarize';
 import { splitSpeechText } from '../ui/src/lib/voice/speech-segments';
+import { createSpeechTimeline, type SpeechCue } from '../ui/src/lib/voice/speech-timeline';
 
 export type SpeechSettings = { visible: boolean; provider: string; mode: string };
 export type SpeechState = { status: 'unloaded' | 'loading-settings' | 'idle' | 'loading' | 'playing' | 'error'; messageID?: string; settings?: SpeechSettings; failed?: boolean };
@@ -7,12 +8,18 @@ export type SpeechPlaybackResult = 'completed' | 'cancelled' | 'unavailable' | '
 export type SpeechOperationSource = 'manual' | 'auto-read' | 'lifecycle';
 export type SpeechIntent = { kind: 'play' | 'stop' | 'invalidate' | 'dispose'; source: SpeechOperationSource };
 export type SpeechPassage = { source: string; start: number; end: number };
-type Checkpoint = { id: string; text: string; chunks: string[]; index: number; offset: number; trackable: boolean };
+type Checkpoint = { id: string; text: string; chunks: string[]; index: number; offset: number; mediaOffset: number; trackable: boolean };
 export const normalizeSpeechText = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '').replace(/./gu, character => character.toLowerCase());
 export function nativeSpokenText(markdown: string) {
   return sanitizeForTTS(markdown
     .replace(/^[ \t]*~~~[^\n]*\n[\s\S]*?^[ \t]*~~~[ \t]*$/gm, '')
     .replace(/(?<!!)\[([^\]\n]+)\]\((?:\\.|[^()\\]|\([^()]*\))*\)/g, '$1')
+    .replace(/&(?:amp|nbsp|lt|gt|quot|apos);/g, ' ')
+    .replace(/&#(x[\da-f]{1,6}|\d{1,7});/gi, (_entity, value: string) => {
+      const hexadecimal = value[0].toLowerCase() === 'x';
+      const point = hexadecimal ? Number.parseInt(value.slice(1), 16) : Number(value);
+      return point > 0 && point <= 0x10ffff && (point < 0xd800 || point > 0xdfff) ? String.fromCodePoint(point) : ' ';
+    })
     .replace(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/gm, ''), true);
 }
 const providers = ['browser', 'local', 'say', 'openai', 'openai-compatible', 'volcengine'];
@@ -20,6 +27,15 @@ export function speechSettings(value: unknown): SpeechSettings {
   const v = value as Partial<SpeechSettings> | null;
   if (!v || typeof v.visible !== 'boolean' || !providers.includes(v.provider!) || !['final', 'sanitized', 'raw', 'summarized'].includes(v.mode!)) throw new Error('Invalid speech settings');
   return { visible: v.visible, provider: v.provider!, mode: v.mode! };
+}
+export async function retrySpeechSettingsRead<T>(read: () => Promise<T>, current: () => boolean): Promise<T> {
+  try { return await read(); }
+  catch (failure) {
+    if (!current()) throw failure;
+    await new Promise<void>(resolve => setTimeout(resolve, 400));
+    if (!current()) throw failure;
+    return read();
+  }
 }
 /** One page owner, no per-row IO. A checkpoint resumes at the interrupted segment. */
 export function createSpeechController(input: {
@@ -33,7 +49,8 @@ export function createSpeechController(input: {
   let state: SpeechState = { status: 'unloaded' }, disposed = false, generation = 0, revision = 0;
   let preparing: Promise<void> | undefined, checkpoint: Checkpoint | undefined;
   let preparation = 0;
-  let audible: { revision: number; valid: () => boolean; passage: SpeechPassage | null } | undefined;
+  let audible: { revision: number; valid: () => boolean; passage: SpeechPassage | null;
+    timed?: { timeline: ReturnType<typeof createSpeechTimeline>; source: string; trackable: boolean; progress: Checkpoint; base: number; cue?: SpeechCue } } | undefined;
   let awakeRevision = 0, awakeGeneration = 0, awakeRequested = false;
   const listeners = new Set<(intent: SpeechIntent) => void>();
   const notify = (kind: SpeechIntent['kind'], source: SpeechOperationSource) => listeners.forEach(listener => listener({ kind, source }));
@@ -103,7 +120,10 @@ export function createSpeechController(input: {
           try { source = await input.summarize?.(text) || text; } catch { source = text; }
           if (!valid()) return 'cancelled';
         }
-        checkpoint = { id, text, chunks: splitSpeechText(nativeSpokenText(source)), index: 0, offset: 0, trackable: source === text };
+        const spoken = nativeSpokenText(source);
+        if (settings.provider === 'volcengine' && spoken.length > 10_000) throw new Error('Speech text limit exceeded');
+        const chunks = settings.provider === 'volcengine' && spoken ? [spoken] : splitSpeechText(spoken);
+        checkpoint = { id, text, chunks, index: 0, offset: 0, mediaOffset: 0, trackable: source === text };
       }
       const progress = checkpoint!;
       while (valid() && progress.index < progress.chunks.length) {
@@ -111,8 +131,11 @@ export function createSpeechController(input: {
         const segmentRevision = ++revision;
         const chunk = progress.chunks[progress.index];
         const end = progress.offset + normalizeSpeechText(chunk).length;
-        audible = { revision: segmentRevision, valid, passage: progress.trackable ? { source: progress.text, start: progress.offset, end } : null };
-        await call('segment', { revision: segmentRevision, text: chunk, source: source === 'auto-read' ? 'auto-read' : 'manual' });
+        const spoken = chunk.slice(progress.mediaOffset);
+        const timed = settings.provider === 'volcengine' ? { timeline: createSpeechTimeline(spoken), source: progress.text,
+          trackable: progress.trackable, progress, base: progress.mediaOffset } : undefined;
+        audible = { revision: segmentRevision, valid, timed, passage: !timed && progress.trackable ? { source: progress.text, start: progress.offset, end } : null };
+        await call('segment', { revision: segmentRevision, text: spoken, source: source === 'auto-read' ? 'auto-read' : 'manual' });
         if (!valid()) return 'cancelled';
         clearPassage();
         progress.index++;
@@ -126,11 +149,28 @@ export function createSpeechController(input: {
     }
   }
   function event(name: string, payload: unknown) {
-    const value = payload as { owner?: unknown; revision?: unknown } | null;
+    const value = payload as { owner?: unknown; revision?: unknown; subtitles?: unknown; position?: unknown } | null;
     if (!value || value.owner !== input.owner || disposed) return;
     if (name === 'speech.playing' && audible && value.revision === audible.revision && audible.valid() && state.status === 'loading') {
+      if (audible.timed && Array.isArray(value.subtitles)) {
+        for (const subtitle of value.subtitles.slice(0, 1000)) {
+          try { audible.timed.timeline.append(subtitle); } catch { /* A malformed cue does not stop audio. */ }
+        }
+      }
       set({ ...state, status: 'playing' });
       input.passage?.(audible.passage);
+    }
+    if (name === 'speech.position' && audible?.timed && value.revision === audible.revision && audible.valid() && state.status === 'playing'
+        && typeof value.position === 'number' && Number.isFinite(value.position) && value.position >= 0) {
+      const timed = audible.timed, cue = timed.timeline.at(value.position);
+      if (cue === timed.cue) return;
+      timed.cue = cue;
+      if (cue) timed.progress.mediaOffset = timed.base + cue.start;
+      if (timed.trackable) {
+        const spoken = timed.progress.chunks[timed.progress.index];
+        input.passage?.(cue ? { source: timed.source, start: normalizeSpeechText(spoken.slice(0, timed.base + cue.start)).length,
+          end: normalizeSpeechText(spoken.slice(0, timed.base + cue.end)).length } : null);
+      }
     }
     if (name === 'speech.invalidated') {
       notify('invalidate', 'lifecycle');

@@ -49,6 +49,53 @@ test('one settings read per page; unknown provider and failures do not become de
   await bad.controller.prepare();
   expect(bad.state()).toEqual({ status: 'error', failed: true });
 });
+test('Volcengine reads once and follows provider subtitles at the actual media position', async () => {
+  const pending = deferred();
+  const x = setup(async name => name === 'speech.prepare' ? { ...settings, provider: 'volcengine' } : name === 'speech.segment' ? pending.promise : undefined);
+  const source = '第一句。\n\n**第二句。**';
+  const playback = x.controller.play('reply', source);
+  await vi.waitFor(() => expect(x.call.mock.calls.find(([name]) => name === 'speech.segment')?.[1].text).toBe('第一句。\n\n第二句。'));
+  const event = x.call.mock.calls.find(([name]) => name === 'speech.segment')![1];
+  const subtitle = (text: string, startTime: number, endTime: number) => ({ text, words: [{ word: text, startTime, endTime }] });
+  x.controller.event('speech.playing', { ...event, subtitles: [subtitle('第二句。', 2, 3), subtitle('第一句。', 0, 1)] });
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  x.controller.event('speech.position', { ...event, position: 0.25 });
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 0, end: 3 });
+  x.controller.event('speech.position', { ...event, position: 1.5 });
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  x.controller.event('speech.position', { ...event, position: 2.5 });
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 3, end: 6 });
+  await x.controller.stop();
+  x.controller.event('speech.position', { ...event, position: 2.8 });
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  pending.resolve();
+  expect(await playback).toBe('cancelled');
+});
+test('Volcengine does not guess a position without subtitles and resumes at the last matched subtitle', async () => {
+  const pending = deferred(), resumed = deferred();
+  const source = '第一句。\n\n第二句。';
+  const x = setup(async (name, value) => name === 'speech.prepare' ? { ...settings, provider: 'volcengine' }
+    : name === 'speech.segment' ? value.text === source ? pending.promise : resumed.promise : undefined);
+  const segments = () => x.call.mock.calls.filter(([name]) => name === 'speech.segment').map(([, value]) => value);
+  const playback = x.controller.play('reply', source);
+  await vi.waitFor(() => expect(segments()).toHaveLength(1));
+  const cue = { text: '第二句。', words: [{ word: '第二句', startTime: 2, endTime: 3 }] };
+  x.controller.event('speech.playing', { ...segments()[0], subtitles: [cue] });
+  x.controller.event('speech.position', { ...segments()[0], position: 1 });
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  x.controller.event('speech.position', { ...segments()[0], position: 2.2 });
+  await x.controller.stop();
+  pending.resolve();
+  expect(await playback).toBe('cancelled');
+  const resume = x.controller.play('reply', source);
+  await vi.waitFor(() => expect(segments()).toHaveLength(2));
+  expect(segments()[1].text).toBe('第二句。');
+  x.controller.event('speech.playing', segments()[1]);
+  x.controller.event('speech.position', { ...segments()[1], position: 0 });
+  expect(x.passage).toHaveBeenLastCalledWith(null);
+  resumed.resolve();
+  expect(await resume).toBe('completed');
+});
 test('shared cleanup strips code/markup/URL; long Unicode is bounded and sequential', async () => {
   const x = setup();
   await x.controller.play('one', '# Header\n```js\nsecretCode()\n```\n**Neutral** https://example.invalid\n\n' + '你好🙂。 '.repeat(220));

@@ -18,6 +18,7 @@ test('production Chat binds one speech owner to assistant actions, not user acti
         'await app.waitFor("text:Native conversation");',
         'await app.press("text:Native conversation");',
         'await app.waitFor("id:speech-history-final-answer");',
+        'expect(app.shows("id:chat-toast")).toBe(false);',
         'expect(app.shows("id:speech-history-user")).toBe(false);',
         'await app.press("id:speech-history-final-answer");',
         'await app.waitFor("id:chat-toast");',
