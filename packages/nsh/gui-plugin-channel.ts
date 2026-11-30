@@ -1,6 +1,7 @@
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import type { GuiPluginCapturedSender, GuiPluginWireRequest, GuiPluginWireResponse } from './gui-plugin-transport';
 import { guiPluginResponseHeaders } from './gui-plugin-transport';
+import { readGuiAppCatalog } from './gui-plugin-preview';
 
 /** WKScriptMessageHandlerWithReply is injected only into the content main frame.
  * No Window/global bridge lookup and no NSH application bridge enter plugins. */
@@ -76,6 +77,12 @@ export function createGuiPluginChannel(input: {
     async state(phase: string) {
       check();
       const result = await input.port.postMessage({ name: 'state', expectedHost, phase });
+      check();
+      if (result !== true) throw new Error('GUI_PLUGIN_INVALID_RESPONSE');
+    },
+    async catalog(value: unknown) {
+      check();
+      const result = await input.port.postMessage({ name: 'catalog', expectedHost, ...readGuiAppCatalog(value) });
       check();
       if (result !== true) throw new Error('GUI_PLUGIN_INVALID_RESPONSE');
     },

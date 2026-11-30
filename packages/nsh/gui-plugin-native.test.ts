@@ -65,6 +65,48 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
   cancelledMatch.finish(.success(true))
   do { _ = try await cancelledMatch.wait(); fatalError("late match replaced cancellation") } catch is CancellationError {}
   precondition(intent.path == "reports/a.report.json")
+  func scoped(_ fields: [String: Any]) -> [String: Any] {
+   fields.merging(["expectedHost":scope.publicValue, "owner":"apps-owner"], uniquingKeysWith:{a,_ in a})
+  }
+  let pageKey = ${JSON.stringify(JSON.stringify(['@scope/app/é', 'page\t\u001a😀']))}
+  let page = try GuiPluginPreviewIntent(scoped(["kind":"page", "key":pageKey]))
+  precondition(page.kind == .page(key:pageKey) && page.directory == nil && page.sessionID == nil)
+  precondition(Set(page.json.keys) == ["kind", "key", "expectedHost", "owner"] && page.closedResult == ["closed":true])
+  let file = try GuiPluginPreviewIntent(scoped(["kind":"file", "directory":"/work", "path":"file.html"]))
+  precondition(file.kind == .file && file.json["kind"] as? String == "file" && intent.json["kind"] == nil)
+  let inventory = try GuiPluginPreviewIntent(scoped(["kind":"catalog", "inventoryOnly":true]))
+  precondition(inventory.inventoryOnly && inventory.directory == nil && inventory.json["inventoryOnly"] as? Bool == true)
+  let full = try GuiPluginPreviewIntent(scoped(["kind":"catalog", "inventoryOnly":false, "directory":"/work"]))
+  precondition(full.isCatalog && !full.inventoryOnly && full.json["directory"] as? String == "/work")
+  let malformedIntents: [[String: Any]] = [
+   ["kind":"catalog", "inventoryOnly":1], ["kind":"catalog"], ["kind":"catalog", "inventoryOnly":false, "key":pageKey],
+   ["kind":"page", "key":pageKey, "path":"a"], ["kind":"page", "key":pageKey, "sessionId":"s"],
+   ["kind":"page", "key":pageKey, "directory":NSNull()], ["kind":"page", "key":pageKey, "extra":true],
+   ["kind":"page", "key":"[ \\"p\\", \\"q\\" ]"], ["kind":"page", "key":"[\\"p\\",\\" \\\\t\\"]"],
+   ["kind":"page", "key":"[\\"p\\",\\"\\\\u0071\\"]"], ["kind":"page", "key":"[\\"\\",\\"q\\"]"],
+   ["kind":NSNull(), "directory":"/work", "path":"a"], ["kind":true, "directory":"/work", "path":"a"],
+   ["kind":"file", "directory":"/work", "path":"a", "key":pageKey], ["kind":"page", "key":pageKey, "context":NSNull()],
+  ]
+  for invalid in malformedIntents {
+   do { _ = try GuiPluginPreviewIntent(scoped(invalid)); fatalError("accepted invalid Apps intent") } catch GuiPluginPreviewFailure.invalid {}
+  }
+  let app: [String: Any] = ["key":pageKey, "pluginId":"@scope/app/é", "title":"Page", "icon":"icon"]
+  func catalog(_ apps: [[String: Any]], _ count: Any) -> [String: Any] {
+   ["name":"catalog", "expectedHost":scope.publicValue, "apps":apps, "enabledPluginCount":count]
+  }
+  let result = try GuiPluginAppCatalog(catalog([app], 2), intent:full)
+  precondition(result.json["enabledPluginCount"] as? Int == 2 && Set(result.json.keys) == ["apps", "enabledPluginCount"])
+  _ = try GuiPluginAppCatalog(catalog([], 9007199254740991 as Int64), intent:inventory)
+  let malformedCatalogs = [catalog([app, app], 2), catalog([app], 0), catalog([], true), catalog([], 0.5),
+   catalog([], -1), catalog([], 9007199254740992 as Int64), catalog([app.merging(["extra":true]) { a,_ in a }], 1),
+   catalog([app.merging(["icon":NSNull()]) { _,b in b }], 1), catalog([app.merging(["pluginId":"@scope/app/e\\u{301}"]) { _,b in b }], 1),
+   catalog([app.filter { $0.key != "title" }], 1), catalog([], 0).merging(["extra":true]) { a,_ in a },
+   catalog([], 0).merging(["expectedHost":RuntimeHostScope(hostID:scope.hostID, lease:UUID()).publicValue]) { _,b in b }]
+  for invalid in malformedCatalogs {
+   do { _ = try GuiPluginAppCatalog(invalid, intent:full); fatalError("accepted invalid catalog") } catch GuiPluginPreviewFailure.invalid {}
+  }
+  do { _ = try GuiPluginAppCatalog(catalog([app], 1), intent:inventory); fatalError("inventory returned apps") } catch GuiPluginPreviewFailure.invalid {}
+  do { _ = try GuiPluginAppCatalog(catalog([], 0), intent:page); fatalError("page accepted catalog") } catch GuiPluginPreviewFailure.invalid {}
   for input in [["sessionId":"s", "directory":"/work", "path":"https://outside.invalid"], ["sessionId":"", "directory":"/work", "path":"a.report"]] {
     var scoped: [String:Any] = input; scoped["expectedHost"] = scope.publicValue; scoped["owner"] = "owner-A"
    do { _ = try GuiPluginPreviewIntent(scoped); fatalError("accepted invalid intent") } catch {}
@@ -134,7 +176,7 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
     writeFileSync(path.join(fs, 'assets/entry.js'), '/* synthetic trusted asset; not executed */');
     writeFileSync(path.join(temporary, 'outside.js'), '/* outside asset root */');
     symlinkSync(path.join(temporary, 'outside.js'), path.join(fs, 'assets/escape.js'));
-    run(['swiftc', '-swift-version', '5', '-parse-as-library', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'GuiPluginPreviewBridge.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), source, '-o', executable]);
+    run(['swiftc', '-swift-version', '5', '-parse-as-library', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), source, '-o', executable]);
     const result = spawnSync(executable, [fs, path.join(root, '.nsh/gui-plugin-preview')], { encoding: 'utf8', timeout: 10_000 });
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain('GUI Foundation lifecycle passed');
@@ -149,7 +191,7 @@ it.skipIf(process.platform !== 'darwin')('typechecks isolated WKWebView and regi
     writeFileSync(stub, '@MainActor public final class NshAppView { public func handle(_ name: String, _ body: @escaping @MainActor (Any?) async throws -> Any?) {} }');
     const flags = ['-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios26.0-simulator'];
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temporary, 'NativeShell.swiftmodule')]);
-    run(['swiftc', ...flags, '-I', temporary, '-parse-as-library', '-typecheck', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift')]);
+    run(['swiftc', ...flags, '-I', temporary, '-parse-as-library', '-typecheck', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift')]);
     const source = readFileSync(path.join(root, 'ios/GuiPluginPreviewBridge.swift'), 'utf8');
     expect(source).not.toMatch(/URLSession|RelayTunnel\s*\(|evaluateJavaScript\(|localStorage|Authorization/);
     expect(source).toContain('configuration.websiteDataStore = .nonPersistent()');

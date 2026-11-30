@@ -22,6 +22,7 @@ await build({
       const forbidden = [
         '../ui/src/App.tsx', '../ui/src/main.tsx', '../ui/src/components/MobileApp.tsx',
         '../web/src/main.tsx', 'App.tsx', 'application.tsx', 'runtime.ts', 'state.ts',
+        'gui-apps.ts', 'gui-apps-sheet.tsx', 'gui-plugin-native-context-factory.ts',
       ].map(file => path.resolve(packageRoot, file));
       for (const id of this.getModuleIds()) if (forbidden.includes(id.split('?', 1)[0])) throw new Error('Main application entered GUI content bundle');
     },

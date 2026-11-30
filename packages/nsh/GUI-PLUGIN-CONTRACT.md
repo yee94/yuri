@@ -4,6 +4,13 @@
 
 ## 真实文件入口：最新实现与验证
 
+### 网络租约与 Apps 文档
+
+- Bootstrap 的 `network` 可缺省，存在时必须恰为 `{ready:boolean}`。`ready=true` 后绝对 HTTP(S)/WS(S) 交给 WK，工作区和 Host fs URL 继续重写。外部 fetch 保留原请求的方法、正文与取消，强制省略浏览器凭据、拒绝重定向，移除认证头并继续拒绝 URL token。官方 SDK 原有认证 GET/RPC 走自己的窄桥。
+- Apps 同样采用真实 SDK 和原 `GuiPluginHost`。Catalog 在离屏文档运行插件 setup，收集 `snapshot.pages` 的 key/pluginId/title/icon 后结束；只查启用数量的 catalog 只读取 inventory 和偏好。Page 复用 `mountPage` 和 `yuri.pages`，租约未就绪时报告已有错误。`createGuiAppsOwner` 通过 exact owner close 串行化取代和取消，inventory 请求或校验失败会 reject。
+- iOS 使用同一独立 WK 文档和 scheme handler。库存模式离屏运行，只允许读取全局插件库存和当前 Host 的禁用偏好。完整目录持有具备代理的租约，原生通过确切主 frame 的 `catalog` 消息校验所有条目并回复 `true`，在退休 ticket 后以 `{apps,enabledPluginCount}` 结算。加载失败、非法结果和 30 秒超时均拒绝本次探测。缺省 `directory` 禁用 scoped workspace scheme 解析。
+- 页面挂载确认后复用文件的原生 modal。网络不可用或页面挂载失败时显示既有 Error/Retry。若启动时未取得租约，Retry 可在同一 ticket 重试获取；已有租约则继续使用该租约。页面关闭返回 `{closed:true}`，`plugins.preview.close` 等待确切 ticket 和租约退休。WK、Host 出口及设备验证的实际边界见 [GUI 对齐计划](./GUI-WEBVIEW-PARITY-PLAN.md#w4-swift-pagecatalog-桥)。
+
 NSH browser factory 使用已安装 `@yuriai/opencode-gui-client/dist/promise` 的 generated Promise client；其运行时直接返回响应 JSON。NSH 两条读取合同分别为 `plugin.list` 的原始 inventory 数组、`plugin.gui` 的 `{code,revision,options}`，不含 `.data` envelope。已安装 generated 声明仍将这两项写成 Location/data 包装，因此局部边界显式接收 unknown：inventory 经 `readGuiPluginInventory` 严格校验，bundle 明确校验 code/revision 字符串和 options JSON object，不采用 raw/data 自动猜测。坏结构或真实请求异常保持 failed，合法空数组经真实 registry 得到 unmatched。真实 emitted GUI bundle 回归使用相同 raw HTTP 响应，覆盖非空插件安装/渲染、options、RPC、Storage、权限与清理，以及 malformed/throw 的失败分支。独立资源页构建每次在新目录生成 adapter，并以实际 bundle 的 empty-inventory → unmatched 合同放行；这不替代真实 UIKit/WK 验收。此前 ef12 设备 GUI failed 的 audit 与新门槛证据见 `tests/resource-page-uikit/README.md`。
 
 `resources.tsx` 已接 `bindNativeGuiPluginPreview` 和 `resources-gui.ts`，按任意文件调用实际 registry：`registerFileView → openLink({exact:true}) → filePanel`。移除 `.eficy` unavailable 特判；图片、PDF、HTML、源码仍由原资源 lane 读取。显式 targetLine 跳过自动 GUI，Markdown 内联图片用 `guiPreview={false}` 避免递归探测。页面只在准备、匹配或失败时提供原 Web 对应的源码/预览切换，没有新增插件专属动作。
@@ -36,7 +43,7 @@ main 最新回传的装配证据：ios/main.swift 已有 property、lazyGuiResou
 - `components/gui-plugins/GuiFileLinkBridge.tsx`：先申请 `registerFileView(path, base)`，再 `openLink({ href, base, exact: true })`；按完整 `PanelTab.file` 匹配 `filePanel`。
 - `components/gui-plugins/GuiPluginMount.tsx`、`lib/gui-plugins/host.ts`：React/Native 只拥有容器，`host.mountPanel(key, content, actions)` 唯一拥有后代、官方 PluginContext/PanelContext、真实 `usePlugin().options`、Solid owner 与 preview-actions 清理。
 - `lib/gui-plugins/files.ts`：`sync/get/unwatch`、128 KiB UTF-8、64 模型项、持有 lease 的 2 秒前台 stat，失败保 prior。这里不另写文件模型、后缀解析器或 Eficy 编译器。
-- `lib/gui-plugins/pages.ts` 与 host 的 `pagesLive/mountPage`：手机 `narrow:true` 时全局 `yuri.pages` inactive、不挂载 `yuri.page`。不能为了原生迁移给手机添加 Runmark 全局页。
+- `lib/gui-plugins/pages.ts` 与 host 的 `pagesLive/mountPage`：手机 `narrow:true` 时要求网络租约和原生页面放置入口。目录探测读取注册快照，页面呈现使用现有 `mountPage`。
 
 ## 新模块边界
 
@@ -65,15 +72,15 @@ Runtime 阶段仅在 RuntimeBridge 增加 GUI capture/read/open 与必要 regist
 
 ## 配置、资产与认证
 
-1. 原生入口接收真实 `directory/path`、可选 `sessionId`、constructor 捕获的 `expectedHost:{hostID,lease}` 和每次打开独立的 `owner`。owner 只含字母/数字/`_-`、1–128 字符，同 lease 不得复用；不猜首项目、最近会话或后缀。路径仍由现有 host 决定。
+1. 原生入口严格接受文件的 `directory/path` 和可选 `sessionId`、目录探测的 `kind:'catalog',inventoryOnly:boolean,directory?`，或页面的 `kind:'page',key,directory?`；文件的 `kind:'file'` 可省略。各模式均使用捕获的 `expectedHost:{hostID,lease}`、真实 `context` 和每次打开独立的 `owner`。owner 只含字母/数字/`_-`、1–128 字符，同 lease 不得复用。页面 key 是 `JSON.stringify([pluginId,pageId])`。路径仍由现有 Host 决定。
 2. Native capture 必须来自同一个已授权 Host/generation；认证直连/Relay 由 RuntimeBridge owner 决定。GUI/JS 层不创建 URLSession、RelayTunnel 或手机 localhost 连接。RuntimeBridge 为每个 GUI reader 管理独立 RelayTunnel，使用该 admission 已捕获的同一配对信息及 HTTP 凭据；不借用实时共享 tunnel。
 3. `GuiPluginPreviewCapture.resource` 复用 `ResourceWebPreviewTransport` 的 fence/生命周期。**当前** `RuntimeBridge.resourceTransport().read` 仅允许 `/api/fs/stat`、`/api/fs/serve/*`；它无法读 `/api/plugin`、`/api/plugin/gui`、`/api/fs/read`。不能直接将其当 GUI transport。
 4. `readGui(expectedHost, request: GuiPluginPreviewRequest, limit)` 的参数不变，**返回值改为 `GuiPluginPreviewResponse`**：status/mime/data + headers（默认空）。request 仍保留 method/route/headers/body Data。openGui 的 `GuiPluginPreviewByteStream` 也新增 headers（默认空）。Native reader 只提取白名单 metadata，不能把整份 upstream headers 传入；无 header 的 stat 仍可复用原 resource reader。无 reader 时 unsupported，不扩张原资源 allowlist。
-5. 窄消息 `guiPluginPreview` 仅接受本次 `yuri-plugin://<ephemeral-owner>/index.html` 的 main frame。`bootstrap` 返回真实 intent/scope/runtimeKey/preferenceKey/locale/mode/themeCSS/labels；后续 `request/state/cancel/chunk` 必须带同一 expectedHost。request/cancel/chunk 使用同一递增 ID。旧 owner/子 frame/额外 wire 字段/凭据 query/其他 API/任意写路由均拒绝。Event/SSE、其余 SDK 请求未实现。
+5. 窄消息 `guiPluginPreview` 仅接受本次 `yuri-plugin://<ephemeral-owner>/index.html` 的 main frame。`bootstrap` 返回真实 intent/scope/runtimeKey/preferenceKey/locale/mode/themeCSS/labels 与可选 `network`。后续 `request/state/cancel/chunk` 和 Apps 的 `catalog` 必须带同一 expectedHost。request/cancel/chunk 使用同一递增 ID。旧 owner/子 frame/额外 wire 字段/凭据 query/其他 API/任意写路由均拒绝。Event/SSE、其余 SDK 请求未实现。
 6. 响应走 buffered status/mime/headers/base64，或 pull stream 的 status/mime/headers + 每次至多 64 KiB base64。headers 白名单仅为 `x-yuri-file-exists`（true/false）、`x-yuri-gui-revision`（64 位小写 hex）、`x-yuri-gui-code`（cached/full）；大小写归一，重复、未知/额外字段或非法值在 Swift/channel/fetch 均拒绝。fetch 自行设置 Content-Type/Cache-Control。optional read 的 true+空正文表示空文件，false+空正文表示不存在；缺 header 时，factory 必须先 `await response.body?.cancel()` 释放未消费 reader，再抛出 `GUI_INVALID_FILE_EXISTENCE`，不得留下 stream 槽位或返回空成功。Host Bearer 不交 JS；options 只留真实 plugin context 内存。
 7. `GuiPluginPreviewAssets(stagedDirectory:)` 读取构建器输出 manifest，核对每项 bytes/SHA-256 后生成 immutable 快照；单项 8 MiB、总 32 MiB、256 项。拒绝缺失条目、symlink 越界和路径绕过。只接受 `/index.html` 和 `/assets/*`，缺少真实产物即失败。响应保留 MIME/CSP，附加 no-store/no-referrer/nosniff。
-8. WK `websiteDataStore.nonPersistent`，无主应用/Node/IPC bridge，直接 HTTP/WS/file/FTP 被现有资源网络规则阻止；插件不是同文档 JS 沙箱，不能据此声称恶意插件隔离。宿主不自动持久化 options；插件自行泄露配置不在可信 GUI 插件模型的保护保证内。
-9. localhost 始终指 Host。当前没有为插件 iframe/依赖/图片/fetch 建成授权 assetresolver 与 Relay 完整适配；禁止放开手机直连或把 Bearer/AK 塞进 URL 作为“修复”。外部资源/CSP 不兼容必须暴露，而不是降级假装成功。
+8. WK 使用 `websiteDataStore.nonPersistent`，仅暴露本文定义的内容桥。缺少租约时资源网络规则继续阻止直接 HTTP/WS/file/FTP。插件与受信 GUI entry 在同一文档内执行，宿主只在插件 context 内存中提供 options。
+9. `localhost` 预览可通过现有 Host preview proxy；租约就绪后独立 GUI 文档将绝对 `localhost` HTTP/WS URL 交给 WK，Host 出口需设备验收。iOS 回环 IP 字面量旁路仍是已知边界。
 10. 官方 GUI Store 是同步 API：不能把异步 postMessage 的写入当作已保存。entry 用精确 main-frame、同 scope 的 `window.prompt('yuri.gui.storage.v1', requestJSON)` 进入 WKUIDelegate **同步原生事务**；无交互弹窗，不开放通用 prompt/native bridge。`GuiPluginPreviewStorage` 原子写入应用私有目录、成功后才采用内存值；iOS 加 completeFileProtection，macOS Foundation fixture 仅 atomic。仅允许当前 runtimeKey 的 `yuri.gui-plugin.*` 与 exact official preferenceKey。它保存插件主动 Store 值和 disabled 偏好，不自动保存 bundle/options；浏览器 localStorage 不承载这些数据。
 
 ## 最小接线提案（由拥有相应文件的 main/transport owner 执行）
@@ -95,7 +102,7 @@ Runtime 阶段仅在 RuntimeBridge 增加 GUI capture/read/open 与必要 regist
 | --- | --- |
 | 真实 SDK + Solid owner / context / 本插件 options | prepared：synthetic CJS 经现有 host；检查 options 只在 context、状态无配置 |
 | 自定义完整后缀 / 文件 root / 实际文件读取 | prepared：`.report.json` synthetic；未写真实 Eficy 特例；source 模式释放观察 |
-| mobile 全局页 inactive | prepared：实际 SDK 合同 inactive，不执行 page.render |
+| mobile 全局页 | 无租约时实际 SDK 合同 inactive。NSH page 模式租约就绪后由 `mountPage` 执行选定页，catalog 只读取注册 |
 | 相同 revision 与 50 次无关刷新保留 DOM | prepared：真实宿主测试，不等于第三方插件性能验收 |
 | source、replacement、disable、空 inventory、双实例、pagehide | prepared：实际 cleanup/Style/action abort；未知结果不跨 Host 采用 |
 | inventory/bundle 错误保 prior、invalid inventory | prepared：明确区分失败和成功空集合；旧 mount 不丢失 |
@@ -105,7 +112,7 @@ Runtime 阶段仅在 RuntimeBridge 增加 GUI capture/read/open 与必要 regist
 | 官方 GUI browser host bundle / registry | 实际 factory/entry/IIFE/index/manifest 已生成并验证；main 的 build-ios staging、native presentation capture/install 已接；最新源码仍需随主 build 刷新产物，真实 TS 文件路由仍待接/验收 |
 | plugin context storage 持久化与偏好 authority | `GuiPluginPreviewResources` 管 native namespace/storage/真实 manifest reader；context 在 Swift 验证 exact identity/storage。main 已接 lazy resources、私有 storage 与 bridge；无 JS 路径输入，不自动存 options；设备持久化行为仍未实测 |
 | file watch 的真实 2 秒刷新/缺失/恢复 | 已复用原 host 文件模型；仅 synthetic read/清理验证，尚无真实 transport 证据 |
-| plugin iframe、外部依赖、localhost、Host assetresolver/Relay | **未完成**，当前 fail-closed；不据此删除任何手机能力 |
+| plugin iframe、外部依赖、localhost、Host assetresolver/Relay | TS 有租约时交给 WK，缺租约继续 fail-closed。真实出口与 iframe 链路待设备验证 |
 | 官方 SDK RPC / 其他写请求 | 实际 SDK RPC POST prepared；生产 Runtime direct/真实 mux 验证原始 body/header、422 和单次请求；main native 装配已接，实际插件 RPC 链路未测，其余请求仍明确 unsupported |
 | system copy/save/openExternal、toast | **未完成**，现有 host 的客户端能力依赖浏览器/Capacitor，NSH 设备桥尚未接；不以浏览器 anchor 下载冒充已保存 |
 | preview-actions / PDF / 长图 / snapshot | action 注册/清理/signal abort、真实 export capability adapter prepared；原生导出/系统保存/实际 iframe snapshot 未接线/未验收 |
@@ -200,7 +207,7 @@ bootstrap/context 数据桥已按本会话明确指令恢复并完成 GUI owning
 
 ## 真实 presentation context 与 main 最小合同
 
-没有独立 context 注册 API。一次 `plugins.preview.present` 的 strict top-level 字段是 `sessionId/directory/path/expectedHost/owner/context`；context 为以下六项，**不含 scope、owner、存储路径、Host URL、options 或 capabilities**：
+`plugins.preview.present` 在同次调用接收 `context`。文件传入 `directory/path` 和可选 `kind:'file'/sessionId`，Apps 传入 `kind:'catalog'/inventoryOnly` 或 `kind:'page'/key` 及可选 `directory`。三者均传 `expectedHost/owner/context`。原生校验以下六个 context 字段，bootstrap intent 省略 `context`。
 
 | 字段 | 来源/校验 |
 | --- | --- |

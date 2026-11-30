@@ -1,7 +1,9 @@
 /** Browser-owned URLs use the existing native resource/preview transports,
  * never the official SDK lane or a phone-local HTTP connection. */
 const resourceFailure = (code: string) => Object.assign(new Error(code), { code });
-type FetchInput = { value: string; method?: string; headers?: Headers; signal?: AbortSignal };
+type FetchInput = { value: string; method?: string; headers?: Headers; signal?: AbortSignal; request?: Request };
+type ResourceScope = { origin: string; directory?: string; path?: string; networkReady?: boolean };
+const absoluteNetworkURL = /^[\u0000-\u0020]*(?:https?|wss?):\/\//i;
 function nativeGetter(prototype: object, key: string): (candidate: unknown) => unknown {
   for (let current: object | null = prototype; current; current = Object.getPrototypeOf(current)) {
     const getter = Object.getOwnPropertyDescriptor(current, key)?.get;
@@ -25,7 +27,7 @@ function fetchInput(candidate: unknown, brands: ReturnType<typeof captureFetchGe
     try {
       const value = brand.url(candidate), method = brand.method(candidate), headers = brand.headers(candidate), signal = brand.signal(candidate);
       if (typeof value === 'string' && typeof method === 'string' && headers && typeof headers === 'object' && signal && typeof signal === 'object') {
-        return { value, method, headers: headers as Headers, signal: signal as AbortSignal };
+        return { value, method, headers: headers as Headers, signal: signal as AbortSignal, request: candidate as Request };
       }
     } catch { /* Not a native Request in this realm. */ }
   }
@@ -53,35 +55,38 @@ export function rewriteGuiPluginSrcset(value: string, resolve: (url: string) => 
   }
   return candidates.join(', ');
 }
-export function guiPluginResourceURL(value: string, input: { origin: string; directory: string; path: string }): string {
+export function guiPluginResourceURL(value: string, input: ResourceScope): string {
   if (!value || /^(?:#|data:|blob:|about:blank$)/i.test(value)) return value;
   const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
-  const base = input.origin + '/__gui/files' + encodePath(input.path);
+  const base = input.origin + (input.path === undefined ? '/index.html' : '/__gui/files' + encodePath(input.path));
   const url = new URL(value, base);
   if (url.username || url.password || [...url.searchParams.keys()].some(key => /^(?:authorization|access_token|oc_client_token|yuri_client_token|yuri_url_token|yuri_preview_token|token)$/i.test(key))) throw resourceFailure('GUI_RESOURCE_CREDENTIAL_URL');
   if (url.origin === new URL(input.origin).origin && url.protocol === new URL(input.origin).protocol && url.host === new URL(input.origin).host) {
-    if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/__gui/') || url.pathname.startsWith('/api/preview/proxy/')) return url.href;
+    if (url.pathname.startsWith('/assets/') || input.directory !== undefined && (url.pathname.startsWith('/__gui/') || url.pathname.startsWith('/api/preview/proxy/'))) return url.href;
     if (url.pathname.startsWith('/api/fs/serve/')) {
       const path = decodeURIComponent(url.pathname.slice('/api/fs/serve'.length));
-      if (!(path.startsWith(input.directory.replace(/\/$/, '') + '/') || input.directory === '/')) throw resourceFailure('GUI_RESOURCE_OUTSIDE_WORKSPACE');
+      if (input.directory === undefined || !(path.startsWith(input.directory.replace(/\/$/, '') + '/') || input.directory === '/')) throw resourceFailure('GUI_RESOURCE_OUTSIDE_WORKSPACE');
       if (url.search) throw resourceFailure('GUI_RESOURCE_UNSUPPORTED_QUERY');
       return input.origin + '/__gui/files' + encodePath(path) + url.hash;
     }
     throw resourceFailure('GUI_RESOURCE_ROUTE_UNSUPPORTED');
   }
-  if (['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname)) {
+  if (input.directory !== undefined && ['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname)
+    && (!input.networkReady || url.pathname.startsWith('/api/fs/serve/'))) {
     const origin = btoa(url.origin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return input.origin + '/__gui/loopback/' + origin + url.pathname + url.search + url.hash;
   }
   if (['http:', 'https:'].includes(url.protocol) && url.pathname.startsWith('/api/fs/serve/')) {
+    if (input.directory === undefined) throw resourceFailure('GUI_RESOURCE_OUTSIDE_WORKSPACE');
     if (url.search) throw resourceFailure('GUI_RESOURCE_UNSUPPORTED_QUERY');
     const encoded = btoa(url.origin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return input.origin + '/__gui/host/' + encoded + url.pathname + url.hash;
   }
+  if (input.networkReady && absoluteNetworkURL.test(value)) return value;
   throw resourceFailure(['ws:', 'wss:'].includes(url.protocol) ? 'GUI_RESOURCE_WEBSOCKET_CORE_GAP' : 'GUI_RESOURCE_EXTERNAL_ORIGIN_CORE_GAP');
 }
 
-export function installGuiPluginResourceURLs(input: { window: Window; directory: string; path: string }) {
+export function installGuiPluginResourceURLs(input: Omit<ResourceScope, 'origin'> & { window: Window }) {
   const origin = input.window.location.protocol + '//' + input.window.location.host;
   const parentGetters = captureFetchGetters(input.window as Window & typeof globalThis);
   const observers: MutationObserver[] = [];
@@ -122,9 +127,18 @@ export function installGuiPluginResourceURLs(input: { window: Window; directory:
         const requestedMethod = options?.method ?? value.method ?? 'GET';
         if (typeof requestedMethod !== 'string') throw resourceFailure('GUI_RESOURCE_INVALID_INPUT');
         const method = requestedMethod.toUpperCase();
-        if (method !== 'GET') throw resourceFailure('GUI_RESOURCE_METHOD_CORE_GAP');
+        if (!input.networkReady && method !== 'GET') throw resourceFailure('GUI_RESOURCE_METHOD_CORE_GAP');
         const target = resolveFor(value.value, document);
-        return original.call(realm, target, { ...options, method, headers: options?.headers ?? value.headers, signal: options?.signal ?? value.signal, credentials: 'omit', redirect: 'error' });
+        let headers = options?.headers ?? value.headers;
+        if (input.networkReady) {
+          const clean = new Headers(headers);
+          for (const name of ['authorization', 'proxy-authorization', 'cookie', 'cookie2', 'x-yuri-client-token', 'x-oc-client-token', 'x-yuri-url-token', 'x-yuri-preview-token']) clean.delete(name);
+          headers = clean;
+          if (absoluteNetworkURL.test(target) && new URL(target).origin !== origin) {
+            return original.call(realm, value.request ?? target, { ...options, headers, signal: options?.signal ?? value.signal, credentials: 'omit', redirect: 'error' });
+          }
+        }
+        return original.call(realm, target, { ...options, method, headers, signal: options?.signal ?? value.signal, credentials: 'omit', redirect: 'error' });
       };
       realm.fetch = wrapped;
       releaseFetch.push(() => { if (realm.fetch === wrapped) realm.fetch = original; });

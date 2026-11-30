@@ -94,6 +94,10 @@ archive, App Store release or TestFlight build.
 
 GUI 文件内容使用独立 `GuiPluginPreviewBridge`，由主控制器注册；主界面仍由 NSH/UIKit 渲染。首次打开时才验证已暂存的 `gui-plugin-preview` 资产并创建应用私有的 Host 存储 backend，资产缺失不会阻止其他页面启动。每次 capture 使用 Runtime 的精确 Host lease，并同时提供 buffered 与 lossless pull reader；认证和 Relay 仍归 Runtime。Host 失效、后台和主控制器退出均撤销该原生预览。完整主题/语言/context、文件入口及真实插件验收状态见 `../GUI-PLUGIN-CONTRACT.md`，注册完成不代表这些能力已全部验收。
 
+iOS 17 及以上的 GUI 预览可用原生租约给该预览的非持久 `WKWebsiteDataStore` 安装回环 SOCKS5 代理。网关先监听，首条非直连 SOCKS 流再建立认证 gui-network v1 通道。监听丢失时重绑，期间内容规则恢复禁网。Host 失效、进入后台或预览关闭会退役对应租约。bootstrap 的 `network.ready` 来自该文档的代理和内容策略状态。旧系统和网关启动失败时继续使用原禁网规则。iOS 26.5 模拟器中的 `127.0.0.1` / `[::1]` 代理绕行仍是已知平台限制。接线、测试结果和平台边界见 [GUI WebView 对齐计划](../GUI-WEBVIEW-PARITY-PLAN.md#w1-ios-网关)。
+
+Projects 的 Apps 库存和完整目录在独立 WK 中离屏读取。库存只允许读取全局插件库存和禁用偏好，无需申请租约。完整目录执行插件 setup，成功、失败或 30 秒超时均退休确切 ticket 后结算。App 页面挂载后进入与文件预览共用的原生 modal，失败时复用 Error/Retry，关闭等待 UIKit completion。没有 `directory` 时禁用工作区 scheme resolver。验证范围见 [W4 验收记录](../GUI-WEBVIEW-PARITY-PLAN.md#w4-swift-pagecatalog-桥)。
+
 单日期选择器由 `DatePicker.swift` 的系统 inline `UIDatePicker` 所有。NSH wrapper 传应用 locale、0–6 的周起始和 before/after 日期界限；Swift 转换为 Calendar.firstWeekday、minimumDate/maximumDate，严格验证 ISO 日期。range、自定义离散禁选或时间编辑继续交 NSH 原有 DatePicker，避免静默忽略 UIKit 无对应的合同。系统日历实际禁选、语言与周起始布局仍需 UIKit 验收。
 
 - `ConnectionStore` atomically persists connections and credentials in one

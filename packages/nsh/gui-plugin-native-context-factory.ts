@@ -4,7 +4,8 @@ import { nativeFullThemeCSS, type NativeAppearance, type AppliedNativeAppearance
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { GUI_NATIVE_LABEL_KEYS, guiNativeLocale, nativeGuiRuntimeKey, validateGuiPluginNativeContext } from './gui-plugin-native-context';
-import { bindGuiPluginPreview } from './gui-plugin-preview';
+import { bindGuiAppsOwner, bindGuiPluginPreview } from './gui-plugin-preview';
+export type { GuiApp, GuiAppsOwner } from './gui-plugin-preview';
 
 /** Call once when constructing an operation owner, with the same native-issued
  * scope as its request sender. No settings/themes GET or local default palette. */
@@ -32,4 +33,8 @@ export function bindNativeGuiPluginPreview(input: Parameters<typeof captureGuiPl
   if (!scope || !input.isCurrent(scope)) throw new Error('runtime_host_scope_stale');
   const context = captureGuiPluginNativeContext({ ...input, expectedHost: scope });
   return bindGuiPluginPreview(scope, input.call, input.identify, input.isCurrent, context);
+}
+
+export function createGuiAppsOwner(input: Parameters<typeof bindNativeGuiPluginPreview>[0] & { directory?: string }) {
+  return bindGuiAppsOwner({ ...input, context: captureGuiPluginNativeContext(input) });
 }

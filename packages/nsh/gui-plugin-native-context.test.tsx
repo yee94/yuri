@@ -11,7 +11,7 @@ import { getThemeById } from '../ui/src/lib/theme/themes';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { UI_FONT_OPTIONS, CODE_FONT_OPTIONS } from '../ui/src/lib/fontOptions';
 import { createNativeAppearanceSync, type AppliedNativeAppearance } from './appearance-core';
-import { captureGuiPluginNativeContext, bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
+import { captureGuiPluginNativeContext, bindNativeGuiPluginPreview, type createGuiAppsOwner } from './gui-plugin-native-context-factory';
 import { GUI_NATIVE_CSS_LIMIT, GUI_NATIVE_LABEL_KEYS, validateGuiPluginNativeContext } from './gui-plugin-native-context';
 import { bindGuiPluginPreview } from './gui-plugin-preview';
 import { captureGuiPluginFactory } from './gui-plugin-factory';
@@ -245,7 +245,7 @@ describe('real native GUI presentation context', () => {
   print("Real GUI context JSON/identity/storage passed")
  }
 }`);
-      const compiled = spawnSync('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'GuiPluginPreviewBridge.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), source, '-o', binary], { encoding: 'utf8', timeout: 60000 });
+      const compiled = spawnSync('xcrun', ['swiftc', '-swift-version', '5', '-parse-as-library', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), source, '-o', binary], { encoding: 'utf8', timeout: 60000 });
       expect(compiled.status, compiled.stdout + compiled.stderr).toBe(0);
       const result = spawnSync(binary, [input, temporary, staged], { encoding: 'utf8', timeout: 10000 });
       expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -267,6 +267,14 @@ describe('real native GUI presentation context', () => {
       const context = capture({ expectedHost: scope, appearanceScope, appearance, systemMode: 'dark', locale: 'en', t: key => en[key] });
       expect(context.themeCSS).toContain(new CSSVariableGenerator().generate(getThemeById('jetbrains-dark')!));
       expect(source).not.toContain('NativeAppearanceSync');
+      const makeApps = module.exports.createGuiAppsOwner as typeof createGuiAppsOwner;
+      const call = vi.fn(async (name: string) => name === 'plugins.preview.present' ? { apps: [], enabledPluginCount: 1 } : true);
+      const owner = makeApps({ expectedHost: scope, appearanceScope, appearance, systemMode: 'dark', locale: 'en', t: key => en[key],
+        call, identify: () => 'apps-owner', isCurrent: () => true });
+      expect(await owner.listEnabledPlugins(new AbortController().signal)).toBe(1);
+      expect(call.mock.calls).toHaveLength(2);
+      expect(call).toHaveBeenNthCalledWith(1, 'plugins.preview.present', { kind: 'catalog', inventoryOnly: true, expectedHost: scope, owner: 'apps-owner', context });
+      expect(call).toHaveBeenNthCalledWith(2, 'plugins.preview.close', { expectedHost: scope, owner: 'apps-owner' });
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   });
   it('native context/resource GUI import graph excludes browser host, SDK, Query and relay even through type imports', () => {

@@ -36,6 +36,16 @@ module.exports.default=G.Plugin.define({setup(ctx){
  const store=ctx.storage.store('count',{schema:E.Schema.Struct({count:E.Schema.Number}),initial:{count:0}});
  store.set({count:store.value.count+1}); counts.persisted=store.value.count;
  S.onCleanup(()=>counts.cleanup++);
+ ctx.add(G.Registry.define('yuri.page'),{id:'overview',title:'Overview',icon:'window',render(){
+  const pages=ctx.use(G.Contract.define('yuri.pages'))();
+  if(pages.status!=='active'||pages.value.current()!=='overview')throw Error('Page scope unavailable');
+  counts.pageRender++; const node=document.createElement('output'); node.textContent='Real page';
+  node.onclick=()=>{ counts.pageOpen=pages.value.open('details'); }; return node;
+ }});
+ ctx.add(G.Registry.define('yuri.page'),{id:'secondary',title:'Secondary',render(){throw Error('Broken page');}});
+ ctx.add(G.Registry.define('yuri.page'),{id:'details',title:'Details',render(){
+  const node=document.createElement('output'); node.textContent='Details page'; return node;
+ }});
  ctx.add(G.LinkHandler,{match:l=>l.href.endsWith('.report.json'),open(l){ctx.layout.open(ctx.id+':'+l.href,ctx.sessions.current())}});
  ctx.add(G.Panel,{id:'report',region:'side',mobile:{title:'Reports',kind:'menu'},list:i=>i.open.map(p=>({id:p,title:p,file:p})),render(props){
   counts.render++; counts.options=G.usePlugin().options.message==='synthetic-in-memory';
@@ -48,7 +58,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw' } = {}) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw' } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -57,17 +67,20 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
   const storage = new Map<string, string>([[preferenceKey, JSON.stringify(disabled ? ['synthetic-plugin'] : [])]]);
   const calls: { method: string; route: string; body?: string }[] = [];
   const states: unknown[] = delayed?.states ?? [];
-  const counts = { setup: 0, persisted: 0, cleanup: 0, render: 0, unmount: 0, options: false, rpc: 0, search: '', exercise: !!deviceOutcome,
+  const counts = { setup: 0, persisted: 0, cleanup: 0, render: 0, unmount: 0, pageRender: 0, pageOpen: false, options: false, rpc: 0, search: '', exercise: !!deviceOutcome,
     devicePromises: [] as Promise<unknown>[], deviceMethods: [] as string[], syncMethods: [] as string[], copied: false, saved: false,
     started: {} as Record<string, boolean>, exported: {} as Record<string, string> };
   Reflect.set(globalThis, '__guiArtifact', counts);
+  const catalog: unknown[] = [];
   const result: unknown = await exports.startGuiPluginPreview({ window,
     port: { async postMessage(input: Record<string, unknown>) {
       if (input.name === 'bootstrap') return { runtimeKey: 'synthetic-device', preferenceKey, locale: 'en', mode: 'dark', themeCSS: ':root { --foreground: rgb(222,222,222); }',
         labels: { loading: 'Synthetic loading', failed: 'Synthetic error', retry: 'Synthetic retry', source: 'Synthetic source', preview: 'Synthetic preview' },
-        intent: { expectedHost: scope, sessionId: 's', directory: '/work', path: '/work/a.report.json' } };
+        ...(documentMode && Object.hasOwn(documentMode, 'network') ? { network: documentMode.network } : {}),
+        intent: documentMode ? { expectedHost: scope, owner: 'synthetic-owner', ...documentMode.intent } : { expectedHost: scope, sessionId: 's', directory: '/work', path: '/work/a.report.json' } };
       expect(input.expectedHost).toEqual(scope);
       if (input.name === 'state') { states.push(input.phase); return true; }
+      if (input.name === 'catalog') { catalog.push(input); return true; }
       if (input.name === 'device') {
         if (typeof input.method !== 'string') throw Error('Invalid device method');
         counts.deviceMethods.push(input.method);
@@ -129,10 +142,55 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
   if (!record(result) || typeof result.close !== 'function') throw Error('Missing production close');
   const stop = result.close; close = () => stop();
   await settle();
-  return { root, storage, calls, counts, states };
+  return { root, storage, calls, counts, states, catalog };
 }
 
 describe('actual offline GUI browser artifact', () => {
+  it('probes registrations without rendering and returns only the catalog metadata', async () => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: false } });
+    expect(f.catalog).toEqual([{ name: 'catalog', expectedHost: { hostID: 'synthetic-device', lease: 'synthetic-lease' }, enabledPluginCount: 1,
+      apps: [{ key: '["synthetic-plugin","overview"]', pluginId: 'synthetic-plugin', title: 'Overview', icon: 'window' },
+        { key: '["synthetic-plugin","secondary"]', pluginId: 'synthetic-plugin', title: 'Secondary' },
+        { key: '["synthetic-plugin","details"]', pluginId: 'synthetic-plugin', title: 'Details' }] }]);
+    expect(f.root.children).toHaveLength(0);
+    expect(f.counts).toMatchObject({ setup: 1, pageRender: 0, cleanup: 1 });
+  });
+  it.each([true, false])('reads the enabled count for a disabled=%s plugin without downloading its code', async disabled => {
+    const f = await launch(disabled, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: true } });
+    expect(f.catalog).toEqual([expect.objectContaining({ apps: [], enabledPluginCount: disabled ? 0 : 1 })]);
+    expect(f.calls.map(call => call.route)).toEqual(['/api/plugin']);
+    expect(f.counts.setup).toBe(0);
+  });
+  it('does not send a successful empty catalog when inventory is malformed', async () => {
+    await expect(launch(false, false, undefined, undefined, { inventory: 'malformed' }, { intent: { kind: 'catalog', inventoryOnly: false } })).rejects.toThrow('GUI_PLUGIN_UNAVAILABLE');
+    expect(document.getElementById('gui-plugin-root')?.childNodes).toHaveLength(0);
+  });
+  it.each([undefined, false, true])('mounts only the selected page with a ready lease (ready=%s)', async ready => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","overview"]' }, ...(ready === undefined ? {} : { network: { ready } }) });
+    expect(f.states).toContain(ready ? 'mounted' : 'error');
+    expect(f.states).not.toContain(ready ? 'error' : 'mounted');
+    expect(f.counts.pageRender).toBe(ready ? 1 : 0);
+    expect(f.root.textContent).toBe(ready ? 'Real page' : '');
+    expect(f.root.querySelector('button')).toBeNull();
+  });
+  it('reports selected page render failures without a mounted acknowledgement', async () => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","secondary"]' }, network: { ready: true } });
+    expect(f.states).toContain('error');
+    expect(f.states).not.toContain('mounted');
+  });
+  it('dispatches yuri.pages.open within the presented document and replaces the first page mount', async () => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","overview"]' }, network: { ready: true } });
+    const first = f.root.querySelector('output');
+    first?.dispatchEvent(new MouseEvent('click'));
+    await settle();
+    expect(f.counts.pageOpen).toBe(true);
+    expect(first?.isConnected).toBe(false);
+    expect(f.root.querySelectorAll('output')).toHaveLength(1);
+    expect(f.root.textContent).toBe('Details page');
+  });
+  it.each([null, { ready: 'true' }, { ready: true, extra: true }, {}])('rejects malformed network bootstrap %j', async network => {
+    await expect(launch(false, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: true }, network })).rejects.toThrow('GUI_INVALID_BOOTSTRAP');
+  });
   it('accepts a raw empty inventory as actual unmatched without downloading a bundle', async () => {
     const f = await launch(false, false, undefined, undefined, { inventory: 'empty' });
     expect(f.states).toContain('unmatched'); expect(f.states).not.toContain('error');

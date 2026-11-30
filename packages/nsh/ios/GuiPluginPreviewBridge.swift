@@ -1,28 +1,61 @@
 import Foundation
 import CryptoKit
+import CoreFoundation
 
 enum GuiPluginPreviewFailure: String, Error { case invalid, stale, unavailable, unsupported, response, busy, limit }
 
 struct GuiPluginPreviewIntent {
+    enum Kind: Equatable { case file, catalog(inventoryOnly: Bool), page(key: String) }
+
     let owner: String
     let expectedHost: RuntimeHostScope
+    let kind: Kind
     let sessionID: String?
-    let directory: String
-    let path: String
+    let directory: String?
+    let path: String?
     let context: GuiPluginNativeContext?
+    private let explicitKind: Bool
+
+    var isCatalog: Bool { if case .catalog = kind { return true }; return false }
+    var isPage: Bool { if case .page = kind { return true }; return false }
+    var inventoryOnly: Bool { kind == .catalog(inventoryOnly: true) }
+    var closedResult: [String: Bool] { isPage ? ["closed": true] : ["closed": true, "matched": true] }
+
     init(_ input: Any?) throws {
         let identity = try Self.identity(input)
-        let required: Set<String> = ["directory", "path", "expectedHost", "owner"]
-        guard let args = input as? [String: Any], required.isSubset(of: Set(args.keys)), Set(args.keys).isSubset(of: required.union(["sessionId", "context"])),
-              let directory = args["directory"] as? String, let path = args["path"] as? String,
-              Self.valid(directory), Self.valid(path) else { throw GuiPluginPreviewFailure.invalid }
-        if args.keys.contains("sessionId") {
-            guard let session = args["sessionId"] as? String, !session.isEmpty, session.count <= 1024,
-                  !session.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { throw GuiPluginPreviewFailure.invalid }
-            sessionID = session
-        } else { sessionID = nil }
+        guard let args = input as? [String: Any] else { throw GuiPluginPreviewFailure.invalid }
+        let fields = Set(args.keys).subtracting(["expectedHost", "owner", "context", "kind", "directory"])
+        explicitKind = args["kind"] != nil
+        switch args["kind"] ?? "file" {
+        case let name as String where name == "file":
+            guard fields.isSubset(of: ["path", "sessionId"]), let path = args["path"] as? String, Self.valid(path) else { throw GuiPluginPreviewFailure.invalid }
+            kind = .file
+            self.path = path
+            if let raw = args["sessionId"] {
+                guard let session = raw as? String, !session.isEmpty, session.utf16.count <= 1024,
+                      !session.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { throw GuiPluginPreviewFailure.invalid }
+                sessionID = session
+            } else { sessionID = nil }
+        case let name as String where name == "catalog":
+            guard fields == ["inventoryOnly"], let value = args["inventoryOnly"] as? NSNumber,
+                  CFGetTypeID(value) == CFBooleanGetTypeID() else { throw GuiPluginPreviewFailure.invalid }
+            kind = .catalog(inventoryOnly: value.boolValue)
+            path = nil; sessionID = nil
+        case let name as String where name == "page":
+            guard fields == ["key"], let key = args["key"] as? String else { throw GuiPluginPreviewFailure.invalid }
+            _ = try GuiPluginAppCatalog.pluginID(for: key)
+            kind = .page(key: key)
+            path = nil; sessionID = nil
+        default: throw GuiPluginPreviewFailure.invalid
+        }
+        if let raw = args["directory"] {
+            guard let directory = raw as? String, Self.valid(directory) else { throw GuiPluginPreviewFailure.invalid }
+            self.directory = directory
+        } else {
+            guard kind != .file else { throw GuiPluginPreviewFailure.invalid }
+            directory = nil
+        }
         self.expectedHost = identity.0; self.owner = identity.1
-        self.directory = directory; self.path = path
         context = try args.keys.contains("context") ? GuiPluginNativeContext(args["context"], expectedHost: identity.0) : nil
     }
     private static func valid(_ value: String) -> Bool {
@@ -36,9 +69,54 @@ struct GuiPluginPreviewIntent {
         return (try RuntimeHostScope(args["expectedHost"]), owner)
     }
     var json: [String: Any] {
-        var value: [String: Any] = ["directory": directory, "path": path, "expectedHost": expectedHost.publicValue, "owner": owner]
-        if let sessionID { value["sessionId"] = sessionID }; return value
+        var value: [String: Any] = ["expectedHost": expectedHost.publicValue, "owner": owner]
+        if let directory { value["directory"] = directory }
+        switch kind {
+        case .file:
+            if explicitKind { value["kind"] = "file" }
+            value["path"] = path
+            value["sessionId"] = sessionID
+        case .catalog(let inventoryOnly): value["kind"] = "catalog"; value["inventoryOnly"] = inventoryOnly
+        case .page(let key): value["kind"] = "page"; value["key"] = key
+        }
+        return value
     }
+}
+
+struct GuiPluginAppCatalog {
+    let json: [String: Any]
+
+    init(_ args: [String: Any], intent: GuiPluginPreviewIntent) throws {
+        guard intent.isCatalog, Set(args.keys) == ["name", "expectedHost", "apps", "enabledPluginCount"], args["name"] as? String == "catalog",
+              try RuntimeHostScope(args["expectedHost"]) == intent.expectedHost,
+              let apps = args["apps"] as? [[String: Any]], !intent.inventoryOnly || apps.isEmpty,
+              let count = args["enabledPluginCount"] as? NSNumber, CFGetTypeID(count) != CFBooleanGetTypeID(),
+              let enabled = Int(exactly: count.doubleValue), (0...9_007_199_254_740_991).contains(enabled) else { throw GuiPluginPreviewFailure.invalid }
+        var keys = Set<Data>(), plugins = Set<Data>()
+        let required: Set<String> = ["key", "pluginId", "title"]
+        for app in apps {
+            let fields = Set(app.keys)
+            guard fields == required || fields == required.union(["icon"]),
+                  let key = app["key"] as? String, let plugin = app["pluginId"] as? String,
+                  try Self.pluginID(for: key).utf8.elementsEqual(plugin.utf8), keys.insert(Data(key.utf8)).inserted,
+                  app["title"] is String, app["icon"] == nil || app["icon"] is String else { throw GuiPluginPreviewFailure.invalid }
+            plugins.insert(Data(plugin.utf8))
+        }
+        guard plugins.count <= enabled else { throw GuiPluginPreviewFailure.invalid }
+        json = ["apps": apps, "enabledPluginCount": enabled]
+    }
+
+    static func pluginID(for key: String) throws -> String {
+        guard key.utf16.count <= 8192, let pair = try? JSONSerialization.jsonObject(with: Data(key.utf8)) as? [String], pair.count == 2,
+              !pair[0].isEmpty, pair[0].utf16.count <= 1024,
+              !pair[0].unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }),
+              pair[1].utf16.count <= 128, !pair[1].trimmingCharacters(in: jsWhitespace).isEmpty,
+              let canonical = try? JSONSerialization.data(withJSONObject: pair, options: [.withoutEscapingSlashes]),
+              canonical.elementsEqual(key.utf8) else { throw GuiPluginPreviewFailure.invalid }
+        return pair[0]
+    }
+
+    private static let jsWhitespace = CharacterSet(charactersIn: "\u{9}\u{A}\u{B}\u{C}\u{D}\u{20}\u{A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}")
 }
 
 /// The native file surface remains usable until the real registry has a panel.
@@ -66,6 +144,7 @@ struct GuiPluginPreviewIntent {
         let captured: GuiPluginPreviewCapture
         var closing = false
         var closed: [CheckedContinuation<Void, Never>] = []
+        fileprivate(set) var network: GuiNetworkLease?
         init(_ intent: GuiPluginPreviewIntent, _ captured: GuiPluginPreviewCapture) { self.intent = intent; self.captured = captured }
     }
     private(set) var active: Ticket?
@@ -99,12 +178,22 @@ struct GuiPluginPreviewIntent {
         let ticket = Ticket(intent, captured); active = ticket; return ticket
     }
     func matches(_ ticket: Ticket) -> Bool { active === ticket && !ticket.closing }
+    func acquireNetwork(for ticket: Ticket, current: () -> Bool) async throws -> GuiNetworkLease? {
+        guard matches(ticket), current(), !Task.isCancelled else { throw CancellationError() }
+        if let network = ticket.network { return network }
+        guard !ticket.intent.inventoryOnly, let acquire = ticket.captured.acquireNetwork else { return nil }
+        let network = try? await acquire()
+        guard matches(ticket), current(), !Task.isCancelled else { network?.release(); throw CancellationError() }
+        ticket.network = network
+        return network
+    }
     func startClosing(_ ticket: Ticket) -> Bool {
         guard matches(ticket) else { return false }
         remember(ticket.intent.expectedHost, ticket.intent.owner); ticket.closing = true; return true
     }
     @discardableResult func retire(_ ticket: Ticket) -> Bool {
         guard active === ticket else { return false }
+        ticket.network?.release(); ticket.network = nil
         active = nil; let pending = ticket.closed; ticket.closed.removeAll(); pending.forEach { $0.resume() }; return true
     }
     func waitClosed(_ ticket: Ticket) async {
@@ -144,6 +233,7 @@ struct GuiPluginPreviewIntent {
     /// Optional native-only identity predicate from the same captured Runtime.
     /// It authorizes only the captured Host origin, never arbitrary external URLs.
     var isHostResourceURL: ((URL) -> Bool)? = nil
+    var acquireNetwork: (() async throws -> GuiNetworkLease)? = nil
     func applying(_ context: GuiPluginNativeContext) throws -> Self {
         guard isCurrent(expectedHost), resource.isCurrent(), context.runtimeKey == GuiPluginNativeContext.runtimeKey(hostID: expectedHost.hostID),
               context.preferenceKey == GuiPluginNativeContext.preferenceKey(runtimeKey: context.runtimeKey) else { throw GuiPluginPreviewFailure.stale }
@@ -252,7 +342,7 @@ struct GuiPluginPreviewBootstrap {
     let themeCSS: String
     /// Exact existing guiPreferencesKey(runtimeKey), supplied by the application.
     let preferenceKey: String
-    var json: [String: Any] { ["runtimeKey": runtimeKey, "locale": locale, "mode": mode, "themeCSS": themeCSS, "preferenceKey": preferenceKey] }
+    var json: [String: Any] { ["runtimeKey": runtimeKey, "locale": locale, "mode": mode, "themeCSS": themeCSS, "preferenceKey": preferenceKey, "network": ["ready": false]] }
 }
 
 /// Data from the operation owner, independently checked against native admission.
@@ -411,8 +501,18 @@ struct GuiPluginPreviewScope {
     // The scheme remains readable for scripts/fonts/simple GETs; native still
     // admits every individual URL against the captured owner and workspace.
     static let resourcePolicy = "default-src 'none'; sandbox allow-scripts allow-modals allow-downloads; script-src yuri-plugin: blob: 'unsafe-eval' 'unsafe-inline'; style-src yuri-plugin: 'unsafe-inline'; img-src yuri-plugin: data: blob:; font-src yuri-plugin: data:; connect-src yuri-plugin:; frame-src yuri-plugin: blob:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
-    static func responseHeaders(_ response: ResourceWebPreviewResponse, applicationDocument: Bool) -> [String: String] {
-        var headers = ["Content-Type": response.mime, "Content-Security-Policy": (applicationDocument ? policy : resourcePolicy) + (response.contentSecurityPolicy.map { ", " + $0 } ?? ""), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"]
+    static func responseHeaders(_ response: ResourceWebPreviewResponse, applicationDocument: Bool, networkReady: Bool = false) -> [String: String] {
+        var localPolicy = applicationDocument ? policy : resourcePolicy
+        if networkReady {
+            let networkDirectives: Set<String> = ["script-src", "style-src", "img-src", "font-src", "frame-src"]
+            localPolicy = localPolicy.split(separator: ";").map { clause in
+                let name = clause.split(separator: " ").first.map(String.init)
+                if name == "connect-src" { return String(clause) + " http: https: ws: wss:" }
+                if let name, networkDirectives.contains(name) { return String(clause) + " http: https:" }
+                return String(clause)
+            }.joined(separator: ";") + "; media-src http: https:"
+        }
+        var headers = ["Content-Type": response.mime, "Content-Security-Policy": localPolicy + (response.contentSecurityPolicy.map { ", " + $0 } ?? ""), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"]
         if !applicationDocument {
             // Opaque resource frames may read their scoped assets without
             // credentials. The privileged application entry never opts in.
@@ -483,7 +583,10 @@ struct GuiPluginPreviewRequest {
     }
     func read(_ input: Any?) async throws -> GuiPluginPreviewResponse {
         try check()
-        let request = try GuiPluginPreviewRequest(input)
+        return try await read(GuiPluginPreviewRequest(input))
+    }
+    func read(_ request: GuiPluginPreviewRequest) async throws -> GuiPluginPreviewResponse {
+        try check()
         var result: GuiPluginPreviewResponse
         if request.method == "GET", URLComponents(string: request.route)?.path == "/api/fs/stat", request.headers.isEmpty {
             let response = try await transport.readFile(request.route, GuiPluginPreviewScope.limit)
@@ -504,6 +607,7 @@ struct GuiPluginPreviewRequest {
 #if canImport(UIKit) && canImport(WebKit)
 import UIKit
 import WebKit
+import Network
 
 @MainActor final class GuiPluginPreviewBridge: NSObject, UIAdaptivePresentationControllerDelegate {
     private weak var controller: UIViewController?
@@ -511,7 +615,10 @@ import WebKit
     private let ownership = GuiPluginPreviewOwnership()
     private var surface: GuiPluginPreviewSurface?
     private weak var navigation: UINavigationController?
-    private var operation: Task<Any?, Error>?
+    private var presenting = false
+    private var afterPresentation: (() -> Void)?
+    private var operation: Task<Void, Never>?
+    private var deadline: Task<Void, Never>?
     private var completion: CheckedContinuation<Any?, Error>?
     init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> GuiPluginPreviewCapture) {
         self.controller = controller; self.capture = capture
@@ -519,18 +626,28 @@ import WebKit
     func present(_ input: Any?) async throws -> Any? {
         guard UIApplication.shared.applicationState == .active else { throw GuiPluginPreviewFailure.stale }
         let ticket = try ownership.begin(input, capture: capture, requireContext: true)
-        let work = Task { try await self.prepareAndPresent(ticket) }
-        operation = work
-        defer { if ownership.matches(ticket) { terminate(ticket, result: .failure(CancellationError()), animated: false) } }
-        return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: {
-            work.cancel()
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                completion = continuation
+                operation = Task {
+                    do { try await prepareAndPresent(ticket) }
+                    catch { terminate(ticket, result: .failure(error), animated: false) }
+                }
+                if ticket.intent.isCatalog {
+                    deadline = Task { [weak self] in
+                        do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+                        self?.terminate(ticket, result: .failure(GuiPluginPreviewFailure.response), animated: false)
+                    }
+                }
+            }
+        }, onCancel: {
             Task { @MainActor [weak self] in self?.terminate(ticket, result: .failure(CancellationError()), animated: false) }
         })
     }
-    private func prepareAndPresent(_ ticket: GuiPluginPreviewOwnership.Ticket) async throws -> Any? {
+    private func prepareAndPresent(_ ticket: GuiPluginPreviewOwnership.Ticket) async throws {
         try Task.checkCancellation()
-        guard ownership.matches(ticket), surface == nil, completion == nil, let controller, controller.presentedViewController == nil else { throw GuiPluginPreviewFailure.busy }
         let intent = ticket.intent, captured = ticket.captured
+        guard ownership.matches(ticket), surface == nil, let controller, canPresent(intent, from: controller) else { throw GuiPluginPreviewFailure.busy }
         guard captured.readGui != nil || captured.openGui != nil else { throw GuiPluginPreviewFailure.unsupported }
         guard captured.bootstrap != nil, captured.storage != nil, let labels = captured.labels, labels.source != nil, labels.preview != nil else { throw GuiPluginPreviewFailure.unavailable }
         let lease = GuiPluginPreviewLease(captured.resource, expectedHost: intent.expectedHost, isCurrent: captured.isCurrent, readGui: captured.readGui)
@@ -541,46 +658,82 @@ import WebKit
         try Task.checkCancellation(); guard current() else { throw GuiPluginPreviewFailure.stale }
         try ResourceWebPreviewScope.validate(entry, document: true)
         guard let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "yuri-plugin-no-network", encodedContentRuleList: ResourceWebPreviewScope.networkRules) else { throw GuiPluginPreviewFailure.response }
-        try Task.checkCancellation(); guard current(), controller.presentedViewController == nil else { throw GuiPluginPreviewFailure.stale }
-        let surface = GuiPluginPreviewSurface(intent: intent, capture: captured, labels: labels, lease: lease, entry: entry, rules: rules, current: current)
+        try Task.checkCancellation(); guard current(), canPresent(intent, from: controller) else { throw GuiPluginPreviewFailure.stale }
+        var proxiedRules: WKContentRuleList?
+        if #available(iOS 17.0, *), !intent.inventoryOnly, captured.acquireNetwork != nil {
+            proxiedRules = await GuiPluginPreviewSurface.compileProxyRules()
+        }
+        let network = proxiedRules == nil ? nil : try await ownership.acquireNetwork(for: ticket, current: current)
+        try Task.checkCancellation(); guard current(), canPresent(intent, from: controller) else { throw GuiPluginPreviewFailure.stale }
+        if intent.isCatalog, !intent.inventoryOnly, network?.port == nil { throw GuiPluginPreviewFailure.unavailable }
+        let surface = GuiPluginPreviewSurface(intent: intent, capture: captured, labels: labels, lease: lease, entry: entry, rules: rules, proxiedRules: proxiedRules, network: network, current: current)
         self.surface = surface
-        surface.onClose = { [weak self] in self?.terminate(ticket, result: .success(["closed": true, "matched": true]), animated: true) }
-        let matched = try await surface.prepare(frame: controller.view.bounds)
-        try Task.checkCancellation(); guard current(), controller.presentedViewController == nil else { throw GuiPluginPreviewFailure.stale }
-        if !matched { return ["closed": true, "matched": false] }
-        return try await withTaskCancellationHandler(operation: {
-            try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { continuation in
-                self.surface = surface; completion = continuation
-                let nav = UINavigationController(rootViewController: surface)
-                navigation = nav
-                controller.present(nav, animated: true); nav.presentationController?.delegate = self
+        surface.onClose = { [weak self] in self?.terminate(ticket, result: .success(intent.closedResult), animated: true) }
+        if intent.isPage, captured.acquireNetwork != nil {
+            surface.retryNetwork = { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await self.ownership.acquireNetwork(for: ticket, current: current)
             }
-        }, onCancel: { Task { @MainActor [weak self] in self?.terminate(ticket, result: .failure(CancellationError()), animated: false) } })
+        }
+        let matched = try await surface.prepare(frame: controller.view.bounds)
+        try Task.checkCancellation(); guard current(), canPresent(intent, from: controller) else { throw GuiPluginPreviewFailure.stale }
+        if intent.isCatalog {
+            guard let catalog = surface.catalog else { throw GuiPluginPreviewFailure.response }
+            terminate(ticket, result: .success(catalog.json), animated: false)
+            return
+        }
+        if !matched, !intent.isPage {
+            terminate(ticket, result: .success(["closed": true, "matched": false]), animated: false)
+            return
+        }
+        let nav = UINavigationController(rootViewController: surface)
+        navigation = nav; presenting = true
+        controller.present(nav, animated: true) { [self] in
+            presenting = false
+            let dismiss = afterPresentation; afterPresentation = nil
+            dismiss?()
+        }
+        nav.presentationController?.delegate = self
+    }
+    private func canPresent(_ intent: GuiPluginPreviewIntent, from controller: UIViewController) -> Bool {
+        intent.isCatalog || (controller.viewIfLoaded?.window != nil && controller.presentedViewController == nil)
     }
     func invalidate() {
         if let ticket = ownership.active { terminate(ticket, result: .failure(GuiPluginPreviewFailure.stale), animated: false) }
     }
     func close(_ input: Any?) async throws {
         if let ticket = try ownership.closing(input, capture: capture) {
-            terminate(ticket, result: .failure(CancellationError()), animated: false)
+            let result: Result<Any?, Error> = ticket.intent.isPage && navigation != nil
+                ? .success(ticket.intent.closedResult) : .failure(CancellationError())
+            terminate(ticket, result: result, animated: false)
             await ownership.waitClosed(ticket)
         }
     }
     private func terminate(_ ticket: GuiPluginPreviewOwnership.Ticket, result: Result<Any?, Error>, animated: Bool) {
         guard ownership.startClosing(ticket) else { return }
+        deadline?.cancel(); deadline = nil
         let work = operation; operation = nil
         let pending = completion; completion = nil
         let old = surface; surface = nil
         let nav = navigation; navigation = nil
         old?.stop(); nav?.presentationController?.delegate = nil; work?.cancel()
         let settled = { [self] in if ownership.retire(ticket) { pending?.resume(with: result) } }
-        if let nav, nav.presentingViewController != nil { nav.dismiss(animated: animated, completion: settled) }
-        else { settled() }
+        let dismiss = {
+            guard let nav else { settled(); return }
+            if nav.isBeingDismissed, let transition = nav.transitionCoordinator,
+               transition.animate(alongsideTransition: nil, completion: { context in
+                   if context.isCancelled { nav.dismiss(animated: animated, completion: settled) }
+                   else { settled() }
+               }) { return }
+            if nav.presentingViewController != nil { nav.dismiss(animated: animated, completion: settled) }
+            else { settled() }
+        }
+        if presenting { afterPresentation = dismiss }
+        else { dismiss() }
     }
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         guard let ticket = ownership.active, presentationController.presentedViewController === navigation else { return }
-        terminate(ticket, result: .success(["closed": true, "matched": true]), animated: false)
+        terminate(ticket, result: .success(ticket.intent.closedResult), animated: false)
     }
 }
 
@@ -600,8 +753,14 @@ import WebKit
     private let labels: GuiPluginPreviewLabels
     private let intent: GuiPluginPreviewIntent, captured: GuiPluginPreviewCapture, lease: GuiPluginPreviewLease
     private let initial: ResourceWebPreviewResponse, rules: WKContentRuleList, current: () -> Bool
+    private var proxiedRules: WKContentRuleList?, network: GuiNetworkLease?
+    private var networkReady = false
+    private var documentAdmittedNetwork = false
+    private var restoreProxy: (() -> Void)?
+    private var retryTask: Task<Void, Never>?
     private var owner = UUID().uuidString.lowercased()
     private var web: WKWebView?
+    private weak var entryNavigation: WKNavigation?
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var requestsByID: [String: UUID] = [:]
     private var streams: [String: GuiPluginPreviewStreamLease] = [:]
@@ -625,9 +784,12 @@ import WebKit
         device = bridge; return bridge
     }
     var onClose: (() -> Void)?
-    init(intent: GuiPluginPreviewIntent, capture: GuiPluginPreviewCapture, labels: GuiPluginPreviewLabels, lease: GuiPluginPreviewLease, entry: ResourceWebPreviewResponse, rules: WKContentRuleList, current: @escaping () -> Bool) {
+    var retryNetwork: (() async throws -> GuiNetworkLease?)?
+    private(set) var catalog: GuiPluginAppCatalog?
+    init(intent: GuiPluginPreviewIntent, capture: GuiPluginPreviewCapture, labels: GuiPluginPreviewLabels, lease: GuiPluginPreviewLease, entry: ResourceWebPreviewResponse, rules: WKContentRuleList, proxiedRules: WKContentRuleList?, network: GuiNetworkLease?, current: @escaping () -> Bool) {
         self.labels = labels
         self.intent = intent; self.captured = capture; self.lease = lease; self.initial = entry; self.rules = rules; self.current = current
+        self.proxiedRules = proxiedRules; self.network = network
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
@@ -636,6 +798,7 @@ import WebKit
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(channel, forURLScheme: GuiPluginPreviewScope.scheme)
         configuration.userContentController.add(rules)
+        if let network, let proxiedRules, #available(iOS 17.0, *) { installProxy(network, rules: proxiedRules, in: configuration) }
         configuration.userContentController.addScriptMessageHandler(channel, contentWorld: .page, name: "guiPluginPreview")
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.allowsAirPlayForMediaPlayback = false
@@ -652,17 +815,74 @@ import WebKit
         failureLabel.font = .preferredFont(forTextStyle: .caption1); failureLabel.adjustsFontForContentSizeCategory = true
         spinner.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(spinner)
         NSLayoutConstraint.activate([spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
-        retry()
+        reloadDocument()
     }
-    @objc private func back() { if web?.canGoBack == true { web?.goBack() } else { onClose?() } }
+    static func compileProxyRules() async -> WKContentRuleList? {
+        try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "yuri-plugin-proxied-network", encodedContentRuleList: """
+        [{"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}},
+         {"trigger":{"url-filter":"^file:"},"action":{"type":"block"}}]
+        """)
+    }
+    @available(iOS 17.0, *)
+    private func installProxy(_ network: GuiNetworkLease, rules: WKContentRuleList, in configuration: WKWebViewConfiguration) {
+        let store = configuration.websiteDataStore, content = configuration.userContentController
+        let previous = store.proxyConfigurations
+        restoreProxy = { store.proxyConfigurations = previous }
+        content.add(rules)
+        network.onPortChanged = { [weak self, weak content] port in
+            guard let self, let content else { return }
+            self.configureNetwork(port, store: store, content: content)
+        }
+        configureNetwork(network.port, store: store, content: content)
+    }
+    @available(iOS 17.0, *)
+    private func configureNetwork(_ port: UInt16?, store: WKWebsiteDataStore, content: WKUserContentController) {
+        guard !stopped, current(), let port, let endpoint = NWEndpoint.Port(rawValue: port) else {
+            if networkReady { content.add(rules) }
+            networkReady = false
+            if !stopped, current(), documentAdmittedNetwork {
+                if intent.isCatalog || intent.isPage { failed() }
+            }
+            return
+        }
+        var proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: .ipv4(.loopback), port: endpoint))
+        proxy.allowFailover = false
+        store.proxyConfigurations = [proxy]
+        content.remove(rules)
+        networkReady = true
+    }
+    @objc private func back() {
+        if let web, let previous = web.backForwardList.backItem,
+           (try? GuiPluginPreviewScope.asset(previous.url, owner: owner)) == GuiPluginPreviewScope.entry { web.goBack() }
+        else { onClose?() }
+    }
     private func retry() {
         guard !stopped, current() else { onClose?(); return }
-        cancelAll(); bytes = 0; requests = 0; owner = UUID().uuidString.lowercased()
+        guard #available(iOS 17.0, *), network == nil, let retryNetwork else { reloadDocument(); return }
+        guard retryTask == nil else { return }
+        retryButton?.isEnabled = false
+        retryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { retryTask = nil; retryButton?.isEnabled = true }
+            if proxiedRules == nil { proxiedRules = await Self.compileProxyRules() }
+            guard !stopped, current(), !Task.isCancelled else { return }
+            if let proxiedRules, let acquired = try? await retryNetwork(), !stopped, current(), let web {
+                network = acquired
+                installProxy(acquired, rules: proxiedRules, in: web.configuration)
+            }
+            guard !stopped, current() else { return }
+            reloadDocument()
+        }
+    }
+    private func reloadDocument() {
+        entryNavigation = nil
+        cancelAll(); bytes = 0; requests = 0; owner = UUID().uuidString.lowercased(); documentAdmittedNetwork = false
         navigationItem.titleView = spinner; spinner.startAnimating(); navigationItem.rightBarButtonItems = [navigationItem.rightBarButtonItem].compactMap { $0 }
-        if let url = URL(string: GuiPluginPreviewScope.scheme + "://" + owner + GuiPluginPreviewScope.entry) { web?.load(URLRequest(url: url)) }
+        if let url = URL(string: GuiPluginPreviewScope.scheme + "://" + owner + GuiPluginPreviewScope.entry) { entryNavigation = web?.load(URLRequest(url: url)) }
     }
     private func failed() {
-        match.finish(.failure(GuiPluginPreviewFailure.response))
+        if intent.isPage { match.finish(.success(false)) }
+        else { match.finish(.failure(GuiPluginPreviewFailure.response)) }
         spinner.stopAnimating(); navigationItem.titleView = failureLabel
         // Native system controls supply localized labels; raw plugin errors never cross to UIKit.
         if let close = navigationItem.rightBarButtonItems?.first, let retryButton { navigationItem.rightBarButtonItems = [close, retryButton] }
@@ -670,9 +890,15 @@ import WebKit
     private func cancelAll() { resourceResolver?.stop(); resourceResolver = nil; device?.stop(); device = nil; tasks.values.forEach { $0.cancel() }; tasks.removeAll(); schemes.removeAll(); requestsByID.removeAll(); streams.values.forEach { $0.stop() }; streams.removeAll(); web?.stopLoading() }
     func stop() {
         guard !stopped else { return }; stopped = true; lease.close(); cancelAll()
+        if networkReady { web?.configuration.userContentController.add(rules) }
+        networkReady = false
+        retryTask?.cancel(); retryTask = nil
+        network?.onPortChanged = nil
         match.finish(.failure(CancellationError()))
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "guiPluginPreview", contentWorld: .page)
         web?.navigationDelegate = nil; web?.uiDelegate = nil; web?.removeFromSuperview(); web = nil
+        if isViewLoaded { view = UIView(frame: .zero) }
+        restoreProxy?(); restoreProxy = nil
     }
     func checkAdmission(_ expectedHost: RuntimeHostScope) throws {
         guard !stopped, current(), lease.expectedHost == expectedHost else { throw GuiPluginPreviewFailure.stale }
@@ -685,7 +911,7 @@ import WebKit
     func start(_ scheme: WKURLSchemeTask) {
         guard !stopped, current(), tasks.count < 8, requests < 256, scheme.request.httpMethod == "GET", let url = scheme.request.url else { scheme.didFailWithError(GuiPluginPreviewFailure.invalid); return }
         let path = try? GuiPluginPreviewScope.asset(url, owner: owner)
-        guard path != nil || url.path.hasPrefix("/__gui/") || url.path.hasPrefix("/api/preview/proxy/") else { scheme.didFailWithError(GuiPluginPreviewFailure.invalid); return }
+        guard path != nil || (!intent.inventoryOnly && intent.directory != nil && (url.path.hasPrefix("/__gui/") || url.path.hasPrefix("/api/preview/proxy/"))) else { scheme.didFailWithError(GuiPluginPreviewFailure.invalid); return }
         let key = ObjectIdentifier(scheme), id = UUID(), generation = owner
         schemes[key] = id; requests += 1
         tasks[id] = Task { [weak self] in
@@ -694,7 +920,8 @@ import WebKit
                 let response: ResourceWebPreviewResponse
                 if let path { response = path == GuiPluginPreviewScope.entry ? initial : try await captured.readAsset(path, GuiPluginPreviewScope.limit) }
                 else {
-                    if resourceResolver == nil { resourceResolver = try GuiPluginResourceResolver(directory: intent.directory, transport: captured.resource, isHostResourceURL: captured.isHostResourceURL) }
+                    guard let directory = intent.directory else { throw GuiPluginPreviewFailure.invalid }
+                    if resourceResolver == nil { resourceResolver = try GuiPluginResourceResolver(directory: directory, transport: captured.resource, isHostResourceURL: captured.isHostResourceURL) }
                     response = try await resourceResolver!.read(url, owner: generation)
                 }
                 try Task.checkCancellation(); try lease.check()
@@ -702,11 +929,13 @@ import WebKit
                 try ResourceWebPreviewScope.validate(response, document: path == GuiPluginPreviewScope.entry)
                 guard response.data.count <= ResourceWebPreviewScope.totalLimit - bytes else { throw GuiPluginPreviewFailure.limit }
                 bytes += response.data.count
-                let headers = GuiPluginPreviewScope.responseHeaders(response, applicationDocument: path == GuiPluginPreviewScope.entry)
+                let isEntry = path == GuiPluginPreviewScope.entry
+                if isEntry { documentAdmittedNetwork = networkReady }
+                let headers = GuiPluginPreviewScope.responseHeaders(response, applicationDocument: isEntry, networkReady: networkReady && documentAdmittedNetwork)
                 guard let head = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: headers) else { throw GuiPluginPreviewFailure.response }
                 scheme.didReceive(head); scheme.didReceive(response.data); scheme.didFinish()
             } catch { if schemes[key] == id, !stopped { scheme.didFailWithError(error); if path != nil { failed() } } }
-            schemes.removeValue(forKey: key); tasks.removeValue(forKey: id)
+            if schemes[key] == id { schemes.removeValue(forKey: key) }; tasks.removeValue(forKey: id)
         }
     }
     func cancel(_ scheme: WKURLSchemeTask) { if let id = schemes.removeValue(forKey: ObjectIdentifier(scheme)) { tasks.removeValue(forKey: id)?.cancel() } }
@@ -714,19 +943,36 @@ import WebKit
         guard !stopped, current(), message.frameInfo.isMainFrame, message.webView === web,
               let url = message.frameInfo.request.url, (try? GuiPluginPreviewScope.asset(url, owner: owner)) == GuiPluginPreviewScope.entry,
               let args = message.body as? [String: Any], let name = args["name"] as? String else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
-        if name == "intent" { reply(intent.json, nil); return }
+        if name == "intent" {
+            guard Set(args.keys) == ["name"] else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
+            reply(intent.json, nil); return
+        }
         if name == "bootstrap" {
+            guard Set(args.keys) == ["name"] else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
             guard let bootstrap = captured.bootstrap, captured.storage != nil, !bootstrap.runtimeKey.isEmpty,
                   ["light", "dark"].contains(bootstrap.mode), !bootstrap.locale.isEmpty, !bootstrap.themeCSS.isEmpty,
                   let source = labels.source, let preview = labels.preview else { reply(nil, GuiPluginPreviewFailure.unavailable.rawValue); return }
             var value = bootstrap.json
+            value["network"] = ["ready": documentAdmittedNetwork && networkReady && network?.port != nil]
             value["intent"] = intent.json
             value["labels"] = ["loading": labels.loading, "failed": labels.failed, "retry": labels.retry, "source": source, "preview": preview]
             reply(value, nil); return
         }
         guard let expectedHost = try? RuntimeHostScope(args["expectedHost"]), expectedHost == lease.expectedHost else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
+        if name == "catalog" {
+            guard catalog == nil, (intent.inventoryOnly || (documentAdmittedNetwork && networkReady)),
+                  let result = try? GuiPluginAppCatalog(args, intent: intent) else {
+                reply(nil, GuiPluginPreviewFailure.invalid.rawValue)
+                if intent.isCatalog { failed() }
+                return
+            }
+            catalog = result
+            reply(true, nil)
+            match.finish(.success(true))
+            return
+        }
         if name == "device" {
-            guard Set(args.keys) == ["name", "expectedHost", "method", "input"], let method = args["method"] as? String,
+            guard !intent.inventoryOnly, Set(args.keys) == ["name", "expectedHost", "method", "input"], let method = args["method"] as? String,
                   let input = args["input"] as? [String: Any], tasks.count < 8 else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
             let id = UUID(), generation = owner, device = deviceBridge()
             tasks[id] = Task { [weak self] in
@@ -742,13 +988,13 @@ import WebKit
             return
         }
         if name == "cancel" {
-            guard let requestID = args["id"] as? String else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
+            guard Set(args.keys) == ["name", "expectedHost", "id"], let requestID = args["id"] as? String else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
             if let taskID = requestsByID.removeValue(forKey: requestID) { tasks[taskID]?.cancel() }
             streams.removeValue(forKey: requestID)?.stop()
             reply(true, nil); return
         }
         if name == "chunk" {
-            guard let requestID = args["id"] as? String, let stream = streams[requestID], tasks.count < 8, requestsByID[requestID] == nil else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
+            guard Set(args.keys) == ["name", "expectedHost", "id"], let requestID = args["id"] as? String, let stream = streams[requestID], tasks.count < 8, requestsByID[requestID] == nil else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
             let taskID = UUID(), generation = owner
             requestsByID[requestID] = taskID
             tasks[taskID] = Task { [weak self] in
@@ -764,7 +1010,15 @@ import WebKit
             return
         }
         if name == "state" {
-            guard let phase = args["phase"] as? String, ["loading", "mounted", "source", "unmatched", "error", "closed"].contains(phase) else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
+            guard Set(args.keys) == ["name", "expectedHost", "phase"], let phase = args["phase"] as? String,
+                  ["loading", "mounted", "source", "unmatched", "error", "closed"].contains(phase) else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
+            if intent.isCatalog {
+                guard phase == "error" else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
+                reply(true, nil); failed(); return
+            }
+            if intent.isPage, phase == "mounted", !documentAdmittedNetwork || !networkReady {
+                reply(true, nil); failed(); return
+            }
             if phase == "mounted" { match.finish(.success(true)) }
             if phase == "unmatched" { match.finish(.success(false)) }
             if phase == "closed" { match.finish(.failure(CancellationError())) }
@@ -773,7 +1027,7 @@ import WebKit
             if phase == "error" || phase == "unmatched" { failed() }
             reply(true, nil); return
         }
-        guard name == "request", tasks.count + streams.count < 8, let requestID = args["id"] as? String, requestID.utf8.count <= 64,
+        guard name == "request", Set(args.keys) == ["name", "expectedHost", "id", "input"], tasks.count + streams.count < 8, let requestID = args["id"] as? String, requestID.utf8.count <= 64,
               requestID.range(of: "^[0-9]+$", options: .regularExpression) != nil, requestsByID[requestID] == nil, streams[requestID] == nil else { reply(nil, GuiPluginPreviewFailure.unsupported.rawValue); return }
         let id = UUID(), generation = owner
         requestsByID[requestID] = id
@@ -781,9 +1035,14 @@ import WebKit
             guard let self else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
             defer { tasks.removeValue(forKey: id); if requestsByID[requestID] == id { requestsByID.removeValue(forKey: requestID) } }
             do {
+                let request = try GuiPluginPreviewRequest(args["input"])
+                if intent.inventoryOnly {
+                    guard request.method == "GET", request.route == "/api/plugin", request.headers["x-opencode-directory"] == nil,
+                          request.headers["x-opencode-workspace"] == nil else { throw GuiPluginPreviewFailure.unsupported }
+                }
                 if let open = captured.openGui {
                     try lease.check()
-                    let raw = try await open(lease.expectedHost, GuiPluginPreviewRequest(args["input"]))
+                    let raw = try await open(lease.expectedHost, request)
                     do {
                         try Task.checkCancellation(); try lease.check()
                         guard !stopped, current(), owner == generation else { throw GuiPluginPreviewFailure.stale }
@@ -796,7 +1055,7 @@ import WebKit
                     } catch { raw.cancel(); throw error }
                     return
                 }
-                let result = try await lease.read(args["input"])
+                let result = try await lease.read(request)
                 try Task.checkCancellation(); guard !stopped, current(), owner == generation else { throw GuiPluginPreviewFailure.stale }
                 // Bytes/options only in this main-frame reply, never in a URL, script literal or snapshot.
                 reply(["status": result.status, "mime": result.mime, "headers": result.headers, "base64": result.data.base64EncodedString()], nil)
@@ -804,39 +1063,47 @@ import WebKit
         }
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let allowed = !stopped && current() && navigationAction.request.httpMethod == "GET" && navigationAction.request.url.map { url in
-            if navigationAction.targetFrame?.isMainFrame == true { return (try? GuiPluginPreviewScope.asset(url, owner: owner)) == GuiPluginPreviewScope.entry }
-            return ["about:blank", "about:srcdoc"].contains(url.absoluteString) || url.scheme == "blob" || url.scheme == GuiPluginPreviewScope.scheme && url.host == owner && (url.path.hasPrefix("/__gui/") || url.path.hasPrefix("/api/preview/proxy/"))
+        let allowed = !stopped && current() && navigationAction.request.url.map { url in
+            if navigationAction.targetFrame?.isMainFrame == true { return navigationAction.request.httpMethod == "GET" && (try? GuiPluginPreviewScope.asset(url, owner: owner)) == GuiPluginPreviewScope.entry }
+            if documentAdmittedNetwork, networkReady, navigationAction.targetFrame != nil, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return true }
+            guard navigationAction.request.httpMethod == "GET" else { return false }
+            return ["about:blank", "about:srcdoc"].contains(url.absoluteString) || url.scheme == "blob" || !intent.inventoryOnly && intent.directory != nil && url.scheme == GuiPluginPreviewScope.scheme && url.host == owner && (url.path.hasPrefix("/__gui/") || url.path.hasPrefix("/api/preview/proxy/"))
         } == true
         decisionHandler(allowed ? .allow : .cancel)
     }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if !stopped { failed() } }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if !stopped, webView === web, let navigation, navigation === entryNavigation { failed() } }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard ["yuri.gui.storage.v1", "yuri.gui.device.v1"].contains(prompt), !stopped, current(), webView === web, frame.isMainFrame,
                let url = frame.request.url, (try? GuiPluginPreviewScope.asset(url, owner: owner)) == GuiPluginPreviewScope.entry,
                let text = defaultText, let data = text.data(using: .utf8) else { completionHandler(nil); return }
         do {
             let request = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let expected = try RuntimeHostScope(request?["expectedHost"])
+            guard let request else { throw GuiPluginPreviewFailure.invalid }
+            let expected = try RuntimeHostScope(request["expectedHost"])
             try checkAdmission(expected)
             if prompt == "yuri.gui.device.v1" {
                 let result: Result<Any, Error>
                 do {
-                    guard let request, Set(request.keys) == ["expectedHost", "method", "input"], let method = request["method"] as? String, let input = request["input"] as? [String: Any] else { throw GuiPluginDeviceFailure.invalid }
+                    guard !intent.inventoryOnly, Set(request.keys) == ["expectedHost", "method", "input"], let method = request["method"] as? String, let input = request["input"] as? [String: Any] else { throw GuiPluginDeviceFailure.invalid }
                     result = .success(try deviceBridge().synchronous(method, input: input))
                 } catch { result = .failure(error) }
                 let response = try JSONSerialization.data(withJSONObject: GuiPluginDeviceBridge.reply(result))
                 completionHandler(String(data: response, encoding: .utf8)); return
             }
             guard let storage = captured.storage else { throw GuiPluginPreviewFailure.unavailable }
-            let result = try storage.transact(request?["operation"])
+            guard Set(request.keys) == ["expectedHost", "operation"] else { throw GuiPluginPreviewFailure.invalid }
+            if intent.inventoryOnly {
+                guard let operation = request["operation"] as? [String: String], Set(operation.keys) == ["method", "key"],
+                      operation["method"] == "get", operation["key"] == captured.bootstrap?.preferenceKey else { throw GuiPluginPreviewFailure.unsupported }
+            }
+            let result = try storage.transact(request["operation"])
             try checkAdmission(expected)
             let reply = try JSONSerialization.data(withJSONObject: ["ok": true, "value": result], options: [.fragmentsAllowed])
             completionHandler(String(data: reply, encoding: .utf8))
         } catch { completionHandler("{\"ok\":false}") }
     }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if !stopped { failed() } }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if !stopped { failed() } }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if !stopped, webView === web, let navigation, navigation === entryNavigation { failed() } }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if !stopped, webView === web { failed() } }
 }
 
 #if canImport(NativeShell)

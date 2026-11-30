@@ -6,7 +6,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const sources = ['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiPluginResourceResolver.swift', 'GuiPluginDeviceBridge.swift'].map(file => path.join(root, 'ios', file));
+const sources = ['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginResourceResolver.swift', 'GuiPluginDeviceBridge.swift'].map(file => path.join(root, 'ios', file));
 it.skipIf(process.platform !== 'darwin')('production resource resolver reuses exact file/preview transport and device policy rejects before effects', () => {
   const directory = mkdtempSync(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'gui-capabilities-'));
   try {

@@ -1,4 +1,4 @@
-import { createGuiPluginPreview, type GuiPluginPreviewJson, type GuiPluginPreviewHost, type GuiPluginPreviewIntent, type GuiPluginPreviewState } from './gui-plugin-preview';
+import { createGuiPluginPreview, type GuiPluginPreviewJson, type GuiPluginPreviewHost, type GuiPluginDocumentIntent, type GuiPluginPreviewState } from './gui-plugin-preview';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
 type GuiClient = {
@@ -23,7 +23,8 @@ export function createGuiPluginBrowser(input: {
   appearance: { locale: string; mode: 'light' | 'dark' };
   /** Called once with the immutable admission scope, never at send time. */
   captureClient(expectedHost: RuntimeScope): GuiClient;
-  intent: GuiPluginPreviewIntent;
+  intent: GuiPluginDocumentIntent;
+  networkReady?: boolean;
   content: HTMLElement;
   actions: HTMLElement;
   enabled(id: string): boolean;

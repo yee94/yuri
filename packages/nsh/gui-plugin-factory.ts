@@ -25,13 +25,15 @@ export function captureGuiPluginFactory(input: {
   expectedHost: RuntimeScope;
   origin: string;
   runtimeKey: string;
-  directory: string;
+  directory?: string;
   fetch: typeof fetch;
   signal: AbortSignal;
   storage: Storage;
   appearance: { locale: string; mode: 'light' | 'dark' };
   themeCSS: string;
   preferenceKey: string;
+  networkReady?: boolean;
+  openPage?: (key: string) => boolean;
   viewExport?: ViewExportAPI;
   system?: ConstructorParameters<typeof GuiPluginHost>[0]['system'];
   toasts?: ConstructorParameters<typeof GuiPluginHost>[0]['toasts'];
@@ -43,7 +45,7 @@ export function captureGuiPluginFactory(input: {
     if (!result.ok) throw new Error(`GUI file HTTP ${result.status}`);
     return result;
   };
-  const directoryHeaders = (directory = input.directory) => ({ 'x-opencode-directory': directory });
+  const directoryHeaders = (directory = input.directory): Record<string, string> => directory === undefined ? {} : { 'x-opencode-directory': directory };
   const fileRoute = (route: string, path: string, options?: { directory?: string; optional?: boolean; fingerprint?: boolean; allowOutsideWorkspace?: boolean; outsideFileGrant?: string }) => {
     const query = new URLSearchParams({ path });
     if (options?.optional) query.set('optional', 'true');
@@ -93,7 +95,8 @@ export function captureGuiPluginFactory(input: {
   if (preferenceKey !== input.preferenceKey) throw new Error('GUI_INVALID_PREFERENCE_SCOPE');
   let disabled = readDisabledPlugins(input.storage, preferenceKey);
   const host = new GuiPluginHost({ client, files, queryClient, storage: input.storage,
-    transport: input.runtimeKey, ...input.appearance, narrow: true, viewExport: input.viewExport, system: input.system, toasts: input.toasts });
+    transport: input.runtimeKey, ...input.appearance, narrow: true, viewExport: input.viewExport, system: input.system, toasts: input.toasts, openPage: input.openPage });
+  host.setMobilePageNetworkReady(input.networkReady === true);
   const root = document.documentElement, owner = Symbol('gui-appearance');
   const owners: AppearanceOwners = appearanceOwners.get(root) ?? { base: documentAppearance(root), layers: [] };
   const value = { dark: input.appearance.mode === 'dark', light: input.appearance.mode === 'light', theme: input.appearance.mode, lang: input.appearance.locale, scheme: input.appearance.mode };

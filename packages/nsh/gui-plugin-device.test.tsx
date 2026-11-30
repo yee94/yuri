@@ -156,3 +156,51 @@ it('absolute Host HTML mapping retains an opaque identity and directory for ever
     expect(new URL('./' + name, page).href).toBe(page.replace('attack.html#section', name));
   }
 });
+
+it('passes absolute HTTP and WebSocket URLs to WebKit only under the network lease', () => {
+  const input = { origin: 'yuri-plugin://owner', directory: '/work', path: '/work/report.html', networkReady: true };
+  for (const url of ['http://localhost:3000/view', 'http://127.0.0.1:3000/view', 'http://intranet.test/view', 'https://example.invalid/a%2fb', 'ws://localhost:3000/socket', 'wss://example.invalid/socket']) {
+    expect(guiPluginResourceURL(url, input)).toBe(url);
+  }
+  expect(guiPluginResourceURL('images/a.png', input)).toBe('yuri-plugin://owner/__gui/files/work/images/a.png');
+  expect(guiPluginResourceURL('https://host.invalid/api/fs/serve/work/font.woff2', input)).toMatch(/^yuri-plugin:\/\/owner\/__gui\/host\//);
+  expect(() => guiPluginResourceURL('wss://example.invalid/?yuri_url_token=fixture', input)).toThrow('GUI_RESOURCE_CREDENTIAL_URL');
+});
+
+it('preserves an external Request body and abort signal while omitting credentials under the lease', async () => {
+  const original = window.fetch;
+  const nativeFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const forwarded = new Request(input, init);
+    if (forwarded.url.includes('/__gui/files/')) {
+      expect(forwarded.method).toBe('POST');
+      expect(forwarded.credentials).toBe('omit');
+      return new Response(null, { status: 405 });
+    }
+    expect(forwarded.url).toBe('https://external.invalid/api');
+    expect(forwarded.credentials).toBe('omit');
+    expect(forwarded.redirect).toBe('error');
+    expect(forwarded.method).toBe('POST');
+    expect(forwarded.headers.get('content-type')).toBe('text/plain');
+    expect(forwarded.headers.has('authorization')).toBe(false);
+    expect(forwarded.headers.has('cookie')).toBe(false);
+    expect(forwarded.headers.has('x-yuri-client-token')).toBe(false);
+    expect(forwarded.headers.has('x-yuri-preview-token')).toBe(false);
+    expect(await forwarded.text()).toBe('payload');
+    return new Response(null, { status: 204 });
+  });
+  window.fetch = nativeFetch;
+  const installed = installGuiPluginResourceURLs({ window, directory: '/work', path: '/work/report.html', networkReady: true });
+  try {
+    const controller = new AbortController();
+    const request = new Request('https://external.invalid/api', { method: 'POST', body: 'payload', signal: controller.signal,
+      credentials: 'include', headers: { 'content-type': 'text/plain', authorization: 'fixture', cookie: 'fixture', 'x-yuri-client-token': 'fixture', 'x-yuri-preview-token': 'fixture' } });
+    expect((await window.fetch(request)).status).toBe(204);
+    expect(nativeFetch.mock.calls[0][0]).toBe(request);
+    const forwardedSignal = nativeFetch.mock.calls[0][1]?.signal;
+    controller.abort();
+    expect(forwardedSignal?.aborted).toBe(true);
+    await expect(window.fetch('https://external.invalid/api?yuri_preview_token=fixture', { method: 'POST' })).rejects.toMatchObject({ code: 'GUI_RESOURCE_CREDENTIAL_URL' });
+    expect((await window.fetch('/api/fs/serve/work/a.txt', { method: 'POST' })).status).toBe(405);
+    expect(nativeFetch).toHaveBeenCalledTimes(2);
+  } finally { installed.close(); window.fetch = original; }
+});

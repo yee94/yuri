@@ -17,6 +17,7 @@ export function createGuiPluginComposition(input: {
   origin: string;
   sender: GuiPluginCapturedSender;
   intent: BrowserInput['intent'];
+  networkReady?: boolean;
   content: HTMLElement;
   actions: HTMLElement;
   changed: BrowserInput['changed'];
@@ -47,7 +48,7 @@ export function createGuiPluginComposition(input: {
   try { browser = createGuiPluginBrowser({
     host: dependencies.host, scope: expectedHost, appearance: dependencies.appearance,
     captureClient: dependencies.captureClient, enabled: dependencies.enabled,
-    intent: input.intent, content: input.content, actions: input.actions,
+    intent: input.intent, networkReady: input.networkReady, content: input.content, actions: input.actions,
     isCurrent: scope => !lifetime.signal.aborted && input.sender.isCurrent(scope),
     changed: state => { if (state.phase === 'closed') release(); input.changed(state); },
   }); } catch (error) {
@@ -57,6 +58,7 @@ export function createGuiPluginComposition(input: {
   window.addEventListener('pagehide', release, { once: true });
   return {
     refresh: browser.refresh,
+    selectPage: browser.selectPage,
     source: browser.source,
     setAppearance(appearance: CapturedBrowser['appearance'], themeCSS: string) {
       if (closed || !input.sender.isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
