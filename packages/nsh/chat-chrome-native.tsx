@@ -4,6 +4,10 @@ export const NativeChatHeaderCollapse = nativeComponent<{ progress: number; dura
   'yuri.chat.headerCollapse', { props: ['progress', 'duration', 'active'] },
 );
 
+export const NativeChatBackButton = nativeComponent<{ label: string; duration: number; progress: number }, { press: Record<string, never> }>(
+  'yuri.chat.backButton', { props: ['label', 'duration', 'progress'], events: ['press'] },
+);
+
 /** Replaces the system glass under the transparent chat header with the page background fading down. */
 export const NativeChatHeaderEdge = nativeComponent<{ color: string; fade?: boolean }, Record<string, never>>('yuri.chat.headerEdge', { props: ['color', 'fade'] });
 

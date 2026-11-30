@@ -13,6 +13,7 @@ import NativeShell
         NSLayoutConstraint.activate([surface.leadingAnchor.constraint(equalTo: view.leadingAnchor), surface.trailingAnchor.constraint(equalTo: view.trailingAnchor), surface.topAnchor.constraint(equalTo: view.topAnchor), surface.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
         surface.onOpenURL = { _ in false }; surface.onError = { [weak self] _ in self?.fail() }
         NativeSheetPresentation.install(on: surface); NativeDatePicker.install(on: surface); NativeChatHeaderCollapse.install(on: surface); NewSessionPickerOwners.install(on: surface)
+        NativeChatBackButton.install(on: surface)
         NativeInputMetadataOwner.install(on: surface)
         NativeComposerSpellcheck.install(on: surface)
         do {
