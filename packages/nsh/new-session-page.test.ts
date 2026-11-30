@@ -80,7 +80,6 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './new-session-copy': { newSessionText: (key: string) => key }, './new-session-models': { NativeNewSessionModels: 'Models' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest }, './state': { ...state, captureHostRequest: () => uiRequest },
     './new-session-native-owners': { NativeNewSessionPresentation: 'NativePresentation', NativeNewSessionInputAX: 'NativeInputAX' },
     './native-input-metadata': { NativeInputMetadata: 'NativeInputMetadata' }, './native-composer-spellcheck': { NativeComposerSpellcheck: 'NativeComposerSpellcheck' },
-    './native-composer-press': { NativeComposerPress: 'NativeComposerPress' },
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
     './attachment-card': { NativeAttachmentCard: 'AttachmentCard' },
     './composer-attachment-menu': { NativeComposerAttachmentMenu: 'AttachmentMenu' },

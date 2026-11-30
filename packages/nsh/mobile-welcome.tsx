@@ -30,6 +30,7 @@ import type { Connection } from './model';
 import { parseDirectOrPairingScan, type HomeSurfacePhase } from './mobile-init-model';
 import { MobileWelcomeArt, welcomePalette } from './mobile-welcome-art';
 import { NativeInputMetadata } from './native-input-metadata';
+import { hasUIKitNavigation, SubviewNavigation } from './subview-navigation';
 
 export type WelcomePanel = 'more' | 'rename' | 'remove' | null;
 
@@ -1403,6 +1404,7 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
   onCloseHistory: () => void;
 }) {
   const c = props.controller;
+  const nativeBack = hasUIKitNavigation();
   const p = computed(colors);
   const latest = computed(() => props.connections()[0]);
   const disabled = computed(() => !props.active() || props.isBusy() || c.isScanning());
@@ -1453,10 +1455,10 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
     openPanel(id);
   }
 
-  return (
+  const content = (
     <View testID="welcome-history" class="flex-1 bg-background">
       <View class="flex-1" style={{ backgroundColor: p().background }}>
-        <View
+        <If when={!nativeBack}><View
           style={{
             paddingTop: Math.max(4, safeArea().top),
             paddingHorizontal: 16,
@@ -1488,12 +1490,12 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
             </Text>
           </View>
           <View style={{ width: 40, height: 40 }} />
-        </View>
+        </View></If>
 
         <Scroll class="flex-1" contentStyle={{ paddingHorizontal: 24, paddingVertical: 24 }}>
-          <Text style={{ color: p().foreground, fontSize: 15, fontWeight: '600', marginBottom: 12 }}>
+          <If when={!nativeBack}><Text style={{ color: p().foreground, fontSize: 15, fontWeight: '600', marginBottom: 12 }}>
             {t('mobile.connect.history.title')}
-          </Text>
+          </Text></If>
           <Text style={{ color: p()['muted-foreground'], fontSize: 13, fontWeight: '400', marginBottom: 24, lineHeight: 19 }}>
             {t(props.connections().length ? 'mobile.connect.history.description' : 'mobile.connect.saved.empty')}
           </Text>
@@ -1705,4 +1707,10 @@ function WelcomeHistoryPage(props: MobileConnectionWelcomeProps & {
 
     </View>
   );
+  return nativeBack ? <SubviewNavigation title={t('mobile.connect.history.title')} backID="welcome-history-back" onBack={props.onCloseHistory}
+    titleView={<View ref={props.onBackRef} accessible role="header" accessibilityLabel={t('mobile.connect.history.title')}>
+      <Text class="text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{t('mobile.connect.history.title')}</Text>
+    </View>}>
+    {content}
+  </SubviewNavigation> : content;
 }

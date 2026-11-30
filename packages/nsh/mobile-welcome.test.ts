@@ -97,6 +97,7 @@ function loadWelcome() {
   }
   imports['./mobile-welcome-art'] = load('./mobile-welcome-art.tsx');
   imports['./native-input-metadata'] = load('./native-input-metadata.tsx');
+  imports['./subview-navigation'] = load('./subview-navigation.tsx');
   return load('./mobile-welcome.tsx') as typeof import('./mobile-welcome');
 }
 

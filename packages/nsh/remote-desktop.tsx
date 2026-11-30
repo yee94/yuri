@@ -16,7 +16,7 @@ const navigationKeys = [
 const circleStyle = { width: 44, height: 44, glassEffect: 'regular' as const };
 
 /** Mount in a full-screen native route, above the retained source tab/chat. No WebView. */
-export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: boolean; onClose: () => void }) {
+export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: boolean; nativeBack?: boolean; onClose: () => void }) {
   const state = signal<RemoteDesktopState>({ phase: 'connecting' });
   const mode = signal<'drag' | 'cursor'>('drag'), keyboard = signal(false), text = signal(''), sending = signal(false);
   const rotation = signal(0), size = signal({ width: 1, height: 1 }), region = signal({ width: 1, height: 1 });
@@ -127,8 +127,8 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
           <Text class="text-sm text-muted-foreground text-center">{t(remoteDesktopMessageKey(state().code ?? (measurementFailed() ? 'geometry_failed' : undefined)))}</Text>
           <If when={measurementFailed() || !!state().code && !['unsupported', 'runtime_changed'].includes(state().code!)}><Button testID="remote-desktop-retry" class="rounded-xl bg-secondary px-4 py-3" onPress={() => { measurePage(); if (state().phase !== 'live') session.retry(); }}><Text class="text-foreground">{t('remoteDesktop.retry')}</Text></Button></If>
         </View></If>
-        <View class="absolute left-0 right-0 flex-row justify-between" style={{ pointerEvents: 'box-none', top: Math.max(12, inset().top), paddingLeft: Math.max(12, inset().left), paddingRight: Math.max(12, inset().right) }}>
-          <Button testID="remote-desktop-back" class={buttonClass()} style={circleStyle} accessibilityLabel={t('header.actions.backAria')} onPress={close}><Icon name="arrow-left" /></Button>
+        <View class={props.nativeBack ? 'absolute left-0 right-0 flex-row justify-end' : 'absolute left-0 right-0 flex-row justify-between'} style={{ pointerEvents: 'box-none', top: Math.max(12, inset().top) + (props.nativeBack && !rotation() ? 56 : 0), paddingLeft: Math.max(12, inset().left), paddingRight: Math.max(12, inset().right) }}>
+          <If when={!props.nativeBack}><Button testID="remote-desktop-back" class={buttonClass()} style={circleStyle} accessibilityLabel={t('header.actions.backAria')} onPress={close}><Icon name="arrow-left" /></Button></If>
           <Button testID="remote-desktop-rotate" class={buttonClass()} style={circleStyle} accessibilityLabel={t('remoteDesktop.rotate')} onPress={() => { pointers.clear(); gestures.reset(); keyboard.set(false); rotation.set(rotation() ? 0 : initialPortrait === false ? -90 : 90); }}><Icon name="smartphone" /></Button>
         </View>
         <View testID={live() ? 'remote-desktop-controls-live' : 'remote-desktop-controls-pending'} class="absolute left-0 right-0 flex-row items-end justify-between" style={{ pointerEvents: 'box-none', bottom: Math.max(12, inset().bottom), paddingLeft: Math.max(12, inset().left), paddingRight: Math.max(12, inset().right) }}>
