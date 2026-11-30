@@ -1034,6 +1034,7 @@ const writeWindowState = async (browserWindow) => {
   if (restoringWindowSession || windowSessionFrozen) return;
   if (state.bootOutcome?.status === 'not-configured') return;
   const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed()
+    && window.__yuriMiniChat !== true
     && typeof window.__yuriLabel === 'string' && window.__yuriLabel.startsWith('main'));
   if (state.mainWindow) windows.sort((a, b) => Number(b.id === state.mainWindow.id) - Number(a.id === state.mainWindow.id));
   const entries = windows.flatMap((window) => {
