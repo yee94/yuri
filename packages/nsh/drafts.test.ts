@@ -3,14 +3,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const storage = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
+const storage = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), remove: vi.fn() }));
 const preferenceEffects = vi.hoisted(() => [] as Array<() => void>);
 vi.mock('nsh', () => ({
   batch: <T>(work: () => T) => work(),
   signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); },
   untracked: <T>(work: () => T) => work(),
   effect: (work: () => void) => { preferenceEffects.push(work); work(); },
-  Storage: { getItem: storage.get, setItem: storage.set },
+  Storage: { getItem: storage.get, setItem: storage.set, removeItem: storage.remove },
 }));
 const target = { kind: 'session' as const, id: 'session', title: 'Test', directory: '/workspace' };
 type Store = ReturnType<(typeof import('./drafts'))['openDraft']>;
@@ -22,11 +22,32 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'nsh-draft-storage-'));
   storage.get.mockReset().mockImplementation(async (key: string) => { try { return await readFile(pathFor(key), 'utf8'); } catch (failure) { if ((failure as NodeJS.ErrnoException).code === 'ENOENT') return null; throw failure; } });
   storage.set.mockReset().mockImplementation(async (key: string, value: string) => { await writeFile(pathFor(key), value); });
+  storage.remove.mockReset().mockImplementation(async (key: string) => { await rm(pathFor(key), { force: true }); });
 });
 afterEach(async () => { await Promise.allSettled(stores.map(store => store.close())); vi.useRealTimers(); await rm(directory, { recursive: true, force: true }); });
 async function open(host = 'host', chat = target) { const { openDraft } = await import('./drafts'); const store = openDraft(host, chat); stores.push(store); return store; }
 
 describe('native durable draft storage boundary', () => {
+  it('migrates and saves a draft when the shared NSH storage has reached 5 MiB', async () => {
+    const legacy = await open(); await legacy.ready;
+    legacy.setDraftText('原有草稿'); await legacy.close();
+    storage.set.mockRejectedValue(new Error('storage is full: 5243068 bytes would exceed the quota of 5242880'));
+
+    const { installNativeDraftStorage } = await import('./draft-storage');
+    const files = new Map<string, string>();
+    const call = vi.fn(async (name: string, args: { key: string; value?: string }) => {
+      if (name === 'draftStorage.read') return files.get(args.key) ?? null;
+      files.set(args.key, args.value!); return true;
+    });
+    installNativeDraftStorage(call);
+    const draft = await open(); await draft.ready;
+    expect(draft.draft()).toBe('原有草稿');
+    expect(await storage.get(draft.key)).toBeNull();
+    draft.setDraftText('保留更新后的中文草稿');
+    await draft.close();
+    const reopened = await open(); await reopened.ready;
+    expect(reopened.draft()).toBe('保留更新后的中文草稿');
+  });
   it('contact descriptors and compiled pending snapshots roundtrip with exact host/assistant ownership', async () => {
     const { openDraft } = await import('./drafts');
     const { pickedAttachmentFrom } = await import('./attachments');

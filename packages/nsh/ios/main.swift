@@ -68,9 +68,11 @@ import NativeShell
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         surface.onError = { [weak self] message in self?.showFailure(message) }
+        DraftStorage.install(on: surface)
         NativeSheetPresentation.install(on: surface)
         NativeDatePicker.install(on: surface)
         NativeTabAvatar.install(on: surface)
+        NativeChatBackButton.install(on: surface)
         NativeChatHeaderCollapse.install(on: surface)
         NativeChatHeaderEdge.install(on: surface)
         NativeChatHeaderPress.install(on: surface)

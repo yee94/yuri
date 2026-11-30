@@ -40,6 +40,7 @@ public final class MainActivity extends Activity {
         applyTextDensity(getResources().getConfiguration());
         nsh.setErrorListener(this::showFailure);
         setContentView(nsh);
+        DraftStorage.install(nsh, getNoBackupFilesDir());
         handlers = new NativeHandlers(this, nsh);
         try {
             runtime = new RuntimeBridge(this, new ConnectionStore(this));

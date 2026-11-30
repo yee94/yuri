@@ -1,4 +1,5 @@
-import { batch, effect, signal, Storage, untracked, type Signal } from 'nsh';
+import { batch, effect, signal, untracked, type Signal } from 'nsh';
+import { draftStorage } from './draft-storage';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
 import { attachmentFrom, sameAttachmentValue, type AttachmentOwner } from './attachments';
 import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
@@ -215,7 +216,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   function restore() {
     const flight = enqueue(async () => {
       try {
-        const saved = decode(await Storage.getItem(key), scope, attachmentOwner);
+        const saved = decode(await draftStorage.getItem(key), scope, attachmentOwner);
         baseline = saved;
         storedRevision = saved.revision;
         if (options.persistChatDraft) applyPersistence(options.persistChatDraft());
@@ -244,14 +245,14 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
       const writtenRevision = revision;
       const writtenPersistence = persistence;
       try {
-        const saved = decode(await Storage.getItem(key), scope, attachmentOwner);
+        const saved = decode(await draftStorage.getItem(key), scope, attachmentOwner);
         if (saved.revision !== storedRevision) throw new Error('草稿已由另一页面更新');
         const ordinaryText = writtenPersistence === true ? untracked(draft) : writtenPersistence === false ? '' : saved.draft;
         const ordinaryReferences = writtenPersistence === true ? referencesFrom(untracked(references), ordinaryText) : writtenPersistence === false ? [] : saved.references;
         const snapshot: DraftRecord = { version: 1, revision: storedRevision + 1, draft: ordinaryText, references: ordinaryReferences, attachments: filesFrom(untracked(attachments), attachmentOwner), pendingSend: submissionFrom(untracked(pendingSend), scope, attachmentOwner), queueEdit: queueEditFrom(untracked(queueEdit), attachmentOwner) };
         const json = JSON.stringify(snapshot);
         if (json.length > 750_000) throw new Error('草稿超过本机存储容量限制');
-        await Storage.setItem(key, json);
+        await draftStorage.setItem(key, json);
         storedRevision = snapshot.revision;
         baseline = snapshot;
         if (revision === writtenRevision) { dirty = false; operationDirty = false; }

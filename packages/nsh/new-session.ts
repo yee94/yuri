@@ -1,4 +1,5 @@
-import { effect, signal, Storage, untracked } from 'nsh';
+import { effect, signal, untracked } from 'nsh';
+import { draftStorage } from './draft-storage';
 import { buildSessionWorkspaceMetadataPatch, buildWorkspacePromptContext, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, isWorkspaceId, readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { openDraft, draftKey, sameAttachment } from './drafts';
 import { compileNativePrompt, magicCommand } from './composer';
@@ -186,7 +187,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
   }
   const restore = () => enqueue(async () => {
     try {
-      const saved = receiptFrom(await Storage.getItem(key), directory);
+      const saved = receiptFrom(await draftStorage.getItem(key), directory);
       if (!hydrated) restoredRemote = saved.phase !== 'draft';
       receipt.set(saved); hydrated = true; status.set('ready'); error.set('');
     }
@@ -200,11 +201,11 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
       if (!hydrated) throw new Error('new-session-not-restored');
       if (!(allowRetired ? lane.owner === owner : ownsJournal())) throw new Error('new-session-source-retired');
       if (!allowRetired) assertCurrent(captured);
-      const stored = receiptFrom(await Storage.getItem(key), directory);
+      const stored = receiptFrom(await draftStorage.getItem(key), directory);
       if (!allowRetired) assertCurrent(captured);
       if (stored.revision !== next.revision) throw new Error('new-session-receipt-conflict');
       const saved: Receipt = { ...next, revision: stored.revision + 1 };
-      await Storage.setItem(key, JSON.stringify(saved));
+      await draftStorage.setItem(key, JSON.stringify(saved));
       receipt.set(saved); return saved;
     });
   }

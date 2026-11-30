@@ -17,6 +17,8 @@
       "connection.rename",
       "connection.edit",
       "native.clientMetadata",
+      "draftStorage.read",
+      "draftStorage.write",
       "native.diagnostics.status",
       "native.diagnostics.setEnabled",
       "native.diagnostics.append",
