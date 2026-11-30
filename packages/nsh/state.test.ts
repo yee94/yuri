@@ -622,6 +622,24 @@ describe('native chat authority and lifecycle', () => {
     expect(posts[1].body).toMatchObject({ id: pending.id, text: pending.compiled?.text, skills: [{ id: 'old' }] });
     expect(second.referenceDocument()).toEqual(edited);
   });
+  it('captures an isolated conversation quote in the durable prompt and reuses it after an ambiguous send', async () => {
+    let state = await import('./state'); await state.loadConnections(); const first = state.createChat(target); await first.draftReady;
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path.includes('/prompt?')) throw new Error('lost acknowledgement');
+      return normal(path, method, body);
+    };
+    expect(await first.send({ quotes: ['**selected**'] })).toBe(false);
+    expect(first.pendingSend()).toMatchObject({ text: '', quotes: ['**selected**'], uncertain: true });
+    const pendingID = first.pendingSend()!.id;
+    first.setDraftText('A fresh draft'); await first.flushDraft();
+    vi.resetModules(); state = await import('./state'); await state.loadConnections(); const restored = state.createChat(target); await restored.draftReady;
+    handle = (path, method, body) => path.includes('/prompt?') ? { id: (body as Record<string, unknown>).id, sessionID: 's', payload: { text: (body as Record<string, unknown>).text } } : normal(path, method, body);
+    expect(await restored.retrySend()).toBe(true);
+    const prompts = requests().filter(input => input.method === 'POST' && input.path.includes('/prompt?'));
+    expect(prompts.map(input => input.body)).toEqual(Array(2).fill(expect.objectContaining({ id: pendingID, text: 'Quoted from the conversation:\n\n> **selected**' })));
+    expect(restored.draft()).toBe('A fresh draft');
+  });
   it('reference write failure blocks preparation/admission and preserves the selected document', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await chat.draftReady;
     chat.insertReference({ kind: 'file', value: 'a.ts', label: 'a.ts' }); const captured = chat.referenceDocument();

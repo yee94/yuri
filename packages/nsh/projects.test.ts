@@ -24,6 +24,7 @@ import * as workspacePaths from '../ui/src/lib/workspacePaths';
 import * as sessionWorktreeMetadata from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import * as archiveProtocol from './settings-protocol';
 import * as readSWR from './read-swr';
+import * as runtimeScope from './runtime-scope';
 import { emptySessionWork } from './session-work';
 
 const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx'), 'utf8');
@@ -34,6 +35,7 @@ let effects: Array<() => void>;
 const advanceGeneration = () => { generation++; effects.forEach(work => work()); };
 let handle: (path: string, method?: string, body?: unknown) => unknown;
 let request: ReturnType<typeof vi.fn>;
+const invalidateSessionHistoryValidation = vi.fn();
 let module: typeof import('./projects');
 let app: { sessions: ReturnType<typeof signal<model.Session[]>>; projects: ReturnType<typeof signal<model.Project[]>>; connection: ReturnType<typeof signal<{ id: string }>> };
 let dispose: Array<() => void>;
@@ -43,6 +45,7 @@ const row = (id: string, directory = '/repo') => ({ id, title: id, location: { d
 const deferred = () => { let resolve!: (value: unknown) => void; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => {
   vi.useFakeTimers();
+  invalidateSessionHistoryValidation.mockClear();
   generation = 1; effects = []; dispose = []; app = { sessions: signal([]), projects: signal([]), connection: signal({ id: 'fixture-host' }) };
   handle = path => path === '/api/session/active' ? {} : path === '/api/session-folders/order' ? { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } : { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true }] };
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
@@ -55,8 +58,10 @@ beforeEach(() => {
     'nsh/base': {}, 'nsh/mobile': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     './runtime': { request, query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${encodeURIComponent(id)}/${suffix}` },
     './read-swr': readSWR,
+    './runtime-scope': runtimeScope,
     './projects-remote-list': {},
      './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation, sessionWork: () => emptySessionWork,
+       invalidateSessionHistoryValidation,
        captureHostRequest: () => request,
        captureHostOperation: () => { const captured = generation, id = app.connection().id; return { current: () => captured === generation && id === app.connection().id, request: async (path: string, method?: string, body?: unknown) => { if (captured !== generation || id !== app.connection().id) throw new Error('host_operation_stale'); return body !== undefined ? request(path, method, body) : method !== undefined ? request(path, method) : request(path); } }; },
      },
@@ -315,6 +320,16 @@ describe('native projects authority', () => {
     dispatch('session.execution.succeeded', 'unknown-done', 'unknown-child');
     expect(controller.attention().unseenBySession).toEqual({}); expect(request.mock.calls.length).toBe(initialReads);
   });
+  it('a retained Projects page follows unread after foreground authority is renewed', () => {
+    const controller = module.createProjectsController();
+    advanceGeneration();
+    const key = JSON.stringify([generation, app.connection().id]);
+    attentionStore.activate(key);
+    attentionStore.markSessionUnread(key, 'head');
+    expect(controller.attention().unseenBySession).toEqual({ head: 1 });
+    controller.markViewed('head');
+    expect(attentionStore.snapshot(key).unseenBySession).toEqual({});
+  });
   it('keeps newest-20 summary incomplete and pages with the upstream opaque cursor', async () => {
     const controller = module.createProjectsController(); await controller.refresh();
     expect(controller.buckets()['/repo']?.loaded).toBe(false);
@@ -507,8 +522,10 @@ describe('native projects authority', () => {
     const controller = module.createProjectsController(); await controller.refresh(); const root = controller.sessions()[0]!;
     handle = () => ({ data: { head: { type: 'running' } } }); const start = request.mock.calls.length;
     await controller.syncMessages(root); expect(request.mock.calls.slice(start)).toHaveLength(1);
+    expect(invalidateSessionHistoryValidation).not.toHaveBeenCalled();
     handle = path => path === '/api/session/active' ? { data: {} } : { data: [], cursor: {} };
     await controller.syncMessages(root); expect(request.mock.calls.at(-1)?.[0]).toBe('/api/session/head/message?directory=%2Frepo&limit=20&order=desc');
+    expect(invalidateSessionHistoryValidation).toHaveBeenCalledWith({ kind: 'session', id: 'head', directory: '/repo', title: 'head' });
     expect(controller.notice()).toContain('refreshTranscriptSuccess');
   });
   it('closes only the selected project and retains metadata on surviving projects', async () => {

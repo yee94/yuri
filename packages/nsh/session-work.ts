@@ -1,4 +1,4 @@
-import { eventBusy, eventSessionID, record, text, unwrap, type RuntimeEvent, type Session } from './model';
+import { createSessionStatusEventFence, eventBusy, eventSessionID, record, text, unwrap, type RuntimeEvent, type Session } from './model';
 
 type Identity = Pick<Session, 'id' | 'title' | 'directory' | 'parentID'>;
 type Shell = { id: string; sessionID: string; directory: string; startedAt?: number; command: string };
@@ -31,6 +31,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   let activeRead: Map<string, boolean> | undefined, shellRead: Set<string> | undefined, clearedLocations: Set<string> | undefined;
   let activeRefreshPending = false;
   let queued = false, liveEvents = false, loadedActive = false;
+  const acceptStatus = createSessionStatusEventFence();
   const identity = (id: string) => identities.get(id) ?? catalog.get(id);
   const hasShellOwner = (id: string) => [...inventory.values()].some(shell => shell.sessionID === id);
 
@@ -188,9 +189,9 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
     event(event: RuntimeEvent) {
       const busy = eventBusy(event), id = eventSessionID(event);
       if (id && busy !== undefined && (event.type.startsWith('session.') || event.type === 'yuri:session-status')) {
+        if (!acceptStatus(id, event)) return;
         const created = workTimestamp(event.created);
         const previous = executionStartedAt.get(id);
-        if (created !== undefined && previous !== undefined && created < previous) return;
         activeRead?.set(id, busy);
         if (event.type === 'session.execution.started' && created !== undefined && created !== previous) {
           executionStartedAt = new Map(executionStartedAt).set(id, created);

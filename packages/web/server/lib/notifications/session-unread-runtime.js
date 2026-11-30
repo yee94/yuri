@@ -1,4 +1,5 @@
 import express from 'express';
+import { isOpenCodeSyncReplica } from '../event-stream/session-work-events.js';
 import { isVisibleSession } from '../session-index/service.js';
 
 /** Lifecycle boundaries and startup repair do work; streaming deltas never read or write. */
@@ -91,12 +92,14 @@ export function createSessionUnreadRuntime({ store, loadSession, hub, resolveDir
     const body = payload?.data ?? payload?.properties ?? {};
     const id = body.sessionID ?? body.sessionId ?? body.info?.id ?? body.id;
     if (typeof id !== 'string' || !id) return Promise.resolve();
-    const kind = type === 'session.execution.started' || (type === 'session.status' && body.status?.type === 'busy') ? 'running'
+    const status = body.status?.type ?? body.status;
+    const kind = type === 'session.execution.started' || type === 'session.retry.scheduled'
+      || (type === 'session.status' && (status === 'busy' || status === 'retry')) ? 'running'
       : type === 'session.execution.succeeded' || type === 'session.idle' ? 'complete'
         : type === 'session.execution.failed' || type === 'session.error' ? 'error'
           : type === 'session.deleted' ? 'deleted'
             : type === 'session.metadata.updated' || type === 'session.updated' || type === 'yuri:session-metadata' ? 'refresh' : null;
-    if (!kind || disposed) return Promise.resolve();
+    if (!kind || disposed || isOpenCodeSyncReplica(payload)) return Promise.resolve();
     return enqueue(payload, id, kind);
   };
   const unsubscribe = hub?.subscribeEvent(event => {

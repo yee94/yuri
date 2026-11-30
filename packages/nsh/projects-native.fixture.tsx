@@ -18,10 +18,10 @@ function ProjectsFixture() {
   language.set('en');
   const admission = projectsFixtureAdmission(() => app.projects.set([{ id: 'p', name: 'Native projects fixture', path: '/repo' }]));
   observeRuntime(() => {});
-  async function completeTask() {
+  async function completeTask(productEvent = false) {
     const request = captureHostRequest();
     app.sessions.set(sessionsFrom(await request('/api/yuri/session-index')));
-    await request('/fixture/projects-task-complete');
+    await request(productEvent ? '/fixture/projects-task-complete-product' : '/fixture/projects-task-complete');
   }
   return <If when={admission.ready()} else={<Text>{admission.error() || 'Loading Projects fixture connection'}</Text>}>
     <View class="flex-1 flex-col">
@@ -33,6 +33,7 @@ function ProjectsFixture() {
         void request('/fixture/projects-settle-audit').then(value => settleAudit.set(String(value)));
       }}><Text>Audit directory reads</Text></Button>
       <Button testID="fixture-tasks-complete" onPress={() => { void completeTask(); }}><Text>Complete task</Text></Button>
+      <Button testID="fixture-tasks-complete-product" onPress={() => { void completeTask(true); }}><Text>Complete task via product stream</Text></Button>
       <If when={workLifecycle()} else={<Button testID="fixture-enable-work-lifecycle" onPress={() => workLifecycle.set(true)}><Text>Enable work lifecycle</Text></Button>}><WorkLifecycleFixture /></If>
       <Text>{audit()}</Text>
       <View class="flex-1" style={{ display: visible() ? 'flex' : 'none' }}>

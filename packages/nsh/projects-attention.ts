@@ -1,4 +1,4 @@
-import { eventBusy, eventSessionID, type RuntimeEvent, type Session } from './model';
+import { createSessionStatusEventFence, eventBusy, eventSessionID, type RuntimeEvent, type Session } from './model';
 import { createProjectsBlocking, isProjectsBlockingEvent, isProjectsBlockingRefreshEvent, projectsBlockingSessionID, type ProjectsAttentionRequest, type ProjectsBlockingSnapshot } from './projects-attention-blocking';
 import { createProjectsUnread } from './projects-unread';
 
@@ -6,15 +6,15 @@ type UnreadRequest = Parameters<typeof createProjectsUnread>[0]['request'];
 
 export type ProjectsAttentionSnapshot = { unseenBySession: Readonly<Record<string, number>>; currentSessionID: string | null; blockingByDirectory: ProjectsBlockingSnapshot };
 const emptySnapshot: ProjectsAttentionSnapshot = { unseenBySession: {}, currentSessionID: null, blockingByDirectory: {} };
-const attentionEventTypes = new Set(['session.execution.started', 'session.status', 'session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error']);
-const unreadRefreshEvents = new Set(['yuri:session-unread-changed', 'yuri:event-stream-ready', 'reconnected']);
+const attentionEventTypes = new Set(['session.execution.started', 'session.retry.scheduled', 'session.status', 'session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error', 'session.execution.interrupted']);
+const unreadRefreshEvents = new Set(['yuri:session-unread-changed', 'yuri:event-stream-ready', 'yuri:session-work-ready', 'reconnected']);
 export function isProjectsAttentionEvent(event: RuntimeEvent) {
   return event.key === 'global' && (attentionEventTypes.has(event.type) || unreadRefreshEvents.has(event.type) || isProjectsBlockingEvent(event) || isProjectsBlockingRefreshEvent(event));
 }
 /** Root owner must set the actually viewed Chat, including cover/background/back. */
 export function createProjectsAttention() {
   let activeKey: string | null = null;
-  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread> };
+  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; acceptStatus: ReturnType<typeof createSessionStatusEventFence>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread> };
   const scopes = new Map<string, Scope>();
   function scope(key: string) {
     let value = scopes.get(key);
@@ -23,7 +23,7 @@ export function createProjectsAttention() {
         const live = scopes.get(key); if (!live || live.retired) return;
         live.snapshot = { ...live.snapshot, blockingByDirectory }; live.listeners.forEach(listener => listener());
       });
-      value = { snapshot: emptySnapshot, settled: new Set(), events: new Set(), listeners: new Set(), retired: false, blocking }; scopes.set(key, value);
+      value = { snapshot: emptySnapshot, settled: new Set(), events: new Set(), acceptStatus: createSessionStatusEventFence(), listeners: new Set(), retired: false, blocking }; scopes.set(key, value);
     }
     return value;
   }
@@ -66,11 +66,14 @@ export function createProjectsAttention() {
   function ingest(key: string, event: RuntimeEvent, session: Pick<Session, 'id' | 'parentID'> | undefined) {
     if (activeKey !== key || !isProjectsAttentionEvent(event) || !session || session.parentID || eventSessionID(event) !== session.id) return;
     const value = scope(key), id = session.id;
+    const busy = eventBusy(event);
+    if (busy === undefined) return;
     if (event.id) {
       if (value.events.has(event.id)) return;
       value.events.add(event.id); if (value.events.size > 1000) value.events.delete(value.events.values().next().value!);
     }
-    if (eventBusy(event) === true) { value.settled.delete(id); return; }
+    if (!value.acceptStatus(id, event)) return;
+    if (busy && event.type !== 'session.execution.interrupted') { value.settled.delete(id); return; }
     if (!['session.execution.succeeded', 'session.idle', 'session.execution.failed', 'session.error'].includes(event.type)) return;
     // Native failed + legacy error/idle (including events without IDs) are one terminal turn.
     if (value.settled.has(id)) return;

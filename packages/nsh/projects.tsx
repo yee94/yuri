@@ -5,9 +5,10 @@ import { NativeSheet as Sheet } from './native-sheet';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
-import { activeFrom, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, text, unwrap, type ChatTarget, type Project, type Session } from './model';
+import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
+import { runtimeScopeFrom, sameRuntimeScope } from './runtime-scope';
 import { query, sessionPath } from './runtime';
-import { app, captureHostRequest, createSession, epoch, sessionWork } from './state';
+import { app, captureHostRequest, createSession, epoch, invalidateSessionHistoryValidation, sessionWork } from './state';
 import { createPageOperations } from './page-operations';
 import { createReadSWR } from './read-swr';
 import { createProjectsDeletes } from './projects-delete';
@@ -222,12 +223,24 @@ export function createProjectsController(active: () => boolean = () => true, tra
   const deleteBatches = signal(deletes.batches()), deletedIDs = signal(deletes.hiddenIDs());
   const publishDeletes = () => { deleteBatches.set(deletes.batches()); deletedIDs.set(deletes.hiddenIDs()); };
   const stopDeletes = deletes.observe(publishDeletes);
-  const captured = epoch(), hostID = app.connection()?.id;
-  const attentionKey = () => JSON.stringify([captured, hostID]);
+  const attentionKey = () => JSON.stringify([epoch(), app.connection()?.id]);
   const attention = signal(projectsAttention.snapshot(attentionKey()));
-  const stopAttention = projectsAttention.observe(attentionKey(), () => attention.set(projectsAttention.snapshot(attentionKey())));
+  let observedAttentionKey: string | undefined, stopAttention: (() => void) | undefined;
+  let acceptLegacyStatus = createSessionStatusEventFence();
   let alive = true, searchRevision = 0, searchCursor: string | null = null, searchTerm = '';
   let activityRevision = 0, catalogRevision = 0, taskWriteRevision = 0;
+  effect(() => {
+    app.runtimeScope(); operations.operation(); lifecycle();
+    const key = attentionKey();
+    untracked(() => {
+      if (!alive || !operations.displayCurrent() || key === observedAttentionKey) return;
+      if (observedAttentionKey !== undefined) { legacyRunning.set([]); acceptLegacyStatus = createSessionStatusEventFence(); }
+      stopAttention?.();
+      observedAttentionKey = key;
+      stopAttention = projectsAttention.observe(key, () => attention.set(projectsAttention.snapshot(key)));
+      attention.set(projectsAttention.snapshot(key));
+    });
+  });
   const flights = new Map<string, Promise<void>>();
   const treeOrderFlights = new Map<string, Promise<WorktreeOrder>>(), treeCatalogRevisions = new Map<string, number>();
   const current = () => alive && operations.current();
@@ -789,7 +802,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
     try {
       if (activeFrom(await request('/api/session/active'), row.id)) throw new Error(t('sessions.sidebar.session.status.active'));
       if (!valid()) return;
-      // Native chats read authority on revisit; there is no separate browser transcript cache to clear.
+      invalidateSessionHistoryValidation({ kind: 'session', id: row.id, directory: row.directory, title: row.title });
       messagesFrom(await request(`${sessionPath(row.id, 'message')}?${query(row.directory)}&limit=20&order=desc`), false);
       if (valid()) notice.set(t('sessions.sidebar.session.menu.refreshTranscriptSuccess'));
     } catch (failure) { if (valid()) fail(failure); }
@@ -890,16 +903,28 @@ export function createProjectsController(active: () => boolean = () => true, tra
   let timer: ReturnType<typeof setTimeout> | undefined, treeOrderTimer: ReturnType<typeof setTimeout> | undefined;
   const stop = host.on('runtime.event', payload => {
     const event = runtimeEventFrom(payload); if (!event) return;
-    const indexChanged = event.key === 'global' && ['reconnected', 'yuri:session-index-changed'].includes(event.type);
-    if (indexChanged || event.key === 'global' && event.type === 'yuri:session-order-changed') swr.invalidate();
-    if (!current() || lifecycle() !== 'active') return;
-    const busy = eventBusy(event), id = eventSessionID(event);
-    if (id && busy !== undefined && !sessionWork().authoritative) {
-      activityRevision++;
-      const previous = legacyRunning();
-      if (busy !== previous.includes(id)) legacyRunning.set(busy ? [...previous, id] : previous.filter(item => item !== id));
+    const global = event.key === 'global';
+    const indexChanged = global && ['reconnected', 'yuri:session-index-changed'].includes(event.type);
+    const orderChanged = global && event.type === 'yuri:session-order-changed';
+    const queueChanged = global && event.type === 'yuri:message-queue-changed';
+    const work = sessionWork().authoritative ? undefined : sessionWorkLifecycleEvent(event);
+    const busy = work && eventBusy(work);
+    if (busy === undefined && !indexChanged && !orderChanged && !queueChanged) return;
+    let eventScope;
+    try { eventScope = runtimeScopeFrom(record(payload).expectedHost); } catch { return; }
+    if (!sameRuntimeScope(eventScope, app.runtimeScope())) return;
+    if (indexChanged || orderChanged) swr.invalidate();
+    if (lifecycle() !== 'active') return;
+    if (work && busy !== undefined && operations.displayCurrent() && (global || current())) {
+      const id = eventSessionID(work);
+      if (id && acceptLegacyStatus(id, work)) {
+        activityRevision++;
+        const previous = legacyRunning();
+        if (busy !== previous.includes(id)) legacyRunning.set(busy ? [...previous, id] : previous.filter(item => item !== id));
+      }
     }
-    if (event.key === 'global' && ['yuri:message-queue-changed', 'reconnected'].includes(event.type) && !treeOrderTimer) {
+    if (!current()) return;
+    if ((queueChanged || global && event.type === 'reconnected') && !treeOrderTimer) {
       treeOrderTimer = setTimeout(() => {
         treeOrderTimer = undefined;
         if (!current() || lifecycle() !== 'active') return;
@@ -907,14 +932,12 @@ export function createProjectsController(active: () => boolean = () => true, tra
         void (async () => { const paths = Object.keys(worktrees()); for (let i = 0; i < paths.length && valid(); i += 2) await Promise.all(paths.slice(i, i + 2).map(path => loadTreeOrder({ id: path, path, name: path }).catch(failure => { if (valid()) fail(failure); }))); })();
       }, 120);
     }
-    if (event.key === 'global' && event.type === 'yuri:message-queue-changed') {
-      return;
-    }
-    if (event.key === 'global' && event.type === 'yuri:session-order-changed') { const valid = scope(); void loadOrder().catch(failure => { if (valid()) fail(failure); }); return; }
+    if (queueChanged) return;
+    if (orderChanged) { const valid = scope(); void loadOrder().catch(failure => { if (valid()) fail(failure); }); return; }
     if (!indexChanged || timer) return;
     timer = setTimeout(() => { timer = undefined; if (current()) void refresh(false); }, record(event.body.sync).active ? 1000 : 120);
   });
-  const dispose = () => { alive = false; swr.suspend(); searchRevision++; stop(); stopDeletes(); stopAttention(); if (timer) clearTimeout(timer); if (treeOrderTimer) clearTimeout(treeOrderTimer); };
+  const dispose = () => { alive = false; swr.suspend(); searchRevision++; stop(); stopDeletes(); stopAttention?.(); if (timer) clearTimeout(timer); if (treeOrderTimer) clearTimeout(treeOrderTimer); };
   cleanup(dispose);
   return { buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, markUnread, notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
 }

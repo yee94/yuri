@@ -6,12 +6,12 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent } from './projects-attention';
 import { readProjectsBlocking } from './projects-attention-blocking';
-import { record, runtimeEventFrom, text, type RuntimeEvent } from './model';
+import { record, runtimeEventFrom, sessionWorkLifecycleEvent, text, type RuntimeEvent } from './model';
 import { createProjectsScopeVM } from './tests/projects-scope-vm';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const file = ts.createSourceFile('state.ts', readFileSync(path.join(root, 'state.ts'), 'utf8'), ts.ScriptTarget.ES2023, true);
-const declarations = ['acceptsRootStream', 'catalogDomains', 'sessionWorkLifecycleEvent', 'observeRuntime'].map(name => {
+const declarations = ['acceptsRootStream', 'catalogDomains', 'observeRuntime'].map(name => {
   const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   if (!declaration) throw new Error(`Missing production state declaration: ${name}`);
   return declaration.getText(file);
@@ -41,7 +41,7 @@ function fixture(onEvent?: (event: RuntimeEvent, scope: { hostID: string; genera
   Object.assign(context, {
     createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention: attention,
     effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), lifecycle: () => active ? 'active' : 'background',
-    host, record, runtimeEventFrom, text, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
+    host, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, invalidateCatalog, report: (failure: unknown) => { throw failure; }, cleanup: (work: () => void) => cleanup.push(work),
     setTimeout, clearTimeout, dirtyDomains: new Set(), onChange, onEvent,
   });
   vm.runInContext(compiled + '\nexports.observeRuntime(onChange, onEvent);', context);
@@ -131,6 +131,45 @@ it('completion on the product stream marks an unseen session unread once per tur
   work('session.execution.succeeded', {});
   expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 2 });
   f.cleanup.forEach(dispose => dispose());
+});
+
+it('does not let a reordered busy frame rearm unread for duplicate terminals', () => {
+  const f = fixture(), key = JSON.stringify([1, 'host']);
+  try {
+    vm.runInContext("app.sessions.set([{ id: 'root', directory: '/repo' }]);", f.context);
+    const work = (type: string, sequence: number, status?: string) => f.emit('yuri:session-work', { type, sequence, directory: '/repo', properties: { sessionID: 'root', status } });
+    work('session.execution.succeeded', 4);
+    work('session.status', 3, 'busy');
+    work('session.idle', 5);
+    expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 1 });
+    work('session.retry.scheduled', 6);
+    work('session.execution.succeeded', 7);
+    expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 2 });
+  } finally { f.cleanup.forEach(dispose => dispose()); }
+});
+
+it('recovers a missed unread tip when the upstream work stream reconnects', async () => {
+  const unread = vi.fn().mockReturnValue({ revision: 0, sessions: {} });
+  const f = fixture(undefined, unread), key = JSON.stringify([1, 'host']);
+  try {
+    await vi.waitFor(() => expect(unread).toHaveBeenCalledTimes(1));
+    unread.mockReturnValue({ revision: 1, sessions: { root: { directory: '/repo', revision: 1, unreadCount: 1, manual: false, hasError: false } } });
+    f.emit('yuri:session-work-ready');
+    await vi.waitFor(() => expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 1 }));
+  } finally { f.cleanup.forEach(dispose => dispose()); }
+});
+
+it('retries a failed unread snapshot without waiting for another tip', async () => {
+  vi.useFakeTimers();
+  const unread = vi.fn()
+    .mockRejectedValueOnce(Object.assign(new Error('Host temporarily unavailable'), { status: 503 }))
+    .mockResolvedValue({ revision: 1, sessions: { root: { directory: '/repo', revision: 1, unreadCount: 1, manual: false, hasError: false } } });
+  const f = fixture(undefined, unread), key = JSON.stringify([1, 'host']);
+  try {
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(f.attention.snapshot(key).unseenBySession).toEqual({ root: 1 });
+    expect(unread).toHaveBeenCalledTimes(2);
+  } finally { f.cleanup.forEach(dispose => dispose()); vi.useRealTimers(); }
 });
 
 it('adopts persisted unread on entry, acknowledges its revision, and follows unread changes from WebView', async () => {

@@ -28,7 +28,7 @@ import { t } from './i18n';
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -360,11 +360,6 @@ function catalogDomains(event: RuntimeEvent): Domain[] {
   if (event.type === 'yuri:project-order-changed' || event.type === 'yuri:worktree-topology-changed') return ['projects'];
   return [];
 }
-function sessionWorkLifecycleEvent(event: RuntimeEvent): RuntimeEvent {
-  if (event.key !== 'global' || event.type !== 'yuri:session-work') return event;
-  const created = event.body.created;
-  return { ...event, type: text(event.body.type), directory: text(event.body.directory), body: record(event.body.properties), created: typeof created === 'number' ? created : undefined };
-}
 /** Root observer: catalog scheduling excludes token/status traffic; attention has a separate cheap gate. */
 export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -493,10 +488,11 @@ export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: Se
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage);
 export const clearHistoryCache = (): Promise<void> => historyCache.clear();
+export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const retireHistoryAuthorization = (connectionID: string, authorizationID: string) =>
   historyCache.retireAuthorization(connectionID, authorizationID);
 let nextChatOwner = 0;
-export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void> | undefined; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; loadLatestUser?: boolean } = {}) {
+export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void> | undefined; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; loadLatestUser?: boolean } = {}) {
   const remote = target.remote === undefined ? undefined : Object.freeze({ ...target.remote });
   if (remote) {
     if (target.kind !== 'session' || ![remote.hubId, remote.hostId, remote.instanceId, ...(remote.scopeGeneration === undefined ? [] : [remote.scopeGeneration])]
@@ -869,7 +865,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   const goalCore = createGoalController({ sessionID: target.kind === 'session' ? target.id : '', directory: target.directory }, {
     get: scope => createGoalTransport(operationLane.request).get(scope),
     command: (scope, command) => createGoalTransport(operationLane.request).command(scope, command),
-  }, () => !remote && target.kind === 'session' && !!operationLane.scope && active() && foreground() && referenceCurrent(), () => goalRevision.set(++goalNotice));
+  }, () => !remote && target.kind === 'session' && !!operationLane.scope && active() && foreground() && referenceCurrent(), () => goalRevision.set(++goalNotice), dependencies.onGoalError);
   const goalState = () => { goalRevision(); const state = goalCore.state(); return current() && (sending() || historyBusy()) ? { ...state, busy: true } : state; };
   let goalArmCapture: { submissionID: string; snapshot: GoalArmSnapshot } | undefined;
   const projectTasks = createTasksProjection(), taskSnapshot = signal<readonly NativeTask[]>([]);
@@ -884,7 +880,10 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const lane = operationLane;
     if (!active() || !foreground() || target.kind !== 'session' || sending() || historyBusy() || pendingSend() || queueEdit()) return 'blocked';
     const result = await send({}, false, action);
-    return result ? 'acknowledged' : laneCurrent(lane) ? 'failed' : 'stale';
+    if (result) return 'acknowledged';
+    if (!laneCurrent(lane)) return 'stale';
+    dependencies.onGoalError?.();
+    return 'failed';
   }
   const toggleGoal = () => !goalCore.state().goal || goalCore.state().goal?.status === 'complete'
     ? Promise.resolve<GoalCommandResult>('blocked') : goalControl(goalCore.state().goal?.status === 'active' ? 'pause' : 'resume');
@@ -1584,6 +1583,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       if (durable.draftRevision() === expectedDraftRevision && durable.matchesDocument(submission.text, submission.references?.references)) durable.setDocument({ text: '', references: [], scope: durable.scope });
       for (const file of attachments()) if (submission.files.some(capturedFile => sameAttachment(file, capturedFile))) durable.removeAttachment(file);
       pendingSend.set(null);
+      if (submission.quotes?.length) dependencies.onQuotesAdmitted?.(submission.quotes);
     });
   }
   async function send(options: SendOptions = {}, retryPending = false, goalAction?: 'pause' | 'resume' | 'clear', lane = operationLane) {

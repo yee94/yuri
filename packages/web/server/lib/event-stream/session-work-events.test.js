@@ -14,3 +14,9 @@ test('forwards scoped lifecycle information and excludes transcript and command 
   });
   expect(sessionWorkEvent({ payload: { type: 'session.execution.started', created: 123, data: { sessionID: 'child' } } })).toMatchObject({ created: 123 });
 });
+
+test('preserves the status order used by WebView and skips durable sync replicas', () => {
+  const payload = { type: 'session.execution.succeeded.1', created: 123, data: { sessionID: 'root' }, durable: { aggregateID: 'root', seq: 0 } };
+  expect(sessionWorkEvent({ payload })).toMatchObject({ type: 'session.execution.succeeded', created: 123, sequence: 0 });
+  expect(sessionWorkEvent({ payload: { ...payload, durable: { ...payload.durable, aggregateID: 'sync:root' } } })).toBeNull();
+});

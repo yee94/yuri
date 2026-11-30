@@ -24,9 +24,9 @@ unresolved rows; independent successful cleanup stays committed. No transcript
 scan or title/agent-name heuristic is used. Unmarked CLI roots remain ordinary
 conversations; verified historical workers must first receive their explicit
 ownership marker through the metadata store.
-Token/part/message deltas do no work. Each session serializes lifecycle boundaries
+Token/part/message deltas and durable sync replicas do no work. Each session serializes lifecycle boundaries
 and independently retries failed identity reads/writes with capped backoff.
-New execution rearms terminal deduplication and clears its previous error marker;
+New execution or a retry boundary rearms terminal deduplication and clears its previous error marker;
 successful completion markers survive new runs. Event sequence/clock fences reject
 older boundaries. Deleted sessions are removed. Commit/revision changes are atomic;
 failed commits retain the previous snapshot. Restart preserves read state and

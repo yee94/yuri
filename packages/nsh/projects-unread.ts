@@ -26,6 +26,7 @@ export function createProjectsUnread(input: {
   let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false;
   let counts: Readonly<Record<string, number>> = {}, pendingOpen: string | null = null;
   let flight: Promise<void> | undefined, refreshAgain = false, expiry: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const bridge = new Map<string, { count: number; revision: number; expiresAt: number }>();
   const clearing = new Map<string, number>();
   const writes = new Map<string, Promise<void>>();
@@ -77,17 +78,23 @@ export function createProjectsUnread(input: {
     if (viewed && viewedRow?.unreadCount && (opened || !viewedRow.manual)) void write(viewed, false, viewedRow.revision);
     project();
   }
-  function refresh() {
+  function refresh(attempt = 0): Promise<void> {
     if (!current()) return Promise.resolve();
+    clearTimeout(retry); retry = undefined;
     if (flight) { refreshAgain = true; return flight; }
     flight = (async () => {
       do {
         refreshAgain = false;
         try { adopt(snapshotFrom(await input.request(endpoint))); }
         catch (error) {
+          if (!current()) return;
           const status = record(error).status;
-          if (current() && !snapshot && (status === 404 || status === 405 || status === 501)) { legacy = true; updateBridge(); }
+          if (!snapshot && (status === 404 || status === 405 || status === 501)) { legacy = true; updateBridge(); }
+          else if (!refreshAgain && attempt < 2 && (typeof status !== 'number' || status === 408 || status === 429 || status >= 500 && status !== 501)) {
+            retry = setTimeout(() => { retry = undefined; void refresh(attempt + 1); }, 1000 * 2 ** attempt);
+          }
         }
+        if (refreshAgain) attempt = 0;
       } while (current() && refreshAgain);
     })().finally(() => { flight = undefined; });
     return flight;
@@ -136,6 +143,6 @@ export function createProjectsUnread(input: {
       if (snapshot) { pendingOpen = null; await write(id, true); }
       else input.onWriteFailure?.(new Error('Session unread state unavailable'));
     },
-    dispose() { disposed = true; clearTimeout(expiry); },
+    dispose() { disposed = true; clearTimeout(expiry); clearTimeout(retry); },
   };
 }

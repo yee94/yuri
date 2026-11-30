@@ -1,4 +1,5 @@
 import { projectsFixtureAuthority } from './projects-fixture-authority.js';
+import { sessionWorkEvent } from '../../web/server/lib/event-stream/session-work-events.js';
 
 /** Projects-only native engine fixture; never loaded by the production app. */
 export function createHost(player) {
@@ -12,6 +13,7 @@ export function createHost(player) {
   let pinnedSessionIds = [];
   let returnRefresh, releaseReturnRefresh;
   let unindexedTasksStarted = false;
+  let taskCompleted = false;
   return { call(name, input) {
     if (name === 'connection.list' && input && Object.keys(input).length === 0) return authority.snapshot();
     if (name === 'runtime.stream' || name === 'runtime.stop') { authority.accept(input); return true; }
@@ -64,6 +66,7 @@ export function createHost(player) {
     else if (path === '/fixture/project-icon-reads') body = `icon reads:${iconReads}`;
     else if (path === '/fixture/projects-refresh-on-return') {
       returnRefresh = new Promise(resolve => { releaseReturnRefresh = resolve; });
+      player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({ type: 'yuri:session-index-changed' }) });
       body = true;
     }
     else if (path === '/fixture/projects-release-return-refresh') { releaseReturnRefresh?.(); body = true; }
@@ -71,6 +74,14 @@ export function createHost(player) {
     else if (path === '/fixture/projects-settle-audit') body = `Settle POST ${settleWrites}, unsettle DELETE ${unsettleWrites}, archive PUT ${restoreWrites}`;
     else if (path === '/fixture/projects-task-complete') {
       player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({ type: 'session.execution.succeeded', data: { sessionID: 'projects_session' } }) });
+      body = true;
+    }
+    else if (path === '/fixture/projects-task-complete-product') {
+      taskCompleted = true;
+      for (const [type, seq] of [['session.execution.succeeded.1', 2], ['session.execution.started.1', 1]]) {
+        const properties = sessionWorkEvent({ directory: '/repo', payload: { type, durable: { seq }, data: { sessionID: 'projects_session' } } });
+        player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({ type: 'yuri:session-work', properties }) });
+      }
       body = true;
     }
     else if (path === '/fixture/projects-task-start-without-index') {
@@ -104,7 +115,7 @@ export function createHost(player) {
     }
     else if (path === '/api/session-folders/order') body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
     else if (path.startsWith('/api/yuri/message-queue/worktrees/order')) body = { projectDirectory: '/repo', revision: 2, orderedPaths: ['/repo/second', '/repo/first'] };
-    else if (path === '/api/session/active') body = { data: { projects_session: { type: 'running' },
+    else if (path === '/api/session/active') body = { data: { ...(!taskCompleted ? { projects_session: { type: 'running' } } : {}),
       ...(unindexedTasksStarted ? { fixture_extra_0: { type: 'running' }, fixture_extra_1: { type: 'running' } } : {}),
     } };
     else if (path.startsWith('/api/git/check?')) body = { isGitRepository: true };

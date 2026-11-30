@@ -104,3 +104,14 @@ test('only current execution starts contribute timing to their family', async ()
   await flush();
   expect(state.runStartedAt.get('parent')).toBe(600);
 });
+
+test('an older busy frame cannot restore running after a newer completion', async () => {
+  let state = emptySessionWork;
+  const owner = createSessionWork({ current: () => true, request: async () => [], publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+  owner.event({ key: 'global', type: 'session.execution.succeeded', directory: '/project', created: 200, body: { sessionID: 'root' } });
+  await flush();
+  owner.event({ key: 'global', type: 'session.status', directory: '/project', created: 100, body: { sessionID: 'root', status: 'busy' } });
+  await flush();
+  expect(state.running.has('root')).toBe(false);
+});

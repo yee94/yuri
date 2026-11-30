@@ -5,11 +5,18 @@ const SESSION_WORK_EVENTS = new Set([
   'shell.created', 'shell.exited', 'shell.deleted', 'location.shutdown', 'server.instance.disposed',
 ]);
 
+export function isOpenCodeSyncReplica(payload) {
+  const durable = payload?.durable;
+  const kind = durable?.kind ?? durable?.type ?? durable?.source;
+  return (typeof kind === 'string' && kind.toLowerCase() === 'sync') || durable?.sync === true
+    || (typeof durable?.aggregateID === 'string' && durable.aggregateID.startsWith('sync:'));
+}
+
 /** Product SSE carries work lifecycle, with no message bodies, shell commands or tool output. */
 export function sessionWorkEvent(event) {
   const payload = event?.payload?.payload ?? event?.payload;
   const type = typeof payload?.type === 'string' ? payload.type.replace(/\.\d+$/, '') : '';
-  if (!SESSION_WORK_EVENTS.has(type)) return null;
+  if (!SESSION_WORK_EVENTS.has(type) || isOpenCodeSyncReplica(payload)) return null;
   const data = payload.data ?? payload.properties;
   if (!data || typeof data !== 'object') return null;
   const directory = [event.directory, payload.location?.directory, data.location?.directory, data.directory]
@@ -34,6 +41,9 @@ export function sessionWorkEvent(event) {
       ...(data.reason === 'shutdown' ? { reason: 'shutdown' } : {}),
     };
   }
-  const created = payload.created;
-  return { type, directory, properties, ...(Number.isFinite(created) && created > 0 ? { created } : {}) };
+  const created = payload.created, sequence = payload.durable?.seq;
+  return { type, directory, properties,
+    ...(Number.isFinite(created) && created > 0 ? { created } : {}),
+    ...(Number.isSafeInteger(sequence) && sequence >= 0 ? { sequence } : {}),
+  };
 }

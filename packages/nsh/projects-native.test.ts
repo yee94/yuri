@@ -249,6 +249,19 @@ test('Tasks display the Host execution time on first open', () => {
   ]);
 }, 60000);
 
+test('Projects replace the fallback running indicator with unread on product-stream completion', () => {
+  runHomePopoverFixture([
+    'await app.waitFor("id:projects-indicator-projects_session-running >> nth=0");',
+    'await app.press("id:fixture-tasks-complete-product");',
+    'await app.waitFor("id:projects-indicator-projects_session-completed-unread >> nth=0");',
+    'expect(app.shows("id:projects-indicator-projects_session-running >> nth=0")).toBe(false);',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.press("id:projects-task-filter-unread");',
+    'await app.waitFor("id:projects-task-projects_session");',
+    'expect(app.texts().some(text => /^Running /.test(text))).toBe(false);',
+  ]);
+}, 60000);
+
 test('Tasks show elapsed time even when the index has no busy status', () => {
   runHomePopoverFixture([
     'await app.waitFor("id:projects-indicator-projects_session-running >> nth=0");',
@@ -462,9 +475,11 @@ export function createHost(player) {
 test('actual Home keeps the Projects surface mounted while retaining its explicit active fence', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8');
-  expect(source).toContain('<View class="flex-1 flex-col" style={{ display: app.tab() === 0 ? \'flex\' : \'none\' }}>');
-  expect(source).not.toContain('<If when={app.tab() === 0}>');
-  expect(source).toContain('active={nav.routes().length === 1 && app.tab() === 0}');
+  const tabs = source.slice(source.indexOf('function ConnectedHomeTabs'), source.indexOf('function Home()'));
+  expect(tabs).toContain('const mounted = (tab: number) => shown(tab) || (visited() & (1 << tab)) !== 0;');
+  expect(tabs).toContain('const active = (tab: number) => shown(tab) && nav.routes().length === 1;');
+  expect(tabs).toContain('<If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? \'flex\' : \'none\' }}');
+  expect(tabs).toMatch(/<ProjectsHomeSurface\b[^>]*\bactive=\{active\(0\)\}/);
 });
 
 test('production project menu shares Web labels and icon order and preserves extra destinations', () => {
