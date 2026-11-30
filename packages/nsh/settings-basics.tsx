@@ -1,17 +1,21 @@
-import { cleanup, effect, host, lifecycle, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, effect, host, lifecycle, Scroll, signal, Text, token, untracked, type ScrollRef, type ViewRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
-import { nativeDensity } from './appearance';
+import { nativeChatTextStyle } from './appearance';
+import { Icon } from './Icon';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { text, type Row } from './model';
 import { native } from './runtime';
 import { app, captureHostOperation, epoch, loadConnections, switchConnection } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsChoice, SettingsFeedback, SettingsGroup, SettingsInput, SettingsToggle, settingsAction, settingsOperationLifetime, type SettingsHostOperation, type SettingsOperation } from './settings-controls';
+import {
+  SettingsActionHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow,
+  settingsAction, settingsOperationLifetime, settingsPageContent, type SettingsHostOperation, type SettingsOperation,
+} from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { SettingsDefaults } from './settings-defaults';
 import { createSettingsTargetNavigation } from './settings-search-core';
-import { settingsBasicFields, settingsBasicTarget } from './settings-basics-core';
+import { settingsBasicFields, settingsBasicTarget, settingsVoiceGroups } from './settings-basics-core';
 import { SettingsTarget } from './settings-target';
 import { SettingsPreferences } from './settings-preferences';
 import { SettingsAbout } from './settings-about';
@@ -38,7 +42,7 @@ function optionTitle(key: string, value: string) {
   };
   if (key === 'responseStylePreset') return t(`settings.behavior.page.responseStyle.option.${value}` as I18nKey);
   if ((key === 'sttProvider' || key === 'voiceProvider') && value === 'volcengine') return t('settings.voice.volcengine.name');
-  if ((key === 'sttProvider' || key === 'voiceProvider') && value === 'openai-compatible') return t('settings.voice.page.provider.custom');
+  if ((key === 'sttProvider' || key === 'voiceProvider') && value === 'openai-compatible') return t(key === 'sttProvider' ? 'settings.voice.page.provider.server' : 'settings.voice.page.provider.custom');
   if ((key === 'sttProvider' || key === 'voiceProvider') && ['local', 'browser', 'say'].includes(value)) return t(`settings.voice.page.provider.${value}` as I18nKey);
   const label = labels[key]?.[value];
   return label ? t(label) : value === 'openai' ? 'OpenAI' : value;
@@ -54,12 +58,13 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const state = settingsOperationLifetime(props.operationToken === undefined ? captureHostOperation() : props.operationToken, pageActive), data = signal<Row>({}), changes = signal<Row>({});
   let scroll!: ScrollRef;
-const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
+  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
+  const reveal = (node: ViewRef) => { void navigation.reveal(node); };
   const prompt = signal(''), initialPrompt = signal('');
   const behaviorReadback = signal<Row | null>(null);
   const fieldsDisabled = () => state.busy() || behaviorReadback() !== null;
   const pageFields = settingsBasicFields(props.page);
-   const isLocalPage = ['instances', 'assistants', 'summary-ai'].includes(props.page);
+  const isLocalPage = ['instances', 'assistants', 'summary-ai'].includes(props.page);
   const supported = isLocalPage || !!pageFields.length;
   const voiceRevision = signal(0), voiceTestVersion = signal(0), recognitionReady = signal(false);
   const recognitionError = signal(false), recognitionAttempt = signal(0);
@@ -263,38 +268,141 @@ const navigation = createSettingsTargetNavigation(() => scroll, state.current, (
       state.notice.set(t('filesView.editor.saved'));
     });
   }
-  return <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
-    <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
-    <If when={props.page === 'voice' && recognitionError()}><View class="gap-2"><Text class="text-sm text-destructive">{t('common.unavailable')}</Text><Button testID="settings-voice-recognition-retry" class={settingsAction} disabled={!voiceCurrent()} onPress={() => { void retryRecognition(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></View></If>
-    <If when={props.page === 'sessions' || props.page === 'summary-ai'}><SettingsDefaults {...props} onReveal={node => { void navigation.reveal(node); }} /></If>
-    <If when={props.page === 'sessions'}><SettingsSessions operation={state.operation} active={pageActive} target={props.target} onReveal={node => { void navigation.reveal(node); }} /></If>
-    <If when={props.page === 'sessions' && !!props.retention}><SettingsSessionRetentionSection controller={props.retention!} active={props.active === true} target={props.target} onReveal={node => { void navigation.reveal(node); }} /></If>
-    <If when={props.page === 'instances'}>
-      <Button class={settingsAction} onPress={props.onConnect}><Text class="text-foreground">{t('mobile.instances.addTitle')}</Text></Button>
-      <SettingsGroup title={t('mobile.connect.saved.title')}><Each of={app.connections()}>{connection => <View class="gap-2 py-2"><Button class="min-h-12 gap-1" disabled={state.busy()} onPress={() => { void state.perform(async () => { await switchConnection(connection().id); props.onBack(); }); }}><Text class="text-base text-foreground">{connection().label}</Text><Text class="text-xs text-muted-foreground">{connection().url}</Text><Text class="text-xs text-muted-foreground">{t(app.connection()?.id === connection().id ? 'mobile.instances.status.connected' : 'mobile.instances.status.saved')}</Text></Button>
-        <If when={!!props.onEditConnection}><View class="flex-row gap-2"><Button testID={`connection-rename-${connection().id}`} class={settingsAction} disabled={state.busy()} onPress={() => props.onEditConnection?.(connection().id, 'rename')}><Text class="text-foreground">{t('mobile.connect.history.rename')}</Text></Button><Button testID={`connection-edit-${connection().id}`} class={settingsAction} disabled={state.busy()} onPress={() => props.onEditConnection?.(connection().id, 'edit')}><Text class="text-foreground">{t('mobile.instances.edit')}</Text></Button></View></If>
-         <Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(async operation => { const choice = await AlertDialog.show({ title: t('mobile.instances.confirmDeleteAria', { label: connection().label }), actions: [{ id: 'cancel', label: t('mobile.instances.cancelEdit'), role: 'cancel' }, { label: t('mobile.instances.delete'), role: 'destructive', id: 'delete' }] }); if (choice.action !== 'delete' || !operation.current()) return; await native('connection.remove', { id: connection().id }); if (operation.current()) await loadConnections(); }); }}><Text class="text-destructive">{t('mobile.instances.delete')}</Text></Button></View>}</Each></SettingsGroup>
-    </If>
-    <If when={props.page === 'assistants'}><Button class={settingsAction} onPress={() => props.onAssistants?.()}><Text class="text-foreground">{t('mobile.tabs.assistant')}</Text></Button></If>
-    <If when={props.page === 'behavior' && state.ready()}><SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={node => { void navigation.reveal(node); }}><SettingsGroup title={t('settings.behavior.page.section.systemPrompt')}><SettingsInput testID="settings-behavior-prompt" title={t('settings.behavior.page.section.systemPrompt')} multiline value={prompt()} disabled={fieldsDisabled()} onChange={next => { if (!fieldsDisabled()) prompt.set(next); }} /></SettingsGroup></SettingsTarget></If>
+  const fields = (definitions: ReturnType<typeof settingsBasicFields>) => <Each of={definitions.filter(field => !field.managed)} key={field => field.key}>{(field, index) => {
+    const label = () => t(field().label ?? field().title);
+    const fieldAX = () => t(field().title);
+    const stacked = () => field().kind === 'multiline';
+    const description = () => {
+      if (field().local) return t('settings.view.unavailable.description');
+      const provider = field().playbackProvider;
+      return provider ? optionTitle('voiceProvider', provider) : undefined;
+    };
+    return <SettingsTarget id={settingsBasicTarget(props.page, field())} target={props.target} onReveal={reveal}>
+      <If when={field().kind === 'boolean'}>
+        <SettingsToggleRow testID={`settings-basics-${field().key}`} label={label()} accessibilityLabel={fieldAX()}
+          checked={data()[field().key] === true} separated={index() > 0}
+          disabled={fieldsDisabled()} onChange={next => update(field().key, next)} />
+      </If>
+      <If when={field().kind !== 'boolean'}>
+        <SettingsRow label={label()} separated={index() > 0} layout={stacked() ? 'stacked' : 'inline'}
+          description={description()}>
+          <If when={!field().local && !!field().options}>
+            <SettingsSelect testID={`settings-basics-${field().key}`} label={fieldAX()} value={text(data()[field().key])}
+              disabled={fieldsDisabled()} searchable items={(field().options ?? []).map(value => ({ value, title: optionTitle(field().key, value) }))}
+              onChange={next => update(field().key, next)} />
+          </If>
+          <If when={!field().local && !field().options}>
+            <SettingsTextInput testID={`settings-basics-${field().key}`} accessibilityLabel={fieldAX()}
+              value={data()[field().key] === undefined ? '' : String(data()[field().key])} multiline={stacked()}
+              inputStyle={stacked() && props.page === 'behavior' ? { fontFamily: nativeChatTextStyle('code').fontFamily } : undefined}
+              keyboardType={field().kind === 'number' ? 'decimal-pad' : undefined} masked={field().kind === 'secret'}
+              accessibilityDescription={description()} autoCapitalize="none" autoCorrect={false}
+              disabled={fieldsDisabled()} onChange={next => update(field().key, next)} />
+          </If>
+        </SettingsRow>
+      </If>
+    </SettingsTarget>;
+  }}</Each>;
+  const removeConnection = (id: string, label: string) => state.perform(async operation => {
+    const choice = await AlertDialog.show({
+      title: t('mobile.instances.confirmDeleteAria', { label }),
+      actions: [
+        { id: 'cancel', label: t('mobile.instances.cancelEdit'), role: 'cancel' },
+        { id: 'delete', label: t('mobile.instances.delete'), role: 'destructive' },
+      ],
+    });
+    if (choice.action !== 'delete' || !operation.current()) return;
+    await native('connection.remove', { id });
+    if (operation.current()) await loadConnections();
+  });
+  const connectionAction = 'size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
+  return <Scroll testID="settings-basics-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
     <If when={state.ready() && pageFields.length > 0}>
-      <SettingsGroup title={t('settings.view.home.title')}><Each of={pageFields.filter(field => !field.managed)}>{field => <SettingsTarget id={settingsBasicTarget(props.page, field())} target={props.target} onReveal={node => { void navigation.reveal(node); }}>
-        <If when={field().local}><Text class="text-sm text-foreground">{t(field().title)}</Text><Text class="text-xs text-muted-foreground">{t('settings.view.unavailable.description')}</Text></If>
-        <If when={!field().local}>
-        <If when={field().kind === 'boolean'}><SettingsToggle title={t(field().title)} value={data()[field().key] === true} disabled={fieldsDisabled()} onChange={next => update(field().key, next)} /></If>
-        <If when={field().kind !== 'boolean' && !field().options}><SettingsInput testID={`settings-basics-${field().key}`} title={t(field().title)} value={data()[field().key] === undefined ? '' : String(data()[field().key])} multiline={field().kind === 'multiline'} masked={field().kind === 'secret'} disabled={fieldsDisabled()} onChange={next => update(field().key, next)} /></If>
-        <If when={!!field().options}><SettingsChoice title={t(field().title)} value={text(data()[field().key])} disabled={fieldsDisabled()} items={(field().options || []).map(value => ({ value, title: optionTitle(field().key, value) }))} onChange={next => update(field().key, next)} /></If>
-        </If>
-      </SettingsTarget>}</Each></SettingsGroup>
-      <If when={props.page === 'voice' && ((data().sttProvider ?? speechDefaults.sttProvider) === 'local' || (data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.sttLocalModel' || props.target === 'voice.localTtsVoiceId')}><SettingsVoiceModels stt={(data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'} tts={(data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.localTtsVoiceId'} selectedModel={text(data().sttLocalModel) || speechDefaults.sttLocalModel} voice={typeof data().localTtsVoiceId === 'number' ? data().localTtsVoiceId as number : speechDefaults.localTtsVoiceId} disabled={state.busy()} active={props.active} current={state.current} target={props.target} onReveal={node => { void navigation.reveal(node); }} onSelect={value => update('sttLocalModel', value)} onVoice={value => update('localTtsVoiceId', value)} /></If>
-      <If when={props.page === 'voice'}><SettingsTarget id={`voice.${catalogVoiceKey()}`} target={props.target} onReveal={node => { void navigation.reveal(node); }}><SettingsVoiceCatalog provider={catalogProvider} value={() => text(data()[catalogVoiceKey()])} active={voiceCurrent} operation={state.operation} disabled={state.busy} onChange={update} /></SettingsTarget></If>
-      <If when={props.page === 'voice'}><Each of={[voiceTestVersion()]} key={version => version}>{() => {
+      <SettingsActionHeader testID="settings-basics-actions" actions={
+        <Button testID={behaviorReadback() ? 'settings-behavior-retry' : 'settings-basics-save'} class={settingsAction}
+          disabled={state.busy()} onPress={() => { void save(); }}>
+          <Text class="text-foreground">{t(behaviorReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}</Text>
+        </Button>
+      } />
+    </If>
+    <If when={!!state.error() || !!state.notice()}>
+      <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
+    </If>
+    <If when={props.page === 'sessions' || props.page === 'summary-ai'}><SettingsDefaults {...props} onReveal={reveal} /></If>
+    <If when={props.page === 'sessions'}><SettingsSessions operation={state.operation} active={pageActive} target={props.target} onReveal={reveal} /></If>
+    <If when={props.page === 'sessions' && !!props.retention}><SettingsSessionRetentionSection controller={props.retention!} active={props.active === true} target={props.target} onReveal={reveal} /></If>
+    <If when={props.page === 'instances'}>
+      <SettingsGroup label={t('mobile.connect.saved.title')}>
+        <If when={state.ready() && !app.connections().length}><SettingsRow description={t('mobile.connect.saved.empty')} /></If>
+        <Each of={app.connections()} key={connection => connection.id}>{(connection, index) => {
+          const status = () => t(app.connection()?.id === connection().id ? 'mobile.instances.status.connected' : 'mobile.instances.status.saved');
+          return <SettingsRow testID={`connection-row-${connection().id}`} label={connection().label} description={`${status()}\n${connection().url}`}
+            separated={index() > 0} labelDisabled={state.busy()} accessibilityLabel={t('desktopHostSwitcher.actions.switchToAria', { instance: connection().label })}
+            onLabelPress={() => { const { id } = connection(); void state.perform(async () => { await switchConnection(id); props.onBack(); }); }}>
+            <If when={!!props.onEditConnection}>
+              <Button testID={`connection-rename-${connection().id}`} class={connectionAction} disabled={state.busy()}
+                accessibilityLabel={t('mobile.connect.history.rename')} onPress={() => props.onEditConnection?.(connection().id, 'rename')}><Icon name="pencil" size={16} /></Button>
+              <Button testID={`connection-edit-${connection().id}`} class={connectionAction} disabled={state.busy()}
+                accessibilityLabel={t('mobile.instances.edit')} onPress={() => props.onEditConnection?.(connection().id, 'edit')}><Icon name="edit" size={16} /></Button>
+            </If>
+            <Button testID={`connection-delete-${connection().id}`} class={connectionAction} disabled={state.busy()}
+              accessibilityLabel={t('mobile.instances.deleteAria', { label: connection().label })}
+              onPress={() => { const { id, label } = connection(); void removeConnection(id, label); }}><Icon name="delete-bin" size={16} color={token('destructive')} /></Button>
+          </SettingsRow>;
+        }}</Each>
+      </SettingsGroup>
+      <SettingsField layout="stacked">
+        <Button class={settingsAction} onPress={props.onConnect}><Text class="text-foreground">{t('mobile.instances.addTitle')}</Text></Button>
+      </SettingsField>
+    </If>
+    <If when={props.page === 'assistants'}><SettingsField layout="stacked"><Button class={settingsAction} onPress={() => props.onAssistants?.()}><Text class="text-foreground">{t('mobile.tabs.assistant')}</Text></Button></SettingsField></If>
+    <If when={props.page === 'behavior' && state.ready()}>
+      <SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={reveal}>
+        <SettingsGroup label={t('settings.behavior.page.section.systemPrompt')}
+          description={t('settings.behavior.page.warning.description', { path: '~/.config/opencode/AGENTS.md' })}>
+          <SettingsRow layout="stacked">
+            <SettingsTextInput testID="settings-behavior-prompt" accessibilityLabel={t('settings.behavior.page.section.systemPrompt')}
+              placeholder={t('settings.behavior.page.field.systemPromptPlaceholder')} inputStyle={{ fontFamily: nativeChatTextStyle('code').fontFamily }}
+              multiline autoCapitalize="none" autoCorrect={false} value={prompt()} disabled={fieldsDisabled()}
+              onChange={next => { if (!fieldsDisabled()) prompt.set(next); }} />
+          </SettingsRow>
+        </SettingsGroup>
+      </SettingsTarget>
+      <SettingsGroup label={t('settings.behavior.page.section.responseStyle')} description={t('settings.behavior.page.responseStyle.tooltip')}>
+        {fields(pageFields)}
+      </SettingsGroup>
+    </If>
+    <If when={props.page === 'sessions' && state.ready()}>
+      <SettingsGroup label={t('settings.yuri.defaults.title')}>{fields(pageFields)}</SettingsGroup>
+    </If>
+    <If when={props.page === 'voice' && state.ready()}>
+      <Each of={settingsVoiceGroups} key={group => group.label}>{group =>
+        <SettingsGroup label={t(group().label)}>{fields(group().fields)}</SettingsGroup>
+      }</Each>
+      <If when={(data().sttProvider ?? speechDefaults.sttProvider) === 'local' || (data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.sttLocalModel' || props.target === 'voice.localTtsVoiceId'}>
+        <SettingsVoiceModels stt={(data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'}
+          tts={(data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.localTtsVoiceId'}
+          selectedModel={text(data().sttLocalModel) || speechDefaults.sttLocalModel}
+          voice={typeof data().localTtsVoiceId === 'number' ? data().localTtsVoiceId as number : speechDefaults.localTtsVoiceId}
+          disabled={state.busy()} active={props.active} current={state.current} target={props.target}
+          onReveal={reveal} onSelect={value => update('sttLocalModel', value)} onVoice={value => update('localTtsVoiceId', value)} />
+      </If>
+      <SettingsTarget id={`voice.${catalogVoiceKey()}`} target={props.target} onReveal={reveal}>
+        <SettingsVoiceCatalog provider={catalogProvider} value={() => text(data()[catalogVoiceKey()])}
+          active={voiceCurrent} operation={state.operation} disabled={state.busy} onChange={update} />
+      </SettingsTarget>
+      <If when={recognitionError()}>
+        <SettingsField label={t('settings.voice.volcengine.asrTest')} description={t('common.unavailable')}>
+          <Button testID="settings-voice-recognition-retry" class={settingsAction} disabled={!voiceCurrent()}
+            onPress={() => { void retryRecognition(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button>
+        </SettingsField>
+      </If>
+      <Each of={[voiceTestVersion()]} key={version => version}>{() => {
         const operation = state.operation(), adapter: VoiceTestAsrAdapter | null = recognition;
         const current = () => !!operation?.scope && operation.current() && voiceCurrent();
         return <SettingsVoiceTests tts asr active={props.active === true} current={current} disabled={state.busy() || !recognitionReady()} dirty={Object.keys(changes()).length > 0} draftRevision={voiceRevision()} confirm={kind => confirmVoice(kind, operation)} asrAdapter={adapter} call={testerCall(operation)} />;
-      }}</Each></If>
-      <Button testID={behaviorReadback() ? 'settings-behavior-retry' : 'settings-basics-save'} class={settingsAction} disabled={state.busy()} onPress={() => { void save(); }}><Text class="text-foreground">{t(behaviorReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}</Text></Button>
+      }}</Each>
     </If>
-    <If when={!supported}><SettingsGroup title={t('settings.view.unavailable.title')}><Text class="text-muted-foreground">{t('settings.view.unavailable.description')}</Text></SettingsGroup></If>
+    <If when={!supported}><SettingsField label={t('settings.view.unavailable.title')} description={t('settings.view.unavailable.description')} descriptionPlacement="outside" /></If>
   </Scroll>;
 }

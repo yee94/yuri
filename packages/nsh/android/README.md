@@ -96,7 +96,7 @@ Passkey 的 RP 校验读取 manifest meta-data
 
 附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。系统文件选择器的结果与启动失败释放 presentation hold，取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
 
-Header 的 context/菜单在 Android 使用渲染树 Popover，自带触摸遮罩，不依赖 UIKit bar-slot anchor。Header、Tab、输入区域与候选的玻璃降级共用 `../glass-surface.ts`，深浅色与 Web mobile.css 的玻璃参数一致；iOS 仍使用系统材质。最新 APK 的实际阴影裁剪、Tab 尺寸与 context 触摸需要真机验证。
+会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。会话顶栏按钮、底部 Tab 和两档输入卡使用 `../glass-surface.ts` 的深浅色填充、描边与阴影，省去实时背景采样。Android 35 模拟器已验证浅／深色、两类弹层、滚动收起与返回按钮；真机帧耗时仍待验证。
 
 | 能力 | 原因 |
 | --- | --- |

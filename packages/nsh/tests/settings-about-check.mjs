@@ -22,7 +22,7 @@ try {
   const command = bundle ? (process.env.NSH_BIN || 'nsh') : process.execPath;
   const args = process.argv.includes('--bundle') ? ['build', fixture.entry, '--release', '--out', path.join(temporary, 'bundle')]
     : [path.resolve(root, '../../node_modules/typescript/bin/tsc'), '--noEmit', '--project', config];
-  const result = spawnSync(command, args, { cwd: temporary, encoding: 'utf8', timeout: 120_000 });
+  const result = spawnSync(command, args, { cwd: fixture.directory, encoding: 'utf8', timeout: 120_000 });
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   if (result.error) throw result.error;

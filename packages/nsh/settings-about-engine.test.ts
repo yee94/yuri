@@ -6,16 +6,22 @@ import path from 'node:path';
 import { expect, test } from 'vitest';
 import { prepareAboutFixture } from './tests/settings-about-fixture-config.mjs';
 
-/** Prepared for main. Opt-in only; this task must not launch an NSH engine. */
+/** Production page on the headless NSH engine with a synthetic Host. */
 test.skipIf(process.env.NSH_ABOUT_ENGINE !== '1')('production About exposes real identities, unsupported client updates, and safe export recovery', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
   const temporary = mkdtempSync(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'nsh-about-engine-'));
   try {
     const fixture = prepareAboutFixture(root, temporary);
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: temporary, timeout: 75_000, encoding: 'utf8', input: [
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, timeout: 75_000, encoding: 'utf8', input: [
       'await app.waitFor("id:about-fixture-ready");', 'expect(app.shows("id:about-fixture-admission-error")).toBe(false);',
       'await app.waitFor("text:0.8.1 (42)");', 'await app.waitFor("text:2.3.0");',
       'expect(app.texts().join("\\n")).toContain("2.1.7");',
+      'await app.setViewport(350, 1500);',
+      'const card = app.layout("id:about-versions"), mark = app.layout("id:about-brand-mark");',
+      'const row = app.layout("id:about-client-version-row"), version = app.layout("id:about-client-version");',
+      'expect(card.x).toBe(18); expect(card.width).toBe(314); expect(mark.width).toBe(72);',
+      'expect(row.height).toBe(52); expect(version.x + version.width).toBe(card.x + card.width - 15);',
+      'expect(app.shows("id:about-feedback")).toBe(true);',
       'expect(app.enabled("id:about-client-update")).toBe(true);',
       'await app.press("id:about-client-update"); await app.waitFor("id:about-client-unsupported");',
       'app.onDialog(() => "Cancel"); await app.press("id:about-host-update");',
@@ -24,7 +30,8 @@ test.skipIf(process.env.NSH_ABOUT_ENGINE !== '1')('production About exposes real
       'await app.press("id:about-fixture-update-failed"); await app.press("id:about-host-check"); await app.waitFor("id:about-host-update");',
       'await app.press("id:about-host-update"); await app.waitFor("id:about-host-progress");',
       'await app.press("id:about-fixture-update-succeeded"); await app.press("id:about-host-check"); await app.waitFor("text:Update complete");',
-      'await app.press("id:about-diagnostics-toggle");', 'await app.waitFor("id:about-export");',
+      'expect(app.accessibility("id:about-diagnostics-toggle-off").checked).toBe("true");',
+      'await app.press("id:about-diagnostics-toggle-on");', 'await app.waitFor("id:about-export");',
       'await app.press("id:about-fixture-event");',
       'await app.press("id:about-fixture-export-cancelled");', 'await app.press("id:about-export");',
       'await app.waitUntil(() => app.enabled("id:about-export"));', 'expect(app.shows("id:about-export-success")).toBe(false);',

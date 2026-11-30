@@ -6,6 +6,40 @@ import { nativeMagicDefaults } from './settings-magic-defaults';
 import { magicPromptGroups } from './settings-magic-state';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
+test('native Appearance groups theme controls on the right and reveals the existing browser-only search target', () => {
+  const result = runSettingsEngineFixture(directory, 'settings-test-app.tsx', 'tests/settings-host.js', [
+    'await app.setViewport(350, 750);',
+    'await app.waitFor("text:Appearance");',
+    'await app.press("text:Appearance");',
+    'await app.waitFor("id:settings-theme-dark");',
+    'const theme = app.layout("id:settings-preferences-group-theme");',
+    'const mode = app.layout("id:settings-target-appearance.theme-mode");',
+    'const system = app.layout("id:settings-theme-mode-system");',
+    'const light = app.layout("id:settings-theme-mode-light");',
+    'const dark = app.layout("id:settings-theme-mode-dark");',
+    'expect(theme.x).toBe(18);',
+    'expect(theme.width).toBe(314);',
+    'expect(app.layout("id:settings-reload-themes").y).toBeLessThan(mode.y);',
+    'expect(app.layout("id:settings-preferences-save").y).toBeLessThan(theme.y);',
+    'expect(system.x).toBeGreaterThan(theme.x + theme.width / 2 - 40);',
+    'expect(light.y).toBe(system.y);',
+    'expect(dark.y).toBe(system.y);',
+    'expect(dark.x + dark.width).toBeLessThan(theme.x + theme.width);',
+    'expect(app.shows("id:settings-target-appearance.pwa-install-name")).toBe(false);',
+    'expect(app.shows("id:settings-target-appearance.ios-native-ui")).toBe(false);',
+    'await app.back();',
+    'await app.waitFor("id:settings-search");',
+    'await app.type("id:settings-search", "pwaAppName");',
+    'await app.waitFor("id:settings-search-appearance.pwa-install-name");',
+    'await app.press("id:settings-search-appearance.pwa-install-name");',
+    'await app.waitFor("id:settings-basics-pwaAppName");',
+    'expect(app.shows("id:settings-target-appearance.pwa-orientation")).toBe(false);',
+    'expect(app.enabled("id:settings-preferences-save")).toBe(false);',
+  ], 45_000);
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 60_000);
+
 test('native Appearance editor font size persists locally without overwriting code size or writing Host settings', () => {
   const steps = [
     'await app.waitFor("text:Appearance");',
@@ -54,26 +88,32 @@ test('native Appearance code font size saves only to device storage and survives
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 60_000);
-test('native Chat render cards, transport chips and Diff radios save one exact preference patch', () => {
+test('native Chat render cards and transport chips commit immediately, while Diff waits for Save', () => {
   const steps = [
     'await app.waitFor("text:Chat");',
     'await app.press("text:Chat");',
     'await app.waitFor("id:settings-preference-chatRenderMode-live");',
+    'expect(app.shows("id:settings-target-chat.collapsible-thinking")).toBe(true);',
+    'await app.press("id:settings-preference-showReasoningTraces-off");',
+    'expect(app.shows("id:settings-target-chat.collapsible-thinking")).toBe(false);',
+    'await app.press("id:settings-preference-showReasoningTraces-on");',
+    'expect(app.shows("id:settings-target-chat.collapsible-thinking")).toBe(true);',
+    'await app.press("id:settings-preference-diffLayoutPreference-side-by-side");',
     'await app.press("id:settings-preference-chatRenderMode-live");',
     'await app.press("id:settings-preference-messageStreamTransport-ws");',
-    'await app.press("id:settings-preference-diffLayoutPreference-side-by-side");',
+    'await app.waitFor("text:Saved");',
     'await app.press("id:settings-preferences-audit");',
-    'await app.waitFor(\'text:{"writes":0,"preferences":{"chatRenderMode":"sorted","messageStreamTransport":"sse","diffLayoutPreference":"inline"}}\');',
+    'await app.waitFor(\'text:{"writes":2,"preferences":{"chatRenderMode":"live","messageStreamTransport":"ws","diffLayoutPreference":"inline"}}\');',
     'await app.press("id:settings-preferences-save");',
     'await app.waitFor("text:Saved");',
     'await app.press("id:settings-preferences-audit");',
-    'await app.waitFor(\'text:{"writes":1,"preferences":{"chatRenderMode":"live","messageStreamTransport":"ws","diffLayoutPreference":"side-by-side"}}\');',
+    'await app.waitFor(\'text:{"writes":3,"preferences":{"chatRenderMode":"live","messageStreamTransport":"ws","diffLayoutPreference":"side-by-side"}}\');',
     'await app.back();',
     'await app.waitFor("text:Chat");',
     'await app.press("text:Chat");',
     'await app.waitFor("id:settings-preference-chatRenderMode-live");',
     'await app.press("id:settings-preferences-audit");',
-    'await app.waitFor(\'text:{"writes":1,"preferences":{"chatRenderMode":"live","messageStreamTransport":"ws","diffLayoutPreference":"side-by-side"}}\');',
+    'await app.waitFor(\'text:{"writes":3,"preferences":{"chatRenderMode":"live","messageStreamTransport":"ws","diffLayoutPreference":"side-by-side"}}\');',
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected settings|Unexpected preferences/);',
   ].join('\n');
   const result = runSettingsEngineFixture(directory, 'settings-test-app.tsx', 'tests/settings-host.js', [steps], 45_000);

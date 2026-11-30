@@ -1,7 +1,10 @@
 /** Isolated in-memory Host. Unknown requests fail closed; no real filesystem, Git, process, or network. */
 import { fixtureRequest } from './new-session-request.js';
+import { createSettingsFixtureScope } from './settings-raw-fixture-scope.mjs';
 
 export function createHost(options = {}) {
+  const authority = createSettingsFixtureScope('synthetic-project-settings-host');
+  let engineScope = false;
   const project = { id: 'catalog-do-not-use', path: '/fixture/root', label: 'Project settings fixture', unknown: { retained: true } };
   const file = '/fixture/host-home/.config/yuri/projects/path_L2ZpeHR1cmUvcm9vdA.json';
   let config = { version: 1, projectPath: project.path, scheduledTasks: [{ id: 'server-owned' }], draftStarters: [{ id: 'preserved' }], unknown: { retained: true }, projectActions: [{ id: 'serve', name: 'Serve fixture', command: 'fixture-only command', icon: 'rocket', autoOpenUrl: true, openUrl: 'http://fixture.invalid', desktopOpenSshForward: 'preserved-forward', platforms: ['linux'], extra: 7 }], projectActionsPrimaryId: 'serve', 'setup-worktree': ['fixture setup one', 'fixture setup two'], 'setup-worktree-wait': true };
@@ -11,12 +14,18 @@ export function createHost(options = {}) {
     inspect: () => ({ config, writes, requests }),
     replace: next => { config = next; },
     call(name, input) {
+      if (name === 'connection.list') {
+        const snapshot = authority.snapshot(input);
+        engineScope = true;
+        return snapshot;
+      }
       if (name === 'projectSettings.fixture.audit') {
         if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) throw new Error('Unexpected project settings audit arguments');
         return { writes, commits, rejectedRequests, auditSequence: ++auditSequence, actionCount: config.projectActions.length, commands: [...config['setup-worktree']], wait: config['setup-worktree-wait'] };
       }
       if (name !== 'runtime.request') { rejectedRequests++; throw new Error('Unexpected project settings native call: ' + name); }
       try {
+        if (engineScope) authority.admit(input);
         const route = fixtureRequest(input), { path, method, params } = route, { body } = input;
         requests.push({ path: input.path, method, body });
         const scoped = () => { if (params.get('directory') !== project.path) throw new Error('Unexpected project settings directory'); };

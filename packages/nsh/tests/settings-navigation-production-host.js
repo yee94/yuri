@@ -21,6 +21,7 @@ export function createHost(initial = {}) {
   const requests = [], writes = [], rejected = [], configurations = [], nativeCounts = {};
   let appearanceRevision = 0, settingsReads = 0;
   let agentDescription = 'Actual worktree agent', instructions = 'Original worktree instructions', mcpURL = 'https://mcp.example.invalid/original';
+  let scopedMcpStatus = 'connected';
   const skillPath = actual + '/.agents/skills/scope-skill/SKILL.md';
   const clone = value => JSON.parse(JSON.stringify(value));
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -29,6 +30,7 @@ export function createHost(initial = {}) {
     if (!object(value) || Object.keys(value).some(key => !allowed.includes(key)) || required.some(key => !Object.prototype.hasOwnProperty.call(value, key))) throw new Error('Unexpected settings navigation fixture payload');
   }
   const snapshot = () => clone({ connections, selected, runtimeScope: runtimeScope() });
+  const cleanupOwner = 'settings-navigation-cache';
   function expected(input, method) {
     if (selected === null) throw new Error('Missing settings navigation runtime scope');
     if (Object.prototype.hasOwnProperty.call(input, 'expectedHost')) {
@@ -54,6 +56,19 @@ export function createHost(initial = {}) {
     try {
       if (name === 'settingsNavigation.fixture.audit') { keys(input, []); return audit(); }
       nativeCounts[name] = (nativeCounts[name] || 0) + 1;
+      if (name === 'authorization.cache.ready') { keys(input, []); return { owner: cleanupOwner, tickets: [] }; }
+      if (name === 'authorization.cache.list') {
+        keys(input, ['owner']);
+        if (!nativeCounts['authorization.cache.ready'] || input.owner !== cleanupOwner) throw new Error('Unexpected authorization cache owner');
+        return [];
+      }
+      if (name === 'authorization.cache.retry') {
+        keys(input, []);
+        if (!nativeCounts['authorization.cache.ready']) throw new Error('Authorization cache is not ready');
+        return true;
+      }
+      if (name === 'camera.canScan') { keys(input, []); return false; }
+      if (name === 'feedback.layout') { keys(input, []); return { top: 0 }; }
       if (name === 'connection.list') { keys(input, []); return snapshot(); }
       if (name === 'connection.select') {
         keys(input, ['id']);
@@ -161,7 +176,7 @@ export function createHost(initial = {}) {
       if (path === '/api/session/' + sessionID) { route.expect('GET', ['directory'], ['directory']); scoped(params, 'directory', true); return ok({ data: session }); }
       if (path === '/api/session/' + sessionID + '/message') { route.expect('GET', ['directory', 'limit', 'order'], ['directory', 'limit', 'order']); scoped(params, 'directory', true); if (params.get('limit') !== '20') throw new Error('Unexpected message page'); return ok({ data: [], cursor: {} }); }
       if (path === '/api/session/' + sessionID + '/inbox' || path === '/api/session/' + sessionID + '/form') { route.expect('GET', ['directory'], ['directory']); scoped(params, 'directory', true); return ok({ data: [] }); }
-      if (path === '/api/config/catalog/providers') { route.expect('GET', ['directory'], ['directory']); scoped(params, 'directory', true); return ok({ schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: { model: { id: 'model', name: 'Fixture model', limit: { context: 128000 } } } }] }); }
+      if (path === '/api/config/catalog/providers') { route.expect('GET', ['directory']); scoped(params); return ok({ schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: { model: { id: 'model', name: 'Fixture model', limit: { context: 128000 } } } }] }); }
       if (path === '/api/agent') { route.expect('GET', ['location[directory]']); return ok({ data: [scoped(params, 'location[directory]') ? scopedAgent() : globalAgent] }); }
       if (path === '/api/config/agents/metadata') {
         route.expect('POST', ['directory']); keys(input.body, ['names']); const local = scoped(params), name = local ? 'build' : 'global-agent';
@@ -182,7 +197,14 @@ export function createHost(initial = {}) {
         return ok({ name: row.name, scope: row.scope, source: 'agents', exists: true, sources: { md: { ...row, exists: true, instructions: local ? instructions : 'Global instructions', supportingFiles: [] } } });
       }
       if (path === '/api/config/mcp') { route.expect('GET', ['directory']); return ok([scoped(params) ? scopedMcp() : globalMcp]); }
-      if (path === '/api/mcp') { route.expect('GET', ['location[directory]']); const local = scoped(params, 'location[directory]'); return ok({ data: [{ name: local ? 'scope-mcp' : 'global-mcp', status: { status: 'connected' } }] }); }
+      if (path === '/api/mcp') { route.expect('GET', ['location[directory]']); const local = scoped(params, 'location[directory]'); return ok({ data: [{ name: local ? 'scope-mcp' : 'global-mcp', status: { status: local ? scopedMcpStatus : 'connected' } }] }); }
+      if (path === '/api/experimental/mcp/scope-mcp/disconnect') {
+        route.expect('POST', ['location[directory]'], ['location[directory]']);
+        scoped(params, 'location[directory]', true);
+        if (Object.hasOwn(input, 'body') || scopedMcpStatus !== 'connected') throw new Error('Unexpected scoped MCP disconnect');
+        scopedMcpStatus = 'disabled';
+        return ok({});
+      }
       if (['/api/config/agents/build', '/api/config/skills/scope-skill', '/api/config/mcp/scope-mcp'].includes(path)) {
         route.expect('PATCH', ['directory'], ['directory']); scoped(params, 'directory', true);
         if (path === '/api/config/agents/build') {

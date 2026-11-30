@@ -11,7 +11,7 @@ it.skipIf(process.env.NSH_NOTIFICATION_ENGINE !== '1')('renders production Setti
     'await app.waitFor("text:enabled=false writes=0 requests=1 tests=0");',
     'await app.press("id:notification-fixture-authorize");',
     'await app.waitFor("text:Allowed");',
-    'await app.press("id:notification-enable");',
+    'await app.press("id:notification-enable-on");',
     'await app.waitFor("text:enabled=true writes=1 requests=1 tests=0");',
     'await app.press("id:notification-test");',
     'await app.waitFor("text:enabled=true writes=1 requests=1 tests=1");',

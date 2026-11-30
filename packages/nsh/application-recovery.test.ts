@@ -22,6 +22,10 @@ import { sameRuntimeScope } from './runtime-scope';
 import { projectHomeDensityGeometry } from './projects-presentation';
 import { createChatComposerCommands } from './chat-composer-commands';
 import { createBtwGenerate, createBtwOwner } from './chat-btw-model';
+import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
+import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import { emptySessionWork } from './session-work';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
@@ -251,7 +255,9 @@ describe('application stable display and replaceable operation owners (no engine
 
   it('real Projects controller retains its loaded bucket and rejects rename continuation, then accepts a fresh action', async () => {
     const h = setup();
-    const ports: Record<string, unknown> = { nsh: { ...h, host: { on: () => () => {} } }, 'nsh/base': {}, './state': h, './page-operations': h,
+    const ports: Record<string, unknown> = { nsh: { ...h, host: { on: () => () => {} } }, 'nsh/base': {}, './state': { ...h, sessionWork: () => emptySessionWork }, './page-operations': h,
+      '../ui/src/components/session/sidebar/sessionOwnership': { createSessionOwnershipIndex }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
+      '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata },
       './model': model, './runtime': { query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}` },
       './i18n': { t: (key: string) => key }, './projects-delete': { createProjectsDeletes }, './projects-attention': { projectsAttention: createProjectsAttention() },
       './appearance': { nativeAppearance: { current: () => null } }, './projects-presentation': { projectHomeDensityGeometry } };
@@ -315,7 +321,7 @@ describe('application stable display and replaceable operation owners (no engine
         retire: vi.fn(() => { retired = true; }) };
       attachmentSelections.push(selection); return selection;
     });
-    const chat = { draft, attachments, active: h.signal(false), syncActive: h.signal(false), visibleMessages: () => messages, messages: () => messages,
+    const chat = { draft, attachments, active: h.signal(false), syncActive: h.signal(false), visibleMessages: () => messages, messages: () => messages, subagentPromptReadOnly: () => false, canSend: () => true,
       more: h.signal(true), historyError: h.signal(''), loading: h.signal(false), olderLoading: h.signal(false), historyBusy: h.signal(false),
       messagesResolved: h.signal(true), historyRepairPending: h.signal(false), historyBoundaryMissing: h.signal(false), hasGap: h.signal(false), revert: h.signal(null),
       busy: () => false, streamingMessageIDs: () => new Set(), historyGeneration, referenceScope: { host: 'A', draft: 'draft', directory: '/neutral' },
@@ -350,6 +356,7 @@ describe('application stable display and replaceable operation owners (no engine
     const make = production('application.tsx', 'Chat', { ...h, createChat, mountedChats: new WeakMap(), nav, retainedChatRoute: () => route,
       nativeAppearance: { current: () => null }, deviceChatPreferences: () => null, createNativeHistoryFooterController, createChatChromeState, createNativeChatChrome: chromeFactory,
       keyboardFrame: () => ({ height: 0, duration: 0 }),
+      platform: { os: 'ios' },
       keymap: { bind: () => () => {} },
       language: () => 'en', windowSize: () => ({ width: 402, height: 874 }),
       createNativeSpeech: speechFactory, createNativeTranscriptHistory: historyFactory, createChatComposerCommands, createNativeBtwOwner: nativeBtwOwner,

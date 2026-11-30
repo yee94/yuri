@@ -215,7 +215,9 @@ it('isolates capabilities, identity, bytecode and Storage, preserves production 
     expect(config.capabilities.host).not.toContain('runtime.*');
     expect(config.id).toMatch(/^example\.yuri\.connection-editor\./);
     expect(config.id).not.toBe('com.yee94.yuri.nsh');
-    expect(readFileSync(path.join(first, fixture.entry), 'utf8')).toBe(`import ${JSON.stringify(path.join(root, 'tests/connection-editor-production-fixture.tsx'))};\n`);
+    expect(readFileSync(path.join(first, fixture.entry), 'utf8')).toBe("import './tests/connection-editor-production-fixture.tsx';\n");
+    expect(readFileSync(path.join(first, 'tests/connection-editor-production-fixture.tsx'), 'utf8'))
+      .toBe(readFileSync(path.join(root, 'tests/connection-editor-production-fixture.tsx'), 'utf8'));
     expect(path.dirname(fixture.host)).toBe(first);
     expect(JSON.parse(readFileSync(path.join(first, 'tsconfig.json'), 'utf8')).extends).toBe(path.join(root, 'tsconfig.json'));
   });
@@ -233,7 +235,7 @@ it('production fixture graph includes the real app, Settings, editor and Chat st
     expect(result.error, result.stdout + result.stderr).toBeUndefined(); expect(result.status, result.stdout + result.stderr).toBe(0);
     const graph = JSON.parse(readFileSync(metadata, 'utf8')) as { inputs: Record<string, { imports: Array<{ original?: string }> }> };
     const files = Object.keys(graph.inputs);
-    for (const name of ['application.tsx', 'settings-basics.tsx', 'connection-editor.tsx', 'state.ts']) expect(files.some(file => file.endsWith('/' + name))).toBe(true);
+    for (const name of ['application.tsx', 'settings-basics.tsx', 'connection-editor.tsx', 'state.ts']) expect(files.some(file => path.basename(file) === name)).toBe(true);
     expect(files.filter(file => /\/node_modules\/(?:\.bun\/)?(?:react(?:-dom)?(?:@|\/)|zustand(?:@|\/)|@tanstack\/react-query\/)/.test(file))).toEqual([]);
     expect(Object.values(graph.inputs).flatMap(file => file.imports.filter(item => item.original?.startsWith('@/')))).toEqual([]);
   });
@@ -253,16 +255,16 @@ function productionEngine(steps: string[]) {
       'const auditValue = () => { const row = app.texts().find(text => text.startsWith("connection-editor-production-audit:")); return row ? JSON.parse(row.slice("connection-editor-production-audit:".length)) : null; };',
       'const readAudit = async () => { const previous = auditValue()?.sequence || 0; await app.press("id:connection-editor-production-audit"); await app.waitUntil(() => (auditValue()?.sequence || 0) > previous); return auditValue(); };',
       'const assertAuthority = value => { expect(value.rejected).toEqual([]); expect(value.appError).toBe(""); expect(value.online).toBe(true); expect(value.authority).toEqual({ ready: true, error: "", resolved: true, sameSelectedObject: true, sameEpoch: true, sameMessages: true, sameHistoryGeneration: true }); expect(value.selectedID).toBe("connection-editor-primary"); };',
-      'const assertRuntimeUnchanged = (before, after) => { for (const key of ["runtime.stream", "runtime.stop", "runtime.request", "connection.list", "notification.configure"]) expect(after.nativeCounts[key] || 0).toBe(before.nativeCounts[key] || 0); expect(after.requests).toEqual(before.requests); expect(after.notification).toEqual(before.notification); assertAuthority(after); };',
-      'const assertNoReconnect = (before, after) => { assertRuntimeUnchanged(before, after); expect(after.nativeCounts["connection.connect"] || 0).toBe(before.nativeCounts["connection.connect"] || 0); };',
+      'const assertRuntimeUnchanged = (before, after, listReads = 0) => { for (const key of ["runtime.stream", "runtime.stop", "runtime.request", "notification.configure"]) expect(after.nativeCounts[key] || 0).toBe(before.nativeCounts[key] || 0); expect(after.nativeCounts["connection.list"] - before.nativeCounts["connection.list"]).toBe(listReads); expect(after.requests).toEqual(before.requests); expect(after.notification).toEqual(before.notification); assertAuthority(after); };',
+      'const assertNoReconnect = (before, after, listReads = 0) => { assertRuntimeUnchanged(before, after, listReads); expect(after.nativeCounts["connection.connect"] || 0).toBe(before.nativeCounts["connection.connect"] || 0); };',
       'await app.waitFor("id:settings-search");',
       'await app.waitFor("text:Synthetic authority ready");',
-      'await app.press("text:Saved connections");',
+      'await app.press("id:settings-nav-instances");',
       'await app.waitFor("id:connection-rename-connection-editor-primary");',
-      // Exactly one configure and three leading settings GETs: catalog refresh,
-      // appearance and the new notification root. All belong BEFORE the baseline.
-      'let initial; for (let attempt = 0; attempt < 20; attempt++) { initial = await readAudit(); if (initial.nativeCounts["notification.configure"] === 1 && initial.settingsReads === 3 && initial.online && initial.authority.ready) break; }',
-      'assertAuthority(initial); expect(initial.metadataWrites).toBe(0); expect(initial.nativeCounts["runtime.stream"]).toBeGreaterThan(0); expect(initial.nativeCounts["notification.configure"]).toBe(1); expect(initial.settingsReads).toBe(3); expect(initial.requests.filter(row => row.path === "/api/config/settings" && row.method === "GET").length).toBe(3);',
+      // Exactly one configure and four settings GETs from the application root,
+      // all before the instance editor is opened.
+      'let initial; for (let attempt = 0; attempt < 20; attempt++) { initial = await readAudit(); if (initial.nativeCounts["notification.configure"] === 1 && initial.settingsReads === 4 && initial.online && initial.authority.ready) break; }',
+      'assertAuthority(initial); expect(initial.metadataWrites).toBe(0); expect(initial.nativeCounts["runtime.stream"]).toBeGreaterThan(0); expect(initial.nativeCounts["notification.configure"]).toBe(1); expect(initial.settingsReads).toBe(4); expect(initial.requests.filter(row => row.path === "/api/config/settings" && row.method === "GET").length).toBe(4);',
       'expect(initial.notification).toEqual({ configurations: [{ hostID: "connection-editor-primary", enabled: false, mode: "hidden-only", events: ["completion", "error", "question", "permission", "schedule", "assistant", "goal"], language: "en" }], lease: "connection-editor-memory-notification-lease", osAuthorization: "unknown", scheduled: 0 }); expect(app.shows("id:notification-root-feedback")).toBe(false);',
       ...steps,
       'expect(app.texts().join("\\n")).not.toMatch(/Unexpected connection-editor|Synthetic authority did not resolve|ReferenceError|TypeError|capability.*denied/i);',
@@ -273,8 +275,14 @@ function productionEngine(steps: string[]) {
 
 engine('public YuriNativeApp → Settings Instances: dirty native Back cancel retains, discard exits, rename/edit saves update only the list', () => {
   productionEngine([
+    'await app.setViewport(350, 640);',
     'await app.press("id:connection-rename-connection-editor-primary");',
     'await app.waitFor("id:connection-editor-label");',
+    'const scroll = app.layout("id:connection-editor-scroll"); const header = app.layout("id:connection-editor-actions"); const label = app.layout("id:connection-editor-label");',
+    'expect(header.x - scroll.x).toBe(18); expect(header.width).toBe(scroll.width - 36);',
+    'expect(header.y).toBeLessThan(label.y); expect(label.width).toBeLessThanOrEqual(160);',
+    'expect(app.layout("id:connection-editor-cancel").x).toBeLessThan(app.layout("id:connection-editor-save").x);',
+    'expect(app.shows("id:connection-editor-url")).toBe(false);',
     'await app.clear("id:connection-editor-label"); await app.type("id:connection-editor-label", "Unsaved rename");',
     'app.onDialog(() => "Cancel"); const dialogsBefore = app.dialogs().length; await app.back();',
     'expect(app.dialogs().length).toBe(dialogsBefore + 1); expect(JSON.stringify(app.dialogs().at(-1))).toContain("Unsaved changes");',
@@ -288,13 +296,19 @@ engine('public YuriNativeApp → Settings Instances: dirty native Back cancel re
     'await app.clear("id:connection-editor-label"); await app.type("id:connection-editor-label", "Saved through rename");',
     'const beforeRename = await readAudit(); await app.press("id:connection-editor-save");',
     'await app.waitFor("id:connection-editor-label", { state: "gone" }); await app.waitFor("text:Saved through rename");',
-    'const renamed = await readAudit(); assertNoReconnect(beforeRename, renamed); expect(renamed.metadataWrites).toBe(1); expect(renamed.nativeCounts["connection.rename"]).toBe(1);',
+    'const renamed = await readAudit(); assertNoReconnect(beforeRename, renamed, 1); expect(renamed.metadataWrites).toBe(1); expect(renamed.nativeCounts["connection.rename"]).toBe(1);',
     'expect(renamed.list[0].label).toBe("Saved through rename"); expect(renamed.selectedLabel).toBe("Primary synthetic connection"); expect(renamed.connections[1]).toEqual(initial.connections[1]);',
     'await app.press("id:connection-edit-connection-editor-primary"); await app.waitFor("id:connection-editor-url");',
+    'const address = app.layout("id:connection-editor-url"); expect(address.width).toBe(header.width - 30);',
+    'await app.setViewport(350, 240);',
+    'const headerTop = app.layout("id:connection-editor-actions").y;',
+    'await app.scroll("id:connection-editor-scroll", 100);',
+    'expect(app.layout("id:connection-editor-actions").y).toBeLessThan(headerTop);',
+    'await app.scroll("id:connection-editor-scroll", -100); await app.setViewport(350, 640);',
     'await app.clear("id:connection-editor-label"); await app.type("id:connection-editor-label", "Saved through edit");',
     'const beforeEdit = await readAudit(); await app.press("id:connection-editor-save");',
     'await app.waitFor("id:connection-editor-label", { state: "gone" }); await app.waitFor("text:Saved through edit");',
-    'const edited = await readAudit(); assertNoReconnect(beforeEdit, edited); expect(edited.metadataWrites).toBe(2); expect(edited.nativeCounts["connection.edit"]).toBe(1);',
+    'const edited = await readAudit(); assertNoReconnect(beforeEdit, edited, 1); expect(edited.metadataWrites).toBe(2); expect(edited.nativeCounts["connection.edit"]).toBe(1);',
     'expect(edited.list[0].url).toBe("https://primary.example.invalid"); expect(edited.connections[1]).toEqual(initial.connections[1]);',
   ]);
 }, 100_000);
@@ -317,11 +331,11 @@ engine('public edit cross-origin rejection retains label/URL; explicit reauthori
     'expect(app.value("id:connection-editor-label")).toBe("Unsaved cross-origin"); expect(app.value("id:connection-editor-url")).toBe("https://replacement.example.invalid");',
     'app.onDialog(() => "Discard"); await app.press("id:connection-editor-cancel");',
     'await app.waitFor("id:connection-editor-label", { state: "gone" }); await app.waitFor("id:connection-edit-connection-editor-primary");',
-    'const cancelled = await readAudit(); assertNoReconnect(failed, cancelled); expect(cancelled.metadataWrites).toBe(0); expect(cancelled.connections).toEqual(initial.connections);',
+    'const cancelled = await readAudit(); assertNoReconnect(failed, cancelled, 1); expect(cancelled.metadataWrites).toBe(0); expect(cancelled.connections).toEqual(initial.connections);',
   ]);
 }, 100_000);
 
-engine('public Connect reauthorization with captured secondary id/version and absent runtimeInvalidated pops both pages back to Instances without retiring the selected Chat', () => {
+engine('public password reauthorization with captured secondary id/version pops both pages back to Instances without retiring the selected Chat', () => {
   productionEngine([
     'await app.press("id:connection-edit-connection-editor-secondary"); await app.waitFor("id:connection-editor-url");',
     'expect(app.value("id:connection-editor-label")).toBe("Other synthetic connection"); expect(app.value("id:connection-editor-url")).toBe("https://secondary.example.invalid");',
@@ -329,12 +343,12 @@ engine('public Connect reauthorization with captured secondary id/version and ab
     'await app.clear("id:connection-editor-url"); await app.type("id:connection-editor-url", "https://replacement.example.invalid");',
     'await app.press("id:connection-editor-reauthorize"); await app.waitFor("id:pairing-link"); await app.waitFor("id:server-url");',
     'expect(app.value("id:server-url")).toBe("https://replacement.example.invalid");',
-    'await app.type("id:pairing-link", "synthetic-reauthorize-secondary");',
+    'await app.type("text:Password", "fixture-password-only");',
     'const beforeConnect = await readAudit(); assertNoReconnect(initial, beforeConnect); expect(beforeConnect.reauthorizations).toEqual([]);',
     'await app.press("text:Connect");',
     'await app.waitFor("id:pairing-link", { state: "gone" }); await app.waitFor("id:connection-editor-label", { state: "gone" });',
     'await app.waitFor("id:connection-edit-connection-editor-secondary"); await app.waitFor("text:Reauthorized secondary");',
-    'const connected = await readAudit(); assertRuntimeUnchanged(beforeConnect, connected); expect(connected.nativeCounts["connection.connect"]).toBe((beforeConnect.nativeCounts["connection.connect"] || 0) + 1);',
+    'const connected = await readAudit(); assertRuntimeUnchanged(beforeConnect, connected, 1); expect(connected.nativeCounts["connection.connect"]).toBe((beforeConnect.nativeCounts["connection.connect"] || 0) + 1);',
     'expect(connected.reauthorizations).toEqual([{ id: "connection-editor-secondary", version: "synthetic-version-0", label: "Reauthorized secondary", url: "https://replacement.example.invalid" }]); expect(connected.metadataWrites).toBe(0); expect(connected.expectedFailures).toEqual([]);',
     'expect(connected.connections[0]).toEqual(initial.connections[0]); expect(connected.list[1].id).toBe("connection-editor-secondary"); expect(connected.list[1].label).toBe("Reauthorized secondary"); expect(connected.selectedLabel).toBe("Primary synthetic connection");',
     // Reopen through the production Instances row: a fresh editor must read the
@@ -344,6 +358,6 @@ engine('public Connect reauthorization with captured secondary id/version and ab
     'await app.clear("id:connection-editor-label"); await app.type("id:connection-editor-label", "After reauthorization metadata");',
     'const beforeFreshSave = await readAudit(); await app.press("id:connection-editor-save");',
     'await app.waitFor("id:connection-editor-label", { state: "gone" }); await app.waitFor("text:After reauthorization metadata");',
-    'const freshSaved = await readAudit(); assertNoReconnect(beforeFreshSave, freshSaved); expect(freshSaved.nativeCounts["connection.editor"]).toBe(2); expect(freshSaved.metadataWrites).toBe(1); expect(freshSaved.reauthorizations).toHaveLength(1); expect(freshSaved.expectedFailures).toEqual([]);',
+    'const freshSaved = await readAudit(); assertNoReconnect(beforeFreshSave, freshSaved, 1); expect(freshSaved.nativeCounts["connection.editor"]).toBe(2); expect(freshSaved.metadataWrites).toBe(1); expect(freshSaved.reauthorizations).toHaveLength(1); expect(freshSaved.expectedFailures).toEqual([]);',
   ]);
 }, 100_000);

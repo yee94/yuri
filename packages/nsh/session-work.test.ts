@@ -1,0 +1,58 @@
+import { expect, test, vi } from 'vitest';
+import { createSessionWork, emptySessionWork } from './session-work';
+
+const flush = async () => { for (let count = 0; count < 24; count++) await Promise.resolve(); };
+
+test('a live child keeps all ancestors visibly running after the parent ends, without changing their execution status', async () => {
+  let state = emptySessionWork, live = true;
+  const request = vi.fn(async (path: string) => {
+    if (path === '/api/session/active') return { data: { child: { type: 'running' }, parent: { type: 'running' } } };
+    if (path === '/api/session/child') return { id: 'child', title: 'Child', parentID: 'parent', location: { directory: '/project' } };
+    if (path === '/api/session/parent') return { data: { id: 'parent', title: 'Parent', parentID: 'root', directory: '/project' } };
+    return [];
+  });
+  const owner = createSessionWork({ current: () => live, request, publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+  const event = (type: string, sessionID: string) => owner.event({ key: 'global', type, directory: '/project', body: { sessionID } });
+  await owner.refresh(); await flush();
+  expect(state.running).toEqual(new Set(['child', 'parent', 'root']));
+  event('session.execution.succeeded', 'parent'); await flush();
+  expect(state.executing).toEqual(new Set(['child']));
+  expect(state.running).toEqual(new Set(['child', 'parent', 'root']));
+  const published = state, calls = request.mock.calls.length;
+  for (let i = 0; i < 100; i++) event('session.text.delta', 'child');
+  await flush(); expect(state).toBe(published); expect(request).toHaveBeenCalledTimes(calls);
+  event('session.execution.succeeded', 'child'); await flush();
+  expect(state.running.size).toBe(0);
+  live = false; event('session.execution.started', 'parent'); await flush();
+  expect(state.running.size).toBe(0);
+});
+
+test('shell inventory filters user shells and older rounds, preserves failed Locations, and fences a late snapshot after exit', async () => {
+  let state = emptySessionWork, fail = false;
+  let resolveShells: ((value: unknown) => void) | undefined;
+  const shell = (id: string, started: number, background?: boolean) => ({ id, status: 'running', command: 'fixture command', time: { started }, metadata: { sessionID: 'parent', background } });
+  const request = vi.fn(async (path: string) => {
+    if (path === '/api/session/active') return { data: {} };
+    if (path === '/api/debug/location') return [{ directory: '/project' }];
+    if (path.startsWith('/api/session/parent/message')) return { data: [{ type: 'user', time: { created: 100 } }] };
+    if (fail) throw new Error('Location unavailable');
+    return new Promise(resolve => { resolveShells = resolve; });
+  });
+  const owner = createSessionWork({ current: () => true, request, publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'parent', title: 'Parent', directory: '/project' }]);
+  const first = owner.refresh(); await flush();
+  resolveShells!({ data: [shell('current', 200), shell('old', 50), shell('user', 200, true)] });
+  await first; await flush();
+  expect(state.shells.map(row => row.id)).toEqual(['current']);
+  expect(state.running.has('parent')).toBe(true);
+  fail = true; await owner.refresh(); await flush();
+  expect(state.shells.map(row => row.id)).toEqual(['current']);
+  fail = false;
+  const pending = owner.refresh(); await flush();
+  owner.event({ key: 'global', type: 'shell.exited', directory: '/project', body: { id: 'current' } });
+  resolveShells!({ data: [shell('current', 200)] });
+  await pending; await flush();
+  expect(state.shells).toEqual([]);
+  expect(state.running.size).toBe(0);
+});

@@ -37,12 +37,12 @@ export const settingsPreferenceFields: readonly SettingsPreferenceField[] = [
   field('chat', 'sessionGoalEnabled', 'session-goal', 'settings.yuri.visual.field.sessionGoal', 'boolean', 'appearance', { initial: true }),
   field('chat', 'sessionTitleRefreshEnabled', 'session-title-refresh', 'settings.yuri.visual.field.sessionTitleRefresh', 'boolean', 'host-runtime', { initial: true }),
    field('chat', 'allowPromptingSubagentSessions', 'subagent-read-only-banner', 'settings.yuri.visual.field.allowPromptingSubagentSessions', 'boolean', 'device-chat', { local: true, initial: false }),
-  field('chat', 'questionAutoDelegateEnabled', 'question-auto-delegate', 'settings.chat.questionDelegate.label', 'boolean', 'host-runtime', { initial: true }),
-  field('chat', 'showReasoningTraces', 'reasoning-traces', 'settings.yuri.visual.field.showReasoningTraces', 'boolean', 'appearance', { initial: true }),
+  field('chat', 'questionAutoDelegateEnabled', 'question-auto-delegate', 'settings.chat.questionDelegate.label', 'boolean', 'host-runtime', { initial: true, description: 'settings.chat.questionDelegate.description' }),
+  field('chat', 'showReasoningTraces', 'reasoning-traces', 'settings.yuri.visual.field.showReasoningTraces', 'boolean', 'appearance', { initial: true, description: 'settings.yuri.visual.field.showReasoningTracesHint' }),
   field('chat', 'collapsibleThinkingBlocks', 'collapsible-thinking', 'settings.yuri.visual.field.collapsibleThinkingBlocks', 'boolean', 'appearance', { initial: true }),
   field('chat', 'collapsibleUserMessages', 'collapsible-user-messages', 'settings.yuri.visual.field.collapsibleUserMessages', 'boolean', 'device-chat', { initial: true, local: true }),
   field('chat', 'showAssistantTps', 'assistant-tps', 'settings.yuri.visual.field.showAssistantTps', 'boolean', 'appearance', { initial: true }),
-  field('chat', 'followUpBehavior', 'follow-up-behavior', 'settings.yuri.visual.field.followUpBehavior', 'text', 'appearance', { options: choices('followUpBehavior', ['steer', 'queue']), initial: 'queue' }),
+  field('chat', 'followUpBehavior', 'follow-up-behavior', 'settings.yuri.visual.field.followUpBehavior', 'text', 'appearance', { options: choices('followUpBehavior', ['steer', 'queue']), initial: 'queue', description: 'settings.yuri.visual.field.followUpBehaviorDescription' }),
    field('chat', 'persistChatDraft', 'persist-drafts', 'settings.yuri.visual.field.persistDraftMessages', 'boolean', 'device-chat', { local: true, initial: true }),
 ];
 export function settingsPreferencePatch(changes: Row): Row {

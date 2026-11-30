@@ -3,7 +3,7 @@ import type {
   DesktopSshPortForward,
 } from '@/lib/desktopSsh';
 import type { IconName } from "@/components/icon/icons";
-import { normalizeLocationStateKey } from '@/lib/remote-projects/location';
+import { normalizeLocationStateKey } from './remote-projects/location';
 
 export type ProjectActionIconKey =
   | 'play'

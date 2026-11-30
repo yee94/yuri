@@ -45,7 +45,7 @@ function Fixture() {
         list: app.connections(),
       }))).catch(failure => error.set(failure instanceof Error ? failure.message : 'Synthetic audit failure'));
     }}><Text class="text-foreground">Inspect synthetic connection boundary</Text></Button>
-    <Text testID="connection-editor-production-stats" class="text-xs text-muted-foreground">{audit()}</Text>
+    <Text testID="connection-editor-production-stats" class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{audit()}</Text>
     <Text testID="connection-editor-production-fixture-error" class="text-destructive">{error()}</Text>
   </View>;
 }

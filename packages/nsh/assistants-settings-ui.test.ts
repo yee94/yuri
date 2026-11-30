@@ -7,10 +7,17 @@ import { dict as english } from '../ui/src/lib/i18n/messages/en';
 const directory = path.dirname(fileURLToPath(import.meta.url));
 test('native Bot settings collection routes to configuration, transfers channel fields and confirms destructive wipe', () => {
   const steps = [
+    'await app.setViewport(350, 750);',
     'await app.waitFor("text:HTTP 503: fixture_catalog_offline");',
+    'expect(app.enabled("id:assistant-settings-create")).toBe(false);',
     `await app.waitFor(${JSON.stringify('text:' + english['assistants.actions.retry'])});`,
     'await app.press("id:assistant-settings-retry");',
     'await app.waitFor("id:assistant-settings-edit-bot/a");',
+    'const group = app.layout("id:assistant-settings-group"), first = app.layout("id:assistant-settings-edit-bot/a"), second = app.layout("id:assistant-settings-edit-bot/b");',
+    'expect([group.x, group.width, first.x, first.width, second.x, second.width]).toEqual([18, 314, 19, 312, 19, 312]);',
+    'expect(second.y - first.y - first.height).toBe(1);',
+    'expect(app.layout("id:assistant-settings-create").y < first.y).toBe(true);',
+    'expect(app.accessibility("id:assistant-settings-edit-bot/b").label).toContain("Another bot with a long display name");',
     'await app.press("id:assistant-settings-edit-bot/a");',
     'await app.waitFor("text:Message channels");',
     'expect(app.shows("id:opened-contact")).toBe(false);',

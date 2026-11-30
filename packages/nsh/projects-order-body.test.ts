@@ -32,6 +32,7 @@ function mount(scope: string) {
     View: 'View', Text: 'Text', Button: 'Button', Input: 'Input', Sheet: 'Sheet', Overlay: 'Overlay', Icon: 'Icon', ProjectsSessionIndicator: 'Indicator',
     PanResponder: { create: (handlers: unknown) => ({ panHandlers: handlers }) },
     t: (key: string) => key, quiet: '', action: '', field: '', relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}),
+    sessionWork: () => ({ running: new Set() }),
     AlertDialog: { show: vi.fn(async () => ({ action: 'cancel' })) },
     nativeDensity: () => nativeLayoutDensity(),
     setTimeout, clearTimeout, Promise,

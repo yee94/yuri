@@ -6,7 +6,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { activeFrom, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, text, unwrap, type ChatTarget, type Project, type Session } from './model';
 import { query, sessionPath } from './runtime';
-import { app, captureHostRequest, createSession, epoch, refresh as rootRefresh, run as runRoot } from './state';
+import { app, captureHostRequest, createSession, epoch, refresh as rootRefresh, run as runRoot, sessionWork } from './state';
 import { createPageOperations } from './page-operations';
 import { createProjectsDeletes } from './projects-delete';
 import { projectsAttention, projectsInProgress } from './projects-attention';
@@ -161,7 +161,11 @@ function merge(previous: ProjectSession[], next: ProjectSession[]) {
 /** Page-owned authority: neither the twenty-row index nor failed reads mean a complete directory. */
 export function createProjectsController(active: () => boolean = () => true, trackTasks = false) {
   const operations = createPageOperations(active);
-  const buckets = signal<Record<string, Bucket>>({}), pins = signal<string[]>([]), running = signal<string[]>([]);
+  const buckets = signal<Record<string, Bucket>>({}), pins = signal<string[]>([]), legacyRunning = signal<string[]>([]);
+  const running = computed(() => {
+    const work = sessionWork();
+    return work.authoritative ? [...work.executing] : legacyRunning();
+  });
   const indexReady = signal(false);
   const taskSettleSupported = signal(false);
   const taskSettlements = signal<ReadonlyMap<string, { settled: boolean; acknowledged: boolean }>>(new Map());
@@ -538,7 +542,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
         if (!taskSettleSupported() || !indexed()?.has(row.id)) return;
       }
       const blocking = readProjectsBlocking(attention().blockingByDirectory, row.directory, row.id);
-      if (desired && (running().includes(row.id) || blocking.hasPendingQuestion || blocking.hasPendingPermission)) return;
+      if (desired && (running().includes(row.id) || sessionWork().running.has(row.id) || blocking.hasPendingQuestion || blocking.hasPendingPermission)) return;
       remember(false);
       await operation.request(`/api/yuri/session-index/session/${encodeURIComponent(row.id)}/settle`, desired ? 'POST' : 'DELETE');
       if (!operation.current()) return;
@@ -561,9 +565,10 @@ export function createProjectsController(active: () => boolean = () => true, tra
     const activityAtStart = activityRevision;
     const flight = (async () => {
       const results = await Promise.allSettled([snapshot(), loadOrder(), (async () => {
+        if (sessionWork().authoritative) return;
         const value = unwrap(await request('/api/session/active'));
         if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some(item => record(item).type !== 'running')) throw new Error('Invalid active snapshot');
-        if (valid() && activityAtStart === activityRevision) running.set(Object.keys(value));
+        if (valid() && activityAtStart === activityRevision) legacyRunning.set(Object.keys(value));
       })()]);
       for (const result of results) if (valid() && result.status === 'rejected') fail(result.reason);
     })();
@@ -859,7 +864,11 @@ export function createProjectsController(active: () => boolean = () => true, tra
     if (!current() || lifecycle() !== 'active') return;
     const event = runtimeEventFrom(payload); if (!event) return;
     const busy = eventBusy(event), id = eventSessionID(event);
-    if (id && busy !== undefined) { activityRevision++; if (busy !== running().includes(id)) running.set(busy ? [...running(), id] : running().filter(item => item !== id)); }
+    if (id && busy !== undefined && !sessionWork().authoritative) {
+      activityRevision++;
+      const previous = legacyRunning();
+      if (busy !== previous.includes(id)) legacyRunning.set(busy ? [...previous, id] : previous.filter(item => item !== id));
+    }
     if (event.key === 'global' && ['yuri:message-queue-changed', 'reconnected'].includes(event.type) && !treeOrderTimer) {
       treeOrderTimer = setTimeout(() => {
         treeOrderTimer = undefined;
@@ -1026,7 +1035,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
   let mounted = true;
   const swiping = signal(false);
   const unread = () => (props.controller.attention().unseenBySession[props.row.id] ?? 0) > 0;
-  const indicator = computed(() => resolveMobileSessionIndicator({ ...readProjectsBlocking(props.controller.attention().blockingByDirectory, props.row.directory, props.row.id), running: props.controller.running().includes(props.row.id), unread: unread() }));
+  const indicator = computed(() => resolveMobileSessionIndicator({ ...readProjectsBlocking(props.controller.attention().blockingByDirectory, props.row.directory, props.row.id), running: props.controller.running().includes(props.row.id) || sessionWork().running.has(props.row.id), unread: unread() }));
   const pinned = () => props.controller.pins().includes(props.row.id);
   const pinLabel = () => t(pinned() ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin');
   const width = signal(0);
@@ -1115,7 +1124,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
     const operation = props.controller.captureWorktreeOperation();
     const current = () => mounted && operation.current() && props.row.id === id && props.row.directory === directory;
     const executing = () => props.controller.running().includes(id);
-    const running = executing;
+    const running = () => executing() || sessionWork().running.has(id);
     const pending = () => props.controller.pending().includes(id);
     const rename = () => { title.set(props.row.title); renaming.set(current); };
     const stop = () => { if (executing()) void props.controller.mutate(props.row, 'stop'); };
@@ -1231,7 +1240,10 @@ const paginationStyle = (divider: boolean) => ({
 function DirectoryRows(props: { directory: string; controller: Controller; scroll: ProjectsScroll; onOpenChat: ProjectsNavigation['onOpenChat']; home?: boolean; embedded?: boolean }) {
   const count = () => props.controller.visibleCount(props.directory);
   const rows = () => props.controller.byDirectory().get(props.directory) ?? [];
-  const visible = () => rows().filter((row, index) => index < count() || props.controller.running().includes(row.id) || props.controller.attention().currentSessionID === row.id);
+  const visible = () => {
+    const running = new Set([...props.controller.running(), ...sessionWork().running]), currentID = props.controller.attention().currentSessionID;
+    return rows().filter((row, index) => index < count() || running.has(row.id) || currentID === row.id);
+  };
   return <View class={props.home ? 'gap-0' : 'gap-1'} style={props.home ? !props.embedded ? homeGroupStyle() : undefined : nativeDensity().forms.rowGap}>
     <Each of={[props.directory]}>{scope => <ProjectsSessionGroup controller={props.controller} scope={scope()} rows={visible} scroll={props.scroll} onOpen={props.onOpenChat} home={props.home} />}</Each>
     <If when={count() > 3 && rows().length > 3}><Button testID={`projects-fewer-${props.directory}`} class={props.home ? 'flex-row items-center' : quiet} style={props.home ? paginationStyle(rows().length > 0) : nativeDensity().forms.quiet} onPress={() => props.controller.showFewer(props.directory)}><Text class={props.home ? 'flex-1 font-medium text-muted-foreground' : 'text-sm text-muted-foreground'} style={props.home ? { numberOfLines: 1, fontSize: 12, lineHeight: 16 } : undefined}>{t('sessions.sidebar.group.showFewer')}</Text><If when={!!props.home}><Icon name="arrow-up-s" size={16} /></If></Button></If>
@@ -1259,7 +1271,7 @@ function ProjectHomeRows(props: { project: Project; controller: Controller; scro
   const scope = () => normalizePath(props.project.path) || props.project.id;
   const rows = computed(() => orderedProjectSessions(controller.projectOwnership().sessionsByProject.get(props.project.id) ?? [], scope(), controller.order(), controller.pins()));
   const visible = computed(() => {
-    const running = new Set(controller.running()), currentID = controller.attention().currentSessionID;
+    const running = new Set([...controller.running(), ...sessionWork().running]), currentID = controller.attention().currentSessionID;
     return rows().filter((row, index) => index < limit() || running.has(row.id) || currentID === row.id);
   });
   const branch = (row: ProjectSession) => normalizePath(row.directory) !== scope() ? controller.branchLabel(row) : null;
@@ -1442,7 +1454,7 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
     if (!props.active) return displayRows;
     const filter = props.filter, sessions = controller.sessions(), buckets = controller.buckets(), indexReady = controller.indexReady();
     const { blockingByDirectory, unseenBySession } = controller.attention();
-    const pinned = new Set(controller.pins()), running = new Set(controller.running());
+    const pinned = new Set(controller.pins()), running = new Set([...controller.running(), ...sessionWork().running]);
     const active: ProjectSession[] = [], pinnedRows: ProjectSession[] = [], settled: ProjectSession[] = [];
     const attention = new Set<string>();
     for (const row of sessions) {
@@ -1510,7 +1522,7 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
       multiPath: !!project && getWorkspacePaths(project).length > 1,
     }];
   })));
-  const live = computed(() => new Set(controller.running()));
+  const live = computed(() => new Set([...controller.running(), ...sessionWork().running]));
   let runStarts = new Map<string, number>();
   const startedAt = computed(() => {
     if (!props.active) return runStarts;
@@ -1580,7 +1592,7 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
     const actions = taskActions(row), pin = actions.find(item => item.id === 'pin'), read = actions.find(item => item.id === 'read');
     const archive = actions.find(item => item.id === 'settle' || item.id === 'restore');
     const run = (id: TaskRailAction['id']) => () => { const next = targetRow(target); if (next) runTaskAction(next, id); };
-    const pending = controller.pending().includes(row.id), archived = isArchived(), running = live().has(row.id);
+    const pending = controller.pending().includes(row.id), archived = isArchived(), running = controller.running().includes(row.id);
     const archiveItem: MobileMenuItem[] = archive ? [{ id: archive.id, icon: archive.icon, disabled: archive.disabled, onClick: run(archive.id), labelKey: archive.label }] : [];
     return buildSessionMenuItems({
       // The Web V2 public-session gate is off. Native message-text sharing is a different operation.
@@ -1694,7 +1706,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   cleanup(() => { if (debounce) clearTimeout(debounce); });
   function closeSearch() { if (debounce) clearTimeout(debounce); debounce = undefined; controller.cancelSearch(); searching.set(false); }
   const pinnedRows = computed(() => orderedProjectSessions(controller.sessions().filter(row => controller.pins().includes(row.id)), '__pinned__', controller.order(), controller.pins()));
-  const inProgressRows = computed(() => projectsInProgress(controller.sessions(), controller.pins(), controller.running(), controller.attention().unseenBySession));
+  const inProgressRows = computed(() => projectsInProgress(controller.sessions(), controller.pins(), [...controller.running(), ...sessionWork().running], controller.attention().unseenBySession));
   const special = computed(() => [...pinnedRows(), ...inProgressRows()]);
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
   const toggle = (project: Project) => collapsed.set(collapsed().includes(project.id) ? collapsed().filter(id => id !== project.id) : [...collapsed(), project.id]);

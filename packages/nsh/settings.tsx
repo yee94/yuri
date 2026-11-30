@@ -1,7 +1,7 @@
-import { Scroll, signal, Text, View } from 'nsh';
+import { cleanup, colorScheme, computed, effect, keymap, lifecycle, Scroll, signal, Text, token, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
 import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
 import { OUTER_HEADER_EXPANDED } from './outer-header-core';
-import { nativeDensity } from './appearance';
+import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { Button, Input, NavPage } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -14,11 +14,11 @@ import { SettingsMagicPrompts } from './settings-magic-prompts';
 import { SettingsProjectsPage } from './settings-projects';
 import { SettingsPreferences } from './settings-preferences';
 import { SettingsAbout } from './settings-about';
-import { searchSettingsFields } from './settings-search-core';
+import { groupSettingsSearchResults, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
 import type { RetentionController } from './settings-retention-controller';
-import type { SettingsHostOperation } from './settings-controls';
+import { SettingsGroup, SettingsRow, type SettingsHostOperation } from './settings-controls';
 
 export type SettingsPageID = 'instances' | 'appearance' | 'chat' | 'notifications' | 'sessions' | 'archived-sessions' | 'summary-ai' | 'projects' | 'git' | 'providers' | 'agents' | 'assistants' | 'behavior' | 'commands' | 'mcp' | 'plugins' | 'magic-prompts' | 'skills.installed' | 'usage' | 'voice' | 'about';
 export type SettingsRoute = { page: SettingsPageID; entity?: string; create?: boolean; target?: string; directory?: string; collectionDraft?: SettingsCollectionDraft };
@@ -48,7 +48,7 @@ export const SETTINGS_ENTRIES: readonly Entry[] = [
   { page: 'assistants', title: 'mobile.tabs.assistant', group: 'opencode', icon: 'robot-2' },
   { page: 'behavior', title: 'settings.behavior.page.title', group: 'opencode', icon: 'brain' },
   { page: 'commands', title: 'settings.page.commands.title', group: 'opencode', icon: 'slash-commands-2' },
-  { page: 'mcp', title: 'settings.page.mcp.title', group: 'opencode', icon: 'plug' },
+  { page: 'mcp', title: 'settings.page.mcp.title', group: 'opencode', icon: 'mcp' },
   { page: 'plugins', title: 'settings.page.plugins.title', group: 'opencode', icon: 'code-box' },
   { page: 'magic-prompts', title: 'settings.page.magicPrompts.title', group: 'content', icon: 'ai-generate-2' },
   { page: 'skills.installed', title: 'settings.page.skills.title', group: 'content', icon: 'book-open' },
@@ -57,34 +57,159 @@ export const SETTINGS_ENTRIES: readonly Entry[] = [
   { page: 'about', title: 'settings.page.about.title', group: 'system', icon: 'information' },
 ];
 
+const settingsGroups = (['connection', 'personalization', 'workspace', 'opencode', 'content', 'system'] as const).map(group => ({
+  group,
+  entries: SETTINGS_ENTRIES.filter(entry => entry.group === group),
+}));
+const settingsTitles = new Map(SETTINGS_ENTRIES.map(entry => [entry.page, entry.title]));
+settingsTitles.set('instances', 'mobile.settings.switchInstance');
+settingsTitles.set('assistants', 'settings.page.assistants.title');
+const pageTitle = (page: SettingsPageID) => t(settingsTitles.get(page) ?? 'settings.view.home.title');
+
+// Match the outside shadows of the mobile Web filled search field.
+const settingsSearchShadows = {
+  light: '0 0 2px rgb(0 0 0 / 0.05), 0 0 12px rgb(0 0 0 / 0.06), 0 8px 20px -6px rgb(0 0 0 / 0.12)',
+  dark: '0 0 2px rgb(0 0 0 / 0.3), 0 0 12px rgb(0 0 0 / 0.28), 0 8px 20px -6px rgb(0 0 0 / 0.4)',
+};
+
+function SettingsNavigationRow(props: {
+  title: string;
+  description?: string;
+  icon?: Entry['icon'];
+  selected?: boolean;
+  separated: boolean;
+  testID?: string;
+  rowRef?: (node: ViewRef) => void;
+  onPress: () => void;
+}) {
+  const rowStyle = () => {
+    const { row, rowColumns, dividerWidth } = nativeDensity().settings;
+    return {
+      ...row,
+      ...rowColumns,
+      minHeight: row.minHeight - (props.separated ? dividerWidth : 0),
+      ...(props.icon ? {} : { paddingVertical: 10 }),
+    };
+  };
+  return <SettingsRow layout="flush" separated={props.separated}>
+    <Button testID={props.testID} ref={props.rowRef} class="flex-row items-center active:bg-accent selected:bg-accent"
+      style={rowStyle()} selected={props.selected}
+      hoverStyle={{ backgroundColor: nativeAppearance.current()?.webTheme?.[colorScheme()].colors.interactive.hover ?? token('accent') }}
+      focusVisibleStyle={{ outlineColor: token('ring'), outlineWidth: 2 }}
+      accessibilityLabel={props.title} accessibilityHint={props.description} onPress={props.onPress}>
+      <If when={props.icon}>{icon => <Icon name={icon()} size={16} />}</If>
+      <View class="flex-1 min-w-0">
+        <Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22, numberOfLines: 1 }}>{props.title}</Text>
+        <If when={props.description}>{description => <Text class="text-muted-foreground opacity-70" style={{ ...nativeChatTextStyle('micro'), fontSize: 12, lineHeight: 16, numberOfLines: 2 }}>{description()}</Text>}</If>
+      </View>
+      <View class="opacity-60"><Icon name="arrow-right-s" size={16} color={token('muted-foreground')} /></View>
+    </Button>
+  </SettingsRow>;
+}
+
 /** Embeddable root content. The owner supplies the NavStack and connection flow. */
 export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; bottomInset?: number; active?: boolean }) {
   const search = signal('');
-  const groups = ['connection', 'personalization', 'workspace', 'opencode', 'content', 'system'] as const;
-  const visible = () => SETTINGS_ENTRIES.filter(entry => t(entry.title).toLocaleLowerCase().includes(search().trim().toLocaleLowerCase()));
-  const matches = () => searchSettingsFields(search(), t);
+  const focused = signal(false), composing = signal(false), selected = signal(0);
+  const hasQuery = computed(() => search().trim().length > 0);
+  const groups = computed(() => groupSettingsSearchResults(searchSettingsFields(search(), t, pageTitle)));
+  const results = computed(() => groups().flatMap(group => group.rows));
+  const selectedResult = () => results()[selected()] ?? results()[0];
+  const active = () => props.active !== false && lifecycle() === 'active';
+  const resultViews = new Map<string, ViewRef>();
+  let input: InputRef | undefined;
+  let scroll: ScrollRef | undefined;
   const headerCollapse = createOuterHeaderCollapse();
+  const showTitle = () => props.showTitle !== false;
+
+  function updateSearch(value: string) {
+    if (value === search()) return;
+    search.set(value);
+    selected.set(0);
+    scroll?.scrollTo({ y: 0, animated: false });
+  }
+  function clearSearch() {
+    if (active() && !composing()) updateSearch('');
+  }
+  function openResult(item: SettingsSearchItem) {
+    if (!active()) return;
+    focused.set(false);
+    input?.blur();
+    props.onOpen({ page: item.page, target: item.id });
+  }
+  function submitSearch() {
+    const item = selectedResult();
+    if (focused() && !composing() && item) openResult(item);
+  }
+  function moveSelection(delta: -1 | 1) {
+    const rows = results();
+    if (!active() || !focused() || composing() || !rows.length) return;
+    const currentIndex = selected() < rows.length ? selected() : 0;
+    const index = (currentIndex + delta + rows.length) % rows.length;
+    selected.set(index);
+    resultViews.get(rows[index].id)?.reveal({ vertical: 'nearest', animated: false });
+  }
+  effect(() => {
+    if (!active() || !focused() || composing() || !hasQuery()) return;
+    const dismiss = keymap.bind({ escape: clearSearch }, { when: 'always' });
+    cleanup(dismiss);
+    if (!results().length) return;
+    const move = keymap.bind({ up: () => moveSelection(-1), down: () => moveSelection(1) }, { when: 'always', repeat: true });
+    const submit = keymap.bind({ enter: submitSearch }, { when: 'always' });
+    cleanup(move);
+    cleanup(submit);
+  });
+
   return <View class="flex-1 bg-background">
-    <If when={props.showTitle !== false}><OuterHeader title={t('settings.view.home.title')} collapse={headerCollapse} /></If>
-    <Scroll scrollsToTop={props.active !== false} class="flex-1" style={props.showTitle !== false ? outerHeaderOverlap : undefined} onScroll={headerCollapse.onScroll} contentClass="p-5 gap-6 pb-10" contentStyle={{ ...nativeDensity().pages.settingsHome, paddingTop: nativeDensity().pages.settingsHome.paddingTop + (props.showTitle !== false ? OUTER_HEADER_EXPANDED : 0), paddingBottom: (props.bottomInset ?? 0) + 40 }}>
-    <Input testID="settings-search" class="min-h-12 px-3 rounded-xl bg-card text-foreground" value={search()} onChange={e => search.set(e.value)} placeholder={t('settings.view.search.placeholder')} />
-    <If when={!visible().length && !matches().length}><Text class="text-muted-foreground">{t('settings.view.search.noResults')}</Text></If>
-    <If when={matches().length > 0}><View class="bg-card rounded-2xl px-3"><Each of={matches()}>{item => <Button testID={`settings-search-${item().id}`} class="min-h-12 py-3 gap-1 active:bg-accent" onPress={() => props.onOpen({ page: item().page, target: item().id })}>
-      <Text class="text-sm text-foreground">{t(item().title)}</Text><Text class="text-xs text-muted-foreground">{t(SETTINGS_ENTRIES.find(entry => entry.page === item().page)!.title)}</Text>
-    </Button>}</Each></View></If>
-    <Each of={groups.filter(group => visible().some(entry => entry.group === group))}>{group => <View class="gap-2">
-      <Text class="text-xs text-muted-foreground px-1">{t(`settings.view.navigation.groups.${group()}`)}</Text>
-      <View class="bg-card rounded-2xl px-3">
-        <Each of={visible().filter(entry => entry.group === group())}>{entry =>
-          <Button class="min-h-12 py-3 flex-row items-center gap-3 active:bg-accent" onPress={() => {
-            if (entry().page === 'assistants' && props.onAssistants) props.onAssistants();
-            else props.onOpen({ page: entry().page });
-          }}>
-            <Icon name={entry().icon} /><Text class="flex-1 text-base text-foreground">{t(entry().title)}</Text><Icon name="arrow-right-s" size={16} />
-          </Button>
-        }</Each>
+    <If when={showTitle()}><OuterHeader title={t('mobile.settings.placeholder.title')} collapse={headerCollapse} paddingHorizontal={22} titleSize={32} /></If>
+    <Scroll testID="settings-home-scroll" ref={node => { scroll = node; }} scrollsToTop={props.active !== false} class="flex-1"
+      style={showTitle() ? outerHeaderOverlap : undefined} onScroll={headerCollapse.onScroll}
+      keyboardShouldPersistTaps="handled" keyboardDismissMode="none"
+      contentStyle={{
+        ...nativeDensity().pages.settingsHome,
+        paddingTop: nativeDensity().pages.settingsHome.paddingTop + (showTitle() ? OUTER_HEADER_EXPANDED : 0),
+        paddingBottom: (props.bottomInset ?? 0) + 40,
+      }}>
+      <View testID="settings-search-field" class="flex-row items-center"
+        style={{ height: 44, borderRadius: 20, paddingHorizontal: 8, gap: 6, boxShadow: settingsSearchShadows[colorScheme()], ...(focused() ? { outlineColor: token('ring'), outlineWidth: 2 } : {}) }}>
+        <View accessible={false} class="absolute inset-0 bg-card opacity-70" style={{ borderRadius: 20, pointerEvents: 'none' }} />
+        <Icon name="search" size={16} color={token('muted-foreground')} />
+        <Input ref={node => { input = node; }} testID="settings-search" class="flex-1 min-w-0 bg-transparent text-foreground"
+          style={{ ...nativeChatTextStyle('uiLabel'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, placeholderColor: token('muted-foreground') }}
+          value={search()} onChange={event => updateSearch(event.value)}
+          onFocus={() => focused.set(true)} onBlur={() => { focused.set(false); composing.set(false); }}
+          onCompositionChange={event => composing.set(event.composing)}
+          returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch}
+          autoCapitalize="none" autoCorrect={false} placeholder={t('settings.view.search.placeholder')} accessibilityLabel={t('settings.view.search.aria')} />
+        <If when={hasQuery()}><Button testID="settings-search-clear" class="items-center justify-center rounded hover:bg-accent active:bg-accent"
+          style={{ width: 28, height: 28 }} hitSlop={8} accessibilityLabel={t('settings.view.search.clear')} onPress={clearSearch}>
+          <Icon name="close" size={14} color={token('muted-foreground')} />
+        </Button></If>
       </View>
-    </View>}</Each>
+      <If when={hasQuery()} else={() => <Each of={settingsGroups} key={group => group.group}>{group =>
+        <SettingsGroup label={t(`settings.view.navigation.groups.${group().group}`)}>
+          <Each of={group().entries} key={entry => entry.page}>{(entry, index) =>
+            <SettingsNavigationRow testID={`settings-nav-${entry().page}`} title={pageTitle(entry().page)} icon={entry().icon} separated={index() > 0} onPress={() => {
+              if (entry().page === 'assistants' && props.onAssistants) props.onAssistants();
+              else props.onOpen({ page: entry().page });
+            }} />
+          }</Each>
+        </SettingsGroup>
+      }</Each>}>
+        <If when={!groups().length}><Text testID="settings-search-empty" class="px-2 py-6 text-center text-muted-foreground" style={nativeChatTextStyle('uiLabel')}>{t('settings.view.search.noResults')}</Text></If>
+        <Each of={groups()} key={group => group.page}>{group =>
+          <SettingsGroup label={pageTitle(group().page)}>
+            <Each of={group().rows} key={item => item.id}>{(item, index) => {
+              const id = item().id;
+              cleanup(() => resultViews.delete(id));
+              const description = () => { const key = item().description; return key ? t(key) : undefined; };
+              return <SettingsNavigationRow testID={`settings-search-${id}`} title={t(item().title)}
+                description={description()} selected={selectedResult()?.id === id}
+                separated={index() > 0} rowRef={node => { resultViews.set(id, node); }} onPress={() => openResult(item())} />;
+            }}</Each>
+          </SettingsGroup>
+        }</Each>
+      </If>
     </Scroll>
   </View>;
 }

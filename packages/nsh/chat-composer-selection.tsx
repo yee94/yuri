@@ -2,9 +2,10 @@ import { cleanup, computed, effect, host, safeArea, signal, Text, View } from 'n
 import { Button } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
-import { formatEffortLabel, getAgentDisplayName, getCycledPrimaryAgentName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
+import { getAgentDisplayName, getCycledPrimaryAgentName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { LONG_PRESS_MOVE_PX, LONG_PRESS_MS } from '../ui/src/lib/touch-gestures/tap';
 import { ChatModels } from './chat-models';
+import { compactVariantLabel } from './chat-models-helpers';
 import { createModelPickerSheet } from './model-picker-presentation';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
 import { t } from './i18n';
@@ -97,6 +98,7 @@ export function NativeComposerSelection(props: {
   const modelID = () => text(model().id);
   const providerID = () => text(model().providerID);
   const displayName = () => getProviderModelDisplayName(providers().find(provider => provider.id === providerID()), modelID());
+  const effortLabel = computed(() => compactVariantLabel(text(model().variant)));
   function open(mode: 'model' | 'agent') {
     if (!current()) return;
     if (props.target.kind === 'assistant') props.onAssistantEdit();
@@ -134,10 +136,10 @@ export function NativeComposerSelection(props: {
       <View testID={labelVisible() ? 'chat-agent-cycle-label' : undefined} accessibilityElementsHidden={!labelVisible()} style={{ maxWidth: labelVisible() ? 160 : 0, opacity: labelVisible() ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}><Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(agent()), numberOfLines: 1 }}>{agentLabel()}</Text></View>
     </Button>
     </View>
-    <Button testID="chat-selection" class="max-w-36 flex-row items-center gap-1 rounded-lg active:bg-accent" style={{ height: 26, minHeight: 26, maxHeight: 26, flexShrink: 1, minWidth: 0 }} hitSlop={6} accessibilityLabel={`${displayName() || t('chat.modelControls.selectModel')}${text(model().variant) ? ` ${formatEffortLabel(text(model().variant))}` : ''}`} onPress={() => open('model')}>
+    <Button testID="chat-selection" class="max-w-36 flex-row items-center gap-1 rounded-lg active:bg-accent" style={{ height: 26, minHeight: 26, maxHeight: 26, flexShrink: 1, minWidth: 0 }} hitSlop={6} accessibilityLabel={`${displayName() || t('chat.modelControls.selectModel')}${effortLabel() ? ` ${effortLabel()}` : ''}`} onPress={() => open('model')}>
       <NativeModelLogo modelID={modelID()} providerID={providerID()} size={16} />
       <Text class="text-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{error() || displayName() || t('sessions.scheduledTasks.editor.model.label')}</Text>
-      <If when={!!model().variant}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{formatEffortLabel(text(model().variant))}</Text></If>
+      <If when={!!effortLabel()}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effortLabel()}</Text></If>
     </Button>
     <Sheet detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: sheet.height() }} backdropClass="bg-background/50">
       <If when={props.open !== null && props.active}>

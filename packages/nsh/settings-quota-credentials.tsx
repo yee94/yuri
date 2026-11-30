@@ -1,11 +1,10 @@
-import { cleanup, effect, lifecycle, Scroll, signal, Text, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, effect, lifecycle, Scroll, signal, Text, untracked, type ViewRef } from 'nsh';
 import { Button, NavPage } from 'nsh/base';
-import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { bindRawRequest } from './runtime';
 import { app, captureHostOperation, epoch } from './state';
-import { SettingsGroup, SettingsInput, settingsAction, settingsOperationLifetime } from './settings-controls';
+import { SettingsActionHeader, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsOperationLifetime, settingsPageContent } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createQuotaCredentials, quotaCredentialFields, quotaCredentialResponse, type QuotaCredentialAction, type QuotaCredentialField, type QuotaCredentialProvider, type QuotaCredentialsDependencies, type QuotaCredentialsState } from './settings-quota-credentials-core';
 
@@ -79,12 +78,13 @@ function statusLabel(state: QuotaCredentialsState) {
 export function SettingsQuotaCredentials(props: SettingsQuotaCredentialsProps & { onManage: () => void; onReveal?: (node: ViewRef) => void }) {
   const { state, refresh } = quotaOwner(props, false);
   return <SettingsTarget id={`providers.${props.providerId}-credentials`} target={props.target} onReveal={props.onReveal}>
-    <SettingsGroup title={t('settings.providers.quota.title')}>
-      <Text testID={`quota-${props.providerId}-status`} class="text-sm text-muted-foreground">{statusLabel(state())}</Text>
-      <Button testID={`quota-${props.providerId}-manage`} class={settingsAction} disabled={!props.active || state().loading || (!state().status && state().error !== 'load')}
-        onPress={() => { if (state().error === 'load') void refresh(); else props.onManage(); }}>
-        <Text class="text-foreground">{t(state().error === 'load' ? 'settings.providers.quota.retry' : 'settings.providers.quota.manage')}</Text>
-      </Button>
+    <SettingsGroup label={t('settings.providers.quota.title')}>
+      <SettingsRow testID={`quota-${props.providerId}-status`} description={statusLabel(state())}>
+        <Button testID={`quota-${props.providerId}-manage`} class={settingsAction} disabled={!props.active || state().loading || (!state().status && state().error !== 'load')}
+          onPress={() => { if (state().error === 'load') void refresh(); else props.onManage(); }}>
+          <Text class="text-foreground">{t(state().error === 'load' ? 'settings.providers.quota.retry' : 'settings.providers.quota.manage')}</Text>
+        </Button>
+      </SettingsRow>
     </SettingsGroup>
   </SettingsTarget>;
 }
@@ -109,34 +109,38 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
     }
   }
   return <NavPage title={`${props.providerName} · ${t('settings.providers.quota.title')}`} headerBackTitle="" class="flex-1 bg-background" popOnBack={false} onBackPress={close}>
-    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
-      <Text class="text-sm text-muted-foreground">{t('settings.providers.quota.description')}</Text>
-      <Text testID="quota-form-status" class="text-sm text-muted-foreground">{statusLabel(state())}</Text>
+    <Scroll class="flex-1" contentStyle={settingsPageContent()}>
+      <SettingsActionHeader actions={<>
+        <Button testID="quota-form-cancel" class={settingsAction} onPress={close}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
+        <If when={state().open}><Button testID="quota-form-save" class={settingsAction} disabled={blocked()} onPress={() => { void perform('save'); }}><Text class="text-foreground">{t(state().busy === 'save' ? 'settings.providers.page.actions.saving' : 'settings.providers.page.openCodeGo.save')}</Text></Button></If>
+      </>} />
+      <SettingsGroup description={t('settings.providers.quota.description')}>
+        <SettingsRow testID="quota-form-status" description={statusLabel(state())} />
+      </SettingsGroup>
       <If when={state().error !== null || state().recovery !== null}><Text testID="quota-form-error" class="text-sm text-destructive">{t(state().error === 'load' ? 'settings.providers.quota.loadFailed' : 'settings.providers.quota.failed')}</Text></If>
       <If when={state().error === 'load' || state().recovery !== null}>
         <Button testID="quota-form-read" class={settingsAction} disabled={state().loading || !!state().busy || !props.active} onPress={() => { void refresh(); }}><Text class="text-foreground">{t('settings.providers.quota.retry')}</Text></Button>
       </If>
       <If when={state().notice === 'validate'}><Text testID="quota-form-validated" class="text-sm text-muted-foreground">{t('settings.providers.quota.validated')}</Text></If>
       <If when={state().open}>
-        <SettingsGroup title={t('settings.providers.quota.title')}>
-          <Each of={quotaCredentialFields[props.providerId]}>{field => <SettingsInput testID={`quota-field-${field()}`} title={t(fieldLabels[field()])}
-            value={state().values[field()] ?? ''} masked={field() !== 'workspaceId'} disabled={blocked()}
-            onChange={value => controller.change(field(), value)} />}</Each>
+        <SettingsGroup description={props.providerId === 'opencode-go' ? t('settings.providers.page.openCodeGo.help') : undefined}>
+          <Each of={quotaCredentialFields[props.providerId]}>{(field, index) => <SettingsRow label={t(fieldLabels[field()])} separated={index() > 0}>
+            <SettingsTextInput testID={`quota-field-${field()}`} accessibilityLabel={t(fieldLabels[field()])}
+              value={state().values[field()] ?? ''} masked={field() !== 'workspaceId'} disabled={blocked()}
+              autoCapitalize="none" autoCorrect={false} onChange={value => controller.change(field(), value)} />
+          </SettingsRow>}</Each>
         </SettingsGroup>
-        <If when={props.providerId === 'opencode-go'}><Text class="text-xs text-muted-foreground">{t('settings.providers.page.openCodeGo.help')}</Text></If>
         <If when={props.providerId === 'cursor'}><Button testID="quota-form-import" class={settingsAction} disabled={blocked()} onPress={() => { void perform('import'); }}><Text class="text-foreground">{t('settings.providers.quota.importCursor')}</Text></Button></If>
         <If when={state().status?.configured === true}>
           <Button testID="quota-form-validate" class={settingsAction} disabled={blocked()} onPress={() => { void perform('validate'); }}><Text class="text-foreground">{t('settings.providers.page.openCodeGo.validate')}</Text></Button>
           <Button testID="quota-form-delete" class={settingsAction} disabled={blocked()} onPress={() => controller.confirmDelete(!state().confirmDelete)}><Text class="text-destructive">{t('settings.providers.page.openCodeGo.delete')}</Text></Button>
         </If>
         <If when={state().confirmDelete && state().status?.configured === true}>
-          <View class="gap-3"><Text class="text-sm text-muted-foreground">{t('settings.providers.quota.deleteHint')}</Text>
+          <SettingsGroup description={t('settings.providers.quota.deleteHint')}><SettingsRow>
             <Button testID="quota-form-delete-confirm" class={settingsAction} disabled={blocked()} onPress={() => { void perform('delete'); }}><Text class="text-destructive">{t('settings.common.actions.delete')}</Text></Button>
-          </View>
+          </SettingsRow></SettingsGroup>
         </If>
-        <Button testID="quota-form-save" class={settingsAction} disabled={blocked()} onPress={() => { void perform('save'); }}><Text class="text-foreground">{t(state().busy === 'save' ? 'settings.providers.page.actions.saving' : 'settings.providers.page.openCodeGo.save')}</Text></Button>
       </If>
-      <Button testID="quota-form-cancel" class={settingsAction} onPress={close}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
     </Scroll>
   </NavPage>;
 }

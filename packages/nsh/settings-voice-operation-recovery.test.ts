@@ -90,17 +90,19 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
   };
   const on = (name: string, callback: (value: unknown) => void) => { const set = listeners.get(name) ?? new Set(); set.add(callback); listeners.set(name, set); return () => { set.delete(callback); }; };
   const lazyKeys = ['when', 'of', 'value', 'disabled', 'active', 'operationToken', 'dirty', 'draftRevision', 'selectedModel', 'voice', 'stt', 'tts'];
+  // Project Setup contributes its header action only after the repository check.
+  if (options.surface === 'projects') lazyKeys.push('actions');
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Node => {
     const observed = { ...props };
     for (const key of lazyKeys) if (typeof observed[key] === 'function') Object.defineProperty(observed, key, { get: observed[key] as () => unknown });
     return { type, props: observed, children };
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native, on }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Progress', 'Radio', 'RadioGroup', 'TextView', 'Sheet', 'NavPage'].map(key => [key, key])),
     './native-select': { NativeSelect: 'Select' },
     './native-switch': { NativeSwitch: 'Switch' },
-    './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100) },
+    './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './native-sheet': { NativeSheet: 'Sheet' },
     './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
@@ -149,9 +151,9 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
   };
   function evaluate<T>(filename: string): T {
     const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' }, transformers: { before: [lazy] } }).outputText;
     const exports = {};
-    vm.runInNewContext(output, { exports, jsx, If: 'If', Each: 'Each', setTimeout, clearTimeout, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected dependency: ' + id); return modules[id]; } });
+    vm.runInNewContext(output, { exports, jsx, If: 'If', Each: 'Each', Fragment: 'Fragment', setTimeout, clearTimeout, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected dependency: ' + id); return modules[id]; } });
     return exports as T;
   }
   const runtime = evaluate<typeof import('./runtime')>('runtime.ts'); modules['./runtime'] = runtime;
@@ -194,7 +196,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
       }
       return nodes((node.children[0] as (item: () => unknown, index: () => number) => unknown)(() => item, () => index));
     });
-    return [node, ...node.children.flatMap(nodes)];
+    return [node, ...nodes(node.props.actions), ...node.children.flatMap(nodes)];
   }
   const one = (testID: string) => { const node = nodes(tree).find(node => node.props.testID === testID); if (!node) throw new Error('Missing production node ' + testID); return node; };
   const manager = () => { const node = nodes(tree).find(node => node.type === 'SettingsVoiceModels'); if (!node) throw new Error('Missing production model manager'); return node; };
@@ -391,7 +393,7 @@ describe('persistent Settings page operation recovery (pure production callbacks
       return { schemaVersion: 1, providers: created ? [{ id: sameIdentity ? providerId : 'different-server-id', name: 'Provider Name', models: {} }] : [] };
     } });
     const change = (title: string, value: string) => {
-      const node = page.nodes().find(node => node.props.title === title);
+      const node = page.nodes().find(node => node.props.accessibilityLabel === title);
       if (!node) throw new Error('Missing Provider field ' + title);
       (node.props.onChange as (value: string) => void)(value);
     };
@@ -402,7 +404,7 @@ describe('persistent Settings page operation recovery (pure production callbacks
     press(page, 'settings.plugins.page.action.save'); await flush();
     expect(page.calls.filter(call => call.input.method === 'POST')).toHaveLength(1);
     expect(page.calls.at(-1)?.input.method).toBe('GET');
-    expect(page.nodes().find(node => node.props.title === 'settings.voice.page.field.apiKey')?.props.value).toBe(sameIdentity ? '' : 'synthetic-key');
+    expect(page.nodes().find(node => node.props.accessibilityLabel === 'settings.voice.page.field.apiKey')?.props.value).toBe(sameIdentity ? '' : 'synthetic-key');
     page.dispose();
   });
   it('collection editor retains a long dirty template and same Scroll, then saves on the confirmed replacement scope', async () => {
@@ -480,8 +482,10 @@ describe('persistent Settings page operation recovery (pure production callbacks
       expect(first.props.value).toBe(value); expect(page.one('settings-project-label').props.value).toBe('Unsaved label');
       expect(page.calls.filter(call => call.input.method !== 'GET')).toEqual([]);
       (page.one('project-setup-save').props.onPress as () => void)(); await flush();
-      expect(page.calls.filter(call => call.input.method === 'POST')).toHaveLength(1);
+      const writes = page.calls.filter(call => call.input.method !== 'GET').map(call => call.input);
+      expect(writes).toEqual([expect.objectContaining({ method: 'POST', path: expect.stringMatching(/^\/api\/fs\/write\?/) })]);
       expect(config['setup-worktree']).toEqual([value, 'second']);
+      expect(page.one('settings-project-label').props.value).toBe('Unsaved label');
       expect(page.one('project-setup-command-0')).toBe(first);
       page.dispose();
     } finally { vi.useRealTimers(); }

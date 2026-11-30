@@ -1,15 +1,14 @@
 import { cleanup, colorScheme, computed, effect, lifecycle, locale, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button, Progress } from 'nsh/base';
-import { NativeSwitch as Switch } from './native-switch';
 import { language, t } from './i18n';
-import { nativeAppearance, nativeTimeFormat, nativeDensity } from './appearance';
+import { nativeAppearance, nativeTimeFormat } from './appearance';
 import { Icon } from './Icon';
 import { HeaderProviderLogo } from './chat-header-provider-logo';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
 import type { QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
 import { quotaProviders } from '../ui/src/lib/quota/providers';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsChoice, SettingsGroup, SettingsInput, SettingsToggle, settingsAction, settingsPageLifetime } from './settings-controls';
+import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSwitch, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime } from './settings-controls';
 import { SettingsTarget } from './settings-target';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { createSettingsUsage, usageAccountRows, usageHeaderProviders, usageModelGroups, usageModelSelection, usageRefreshInterval, usageValueLabel, type UsageState } from './settings-usage-core';
@@ -27,7 +26,7 @@ const helpers = createUsageQuotaHelpers({
   formatDateTimeForPreference: (timestamp, preference, options) => new Date(timestamp).toLocaleString(intlLocale(), { ...options, hour12: options.hour ? preference === '12h' ? true : preference === '24h' ? false : undefined : options.hour12 }),
 });
 
-function UsageWindowRow(props: { id: string; title: string; window: UsageWindow; mode: 'usage' | 'remaining'; now: number; subtitle?: string; selected?: boolean; disabled?: boolean; predictions: boolean; palette: UsagePalette; onChange?: (enabled: boolean) => void }) {
+function UsageWindowRow(props: { id: string; title: string; window: UsageWindow; mode: 'usage' | 'remaining'; now: number; subtitle?: string; selected?: boolean; disabled?: boolean; predictions: boolean; palette: UsagePalette; separated?: boolean; onChange?: (enabled: boolean) => void }) {
   const percent = computed(() => helpers.clampPercent(props.mode === 'remaining' ? props.window.remainingPercent : props.window.usedPercent));
   const reset = computed(() => { props.now; return helpers.formatQuotaResetLabel(props.window.resetAt, props.window.resetAfterFormatted ?? props.window.resetAtFormatted, nativeTimeFormat() ?? 'auto'); });
   const pace = computed(() => { props.now; return props.window.disablePace ? null : helpers.calculatePace(props.window.usedPercent ?? null, props.window.resetAt ?? null, props.window.windowSeconds ?? null, props.title); });
@@ -42,12 +41,17 @@ function UsageWindowRow(props: { id: string; title: string; window: UsageWindow;
       .filter(({ unit, value }) => value > 0 || unit === 'minute' && minutes === 0)
       .map(({ unit, value }) => new Intl.NumberFormat(intlLocale(), { style: 'unit', unit, unitDisplay: 'long' }).format(value)).join(' ');
   });
-  return <View testID={`usage-window-${props.id}`} class="gap-2 py-3 border-b border-border">
-    <View class="flex-row items-center gap-3"><View class="flex-1 gap-1"><Text class="text-sm text-foreground">{helpers.formatWindowLabel(props.title)}</Text><If when={!!props.subtitle}><Text class="text-xs text-muted-foreground">{props.subtitle}</Text></If></View><Text testID={`usage-value-${props.id}`} class="text-sm text-foreground">{usageValueLabel(props.window, props.mode)}</Text><If when={!!props.onChange}><Switch testID={`usage-model-${props.id}`} checked={props.selected === true} disabled={props.disabled} onChange={event => props.onChange?.(event.checked)} accessibilityLabel={t('settings.usage.page.options.showInHeaderAria')} trackClass="w-11 rounded-full bg-secondary p-0.5 checked:bg-foreground disabled:opacity-40" thumbClass="size-5 rounded-full bg-background checked:translate-x-5" /></If></View>
-    <If when={percent() !== null}><View class="relative"><Progress testID={`usage-progress-${props.id}`} value={percent()!} accessibilityLabel={helpers.formatWindowLabel(props.title)} trackClass="h-1.5 rounded-full bg-border" indicatorClass="h-full" indicatorStyle={{ backgroundColor: tone() === 'critical' ? props.palette.critical : tone() === 'warn' ? props.palette.warning : props.palette.safe }} /><If when={expected() !== null && expected()! > 0 && expected()! < 100}><View class="absolute top-0 h-1.5 w-0.5 bg-foreground" style={{ left: `${expected()!}%` }} /></If></View><Text class="text-xs text-muted-foreground">{t(props.mode === 'remaining' ? 'vscodeLayout.quota.mode.remaining' : 'vscodeLayout.quota.mode.used')}</Text></If>
-    <If when={!!reset()}><Text testID={`usage-reset-${props.id}`} class="text-xs text-muted-foreground">{t('settings.usage.page.window.resets', { time: reset() })}{countdown() ? ` (${countdown()})` : ''}</Text></If>
-    <If when={props.predictions && !!pace()}><View class="flex-row items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground">{pace()!.isExhausted ? '' : t('settings.usage.pace.rate', { rate: pace()!.paceRateText })}</Text><Text class="text-xs" style={{ color: paceColor() }}>{pace()!.isExhausted ? `${t('settings.usage.pace.status.usedUp')}${t('settings.usage.pace.waitSeparator')}${helpers.formatRemainingTime(pace()!.remainingSeconds)}` : t('settings.usage.pace.prediction', { prediction: pace()!.predictText })}</Text><View class="size-2 rounded-full" style={{ backgroundColor: paceColor() }} accessibilityLabel={paceLabel()} /></View></If>
-  </View>;
+  const title = () => helpers.formatWindowLabel(props.title);
+  return <SettingsRow testID={`usage-window-${props.id}`} label={title()} description={props.subtitle} separated={props.separated} footer={
+    <View class="gap-2">
+      <If when={percent() !== null}><View class="relative"><Progress testID={`usage-progress-${props.id}`} value={percent()!} accessibilityLabel={title()} trackClass="h-1.5 rounded-full bg-border" indicatorClass="h-full" indicatorStyle={{ backgroundColor: tone() === 'critical' ? props.palette.critical : tone() === 'warn' ? props.palette.warning : props.palette.safe }} /><If when={expected() !== null && expected()! > 0 && expected()! < 100}><View class="absolute top-0 h-1.5 w-0.5 bg-foreground" style={{ left: `${expected()!}%` }} /></If></View><Text class="text-xs text-muted-foreground">{t(props.mode === 'remaining' ? 'vscodeLayout.quota.mode.remaining' : 'vscodeLayout.quota.mode.used')}</Text></If>
+      <If when={!!reset()}><Text testID={`usage-reset-${props.id}`} class="text-xs text-muted-foreground">{t('settings.usage.page.window.resets', { time: reset() })}{countdown() ? ` (${countdown()})` : ''}</Text></If>
+      <If when={props.predictions && !!pace()}><View class="flex-row items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground">{pace()!.isExhausted ? '' : t('settings.usage.pace.rate', { rate: pace()!.paceRateText })}</Text><Text class="text-xs" style={{ color: paceColor() }}>{pace()!.isExhausted ? `${t('settings.usage.pace.status.usedUp')}${t('settings.usage.pace.waitSeparator')}${helpers.formatRemainingTime(pace()!.remainingSeconds)}` : t('settings.usage.pace.prediction', { prediction: pace()!.predictText })}</Text><View class="size-2 rounded-full" style={{ backgroundColor: paceColor() }} accessibilityLabel={paceLabel()} /></View></If>
+    </View>
+  }>
+    <View testID={`usage-value-${props.id}`} class="shrink min-w-0"><SettingsValue numeric>{usageValueLabel(props.window, props.mode)}</SettingsValue></View>
+    <If when={!!props.onChange}><SettingsSwitch testID={`usage-model-${props.id}`} checked={props.selected === true} disabled={props.disabled} onChange={enabled => props.onChange?.(enabled)} accessibilityLabel={t('settings.usage.page.options.showInHeaderAria')} /></If>
+  </SettingsRow>;
 }
 
 /** Native Settings controls; projection, request budget and mutation recovery share one page owner. */
@@ -76,6 +80,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
     const values = Object.values(result?.usage?.windows ?? {}).map(window => window.usedPercent).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
     return { ...provider, configured: result?.configured === true, tone: helpers.resolveUsageTone(values.length ? Math.max(...values) : null) };
   }));
+  const magpieCount = computed(() => state().magpieSources.reduce((sum, source) => sum + source.resultCount, 0));
   async function saveMagpie() {
     const operation = lifetime.operation();
     if (!props.dependencies && !operation?.current()) return;
@@ -89,41 +94,73 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
     if (!visible) return;
   });
   cleanup(() => owner.dispose());
-  return <Scroll testID="usage-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
-    <Button testID="usage-refresh" class={settingsAction} disabled={state().refreshing || state().writing || props.active === false || lifecycle() !== 'active'} onPress={() => { void owner.refresh(); }}><Text class="text-foreground">{t('settings.usage.sidebar.actions.refreshTitle')}</Text></Button>
+  const refresh = () => <Button testID="usage-refresh" class="size-9 items-center justify-center rounded-lg disabled:opacity-40" disabled={state().refreshing || state().writing || props.active === false || lifecycle() !== 'active'} accessibilityLabel={t('settings.usage.sidebar.actions.refreshAria')} onPress={() => { void owner.refresh(); }}><Icon name="refresh" size={16} /></Button>;
+  return <Scroll testID="usage-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
+    <If when={!!props.entity}>
+      <View class="flex-row items-center justify-between gap-3">
+        <If when={!!selected()}>
+          <HeaderProviderLogo providerID={selected()!.providerId} />
+          <View class="flex-1 min-w-0 gap-1">
+            <Text class="text-base text-foreground">{t('settings.usage.page.header.providerUsage', { provider: selected()!.providerName })}</Text>
+            <Text class="text-xs text-muted-foreground">{state().refreshing ? t('settings.usage.page.header.refreshing') : updated(selected()!.fetchedAt)}</Text>
+          </View>
+        </If>
+        {refresh()}
+      </View>
+    </If>
     <If when={state().settingsFailed}><Text testID="usage-settings-error" class="text-sm text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If>
     <If when={state().preferenceFailed}><Text testID="usage-preference-error" class="text-sm text-destructive">{t('settings.usage.page.state.preferenceUnconfirmed')}</Text></If>
     <Each of={Object.keys(state().errors)} key={id => id}>{id => <Text class="text-xs text-destructive">{id()} · {t('settings.usage.page.state.refreshFailedTitle')}</Text>}</Each>
-    <If when={!props.entity}><SettingsGroup title="">
-      <SettingsToggle testID="usage-auto-refresh" title={t('settings.usage.sidebar.field.autoRefresh')} value={displaySettings().usageAutoRefresh === true} disabled={disabled()} onChange={enabled => { void owner.setPreference({ usageAutoRefresh: enabled }); }} />
-      <SettingsChoice testID="usage-refresh-interval" title={t('settings.usage.sidebar.field.refreshInterval')} value={String(usageRefreshInterval(displaySettings()))} disabled={disabled() || displaySettings().usageAutoRefresh !== true} items={[{ value: '30000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'second', unitDisplay: 'short' }).format(30) }, { value: '60000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'minute', unitDisplay: 'short' }).format(1) }, { value: '300000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'minute', unitDisplay: 'short' }).format(5) }]} onChange={value => { void owner.setPreference({ usageRefreshIntervalMs: Number(value) }); }} />
-      <SettingsChoice testID="usage-display-mode" title={t('settings.usage.sidebar.field.display')} value={displaySettings().usageDisplayMode === 'remaining' ? 'remaining' : 'usage'} disabled={disabled()} items={[{ value: 'usage', title: t('settings.usage.sidebar.field.displayModeUsage') }, { value: 'remaining', title: t('settings.usage.sidebar.field.displayModeRemaining') }]} onChange={value => { if (value === 'usage' || value === 'remaining') void owner.setPreference({ usageDisplayMode: value }); }} />
-      <SettingsToggle testID="usage-predictions" title={t('settings.usage.sidebar.field.showPredictions')} value={displaySettings().usageShowPredValues === true} disabled={disabled()} onChange={enabled => { void owner.setPreference({ usageShowPredValues: enabled }); }} />
+    <If when={!props.entity}><SettingsGroup testID="usage-preferences">
+      <SettingsRow label={t('settings.usage.sidebar.title')}>{refresh()}</SettingsRow>
+      <SettingsToggleRow testID="usage-auto-refresh" label={t('settings.usage.sidebar.field.autoRefresh')} accessibilityLabel={t('settings.usage.sidebar.actions.toggleAutoRefreshAria')} checked={displaySettings().usageAutoRefresh === true} disabled={disabled()} separated onChange={enabled => { void owner.setPreference({ usageAutoRefresh: enabled }); }} />
+      <SettingsRow label={t('settings.usage.sidebar.field.refreshInterval')} separated>
+        <SettingsSelect testID="usage-refresh-interval" label={t('settings.usage.sidebar.field.refreshInterval')} value={String(usageRefreshInterval(displaySettings()))} disabled={disabled() || displaySettings().usageAutoRefresh !== true} items={[{ value: '30000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'second', unitDisplay: 'short' }).format(30) }, { value: '60000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'minute', unitDisplay: 'short' }).format(1) }, { value: '300000', title: new Intl.NumberFormat(intlLocale(), { style: 'unit', unit: 'minute', unitDisplay: 'short' }).format(5) }]} onChange={value => { void owner.setPreference({ usageRefreshIntervalMs: Number(value) }); }} />
+      </SettingsRow>
+      <SettingsRow label={t('settings.usage.sidebar.field.display')} separated>
+        <SettingsSelect testID="usage-display-mode" label={t('settings.usage.sidebar.field.display')} value={displaySettings().usageDisplayMode === 'remaining' ? 'remaining' : 'usage'} disabled={disabled()} items={[{ value: 'usage', title: t('settings.usage.sidebar.field.displayModeUsage') }, { value: 'remaining', title: t('settings.usage.sidebar.field.displayModeRemaining') }]} onChange={value => { if (value === 'usage' || value === 'remaining') void owner.setPreference({ usageDisplayMode: value }); }} />
+      </SettingsRow>
+      <SettingsToggleRow testID="usage-predictions" label={t('settings.usage.sidebar.field.showPredictions')} checked={displaySettings().usageShowPredValues === true} disabled={disabled()} separated onChange={enabled => { void owner.setPreference({ usageShowPredValues: enabled }); }} />
     </SettingsGroup>
-    <SettingsTarget id="usage.magpie" target={props.target} onReveal={navigation.reveal}><SettingsGroup title="Magpie">
+    <SettingsTarget id="usage.magpie" target={props.target} onReveal={navigation.reveal}><SettingsGroup label="Magpie" actions={
       <Button testID="usage-magpie-save" class={settingsAction} disabled={disabled() || magpieDraft() === null || magpieDraft() === String(state().settings?.magpieUsageUrl ?? '')} onPress={() => { void saveMagpie(); }}><Text class="text-foreground">{t('settings.usage.magpie.save')}</Text></Button>
-      <Text class="text-xs text-muted-foreground">{state().magpieSources.reduce((sum, source) => sum + source.resultCount, 0) > 0 ? t('settings.usage.magpie.connected', { count: state().magpieSources.reduce((sum, source) => sum + source.resultCount, 0) }) : t('settings.usage.magpie.description')}</Text>
-      <If when={!!state().errors.magpie || state().magpieSources.some(source => source.identified && source.error)}><Text class="text-xs text-muted-foreground">{t('settings.usage.magpie.unavailable')}</Text></If>
-      <Button testID="usage-magpie-manual" class="min-h-11 flex-row items-center gap-2" onPress={() => manualMagpie.set(!manualMagpie())}><Text class="flex-1 text-xs text-muted-foreground">{t('settings.usage.magpie.manual')}</Text><Icon name={manualMagpie() ? 'arrow-down-s' : 'arrow-right-s'} size={16} /></Button>
-      <If when={manualMagpie()}><SettingsInput testID="usage-magpie-url" title={t('settings.usage.magpie.url')} value={magpieDraft() ?? String(state().settings?.magpieUsageUrl ?? '')} disabled={disabled()} onChange={value => magpieDraft.set(value)} /></If>
+    }>
+      <SettingsRow description={magpieCount() > 0 ? t('settings.usage.magpie.connected', { count: magpieCount() }) : t('settings.usage.magpie.description')} layout="stacked">
+        <If when={!!state().errors.magpie || state().magpieSources.some(source => source.identified && source.error)}><Text class="text-xs text-muted-foreground">{t('settings.usage.magpie.unavailable')}</Text></If>
+      </SettingsRow>
+      <SettingsRow separated layout="stacked">
+        <Button testID="usage-magpie-manual" class="min-h-9 flex-row items-center gap-2" onPress={() => manualMagpie.set(!manualMagpie())}><Text class="flex-1 text-sm text-foreground">{t('settings.usage.magpie.manual')}</Text><Icon name={manualMagpie() ? 'arrow-down-s' : 'arrow-right-s'} size={16} /></Button>
+      </SettingsRow>
+      <If when={manualMagpie()}><SettingsRow label={t('settings.usage.magpie.url')} separated layout="stacked">
+        <SettingsTextInput testID="usage-magpie-url" accessibilityLabel={t('settings.usage.magpie.url')} value={magpieDraft() ?? String(state().settings?.magpieUsageUrl ?? '')} disabled={disabled()} autoCapitalize="none" autoCorrect={false} onChange={value => magpieDraft.set(value)} />
+      </SettingsRow></If>
     </SettingsGroup></SettingsTarget>
-    <SettingsGroup title={t('settings.usage.sidebar.title')}><Each of={providerSummaries()} key={provider => provider.id}>{provider => <Button testID={`usage-provider-${provider().id}`} class={state().selectedProviderId === provider().id ? 'min-h-12 py-3 flex-row items-center gap-2 rounded-xl bg-accent' : 'min-h-12 py-3 flex-row items-center gap-2'} onPress={() => { owner.selectProvider(provider().id); props.onOpen({ page: 'usage', entity: provider().id }); }}><View class={provider().configured ? 'size-2.5 rounded-full' : 'size-2.5 rounded-full bg-muted-foreground opacity-40'} style={{ backgroundColor: provider().configured ? provider().tone === 'critical' ? palette().critical : provider().tone === 'warn' ? palette().warning : palette().safe : undefined }} /><HeaderProviderLogo providerID={provider().id} /><Text class="flex-1 text-foreground">{provider().name}</Text><If when={!provider().configured}><Text class="text-xs text-muted-foreground">{t('settings.usage.sidebar.status.notSet')}</Text></If></Button>}</Each></SettingsGroup></If>
-    <If when={!!props.entity && !selected() && !state().refreshing}><Text class="text-muted-foreground">{t('settings.usage.page.state.noData')}</Text></If>
+    <SettingsGroup><Each of={providerSummaries()} key={provider => provider.id}>{(provider, index) => <SettingsRow layout="flush" separated={index() > 0}>
+      <Button testID={`usage-provider-${provider().id}`} class={`min-h-12 px-3.5 flex-row items-center gap-2 ${state().selectedProviderId === provider().id ? 'bg-accent' : ''}`} onPress={() => { owner.selectProvider(provider().id); props.onOpen({ page: 'usage', entity: provider().id }); }}><View class={provider().configured ? 'size-2.5 rounded-full' : 'size-2.5 rounded-full bg-muted-foreground opacity-40'} style={{ backgroundColor: provider().configured ? provider().tone === 'critical' ? palette().critical : provider().tone === 'warn' ? palette().warning : palette().safe : undefined }} /><HeaderProviderLogo providerID={provider().id} /><Text class="flex-1 text-sm text-foreground">{provider().name}</Text><If when={!provider().configured}><Text class="text-xs text-muted-foreground">{t('settings.usage.sidebar.status.notSet')}</Text></If></Button>
+    </SettingsRow>}</Each></SettingsGroup></If>
+    <If when={!!props.entity && !selected() && !state().refreshing}><SettingsField label={t('settings.usage.page.state.noData')} /></If>
     <If when={!!props.entity && !!selected()}>
-      <View class="flex-row items-center gap-3"><HeaderProviderLogo providerID={selected()!.providerId} /><View class="flex-1 gap-1"><Text class="text-base text-foreground">{t('settings.usage.page.header.providerUsage', { provider: selected()!.providerName })}</Text><Text class="text-xs text-muted-foreground">{state().refreshing ? t('settings.usage.page.header.refreshing') : updated(selected()!.fetchedAt)}</Text></View></View>
-      <SettingsGroup title=""><SettingsTarget id="usage.header-menu" target={props.target} onReveal={navigation.reveal}><SettingsToggle testID="usage-header-toggle" title={t('settings.usage.page.options.showInHeader')} value={headerProviders().includes(selected()!.providerId)} disabled={disabled()} onChange={enabled => { void owner.selectHeader(selected()!.providerId, enabled); }} /><Text class="text-xs text-muted-foreground">{t('settings.usage.page.options.showInHeaderTooltip')}</Text></SettingsTarget></SettingsGroup>
-      <If when={!selected()!.configured}><View class="gap-1"><Text class="text-sm text-foreground">{t('settings.usage.page.state.providerNotConfiguredTitle')}</Text><Text class="text-xs text-muted-foreground">{t('settings.usage.page.state.providerNotConfiguredDescription')}</Text></View></If>
-      <If when={selected()!.configured && !selected()!.ok && !!selected()!.error}><View class="gap-1"><Text class="text-sm text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text><Text class="text-xs text-destructive">{selected()!.error}</Text></View></If>
-      <Each of={accounts()} key={account => account.id}>{account => <View testID={`usage-account-${account().id}`}><SettingsGroup title={account().name}>
-        <If when={account().account}><Text class="text-xs text-muted-foreground">{[account().user, account().plan, account().from].filter(Boolean).join(' · ')}</Text><If when={!!account().readAt}><Text class="text-xs text-muted-foreground">{updated(account().readAt)}</Text></If><If when={account().stale}><Text testID={`usage-stale-${account().id}`} class="text-xs text-muted-foreground">{t('settings.usage.magpie.cached')}</Text></If><If when={!!account().error}><Text class="text-xs text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If></If>
-        <If when={account().windows.length > 0}><View class="pb-2 border-b border-border"><UsageRingGrid testIDPrefix={`usage-account-${account().id}`} items={account().windows.map(([key, window]) => ({ key: `${account().id}:${key}`, label: helpers.formatWindowLabel(account().account ? window.label ?? key : key), window }))} displayMode={mode()} now={state().now} formatReset={window => helpers.formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, nativeTimeFormat() ?? 'auto')} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('settings.usage.magpie.cached')} /></View></If>
-        <Each of={account().windows} key={entry => entry[0]}>{entry => <UsageWindowRow id={`${account().id}:${entry()[0]}`} title={account().account ? entry()[1].label ?? entry()[0] : entry()[0]} window={entry()[1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} />}</Each>
-      </SettingsGroup></View>}</Each>
-      <If when={groups().length > 0}><SettingsGroup title={t('settings.usage.page.section.modelQuotas')}><SettingsTarget id="usage.model-quotas" target={props.target} onReveal={navigation.reveal}><Each of={groups()} key={group => group.id}>{group => <View class="gap-1">
-        <Button testID={`usage-family-${group().id}`} class="min-h-11 flex-row items-center gap-2" onPress={() => collapsed.set({ ...collapsed(), [group().id]: !collapsed()[group().id] })}><Text class="flex-1 text-sm text-foreground">{group().label ?? t('settings.usage.page.section.otherModels')}</Text><Text class="text-xs text-muted-foreground">({group().models.length})</Text><Icon name={collapsed()[group().id] ? 'arrow-right-s' : 'arrow-down-s'} size={16} /></Button>
-        <If when={!collapsed()[group().id]}><Each of={group().models} key={model => model.id}>{model => <UsageWindowRow id={model().id} title={model().windows[0][0]} subtitle={model().name} window={model().windows[0][1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} selected={selectedModels().has(model().id)} disabled={disabled()} onChange={enabled => { void owner.selectModel(selected()!.providerId, model().id, enabled); }} />}</Each></If>
-      </View>}</Each></SettingsTarget></SettingsGroup></If>
-      <If when={selected()!.configured && !!selected()!.usage && !hasWindows()}><View class="gap-1"><Text class="text-sm text-foreground">{t('settings.usage.page.state.noQuotaWindowsTitle')}</Text><Text class="text-xs text-muted-foreground">{t('settings.usage.page.state.noQuotaWindowsDescription')}</Text></View></If>
+      <SettingsTarget id="usage.header-menu" target={props.target} onReveal={navigation.reveal}><SettingsGroup description={t('settings.usage.page.options.showInHeaderTooltip')}>
+        <SettingsToggleRow testID="usage-header-toggle" label={t('settings.usage.page.options.showInHeader')} accessibilityLabel={t('settings.usage.page.options.showInHeaderAria')} checked={headerProviders().includes(selected()!.providerId)} disabled={disabled()} onChange={enabled => { void owner.selectHeader(selected()!.providerId, enabled); }} />
+      </SettingsGroup></SettingsTarget>
+      <If when={!selected()!.configured}><SettingsField label={t('settings.usage.page.state.providerNotConfiguredTitle')} description={t('settings.usage.page.state.providerNotConfiguredDescription')} descriptionPlacement="outside" /></If>
+      <If when={selected()!.configured && !selected()!.ok && !!selected()!.error}><SettingsField label={t('settings.usage.page.state.refreshFailedTitle')} description={selected()!.error} descriptionPlacement="outside" /></If>
+      <Each of={accounts()} key={account => account.id}>{account => <SettingsGroup testID={`usage-account-${account().id}`} label={account().name}>
+        <If when={account().account}><SettingsRow layout="stacked" description={[account().user, account().plan, account().from].filter(Boolean).join(' · ')}>
+          <If when={!!account().readAt}><Text class="text-xs text-muted-foreground">{updated(account().readAt)}</Text></If>
+          <If when={account().stale}><Text testID={`usage-stale-${account().id}`} class="text-xs text-muted-foreground">{t('settings.usage.magpie.cached')}</Text></If>
+          <If when={!!account().error}><Text class="text-xs text-destructive">{t('settings.usage.page.state.refreshFailedTitle')}</Text></If>
+        </SettingsRow></If>
+        <If when={account().windows.length > 0}><SettingsRow layout="stacked" separated={account().account}><UsageRingGrid testIDPrefix={`usage-account-${account().id}`} items={account().windows.map(([key, window]) => ({ key: `${account().id}:${key}`, label: helpers.formatWindowLabel(account().account ? window.label ?? key : key), window }))} displayMode={mode()} now={state().now} formatReset={window => helpers.formatQuotaResetLabel(window.resetAt, window.resetAfterFormatted ?? window.resetAtFormatted, nativeTimeFormat() ?? 'auto')} resetsAt={when => t('header.services.resetsAt', { when })} staleLabel={t('settings.usage.magpie.cached')} /></SettingsRow></If>
+        <Each of={account().windows} key={entry => entry[0]}>{entry => <UsageWindowRow separated id={`${account().id}:${entry()[0]}`} title={account().account ? entry()[1].label ?? entry()[0] : entry()[0]} window={entry()[1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} />}</Each>
+      </SettingsGroup>}</Each>
+      <If when={groups().length > 0}><SettingsTarget id="usage.model-quotas" target={props.target} onReveal={navigation.reveal}><SettingsGroup label={t('settings.usage.page.section.modelQuotas')}><Each of={groups()} key={group => group.id}>{(group, index) => <>
+        <SettingsRow separated={index() > 0}>
+          <Button testID={`usage-family-${group().id}`} class="min-h-9 flex-1 flex-row items-center gap-2" onPress={() => collapsed.set({ ...collapsed(), [group().id]: !collapsed()[group().id] })}><Text class="flex-1 text-sm text-foreground">{group().label ?? t('settings.usage.page.section.otherModels')}</Text><Text class="text-xs text-muted-foreground">({group().models.length})</Text><Icon name={collapsed()[group().id] ? 'arrow-right-s' : 'arrow-down-s'} size={16} /></Button>
+        </SettingsRow>
+        <If when={!collapsed()[group().id]}><Each of={group().models} key={model => model.id}>{model => <UsageWindowRow separated id={model().id} title={model().windows[0][0]} subtitle={model().name} window={model().windows[0][1]} mode={mode()} now={state().now} predictions={state().settings?.usageShowPredValues === true} palette={palette()} selected={selectedModels().has(model().id)} disabled={disabled()} onChange={enabled => { void owner.selectModel(selected()!.providerId, model().id, enabled); }} />}</Each></If>
+      </>}</Each></SettingsGroup></SettingsTarget></If>
+      <If when={selected()!.configured && !!selected()!.usage && !hasWindows()}><SettingsField label={t('settings.usage.page.state.noQuotaWindowsTitle')} description={t('settings.usage.page.state.noQuotaWindowsDescription')} descriptionPlacement="outside" /></If>
     </If>
   </Scroll>;
 }

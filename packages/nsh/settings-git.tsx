@@ -1,33 +1,38 @@
-import { effect, Scroll, signal, Text, untracked, type ScrollRef } from 'nsh';
+import { effect, Keyboard, Scroll, signal, Text, token, untracked, View, type ScrollRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
-import { nativeDensity } from './appearance';
 import { t } from './i18n';
-import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { Icon } from './Icon';
 import { text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsChoice, SettingsFeedback, SettingsGroup, SettingsInput, SettingsToggle, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { settingsObject, settingsRows } from './settings-protocol';
 import { SettingsGitHub } from './settings-github';
-import { SettingsGitCredentials, credentialColors, credentialIcons } from './settings-git-credentials';
+import { SettingsGitCredentials } from './settings-git-credentials';
+import { GitIdentityFields, gitIdentityColor } from './settings-git-fields';
 import { createSettingsTargetNavigation } from './settings-search-core';
+import { NativeSheet } from './native-sheet';
 
 const gitProfilesRevision = signal({ key: '', serial: 0 });
 
-const gitFields: { key: string; title: I18nKey }[] = [
-  { key: 'name', title: 'settings.gitIdentities.editor.field.profileName' },
-  { key: 'userName', title: 'settings.gitIdentities.editor.field.userName' },
-  { key: 'userEmail', title: 'settings.gitIdentities.editor.field.emailAddress' },
-  { key: 'host', title: 'settings.gitIdentities.editor.field.host' },
-  { key: 'sshKey', title: 'settings.gitIdentities.editor.field.sshKeyPath' },
-  { key: 'signingKey', title: 'settings.gitIdentities.editor.field.signingKey' },
-];
+const identityIcons: Record<string, Parameters<typeof Icon>[0]['name']> = {
+  branch: 'git-branch', briefcase: 'briefcase', house: 'home', graduation: 'graduation-cap', code: 'code', heart: 'heart',
+};
 export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?: boolean }) {
+  const editing = !!props.entity || !!props.create;
+  const readOnly = !props.create && props.entity === 'global';
+  const selected = signal<SettingsRoute | null>(null);
+  const editorOpen = signal(editing);
   const state = settingsPageLifetime(), profiles = signal<Row[]>([]), global = signal<Row>({}), draft = signal<Row>({ id: props.entity || `profile-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`, name: '', userName: '', userEmail: '', authType: 'ssh', signCommits: false, color: 'keyword', icon: 'branch' });
   const pending = signal<{ method: string; body?: Row; id: string } | null>(null);
   const completed = signal(false);
   let readVersion = 0;
   const changed = () => gitProfilesRevision.set({ key: state.identityKey, serial: gitProfilesRevision().serial + 1 });
-  function adopted() { completed.set(true); pending.set(null); changed(); props.onBack(); }
+  function closeEditor() {
+    if (!editorOpen()) return;
+    Keyboard.dismiss();
+    editorOpen.set(false);
+  }
+  function adopted() { completed.set(true); pending.set(null); changed(); closeEditor(); }
   function reconcile(rows: Row[]) {
     const expected = pending(); if (!expected) return;
     if (expected.method === 'DELETE' ? !rows.some(row => row.id === expected.id) : rows.some(row => row.id === expected.id && Object.entries(expected.body || {}).every(([key, value]) => row[key] === value))) adopted();
@@ -37,8 +42,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
   let scroll!: ScrollRef;
   const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
   const defaultID = signal(''), preferences = signal<Row>({});
-  const editing = !!props.entity || !!props.create;
-  const update = (key: string, value: unknown) => { if (!state.current() || state.busy() || pending() || completed()) return; draft.set({ ...draft(), [key]: value }); };
+  const update = (key: string, value: unknown) => { if (!editorOpen() || readOnly || !state.current() || state.busy() || pending() || completed()) return; draft.set({ ...draft(), [key]: value }); };
   async function load(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
     await state.perform(async (operation) => {
@@ -49,7 +53,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
       profiles.set(rows); if (values[1]) global.set(settingsObject(values[1]));
       defaultID.set(text(settings.defaultGitIdentityId));
       if (!state.ready()) preferences.set({ gitmojiEnabled: settings.gitmojiEnabled === true, filesViewShowGitignored: settings.filesViewShowGitignored === true, gitChangesViewMode: settings.gitChangesViewMode || 'flat' });
-      if (props.entity && !state.ready()) { const item = rows.find(row => row.id === props.entity); if (!item) throw new Error(t('common.unavailable')); draft.set(item); }
+      if (props.entity && !readOnly && !state.ready()) { const item = rows.find(row => row.id === props.entity); if (!item) throw new Error(t('common.unavailable')); draft.set(item); }
       state.ready.set(true);
       reconcile(rows);
     }, operation);
@@ -66,9 +70,9 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
     if (!editing && refreshNeeded && !busy && current) { seenRevision = revision.serial; refreshNeeded = false; untracked(() => { void load(); }); }
   });
   async function save(operation: SettingsOperation | null = state.operation()) {
-    if (!operation?.current()) return;
+    if (!editorOpen() || readOnly || !operation?.current()) return;
     await state.perform(async (operation) => {
-      if (completed()) { props.onBack(); return; }
+      if (completed()) return;
       if (pending()) {
         const rows = settingsRows(await operation.request('/api/git/identities'));
         if (operation.current()) reconcile(rows);
@@ -89,34 +93,97 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
       adopted();
     }, operation);
   }
-  return <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
+  const editorDisabled = () => state.busy() || !!pending() || completed();
+  async function remove() {
+    if (!editorOpen() || readOnly || props.create) return;
+    await state.perform(async operation => {
+      if (pending() || completed()) return;
+      const answer = await AlertDialog.show({ title: t('settings.common.actions.delete'), actions: [
+        { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
+        { id: 'delete', label: t('settings.common.actions.delete'), role: 'destructive' },
+      ] });
+      if (answer.action !== 'delete' || !operation.current()) return;
+      pending.set({ id: props.entity || '', method: 'DELETE' }); ++readVersion;
+      await operation.transaction(`/api/git/identities/${encodeURIComponent(props.entity || '')}`, 'DELETE');
+      if (operation.current()) adopted();
+    });
+  }
+  const profileName = (row: Row) => text(row.name) || text(row.userName) || text(row.userEmail);
+  const hasGlobal = () => !!profileName(global());
+  const canClose = () => !state.busy();
+  const cancel = () => { if (canClose()) closeEditor(); };
+  const title = () => t(readOnly ? 'settings.gitIdentities.editor.title.globalIdentity' : props.create ? 'settings.gitIdentities.editor.title.newIdentity' : 'settings.gitIdentities.editor.title.editIdentity');
+  const description = () => t(readOnly ? 'settings.gitIdentities.editor.description.globalReadOnly' : props.create ? 'settings.gitIdentities.editor.description.newProfile' : 'settings.gitIdentities.editor.description.editProfile');
+  if (editing) return <NativeSheet testID="settings-git-editor" open={editorOpen()} detents={[.85, 1]} popupClass="bg-background"
+    closeOnSwipe={canClose()} closeOnEscape={canClose()} closeOnBackdropPress={canClose()}
+    onOpenChange={event => { if (!event.open) cancel(); }} onClose={props.onBack}>
+    <Scroll testID="settings-git-editor-scroll" class="flex-1" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
+      <SettingsActionHeader actions={<If when={state.ready() && !readOnly}><View class="flex-row items-center gap-2">
+        <If when={!props.create}><Button testID="settings-git-delete" class="size-9 items-center justify-center" accessibilityLabel={t('settings.common.actions.delete')} disabled={editorDisabled()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button></If>
+        <Button testID="settings-git-save" class={settingsAction} disabled={state.busy()} onPress={() => { void save(); }}><Text class="text-foreground">{t(pending() ? 'settings.voice.volcengine.retry' : props.create ? 'settings.gitIdentities.editor.actions.create' : 'settings.gitIdentities.editor.actions.save')}</Text></Button>
+      </View></If>}>
+        <Text class="text-foreground">{title()}</Text>
+        <Text class="text-xs text-muted-foreground">{description()}</Text>
+      </SettingsActionHeader>
+      <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
+      <If when={state.ready()}>
+        <If when={readOnly} else={<GitIdentityFields draft={draft()} disabled={editorDisabled()} onChange={update} onSignCommits={next => update('signCommits', next)} />}>
+          <SettingsGroup>
+            <SettingsRow label={t('settings.gitIdentities.editor.field.userName')}><SettingsValue>{text(global().userName)}</SettingsValue></SettingsRow>
+            <SettingsRow label={t('settings.gitIdentities.editor.field.emailAddress')} separated><SettingsValue>{text(global().userEmail)}</SettingsValue></SettingsRow>
+          </SettingsGroup>
+        </If>
+      </If>
+      <View class="flex-row justify-end"><Button testID="settings-git-cancel" class="min-h-9 justify-center" disabled={!canClose()} onPress={cancel}>
+        <Text class="text-foreground">{t(readOnly ? 'settings.gitIdentities.editor.actions.close' : 'settings.common.actions.cancel')}</Text>
+      </Button></View>
+    </Scroll>
+  </NativeSheet>;
+  function openEditor(entry: SettingsRoute) {
+    if (selected() || !state.current()) return;
+    Keyboard.dismiss();
+    selected.set(entry);
+  }
+  return <><Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
     <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
-    <If when={!editing}><SettingsGitHub active={props.active === true} target={props.target} onReveal={node => { void navigation.reveal(node); }} /></If>
-    <If when={state.ready() && !editing}>
-      <SettingsGroup title={t('settings.gitIdentities.editor.description.globalReadOnly')}><Text class="text-foreground">{text(global().userName)}</Text><Text class="text-muted-foreground">{text(global().userEmail)}</Text></SettingsGroup>
-      <SettingsGroup title={t('settings.gitIdentities.page.section.title')}>
-        <SettingsChoice title={t('settings.gitIdentities.page.badge.default')} value={defaultID()} disabled={state.busy()} items={[{ value: '', title: t('settings.yuri.defaults.option.default') }, { value: 'global', title: t('settings.gitIdentities.editor.description.globalReadOnly') }, ...profiles().map(row => ({ value: text(row.id), title: text(row.name) }))]} onChange={next => { void state.perform(async (operation) => { await operation.transaction('/api/config/settings', 'PUT', { defaultGitIdentityId: next }); defaultID.set(next); }); }} />
-        <Each of={profiles()}>{profile => <Button class="min-h-12 py-3 gap-1" onPress={() => props.onOpen({ page: 'git', entity: text(profile().id) })}><Text class="text-foreground">{text(profile().name) || text(profile().userName)}</Text><Text class="text-xs text-muted-foreground">{text(profile().userEmail)}</Text></Button>}</Each>
-        <Button class={settingsAction} onPress={() => props.onOpen({ page: 'git', create: true })}><Text class="text-foreground">{t('settings.gitIdentities.editor.actions.create')}</Text></Button>
-      </SettingsGroup>
-      <SettingsGroup title={t('settings.yuri.git.title')}>
-        <SettingsToggle title={t('settings.yuri.git.enableGitmoji')} value={preferences().gitmojiEnabled === true} disabled={state.busy()} onChange={next => preferences.set({ ...preferences(), gitmojiEnabled: next })} />
-        <SettingsToggle title={t('settings.yuri.git.showGitignored')} value={preferences().filesViewShowGitignored === true} disabled={state.busy()} onChange={next => preferences.set({ ...preferences(), filesViewShowGitignored: next })} />
-        <SettingsChoice title={t('settings.yuri.git.changesViewTitle')} value={text(preferences().gitChangesViewMode)} items={[{ value: 'flat', title: t('settings.yuri.git.option.flatList') }, { value: 'tree', title: t('settings.yuri.git.option.treeView') }]} onChange={next => preferences.set({ ...preferences(), gitChangesViewMode: next })} />
-        <Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(async (operation) => { await operation.transaction('/api/config/settings', 'PUT', preferences()); state.notice.set(t('settings.behavior.page.toast.saved')); }); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
+    <SettingsGitHub active={props.active === true} target={props.target} onReveal={node => { void navigation.reveal(node); }} />
+    <If when={state.ready()}>
+      <SettingsGroup label={t('settings.gitIdentities.page.section.title')} actions={<Button testID="settings-git-new" class="min-h-9 flex-row items-center gap-1" onPress={() => openEditor({ page: 'git', create: true })}><Icon name="add" size={16} /><Text class="text-foreground">{t('settings.common.badge.new')}</Text></Button>}>
+        <If when={hasGlobal()}>
+          <SettingsRow label={profileName(global())} description={text(global().userEmail)} onLabelPress={() => openEditor({ page: 'git', entity: 'global' })}>
+            <Text class="text-xs text-muted-foreground">{t('settings.agents.sidebar.badge.system')}</Text>
+            <If when={defaultID() === 'global'}><Text class="text-xs text-muted-foreground">{t('settings.gitIdentities.page.badge.default')}</Text></If>
+          </SettingsRow>
+        </If>
+        <Each of={profiles()} key={row => text(row.id)}>{(profile, index) => <SettingsRow separated={hasGlobal() || index() > 0} layout="stacked">
+          <Button testID={`settings-git-identity-${text(profile().id)}`} class="min-w-0 flex-row items-center gap-3" onPress={() => openEditor({ page: 'git', entity: text(profile().id) })}>
+            <Icon name={identityIcons[text(profile().icon)] ?? 'git-branch'} size={16} color={gitIdentityColor(text(profile().color))} />
+            <View class="flex-1 min-w-0">
+              <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>{profileName(profile())}</Text>
+              <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{profile().authType === 'token' ? text(profile().host) || text(profile().userEmail) : text(profile().userEmail)}</Text>
+            </View>
+            <Text class="text-xs text-muted-foreground">{profile().authType === 'token' ? t('settings.gitIdentities.editor.field.authToken') : 'SSH'}</Text>
+            <If when={defaultID() === profile().id}><Text class="text-xs text-muted-foreground">{t('settings.gitIdentities.page.badge.default')}</Text></If>
+          </Button>
+        </SettingsRow>}</Each>
+        <If when={!hasGlobal() && !profiles().length}><SettingsRow label={t('settings.gitIdentities.page.empty.title')} description={t('settings.gitIdentities.page.empty.description')} layout="stacked" /></If>
+        <SettingsRow label={t('settings.gitIdentities.page.badge.default')} separated>
+          <SettingsSelect label={t('settings.gitIdentities.page.badge.default')} value={defaultID()} disabled={state.busy()} searchable items={[{ value: '', title: t('settings.yuri.defaults.option.default') }, { value: 'global', title: t('settings.gitIdentities.editor.description.globalReadOnly') }, ...profiles().map(row => ({ value: text(row.id), title: text(row.name) }))]} onChange={next => { void state.perform(async (operation) => { await operation.transaction('/api/config/settings', 'PUT', { defaultGitIdentityId: next }); defaultID.set(next); }); }} />
+        </SettingsRow>
       </SettingsGroup>
       <SettingsGitCredentials active={props.active === true} target={props.target} onReveal={node => { void navigation.reveal(node); }} onSaved={() => { void load(); }} />
-    </If>
-    <If when={state.ready() && editing}>
-      <SettingsGroup title={t('settings.gitIdentities.editor.title.editIdentity')}>
-        <Each of={gitFields.filter(field => field.key !== 'host' && field.key !== 'sshKey' || field.key === 'host' && draft().authType === 'token' || field.key === 'sshKey' && draft().authType !== 'token')}>{field => <SettingsInput testID={`settings-git-${field().key}`} title={t(field().title)} value={text(draft()[field().key])} disabled={state.busy() || !!pending() || completed()} onChange={next => update(field().key, next)} />}</Each>
-        <SettingsChoice testID="settings-git-color" title={t('settings.gitIdentities.editor.field.color')} value={text(draft().color) || 'keyword'} disabled={state.busy() || !!pending() || completed()} items={credentialColors.map(value => ({ value, title: t(`settings.github.native.color.${value}`) }))} onChange={next => update('color', next)} />
-        <SettingsChoice testID="settings-git-icon" title={t('settings.gitIdentities.editor.field.icon')} value={text(draft().icon) || 'branch'} disabled={state.busy() || !!pending() || completed()} items={credentialIcons.map(value => ({ value, title: t(`settings.github.native.icon.${value}`) }))} onChange={next => update('icon', next)} />
-        <SettingsChoice testID="settings-git-auth" title={t('settings.gitIdentities.editor.field.authMethod')} value={text(draft().authType) || 'ssh'} disabled={state.busy() || !!pending() || completed()} items={[{ value: 'ssh', title: 'SSH' }, { value: 'token', title: t('settings.gitIdentities.editor.field.authToken') }]} onChange={next => update('authType', next)} />
-        <SettingsToggle title={t('settings.gitIdentities.editor.field.signCommits')} value={draft().signCommits === true} disabled={state.busy() || !!pending() || completed()} onChange={next => update('signCommits', next)} />
+      <SettingsGroup label={t('settings.yuri.git.title')} actions={<Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(async (operation) => { await operation.transaction('/api/config/settings', 'PUT', preferences()); state.notice.set(t('settings.behavior.page.toast.saved')); }); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>}>
+        <SettingsRow label={t('settings.yuri.git.changesViewTitle')}>
+          <SettingsSelect label={t('settings.yuri.git.changesViewAria')} value={text(preferences().gitChangesViewMode)} disabled={state.busy()} items={[{ value: 'flat', title: t('settings.yuri.git.option.flatList') }, { value: 'tree', title: t('settings.yuri.git.option.treeView') }]} onChange={next => preferences.set({ ...preferences(), gitChangesViewMode: next })} />
+        </SettingsRow>
+        <SettingsToggleRow separated label={t('settings.yuri.git.enableGitmoji')} accessibilityLabel={t('settings.yuri.git.enableGitmojiAria')} checked={preferences().gitmojiEnabled === true} disabled={state.busy()} onChange={next => preferences.set({ ...preferences(), gitmojiEnabled: next })} />
+        <SettingsToggleRow separated label={t('settings.yuri.git.showGitignored')} accessibilityLabel={t('settings.yuri.git.showGitignoredAria')} checked={preferences().filesViewShowGitignored === true} disabled={state.busy()} onChange={next => preferences.set({ ...preferences(), filesViewShowGitignored: next })} />
       </SettingsGroup>
-      <Button testID="settings-git-save" class={settingsAction} disabled={state.busy()} onPress={() => { void save(); }}><Text class="text-foreground">{t(completed() ? 'gitView.common.done' : pending() ? 'settings.voice.volcengine.retry' : 'settings.gitIdentities.editor.actions.save')}</Text></Button>
-      <If when={!props.create}><Button testID="settings-git-delete" class={settingsAction} disabled={state.busy() || !!pending() || completed()} onPress={() => { void state.perform(async (operation) => { if (pending() || completed()) return; const answer = await AlertDialog.show({ title: t('settings.common.actions.delete'), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'delete', label: t('settings.common.actions.delete'), role: 'destructive' }] }); if (answer.action !== 'delete' || !operation.current()) return; pending.set({ id: props.entity || '', method: 'DELETE' }); ++readVersion; await operation.transaction(`/api/git/identities/${encodeURIComponent(props.entity || '')}`, 'DELETE'); if (!operation.current()) return; adopted(); }); }}><Text class="text-destructive">{t('settings.common.actions.delete')}</Text></Button></If>
     </If>
-  </Scroll>;
+  </Scroll>
+    <Each of={selected() ? [selected()!] : []}>{selection => {
+      const entry = selection();
+      return <SettingsGit {...props} {...entry} onBack={() => { if (selected() === entry) selected.set(null); }} />;
+    }}</Each>
+  </>;
 }

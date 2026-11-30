@@ -1,5 +1,7 @@
 # NSH Settings collections：协议与验证交接
 
+统一移动设置布局：Providers、Agents、Commands、MCP、Plugins、Skills 的集合和详情沿用现有导航，普通字段和状态采用共享分组与行，手动保存在所属编辑器正文顶部。插件重载与详情保存共用一条操作栏；MCP JSON 导入、权限和 Skill 支持文件保持自己的草稿、动作范围及回读。集合搜索仍按原 ID 打开草稿并根据真实布局定位。真实 NSH headless 新增 Commands 与 Skills 场景，覆盖列表进入、保存、返回回读和支持文件仅写自身；覆盖不包含 UIKit 或真实 Host。
+
 main 实跑追记：最新修订的 `settings-collections-engine.test.ts` 已实际在 NSH 执行，**4/4 通过**：Agent 回显与最小 patch、saved permissions 撤销、MCP 导入取消及完整 OAuth、插件错误/重载/原位更新。临时 fixture 独立授权 audit，没有扩大生产 capability。仍不是 UIKit、真实 Host 配置写入或真机结果。
 
 本轮拥有 `settings-collections.tsx`、`settings-permissions.tsx`、新增 collection/plugin/saved-permission 适配、fixture/tests，以及十语字典中的 `settings.nsh.collections.importInvalid`；后续明确授权的共享变更仅为下列 framework-neutral type seam。未修改 application、settings.tsx、state、features、Provider、project、voice、iOS；没有新增依赖、执行 Git、访问真实 Host 或启动 NSH/UIKit。

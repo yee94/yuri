@@ -31,7 +31,7 @@ export function nativeTurnPresentation(messages: readonly Message[], live = fals
 }
 
 export type NativeHeaderFallback = { active?: boolean; composer?: { providerId?: string; modelId?: string }; session?: { providerId?: string; modelId?: string }; agent?: string };
-export function nativeTurnModelName(message: Message, providers: readonly (DisplayProvider & { id?: unknown })[]) {
+export function nativeTurnModelName(message: Pick<Message, 'modelID' | 'providerID'>, providers: readonly (DisplayProvider & { id?: unknown })[]) {
   return getProviderModelDisplayName(providers.find(provider => provider?.id === message.providerID), message.modelID);
 }
 export function nativeUserActionsVisible(row: NativeBodyRow) {

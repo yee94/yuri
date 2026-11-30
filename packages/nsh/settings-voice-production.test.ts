@@ -238,7 +238,7 @@ it('isolates the real production App/config/Storage identity and only cleans its
     expect(config.id).toMatch(/^example\.yuri\.voice-production\./); expect(config.capabilities.host).toEqual(voiceProductionCapabilities);
     expect(config.capabilities).not.toHaveProperty('speech'); expect(config.capabilities.host.some((name: string) => name.includes('*') || name.startsWith('voiceProduction.'))).toBe(false);
     for (const name of ['connection.connect', 'speech.awake', 'camera.scan', 'notification.request', 'native.diagnostics.append']) expect(config.capabilities.host).not.toContain(name);
-    expect(readFileSync(path.join(first, fixture.entry), 'utf8')).toBe(`import ${JSON.stringify(path.join(root, 'App.tsx'))};\n`);
+    expect(readFileSync(path.join(first, fixture.entry), 'utf8')).toBe(readFileSync(path.join(root, 'App.tsx'), 'utf8'));
     expect(existsSync(path.join(first, 'RootSettings.tsx'))).toBe(false);
   });
   expect(existsSync(first)).toBe(false);
@@ -311,7 +311,7 @@ it('statically compiles all eleven public drivers and the actual Appâ†’Settingsâ
     expect(built.error, built.stdout + built.stderr).toBeUndefined(); expect(built.status, built.stdout + built.stderr).toBe(0);
     const graph = JSON.parse(readFileSync(metadata, 'utf8')) as { inputs: Record<string, { imports: Array<{ original?: string }> }>; outputs: Record<string, { imports: Array<{ path: string; external?: boolean }> }> };
     const files = Object.keys(graph.inputs);
-    for (const file of ['App.tsx', 'application.tsx', 'settings.tsx', 'settings-basics.tsx', 'settings-voice-test.tsx', 'settings-voice-confirm.ts', 'settings-voice-recognition.ts', 'settings-voice-models.tsx', 'settings-retention.tsx', 'state.ts']) expect(files.some(value => value.endsWith('/' + file))).toBe(true);
+    for (const file of ['App.tsx', 'application.tsx', 'settings.tsx', 'settings-basics.tsx', 'settings-voice-test.tsx', 'settings-voice-confirm.ts', 'settings-voice-recognition.ts', 'settings-voice-models.tsx', 'settings-retention.tsx', 'state.ts']) expect(files.some(value => path.basename(value) === file)).toBe(true);
     expect(files.filter(file => /\/node_modules\/(?:\.bun\/)?(?:react(?:-dom)?(?:@|\/)|zustand(?:@|\/)|@tanstack\/react-query\/)/.test(file))).toEqual([]);
     expect(Object.values(graph.inputs).flatMap(file => file.imports.filter(item => item.original?.startsWith('@/')))).toEqual([]);
     expect(Object.values(graph.outputs).flatMap(file => file.imports.filter(item => item.external && item.path !== 'nsh' && !item.path.startsWith('nsh/')))).toEqual([]);

@@ -1,6 +1,6 @@
-import { cleanup, effect, host, List, signal, Text, untracked, View } from 'nsh';
+import { cleanup, effect, host, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { Button, NavPage } from 'nsh/base';
-import { nativeDensity } from './appearance';
+import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { assistantRequest, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { Icon } from './Icon';
@@ -8,6 +8,7 @@ import { t } from './i18n';
 import { runtimeEventFrom, text, type Row } from './model';
 import { app } from './state';
 import { createPageOperations } from './page-operations';
+import { SettingsGroup, SettingsRow, settingsAction, settingsPageContent } from './settings-controls';
 
 export type AssistantSettingsProps = { onCreate: () => void; onEdit: (bot: Row) => void; active?: boolean };
 
@@ -45,11 +46,41 @@ export function AssistantSettings(props: AssistantSettingsProps) {
     timer = setTimeout(() => { timer = undefined; if (active()) void load(); }, 120);
   });
   cleanup(() => { alive = false; sequence++; stop(); if (timer) clearTimeout(timer); });
-  return <NavPage title={t('assistants.title')} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button testID="assistant-settings-create" class="min-w-11 min-h-11 items-center justify-center" disabled={!enabled() || !active()} accessibilityLabel={t('assistants.settings.create')} onPress={props.onCreate}><Icon name="add" /></Button>}>
-    <List testID="assistant-settings-catalog" class="flex-1" contentClass="p-5 gap-3 pb-8" contentStyle={{ ...nativeDensity().pages.settings, gap: 12 * nativeDensity().scale, paddingBottom: 32 * nativeDensity().scale }} each={enabled() ? app.bots() : []} keyExtractor={bot => text(bot.id)} refreshing={loading()} onRefresh={() => { void load(); }}
-      header={() => <View class="gap-3"><Text class="text-xs text-muted-foreground">{t('assistants.settings.listTitle')}</Text><If when={!!error()}><Text role="alert" class="text-destructive">{error()}</Text><Button testID="assistant-settings-retry" accessibilityLabel={t('assistants.actions.retry')} disabled={loading()} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></If></View>}
-      empty={() => <If when={!loading() && !error()}><View class="p-4 gap-3 rounded-2xl bg-card"><Text class="text-muted-foreground">{t(supported() === false ? 'assistants.state.unsupportedDescription' : !enabled() ? 'assistants.state.instanceDisabledDescription' : 'assistants.settings.empty')}</Text><If when={enabled()}><Button onPress={props.onCreate}><Text class="text-foreground">{t('assistants.settings.create')}</Text></Button></If></View></If>}>
-      {bot => <Button testID={`assistant-settings-edit-${text(bot().id)}`} class="min-h-16 p-4 rounded-2xl bg-card flex-row items-center gap-3 active:bg-accent" disabled={!active()} onPress={() => props.onEdit(bot())}><AssistantAvatar bot={bot()} size={32} active={false} /><Text class="flex-1 text-foreground font-semibold">{text(bot().name)}</Text><Icon name="arrow-right-s" size={18} /></Button>}
-    </List>
+  const bots = () => enabled() && operations.displayCurrent() ? app.bots() : [];
+  return <NavPage title={t('assistants.title')} headerBackTitle="" class="flex-1 bg-background">
+    <Scroll testID="assistant-settings-catalog" class="flex-1" contentStyle={settingsPageContent()}
+      refreshing={loading()} onRefresh={() => { void load(); }}>
+      <SettingsGroup testID="assistant-settings-group" label={t('assistants.settings.listTitle')} actions={
+        <Button testID="assistant-settings-create" class="min-w-11 min-h-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
+          disabled={!enabled() || !active()} accessibilityLabel={t('assistants.settings.create')}
+          onPress={() => { if (enabled() && active()) props.onCreate(); }}><Icon name="add" size={16} /></Button>
+      }>
+        <If when={!!error()}>
+          <SettingsRow layout="stacked">
+            <Text role="alert" class="text-destructive">{error()}</Text>
+            <View class="flex-row">
+              <Button testID="assistant-settings-retry" class={settingsAction} accessibilityLabel={t('assistants.actions.retry')}
+                disabled={loading() || !active()} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button>
+            </View>
+          </SettingsRow>
+        </If>
+        <If when={loading() && !error() && !bots().length}><SettingsRow description={t('common.loading')} /></If>
+        <Each of={bots()} key={bot => text(bot.id)}>{(bot, index) =>
+          <SettingsRow layout="flush" separated={index() > 0 || !!error()}>
+            <Button testID={`assistant-settings-edit-${text(bot().id)}`} class="flex-row items-center active:bg-accent"
+              style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}
+              accessibilityLabel={text(bot().name)} disabled={!active()}
+              onPress={() => { if (enabled() && active()) props.onEdit(bot()); }}>
+              <AssistantAvatar bot={bot()} size={32} active={false} />
+              <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22, numberOfLines: 1 }}>{text(bot().name)}</Text>
+              <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
+            </Button>
+          </SettingsRow>
+        }</Each>
+        <If when={!loading() && !error() && supported() !== null && !bots().length}>
+          <SettingsRow description={t(supported() === false ? 'assistants.state.unsupportedDescription' : !enabled() ? 'assistants.state.instanceDisabledDescription' : 'assistants.settings.empty')} />
+        </If>
+      </SettingsGroup>
+    </Scroll>
   </NavPage>;
 }

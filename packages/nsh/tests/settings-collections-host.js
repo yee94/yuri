@@ -11,7 +11,7 @@ function parseFixturePath(value) {
       const separator = field.indexOf('=');
       if (separator < 1) throw new Error('Invalid collections fixture query field');
       const key = decodeURIComponent(field.slice(0, separator)), entry = decodeURIComponent(field.slice(separator + 1));
-      if (!['directory', 'location[directory]', 'projectID', 'specs'].includes(key) || Object.prototype.hasOwnProperty.call(query, key) || !entry) throw new Error('Unexpected collections fixture query key');
+      if (!['directory', 'location[directory]', 'projectID', 'specs', 'summary'].includes(key) || Object.prototype.hasOwnProperty.call(query, key) || !entry) throw new Error('Unexpected collections fixture query key');
       query[key] = entry;
     }
   }
@@ -22,6 +22,8 @@ export function createHost() {
   const scope = settingsEngineFixtureScope('collections-settings-fixture');
   let deleted = false, permissionDeletes = 0, agentWrites = 0, mcpWrites = 0, reloads = 0, checks = 0, updates = 0;
   let agentDescription = 'Review fixtures';
+  let commandTemplate = 'Original command template';
+  let skillContent = 'Original reference';
   let pluginUpdated = false;
   const directoryQuery = '?directory=%2Ffixture%2Fproject';
   const locationQuery = '?location%5Bdirectory%5D=%2Ffixture%2Fproject';
@@ -48,6 +50,22 @@ export function createHost() {
       const keys = Object.keys(body.native);
       if (keys.length !== 1 || keys[0] !== 'description' || body.scope !== 'project' || !body.native.description.includes('Edited fixture')) throw new Error('Agent patch rewrote untouched fields');
       agentWrites++; agentDescription = body.native.description;
+      return ok({ ok: true });
+    }
+    if (path === '/api/command' + locationQuery && method === 'GET') return ok({ data: [{ name: 'collect-evidence', description: 'Fixture command', template: commandTemplate }] });
+    if (path === '/api/config/commands/collect-evidence' + directoryQuery && method === 'PATCH') {
+      if (JSON.stringify(Object.keys(body)) !== '["template"]' || !body.template.includes('Revised command')) throw new Error('Command patch must retain untouched fields');
+      commandTemplate = body.template;
+      return ok({ ok: true });
+    }
+    if (path === '/api/config/skills?summary=true&directory=%2Ffixture%2Fproject' && method === 'GET')
+      return ok({ skills: [{ name: 'fixture-skill', description: 'Fixture skill', scope: 'project' }] });
+    if (path === '/api/config/skills/fixture-skill' + directoryQuery && method === 'GET')
+      return ok({ sources: { md: { description: 'Fixture skill', instructions: 'Original instructions', path: '/fixture/project/skills/fixture-skill/SKILL.md', supportingFiles: [{ path: 'reference.md' }] } } });
+    if (path === '/api/config/skills/fixture-skill/files/reference.md' + directoryQuery && method === 'GET') return ok({ content: skillContent });
+    if (path === '/api/config/skills/fixture-skill/files/reference.md' + directoryQuery && method === 'PUT') {
+      if (JSON.stringify(Object.keys(body)) !== '["content"]' || !body.content.includes('Revised reference')) throw new Error('Supporting file write must retain the parent draft');
+      skillContent = body.content;
       return ok({ ok: true });
     }
     if (path === '/api/location' + locationQuery && method === 'GET') return ok({ project: { id: 'fixture-project' } });

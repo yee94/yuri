@@ -183,6 +183,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
   type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
   const modules: Record<string, unknown> = { nsh, './state': state, './model': model, './i18n': { t: (key: string) => key }, './assistants-core': core,
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
+    './settings-controls': { SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', settingsPageContent: () => nativeLayoutDensity().settings.page },
     './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: { marginTop: 0 } },
     './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
     './assistants-workspace': { AssistantWallpaper: 'AssistantWallpaper' },
@@ -210,9 +211,9 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
   const nodes = (value: unknown): Node[] => Array.isArray(value) ? value.flatMap(nodes) : value && typeof value === 'object' && 'props' in value ? [value as Node, ...(value as Node).children.flatMap(nodes)] : [];
   if (kind === 'settings') {
     expect(state.app.bots()).toHaveLength(0);
-    const list = nodes(tree).find(node => node.props.testID === 'assistant-settings-catalog'); expect(list).toBeTruthy();
-    const retry = nodes((list!.props.header as () => unknown)()).find(node => node.props.testID === 'assistant-settings-retry'); expect(retry).toBeTruthy();
-    (retry!.props.onPress as () => void)(); await ticks(); expect(state.app.bots()).toHaveLength(1);
+    const catalog = nodes(tree).find(node => node.props.testID === 'assistant-settings-catalog'); expect(catalog).toBeTruthy();
+    const retry = nodes(catalog).find(node => node.props.testID === 'assistant-settings-retry'); expect(retry).toBeTruthy();
+    (retry!.props.onPress as () => void)(); await ticks(); expect(state.app.bots().map(bot => bot.id)).toEqual(['bot/a', 'bot/b']);
   } else {
     expect(state.app.bots()).toHaveLength(2);
     const prior = state.app.bots();

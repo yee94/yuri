@@ -93,7 +93,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   </View>;
 }
 function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
-  return <NativeToolRow tool={props.part.source} target={props.body.target} current={props.body.current}
+  return <NativeToolRow tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={(path, target) => props.body.onOpenFile?.(path, target)}
     onOpenDiff={(file, target, files) => props.body.onOpenDiff?.(file, target, props.part.messageID, files)} />;
 }

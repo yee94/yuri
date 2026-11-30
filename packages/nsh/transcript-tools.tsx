@@ -14,6 +14,7 @@ import { nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } fro
 import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 
 export type NativeToolRowProps = {
+  childExecuting?: (id: string) => boolean;
   tool: Row;
   target: ChatTarget;
   /** Host generation + active chat fence; also checked before every navigation. */
@@ -60,8 +61,10 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const rowStyle = () => ({ ...nativeChatTextStyle('meta'), lineHeight: 20 });
   const palette = nativeToolPaletteTokens;
   const failed = () => ['error', 'failed'].includes(details().status);
-  /** Web ToolPart's `taskBusy`: a running subagent task keeps the shimmering title. */
-  const taskBusy = () => active() && !!details().task && !['completed', 'error'].includes(details().status);
+  const taskBusy = () => {
+    const row = details();
+    return row.task && !failed() && (active() || !!row.sessionID && props.childExecuting?.(row.sessionID) === true);
+  };
   const icon = () => toolIconSpec(details().name);
   const totals = computed(() => {
     const files = details().files;
@@ -112,7 +115,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${String(props.tool.id || details().name)}`} class={multi().length > 0 ? 'min-h-0 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
         <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
         <If when={taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : palette()?.title, flexShrink: 0 }} text={title()} current={current} />}>
-          <NativeShimmerText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} active text={title()} style={{ ...rowStyle(), color: failed() ? palette()?.error : palette()?.title, flexShrink: 0 }} current={current} />
+          <NativeShimmerText testID={details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: palette()?.title, flexShrink: 0 }} current={current} />
         </If>
         <If when={shell() && !!nativeToolDuration(details().start, details().end, active() ? now() : undefined)}><NativeAnimatedNumber testID={`tool-duration-${String(props.tool.id || details().name)}`} class="text-muted-foreground" style={{ ...rowStyle(), color: token('muted-foreground'), opacity: .8 }} text={nativeToolDuration(details().start, details().end, active() ? now() : undefined)} active={active()} current={current} /></If>
         <If when={multi().length > 0} else={<NativeFadeInText class="text-muted-foreground flex-1" style={{ ...rowStyle(), color: palette()?.description, numberOfLines: 1 }} text={nativeToolDescription(details(), props.target.directory)} current={current} />}>

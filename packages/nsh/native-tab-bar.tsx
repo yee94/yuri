@@ -17,7 +17,7 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; s
   }
   return <View testID={props.testID} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: safeArea().bottom + 8, pointerEvents: 'box-none' }}
     onLayout={event => props.onHeight(event.bounds.size.height)}>
-    <View class="flex-row items-center" style={{ height: 64, borderRadius: 32, padding: 6, glassEffect: 'regular', backdropFilter: 'blur(24px) saturate(1.25)', ...glassEdge() }}>
+    <View class="flex-row items-center" style={{ height: 64, borderRadius: 32, padding: 6, ...(platform.os === 'android' ? glassEdge() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
       {props.items.map((item, index) => {
         const selected = () => index === props.selectedIndex;
         return <Button class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={selected()}

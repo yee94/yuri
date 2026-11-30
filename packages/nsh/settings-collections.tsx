@@ -1,7 +1,7 @@
-import { effect, Scroll, signal, Text, untracked, View, type ViewRef, type ScrollRef } from 'nsh';
+import { effect, Scroll, signal, Text, token, untracked, View, type JSX, type ViewRef, type ScrollRef } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
 import { t } from './i18n';
-import { nativeCodeTextViewStyles, nativeDensity } from './appearance';
+import { nativeCodeTextViewStyles } from './appearance';
 import { nativeEditorTextStyle } from './native-editor-style';
 import { Icon } from './Icon';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -23,7 +23,7 @@ import { SettingsCollectionPlugins } from './settings-collection-plugins';
 import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
 import { createSettingsTargetNavigation, prepareCollectionSearchTarget } from './settings-search-core';
-import { SettingsChoice, SettingsFeedback, SettingsGroup, SettingsInput, SettingsToggle, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsActionHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsSkillReadOnly, type SettingsDomain } from './settings-protocol';
 
 export type SettingsCollectionDraft = { editor: Row; config: Row; jsonc?: CollectionJSONCSource };
@@ -80,15 +80,33 @@ export function SettingsCollection(props: Props) {
   };
   effect(() => { const blocked = state.busy() || pluginBusy() || dirty(); untracked(() => props.onCollectionNavigation?.({ blocked, back: () => { void back(); } })); });
   function set(key: string, value: unknown) { if (locked()) return; draft.set({ ...draft(), [key]: value }); changed.set({ ...changed(), [key]: value }); }
-  function field(key: string, title: I18nKey, multiline = false) {
-    if (readOnly()) return <View class="gap-2"><Text class="text-sm text-foreground">{t(title)}</Text><TextView markdown={value(key)} selectable styles={nativeCodeTextViewStyles()} class="text-foreground" /></View>;
-    const target = key === 'system' ? 'system-prompt' : key;
-    const id = `${domain === 'skills.installed' ? 'skills' : domain}.${target}`;
-    return <View testID={`settings-target-${id}`} ref={anchor(id)} onLayout={() => reveal(id)} class={props.target === id ? 'rounded-xl bg-accent gap-2' : 'gap-2'}><SettingsInput testID={`settings-${key}`} title={t(title)} value={value(key)} multiline={multiline} inputStyle={domain === 'skills.installed' && key === 'instructions' ? nativeEditorTextStyle() : undefined} disabled={locked()} onChange={next => set(key, next)} /></View>;
+  function target(id: string, content: () => JSX.Element) {
+    return <View testID={`settings-target-${id}`} ref={anchor(id)} onLayout={() => reveal(id)}
+      class={props.target === id ? 'bg-accent' : undefined}>{content()}</View>;
   }
-  function choice(key: string, title: I18nKey, values: string[]) {
+  function input(key: string, title: I18nKey, separated = false, stacked = false) {
+    return <SettingsRow label={t(title)} separated={separated} layout={stacked ? 'stacked' : 'inline'}>
+      <SettingsTextInput testID={`settings-${key}`} accessibilityLabel={t(title)} value={value(key)} disabled={locked()}
+        autoCapitalize="none" autoCorrect={false} multiline={stacked} onChange={next => set(key, next)} />
+    </SettingsRow>;
+  }
+  function editor(id: string, key: string, title: I18nKey) {
+    return target(id, () => <SettingsGroup label={t(title)}><SettingsRow layout="flush">
+      <If when={!readOnly()}>
+        <SettingsTextInput testID={`settings-${key}`} accessibilityLabel={t(title)} value={value(key)}
+          multiline inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} disabled={locked()} onChange={next => set(key, next)} />
+      </If>
+      <If when={readOnly()}>
+        <TextView markdown={value(key)} selectable styles={nativeCodeTextViewStyles()} class="text-foreground" />
+      </If>
+    </SettingsRow></SettingsGroup>);
+  }
+  function choice(key: string, title: I18nKey, values: string[], separated?: boolean) {
     const labels: Record<string, I18nKey> = { user: 'settings.plugins.scope.user', project: 'settings.plugins.scope.project', primary: 'settings.agents.page.mode.primary', subagent: 'settings.agents.page.mode.subagent', all: 'settings.agents.page.mode.all', local: 'settings.mcp.page.transport.local', remote: 'settings.mcp.page.transport.remote' };
-    return <SettingsChoice title={t(title)} value={value(key)} disabled={locked()} items={values.map(item => ({ value: item, title: labels[item] ? t(labels[item]) : item }))} onChange={next => set(key, next)} />;
+    return <SettingsRow label={t(title)} separated={separated}>
+      <SettingsSelect label={t(title)} value={value(key)} disabled={locked()}
+        items={values.map(item => ({ value: item, title: labels[item] ? t(labels[item]) : item }))} onChange={next => set(key, next)} />
+    </SettingsRow>;
   }
   async function load(operation: SettingsOperation | null = state.operation()) {
     if (!operation?.current()) return;
@@ -276,60 +294,189 @@ export function SettingsCollection(props: Props) {
     }, operation);
     if (operation.current() && renamePhase() === 'done') await load(operation);
   }
-  const title = () => domain === 'mcp' ? t('settings.mcp.page.server.title') : domain === 'plugins' ? t('settings.plugins.page.header.entry') : domain === 'commands' ? t('settings.commands.page.section.identity') : t('settings.agents.page.section.identityRole');
-  return <Scroll ref={ref => { scroll = ref; }} onScroll={navigation.onScroll} class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
+  async function remove() {
+    if (locked()) return;
+    await state.perform(async operation => {
+      if (readOnly()) return;
+      const choice = await AlertDialog.show({ title: t('settings.mcp.page.deleteDialog.title', { name: name() }), actions: [{ id: 'cancel', label: t('settings.plugins.dialog.add.action.cancel'), role: 'cancel' }, { id: 'delete', label: t('mobile.instances.delete'), role: 'destructive' }] });
+      if (choice.action !== 'delete' || !operation.current() || !current()) return;
+      const mutation = settingsMutation(domain, name(), {}, false, directory);
+      const path = original().file ? scopedSettingsPath(`/api/config/plugins/file/${encodeURIComponent(name())}`, directory) : mutation.path;
+      await operation.transaction(path, 'DELETE', domain === 'agents' ? { scope: draft().scope } : undefined);
+      if (!operation.current() || !current()) return;
+      invalidate(); props.onBack();
+    });
+  }
+  const entityAction = (reload?: JSX.Element) => <>
+    <If when={!creating && !committed() && !readOnly()}>
+      <Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40" accessibilityLabel={t('settings.common.actions.delete')} disabled={locked()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button>
+    </If>
+    {reload}
+    <If when={writePending()}><Button class={settingsAction} disabled={state.busy() || !current()} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
+    <If when={!committed() && !readOnly() && !writePending()}>
+      <Button class={settingsAction} disabled={locked() || importing() || (!creating && !Object.keys(changes()).length && (domain !== 'plugins' || options() === JSON.stringify(original().options || {}, null, 2)))} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button>
+    </If>
+    <If when={committed()}><Button class={settingsAction} onPress={props.onBack}><Text class="text-foreground">{t('gitView.common.done')}</Text></Button></If>
+  </>;
+  const collectionGroups = (): { label?: string; items: Row[] }[] => {
+    const items = rows();
+    if (domain === 'agents' || domain === 'commands') {
+      return [
+        { label: domain === 'agents' ? t('settings.agents.sidebar.section.builtIn') : t('settings.commands.sidebar.section.builtIn'), items: items.filter(item => item.isBuiltIn === true) },
+        { label: domain === 'agents' ? t('settings.agents.sidebar.section.custom') : t('settings.commands.sidebar.section.custom'), items: items.filter(item => item.isBuiltIn !== true) },
+      ].filter(group => group.items.length > 0);
+    }
+    if (domain === 'mcp') return [
+      { label: t('settings.mcp.sidebar.group.projectServers'), items: items.filter(item => item.scope === 'project') },
+      { label: t('settings.mcp.sidebar.group.userServers'), items: items.filter(item => item.scope !== 'project') },
+    ].filter(group => group.items.length > 0);
+    if (domain === 'skills.installed') return [
+      { label: t('settings.skills.sidebar.section.project'), items: items.filter(item => item.scope === 'project') },
+      { label: t('settings.skills.sidebar.section.user'), items: items.filter(item => item.scope !== 'project') },
+    ].filter(group => group.items.length > 0);
+    return items.length ? [{ label: undefined, items }] : [];
+  };
+  const emptyLabel: I18nKey = domain === 'agents' ? 'settings.agents.sidebar.empty.title' : domain === 'commands' ? 'settings.commands.sidebar.empty.title'
+    : domain === 'skills.installed' ? 'settings.skills.sidebar.empty.title' : 'settings.mcp.sidebar.empty.title';
+  const canManageRows = ['agents', 'commands', 'skills.installed'].includes(domain);
+  const hasScope = creating || domain === 'agents';
+  const nameField = (label: I18nKey) => <SettingsRow label={t(label)}>
+    <SettingsTextInput accessibilityLabel={t(label)} value={name()} disabled={!creating || locked()} autoCapitalize="none" autoCorrect={false}
+      onChange={next => { if (!locked()) name.set(next); }} />
+  </SettingsRow>;
+  const scopeField = () => choice('scope', 'settings.agents.page.field.scope', directory ? ['user', 'project'] : ['user'], domain !== 'plugins' || !!original().file);
+  return <Scroll ref={ref => { scroll = ref; }} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>
+    <If when={editing && state.ready() && (domain !== 'plugins' || creating)}><SettingsActionHeader actions={entityAction()} /></If>
+    <If when={editing && state.ready() && domain === 'plugins' && !creating}>
+      <SettingsPluginRuntime item={original()} directory={directory} headerActions={entityAction}
+        disabled={state.busy() || (!committed() && (Object.keys(changes()).length > 0 || options() !== JSON.stringify(original().options || {}, null, 2)))}
+        onBusy={busy => pluginBusy.set(busy)} onUpdated={spec => { if (spec) { original.set({ ...original(), spec }); draft.set({ ...draft(), spec }); } committed.set(true); invalidate(); }} />
+    </If>
     <SettingsFeedback state={state} retry={writePending() ? () => { void save(); } : !state.ready() ? () => { void load(); } : undefined} />
+    <If when={writePending()}><Text class="text-muted-foreground">{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text></If>
     <SettingsCollectionDirectory directory={directory} disabled={state.busy() || writePending()} current={current} onChange={next => { void changeDirectory(next); }} />
     <If when={!editing}>
       <If when={domain === 'agents'}><SettingsSavedPermissions directory={props.directory} /></If>
-      <Button testID="settings-refresh" class={settingsAction} accessibilityLabel={t('sidebarFilesTree.actions.refreshTitle')} disabled={state.busy()} onPress={() => { void load(); }}><Icon name="refresh" /></Button>
-      <Button class={settingsAction} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Text class="text-foreground">{t('settings.plugins.dialog.add.action.submit')}</Text></Button>
-      <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={rows()} directory={directory} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
-      <If when={domain !== 'plugins'}><SettingsGroup title={title()}><Each of={rows()}>{item => <View class="gap-1"><Button class="min-h-12 py-3 gap-1 border-b border-border" onPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>
-        <Text class="text-base text-foreground">{text(item().name) || text(item().spec) || text(item().filename) || text(item().id)}</Text><Text class="text-xs text-muted-foreground">{text(item().description) || text(item().scope)}</Text>
-      </Button><If when={['agents', 'commands', 'skills.installed'].includes(domain)}><Button class={settingsAction} disabled={state.busy()} onPress={() => { void menu(item()); }} accessibilityLabel={text(item().name)}><Icon name="more" /></Button></If></View>}</Each><If when={state.ready() && !rows().length}><Text class="text-muted-foreground">{t('settings.plugins.page.empty.add')}</Text></If></SettingsGroup></If>
-      <NativeSheet open={renameOpen()} closeOnSwipe={!state.busy()} closeOnBackdropPress={!state.busy()} closeOnEscape={!state.busy()} onOpenChange={event => renameOpen.set(event.open)} popupClass="bg-background"><Scroll class="flex-1" contentClass="p-5 gap-4" contentStyle={nativeDensity().pages.sheetSimple}><SettingsFeedback state={state} /><SettingsInput title={t('settings.common.actions.rename')} value={renameName()} disabled={state.busy() || (!!renamePhase() && renamePhase() !== 'draft')} onChange={next => renameName.set(next)} /><Button class={settingsAction} disabled={state.busy()} onPress={() => { void rename(); }}><Text class="text-foreground">{t('settings.common.actions.rename')}</Text></Button><Button class={settingsAction} disabled={state.busy()} onPress={() => renameOpen.set(false)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></Scroll></NativeSheet>
+      <SettingsActionHeader actions={<>
+        <Button testID="settings-refresh" class={settingsAction} accessibilityLabel={t('sidebarFilesTree.actions.refreshTitle')} disabled={state.busy()} onPress={() => { void load(); }}><Icon name="refresh" /></Button>
+        <Button class={settingsAction} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Text class="text-foreground">{t(domain === 'agents' ? 'settings.agents.page.title.new' : domain === 'commands' ? 'settings.commands.page.title.new' : domain === 'mcp' ? 'settings.mcp.sidebar.actions.addServerTitle' : domain === 'skills.installed' ? 'settings.skills.page.title.newSkill' : 'settings.plugins.dialog.add.action.submit')}</Text></Button>
+      </>} />
+      <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={rows()} ready={state.ready()} directory={directory} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
+      <If when={domain !== 'plugins'}>
+        <Each of={collectionGroups()} key={group => group.label || ''}>{group => <SettingsGroup label={group().label}>
+          <Each of={group().items} key={item => text(item.id) || text(item.name)}>{(item, index) => <SettingsRow separated={index() > 0}
+            label={text(item().name) || text(item().spec) || text(item().filename) || text(item().id)}
+            description={text(item().description) || text(item().scope)}
+            onLabelPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>
+            <If when={canManageRows}><Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
+              disabled={state.busy()} onPress={() => { void menu(item()); }} accessibilityLabel={text(item().name)}><Icon name="more" /></Button></If>
+          </SettingsRow>}</Each>
+        </SettingsGroup>}</Each>
+        <If when={state.ready() && !rows().length}><SettingsField label={t(emptyLabel)} /></If>
+      </If>
+      <NativeSheet open={renameOpen()} closeOnSwipe={!state.busy()} closeOnBackdropPress={!state.busy()} closeOnEscape={!state.busy()} onOpenChange={event => renameOpen.set(event.open)} popupClass="bg-background">
+        <Scroll class="flex-1" contentStyle={settingsPageContent()}>
+          <SettingsActionHeader actions={<>
+            <Button class={settingsAction} disabled={state.busy()} onPress={() => renameOpen.set(false)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
+            <Button class={settingsAction} disabled={state.busy()} onPress={() => { void rename(); }}><Text class="text-foreground">{t('settings.common.actions.rename')}</Text></Button>
+          </>} />
+          <SettingsFeedback state={state} />
+          <SettingsField label={t('settings.common.actions.rename')}>
+            <SettingsTextInput accessibilityLabel={t('settings.common.actions.rename')} value={renameName()} disabled={state.busy() || (!!renamePhase() && renamePhase() !== 'draft')}
+              autoCapitalize="none" autoCorrect={false} onChange={next => renameName.set(next)} />
+          </SettingsField>
+        </Scroll>
+      </NativeSheet>
     </If>
     <If when={editing && state.ready()}>
-      <SettingsGroup title={title()}>
-        <If when={domain !== 'plugins' || !!original().file}><View ref={anchor(domain === 'mcp' ? 'mcp.server' : domain === 'skills.installed' ? 'skills.basic-information' : `${domain}.name`)} onLayout={() => reveal(domain === 'mcp' ? 'mcp.server' : domain === 'skills.installed' ? 'skills.basic-information' : `${domain}.name`)}><SettingsInput title={t(domain === 'commands' ? 'settings.commands.page.field.commandName' : domain === 'mcp' ? 'settings.mcp.page.server.name' : domain === 'skills.installed' ? 'settings.skills.page.field.skillNameLocation' : domain === 'plugins' ? 'settings.plugins.page.field.fileName' : 'settings.agents.page.field.agentName')} value={name()} disabled={!creating || locked()} onChange={next => { if (!locked()) name.set(next); }} /></View></If>
-        <If when={creating || domain === 'agents'}><View ref={anchor('agents.scope')} onLayout={() => reveal('agents.scope')}>{choice('scope', 'settings.agents.page.field.scope', props.directory ? ['user', 'project'] : ['user'])}</View></If>
-        <If when={domain !== 'plugins'}>{field('description', domain === 'commands' ? 'settings.commands.page.field.descriptionPlaceholder' : domain === 'skills.installed' ? 'settings.skills.page.field.descriptionPlaceholder' : 'settings.agents.page.field.descriptionPlaceholder')}</If>
-        <If when={domain === 'agents'}>
-          <View ref={anchor('agents.mode')} onLayout={() => reveal('agents.mode')}>{choice('mode', 'settings.agents.page.field.mode', ['primary', 'subagent', 'all'])}</View>
-          <View ref={anchor('agents.model')} onLayout={() => reveal('agents.model')}><SettingsCollectionPicker value={value('model')} directory={directory} disabled={locked()} current={current} onChange={next => set('model', next)} /></View>
-          {field('steps', 'settings.agents.page.field.steps')}
-          <SettingsToggle title={t('settings.agents.page.field.hidden')} value={draft().hidden === true} disabled={state.busy() || committed()} onChange={next => set('hidden', next)} />
-          <SettingsToggle title={t('settings.agents.page.field.disabled')} value={draft().disabled === true} disabled={state.busy() || committed()} onChange={next => set('disabled', next)} />
-          {field('system', 'settings.agents.page.section.systemPrompt', true)}
-          <View ref={anchor('agents.permissions')} onLayout={() => reveal('agents.permissions')}><SettingsPermissions rules={Array.isArray(draft().permissions) ? draft().permissions as Row[] : []} disabled={state.busy() || committed()} onChange={next => set('permissions', next)} /></View>
+      <If when={domain === 'agents'}>
+        <SettingsGroup label={t('settings.agents.page.section.identityRole')}>
+          {target('agents.name', () => nameField('settings.agents.page.field.agentName'))}
+          {target('agents.scope', scopeField)}
+          {target('agents.description', () => input('description', 'settings.common.field.description', true, true))}
+          {target('agents.mode', () => choice('mode', 'settings.agents.page.field.mode', ['primary', 'subagent', 'all'], true))}
+        </SettingsGroup>
+        <SettingsGroup label={t('settings.agents.page.section.modelParameters')}>
+          {target('agents.model', () => <SettingsCollectionPicker value={value('model')} directory={directory} disabled={locked()} current={current} onChange={next => set('model', next)} />)}
+          {target('agents.steps', () => input('steps', 'settings.agents.page.field.steps', true))}
+          <SettingsToggleRow label={t('settings.agents.page.field.hidden')} checked={draft().hidden === true} disabled={locked()} separated onChange={next => set('hidden', next)} />
+          <SettingsToggleRow label={t('settings.agents.page.field.disabled')} checked={draft().disabled === true} disabled={locked()} separated onChange={next => set('disabled', next)} />
+        </SettingsGroup>
+        {editor('agents.system-prompt', 'system', 'settings.agents.page.section.systemPrompt')}
+        {target('agents.permissions', () => <SettingsPermissions rules={Array.isArray(draft().permissions) ? draft().permissions as Row[] : []} disabled={state.busy() || committed()} onChange={next => set('permissions', next)} />)}
+      </If>
+      <If when={domain === 'commands'}>
+        <SettingsGroup label={t('settings.commands.page.section.identity')}>
+          {target('commands.name', () => nameField('settings.commands.page.field.commandName'))}
+          <If when={hasScope}>{scopeField()}</If>
+          {target('commands.description', () => input('description', 'settings.common.field.description', true, true))}
+        </SettingsGroup>
+        <SettingsGroup label={t('settings.commands.page.section.executionContext')}>
+          {target('commands.agent', () => <SettingsCollectionPicker agent value={value('agent')} directory={directory} disabled={locked()} current={current} onChange={next => set('agent', next)} />)}
+          {target('commands.model', () => <SettingsCollectionPicker separated value={value('model')} directory={directory} disabled={locked()} current={current} onChange={next => set('model', next)} />)}
+        </SettingsGroup>
+        {editor('commands.template', 'template', 'settings.commands.page.section.template')}
+      </If>
+      <If when={domain === 'skills.installed'}>
+        {target('skills.basic-information', () => <SettingsGroup label={t('settings.skills.page.section.basicInformation')}>
+          {nameField('settings.skills.page.field.skillNameLocation')}
+          <If when={hasScope}>{scopeField()}</If>
+          {target('skills.description', () => <If when={readOnly()} else={() => input('description', 'settings.common.field.description', true, true)}>
+            <SettingsRow label={t('settings.common.field.description')} description={value('description')} layout="stacked" separated />
+          </If>)}
+        </SettingsGroup>)}
+        {editor('skills.instructions', 'instructions', 'settings.skills.page.section.instructions')}
+        {target('skills.supporting-files', () => <SettingsSkillFiles name={name()} directory={directory} files={Array.isArray(draft().supportingFiles) ? draft().supportingFiles as Row[] : []} create={creating} readOnly={readOnly()} disabled={state.busy() || committed()} onDraft={next => set('supportingFiles', next)} />)}
+      </If>
+      <If when={domain === 'mcp'}>
+        {target('mcp.server', () => <SettingsGroup label={t('settings.mcp.page.server.title')}>
+          {nameField('settings.mcp.page.server.name')}
+          <If when={hasScope}>{scopeField()}</If>
+          {target('mcp.description', () => input('description', 'settings.common.field.description', true, true))}
+          {choice('type', 'settings.mcp.page.server.transportMode', ['local', 'remote'], true)}
+          <SettingsToggleRow label={t('settings.mcp.page.server.enable')} checked={draft().enabled !== false} disabled={locked()} separated onChange={next => set('enabled', next)} />
+        </SettingsGroup>)}
+        <If when={creating}><SettingsMcpImport name={name()} disabled={locked()} onOpenChange={next => importing.set(next)} onImport={(nextName, fields) => { if (locked()) return; name.set(nextName); draft.set({ ...draft(), ...fields }); changed.set({ ...changed(), ...fields }); if (Array.isArray(fields.command)) commandText.set((fields.command as string[]).join('\n')); state.notice.set(t('settings.mcp.page.toast.configImported')); }} /></If>
+        <If when={draft().type === 'local'}>
+          {target('mcp.command', () => <SettingsGroup label={t('settings.mcp.page.connection.command')}><SettingsRow layout="flush">
+            <SettingsTextInput testID="settings-mcp-command" accessibilityLabel={t('settings.mcp.page.connection.command')} disabled={locked()} multiline value={commandText()}
+              autoCapitalize="none" autoCorrect={false} onChange={next => { commandText.set(next); set('command', next.split('\n').filter(line => line.length > 0)); }} />
+          </SettingsRow></SettingsGroup>)}
         </If>
-        <If when={domain === 'commands'}><View ref={anchor('commands.agent')} onLayout={() => reveal('commands.agent')}><SettingsCollectionPicker agent value={value('agent')} directory={directory} disabled={locked()} current={current} onChange={next => set('agent', next)} /></View><View ref={anchor('commands.model')} onLayout={() => reveal('commands.model')}><SettingsCollectionPicker value={value('model')} directory={directory} disabled={locked()} current={current} onChange={next => set('model', next)} /></View>{field('template', 'settings.commands.page.section.template', true)}</If>
-         <If when={domain === 'skills.installed'}>{field('instructions', 'settings.skills.page.section.instructions', true)}<View ref={anchor('skills.supporting-files')} onLayout={() => reveal('skills.supporting-files')}><SettingsSkillFiles name={name()} directory={props.directory} files={Array.isArray(draft().supportingFiles) ? draft().supportingFiles as Row[] : []} create={creating} readOnly={readOnly()} disabled={state.busy() || committed()} onDraft={next => set('supportingFiles', next)} /></View></If>
-        <If when={domain === 'mcp'}>
-          {choice('type', 'settings.mcp.page.server.transportMode', ['local', 'remote'])}
-          <SettingsToggle title={t('settings.mcp.page.server.enable')} value={draft().enabled !== false} disabled={state.busy() || committed()} onChange={next => set('enabled', next)} />
-            <If when={creating}><SettingsMcpImport name={name()} disabled={locked()} onOpenChange={next => importing.set(next)} onImport={(nextName, fields) => { if (locked()) return; name.set(nextName); draft.set({ ...draft(), ...fields }); changed.set({ ...changed(), ...fields }); if (Array.isArray(fields.command)) commandText.set((fields.command as string[]).join('\n')); state.notice.set(t('settings.mcp.page.toast.configImported')); }} /></If>
-            <If when={draft().type === 'local'}><View ref={anchor('mcp.command')} onLayout={() => reveal('mcp.command')}><SettingsInput testID="settings-mcp-command" title={t('settings.mcp.page.connection.command')} disabled={locked()} multiline value={commandText()} onChange={next => { commandText.set(next); set('command', next.split('\n').filter(line => line.length > 0)); }} /></View></If>
-             <View ref={anchor('mcp.advanced')} onLayout={() => reveal('mcp.advanced')}><If when={draft().type === 'remote'}>
-              <SettingsInput testID="settings-url" title={t('settings.mcp.page.connection.serverUrl')} value={value('url')} disabled={locked()} onChange={next => set('url', next)} />
-              <SettingsInput testID="settings-timeout" title={t('settings.mcp.page.advanced.timeoutMs')} value={value('timeout')} disabled={locked()} onChange={next => set('timeout', next)} />
-              <SettingsToggle title={t('settings.mcp.page.advanced.oauthAutoDetection')} value={draft().oauth !== false} disabled={locked()} onChange={next => set('oauth', next ? {} : false)} />
-             <If when={draft().oauth !== false}><Each of={[
-               ['clientId', 'settings.mcp.page.advanced.oauthClientIdPlaceholder'], ['clientSecret', 'settings.mcp.page.advanced.oauthClientSecretPlaceholder'], ['scope', 'settings.mcp.page.advanced.oauthScopesPlaceholder'], ['redirectUri', 'settings.mcp.page.advanced.oauthRedirectUriPlaceholder'],
-             ] as const} key={pair => pair[0]}>{pair => <SettingsInput testID={`mcp-oauth-${pair()[0]}`} title={t(pair()[1])} value={text(record(draft().oauth)[pair()[0]])} masked={pair()[0] === 'clientSecret'} disabled={locked()} onChange={next => { const oauth = { ...record(draft().oauth) }; if (next.trim()) oauth[pair()[0]] = next; else delete oauth[pair()[0]]; set('oauth', oauth); }} />}</Each></If>
-            </If></View>
-           <Each of={draft().type === 'remote' ? ['environment', 'headers'] : ['environment']} key={mapKey => mapKey}>{mapKey => <View ref={anchor(mapKey() === 'environment' ? 'mcp.environment' : 'mcp.headers')} onLayout={() => reveal(mapKey() === 'environment' ? 'mcp.environment' : 'mcp.headers')}><SettingsCollectionKV value={record(draft()[mapKey()])} headers={mapKey() === 'headers'} disabled={locked()} current={current} onChange={next => set(mapKey(), next)} /></View>}</Each>
+        <If when={draft().type === 'remote'}>
+          <SettingsGroup>{input('url', 'settings.mcp.page.connection.serverUrl')}</SettingsGroup>
+          {target('mcp.advanced', () => <SettingsGroup label={t('settings.mcp.page.advanced.title')}>
+            {input('timeout', 'settings.mcp.page.advanced.timeoutMs')}
+            <SettingsToggleRow label={t('settings.mcp.page.advanced.oauthAutoDetection')} checked={draft().oauth !== false} disabled={locked()} separated onChange={next => set('oauth', next ? {} : false)} />
+            <If when={draft().oauth !== false}><Each of={[
+              ['clientId', 'settings.mcp.page.advanced.oauthClientIdPlaceholder'], ['clientSecret', 'settings.mcp.page.advanced.oauthClientSecretPlaceholder'], ['scope', 'settings.mcp.page.advanced.oauthScopesPlaceholder'], ['redirectUri', 'settings.mcp.page.advanced.oauthRedirectUriPlaceholder'],
+            ] as const} key={pair => pair[0]}>{pair => <SettingsRow label={t(pair()[1])} separated>
+              <SettingsTextInput testID={`mcp-oauth-${pair()[0]}`} accessibilityLabel={t(pair()[1])} value={text(record(draft().oauth)[pair()[0]])}
+                masked={pair()[0] === 'clientSecret'} disabled={locked()} autoCapitalize="none" autoCorrect={false}
+                onChange={next => { const oauth = { ...record(draft().oauth) }; if (next.trim()) oauth[pair()[0]] = next; else delete oauth[pair()[0]]; set('oauth', oauth); }} />
+            </SettingsRow>}</Each></If>
+          </SettingsGroup>)}
         </If>
-         <If when={domain === 'plugins' && !original().file}>{field('spec', 'settings.plugins.page.field.spec')}<SettingsInput title={t('settings.plugins.page.field.options')} disabled={locked()} multiline value={options()} onChange={next => options.set(next)} /></If>
-        <If when={domain === 'plugins' && original().file}>{field('content', 'settings.plugins.page.field.content', true)}</If>
-      </SettingsGroup>
-       <If when={domain === 'plugins' && !creating}><SettingsPluginRuntime item={original()} directory={props.directory} disabled={state.busy() || (!committed() && (Object.keys(changes()).length > 0 || options() !== JSON.stringify(original().options || {}, null, 2)))} onBusy={busy => pluginBusy.set(busy)} onUpdated={spec => { if (spec) { original.set({ ...original(), spec }); draft.set({ ...draft(), spec }); } committed.set(true); invalidate(); }} /></If>
-       <If when={domain === 'mcp' && !creating && !committed()}><SettingsMcpLive name={name()} directory={props.directory} disabled={state.busy() || Object.keys(changed()).length > 0} /></If>
-        <If when={writePending()}><Text class="text-muted-foreground">{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text><Button class={settingsAction} disabled={state.busy() || !current()} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-        <If when={!committed() && !readOnly() && !writePending()}><Button class={settingsAction} disabled={locked() || importing() || (!creating && !Object.keys(changes()).length && (domain !== 'plugins' || options() === JSON.stringify(original().options || {}, null, 2)))} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button></If>
-      <If when={committed()}><Button class={settingsAction} onPress={props.onBack}><Text class="text-foreground">{t('gitView.common.done')}</Text></Button></If>
-       <If when={!creating && !committed() && !readOnly()}><Button class={settingsAction} disabled={locked()} onPress={() => { if (locked()) return; void state.perform(async (operation) => { if (readOnly()) return; const choice = await AlertDialog.show({ title: t('settings.mcp.page.deleteDialog.title', { name: name() }), actions: [{ id: 'cancel', label: t('settings.plugins.dialog.add.action.cancel'), role: 'cancel' }, { id: 'delete', label: t('mobile.instances.delete'), role: 'destructive' }] }); if (choice.action !== 'delete' || !(operation.current() && current())) return; const mutation = settingsMutation(domain, name(), {}, false, directory); const path = original().file ? scopedSettingsPath(`/api/config/plugins/file/${encodeURIComponent(name())}`, directory) : mutation.path; await operation.transaction(path, 'DELETE', domain === 'agents' ? { scope: draft().scope } : undefined); if (!(operation.current() && current())) return; invalidate(); props.onBack(); }); }}><Text class="text-destructive">{t('mobile.instances.delete')}</Text></Button></If>
+        <Each of={draft().type === 'remote' ? ['environment', 'headers'] : ['environment']} key={mapKey => mapKey}>{mapKey =>
+          target(mapKey() === 'environment' ? 'mcp.environment' : 'mcp.headers', () => <SettingsCollectionKV value={record(draft()[mapKey()])} headers={mapKey() === 'headers'} disabled={locked()} current={current} onChange={next => set(mapKey(), next)} />)
+        }</Each>
+        <If when={!creating && !committed()}><SettingsMcpLive name={name()} directory={directory} disabled={state.busy() || Object.keys(changed()).length > 0} /></If>
+      </If>
+      <If when={domain === 'plugins'}>
+        <If when={!!original().file} else={() => <>
+          <SettingsGroup>
+            <If when={hasScope}>{scopeField()}</If>
+            {target('plugins.spec', () => input('spec', 'settings.plugins.page.field.spec', hasScope))}
+          </SettingsGroup>
+          <SettingsGroup label={t('settings.plugins.page.field.options')}><SettingsRow layout="flush">
+            <SettingsTextInput accessibilityLabel={t('settings.plugins.page.field.options')} disabled={locked()} multiline value={options()}
+              inputStyle={nativeEditorTextStyle()} autoCapitalize="none" autoCorrect={false} onChange={next => options.set(next)} />
+          </SettingsRow></SettingsGroup>
+        </>}>
+          <SettingsGroup>{target('plugins.name', () => nameField('settings.plugins.page.field.fileName'))}</SettingsGroup>
+          {editor('plugins.content', 'content', 'settings.plugins.page.field.content')}
+        </If>
+      </If>
     </If>
   </Scroll>;
 }

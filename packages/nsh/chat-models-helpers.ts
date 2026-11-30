@@ -107,6 +107,12 @@ export function resolvedVariant(entry: PickerModel, selected: ModelRef, preferen
 }
 export const inlineModelVariants = (entry: PickerModel) => ['', ...modelVariants(entry)].slice(0, 8);
 export const variantLabel = (variant: string | undefined, defaultLabel: string) => variant?.trim() ? variant.trim().charAt(0).toUpperCase() + variant.trim().slice(1) : defaultLabel;
+
+/** Compact model controls show only explicit non-default effort. */
+export function compactVariantLabel(variant?: string) {
+  const value = variant?.trim();
+  return value && value.toLowerCase() !== 'default' ? variantLabel(value, '') : '';
+}
 export function preferenceUpdate(preferences: Row, action: 'favorite' | 'recent', entry: ModelRef): Row {
   if (action === 'favorite') {
     const favorites = modelRefs(preferences.favoriteModels);

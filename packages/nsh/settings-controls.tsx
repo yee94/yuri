@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, signal, Text, token, untracked, View, type JSX, type TextStyle } from 'nsh';
+import { cleanup, colorScheme, effect, platform, signal, Text, token, untracked, View, type JSX, type TextStyle } from 'nsh';
 import { Button, Input, Radio, RadioGroup, type InputProps, type SelectItem } from 'nsh/base';
 import { NativeSelect as Select } from './native-select';
 import { NativeSwitch as Switch } from './native-switch';
@@ -46,13 +46,22 @@ type SettingsGroupProps = { children?: JSX.Element; testID?: string } & (
   { title?: never; label?: string; description?: string; actions?: JSX.Element }
 );
 
+/** A non-sticky action header inside the owning editor's Scroll. */
+export function SettingsActionHeader(props: { children?: JSX.Element; actions: JSX.Element; section?: boolean; testID?: string }) {
+  return <View testID={props.testID} class="flex-row items-center justify-between" style={{
+    ...nativeDensity().settings.actionHeader,
+    ...(props.section ? { paddingVertical: 0 } : {}),
+  }}>
+    <View class="flex-1 min-w-0">{props.children}</View>
+    <View class="flex-row flex-wrap items-center justify-end" style={nativeDensity().settings.actionCluster}>{props.actions}</View>
+  </View>;
+}
+
 export function SettingsGroup(props: SettingsGroupProps) {
   if (props.title !== undefined) return <View testID={props.testID} class="gap-2" style={nativeDensity().settings.section}><Text class="text-xs text-muted-foreground px-1" style={nativeDensity().settings.label}>{props.title}</Text><View class="rounded-2xl bg-card p-4 gap-3" style={nativeDensity().settings.card}>{props.children}</View></View>;
+  const label = () => <If when={!!props.label}><Text class="text-muted-foreground" style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.label) }}>{props.label}</Text></If>;
   return <View testID={props.testID} class="flex-col min-w-0" style={nativeDensity().settings.group}>
-    <If when={!!props.label || !!props.actions}><View class="flex-row flex-wrap items-center justify-between" style={nativeDensity().settings.rowColumns}>
-      <If when={!!props.label}><Text class="shrink min-w-0 text-muted-foreground" style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.label) }}>{props.label}</Text></If>
-      {props.actions}
-    </View></If>
+    <If when={!!props.actions} else={label}><SettingsActionHeader section actions={props.actions}>{label()}</SettingsActionHeader></If>
     <View class="flex-col min-w-0 overflow-hidden" style={{ ...nativeDensity().settings.groupMaterial, borderColor: settingsBorder(), backgroundColor: settingsMix(token('muted'), .55, token('card')) }}>{props.children}</View>
     <If when={!!props.description}><Text class="text-muted-foreground" style={{ ...nativeDensity().settings.groupCaption, ...settingsType('helper') }}>{props.description}</Text></If>
   </View>;
@@ -97,9 +106,11 @@ export function SettingsRow(props: SettingsRowProps & {
           </If>
         </View>
       </If>
-      <View class={inline() ? 'flex-row items-center justify-end shrink min-w-0' : 'flex-col min-w-0'}
-        style={inline() ? [nativeDensity().settings.rowValue, (props.label || props.description) ? { maxWidth: '60%' } : { flex: 1 }] : undefined}>
-        {props.children}
+      <View class={inline() ? 'shrink min-w-0' : 'flex-col min-w-0'}
+        style={inline() ? (props.label || props.description) ? { maxWidth: '60%' } : { flex: 1 } : undefined}>
+        <View class={inline() ? 'flex-row items-center justify-end min-w-0' : 'flex-col min-w-0'} style={inline() ? {
+          ...nativeDensity().settings.rowValue, ...((props.label || props.description) ? { maxWidth: nativeDensity().settings.rowValueLimit } : {}),
+        } : undefined}>{props.children}</View>
       </View>
     </View>
     {props.footer}
@@ -114,14 +125,16 @@ export function SettingsField(props: SettingsRowProps & { descriptionPlacement?:
 }
 
 export function SettingsValue(props: { children?: JSX.Element; numeric?: boolean }) {
-  return <Text class="text-foreground" style={{ ...settingsType('label'), textAlign: 'right', fontVariant: props.numeric ? ['tabular-nums'] : undefined }}>{props.children}</Text>;
+  return <Text class="shrink min-w-0 text-foreground" style={{ ...settingsType('label'), textAlign: 'right', fontVariant: props.numeric ? ['tabular-nums'] : undefined }}>{props.children}</Text>;
 }
 
 /** Controlled editor; no value coercion, write or document lifecycle here. */
-export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'onChange'> & { onChange: (value: string) => void; inputStyle?: TextStyle; bordered?: boolean }) {
+export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'onChange'> & { onChange: (value: string) => void; inputStyle?: TextStyle; bordered?: boolean; fullWidth?: boolean }) {
   const appearance = () => ({
     ...settingsType('label'),
     ...(props.multiline ? nativeDensity().settings.multiline : nativeDensity().settings.control),
+    width: props.multiline || props.fullWidth ? '100%' as const : nativeDensity().settings.inputWidth,
+    maxWidth: '100%' as const,
     textAlign: props.multiline ? 'left' as const : 'right' as const,
     ...(props.multiline ? { textAlignVertical: 'top' as const } : {}),
     borderWidth: 1,
@@ -129,7 +142,7 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
     ...props.inputStyle,
   });
   // Keep reactive props on the actual Input; unwrap only the shared presentation options.
-  return <Input {...props} class={props.multiline ? 'w-full bg-transparent text-foreground' : 'flex-1 min-w-0 bg-transparent text-foreground'}
+  return <Input {...props} class="shrink min-w-0 bg-transparent text-foreground"
     style={appearance()} focusStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}
     hoverStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}
     onChange={event => props.onChange(event.value)} />;
@@ -137,40 +150,59 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
 
 export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; testID?: string }) {
   const open = signal(false);
+  const interaction = () => props.disabled ? undefined : { backgroundColor: settingsInteraction(), borderRadius: nativeDensity().settings.control.borderRadius };
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable}
     testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
     class="shrink min-w-0" onOpenChange={event => open.set(event.open)}
-    focusStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction(), borderRadius: nativeDensity().settings.control.borderRadius }}
+    focusStyle={interaction()} hoverStyle={interaction()}
     onChange={event => { if (event.value != null) props.onChange(event.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{
-      ...nativeDensity().settings.control, backgroundColor: open() ? settingsInteraction() : 'transparent',
+      ...nativeDensity().settings.control, borderWidth: 1, borderColor: 'transparent',
+      backgroundColor: open() && !props.disabled ? settingsInteraction() : 'transparent',
     }}><Text class="shrink min-w-0 text-foreground" style={{ ...settingsType('label'), numberOfLines: 1 }}>{props.items.find(item => item.value === props.value)?.title ?? (props.value || props.label)}</Text></View>} />;
 }
 
 type SettingsSwitchProps = { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; accessibilityLabel: string; testID?: string };
 const settingsSwitchOptions = [false, true] as const;
 
-/** Accessible two-choice Boolean control; the native RadioGroup owns keyboard focus. */
+/** Accessible two-choice Boolean control, with native roving focus outside UIKit. */
 export function SettingsSwitch(props: SettingsSwitchProps) {
   const dark = () => colorScheme() === 'dark';
   const selected = (value: boolean) => value === props.checked;
+  const select = (value: boolean) => { if (!props.disabled && !selected(value)) props.onChange(value); };
   const pill = () => ({
     backgroundColor: dark() ? settingsMix(token('accent-foreground'), .16, token('card')) : token('card'),
     boxShadow: [{ x: 0, y: 1, blur: dark() ? 3 : 2, color: dark() ? '#00000073' : settingsMix(token('foreground'), .08) }],
   });
+  const track = () => ({ ...nativeDensity().settings.switchTrack, backgroundColor: settingsMix(token('foreground'), .05, token('muted')), opacity: props.disabled ? .5 : 1 });
+  const option = (value: boolean) => ({ ...nativeDensity().settings.switchOption, ...(selected(value) ? pill() : {}) });
+  const label = (value: boolean) => t(value ? 'settings.switch.on' : 'settings.switch.off');
+  const id = (value: boolean) => props.testID ? `${props.testID}-${value ? 'on' : 'off'}` : undefined;
+  const text = (value: boolean) => ({ ...settingsType('label'), color: selected(value) ? token(dark() ? 'accent-foreground' : 'card-foreground') : token('muted-foreground') });
+  if (platform.os === 'ios') {
+    // A named RadioGroup mounts as one AX element in UIKit. Keep a semantic
+    // container and make each radio's painted frame its own press/AX target.
+    return <View testID={props.testID} role="group" accessible={false} accessibilityLabel={props.accessibilityLabel}
+      class="flex-row shrink min-w-0" style={track()}>
+      <Each of={settingsSwitchOptions}>{value => <View testID={id(value())} role="radio" accessible accessibilityLabel={label(value())}
+        accessibilityState={{ checked: selected(value()), selected: selected(value()) }} disabled={props.disabled}
+        class="flex-1 items-center justify-center" style={{ ...option(value()), pointerEvents: 'box-only' }}
+        onPress={() => select(value())}>
+        <Text accessibilityElementsHidden class="text-center" style={text(value())}>{label(value())}</Text>
+      </View>}</Each>
+    </View>;
+  }
   return <RadioGroup testID={props.testID} accessibilityLabel={props.accessibilityLabel} class="flex-row shrink min-w-0"
-    style={{ ...nativeDensity().settings.switchTrack, backgroundColor: settingsMix(token('foreground'), .05, token('muted')), opacity: props.disabled ? .5 : 1 }}>
+    style={track()}>
     <Each of={settingsSwitchOptions}>{value => <Radio
-      testID={props.testID ? `${props.testID}-${value() ? 'on' : 'off'}` : undefined}
-      accessibilityLabel={t(value() ? 'settings.switch.on' : 'settings.switch.off')}
+      testID={id(value())}
+      accessibilityLabel={label(value())}
       checked={selected(value())} disabled={props.disabled}
       class="flex-1 items-center justify-center"
-      style={{ ...nativeDensity().settings.switchOption, ...(selected(value()) ? pill() : {}) }}
+      style={option(value())}
       focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('ring') }}
-      onChange={() => { if (!props.disabled && !selected(value())) props.onChange(value()); }}>
-      <Text class="text-center" style={{ ...settingsType('label'), color: selected(value()) ? token(dark() ? 'accent-foreground' : 'card-foreground') : token('muted-foreground') }}>
-        {t(value() ? 'settings.switch.on' : 'settings.switch.off')}
-      </Text>
+      onChange={() => select(value())}>
+      <Text class="text-center" style={text(value())}>{label(value())}</Text>
     </Radio>}</Each>
   </RadioGroup>;
 }

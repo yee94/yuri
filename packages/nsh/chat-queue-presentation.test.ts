@@ -15,19 +15,24 @@ beforeAll(() => {
 import { Button } from 'nsh/base';
 import { NativeChatQueue } from ${JSON.stringify(path.join(directory, 'chat-queue.tsx'))};
 import { NativeGoalRow } from ${JSON.stringify(path.join(directory, 'chat-goal.tsx'))};
+import { language } from ${JSON.stringify(path.join(directory, 'i18n.ts'))};
 const inbox = signal([
   { id: 'one', delivery: 'queue', payload: { text: 'First preview line\\nSecond line stays in the full payload' } },
   { id: 'two', delivery: 'queue', payload: { text: 'Second queued input', files: [{name:'attachment.txt'}] } },
   { id: 'three', delivery: 'steer', payload: { text: 'Steering input' } },
 ]);
 const height = signal(0), hasGoal = signal(true), details = signal(false), error = signal(''), draft = signal('');
+const compaction = signal(false);
+language.set('en');
 const goal = { id:'goal', objective:'A very long first Goal line which must truncate before actions\\nFull second Goal line', status:'active', rounds:1, maxRounds:50 };
 const owner = {state:()=>({goal, busy:false, readError:null, actionError:null}),controller:{scope:{sessionID:'fixture'},toggle:async()=> 'acknowledged'}};
-const chat = {inbox,queueError:error,active:()=>true,queueBusy:()=>'',sending:()=>false,editInbox:async()=>true,steerInbox:async()=>true,cancelInbox:async()=>true};
+const chat = {inbox,queueError:error,active:()=>true,queueBusy:()=>'',sending:()=>false,compactionBarrier:compaction,editInbox:async()=>true,steerInbox:async()=>true,cancelInbox:async()=>true};
 mount(() => <View class="flex-1 p-3">
   <Button testID="clear-queue" onPress={()=>inbox.set([])}><Text>Clear queue fixture</Text></Button>
   <Button testID="hide-goal" onPress={()=>hasGoal.set(false)}><Text>Hide Goal fixture</Text></Button>
   <Button testID="queue-error" onPress={()=>error.set('Synthetic queue failure')}><Text>Queue error fixture</Text></Button>
+  <Button testID="queue-compact" onPress={()=>compaction.set(true)}><Text>Start compaction</Text></Button>
+  <Button testID="queue-locale" onPress={()=>language.set('zh-CN')}><Text>中文</Text></Button>
   <Button testID="edit-draft" onPress={()=>draft.set(draft()+'x')}><Text>Edit unrelated draft</Text></Button>
   <Text testID="fixture-draft">{draft()}</Text>
   <Text>height:{height()}</Text>
@@ -91,7 +96,25 @@ test.each([320, 375, 402])('native queue/Goal share one compact shell at %ipt, w
     'await app.press("id:hide-goal");',
     'expect(app.count("id:chat-queue-shell")).toBe(0);',
     'await app.press("id:queue-error");',
-    'expect(app.shows("text:Synthetic queue failure")).toBe(true);',
+    'expect(app.shows("text:Queue operation failed.")).toBe(true);',
+    'expect(app.shows("text:Synthetic queue failure")).toBe(false);',
     'expect(app.count("id:chat-queue-shell")).toBe(1);',
+  ]);
+}, 40_000);
+
+test('pending-compaction and queue failures use the current locale', () => {
+  run([
+    'await app.waitFor("id:queue-steering-three");',
+    'await app.press("id:queue-compact");',
+    'await app.waitFor("id:queue-compacting-one");',
+    'expect(app.shows("id:queue-steer-one")).toBe(false);',
+    'expect(app.texts()).toContain("Waiting for compaction");',
+    'await app.press("id:queue-locale");',
+    'expect(app.texts()).toContain("等待压缩完成");',
+    'expect(app.texts()).not.toContain("Waiting for compaction");',
+    'await app.press("id:queue-error");',
+    'expect(app.texts()).toContain("队列操作失败。");',
+    'expect(app.texts()).not.toContain("Queue operation failed.");',
+    'expect(app.texts()).not.toContain("Synthetic queue failure");',
   ]);
 }, 40_000);

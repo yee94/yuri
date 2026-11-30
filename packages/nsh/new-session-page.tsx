@@ -3,7 +3,7 @@ import { Speech, type SpeechSession } from './system-speech';
 import { AlertDialog, Button, Input, NavPage } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
-import { pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
+import { compactVariantLabel, pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
 import { NativeCommandSuggestions } from './composer-controls';
 import { NativeComposerPress } from './native-composer-press';
 import { nativeComposerSurface } from './composer-surface';
@@ -106,6 +106,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const selectionEnabled = () => current() && owner.phase() === 'draft' && !owner.submitting();
   const catalog = createNewSessionCatalog(owner.directory, () => alive && owner.current(), request, app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
   const modelName = () => draftModelLabel(catalog.providers(), owner.selection().model);
+  const effortLabel = computed(() => compactVariantLabel(owner.selection().model?.variant));
   let publishedSelection: string | undefined;
   effect(() => {
     if (!props.onSelection || !current()) { publishedSelection = undefined; return; }
@@ -234,7 +235,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
             <If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>
             <View class="flex-1" />
             <NativeNewSessionAgent owner={owner} catalog={catalog} active={selectionEnabled} onOpen={() => { Keyboard.dismiss(); panel.set('agent'); }} onError={() => error.set(newSessionText('operationFailed'))} />
-            <Button testID="new-session-model" class="max-w-36 flex-row items-center gap-1 rounded-lg active:bg-accent disabled:opacity-40" style={{ height: 26 }} hitSlop={6} disabled={!selectionEnabled()} accessibilityLabel={`${modelName() || t('chat.modelControls.selectModel')}${owner.selection().model?.variant ? ` ${owner.selection().model?.variant}` : ''}`} onPress={() => { Keyboard.dismiss(); panel.set('model'); }}><If when={!!owner.selection().model}><NativeModelLogo modelID={owner.selection().model?.id} providerID={owner.selection().model?.providerID} size={16} /></If><Text class="text-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, maxWidth: 96, flexShrink: 1, numberOfLines: 1 }}>{modelName() || t('chat.modelControls.selectModel')}</Text><If when={!!owner.selection().model?.variant}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, flexShrink: 1, numberOfLines: 1 }}>{owner.selection().model?.variant}</Text></If></Button>
+            <Button testID="new-session-model" class="max-w-36 flex-row items-center gap-1 rounded-lg active:bg-accent disabled:opacity-40" style={{ height: 26 }} hitSlop={6} disabled={!selectionEnabled()} accessibilityLabel={`${modelName() || t('chat.modelControls.selectModel')}${effortLabel() ? ` ${effortLabel()}` : ''}`} onPress={() => { Keyboard.dismiss(); panel.set('model'); }}><If when={!!owner.selection().model}><NativeModelLogo modelID={owner.selection().model?.id} providerID={owner.selection().model?.providerID} size={16} /></If><Text class="text-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, maxWidth: 96, flexShrink: 1, numberOfLines: 1 }}>{modelName() || t('chat.modelControls.selectModel')}</Text><If when={!!effortLabel()}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, flexShrink: 1, numberOfLines: 1 }}>{effortLabel()}</Text></If></Button>
             <NativeComposerSend hasContent={hasContent()} inFlight={owner.submitting()} disabled={!current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown()} onPress={() => { void submit(); }} />
           </View>
         </View>

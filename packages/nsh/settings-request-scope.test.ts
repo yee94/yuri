@@ -46,11 +46,11 @@ function productionPages() {
     const node = { type, props: props ?? {}, children }; nodes.push(node); return node;
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
+    nsh: { signal: source, computed: (work: () => unknown) => work, token: () => '#000000ff', cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Scroll: 'Scroll', Text: 'Text', View: 'View', Storage: { getItem: async () => null, setItem: async () => undefined } },
     'nsh/base': Object.fromEntries(['Button', 'Input', 'Switch', 'Select', 'TextView', 'AlertDialog'].map(key => [key, key])),
     './native-select': { NativeSelect: 'Select' },
     './native-switch': { NativeSwitch: 'Switch' },
-    './appearance': { nativeCodeTextViewStyles: () => ({}), nativeDensity: () => nativeLayoutDensity(100) },
+    './appearance': { nativeCodeTextViewStyles: () => ({}), nativeChatTextStyle: () => ({}), nativeDensity: () => nativeLayoutDensity(100) },
     './native-editor-style': { nativeEditorTextStyle: () => ({}) },
     './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
     './state': { captureHostRequest, epoch: () => generation, app: { connection: () => ({ id: connection }) } },
@@ -74,9 +74,9 @@ function productionPages() {
   })) modules[`./settings-${name}`] = Object.fromEntries(exports.map(key => [key, key]));
   function evaluate<T>(filename: string): T {
     const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' } }).outputText;
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' } }).outputText;
     const exports = {};
-    vm.runInNewContext(output, { exports, jsx, If: 'If', Each: 'Each', clearTimeout: () => undefined, setTimeout: () => { throw new Error('Unexpected timer'); }, require: (id: string) => {
+    vm.runInNewContext(output, { exports, jsx, If: 'If', Each: 'Each', Fragment: 'Fragment', clearTimeout: () => undefined, setTimeout: () => { throw new Error('Unexpected timer'); }, require: (id: string) => {
       if (!(id in modules)) throw new Error('Unexpected page dependency: ' + id);
       return modules[id];
     } });
@@ -124,14 +124,23 @@ function productionPages() {
     if (!found) throw new Error('Missing production action: ' + label);
     return found.props.onPress as () => void;
   };
+  const buttonInTarget = (id: string) => {
+    expand();
+    const target = [...nodes].reverse().find(node => node.type === 'SettingsTarget' && node.props.id === id);
+    const button = target?.children.find((child): child is Node =>
+      !!child && typeof child === 'object' && 'type' in child && child.type === 'Button');
+    if (typeof button?.props.onPress !== 'function') throw new Error('Missing production action in settings target: ' + id);
+    return button.props.onPress as () => void;
+  };
   const input = (id: string) => {
     expand();
-    const found = [...nodes].reverse().find(node => node.props.testID === id || node.props.title === id);
+    const found = [...nodes].reverse().find(node => node.props.testID === id || node.props.title === id ||
+      typeof node.props.onChange === 'function' && (node.props.accessibilityLabel === id || node.props.label === id));
     if (!found) throw new Error('Missing production input: ' + id);
     return found.props.onChange as (value: string) => void;
   };
   return {
-    controls, evaluate, captureHostRequest, captureHostOperation, calls, rejected, button, input,
+    controls, evaluate, captureHostRequest, captureHostOperation, calls, rejected, button, buttonInTarget, input,
     respond: (next: typeof respond) => { respond = next; },
     select(host: string | null) { generation++; if (host) connection = host; selected = host ? Object.freeze({ hostID: host, lease: `lease-${generation}` }) : null; },
     scope: () => selected,
@@ -259,13 +268,15 @@ describe('Settings constructor-captured request migration', () => {
     page.respond(async call => call.path === '/api/config/settings' ? {} : { schemaVersion: 1, providers: [] });
     page.evaluate<typeof import('./settings-defaults')>('settings-defaults.tsx').SettingsDefaults({ page: 'summary-ai' });
     await flush();
-    page.button('settings.yuri.defaults.summary.testConnection')(); await flush();
+    // The inert JSX fixture captures the initial loading label; the search target identifies the same button in both states.
+    const testConnection = page.buttonInTarget('summary-ai.test-connection');
+    testConnection(); await flush();
     expect(page.calls.every(call => call.method === 'GET')).toBe(true);
     expect(page.rejected).toEqual([]);
     expect(page.captureHostOperation.mock.results[0].value.request).toHaveBeenCalledWith('/api/small-model/test', 'POST', { mode: 'provider', providerID: '', modelID: '' });
     expect(page.captureHostOperation).toHaveBeenCalledTimes(2);
     page.select('A');
-    page.button('settings.yuri.defaults.summary.testConnection')(); await flush();
+    testConnection(); await flush();
     expect(page.rejected).toHaveLength(0);
     expect(page.captureHostOperation.mock.results[0].value.request.mock.calls.filter(call => call[1] === 'POST')).toHaveLength(1);
     expect(page.captureHostOperation).toHaveBeenCalledTimes(2);

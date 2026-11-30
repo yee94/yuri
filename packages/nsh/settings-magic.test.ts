@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner.mjs';
 import { nativeMagicDefaults, nativeMagicDescriptions, nativeMagicPlaceholders } from './settings-magic-defaults';
 import { createMagicPromptsEditor, magicPromptGroups, parseMagicOverrides } from './settings-magic-state';
 
@@ -115,3 +116,85 @@ describe('Magic Prompts native editor', () => {
     expect(changed.mock.calls.some(call => call[0].ready)).toBe(false);
   });
 });
+
+it('renders the production catalog, scrolls to a search target and saves or resets each native editor independently', () => {
+  const result = runSettingsEngineFixture(directory, 'settings-magic-test-app.tsx', 'tests/settings-magic-host.js', [
+    'await app.setViewport(350, 720);',
+    'await app.waitFor("id:magic-group-git.commit.generate");',
+    'const readAudit = () => JSON.parse(app.texts().find(text => text.startsWith("{\\"reads\\":")) ?? "null");',
+    'await app.press("id:magic-fixture-audit");',
+    'await app.waitUntil(() => readAudit() !== null);',
+    'expect(readAudit()).toEqual({ reads: 0, writes: [] });',
+    'const git = app.layout("id:magic-catalog-git"), first = app.layout("id:magic-group-git.commit.generate"), second = app.layout("id:magic-group-git.pr.generate");',
+    'expect([git.x, git.width, first.x, first.width, second.y - first.y - first.height]).toEqual([18, 314, 19, 312, 1]);',
+    'expect(app.shows("id:magic-reset-all")).toBe(false);',
+    'await app.press("id:magic-group-git.commit.generate");',
+    'await app.waitFor("text:Failed to load Magic Prompts");',
+    'expect(app.enabled("id:magic-reset-all")).toBe(false);',
+    'expect(app.shows("id:magic-draft-visible")).toBe(false);',
+    'await app.press("id:magic-retry");',
+    'await app.waitFor("id:magic-draft-visible");',
+    'const y = id => app.layout("id:" + id).y;',
+    'expect(y("magic-actions") < y("magic-block-visible")).toBe(true);',
+    'for (const block of ["visible", "instructions"]) {',
+    '  expect(y("magic-save-" + block) < y("magic-draft-" + block)).toBe(true);',
+    '  expect(y("magic-reset-" + block) < y("magic-draft-" + block)).toBe(true);',
+    '}',
+    'expect(app.accessibility("id:magic-draft-visible").label).toBe("Visible Prompt");',
+    'expect(app.value("id:magic-draft-visible")).toBe("Saved visible prompt");',
+    'await app.clear("id:magic-draft-visible");',
+    'expect(app.enabled("id:magic-save-visible")).toBe(false);',
+    'await app.type("id:magic-draft-visible", "New visible prompt");',
+    'await app.scroll("id:magic-editor", 400);',
+    'await app.clear("id:magic-draft-instructions");',
+    'await app.type("id:magic-draft-instructions", "New instructions");',
+    'await app.scroll("id:magic-editor", -500);',
+    'await app.press("id:magic-save-visible");',
+    'await app.waitFor("text:Failed to save magic prompt");',
+    'expect(app.value("id:magic-draft-visible")).toBe("New visible prompt");',
+    'await app.press("id:magic-save-visible");',
+    'await app.waitFor("text:Magic prompt saved");',
+    'expect(app.enabled("id:magic-save-visible")).toBe(false);',
+    'expect(app.value("id:magic-draft-instructions")).toBe("New instructions");',
+    'expect(app.enabled("id:magic-save-instructions")).toBe(true);',
+    'await app.scroll("id:magic-editor", 400);',
+    'await app.press("id:magic-save-instructions");',
+    'await app.waitUntil(() => !app.enabled("id:magic-save-instructions"));',
+    'await app.scroll("id:magic-editor", -500);',
+    'await app.press("id:magic-reset-visible");',
+    'await app.waitFor("text:Prompt reset to default");',
+    'expect(app.value("id:magic-draft-instructions")).toBe("New instructions");',
+    'await app.press("id:magic-reset-all");',
+    'await app.waitFor("text:All prompt overrides reset");',
+    'await app.press("id:magic-fixture-audit");',
+    'await app.waitUntil(() => readAudit()?.writes.length === 5);',
+    'expect(readAudit().writes).toEqual([',
+    '  ["PUT", "/api/magic-prompts/git.commit.generate.visible", "New visible prompt"],',
+    '  ["PUT", "/api/magic-prompts/git.commit.generate.visible", "New visible prompt"],',
+    '  ["PUT", "/api/magic-prompts/git.commit.generate.instructions", "New instructions"],',
+    '  ["DELETE", "/api/magic-prompts/git.commit.generate.visible"],',
+    '  ["DELETE", "/api/magic-prompts"],',
+    ']);',
+    'const readsBeforeSearch = readAudit().reads;',
+    'await app.back();',
+    'await app.press("id:magic-fixture-search");',
+    'await app.type("id:settings-search", "Magic Prompts");',
+    'expect(app.texts().filter(text => text === "Magic Prompts")).toHaveLength(1);',
+    'for (const [target, control] of [["visible-prompt", "magic-draft-visible"], ["instructions", "magic-draft-instructions"], ["reset-overrides", "magic-reset-all"]]) {',
+    '  await app.press("id:settings-search-magic-prompts." + target);',
+    '  const anchor = "settings-target-magic-prompts." + target;',
+    '  await app.waitFor("id:" + control);',
+    '  expect(app.shows("id:magic-catalog")).toBe(false);',
+    '  expect(app.viewStyle("id:" + anchor).backgroundColor).not.toBe(app.viewStyle("id:settings-target-magic-prompts." + (target === "reset-overrides" ? "visible-prompt" : "reset-overrides")).backgroundColor);',
+    '  await app.waitUntil(() => y(anchor) < y("magic-editor") + 250);',
+    '  await app.back();',
+    '  expect(app.value("id:settings-search")).toBe("Magic Prompts");',
+    '}',
+    'await app.press("id:magic-fixture-audit");',
+    'await app.waitUntil(() => readAudit()?.reads > readsBeforeSearch);',
+    'expect(readAudit().reads - readsBeforeSearch).toBe(3);',
+    'expect(readAudit().writes).toHaveLength(5);',
+  ], 60_000);
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);

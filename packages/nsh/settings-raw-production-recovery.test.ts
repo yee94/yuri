@@ -76,20 +76,22 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
   const answer = vi.fn(async (): Promise<{ action: string }> => ({ action: 'cancel' }));
   const modules: Record<string, unknown> = {
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
-    nsh: { signal, effect, untracked, cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native }, openUrl, Scroll: 'Scroll', Text: 'Text', View: 'View', Image: 'Image' },
+    nsh: { signal, effect, untracked, token: () => '#000000ff', cleanup: (work: () => void) => cleanup.push(work), lifecycle: () => foreground() ? 'active' : 'inactive', host: { available: () => true, call: native }, openUrl, Scroll: 'Scroll', Text: 'Text', View: 'View', Image: 'Image' },
     'nsh/base': { ...Object.fromEntries(['Button', 'Input', 'Select', 'Switch', 'Progress'].map(key => [key, key])), AlertDialog: { show: answer } },
     './native-select': { NativeSelect: 'NativeSelect' },
+    './native-sheet': { NativeSheet: 'NativeSheet' },
     './native-switch': { NativeSwitch: 'Switch' },
-    './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': protocol,
+    './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './branding': { YuriMark: 'YuriMark' }, './settings-protocol': protocol,
     './runtime-scope': scopeCore, './model': model, './settings-github-core': githubCore, './settings-github-protocol': gitProtocol,
     './settings-git-credentials-core': credentialsCore, './settings-about-core': aboutCore, './settings-about-diagnostics': diagnostics,
+    './settings-git-fields': { GitIdentityFields: 'GitIdentityFields' },
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-search-core': { createSettingsTargetNavigation: () => ({ reveal() {}, onScroll() {} }) },
   };
   function evaluate<T>(filename: string): T {
     const exports = {};
     const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' } }).outputText;
-    vm.runInNewContext(output, { exports, jsx: (_type: unknown, props: Node['props'], ...children: unknown[]) => ({ props: props ?? {}, children }), If: 'If', Each: 'Each',
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' } }).outputText;
+    vm.runInNewContext(output, { exports, jsx: (_type: unknown, props: Node['props'], ...children: unknown[]) => ({ props: props ?? {}, children }), If: 'If', Each: 'Each', Fragment: 'Fragment',
       setTimeout, clearTimeout, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected module ' + id); return modules[id]; } });
     return exports as T;
   }
@@ -109,8 +111,12 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
   const tree = page === 'github' ? github.SettingsGitHub(props)
     : page === 'git-credentials' ? evaluate<typeof import('./settings-git-credentials')>('settings-git-credentials.tsx').SettingsGitCredentials(props)
     : evaluate<typeof import('./settings-about')>('settings-about.tsx').SettingsAbout(props);
-  const nodes = (value: unknown): Node[] => Array.isArray(value) ? value.flatMap(nodes) : value && typeof value === 'object' && 'props' in value
-    ? [value as Node, ...(value as Node).children.flatMap(nodes)] : [];
+  const nodes = (value: unknown): Node[] => {
+    if (Array.isArray(value)) return value.flatMap(nodes);
+    if (!value || typeof value !== 'object' || !('props' in value)) return [];
+    const node = value as Node;
+    return [node, ...nodes(node.props.actions), ...nodes(node.props.footer), ...node.children.flatMap(nodes)];
+  };
   const captured = exports.captureHostOperation!();
   const rawRequest = github.gitSettingsNativeRequest(captured.current, captured.scope);
   return { calls, scope, generation, connection, foreground, ready, active, openUrl, rawRequest, answer, native,

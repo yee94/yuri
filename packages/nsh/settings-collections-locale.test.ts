@@ -1,14 +1,14 @@
 import { expect, test } from 'vitest';
-import { settingsDict as en } from '../ui/src/lib/i18n/messages/en.settings';
-import { settingsDict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN.settings';
-import { settingsDict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW.settings';
-import { settingsDict as ja } from '../ui/src/lib/i18n/messages/ja.settings';
-import { settingsDict as ko } from '../ui/src/lib/i18n/messages/ko.settings';
-import { settingsDict as fr } from '../ui/src/lib/i18n/messages/fr.settings';
-import { settingsDict as es } from '../ui/src/lib/i18n/messages/es.settings';
-import { settingsDict as pl } from '../ui/src/lib/i18n/messages/pl.settings';
-import { settingsDict as ptBR } from '../ui/src/lib/i18n/messages/pt-BR.settings';
-import { settingsDict as uk } from '../ui/src/lib/i18n/messages/uk.settings';
+import { dict as en } from '../ui/src/lib/i18n/messages/en';
+import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
+import { dict as zhTW } from '../ui/src/lib/i18n/messages/zh-TW';
+import { dict as ja } from '../ui/src/lib/i18n/messages/ja';
+import { dict as ko } from '../ui/src/lib/i18n/messages/ko';
+import { dict as fr } from '../ui/src/lib/i18n/messages/fr';
+import { dict as es } from '../ui/src/lib/i18n/messages/es';
+import { dict as pl } from '../ui/src/lib/i18n/messages/pl';
+import { dict as ptBR } from '../ui/src/lib/i18n/messages/pt-BR';
+import { dict as uk } from '../ui/src/lib/i18n/messages/uk';
 
 test('the collection-owned import error exists and is translated in all ten dictionaries', () => {
   const key = 'settings.nsh.collections.importInvalid';

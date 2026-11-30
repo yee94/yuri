@@ -34,7 +34,7 @@ function productionSetupKeys(snapshot: ProjectSettingsSnapshot): unknown[] {
 function productionSetupInput(editor: ReturnType<typeof createProjectSettingsEditor>, id: string, confirming = false) {
   let input: ts.JsxSelfClosingElement | undefined, disabled: ts.Expression | undefined;
   const visit = (node: ts.Node) => {
-    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(syntax) === 'SettingsInput' && jsxExpression(node, 'testID').includes('project-setup-command-')) input = node;
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(syntax) === 'SettingsTextInput' && jsxExpression(node, 'testID').includes('project-setup-command-')) input = node;
     if (ts.isVariableDeclaration(node) && node.name.getText(syntax) === 'setupInputDisabled') disabled = node.initializer;
     ts.forEachChild(node, visit);
   };

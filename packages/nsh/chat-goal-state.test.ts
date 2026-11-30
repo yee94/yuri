@@ -141,9 +141,12 @@ describe('production follow-up delivery snapshots', () => {
     const { chat } = await chatOwner(false, { deviceChatPreferences: () => preference }); acceptPrompts();
     chat.setDraftText('Keep this'); expect(chat.canSend()).toBe(false);
     expect(chat.sendAdmission()).toBe(allowed === null ? 'subagent-preference-unknown' : 'subagent-prompting-disabled');
+    expect(chat.subagentPromptReadOnly()).toBe(true);
+    chat.active.set(false); expect(chat.subagentPromptReadOnly()).toBe(true); chat.active.set(true);
     expect(await chat.send()).toBe(false); expect(await chat.command('review', 'args')).toBe(false);
     expect(chat.draft()).toBe('Keep this'); expect(chat.pendingSend()).toBe(null); expect(prompts()).toHaveLength(0); expect(commands()).toHaveLength(0);
     preference = { allowPromptingSubagentSessions: true, persistChatDraft: true };
+    expect(chat.subagentPromptReadOnly()).toBe(false);
     expect(chat.canSend()).toBe(true); expect(await chat.send()).toBe(true); expect(prompts()).toHaveLength(1);
     preference = { ...preference, allowPromptingSubagentSessions: false };
     chat.setDraftText('Next'); expect(await chat.send()).toBe(false); expect(prompts()).toHaveLength(1);
@@ -151,7 +154,25 @@ describe('production follow-up delivery snapshots', () => {
   it('uses parent session authority rather than message parents and allows parent prompts before preferences load', async () => {
     const { chat } = await chatOwner(false, { deviceChatPreferences: () => null }); acceptPrompts();
     chat.messages.set([{ id: 'reply', role: 'assistant', text: 'x', parentID: 'message-parent' }]);
+    expect(chat.subagentPromptReadOnly()).toBe(false);
     expect(chat.canSend()).toBe(true); chat.setDraftText('Parent prompt'); expect(await chat.send()).toBe(true);
+  });
+  it('retains the confirmed child footer through same-Host suspension while revalidating send authority', async () => {
+    const normal = handle;
+    handle = (path, method, body) => /^\/api\/session\/s\?/.test(path) ? { id: 's', parentID: 'parent' } : normal(path, method, body);
+    const { state, chat } = await chatOwner(false, { deviceChatPreferences: () => null });
+    expect(chat.subagentPromptReadOnly()).toBe(true);
+    harness.lifecycle = 'background'; state.runtimeLifecycle();
+    expect(chat.subagentPromptReadOnly()).toBe(true);
+    expect(chat.sendAdmission()).toBe('inactive');
+    harness.lifecycle = 'active';
+    await state.loadConnections(); state.resumeChatOperations();
+    expect(chat.subagentPromptReadOnly()).toBe(true);
+    expect(chat.sendAdmission()).toBe('session-authority-unknown');
+    await chat.refreshHistory();
+    expect(chat.sendAdmission()).toBe('subagent-preference-unknown');
+    await state.loadConnections({ forceReconnect: true });
+    expect(chat.subagentPromptReadOnly()).toBe(false);
   });
   it('Bot admission does not depend on child-session preference or a session parent lookup', async () => {
     const normal = handle;

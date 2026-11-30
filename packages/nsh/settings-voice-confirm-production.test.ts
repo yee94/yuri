@@ -115,7 +115,7 @@ async function productionFixture(initialActive = true) {
     './settings-retention': { SettingsSessionRetentionSection: 'SettingsSessionRetentionSection' }, './settings-voice-test': { SettingsVoiceTests: 'SettingsVoiceTests' },
     './settings-voice-test-core': testCore, './settings-voice-test-labels': labels, './settings-voice-test-presentation': presentation,
     './Icon': { Icon: 'Icon' },
-    './appearance': { nativeDensity: () => nativeLayoutDensity(100) },
+    './appearance': { nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {
@@ -158,15 +158,16 @@ async function productionFixture(initialActive = true) {
     if (!value || typeof value !== 'object' || !('type' in value)) return [];
     const node = value as Node;
     if (node.type === 'If') return node.props.when ? node.children.flatMap(nodes) : [];
-    if (node.type === 'Each') return (node.props.of as unknown[]).flatMap(item => {
-      if (!node.props.key) return nodes((node.children[0] as (item: () => unknown) => unknown)(() => item));
+    if (node.type === 'Each') return (node.props.of as unknown[]).flatMap((item, index) => {
+      const render = node.children[0] as (item: () => unknown, index: () => number) => unknown;
+      if (!node.props.key) return nodes(render(() => item, () => index));
       const key = (node.props.key as (item: unknown) => unknown)(item), cache = keyed.get(node) ?? new Map(); keyed.set(node, cache);
-      if (!cache.has(key)) cache.set(key, (node.children[0] as (item: () => unknown) => unknown)(() => item));
+      if (!cache.has(key)) cache.set(key, render(() => item, () => index));
       return nodes(cache.get(key));
     });
     if (node.type === 'NavStack') return node.children.flatMap(child => nodes(typeof child === 'function' ? child() : child));
     if (typeof node.type === 'function' && node.type.name === 'SettingsVoiceAsrTestDialog') return nodes(node.type(node.props));
-    return [node, ...node.children.flatMap(nodes)];
+    return [node, ...nodes(node.props.actions), ...node.children.flatMap(nodes)];
   }
   const one = (type: string) => { const found = nodes(tree).find(node => node.type === type); if (!found) throw new Error('Production node not found: ' + type); return found; };
   let tester: Node | null = null, testerCleanup: Array<() => void> = [];
@@ -178,7 +179,8 @@ async function productionFixture(initialActive = true) {
       if (Array.isArray(value)) return value.map(visit).find(Boolean);
       if (!value || typeof value !== 'object' || !('type' in value)) return;
       const node = value as Node;
-      if (node.type === 'Each' && typeof node.props.key === 'function' && (node.props.of as unknown[]).every(item => typeof item === 'number')) return node;
+      if (node.type === 'If' && !node.props.when) return;
+      if (node.type === 'Each' && typeof node.props.key === 'function' && (node.props.of as unknown[]).some(item => typeof item === 'number')) return node;
       return node.children.map(visit).find(Boolean);
     };
     // The parent field list is lazily built; traverse its rendered nodes too.

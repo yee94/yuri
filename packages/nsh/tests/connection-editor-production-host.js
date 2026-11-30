@@ -14,13 +14,20 @@ export function createHost() {
   let notificationLease = null;
   const copy = value => JSON.parse(JSON.stringify(value));
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const snapshot = () => copy({ connections, selected: primaryID });
+  const runtimeScope = { hostID: primaryID, lease: '11111111-1111-4111-8111-000000000001' };
+  const snapshot = () => copy({ connections, selected: primaryID, runtimeScope });
   function keys(input, allowed, required = allowed) {
     if (!object(input) || Object.keys(input).some(key => !allowed.includes(key)) || required.some(key => !(key in input))) throw new Error('Unexpected connection-editor fixture payload');
   }
   function expected(code) { expectedFailures.push(code); throw new Error(code); }
+  function checkScope(scope) {
+    if (scope === undefined) return;
+    keys(scope, ['hostID', 'lease']);
+    if (scope.hostID !== runtimeScope.hostID || scope.lease !== runtimeScope.lease) throw new Error('Unexpected connection-editor fixture scope');
+  }
   function getRequest(input) {
-    keys(input, ['path', 'method'], ['path']);
+    keys(input, ['path', 'method', 'expectedHost'], ['path']);
+    checkScope(input.expectedHost);
     if (typeof input.path !== 'string' || input.path.endsWith('?') || input.path.indexOf('?') !== input.path.lastIndexOf('?')) throw new Error('Unexpected connection-editor fixture resource');
     const route = fixtureRequest(input);
     for (const key of ['directory', 'location[directory]', 'projectDirectory']) {
@@ -37,6 +44,9 @@ export function createHost() {
           settingsReads, reauthorizations, notification: { configurations: notificationConfigurations, lease: notificationLease, osAuthorization: 'unknown', scheduled: 0 } });
       }
       nativeCounts[name] = (nativeCounts[name] || 0) + 1;
+      if (name === 'camera.canScan') { keys(input, []); return false; }
+      if (name === 'feedback.layout') { keys(input, []); return { top: 0 }; }
+      if (name === 'native.diagnostics.status') { keys(input, []); return { schemaVersion: 2, mode: 'event-recorder', enabled: false, recordingLease: null, eventCount: 0, maxEntries: 0, maxBytes: 0 }; }
       if (name === 'connection.list') { keys(input, []); return snapshot(); }
       if (name === 'connection.editor') {
         keys(input, ['id']);
@@ -60,8 +70,10 @@ export function createHost() {
         // Exact current Connect form wire. This scripted response does not redeem,
         // authenticate, store credentials or implement Swift's authorization algorithm.
         keys(input, ['id', 'version', 'pairingLink', 'url', 'password', 'token', 'label']);
-        if (input.id !== 'connection-editor-secondary' || input.pairingLink !== 'synthetic-reauthorize-secondary' ||
-            input.url !== 'https://replacement.example.invalid' || input.label !== 'Reauthorized secondary' || input.password !== '' || input.token !== '') throw new Error('Unexpected connection-editor fixture reauthorization');
+        const pairing = input.pairingLink === 'synthetic-reauthorize-secondary' && input.password === '';
+        const password = input.pairingLink === '' && input.password === 'fixture-password-only';
+        if (input.id !== 'connection-editor-secondary' || !(pairing || password) ||
+            input.url !== 'https://replacement.example.invalid' || input.label !== 'Reauthorized secondary' || input.token !== '') throw new Error('Unexpected connection-editor fixture reauthorization');
         if (input.version !== 'synthetic-version-' + versions.get(input.id)) return expected('connection_editor_stale');
         const index = connections.findIndex(connection => connection.id === input.id);
         connections[index] = { ...connections[index], label: input.label, url: input.url, transportID: 'synthetic-replacement-transport' };
@@ -84,11 +96,13 @@ export function createHost() {
       }
       if (name === 'runtime.stream') {
         keys(input, ['path', 'key', 'expectedHost', 'ownerID', 'mode'], ['path', 'key']);
+        checkScope(input.expectedHost);
         if (!(input.key === 'global' && input.path === '/api/yuri/events') && !(input.key === 'chat' && input.path === '/api/event?directory=%2Ffixture%2Fconnection-editor')) throw new Error('Unexpected connection-editor fixture stream');
         return true;
       }
       if (name === 'runtime.stop') {
         keys(input, ['key', 'expectedHost', 'ownerID'], []);
+        checkScope(input.expectedHost);
         if ('key' in input && !['global', 'chat'].includes(input.key)) throw new Error('Unexpected connection-editor fixture stop');
         return true;
       }

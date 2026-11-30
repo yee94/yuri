@@ -2,7 +2,7 @@ import { cleanup, Clipboard, effect, lifecycle, openUrl, signal, Text, View } fr
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
-import { SettingsFeedback, SettingsGroup, SettingsInput, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { integrationPayload, integrationSettingsPath, settingsAuthorizationCode, settingsRows } from './settings-protocol';
 import { integrationForm, type IntegrationFormDraft, type IntegrationFormValue } from './settings-integration-form';
 import { SettingsIntegrationFields } from './settings-integration-fields';
@@ -127,33 +127,53 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
   }
   void reload();
   state.observeOperation(operation => { clearTimers(); polling = null; if (operation) void reload(operation); });
-  return <SettingsGroup title={t('settings.providers.page.auth.title')}>
+  const environmentMethods = () => methods().filter(method => method.type === 'env');
+  return <>
     <SettingsFeedback state={state} retry={!state.ready() ? () => { void reload(); } : undefined} />
-    <If when={state.ready() && !methods().length}><Text class="text-muted-foreground">{t('settings.providers.auth.noMethods')}</Text></If>
-    <Each of={methods().filter(method => method.type === 'env')}>{method => <View class="gap-2"><Text class="text-sm text-foreground">{t('settings.providers.auth.environment')}</Text><Each of={Array.isArray(method().names) ? method().names as string[] : []}>{name => <Text class="text-xs text-muted-foreground">{name()}</Text>}</Each></View>}</Each>
-    <If when={!!keyMethod()}>
-      {formFields(keyMethod() || {})}
-      <SettingsInput testID="integration-api-key" title={t('settings.voice.page.field.apiKey')} value={key()} masked={!showKey()} disabled={disabled()} onChange={next => key.set(next)} />
-      <Button class={settingsAction} disabled={disabled()} onPress={() => showKey.set(!showKey())}><Text class="text-foreground">{t('settings.providers.custom.toggleKey')}</Text></Button>
-      <Button testID="integration-save-key" class={settingsAction} disabled={disabled() || !key().trim()} onPress={() => { void saveKey(); }}><Text class="text-foreground">{t('settings.providers.page.actions.saveKey')}</Text></Button>
+    <If when={state.ready() && (!methods().length || environmentMethods().length > 0)}>
+      <SettingsGroup label={t('settings.providers.page.auth.title')}>
+        <If when={!methods().length}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>
+        <Each of={environmentMethods()}>{(method, index) => <SettingsRow label={t('settings.providers.auth.environment')}
+          description={Array.isArray(method().names) ? (method().names as string[]).join('\n') : undefined} separated={index() > 0} />}</Each>
+      </SettingsGroup>
     </If>
-    <Each of={methods().filter(method => ['oauth', 'external', 'command'].includes(text(method.type)))}>{method => <SettingsGroup title={text(method().label) || text(method().name) || text(method().id)}>
-      <If when={!!method().description || !!method().help}><Text class="text-xs text-muted-foreground">{text(method().description) || text(method().help)}</Text></If>
+    <If when={!!keyMethod()}>
+      <SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')}
+        actions={<Button testID="integration-save-key" class={settingsAction} disabled={disabled() || !key().trim()} onPress={() => { void saveKey(); }}><Text class="text-foreground">{t('settings.providers.page.actions.saveKey')}</Text></Button>}>
+        <SettingsRow layout="stacked" footer={<Button class={settingsAction} disabled={disabled()} onPress={() => showKey.set(!showKey())}><Text class="text-foreground">{t('settings.providers.custom.toggleKey')}</Text></Button>}>
+          <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} value={key()} masked={!showKey()}
+            fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={next => key.set(next)} />
+        </SettingsRow>
+        {formFields(keyMethod() || {})}
+      </SettingsGroup>
+    </If>
+    <Each of={methods().filter(method => ['oauth', 'external', 'command'].includes(text(method.type)))} key={methodID}>{method => <SettingsGroup
+      label={text(method().label) || text(method().name) || text(method().id)} description={text(method().description) || text(method().help)}>
+      <SettingsRow><Button testID={`integration-start-${methodID(method())}`} class={settingsAction} disabled={disabled()} onPress={() => { void start(method()); }}><Text class="text-foreground">{t('settings.providers.page.actions.connect')}</Text></Button></SettingsRow>
       {formFields(method())}
-      <Button testID={`integration-start-${methodID(method())}`} class={settingsAction} disabled={disabled()} onPress={() => { void start(method()); }}><Text class="text-foreground">{t('settings.providers.page.actions.connect')}</Text></Button>
     </SettingsGroup>}</Each>
-    <If when={!!attempt()}><View class="gap-3">
-      <Text class="text-sm text-muted-foreground">{t('settings.providers.page.auth.waiting')}</Text>
-      <Text class="text-sm text-muted-foreground">{text(attempt()?.instructions)}</Text>
-      <If when={!!attempt()?.userCode}><SettingsInput title={t('settings.providers.page.actions.copyCode')} value={text(attempt()?.userCode)} disabled onChange={() => undefined} /><Button class={settingsAction} onPress={() => { void copy(text(attempt()?.userCode)); }}><Text class="text-foreground">{t('settings.providers.page.actions.copyCode')}</Text></Button></If>
-      <If when={!!attempt()?.url}><SettingsInput title={t('settings.providers.page.actions.copy')} value={text(attempt()?.url)} disabled onChange={() => undefined} /><Button class={settingsAction} onPress={() => { void state.perform(async (operation) => { const url = text(attempt()?.url); if (!/^https?:\/\//i.test(url)) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); const result = await openUrl(url); if (!result.opened) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }); }}><Text class="text-foreground">{t('settings.mcp.page.actions.openInBrowser')}</Text></Button><Button class={settingsAction} onPress={() => { void copy(text(attempt()?.url)); }}><Text class="text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button></If>
-      <If when={attempt()?.mode === 'code'}><SettingsInput testID="integration-oauth-code" title={t('settings.mcp.page.auth.callbackInputPlaceholder')} value={code()} disabled={state.busy()} onChange={next => code.set(next)} /><Button class={settingsAction} disabled={state.busy() || !code().trim()} onPress={() => { void state.perform(async (operation) => {
+    <If when={!!attempt()}><SettingsGroup label={t('settings.providers.page.auth.waiting')} description={text(attempt()?.instructions)}
+      actions={<Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(cancel); }}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
+      <If when={!!attempt()?.userCode}><SettingsRow label={t('settings.providers.page.actions.copyCode')}>
+        <SettingsValue>{text(attempt()?.userCode)}</SettingsValue>
+        <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.userCode)); }}><Text class="text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
+      </SettingsRow></If>
+      <If when={!!attempt()?.url}><SettingsRow layout="stacked" separated={!!attempt()?.userCode} description={text(attempt()?.url)}>
+        <View class="flex-row flex-wrap gap-2">
+          <Button class={settingsAction} onPress={() => { void state.perform(async (operation) => { const url = text(attempt()?.url); if (!/^https?:\/\//i.test(url)) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); const result = await openUrl(url); if (!result.opened) throw new Error(t('settings.providers.page.toast.oauthStartFailed')); }); }}><Text class="text-foreground">{t('settings.mcp.page.actions.openInBrowser')}</Text></Button>
+          <Button class={settingsAction} onPress={() => { void copy(text(attempt()?.url)); }}><Text class="text-foreground">{t('settings.providers.page.actions.copy')}</Text></Button>
+        </View>
+      </SettingsRow></If>
+      <If when={attempt()?.mode === 'code'}><SettingsRow layout="stacked" separated={!!attempt()?.userCode || !!attempt()?.url}
+        label={t('settings.mcp.page.auth.callbackInputPlaceholder')}>
+        <SettingsTextInput testID="integration-oauth-code" accessibilityLabel={t('settings.mcp.page.auth.callbackInputPlaceholder')} value={code()}
+          fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={state.busy()} onChange={next => code.set(next)} />
+        <Button class={settingsAction} disabled={state.busy() || !code().trim()} onPress={() => { void state.perform(async (operation) => {
         const active = attempt(); if (!active) return;
         try { await operation.transaction(attemptPath(active, '/complete'), 'POST', { code: settingsAuthorizationCode(code()) }); }
         catch { throw new Error(t('settings.providers.page.toast.oauthCompleteFailed')); }
         await succeeded(operation);
-      }); }}><Text class="text-foreground">{t('settings.mcp.page.actions.completeAuthorization')}</Text></Button></If>
-      <Button class={settingsAction} disabled={state.busy()} onPress={() => { void state.perform(cancel); }}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
-    </View></If>
-  </SettingsGroup>;
+      }); }}><Text class="text-foreground">{t('settings.mcp.page.actions.completeAuthorization')}</Text></Button></SettingsRow></If>
+    </SettingsGroup></If>
+  </>;
 }

@@ -21,6 +21,7 @@
 | `assistants-workspace.tsx` / `assistants-bubble.tsx` / `assistants-presentation.ts` | Bot 目录/对话的静态线稿壁纸、主题面板、头像名称入口、联系人文字气泡及时间；不拥有传输、排序或滚动 |
 | `schedules*.ts*` | 计划目录、详情、opaque 游标历史、按项目隔离的写入与部分失败恢复 |
 | `settings*.ts*` | 设置目录及各自拥有的表单/集合；导航由 application 装配 |
+| `settings-controls.tsx` / `native-density.ts` | [原生设置页面、分组、行与控件合同](./SETTINGS-DESIGN.md)；迁移保留原搜索锚点、业务作用域及保存 owner |
 | `local-compatibility-preferences*.ts` | transport-scoped 品牌文本与设备级 Capacitor iOS 兼容 flag 的本地串行 owner/Storage adapter；Prefs 已实际消费，品牌仅接受原生持久 transportID，无 root、Host PUT 或原生 UI 副作用，合同见 `tests/local-compatibility-preferences/README.md` |
 | `settings-preferences-fields.tsx` / `settings-preferences-preview-visibility.ts` | Chat 三类偏好的纯展示与 Scroll-content 实测交集；唯一预览 clock 只在当前页面、真实可见且系统允许动态效果时运行，不拥有读写、receipt 或导航；合同见 `tests/settings-preferences-fields-contract.md` |
 | `settings-sessions*.ts*` / `settings-preferences-device*.ts` / `settings-voice-catalog*.ts*` | Sessions 的 CLI/browser/passkey 独立区块、设备内 Chat 偏好和真实 say/原生声音目录；root、Chat 与 Swift 已接线，系统认证与设备验收边界见 `tests/settings-sessions-preferences-voice-contract.md` |
@@ -96,19 +97,23 @@
 
 ## Native design
 
+- 输入区队列沿用移动 Web 的紧凑行、同一组本地化操作与状态。服务端 inbox 的拖动把手保持禁用；压缩期间显示等待状态而不显示编辑／引导操作。队列操作失败只在队列卡片显示本地化提示，服务端错误不进入聊天正文。
+
 - 首页标题通过锚定菜单切换任务视图与文件树，选择保存在设备上。顶栏加号也使用锚定菜单，直接列出可用的实例选择；标题、首屏留白和文件树卡片材质沿用移动 Web 的布局与色值。文件树用共享工作区归属规则，把主目录、附加目录和关联 Worktree 的会话放在同一列表；Worktree 名称和分支由会话元数据提供。打开会话仍使用它自己的目录。首页不逐项目枚举 Worktree；管理入口保留按需读取，分页只请求有剩余页面的目录。项目折叠按连接授权保存在设备上。
 - 初始化连接页在读取已保存实例前查询设备的 `camera.canScan`；没有摄像头时显示连接链接入口。能力读取不请求摄像头权限，权限仍由实际扫码动作处理。
 - Home 的系统 TabBar 叠放在页面底部，背景保持透明；各 Tab 的滚动视口延伸到 bar 后，只有滚动内容尾部使用 `onLayout` 提供的实际 bar 高度留白，不在外层增加实色 safe-area 栏。UIKit 的 navigation/tab appearance 使用系统默认材质、透明底色和无分隔线，不另画背景视图。
 - Chat 与新会话的键盘避让由 `env(keyboard-inset-height)` 原生执行，输入区域与键盘保留 12pt 设计间距；键盘隐藏时使用页面自己的 `env(safe-area-inset-bottom)`。JS 不再用键盘高度/时长驱动布局动画。展开输入框仍可见的前半段收起过程保留子控件触摸；透明 chrome 容器使用 `box-none`。
 - 已确认有父会话的子 Agent 在设备偏好未知或禁止向子 Agent 发消息时，以本地化只读提示及历史执行身份替换整个输入区。只读提示独立于输入栏折叠和键盘避让，实际高度沿用 transcript 的底部占位；切换到只读会关闭输入附属控件，保留原草稿。允许向子 Agent 发消息时恢复正常输入区。
+- `session-work.ts` 按前台 Host 租约维护 OpenCode 活跃会话、子会话归属和 Agent shell 清单。项目与任务行显示自身和后代的运行状态，执行、停止与发送仍读当前会话自己的状态。先读取活跃集合与已启动 Location 的 shell 清单，再在现有产品事件流上合并生命周期，断线后重新读取。父子关系仅在有活跃工作的会话上补读，shell 列表刷新失败时保留原 Location 快照。
+- `chat-background-work.tsx` 位于展开输入区顶部。已脱离前台工具调用的子 Agent 与 shell 才进入胶囊和分组半浮层，子 Agent 头像和文案与移动 Web 共用来源。shell 按最新用户轮次过滤，打开半浮层后才按需读取缺失的命令标签。会话里的子 Agent 工具行在子会话忙碌期间继续显示闪动，即使父工具已经返回。
 - 新会话模型/Agent 目录在 Sheet 进入 interactive 后开始读取，关闭或原生呈现准备阶段不读取；同一 active 状态的草稿更新不重复加载。fork 使用原生有序分页历史核验选中消息并计算 exclusive boundary，不再要求重复读取单条消息正文；编辑/回退仍保留正文核验和 idle 准入。
 - Tasks 浮层的窗口高度由输入框 owner 派生并作为数值传入任务列表；任务列表保留实际行高测量，不在嵌套弹层列表内另读窗口环境。相关 UIKit、headless 及构建验证边界见 `NATIVE-INTERACTIONS-VALIDATION.md`。
 
 - 与现有 `packages/ui/src/mobile/mobileTabs.ts` 一致：项目 → 助理 → 计划 → 设置。
-- 聊天由原生 `NavStack` / `NavPage` 管理，UIKit 拥有标题、返回键和返回手势；右侧 slot 只承载操作。`NativeChatHeader` 仅用于 desktop/headless fallback。UIKit slot 有独立坐标根，`navigation.anchor` 提供真实 surface bounds，浮层不使用局部槽位坐标。原生 `List` 启用 `inverted`：只将分组完成的 body rows 复制后反序供布局消费，authoritative messages、各 turn 的 head/tail 与内部 content 顺序不变。屏幕上旧消息仍在上、新消息在下，初始停在最新端，短对话也贴底。移除正序 `maintainVisibleContentPosition`，由倒序 List 唯一拥有滚动；必须保留 `onLoadMoreAtStart`，在返回最新端时刷新 messages 域并启用原生离底阅读锚点。`history-scroll` 只授权每个向旧端手势最多一页；失败后手动重试，不因布局或请求结束重新授权。
+- 聊天由原生 `NavStack` / `NavPage` 管理，UIKit 拥有标题、返回键和返回手势；右侧 slot 只承载操作。`NativeChatHeader` 用于 Android 会话覆盖层及 desktop/headless fallback。UIKit slot 有独立坐标根，`navigation.anchor` 提供真实 surface bounds，浮层不使用局部槽位坐标。原生 `List` 启用 `inverted`：只将分组完成的 body rows 复制后反序供布局消费，authoritative messages、各 turn 的 head/tail 与内部 content 顺序不变。屏幕上旧消息仍在上、新消息在下，初始停在最新端，短对话也贴底。移除正序 `maintainVisibleContentPosition`，由倒序 List 唯一拥有滚动；必须保留 `onLoadMoreAtStart`，在返回最新端时刷新 messages 域并启用原生离底阅读锚点。聊天正文向旧消息端滚动时自动分页，加载状态显示在列表内。列表没有位移时，向旧端下拉会核对分页占位是否可见；每手势最多一页，失败后冷却 1.5 秒并可由下一次手势直接重试。
 - 四 Tab 使用 `nsh/mobile` 的系统 `TabBar`，聊天输入区域使用系统 Liquid Glass；代码不仿制玻璃的折射图层。按下输入区时整张卡（正文、附件、语音、目标、模型、发送）轻微放大，松手收回。玻璃不接收触摸，NSH `activeStyle` 也到不了这张卡，所以由盖在原 Input 上的原生触摸层驱动，缩放只作用在材质 owner，不变换可滚动 Input。减少动画时不缩放。Web 仍禁止 composer 卡片 press-scale，因为变换后的 textarea 在 WKWebView 里会间歇无法滚动。
-- 上述系统玻璃描述适用于 iOS。Android 的 `glassEffect` 使用原生 blur fallback，`glassEdge()` 补齐 Web 同源的填充、描边、外阴影与顶部内高光，渲染时读取当前深浅色；Tab、Header 操作、输入区与候选共用它。Android Header 弹层使用 NSH Popover 自身的渲染坐标和触摸遮罩，不调用只为 UIKit bar slot 提供的 `navigation.anchor`，也不挂载 UIKit `headerPress` 组件。iOS slot 和原生触摸去重保持原路径。
-- Android 会话页用 `headerLeft` 的 `ChatHeaderAndroidBack`（与右侧操作同为 40pt `glassEdge()` 玻璃圆圈）替代系统返回箭头，并以 `headerTitle` 的 `ChatHeaderAndroidTitle`（16pt）缩小标题；`headerBackVisible` 在 Android 关闭、iOS 仍由 UIKit 导航栏拥有返回键与标题，两者互不影响。
+- 上述系统玻璃描述适用于 iOS。Android 的底部 Tab、会话顶栏按钮及展开／紧凑输入卡使用 `glassEdge()` 的主题填充、描边、分层阴影与内高光，省去导航期间每帧对背景视图树的重录制。按需打开的弹层仍可使用实时模糊。Android 顶栏弹层使用 NSH Popover 的坐标与触摸遮罩；UIKit slot 使用 `navigation.anchor` 和原生触摸去重。
+- Android 会话页隐藏系统 Toolbar，由 `NativeChatHeader` 按 Web `MobileDetailNavigation` 布局绘制一层顶栏：16dp 边距、56dp 内容行、40dp 按钮、15dp 居中单行标题及单层渐隐。渐隐跟随已有会话滚动进度与顶栏一起收起，收起时释放触摸与无障碍焦点；返回仍走 `NavStack`。390dp 的 Android 35 模拟器已核对移动 Web 标题区域和按钮位置、深浅主题、菜单、上下文及返回。真实设备的帧时间、系统字体与 Web 字形的差异仍需设备侧核验。
 - 展开项（Activity、tool、reasoning、shell 输出）旁的缩进竖线与 Web 同源：`appearance-core.ts#nativeToolThemeTokens` 解出 `border`（主题 `tools.border`，缺省为 `interactive.border` 30%）与 `rail`（再乘 Web 竖线的 `opacity-40`），经 `appearance.tsx#nativeToolRailStyle` 作为 `borderLeftColor` 使用，随自定义主题变化；Host 快照到达前回退为普通 `border` token。
 - 顶部遮挡按 Web `--yuri-mobile-header-fade`：页面背景 85% 不透明，保持到 safe-area-top + 35%，再渐隐到透明；没有实色背景和底边框。一级页（Projects/Bots/Settings）的 `OuterHeader` 默认悬浮在滚动容器上（容器 `outerHeaderOverlap` + 内容顶部补 `OUTER_HEADER_EXPANDED`），渐隐层透明度随标题折叠进度 0→1，静止时不遮挡；Schedules 及 Bots 搜索/错误/引导态使用 `overlay={false}` 保持文档流、无渐隐。会话页 iOS 由 `ios/ChatHeaderEdge.swift` 关闭系统 scroll-edge 玻璃后绘制渐隐，Assistant 对话（`fade={false}`）不画 UIKit 渐隐；Android 用 `chat-header-fade`。NSH 的 `maskImage` 只在 iOS/web 生效，Android 会忽略（退化成不透明色块），因此共用的 `outer-header.tsx#headerFadeStyle` 在 Android 改用 `backgroundImage` 的 RGBA 渐变（`headerFadeGradient`，终点同色 alpha 0），助手对话的 `AssistantHeaderScrim` 同理。壁纸的两层 `maskImage` 在 Android 仍被忽略（仅影响 6% 透明度的线稿着色）。验证范围：Node 单测、`nsh:check`、iOS 与 Android 构建；Android 真机/UIKit 渐隐截图未验。
 - Projects 首页在同一连接范围内保留挂载，Tab 切换只隐藏其容器，不销毁原生 Scroll、项目/工作树展开状态和目录显示条数；`active` 仍由实际 Tab 与导航顶层共同控制。隐藏会退役 page-operation，不能用保活显示状态继续请求或接纳写入。其它 Tab 的挂载策略本轮未改变，连接身份更换仍销毁旧 Projects owner。

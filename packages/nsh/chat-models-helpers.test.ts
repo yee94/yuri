@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest';
-import { contextLabel, inlineModelVariants, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelRefs, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
+import { compactVariantLabel, contextLabel, inlineModelVariants, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelRefs, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
+
+test('compact model controls omit default effort without hiding explicit levels', () => {
+  for (const variant of [undefined, '', 'default', ' Default ']) expect(compactVariantLabel(variant)).toBe('');
+  expect(compactVariantLabel('high')).toBe('High');
+  expect(compactVariantLabel('0.5')).toBe('0.5');
+  expect(variantLabel(undefined, 'Default')).toBe('Default');
+});
 
 const providers = [
   { id: 'p', name: 'Provider', models: {

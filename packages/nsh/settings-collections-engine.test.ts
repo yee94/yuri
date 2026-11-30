@@ -60,3 +60,23 @@ test('production plugin status exposes full failure/copy, real reload and in-pla
   'await app.waitFor("text:Loaded · 2.0.0");', 'await app.press("id:collections-fixture-audit");',
   'await app.waitUntil(() => app.texts().some(text => text.includes("\\"updates\\":1")));',
 ]), 75_000);
+
+test('production Commands and Skills keep list navigation and distinct save scopes', () => run([
+  'await app.press("id:collections-fixture-commands");', 'await app.waitFor("text:collect-evidence");',
+  'await app.press("text:collect-evidence");', 'await app.waitFor("id:settings-template");',
+  'expect(app.value("id:settings-template")).toBe("Original command template");',
+  'await app.type("id:settings-template", "Revised command");', 'await app.waitUntil(() => app.enabled("text:Save"));',
+  'await app.press("text:Save");', 'await app.waitFor("text:Done");', 'await app.press("text:Done");',
+  'await app.waitFor("text:collect-evidence");', 'await app.press("text:collect-evidence");', 'await app.waitFor("id:settings-template");',
+  'expect(app.value("id:settings-template")).toContain("Revised command");',
+  'await app.press("id:collections-fixture-skills");', 'await app.waitFor("text:fixture-skill");',
+  'await app.press("text:fixture-skill");', 'await app.waitFor("id:settings-instructions");',
+  'expect(app.value("id:settings-instructions")).toBe("Original instructions");',
+  'await app.press("text:reference.md");', 'await app.waitFor("id:settings-skill-file-editor");',
+  'expect(app.value("id:settings-skill-file-content")).toBe("Original reference");',
+  'await app.type("id:settings-skill-file-content", "Revised reference");',
+  'await app.press("id:settings-skill-file-save");', 'await app.waitUntil(() => !app.shows("id:settings-skill-file-editor"));',
+  'expect(app.value("id:settings-instructions")).toBe("Original instructions");',
+  'await app.press("text:reference.md");', 'await app.waitFor("id:settings-skill-file-editor");',
+  'expect(app.value("id:settings-skill-file-content")).toContain("Revised reference");',
+]), 75_000);

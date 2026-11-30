@@ -12,6 +12,19 @@ export const chatHeaderLayout = {
   actionGap: 8,
 };
 
+/** Web's default mobile detail navigation, in Android density-independent units. */
+export const androidChatHeaderLayout = {
+  ...chatHeaderLayout,
+  button: 40,
+  leadingColumn: 44,
+  contentHeight: 56,
+  top: 4,
+  columnGap: 4,
+  titleInset: 4,
+  titleSize: 15,
+  titleMaxWidth: 288,
+};
+
 /** Testable sizing contract; no fixed title cap, overlap, font shrinking or visual translation. */
 export function chatHeaderGeometry(width: number, actions = 2, leftInset = 0, rightInset = 0) {
   const layout = chatHeaderLayout;
@@ -31,11 +44,4 @@ export function chatMetadataGeometry(width: number, height: number, topInset: nu
   const top = chatHeaderGeometry(width).buttonTop + chatHeaderLayout.button + offset;
   const maxHeight = Math.max(0, Math.min(contentHeight * .72, contentHeight - top - margin));
   return { margin, offset, width: Math.max(0, width - margin * 2), top, contentHeight, maxHeight, scrollMaxHeight: Math.max(0, maxHeight - 16) };
-}
-
-/** Same 85% background / 28pt fading edge as the iOS ChatHeaderEdge owner. */
-export function chatHeaderFadeGeometry(topInset: number) {
-  const solid = Math.max(0, topInset) + chatHeaderLayout.top + chatHeaderLayout.contentHeight;
-  const height = solid + 28;
-  return { height, holdPercent: Math.min(100, (Math.max(0, topInset) + height * .35) / height * 100), opacity: .85 };
 }

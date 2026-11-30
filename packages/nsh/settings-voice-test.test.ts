@@ -27,7 +27,7 @@ test.each(Object.entries({ en, zhCN, zhTW, ja, ko, fr, es, pl, ptBR, uk }))('set
 test('settings test component has its own native dialog/lifecycle and reuses Settings controls without browser or system-ASR shortcuts (static only)', () => {
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'settings-voice-test.tsx'), 'utf8');
   expect(source).toContain('createSettingsVoiceTestController');
-  expect(source).toContain('SettingsGroup, settingsAction');
+  expect(source).toContain('SettingsField, settingsAction');
   expect(source).toContain('<Dialog testID="settings-voice-asr-dialog"');
   expect(source).toContain('presentation="formSheet"');
   expect(source).toContain('<NavStack'); expect(source).toContain('<NavPage');

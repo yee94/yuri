@@ -105,13 +105,28 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
   type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
   type Lifetime = ReturnType<typeof import('./settings-controls').settingsPageLifetime>;
   let lifetime: Lifetime | undefined;
-  const nodes: Node[] = [];
   const reactive = ['when', 'of', 'value', 'disabled', 'active'];
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => {
     const observed = { ...props };
     for (const key of reactive) if (typeof observed[key] === 'function') Object.defineProperty(observed, key, { get: observed[key] as () => unknown });
-    const node = { type, props: observed, children }; nodes.push(node); return node;
+    return { type, props: observed, children };
   };
+  function* activeNodes(value: unknown): Iterable<Node> {
+    if (Array.isArray(value)) {
+      for (const child of value) yield* activeNodes(child);
+      return;
+    }
+    if (!value || typeof value !== 'object' || !('type' in value)) return;
+    const node = value as Node;
+    if (node.type === 'If') {
+      const content = node.props.when ? node.children : node.props.else;
+      yield* activeNodes(typeof content === 'function' ? content() : content);
+      return;
+    }
+    yield node;
+    yield* activeNodes(node.props.actions);
+    yield* activeNodes(node.children);
+  }
   type Observer = { run: () => void; dependencies: Set<Set<Observer>>; alive: boolean };
   let observer: Observer | null = null;
   const scheduled = new Set<Observer>(), cleanups: Array<() => void> = [];
@@ -146,7 +161,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
   vm.runInContext(ts.transpileModule(declaration.getText(stateSyntax), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, operationContext);
   const captureHostOperation = operationExports.captureHostOperation!;
   const modules: Record<string, unknown> = {
-    nsh: { signal, cleanup: (work: () => void) => cleanups.push(work), effect, untracked, Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    nsh: { signal, cleanup: (work: () => void) => cleanups.push(work), effect, untracked, Scroll: 'Scroll', Text: 'Text', View: 'View', token: (name: string) => name },
     'nsh/base': { Button: 'Button', Input: 'Input', Select: 'Select', Switch: 'Switch', TextView: 'TextView', AlertDialog: {} },
     './native-select': { NativeSelect: 'NativeSelect' },
     './native-switch': { NativeSwitch: 'Switch' },
@@ -173,24 +188,35 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
   const evaluate = (filename: string) => {
-    const source = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
+    const source = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' }, transformers: { before: [lazy] } }).outputText;
     const exports: Record<string, unknown> = {};
-    vm.runInNewContext(source, { exports, jsx, If: 'If', Each: 'Each', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected callback dependency: ' + id); return modules[id]; } });
+    vm.runInNewContext(source, { exports, jsx, Fragment: 'Fragment', If: 'If', Each: 'Each', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected callback dependency: ' + id); return modules[id]; } });
     return exports;
   };
   const controls = evaluate('settings-controls.tsx');
   const createLifetime = controls.settingsPageLifetime as (active?: () => boolean) => Lifetime;
   modules['./settings-controls'] = { ...controls, settingsPageLifetime: (current?: () => boolean) => { lifetime = createLifetime(current); return lifetime; } };
   const collection = evaluate('settings-collections.tsx').SettingsCollection as (props: Record<string, unknown>) => unknown;
-  collection({ page, entity, directory: actual, get active() { return active(); }, onOpen() {}, onBack() {} });
-  const input = nodes.find(node => node.props.testID === 'settings-' + field);
-  const save = nodes.find(node => node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes('settings.plugins.page.action.save')));
-  if (!input || !save || !lifetime) throw new Error('Production editor callback not found');
+  const tree = collection({ page, entity, directory: actual, get active() { return active(); }, onOpen() {}, onBack() {} });
+  if (!lifetime) throw new Error('Production editor lifetime not found');
+  function findControl(predicate: (node: Node) => boolean) {
+    for (const node of activeNodes(tree)) if (predicate(node)) return node;
+    throw new Error(`Active production editor control not found: ${page}/${field}`);
+  }
+  const input = () => findControl(node => node.type === controls.SettingsTextInput && node.props.testID === 'settings-' + field);
   return {
     lifetime,
-    edit: input.props.onChange as (value: string) => void,
-    save: save.props.onPress as () => void,
-    value: () => input.props.value,
+    edit(value: string) {
+      const control = input();
+      expect(control.props.disabled).toBe(false);
+      (control.props.onChange as (value: string) => void)(value);
+    },
+    save() {
+      const control = findControl(node => node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes('settings.plugins.page.action.save')));
+      expect(control.props.disabled).toBe(false);
+      (control.props.onPress as () => void)();
+    },
+    value: () => input().props.value,
     captureHostOperation,
     renew: () => { generation.set(generation() + 1); runtimeScope.set(fixture.snapshot().runtimeScope); },
     setForeground: (value: boolean) => foreground.set(value),
@@ -489,7 +515,7 @@ describe('settings navigation strict production Host (pure VM; not route/engine 
     expect(audit().rejected).toHaveLength(2); expect(audit().writes).toEqual([]);
   });
 
-  it('constructs remote MCP editors as declarative component children, not reactive field factory expressions (static mount-boundary guard)', () => {
+  it('constructs remote MCP inputs inside declarative settings groups with the real disabled/value/change bindings (static mount-boundary guard)', () => {
     const filename = path.join(root, 'settings-collections.tsx');
     const syntax = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
     let remote: ts.JsxElement | undefined;
@@ -499,11 +525,28 @@ describe('settings navigation strict production Host (pure VM; not route/engine 
     };
     visit(syntax);
     expect(remote).toBeDefined();
-    const inputs = remote!.children.filter(ts.isJsxSelfClosingElement).filter(node => node.tagName.getText(syntax) === 'SettingsInput');
-    const props = inputs.map(node => Object.fromEntries(node.attributes.properties.filter(ts.isJsxAttribute).map(prop => [prop.name.getText(syntax), prop.initializer?.getText(syntax)])));
-    for (const key of ['url', 'timeout']) {
-      expect(props).toContainEqual(expect.objectContaining({ testID: JSON.stringify(`settings-${key}`), value: `{value('${key}')}`, disabled: '{locked()}', onChange: `{next => set('${key}', next)}` }));
-    }
+    const input = syntax.statements.flatMap(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'SettingsCollection'
+      ? statement.body?.statements.filter(ts.isFunctionDeclaration) ?? [] : []).find(statement => statement.name?.text === 'input');
+    const row = input?.body?.statements.find(ts.isReturnStatement)?.expression;
+    expect(row && ts.isJsxElement(row) && row.openingElement.tagName.getText(syntax)).toBe('SettingsRow');
+    if (!row || !ts.isJsxElement(row)) throw new Error('Remote input helper no longer returns a settings row');
+    const textInput = row.children.filter(ts.isJsxSelfClosingElement).find(node => node.tagName.getText(syntax) === 'SettingsTextInput');
+    expect(textInput).toBeDefined();
+    const props = Object.fromEntries(textInput!.attributes.properties.filter(ts.isJsxAttribute).map(prop => [prop.name.getText(syntax), prop.initializer?.getText(syntax)]));
+    expect(props).toMatchObject({ testID: '{`settings-${key}`}', value: '{value(key)}', disabled: '{locked()}', onChange: '{next => set(key, next)}' });
+    const keys: string[] = [];
+    const visitRemote = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.expression.getText(syntax) === 'input') {
+        const [key] = node.arguments;
+        if (!key || !ts.isStringLiteral(key)) throw new Error('Remote field identity must be static');
+        const parent = node.parent.parent;
+        expect(ts.isJsxElement(parent) && parent.openingElement.tagName.getText(syntax)).toBe('SettingsGroup');
+        keys.push(key.text);
+      }
+      ts.forEachChild(node, visitRemote);
+    };
+    visitRemote(remote!);
+    expect(keys).toEqual(['url', 'timeout']);
     expect(remote!.children.filter(ts.isJsxExpression).map(node => node.expression?.getText(syntax)).filter(value => value?.startsWith('field('))).toEqual([]);
   });
 
@@ -714,7 +757,8 @@ it('isolates config, production mount entries, Storage identity and Host graph w
     expect(config.capabilities).toEqual({ host: settingsNavigationCapabilities });
     expect(config.id).toMatch(/^example\.yuri\.settings-navigation\./);
     expect(config.id).not.toBe('com.yee94.yuri.nsh');
-    expect(readFileSync(path.join(first, fixture.entry), 'utf8')).toBe(`import ${JSON.stringify(path.join(root, 'App.tsx'))};\n`);
+    expect(readFileSync(path.join(first, fixture.entry), 'utf8')).toBe(readFileSync(path.join(root, 'App.tsx'), 'utf8'));
+    expect(existsSync(path.join(first, 'assets', 'brand', 'yuri-b-mark-black.svg'))).toBe(true);
     expect(path.dirname(fixture.host)).toBe(first);
     expect(evaluateHost(fixture).audit().rejected).toEqual([]);
   });
@@ -728,11 +772,11 @@ it('compiles the actual production App/Settings/Chat and test driver graph with 
     const metadata = path.join(fixture.directory, 'graph.json');
     const result = spawnSync('bun', ['build', fixture.entry, 'RootSettings.tsx', '--target=browser', '--external=nsh', '--external=nsh/*', '--metafile=' + metadata, '--outdir', path.join(fixture.directory, 'graph')], { cwd: fixture.directory, encoding: 'utf8', timeout: 30_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined(); expect(result.status, result.stdout + result.stderr).toBe(0);
-    const graph = JSON.parse(readFileSync(metadata, 'utf8')) as { inputs: Record<string, { imports: Array<{ original?: string }> }>; outputs: Record<string, { imports: Array<{ path: string; external?: boolean }> }> };
+    const graph = JSON.parse(readFileSync(metadata, 'utf8')) as { inputs: Record<string, { imports: Array<{ path: string; original?: string }> }>; outputs: Record<string, { imports: Array<{ path: string; external?: boolean }> }> };
     const files = Object.keys(graph.inputs);
-    for (const file of ['App.tsx', 'application.tsx', 'settings.tsx', 'settings-collections.tsx', 'projects-search.tsx', 'state.ts']) expect(files.some(value => value.endsWith('/' + file))).toBe(true);
+    for (const file of ['App.tsx', 'application.tsx', 'settings.tsx', 'settings-collections.tsx', 'projects-search.tsx', 'state.ts']) expect(files.some(value => value === file || value.endsWith('/' + file)), file).toBe(true);
     expect(files.filter(file => /\/node_modules\/(?:\.bun\/)?(?:react(?:-dom)?(?:@|\/)|zustand(?:@|\/)|@tanstack\/react-query\/)/.test(file))).toEqual([]);
-    expect(Object.values(graph.inputs).flatMap(file => file.imports.filter(item => item.original?.startsWith('@/')))).toEqual([]);
+    expect(Object.values(graph.inputs).flatMap(file => file.imports.filter(item => item.original?.startsWith('@/') || item.path.startsWith('@/')))).toEqual([]);
     expect(Object.values(graph.outputs).flatMap(file => file.imports.filter(item => item.external && item.path !== 'nsh' && !item.path.startsWith('nsh/')))).toEqual([]);
     for (const scenario of ['chat-mcp', 'root-global', 'scoped-search', 'switcher-search'] as const) {
       const parsed = ts.transpileModule(engineScript(scenario, ''), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023 }, reportDiagnostics: true });
@@ -759,7 +803,7 @@ test('production settings navigation: ${scenario}', async () => {
   const host = createHost();
   const audit = () => host.call('settingsNavigation.fixture.audit', {});
   const handlers = Object.fromEntries(${JSON.stringify(settingsNavigationCapabilities)}.map(name => [name, input => host.call(name, input)]));
-  const app = await open(${JSON.stringify(scenario === 'root-global' ? './RootSettings.tsx' : './App.tsx')}, { storage: { language: 'en' }, host: { handlers } });
+  const app = await open(${JSON.stringify(scenario === 'root-global' ? './RootSettings.tsx' : './App.tsx')}, { ${scenario === 'chat-mcp' ? 'platform: "macos", ' : ''}storage: { language: 'en' }, host: { handlers } });
   await app.waitUntil(() => audit().notification.configurations.length === 1);
   try {
     ${body}

@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, Image, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
+import { cleanup, colorScheme, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
 import { Button, Toggle } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -9,10 +9,13 @@ import { HeaderQuotaPanel } from './chat-header-quota-ui';
 import { formatContextTokens } from '../ui/src/mobile/chat/mobileContextUsage';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
-import { chatHeaderFadeGeometry, chatHeaderLayout, chatMetadataGeometry } from './chat-header-layout';
+import { androidChatHeaderLayout, chatHeaderLayout, chatMetadataGeometry } from './chat-header-layout';
+import type { ChatChromeState } from './chat-chrome';
 import { NativeChatHeaderPress } from './chat-chrome-native';
 import { ChatHeaderPopup } from './chat-header-popup';
 import { glassEdge } from './glass-surface';
+import { HEADER_FADE_LENGTH } from './outer-header-core';
+import { headerFadeStyle } from './outer-header';
 
 const circle = 'rounded-full bg-secondary border border-border items-center justify-center active:bg-accent';
 const circleSize = { width: chatHeaderLayout.button, height: chatHeaderLayout.button };
@@ -26,57 +29,63 @@ function contextColor(percentage?: number): string {
 }
 
 export function ChatHeaderBack(props: { onPress: () => void }) {
-  return <Button testID="chat-header-back" class={circle} style={{ ...circleSize, backdropFilter: 'blur(20px)', ...glassEdge() }} accessibilityLabel={t('header.actions.backAria')} onPress={props.onPress}><Icon name="arrow-left-s" size={20} /></Button>;
-}
-
-const androidGlassCircle = 40;
-
-/** Android system header: the same 40pt glass circle as the trailing actions, in place of the plain up arrow. */
-export function ChatHeaderAndroidBack(props: { onPress: () => void }) {
-  return <Button testID="chat-header-back" class="rounded-full items-center justify-center active:bg-accent" style={{ width: androidGlassCircle, height: androidGlassCircle, borderRadius: 999, backdropFilter: 'blur(20px)', ...glassEdge() }} accessibilityLabel={t('header.actions.backAria')} onPress={props.onPress}><Icon name="arrow-left-s" size={20} /></Button>;
-}
-
-/** Android system header title; the toolbar's default title size is too large next to the 40pt circles. */
-export function ChatHeaderAndroidTitle(props: { title: string }) {
-  return <Text testID="chat-header-title" class="font-semibold text-foreground" style={{ numberOfLines: 1, fontSize: 16 }}>{props.title}</Text>;
-}
-
-/** Paint over the transcript, below the system header slots; it never participates in layout or touch. */
-export function ChatHeaderAndroidFade() {
-  const geometry = () => chatHeaderFadeGeometry(safeArea().top);
-  return <View testID="android-chat-header-fade" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, right: 0, height: geometry().height, opacity: geometry().opacity, pointerEvents: 'none', backgroundImage: `linear-gradient(to bottom, ${token('background')} 0%, ${token('background')} ${geometry().holdPercent}%, transparent 100%)` }} />;
+  const android = platform.os === 'android';
+  return <Button testID="chat-header-back" class={android ? 'rounded-full items-center justify-center active:bg-accent' : circle}
+    style={android ? { width: androidChatHeaderLayout.button, height: androidChatHeaderLayout.button, borderRadius: 999, ...glassEdge() } : { ...circleSize, backdropFilter: 'blur(20px)' }}
+    accessibilityLabel={t('header.actions.backAria')} onPress={props.onPress}><Icon name="arrow-left-s" size={20} /></Button>;
 }
 
 export function ChatHeaderTitle(props: { title: string }) {
-  return <Text testID="chat-header-title" class="w-full text-base font-semibold text-foreground text-center" style={{ numberOfLines: 1 }}>{props.title}</Text>;
+  return <Text testID="chat-header-title" class="w-full text-base font-semibold text-foreground text-center"
+    style={{ numberOfLines: 1, ...(platform.os === 'android' ? { maxWidth: androidChatHeaderLayout.titleMaxWidth, fontSize: androidChatHeaderLayout.titleSize, fontWeight: '650', lineHeight: androidChatHeaderLayout.titleSize * 1.4 } : {}) }}>{props.title}</Text>;
 }
 
-/** Desktop/headless fallback; mobile uses the system title and back button. */
 export type HeaderAutoRead = { preferred: boolean; available: boolean; onToggle: () => void };
-export function NativeChatHeader(props: { target: ChatTarget; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; autoRead?: HeaderAutoRead; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
-  const layout = chatHeaderLayout;
-  return <View testID="chat-header-root" class={platform.os === 'android' ? 'shrink-0' : 'shrink-0 bg-background'} style={{ paddingTop: safeArea().top + layout.top, paddingLeft: Math.max(layout.edge, safeArea().left), paddingRight: Math.max(layout.edge, safeArea().right), pointerEvents: 'box-none' }}>
+/** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
+export function NativeChatHeader(props: { target: ChatTarget; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+  const android = platform.os === 'android';
+  const layout = android ? androidChatHeaderLayout : chatHeaderLayout;
+  const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
+  const fadeHeight = () => top() + layout.contentHeight + HEADER_FADE_LENGTH;
+  const progress = () => props.chrome?.swap.progress ?? 0;
+  const noTouch = () => progress() > 0 || props.chrome?.swap.phase === 'tracking';
+  return <View testID="chat-header-root" class={android ? 'shrink-0' : 'shrink-0 bg-background'}
+    accessibilityElementsHidden={android && noTouch()} style={{
+      paddingTop: top(), paddingLeft: Math.max(layout.edge, safeArea().left), paddingRight: Math.max(layout.edge, safeArea().right),
+      pointerEvents: android && noTouch() ? 'none' : 'box-none',
+      ...(android ? { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2,
+        opacity: 1 - progress(), transform: progress() > 0 ? [{ translateY: -fadeHeight() * progress() }] : undefined,
+        transitionProperty: 'opacity, transform', transitionDuration: !reduceMotion() && props.chrome?.swap.phase === 'snapping' ? 240 : 0,
+        transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' } : {}),
+    }}>
+    <If when={android}><View testID="chat-header-fade" accessible={false} accessibilityElementsHidden style={{
+      position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none',
+      ...headerFadeStyle(fadeHeight(), safeArea().top),
+    }} /></If>
     <View testID="chat-header-row" class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap }}>
       <View class="items-start justify-center" style={{ width: layout.leadingColumn }}><ChatHeaderBack onPress={props.onBack} /></View>
-      <View class="flex-1 min-w-0 items-center justify-center" style={{ paddingLeft: layout.titleInset, paddingRight: layout.titleInset }}><ChatHeaderTitle title={props.target.title} /></View>
+      <View class="flex-1 min-w-0 items-center justify-center" style={{ paddingHorizontal: layout.titleInset }}><ChatHeaderTitle title={props.target.title} /></View>
       <ChatHeaderActions target={props.target} active={props.active} busy={props.busy} current={props.current} operation={props.operation} autoRead={props.autoRead} onOptions={props.onOptions} />
     </View>
   </View>;
 }
 
 /** Real measured context only. Unknown/pending is an open neutral track, not zero. */
-function ContextRing(props: { metadata: ChatHeaderMetadata }) {
+function ContextRing(props: { metadata: ChatHeaderMetadata; compact?: boolean }) {
+  const size = props.compact ? 18 : 22;
+  const center = size / 2;
+  const radius = props.compact ? 7.5 : 8;
+  const circumference = 2 * Math.PI * radius;
   const source = () => {
     const value = props.metadata;
     const measured = !value.pending && !value.contextStale && value.tokens !== undefined && value.limit !== undefined;
     const percentage = measured ? Math.min(1, value.tokens! / value.limit!) : undefined;
     const color = contextColor(percentage);
     const track = String(token('border'));
-    const circumference = 50.265;
     const arc = percentage === undefined ? 12 : circumference * percentage;
-    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22"><circle cx="11" cy="11" r="8" fill="none" stroke="${track}" stroke-width="3"/><circle cx="11" cy="11" r="8" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${arc} ${circumference}" transform="rotate(-90 11 11)"/></svg>`);
+    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="${center}" cy="${center}" r="${radius}" fill="none" stroke="${track}" stroke-width="3"/><circle cx="${center}" cy="${center}" r="${radius}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${arc} ${circumference}" transform="rotate(-90 ${center} ${center})"/></svg>`);
   };
-  return <Image src={source()} style={{ width: 22, height: 22 }} />;
+  return <Image src={source()} style={{ width: size, height: size }} />;
 }
 
 export type ChatHeaderOption = 'new-session' | 'files' | 'changes' | 'mcp' | 'selection' | 'search' | 'refresh' | 'auto-read' | 'remote-desktop';
@@ -117,12 +126,20 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   const contextLabel = () => metadata().pending ? t('contextUsage.pending') : metadata().tokens === undefined ? t('common.unavailable') : `${formatContextTokens(metadata().tokens!)}/${metadata().limit === undefined ? '—' : formatContextTokens(metadata().limit!)}`;
   const percentage = () => metadata().tokens !== undefined && metadata().limit !== undefined && !metadata().pending ? `${(metadata().tokens! / metadata().limit! * 100).toFixed(1)}%` : '';
   const panel = () => chatMetadataGeometry(windowSize().width, windowSize().height, safeArea().top, safeArea().bottom);
-  const buttonClass = () => props.native ? 'rounded-full items-center justify-center active:bg-accent' : circle;
-  const buttonSize = () => ({ ...(props.native ? { width: platform.os === 'android' ? 40 : 32, height: platform.os === 'android' ? 40 : 32 } : circleSize), borderRadius: 999, backdropFilter: 'blur(20px)', ...glassEdge() });
-  return <View class="flex-row items-center shrink-0" style={{ gap: chatHeaderLayout.actionGap, height: props.native ? (platform.os === 'android' ? 40 : 32) : chatHeaderLayout.button }}>
+  const sharesSystemBackground = () => props.native && platform.os === 'ios' && props.target.kind === 'session';
+  const android = platform.os === 'android';
+  const buttonClass = () => props.native || android ? 'rounded-full items-center justify-center active:bg-accent' : circle;
+  const size = () => android ? androidChatHeaderLayout.button : props.native ? 32 : chatHeaderLayout.button;
+  const buttonSize = () => ({
+    width: size(), height: size(),
+    borderRadius: 999,
+    // UIKit already supplies the glass background for the shared trailing slot.
+    ...(android ? glassEdge() : sharesSystemBackground() ? {} : { backdropFilter: 'blur(20px)' }),
+  });
+  return <View class="flex-row items-center shrink-0" style={{ gap: chatHeaderLayout.actionGap, height: size() }}>
     <If when={props.native && platform.os === 'ios'}><NativeChatHeaderPress onPress={event => { if ('id' in event) nativePress(event.id); }} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
     <If when={props.target.kind === 'session'}><ChatHeaderPopup native={props.native} anchorID="chat-header-metadata" current={current} onError={error => props.onError?.(error)} open={open()} placement="bottom" align="end" offset={panel().offset} margin={panel().margin} popupClass="bg-card rounded-[20px] p-2" popupStyle={{ width: panel().width, maxHeight: panel().maxHeight, backdropFilter: 'blur(20px)', ...glassEdge() }}
-      onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (platform.os !== 'ios' || claimPress('chat-header-metadata')) onPress?.(); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} /></Button>}>
+      onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (platform.os !== 'ios' || claimPress('chat-header-metadata')) onPress?.(); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} compact={android} /></Button>}>
       <Scroll testID="chat-metadata-panel" style={{ maxHeight: panel().scrollMaxHeight }} contentClass="gap-1">
       <View class="flex-row items-center gap-3 px-3 py-3"><Icon name="git-branch" size={18} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.branch')}</Text><Text class="text-sm font-semibold text-foreground flex-1 text-right" style={{ numberOfLines: 1 }}>{metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : 'common.unavailable')}</Text></View>
       <View class="flex-row items-center gap-3 px-3 py-3"><ContextRing metadata={metadata()} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.context')}</Text><View class="flex-row flex-1 items-baseline justify-end gap-2"><Text class="text-sm font-semibold" style={{ color: contextColor(metadata().contextStale || metadata().pending || metadata().tokens === undefined || metadata().limit === undefined ? undefined : metadata().tokens! / metadata().limit!) }}>{percentage()}</Text><Text testID="chat-metadata-context" class="text-sm text-muted-foreground">{contextLabel()}</Text></View></View>
@@ -133,11 +150,11 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
       </Scroll>
     </ChatHeaderPopup></If>
     <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={error => props.onError?.(error)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass="bg-card rounded-2xl border border-border" popupStyle={{ width: 220, backdropFilter: 'blur(20px)', ...glassEdge() }} onOpenChange={event => { if (current()) { menu.set(event.open); if (event.open) open.set(false); } }}
-      trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (platform.os !== 'ios' || claimPress('chat-header-options')) onPress?.(); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more" size={20} /></Button>}>
-      <WorkspaceAction id="new-session" label={t('mobile.menu.newSession')} icon="chat-new" select={select} />
+      trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (platform.os !== 'ios' || claimPress('chat-header-options')) onPress?.(); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
+      <WorkspaceAction id="new-session" first label={t('mobile.menu.newSession')} icon="chat-new" select={select} />
       <WorkspaceAction id="files" label={t('mobile.menu.files')} icon="file-text" select={select} />
       <WorkspaceAction id="changes" label={t('mobile.menu.changes')} icon="git-branch" dirty={metadata().dirty} select={select} />
-      <WorkspaceAction id="mcp" label={t('mobile.menu.mcp')} icon="plug" select={select} />
+      <WorkspaceAction id="mcp" label={t('mobile.menu.mcp')} icon="mcp" select={select} />
       <WorkspaceAction id="search" label={t('chat.find.label')} icon="search" select={select} />
       <WorkspaceAction id="refresh" label={t('sessions.sidebar.session.menu.refreshTranscript')} icon="refresh" select={select} />
       <WorkspaceAction id="remote-desktop" label={t('remoteDesktop.title')} icon="computer" select={select} />
@@ -146,19 +163,10 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   </View>;
 }
 
-function WorkspaceAction(props: { id: ChatHeaderOption; label: string; icon: Parameters<typeof Icon>[0]['name']; dirty?: boolean; selected?: boolean; disabled?: boolean; select: (option: ChatHeaderOption) => void }) {
-  const content = () => <><View class="opacity-60"><If when={props.id === 'mcp'} else={<Icon name={props.icon} size={18} />}><HeaderMcpIcon /></If></View><Text class="text-sm text-foreground flex-1">{props.label}</Text><If when={props.selected}><Icon name="check" size={16} /></If><If when={props.dirty}><View class="rounded-full bg-ring" style={{ width: 7, height: 7 }} /></If></>;
-  const rowClass = 'px-4 flex-row items-center gap-3 border-b border-border active:bg-accent disabled:opacity-40';
+function WorkspaceAction(props: { id: ChatHeaderOption; label: string; icon: Parameters<typeof Icon>[0]['name']; first?: boolean; dirty?: boolean; selected?: boolean; disabled?: boolean; select: (option: ChatHeaderOption) => void }) {
+  const content = () => <><Icon name={props.icon} size={20} color={String(token('muted-foreground'))} /><Text class="text-sm text-foreground flex-1 min-w-0" style={{ numberOfLines: 1 }}>{props.label}</Text><If when={props.selected}><Icon name="check" size={16} color={String(token('muted-foreground'))} /></If><If when={props.dirty}><View class="rounded-full bg-primary" style={{ width: 8, height: 8 }} /></If></>;
+  const rowClass = 'px-4 flex-row items-center gap-3 active:bg-accent disabled:opacity-60' + (props.first ? '' : ' border-t border-border/30');
   return <If when={props.id === 'auto-read'} else={<Button testID={`chat-menu-${props.id}`} disabled={props.disabled} class={rowClass} style={{ height: 46 }} onPress={() => props.select(props.id)}>{content()}</Button>}>
     <Toggle testID={`chat-menu-${props.id}`} pressed={props.selected === true} disabled={props.disabled} accessibilityLabel={props.label} class={rowClass} style={{ height: 46 }} onChange={() => props.select(props.id)}>{content()}</Toggle>
   </If>;
-}
-
-/** Original artwork from shared components/icons/McpIcon.tsx, not a plug substitute. */
-function HeaderMcpIcon() {
-  const source = () => {
-    const color = String(token('foreground'));
-    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="-0.5 -0.5 25 25" fill="${color}" stroke="${color}" stroke-width="0.5" fill-rule="evenodd"><path d="M15.688 2.343a2.588 2.588 0 00-3.61 0l-9.626 9.44a.863.863 0 01-1.203 0 .823.823 0 010-1.18l9.626-9.44a4.313 4.313 0 016.016 0 4.116 4.116 0 011.204 3.54 4.3 4.3 0 013.609 1.18l.05.05a4.115 4.115 0 010 5.9l-8.706 8.537a.274.274 0 000 .393l1.788 1.754a.823.823 0 010 1.18.863.863 0 01-1.203 0l-1.788-1.753a1.92 1.92 0 010-2.754l8.706-8.538a2.47 2.47 0 000-3.54l-.05-.049a2.588 2.588 0 00-3.607-.003l-7.172 7.034-.002.002-.098.097a.863.863 0 01-1.204 0 .823.823 0 010-1.18l7.273-7.133a2.47 2.47 0 00-.003-3.537z"/><path d="M14.485 4.703a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a4.115 4.115 0 000 5.9 4.314 4.314 0 006.016 0l7.12-6.982a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a2.588 2.588 0 01-3.61 0 2.47 2.47 0 010-3.54l7.12-6.982z"/></svg>`);
-  };
-  return <Image src={source()} accessible={false} style={{ width: 18, height: 18 }} />;
 }

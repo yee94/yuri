@@ -27,8 +27,10 @@ export function createHost() {
     }
     if (input.path === '/api/config/settings' && input.method === 'GET') return { status: 200, body: { favoriteModels: [], recentModels: [], hiddenModels: [], ...preferences } };
     if (input.path === '/api/config/settings' && input.method === 'PUT') {
-      if (!input.body || JSON.stringify(Object.keys(input.body).sort()) !== JSON.stringify(['chatRenderMode', 'diffLayoutPreference', 'messageStreamTransport']) || input.body.chatRenderMode !== 'live' || input.body.diffLayoutPreference !== 'side-by-side' || input.body.messageStreamTransport !== 'ws') throw new Error('Unexpected preferences patch');
-      preferenceWrites++; preferences = { ...input.body };
+      const expected = { chatRenderMode: 'live', messageStreamTransport: 'ws', diffLayoutPreference: 'side-by-side' };
+      const fields = Object.keys(input.body ?? {});
+      if (fields.length !== 1 || expected[fields[0]] !== input.body[fields[0]] || !Object.hasOwn(expected, fields[0])) throw new Error('Unexpected preferences patch');
+      preferenceWrites++; preferences = { ...preferences, ...input.body };
       return { status: 200, body: { ok: true } };
     }
     if (input.path === '/api/magic-prompts') {

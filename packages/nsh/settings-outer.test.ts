@@ -39,10 +39,20 @@ test('project settings has a real list/editor, retains a failed draft and round-
 
 test('behavior retries only the failed stage and confirms the Host readback before clearing the draft', () => {
   nativeTest([
+    'await app.setViewport(350, 560);',
     'await app.waitFor("text:Behavior");',
     'await app.press("text:Behavior");',
     'await app.waitFor("id:settings-behavior-prompt");',
-    'await app.type("id:settings-behavior-prompt", "Native fixture rules");',
+    'const header = app.layout("id:settings-basics-actions");',
+    'const editor = app.layout("id:settings-behavior-prompt");',
+    'const preset = app.layout("id:settings-basics-responseStylePreset");',
+    'expect(header.x).toBe(18); expect(header.width).toBe(314);',
+    'expect(header.y).toBeLessThan(editor.y); expect(editor.height).toBeGreaterThanOrEqual(160);',
+    'expect(preset.width).toBeLessThanOrEqual(0.6 * (header.width - 30));',
+    'await app.scroll("id:settings-basics-scroll", 280);',
+    'expect(app.layout("id:settings-basics-actions").y).toBeLessThan(header.y);',
+    'await app.scroll("id:settings-basics-scroll", -280);',
+    'await app.type("id:settings-behavior-prompt", "\\nNative fixture rules\\n" + "Preserve this long instruction line.\\n".repeat(14));',
     'await app.type("id:settings-basics-responseStyleCustomInstructions", "Native fixture response style");',
     'const draft = app.value("id:settings-behavior-prompt");',
     'await app.press("id:settings-basics-save");',
@@ -63,6 +73,34 @@ test('behavior retries only the failed stage and confirms the Host readback befo
     'await app.waitFor("id:settings-behavior-prompt");',
     'expect(app.value("id:settings-behavior-prompt")).toBe(draft.endsWith("\\n") ? draft : draft + "\\n");',
     'expect(app.value("id:settings-basics-responseStyleCustomInstructions")).toBe("Native fixture response style");',
+  ]);
+}, 45_000);
+
+test('instances keeps saved connections in bounded rows and cancelling deletion leaves the exact instance intact', () => {
+  nativeTest([
+    'await app.setViewport(350, 650);',
+    'await app.press("id:settings-nav-instances");',
+    'const first = "id:connection-row-outer-settings-fixture";',
+    'const other = "id:connection-row-outer-settings-fixture-other";',
+    'const remove = "id:connection-delete-outer-settings-fixture-other";',
+    'await app.waitFor(other);',
+    'expect(app.layout(first).x).toBe(19);',
+    'expect(app.layout(first).width).toBe(312);',
+    'expect(app.layout(other).y).toBe(app.layout(first).y + app.layout(first).height);',
+    'expect(app.layout(remove).width).toBe(36);',
+    'expect(app.accessibility(remove).label).toContain("Synthetic B");',
+    'await app.press("id:connection-rename-outer-settings-fixture");',
+    'await app.waitFor("text:rename:outer-settings-fixture");',
+    'await app.press("id:connection-edit-outer-settings-fixture-other");',
+    'await app.waitFor("text:edit:outer-settings-fixture-other");',
+    'app.onDialog(() => "Cancel");',
+    'await app.press(remove);',
+    'expect(app.dialogs().length).toBe(1);',
+    'expect(JSON.stringify(app.dialogs()[0])).toContain("Synthetic B");',
+    'expect(app.shows(other)).toBe(true);',
+    'expect(app.shows(first)).toBe(true);',
+    'await app.press("text:Add instance");',
+    'await app.waitFor("text:connect");',
   ]);
 }, 45_000);
 
@@ -89,10 +127,10 @@ test('native notification permission and explicit saves preserve Web focus and t
     'await app.waitFor("text:Notifications");',
     'await app.press("text:Notifications");',
     'await app.waitFor("text:Denied — enable notifications in iOS Settings.");',
-    'await app.waitUntil(() => app.enabled("id:notification-enable"));',
+    'await app.waitUntil(() => app.enabled("id:notification-enable-off"));',
     'expect(app.shows("id:settings-notifications-focused")).toBe(false);',
     'await app.waitFor("id:notification-native-policy");',
-    'await app.press("id:notification-enable");',
+    'await app.press("id:notification-enable-off");',
     'await app.waitUntil(() => app.enabled("id:settings-notifications-save"));',
     'await app.press("id:settings-notifications-save");',
     'await app.waitFor("text:Saved");',
@@ -103,14 +141,14 @@ test('native notification permission and explicit saves preserve Web focus and t
     'expect(off).toEqual({enabled:false,notificationMode:"hidden-only",template:"Preserved Web template",writes:1,configurations:2,authorization:"denied"});',
     'await app.press("text:Notifications");',
     'await app.waitFor("text:Denied — enable notifications in iOS Settings.");',
-    'await app.press("id:notification-enable");',
+    'await app.press("id:notification-enable-on");',
     'await app.waitFor("id:notification-error");',
     'expect(app.enabled("id:settings-notifications-save")).toBe(false);',
     'await app.press("id:notification-settings");',
     'await app.back();',
     'await app.press("text:Notifications");',
     'await app.waitFor("text:Allowed");',
-    'await app.press("id:notification-enable");',
+    'await app.press("id:notification-enable-on");',
     'await app.waitUntil(() => app.enabled("id:settings-notifications-save"));',
     'await app.press("id:settings-notifications-save");',
     'await app.waitFor("text:Saved");',
@@ -217,6 +255,8 @@ test('Summary AI model edits enable provider mode without rewriting its unrelate
     'await app.waitFor("text:Fixture provider / Fixture model");',
     'await app.press("text:Fixture provider / Fixture model");',
     'await app.waitFor("text:Saved");',
+    'await app.press("text:Test connection");',
+    'await app.waitFor("text:Model connection succeeded");',
     'await app.back();',
     'await app.press("text:Summary AI");',
     'await app.waitFor("id:settings-defaults-model");',
@@ -301,6 +341,95 @@ test('Settings field search carries a stable target into the real Chat preferenc
     'await app.press("id:settings-search-chat.message-transport");',
     'await app.waitFor("id:settings-target-chat.message-transport");',
     'await app.waitFor("text:Message Stream Transport");',
+  ]);
+}, 45_000);
+
+test('Settings root search and navigation use mobile geometry and restore the list after clearing', () => {
+  nativeTest([
+    'await app.setViewport(390, 844);',
+    'await app.waitFor("id:settings-search");',
+    'expect(app.layout("id:settings-search-field").height).toBe(44);',
+    'expect(app.layout("id:settings-search-field").width).toBe(354);',
+    'expect(app.layout("id:settings-nav-appearance").height).toBe(52);',
+    'expect(app.layout("id:settings-nav-notifications").y - app.layout("id:settings-nav-chat").y).toBe(52);',
+    'expect(app.accessibility("id:settings-nav-instances").label).toBe("Switch instance");',
+    'expect(app.viewStyle("id:outer-header-fade").opacity).toBe(0);',
+    'await app.scroll("id:settings-home-scroll", 80);',
+    'await app.waitUntil(() => app.viewStyle("id:outer-header-fade").opacity === 1);',
+    'await app.scroll("id:settings-home-scroll", -80);',
+    'await app.waitUntil(() => app.viewStyle("id:outer-header-fade").opacity === 0);',
+    'expect(app.accessibility("id:settings-search").label).toBe("Search settings");',
+    'await app.type("id:settings-search", "not-a-setting");',
+    'await app.waitFor("id:settings-search-empty");',
+    'expect(app.shows("id:settings-nav-appearance")).toBe(false);',
+    'await app.keyboard.press("enter");',
+    'expect(app.shows("id:settings-search-empty")).toBe(true);',
+    'expect(app.accessibility("id:settings-search-clear").label).toBe("Clear settings search");',
+    'await app.press("id:settings-search-clear");',
+    'await app.waitFor("id:settings-nav-appearance");',
+    'expect(app.value("id:settings-search")).toBe("");',
+    'expect(app.shows("id:settings-search-clear")).toBe(false);',
+    'await app.type("id:settings-search", "not-a-setting");',
+    'await app.keyboard.press("escape");',
+    'expect(app.value("id:settings-search")).toBe("");',
+  ]);
+}, 45_000);
+
+test('Settings search shows the localized description and opens the permanent Usage anchor without a provider', () => {
+  nativeTest([
+    'await app.type("id:settings-search", "magpie");',
+    'await app.waitFor("id:settings-search-usage.magpie");',
+    'expect(app.accessibility("id:settings-search-usage.magpie").label).toBe("Additional Magpie URL");',
+    'expect(app.texts().filter(text => text === "Usage")).toHaveLength(1);',
+    'expect(app.texts().some(text => text.startsWith("Magpie on this server is detected automatically."))).toBe(true);',
+    'await app.keyboard.press("enter");',
+    'await app.waitFor("id:settings-target-usage.magpie");',
+    'expect(app.shows("id:usage-magpie-manual")).toBe(true);',
+  ]);
+}, 45_000);
+
+test('Settings hardware arrows wrap and Enter opens the selected measured target', () => {
+  nativeTest([
+    'await app.type("id:settings-search", "summary ai");',
+    'await app.waitFor("id:settings-search-summary-ai.configuration");',
+    'await app.keyboard.press("up");',
+    'await app.keyboard.press("down");',
+    'await app.keyboard.press("up");',
+    'await app.keyboard.press("enter");',
+    'await app.waitFor("id:settings-target-summary-ai.title-prompt");',
+    'await app.back();',
+    'expect(app.value("id:settings-search")).toBe("summary ai");',
+    'await app.clear("id:settings-search");',
+    'await app.type("id:settings-search", "summary ai");',
+    'await app.keyboard.press("down");',
+    'await app.keyboard.press("enter");',
+    'await app.waitFor("id:settings-target-summary-ai.test-connection");',
+    'await app.press("text:Test connection");',
+    'await app.waitFor("text:Model test failed (model_not_found). Check the provider connection, credentials, and model availability.");',
+    'await app.back();',
+    'await app.clear("id:settings-search");',
+    'await app.type("id:settings-search", "model");',
+    'await app.waitFor("id:settings-search-agents.model");',
+    'await app.keyboard.press("up");',
+    'await app.keyboard.press("enter");',
+    'await app.waitFor("id:settings-target-summary-ai.configuration");',
+  ]);
+}, 45_000);
+
+test('Archived sessions opens the project and preview, then retries restore by verifying its own directory', () => {
+  nativeTest([
+    'await app.waitFor("text:Archived sessions");',
+    'await app.press("text:Archived sessions");',
+    'await app.waitFor("role:button[archived-worktree]");',
+    'await app.press("role:button[archived-worktree]");',
+    'await app.waitFor("text:Archived fixture session");',
+    'await app.press("text:Preview");',
+    'await app.waitFor("text:Archived fixture transcript");',
+    'await app.press("text:Restore");',
+    'await app.waitFor("text:Failed to restore session");',
+    'await app.press("text:Restore");',
+    'await app.waitFor("text:Back to projects");',
+    'expect(app.shows("text:Archived fixture transcript")).toBe(false);',
   ]);
 }, 45_000);
 

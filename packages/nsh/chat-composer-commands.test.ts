@@ -74,7 +74,7 @@ function fixture() {
   const sessionActions = { undo: vi.fn(async () => {}), redo: vi.fn(async () => {}), fork: vi.fn(async () => {}) };
   const env = {
     Error,
-    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), lifecycle, operations, current: () => true, chat, props: { route, target: { kind: 'session', id: 's', directory: '/repo', title: 'Session' } },
+    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), lifecycle, operations, current: () => true, chat, readOnlyPrompt: () => false, props: { route, target: { kind: 'session', id: 's', directory: '/repo', title: 'Session' } },
     app: { runtimeScope: runtime, projects: () => [{ id: 'p', path: '/repo', name: 'Project' }], bots: () => [] },
     nav: { routes, push: vi.fn((next: typeof route) => routes.set([...routes(), next])) }, sameRuntimeScope,
     createChatComposerCommands, createNativeBtwOwner: createNativeOwner,

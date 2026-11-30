@@ -1,11 +1,12 @@
-import { Scroll, signal, Text, View } from 'nsh';
+import { Scroll, signal, Text, token } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
 import { t } from './i18n';
-import { nativeCodeTextViewStyles, nativeDensity } from './appearance';
+import { nativeCodeTextViewStyles } from './appearance';
+import { Icon } from './Icon';
 import { nativeEditorTextStyle } from './native-editor-style';
 import { text, type Row } from './model';
-import { SettingsFeedback, SettingsGroup, SettingsInput, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsActionHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { scopedSettingsPath, settingsObject } from './settings-protocol';
 
 export function SettingsSkillFiles(props: { name: string; directory?: string; files: Row[]; create?: boolean; disabled?: boolean; readOnly?: boolean; onDraft: (files: { path: string; content: string }[]) => void }) {
@@ -44,10 +45,16 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
       editor.set(false); state.notice.set(t('settings.skills.page.toast.fileUpdated', { path: nextPath }));
     }, operation);
   }
-  return <SettingsGroup title={t('settings.skills.page.section.supportingFiles')}>
+  const add = () => <If when={!props.readOnly}>
+    <Button class={settingsAction} disabled={state.busy() || props.disabled} onPress={() => { void open(); }}><Text class="text-foreground">{t('settings.skills.page.actions.addFile')}</Text></Button>
+  </If>;
+  return <>
     <SettingsFeedback state={state} />
-    <If when={!editor()}>
-      <Each of={files()}>{file => <View class="flex-row gap-2 items-center"><Button class="flex-1 min-h-12" disabled={state.busy() || props.disabled} onPress={() => { void open(file()); }}><Text class="text-foreground">{text(file().path)}</Text></Button><If when={!props.readOnly}><Button class={settingsAction} disabled={state.busy() || props.disabled} onPress={() => { void state.perform(async (operation) => {
+    <SettingsGroup label={t('settings.skills.page.section.supportingFiles')} actions={props.readOnly ? undefined : add()}>
+      <Each of={files()} key={file => text(file.path)}>{(file, index) => <SettingsRow label={text(file().path)} separated={index() > 0}
+        labelDisabled={state.busy() || props.disabled} onLabelPress={() => { void open(file()); }}>
+        <If when={!props.readOnly}><Button class="size-11 rounded-xl items-center justify-center active:bg-accent disabled:opacity-40"
+          accessibilityLabel={t('settings.common.actions.delete')} disabled={state.busy() || props.disabled} onPress={() => { void state.perform(async (operation) => {
         if (props.readOnly || props.disabled) return;
         const filePath = text(file().path);
         const choice = await AlertDialog.show({ title: t('settings.skills.page.deleteFileDialog.title'), description: t('settings.skills.page.deleteFileDialog.description', { path: filePath }), actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'delete', label: t('settings.common.actions.delete'), role: 'destructive' }] });
@@ -55,16 +62,24 @@ export function SettingsSkillFiles(props: { name: string; directory?: string; fi
         if (props.create) { const next = pending().filter(item => item.path !== filePath); pending.set(next); props.onDraft(next); }
         else await operation.transaction(endpoint(filePath), 'DELETE');
         files.set(files().filter(item => item.path !== filePath));
-      }); }}><Text class="text-destructive">{t('settings.common.actions.delete')}</Text></Button></If></View>}</Each>
-      <If when={!props.readOnly}><Button class={settingsAction} disabled={state.busy() || props.disabled} onPress={() => { void open(); }}><Text class="text-foreground">{t('settings.skills.page.actions.addFile')}</Text></Button></If>
-    </If>
-    <Sheet open={editor()} onOpenChange={event => editor.set(event.open)} closeOnSwipe popupClass="bg-background rounded-t-3xl" popupStyle={{ height: '80%' }} backdropClass="bg-background/50"><Scroll class="flex-1" contentClass="p-5 gap-4 pb-10" contentStyle={nativeDensity().pages.sheetEditor}>
-      <Text class="text-lg font-semibold text-foreground">{t('settings.skills.page.section.supportingFiles')}</Text>
+      }); }}><Icon name="delete-bin" color={token('destructive')} /></Button></If></SettingsRow>}</Each>
+      <If when={!files().length}><SettingsRow description={t('settings.skills.page.supportingFiles.empty')} /></If>
+    </SettingsGroup>
+    <Sheet open={editor()} onOpenChange={event => editor.set(event.open)} closeOnSwipe popupClass="bg-background rounded-t-3xl" popupStyle={{ height: '80%' }} backdropClass="bg-background/50"><Scroll testID="settings-skill-file-editor" class="flex-1" contentStyle={settingsPageContent()}>
+      <SettingsActionHeader actions={<>
+        <Button class={settingsAction} disabled={state.busy()} onPress={() => editor.set(false)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
+        <If when={!props.readOnly}><Button testID="settings-skill-file-save" class={settingsAction} disabled={state.busy() || props.disabled} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button></If>
+      </>} />
       <SettingsFeedback state={state} />
-      <SettingsInput title={t('settings.skills.page.fileDialog.field.filePath')} value={path()} disabled={existing() || state.busy()} onChange={next => path.set(next)} />
-      <If when={props.readOnly}><TextView markdown={content()} selectable styles={nativeCodeTextViewStyles()} class="text-foreground" /></If>
-      <If when={!props.readOnly}><SettingsInput title={t('settings.skills.page.fileDialog.field.content')} value={content()} multiline inputStyle={nativeEditorTextStyle()} disabled={state.busy() || props.disabled} onChange={next => content.set(next)} /><Button class={settingsAction} disabled={state.busy() || props.disabled} onPress={() => { void save(); }}><Text class="text-foreground">{t('settings.plugins.page.action.save')}</Text></Button></If>
-      <Button class={settingsAction} disabled={state.busy()} onPress={() => editor.set(false)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>
+      <SettingsField label={t('settings.skills.page.fileDialog.field.filePath')}>
+        <SettingsTextInput accessibilityLabel={t('settings.skills.page.fileDialog.field.filePath')} value={path()} disabled={existing() || state.busy()} autoCapitalize="none" autoCorrect={false} onChange={next => path.set(next)} />
+      </SettingsField>
+      <SettingsGroup label={t('settings.skills.page.fileDialog.field.content')}><SettingsRow layout="flush">
+        <If when={props.readOnly} else={() => <SettingsTextInput testID="settings-skill-file-content" accessibilityLabel={t('settings.skills.page.fileDialog.field.content')} value={content()} multiline inputStyle={nativeEditorTextStyle()}
+          autoCapitalize="none" autoCorrect={false} disabled={state.busy() || props.disabled} onChange={next => content.set(next)} />}>
+          <TextView markdown={content()} selectable styles={nativeCodeTextViewStyles()} class="text-foreground" />
+        </If>
+      </SettingsRow></SettingsGroup>
     </Scroll></Sheet>
-  </SettingsGroup>;
+  </>;
 }

@@ -84,6 +84,13 @@ export function createHost() {
       }
       if (name === 'voiceProduction.fixture.release') { keys(input, ['lane']); if (!['get', 'segment', 'finish'].includes(input.lane)) throw new Error('Unexpected Voice production release'); release(input.lane); return true; }
       nativeCounts[name] = (nativeCounts[name] || 0) + 1;
+      if (['authorization.cache.ready', 'authorization.cache.retry', 'camera.canScan', 'feedback.layout'].includes(name)) {
+        keys(input, []); return base.call(name, input);
+      }
+      if (name === 'speech.voices') {
+        keys(input, ['expectedHost']); admit(input.expectedHost);
+        return { voices: [{ identifier: 'fixture-voice', name: 'Fixture browser authority', language: 'en-US' }] };
+      }
       if (name === 'native.diagnostics.status') { keys(input, []); return { schemaVersion: 2, mode: 'event-recorder', enabled: false, recordingLease: null, eventCount: 0, maxEntries: 500, maxBytes: 262144 }; }
       if (name === 'connection.list') { keys(input, []); return snapshot(); }
       if (name === 'connection.select') { keys(input, ['id']); if (!connections.some(connection => connection.id === input.id)) throw new Error('Unexpected Voice Host'); selected = input.id; runtimeScope = issueScope(); return snapshot(); }

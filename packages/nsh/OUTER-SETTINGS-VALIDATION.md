@@ -39,6 +39,13 @@
 - NSH 包 TypeScript 检查、设置 UI audit、fixture Host 语法检查通过。
 - 没有使用模拟器、物理设备或已部署 Host/Relay；没有测试回复风格是否进入真实会话的首条消息。全 21 页均未在本轮签收设备/视觉验收。
 
+### 全局设置搜索：已接线与待核对项
+
+- Magic Prompts 已索引 Web 同名的 `visible-prompt`、`instructions`、`reset-overrides`。结果复用现有标题、关键词和页面分组；点击交给页面按既有规则打开首个模板并滚动、高亮对应控件。打开重置结果只定位按钮，不执行重置。
+- Bot 的 `assistants.create` 及详情字段仍缺搜索目标透传。Provider／插件／集合新建、实例及已归档列表、项目详情字段仍需逐项核对搜索路由和目标准备；有页面入口不代表具备字段定位。
+- Sessions 浏览器 Provider 依赖实际可用目录；Usage 的顶部菜单与模型额度依赖明确的 Provider。全局搜索尚不索引这些条件目标。外观／聊天、Git、Behavior、语音和通知的 Web 分组或组合结果，也需区分 NSH 已有的字段索引与仍未接线的入口；例如会话清理已有原生字段 ID，不因与 Web ID 不同而算作缺失。桌面专属项不计入手机缺口。
+- 真实 NSH headless 验证了三个 Magic Prompts 搜索结果的导航、滚动、高亮、返回保留搜索词及无额外写入。`settings-navigation-production.test.ts` 全部通过，包含四个真实 headless 场景；VM 用例继续断言 Host 作用域、请求载荷及草稿恢复。
+
 ## 边界与证据定义
 
 - **C**：当前生产模块与协议接线；“部分”仍是待交付，不是豁免。

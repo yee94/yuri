@@ -16,6 +16,8 @@ function CollectionsFixture() {
     <View class="gap-2 p-3">
       <Button testID="collections-fixture-mcp" onPress={() => nav.push({ page: 'mcp', create: true })}><Text>MCP fixture</Text></Button>
       <Button testID="collections-fixture-plugins" onPress={() => nav.push({ page: 'plugins' })}><Text>Plugins fixture</Text></Button>
+      <Button testID="collections-fixture-commands" onPress={() => nav.push({ page: 'commands' })}><Text>Commands fixture</Text></Button>
+      <Button testID="collections-fixture-skills" onPress={() => nav.push({ page: 'skills.installed' })}><Text>Skills fixture</Text></Button>
       <Button testID="collections-fixture-audit" onPress={() => { void native<Record<string, number>>('collections.fixture.audit').then(value => audit.set(JSON.stringify(value))); }}><Text>Audit fixture</Text></Button>
       <Text testID="collections-fixture-audit-result">{audit()}</Text>
     </View>

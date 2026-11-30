@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { settingsPreferenceFields, settingsPreferencePatch, settingsPreferenceReadbackMatches } from './settings-preferences-core';
 import { createSettingsHelpers } from '../web/server/lib/opencode/settings-helpers.js';
@@ -142,14 +139,13 @@ describe('Native Settings Host preference contract', () => {
     expect(() => settingsPreferencePatch({ secret: 'not-permitted' })).toThrow();
     expect(() => settingsPreferencePatch({ monoFont: 'invented' })).toThrow();
   });
-  it('uses existing translations in all ten dictionaries, including every enum label', () => {
-    const directory = path.dirname(fileURLToPath(import.meta.url));
+  it('uses existing translations in all ten dictionaries, including every enum label', async () => {
     const keys = [...settingsPreferenceFields.flatMap(field => [field.title, ...(field.description ? [field.description] : []), ...(field.options || []).map(option => option.title)]),
       ...['description', 'action', 'dialog.title', 'dialog.description', 'dialog.clearing', 'toast.cleared', 'toast.failed'].map(key => `settings.yuri.visual.transcriptCache.${key}`),
       'settings.github.native.unknown', 'settings.preferences.native.notApplied'];
     for (const locale of ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'pl', 'pt-BR', 'uk']) {
-      const source = readFileSync(path.join(directory, `../ui/src/lib/i18n/messages/${locale}.settings.ts`), 'utf8');
-      for (const key of keys) expect(source.includes(`'${key}'`) || source.includes(`"${key}"`), `${locale}: ${key}`).toBe(true);
+      const { dict } = await import(`../ui/src/lib/i18n/messages/${locale}.ts`) as { dict: Record<string, string> };
+      for (const key of keys) expect(dict[key], `${locale}: ${key}`).toBeTypeOf('string');
     }
   });
   it('classifies actual device Chat consumers and compatibility flag without pretending client usage reporting is implemented', () => {

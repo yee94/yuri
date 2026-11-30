@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { nativeCommandRows, shouldSubmitCommandOnSelection } from './composer-commands-model';
 import { rankCommandsForQuery } from '../ui/src/lib/composer-autocomplete/slash-rank';
 import { buildSlashCommandRows } from '../ui/src/lib/composer-autocomplete/rows';
-import { nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
+import { androidChatComposerSurface, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
 
 const scope = { host: 'host', draft: 'draft', directory: '/workspace' };
 const t = (key: string) => key;
@@ -51,4 +51,12 @@ test('each surface owns native Liquid Glass with transparent content contract', 
   for (const surface of [nativeComposerSurface, nativeAutocompleteSurface]) {
     expect(surface.glassEffect).toBe('regular'); expect(surface.backgroundColor).toBe('transparent');
   }
+});
+
+test('Android chat chrome keeps composer geometry with no live backdrop capture', () => {
+  expect(androidChatComposerSurface).toEqual({
+    ...nativeComposerSurface,
+    glassEffect: 'none',
+    backdropFilter: 'none',
+  });
 });

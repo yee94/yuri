@@ -19,11 +19,13 @@ const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node 
 function compile(source: string) {
   return ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' } }).outputText;
 }
-function opening(file: string, tag: string, match: string) {
+function opening(file: string, tag: string, match: string | RegExp) {
   const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let result = '';
   const visit = (node: ts.Node) => {
-    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(source) === tag && node.getText(source).includes(match) && !result) {
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(source) === tag && !result) {
+      const text = node.getText(source);
+      if (typeof match === 'string' ? !text.includes(match) : !match.test(text)) return;
       result = node.getText(source); if (ts.isJsxOpeningElement(node)) result = result.slice(0, -1) + '/>';
     }
     ts.forEachChild(node, visit);
@@ -53,9 +55,13 @@ describe('real Settings outer Scroll density props', () => {
   it.each([50, 100, 105, 200])('preserves Web custom-variable inset/section gap and original scroll/target callbacks at %s%%', padding => {
     const density = nativeLayoutDensity(padding), navigation = { onScroll: vi.fn() }, previewVisibility = { onScroll: vi.fn(), onViewportLayout: vi.fn() }, scroll = vi.fn();
     for (const file of settingsPages) {
-      const node = render(opening(file + '.tsx', 'Scroll', 'contentClass="p-5 gap-5 pb-10"'), { nativeDensity: () => density, scroll, navigation, previewVisibility });
+      const source = opening(file + '.tsx', 'Scroll', /contentClass="p-5 gap-5 pb-10"|contentStyle=\{settingsPageContent\(/);
+      const adopted = source.includes('contentStyle={settingsPageContent(');
+      const node = render(source, { nativeDensity: () => density, settingsPageContent: () => density.settings.page, scroll, navigation, previewVisibility });
       const entity = file === 'settings-projects' || file === 'settings-providers', scale = Math.sqrt(padding / 100);
-      expect(node.props.contentStyle).toEqual({ paddingHorizontal: entity ? 18 + 12 * scale : 18, paddingTop: 12 * scale, paddingBottom: entity ? 12 * scale : 24, gap: 20 });
+      expect(node.props.contentStyle).toEqual(adopted
+        ? density.settings.page
+        : { paddingHorizontal: entity ? 18 + 12 * scale : 18, paddingTop: 12 * scale, paddingBottom: entity ? 12 * scale : 24, gap: 20 });
       if (node.props.onScroll) {
         const event = { contentOffset: { y: 47 } };
         (node.props.onScroll as (event: unknown) => void)(event);

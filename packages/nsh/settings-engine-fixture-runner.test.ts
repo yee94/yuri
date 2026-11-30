@@ -18,7 +18,7 @@ import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 it.each([
-  ['settings-outer.test.ts', 12, 35_000, 45_000],
+  ['settings-outer.test.ts', 17, 35_000, 45_000],
   ['schedules-ui.test.ts', 1, 60_000, 75_000],
   ['assistants-ui.test.ts', 1, 60_000, 90_000],
   ['assistants-settings-ui.test.ts', 2, 60_000, 75_000],

@@ -1,13 +1,12 @@
 import { effect, Scroll, signal, Text, untracked, View } from 'nsh';
 import { AlertDialog, Button, NavPage } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
-import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { projectsFrom, record, text, type Row } from './model';
 import { app } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsChoice, SettingsFeedback, SettingsGroup, SettingsInput, SettingsToggle, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject, settingsRows } from './settings-protocol';
 import { settingsProjectColors, settingsProjectIcons, settingsProjectPatch } from './settings-projects-core';
 import { createProjectSettingsEditor, emptyProjectSettings, projectSettingsActionIcons, projectSettingsActionsValid, projectSettingsErrorKey, projectSettingsIdentityMatches, projectSettingsSetupEditable, type ProjectSettingsAction, type ProjectSettingsSection } from './project-settings';
@@ -170,66 +169,110 @@ export function SettingsProjects(props: ProjectsProps & { onNavigation?: (naviga
     void editor?.reload(section);
   }
   function sectionFeedback(section: ProjectSettingsSection) {
-    return <View class="gap-2">
+    return <SettingsRow layout="stacked" separated>
       <If when={!!auxiliary().errors[section]}><Text class="text-sm text-destructive">{t(projectSettingsErrorKey(section))}</Text><If when={auxiliary().errors[section].startsWith('HTTP ')}><Text class="text-xs text-destructive">{auxiliary().errors[section]}</Text></If></If>
       <If when={!!auxiliary().errors[section] && !auxiliary().busy}><Button testID={`project-${section}-reload`} class={settingsAction} onPress={() => { void reloadSection(section); }}><Text class="text-foreground">{t('sidebarFilesTree.actions.refreshTitle')}</Text></Button></If>
       <If when={auxiliary().saved === section}><Text class="text-xs text-muted-foreground">{t(section === 'actions' ? 'settings.projects.actions.toast.saved' : 'filesView.editor.saved')}</Text></If>
-      <If when={auxiliary().ready[section] && (editor?.dirty(section) || auxiliary().pending === section)}><Button testID={`project-${section}-save`} class={settingsAction} disabled={busy() || !!auxiliary().pending && auxiliary().pending !== section || section === 'actions' && !projectSettingsActionsValid(auxiliary().actions)} onPress={() => { void editor?.save(section); }}><Text class="text-foreground">{t(auxiliary().pending === section ? 'settings.voice.volcengine.retry' : section === 'actions' ? 'settings.projects.actions.actions.save' : 'settings.common.actions.saveChanges')}</Text></Button></If>
-    </View>;
+    </SettingsRow>;
   }
+  function sectionSave(section: ProjectSettingsSection) {
+    return <If when={auxiliary().ready[section] && (editor?.dirty(section) || auxiliary().pending === section)}><Button testID={`project-${section}-save`} class={settingsAction} disabled={busy() || !!auxiliary().pending && auxiliary().pending !== section || section === 'actions' && !projectSettingsActionsValid(auxiliary().actions)} onPress={() => { void editor?.save(section); }}><Text class="text-foreground">{t(auxiliary().pending === section ? 'settings.voice.volcengine.retry' : section === 'actions' ? 'settings.projects.actions.actions.save' : 'settings.common.actions.saveChanges')}</Text></Button></If>;
+  }
+  const showSectionFeedback = (section: ProjectSettingsSection) => !!auxiliary().errors[section] || auxiliary().saved === section;
   const none = () => ({ value: '', title: t('settings.projects.page.field.none') });
   const modelOptions = () => [none(), ...models(), ...(value('defaultModel') && !models().some(item => item.value === value('defaultModel')) ? [{ value: value('defaultModel'), title: value('defaultModel') }] : [])];
-  return <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settingsEntity}>
+  return <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
+    <If when={editing && state.ready()}>
+      <SettingsActionHeader actions={<View class="flex-row flex-wrap justify-end gap-2">
+        <If when={!committed()}><Button testID="settings-project-save" class={settingsAction} disabled={busy() || !Object.keys(changes()).length && !identityReadback()} onPress={() => { void save(); }}><Text class="text-foreground">{t(identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}</Text></Button></If>
+        <Button testID={committed() ? 'settings-project-done' : 'project-settings-back'} class={settingsAction} disabled={busy()} onPress={() => { void back(); }}><Text class="text-foreground">{t('gitView.common.done')}</Text></Button>
+      </View>}>
+        <Text class="text-foreground" style={{ numberOfLines: 1 }}>{value('label') || value('name') || value('path')}</Text>
+        <Text class="text-xs text-muted-foreground">{value('path')}</Text>
+      </SettingsActionHeader>
+    </If>
     <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
     <If when={!editing}>
-      <Button testID="settings-project-refresh" class={settingsAction} disabled={state.busy()} accessibilityLabel={t('sidebarFilesTree.actions.refreshTitle')} onPress={() => { void load(); }}><Icon name="refresh" /></Button>
-      <SettingsGroup title={t('settings.page.projects.title')}><Each of={projects()}>{project => <Button class="min-h-12 py-3 gap-1" onPress={() => props.onOpen({ page: 'projects', entity: text(project().id) })}><Text class="text-base text-foreground">{text(project().label) || text(project().name) || text(project().path)}</Text><Text class="text-xs text-muted-foreground">{text(project().path)}</Text></Button>}</Each><If when={state.ready() && !projects().length}><Text class="text-muted-foreground">{t('settings.projects.page.empty.noProjects')}</Text></If></SettingsGroup>
+      <SettingsGroup actions={<Button testID="settings-project-refresh" class="size-9 items-center justify-center" disabled={state.busy()} accessibilityLabel={t('sidebarFilesTree.actions.refreshTitle')} onPress={() => { void load(); }}><Icon name="refresh" /></Button>}>
+        <Each of={projects()} key={project => text(project.id)}>{(project, index) => <SettingsRow
+          label={text(project().label) || text(project().name) || text(project().path)} description={text(project().path)} separated={index() > 0}
+          onLabelPress={() => props.onOpen({ page: 'projects', entity: text(project().id) })} />}
+        </Each>
+        <If when={state.ready() && !projects().length}><SettingsRow label={t('settings.projects.page.empty.noProjects')} /></If>
+      </SettingsGroup>
     </If>
     <If when={editing && state.ready()}>
-      <Text class="text-sm text-muted-foreground">{value('path')}</Text>
-      <SettingsGroup title={t('settings.page.projects.title')}>
-        <SettingsInput testID="settings-project-label" title={t('settings.projects.page.field.projectName')} value={value('label')} disabled={disabled()} onChange={next => update('label', next)} />
-        <SettingsChoice title={t('settings.projects.page.field.defaultModel')} value={value('defaultModel')} items={modelOptions()} disabled={disabled()} onChange={next => update('defaultModel', next || null)} />
-        <If when={!!modelError()}><Text class="text-sm text-destructive">{modelError()}</Text><Button class={settingsAction} disabled={state.busy()} onPress={() => { void loadModels(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-        <Text class="text-sm text-foreground">{t('settings.projects.page.field.projectIcon')}</Text>
-        <View class="flex-row flex-wrap gap-2"><Button class="min-h-11 min-w-11 rounded-xl bg-secondary items-center justify-center" disabled={disabled()} accessibilityLabel={t('settings.projects.page.field.none')} onPress={() => update('icon', null)}><Icon name="close" /></Button><Each of={Object.entries(settingsProjectIcons)}>{pair => <Button class={'min-h-11 min-w-11 rounded-xl items-center justify-center ' + (value('icon') === pair()[0] ? 'bg-accent' : 'bg-secondary')} disabled={disabled()} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: pair()[0] })} onPress={() => update('icon', pair()[0])}><Icon name={pair()[1]} /></Button>}</Each></View>
-        <SettingsChoice title={t('settings.projects.page.field.accentColor')} value={value('color')} items={[none(), ...settingsProjectColors.map(color => ({ value: color, title: color }))]} disabled={disabled()} onChange={next => update('color', next || null)} />
-        <SettingsInput title={t('settings.projects.page.field.projectIconBackgroundAria')} value={value('iconBackground')} disabled={disabled()} onChange={next => update('iconBackground', next.trim() || null)} />
+      <SettingsGroup>
+        <SettingsRow label={t('settings.projects.page.field.projectName')}>
+          <SettingsTextInput testID="settings-project-label" accessibilityLabel={t('settings.projects.page.field.projectName')}
+            placeholder={t('settings.projects.page.field.projectNamePlaceholder')} autoCapitalize="none" autoCorrect={false}
+            value={value('label')} disabled={disabled()} onChange={next => update('label', next)} />
+        </SettingsRow>
+        <SettingsRow label={t('settings.yuri.defaults.field.defaultModel')} separated>
+          <SettingsSelect label={t('settings.yuri.defaults.field.defaultModel')} value={value('defaultModel')} items={modelOptions()}
+            disabled={disabled()} searchable onChange={next => update('defaultModel', next || null)} />
+        </SettingsRow>
+        <If when={!!modelError()}><SettingsRow separated description={modelError()}><Button class={settingsAction} disabled={state.busy()} onPress={() => { void loadModels(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></SettingsRow></If>
+        <SettingsRow label={t('settings.projects.page.field.accentColor')} separated>
+          <SettingsSelect label={t('settings.projects.page.field.accentColor')} value={value('color')} items={[none(), ...settingsProjectColors.map(color => ({ value: color, title: color }))]}
+            disabled={disabled()} onChange={next => update('color', next || null)} />
+        </SettingsRow>
+        <SettingsRow label={t('settings.projects.page.field.projectIcon')} separated layout="stacked">
+          <View class="flex-row flex-wrap gap-2"><Button class="min-h-11 min-w-11 rounded-xl bg-secondary items-center justify-center" disabled={disabled()} accessibilityLabel={t('settings.projects.page.field.none')} onPress={() => update('icon', null)}><Icon name="close" /></Button><Each of={Object.entries(settingsProjectIcons)}>{pair => <Button class={'min-h-11 min-w-11 rounded-xl items-center justify-center ' + (value('icon') === pair()[0] ? 'bg-accent' : 'bg-secondary')} disabled={disabled()} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: pair()[0] })} onPress={() => update('icon', pair()[0])}><Icon name={pair()[1]} /></Button>}</Each></View>
+        </SettingsRow>
+        <SettingsRow label={t('settings.projects.page.field.projectIconBackgroundAria')} separated>
+          <SettingsTextInput accessibilityLabel={t('settings.projects.page.field.projectIconBackgroundAria')} autoCapitalize="none" autoCorrect={false}
+            value={value('iconBackground')} disabled={disabled()} onChange={next => update('iconBackground', next.trim() || null)} />
+        </SettingsRow>
       </SettingsGroup>
-      <If when={!committed()}><Button testID="settings-project-save" class={settingsAction} disabled={busy() || !Object.keys(changes()).length && !identityReadback()} onPress={() => { void save(); }}><Text class="text-foreground">{t(identityReadback() ? 'settings.voice.volcengine.retry' : 'settings.plugins.page.action.save')}</Text></Button></If>
-      <SettingsGroup title={t('settings.projects.actions.title')}>
-        <Text class="text-sm text-muted-foreground">{t('settings.projects.actions.description')}</Text>
-        <Button testID="project-action-add" class={settingsAction} disabled={auxiliaryDisabled('actions')} onPress={addAction}><Text class="text-foreground">{t('settings.projects.actions.actions.add')}</Text></Button>
-        <If when={!auxiliary().ready.actions && auxiliary().busy === 'load'}><Text class="text-muted-foreground">{t('settings.projects.actions.state.loading')}</Text></If>
-        <If when={auxiliary().ready.actions && !auxiliary().actions.length}><Text class="text-muted-foreground">{t('settings.projects.actions.state.empty')}</Text></If>
-        <Each of={auxiliary().actions}>{action => <View class="gap-3">
-          <View class="flex-row items-center gap-2"><Button testID={`project-action-expand-${action().id}`} class="min-h-11 flex-1 flex-row gap-2 items-center" onPress={() => expanded.set({ ...expanded(), [action().id]: !expanded()[action().id] })}><Icon name={expanded()[action().id] ? 'arrow-down-s' : 'arrow-right-s'} /><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} /><Text class="flex-1 text-foreground">{action().name.trim() || t('settings.projects.actions.state.untitled')}</Text></Button>
+      <SettingsGroup label={t('settings.projects.actions.title')} description={t('settings.projects.actions.description')}
+        actions={<View class="flex-row flex-wrap justify-end gap-2">
+          <Button testID="project-action-add" class={settingsAction} disabled={auxiliaryDisabled('actions')} onPress={addAction}><Text class="text-foreground">{t('settings.projects.actions.actions.add')}</Text></Button>
+          {sectionSave('actions')}
+        </View>}>
+        <If when={!auxiliary().ready.actions && auxiliary().busy === 'load'}><SettingsRow label={t('settings.projects.actions.state.loading')} /></If>
+        <If when={auxiliary().ready.actions && !auxiliary().actions.length}><SettingsRow label={t('settings.projects.actions.state.empty')} /></If>
+        <Each of={auxiliary().actions} key={action => action.id}>{(action, index) => <>
+          <SettingsRow layout="stacked" separated={index() > 0}><View class="flex-row items-center gap-2"><Button testID={`project-action-expand-${action().id}`} class="min-h-9 flex-1 flex-row gap-2 items-center" onPress={() => expanded.set({ ...expanded(), [action().id]: !expanded()[action().id] })}><Icon name={expanded()[action().id] ? 'arrow-down-s' : 'arrow-right-s'} /><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} /><Text class="flex-1 text-foreground">{action().name.trim() || t('settings.projects.actions.state.untitled')}</Text></Button>
             <Button testID={`project-action-delete-${action().id}`} class="min-h-11 min-w-11 items-center justify-center" disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.common.actions.delete')} onPress={() => editor?.edit('actions', { actions: auxiliary().actions.filter(item => item.id !== action().id) })}><Icon name="delete-bin" /></Button></View>
-          <If when={!!expanded()[action().id]}><View class="gap-3">
-            <SettingsInput testID={`project-action-name-${action().id}`} title={t('settings.projects.actions.field.actionNamePlaceholder')} value={action().name} disabled={auxiliaryDisabled('actions')} onChange={name => actionUpdate(action().id, { name })} />
-            <Button testID={`project-action-icon-picker-${action().id}`} class={settingsAction + ' flex-row gap-2'} disabled={auxiliaryDisabled('actions')} onPress={() => iconPicker.set(action().id)}><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} /><Text class="text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text></Button>
-            <SettingsInput testID={`project-action-command-${action().id}`} title={t('settings.projects.actions.field.command')} value={action().command} multiline disabled={auxiliaryDisabled('actions')} onChange={command => actionUpdate(action().id, { command })} />
-            <SettingsToggle testID={`project-action-url-toggle-${action().id}`} title={t('settings.projects.actions.field.autoOpenUrl')} value={action().autoOpenUrl === true} disabled={auxiliaryDisabled('actions')} onChange={autoOpenUrl => actionUpdate(action().id, { autoOpenUrl })} />
-            <Text class="text-xs text-muted-foreground">{t('settings.projects.actions.field.autoOpenUrlDescription')}</Text>
-            <If when={action().autoOpenUrl === true}><SettingsInput testID={`project-action-url-${action().id}`} title={t('settings.projects.actions.field.overrideUrlPlaceholder')} value={action().openUrl || ''} disabled={auxiliaryDisabled('actions')} onChange={openUrl => actionUpdate(action().id, { openUrl })} /><Text class="text-xs text-muted-foreground">{t('settings.projects.actions.field.overrideUrlTooltip')}</Text></If>
-          </View></If>
-        </View>}</Each>
-        <If when={!projectSettingsActionsValid(auxiliary().actions)}><Text class="text-sm text-destructive">{t('settings.projects.actions.validation.fillNameAndCommand')}</Text></If>
-        {sectionFeedback('actions')}
+          </SettingsRow>
+          <If when={!!expanded()[action().id]}>
+            <SettingsRow label={t('settings.projects.actions.field.actionNamePlaceholder')} separated>
+              <SettingsTextInput testID={`project-action-name-${action().id}`} accessibilityLabel={t('settings.projects.actions.field.actionNamePlaceholder')} autoCapitalize="none" autoCorrect={false} value={action().name} disabled={auxiliaryDisabled('actions')} onChange={name => actionUpdate(action().id, { name })} />
+            </SettingsRow>
+            <SettingsRow label={t('settings.projects.actions.field.selectIconAria')} separated>
+              <Button testID={`project-action-icon-picker-${action().id}`} class="size-9 items-center justify-center" accessibilityLabel={t('settings.projects.actions.field.selectIconAria')} disabled={auxiliaryDisabled('actions')} onPress={() => iconPicker.set(action().id)}><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} /></Button>
+            </SettingsRow>
+            <SettingsRow label={t('settings.projects.actions.field.command')} separated layout="stacked">
+              <SettingsTextInput testID={`project-action-command-${action().id}`} accessibilityLabel={t('settings.projects.actions.field.command')} autoCapitalize="none" autoCorrect={false} value={action().command} multiline disabled={auxiliaryDisabled('actions')} onChange={command => actionUpdate(action().id, { command })} />
+            </SettingsRow>
+            <SettingsToggleRow testID={`project-action-url-toggle-${action().id}`} label={t('settings.projects.actions.field.autoOpenUrl')} description={t('settings.projects.actions.field.autoOpenUrlDescription')} checked={action().autoOpenUrl === true} separated disabled={auxiliaryDisabled('actions')} onChange={autoOpenUrl => actionUpdate(action().id, { autoOpenUrl })} />
+            <If when={action().autoOpenUrl === true}><SettingsRow label={t('settings.projects.actions.field.overrideUrlPlaceholder')} description={t('settings.projects.actions.field.overrideUrlTooltip')} separated>
+              <SettingsTextInput testID={`project-action-url-${action().id}`} accessibilityLabel={t('settings.projects.actions.field.overrideUrlPlaceholder')} autoCapitalize="none" autoCorrect={false} value={action().openUrl || ''} disabled={auxiliaryDisabled('actions')} onChange={openUrl => actionUpdate(action().id, { openUrl })} />
+            </SettingsRow></If>
+          </If>
+        </>}</Each>
+        <If when={!projectSettingsActionsValid(auxiliary().actions)}><SettingsRow description={t('settings.projects.actions.validation.fillNameAndCommand')} separated /></If>
+        <If when={showSectionFeedback('actions')}>{sectionFeedback('actions')}</If>
       </SettingsGroup>
-      <SettingsGroup title={t('settings.projects.page.section.worktree')}>
-        <If when={!!gitError()}><Text class="text-sm text-destructive">{gitError()}</Text><Button class={settingsAction} disabled={busy()} onPress={() => { void loadRepository(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
-        <If when={git() === false}><Text class="text-muted-foreground">{t('settings.yuri.worktrees.state.gitOnly')}</Text></If>
-        <If when={git() === null && !gitError()}><Text class="text-muted-foreground">{t('settings.yuri.worktrees.setup.loading')}</Text></If>
+      <SettingsGroup label={t('settings.projects.page.section.worktree')} actions={git() === true ? sectionSave('setup') : undefined}
+        description={git() === true ? `${t('settings.yuri.worktrees.setup.tooltipPrefix')} $ROOT_PROJECT_PATH ${t('settings.yuri.worktrees.setup.tooltipSuffix')}` : undefined}>
+        <If when={!!gitError()}><SettingsRow description={gitError()}><Button class={settingsAction} disabled={busy()} onPress={() => { void loadRepository(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></SettingsRow></If>
+        <If when={git() === false}><SettingsRow label={t('settings.yuri.worktrees.state.gitOnly')} /></If>
+        <If when={git() === null && !gitError()}><SettingsRow label={t('settings.yuri.worktrees.setup.loading')} /></If>
         <If when={git() === true}>
-          <Text class="text-xs text-muted-foreground">{t('settings.yuri.worktrees.setup.tooltipPrefix')} $ROOT_PROJECT_PATH {t('settings.yuri.worktrees.setup.tooltipSuffix')}</Text>
-          <Each of={auxiliary().commandIDs} key={id => id}>{(commandID, index) => <View class="gap-2"><SettingsInput testID={`project-setup-command-${index()}`} title={t('settings.yuri.worktrees.setup.title')} value={auxiliary().commands[index()]} disabled={setupInputDisabled()} onChange={next => editor?.updateCommand(commandID(), next)} /><Button testID={`project-setup-delete-${index()}`} class={settingsAction} disabled={auxiliaryDisabled('setup')} accessibilityLabel={t('settings.yuri.worktrees.setup.removeCommandAria')} onPress={() => editor?.removeCommand(commandID())}><Icon name="close" /></Button></View>}</Each>
-          <Button testID="project-setup-add" class={settingsAction} disabled={auxiliaryDisabled('setup')} onPress={() => editor?.appendCommand()}><Text class="text-foreground">{t('settings.yuri.worktrees.setup.addCommand')}</Text></Button>
-          <SettingsToggle testID="project-setup-wait" title={t('settings.yuri.worktrees.setup.waitForCommands')} value={auxiliary().wait} disabled={auxiliaryDisabled('setup')} onChange={wait => { editor?.edit('setup', { wait }); void editor?.save('setup'); }} />
-          {sectionFeedback('setup')}
+          <Each of={auxiliary().commandIDs} key={id => id}>{(commandID, index) => <SettingsRow label={t('settings.yuri.worktrees.setup.title')} separated={index() > 0}>
+            <SettingsTextInput testID={`project-setup-command-${index()}`} accessibilityLabel={t('settings.yuri.worktrees.setup.title')} autoCapitalize="none" autoCorrect={false}
+              value={auxiliary().commands[index()]} disabled={setupInputDisabled()} onChange={next => editor?.updateCommand(commandID(), next)} />
+            <Button testID={`project-setup-delete-${index()}`} class="size-9 items-center justify-center" disabled={auxiliaryDisabled('setup')} accessibilityLabel={t('settings.yuri.worktrees.setup.removeCommandAria')} onPress={() => editor?.removeCommand(commandID())}><Icon name="close" /></Button>
+          </SettingsRow>}</Each>
+          <SettingsRow layout="stacked" separated={!!auxiliary().commandIDs.length}>
+            <Button testID="project-setup-add" class="min-h-9 justify-center" disabled={auxiliaryDisabled('setup')} onPress={() => editor?.appendCommand()}><Text class="text-foreground">{t('settings.yuri.worktrees.setup.addCommand')}</Text></Button>
+          </SettingsRow>
+          <SettingsToggleRow testID="project-setup-wait" label={t('settings.yuri.worktrees.setup.waitForCommands')} checked={auxiliary().wait} separated disabled={auxiliaryDisabled('setup')} onChange={wait => { editor?.edit('setup', { wait }); void editor?.save('setup'); }} />
+          <If when={showSectionFeedback('setup')}>{sectionFeedback('setup')}</If>
         </If>
       </SettingsGroup>
-      <Button testID={committed() ? 'settings-project-done' : 'project-settings-back'} class={settingsAction} disabled={busy()} onPress={() => { void back(); }}><Text class="text-foreground">{t('gitView.common.done')}</Text></Button>
       <Sheet open={!!iconPicker()} onOpenChange={event => { if (!event.open) iconPicker.set(null); }} popupClass="bg-card rounded-t-3xl p-5 gap-3">
         <If when={!!iconPicker()}><Text class="text-base text-foreground">{t('settings.projects.actions.field.selectIconAria')}</Text><View class="flex-row flex-wrap gap-2"><Each of={projectSettingsActionIcons}>{icon => <Button testID={`project-action-icon-${icon().key}`} class={'min-h-11 min-w-11 items-center justify-center rounded-xl ' + ((auxiliary().actions.find(action => action.id === iconPicker())?.icon || 'play') === icon().key ? 'bg-accent' : 'bg-secondary')} disabled={auxiliaryDisabled('actions')} accessibilityLabel={t('settings.projects.actions.field.iconAria', { icon: icon().key })} onPress={() => { const id = iconPicker(); if (id) actionUpdate(id, { icon: icon().key }); iconPicker.set(null); }}><Icon name={icon().Icon} /></Button>}</Each></View><Button class={settingsAction} onPress={() => iconPicker.set(null)}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></If>
       </Sheet>

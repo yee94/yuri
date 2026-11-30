@@ -33,10 +33,11 @@ function collectNodes(node: unknown, out: Node[] = []): Node[] {
     const entry = node as Node;
     if (entry.type === 'If' && !entry.props.when) return out;
     out.push(entry);
+    if (entry.props.actions) collectNodes(entry.props.actions, out);
     if (entry.type === 'Each' && Array.isArray(entry.props.of) && typeof entry.children[0] === 'function') {
       const items = entry.props.of as unknown[];
-      const fn = entry.children[0] as (item: () => unknown) => unknown;
-      for (const item of items) collectNodes(fn(() => item), out);
+      const fn = entry.children[0] as (item: () => unknown, index: () => number) => unknown;
+      items.forEach((item, index) => collectNodes(fn(() => item, () => index), out));
     } else {
       entry.children.forEach(child => collectNodes(child, out));
     }
@@ -110,10 +111,10 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
   const evaluate = <T,>(filename: string): T => {
     const exports: Record<string, unknown> = {};
     const code = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
       transformers: { after: [reactiveJsxProps] },
     }).outputText;
-    vm.runInNewContext(code, { exports, jsx, If: 'If', Each: 'Each', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected dep ' + id); return modules[id]; } });
+    vm.runInNewContext(code, { exports, jsx, If: 'If', Each: 'Each', Fragment: 'Fragment', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected dep ' + id); return modules[id]; } });
     return exports as T;
   };
   modules['./settings-controls'] = evaluate('./settings-controls.tsx');
@@ -136,12 +137,12 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
   (commandInput()!.props.onChange as (event: { value: string }) => void)({ value: command });
   expect(commandInput()?.props.value).toBe(command);
 
-  const nameWrapper = collectNodes(renderTree).find(n => typeof n.type === 'function' && n.props.title === 'settings.mcp.page.server.name');
+  const nameWrapper = collectNodes(renderTree).find(n => typeof n.type === 'function' && n.props.accessibilityLabel === 'settings.mcp.page.server.name');
   const nameRendered = collectNodes((nameWrapper!.type as (p: Record<string, unknown>) => unknown)(nameWrapper!.props)).find(n => n.type === 'Input');
   (nameRendered!.props.onChange as (event: { value: string }) => void)({ value: 'fixture-server' });
-  expect(nameRendered!.props.value).toBe('fixture-server');
+  expect(collectNodes(renderTree).find(n => n.props.accessibilityLabel === 'settings.mcp.page.server.name')?.props.value).toBe('fixture-server');
 
-  const typeChoice = collectNodes(renderTree).find(n => typeof n.type === 'function' && n.props.title === 'settings.mcp.page.server.transportMode');
+  const typeChoice = collectNodes(renderTree).find(n => typeof n.type === 'function' && n.props.label === 'settings.mcp.page.server.transportMode' && Array.isArray(n.props.items));
   const typeRendered = collectNodes((typeChoice!.type as (p: Record<string, unknown>) => unknown)(typeChoice!.props)).find(n => n.type === 'Select');
   (typeRendered!.props.onChange as (event: { value: string }) => void)({ value: 'remote' });
   expect(commandInput()).toBeUndefined();

@@ -9,6 +9,12 @@ export function createHost() {
   let failPreferenceConfirmation = false;
   let failVisibilityPreflight = false, visibilityPreflightArmed = false;
   let notificationWrites = 0, notificationConfigurations = 0, authorization = 'denied';
+  const archiveDirectory = '/fixture/archived-worktree';
+  let archiveRestored = false, failArchiveVerification = false;
+  const archivedSession = () => ({
+    id: 'archived-fixture', title: 'Archived fixture session', location: { directory: archiveDirectory },
+    time: { archived: archiveRestored ? 0 : 123 },
+  });
   const notificationEvents = ['completion', 'subtask', 'error', 'question', 'permission', 'schedule', 'assistant', 'goal'];
   const notificationFields = ['nativeNotificationsEnabled', 'notifyOnCompletion', 'notifyOnSubtasks', 'notifyOnError', 'notifyOnQuestion', 'notifyOnPermission', 'notifyOnScheduledTasks', 'notifyOnAssistants', 'notifyOnGoals'];
   let settings = {
@@ -43,8 +49,36 @@ export function createHost() {
     scope.admit(input);
     const { path, method, body } = input;
     if (method === 'GET' && body !== undefined) throw new Error('Unexpected outer settings read body');
+    if (path === '/api/small-model/test' && method === 'POST') {
+      if (!body || Object.keys(body).sort().join(',') !== 'mode,modelID,providerID' ||
+          body.mode !== 'provider' || body.providerID !== settings.summaryProviderID || body.modelID !== settings.summaryModelID) {
+        throw new Error('Summary model test used the wrong Host configuration');
+      }
+      return { status: 200, body: body.modelID === 'model' ? { ok: true } : { ok: false, code: 'model_not_found' } };
+    }
+    if (path === '/api/yuri/sessions/archived-fixture/archive' && method === 'PUT') {
+      if (!body || Object.keys(body).sort().join(',') !== 'archivedAt,directory' || body.archivedAt !== 0 ||
+          body.directory !== archiveDirectory || archiveRestored) {
+        throw new Error('Archive restore used the wrong directory or replayed the write');
+      }
+      archiveRestored = true;
+      failArchiveVerification = true;
+      return { status: 200, body: {} };
+    }
     const writeMethod = path === '/api/config/providers/model' || path === '/api/behavior/agents-md' || path === '/api/config/settings' || path === '/fixture/providers/preflight';
     if (method !== 'GET' && !(writeMethod && method === 'PUT')) throw new Error('Unexpected outer settings method');
+    if (path === '/api/session?limit=100&archived=true') return { status: 200, body: { data: archiveRestored ? [] : [archivedSession()] } };
+    if (path === '/api/session/archived-fixture?directory=%2Ffixture%2Fproject' && !archiveRestored) return { status: 200, body: archivedSession() };
+    if (path === `/api/session/archived-fixture?directory=${encodeURIComponent(archiveDirectory)}` && archiveRestored) {
+      if (failArchiveVerification) {
+        failArchiveVerification = false;
+        return { status: 503, body: { error: 'Synthetic archive verification unavailable' } };
+      }
+      return { status: 200, body: archivedSession() };
+    }
+    if (path === `/api/session/archived-fixture/message?limit=20&directory=${encodeURIComponent(archiveDirectory)}&order=desc`) {
+      return { status: 200, body: { data: [{ id: 'archived-message', role: 'user', text: 'Archived fixture transcript' }] } };
+    }
     if (path === '/fixture/notifications/audit' && method === 'GET') return { status: 200, body: { enabled: settings.nativeNotificationsEnabled, notificationMode: settings.notificationMode, template: settings.notificationTemplates.completion, writes: notificationWrites, configurations: notificationConfigurations, authorization } };
     if (path === '/fixture/providers/audit' && method === 'GET') return { status: 200, body: { visibilityAttempts, modelAttempts } };
     if (path === '/fixture/providers/state' && method === 'GET') return { status: 200, body: JSON.parse(JSON.stringify({ hiddenModels: settings.hiddenModels, model, preferenceAttempts, preferenceReads, preferenceConfirmationReads, fontSize: settings.fontSize })) };

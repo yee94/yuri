@@ -3,7 +3,7 @@ import { Button, createNavStack, Dialog, NavPage, NavStack, TextView } from 'nsh
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { native } from './runtime';
-import { SettingsGroup, settingsAction } from './settings-controls';
+import { SettingsField, settingsAction } from './settings-controls';
 import { Icon } from './Icon';
 import { createSettingsVoiceTestController, type VoiceTestAsrAdapter, type VoiceTestConfirmation, type VoiceTestKind, type VoiceTestState } from './settings-voice-test-core';
 import { voiceTestAsrAction, voiceTestErrorLabels } from './settings-voice-test-labels';
@@ -47,18 +47,17 @@ export function SettingsVoiceTests(props: SettingsVoiceTestProps) {
     const code = kind === 'tts' ? state().ttsError : state().asrError;
     return code ? t(voiceTestErrorLabels[code]) : '';
   };
-  return <View class="gap-5">
-    <If when={props.tts}><SettingsGroup title={t('settings.voice.page.actions.preview')}>
+  return <View class="flex-col min-w-0" style={{ gap: nativeDensity().settings.page.gap }}>
+    <If when={props.tts}><SettingsField layout="stacked">
       <Button testID="settings-voice-preview" class={settingsAction} disabled={state().tts === 'stopping' || !previewActive() && blocked()} accessibilityLabel={t(previewActive() ? 'settings.voice.volcengine.stop' : 'settings.voice.page.actions.preview')} onPress={() => { void controller.preview(); }}>
         <Text class="text-foreground">{t(previewActive() ? 'settings.voice.volcengine.stop' : 'settings.voice.page.actions.preview')}</Text>
       </Button>
       <If when={!!state().ttsError}><Text testID="settings-voice-preview-error" class="text-sm text-destructive">{error('tts')}</Text></If>
-    </SettingsGroup></If>
-    <If when={props.asr}><SettingsGroup title={t('settings.voice.volcengine.asrTest')}>
-      <Text class="text-xs text-muted-foreground">{t('settings.voice.volcengine.testHelp')}</Text>
+    </SettingsField></If>
+    <If when={props.asr}><SettingsField layout="stacked" description={t('settings.voice.volcengine.testHelp')} descriptionPlacement="outside">
       <Button testID="settings-voice-asr-open" class={settingsAction} disabled={blocked() || state().asr === 'saving'} onPress={() => { void controller.openAsr(); }}><Text class="text-foreground">{t(state().asr === 'saving' ? 'common.loading' : 'settings.voice.volcengine.asrTest')}</Text></Button>
       <If when={!!state().asrError && !state().asrOpen}><Text testID="settings-voice-asr-error" class="text-sm text-destructive">{error('asr')}</Text></If>
-    </SettingsGroup></If>
+    </SettingsField></If>
     <If when={state().asrOpen}><SettingsVoiceAsrTestDialog state={state} controller={controller} blocked={blocked} primary={primary} error={() => error('asr')} /></If>
   </View>;
 }

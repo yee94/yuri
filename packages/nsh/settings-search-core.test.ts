@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { Script } from 'node:vm';
-import { createSettingsTargetNavigation, prepareCollectionSearchTarget, searchSettingsFields, settingsSearchItems } from './settings-search-core';
+import { createSettingsTargetNavigation, groupSettingsSearchResults, prepareCollectionSearchTarget, searchSettingsFields, settingsSearchItems } from './settings-search-core';
 import { settingsPreferenceFields } from './settings-preferences-core';
 import { settingsBasicSections, settingsBasicTarget } from './settings-basics-core';
 
@@ -55,6 +55,20 @@ describe('Native Settings field search', () => {
     expect(searchSettingsFields('  ', t)).toEqual([]);
     expect(searchSettingsFields('not-in-any-setting', t)).toEqual([]);
   });
+  it('matches localized descriptions and page names while grouping interleaved matches in display order', () => {
+    const matches = searchSettingsFields('用量 额外用量源', key => key === 'settings.usage.magpie.description' ? '额外用量源' : '',
+      page => page === 'usage' ? '用量' : '');
+    expect(matches.map(item => item.id)).toEqual(['usage.magpie']);
+    const modelMatches = searchSettingsFields('model', () => '');
+    const groups = groupSettingsSearchResults(modelMatches);
+    expect(groups.map(group => group.page)).toEqual([...new Set(modelMatches.map(item => item.page))]);
+    for (const group of groups) expect(group.rows).toEqual(modelMatches.filter(item => item.page === group.page));
+    expect(groups.flatMap(group => group.rows).map(item => item.id)).not.toEqual(modelMatches.map(item => item.id));
+  });
+  it('indexes the Usage root anchor without guessing a quota provider or exposing entity-only anchors', () => {
+    expect(settingsSearchItems.filter(item => item.page === 'usage').map(item => item.id)).toEqual(['usage.magpie']);
+    expect(prepareCollectionSearchTarget('usage', 'usage.magpie')).toBeNull();
+  });
   it('indexes every new visible field once, without dynamic entities or hidden desktop controls', () => {
     expect(new Set(settingsSearchItems.map(item => item.id)).size).toBe(settingsSearchItems.length);
     for (const field of settingsPreferenceFields) expect(settingsSearchItems.some(item => item.id === field.id)).toBe(true);
@@ -93,7 +107,7 @@ describe('Native Settings field search', () => {
         if (ts.isJsxElement(parent)) expect(['If', 'Each']).not.toContain(parent.openingElement.tagName.getText(source));
       }
       if (item.id === 'sessions.passkeys') {
-        expect(target.getText(source)).toContain("<SettingsGroup title={t('settings.yuri.passkeys.title')}>");
+        expect(target.getText(source)).toMatch(/<SettingsGroup (?:label|title)=\{t\('settings\.yuri\.passkeys\.title'\)\}/);
         expect(target.getText(source)).toContain('settings-sessions-auth-reset');
         expect(target.getText(source)).toContain('settings-sessions-passkey-delete-${row().id}');
       }

@@ -25,7 +25,7 @@ export function createNativeTurnModelNames(current: () => boolean, directory: st
     }).catch(() => { /* A missing catalog label never replaces historical identity. */ });
     return () => { cancelled = true; };
   });
-  return (message: Message) => nativeTurnModelName(message, catalog());
+  return (message: Pick<Message, 'modelID' | 'providerID'>) => nativeTurnModelName(message, catalog());
 }
 
 export function NativeTurnHeader(props: { message: Message; modelName: string; identityKey?: string }) {

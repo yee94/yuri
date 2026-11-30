@@ -44,9 +44,9 @@ import { createChatChromeState, createNativeChatChrome } from './chat-chrome';
 import { NativeChatHeaderCollapse, NativeChatHeaderEdge } from './chat-chrome-native';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { headerFadeStyle } from './outer-header';
-import { chatHeaderLayout } from './chat-header-layout';
+import { androidChatHeaderLayout, chatHeaderLayout } from './chat-header-layout';
 import { nextStreamingHeightFloor } from './streaming-height-floor';
-import { NativeComposerChrome } from './chat-chrome-surfaces';
+import { NativeComposerChrome, NativeReadOnlyPromptBanner } from './chat-chrome-surfaces';
 import { NativeTabBar } from "./native-tab-bar";
 import { language, t } from "./i18n";
 import {
@@ -82,6 +82,7 @@ import {
   registerFeedbackPageOwner,
   run,
   runtimeLifecycle,
+  sessionWork,
   switchConnection,
 } from "./state";
 import { assistantAvatarSvg } from "../ui/src/lib/assistant-avatar/engine";
@@ -94,13 +95,13 @@ import { BlockingRequests } from "./blocking";
 import { Icon } from './Icon';
 import { YuriMark, YuriWordmark } from './branding';
 import { ChatModels } from './chat-models';
-import { ChatHeaderActions, ChatHeaderAndroidBack, ChatHeaderAndroidFade, ChatHeaderAndroidTitle, NativeChatHeader, type ChatHeaderOption } from './chat-header';
+import { ChatHeaderActions, ChatHeaderBack, NativeChatHeader, type ChatHeaderOption } from './chat-header';
 import { TranscriptSearchBar } from './transcript-search-bar';
 import { searchTranscriptRows, stepTranscriptSearchIndex, type TranscriptSearchHit } from './transcript-search';
 import { compileNativePrompt, magicCommand } from './composer';
 import { NativeCommandSuggestions } from './composer-controls';
 import { NativeComposerPress } from './native-composer-press';
-import { nativeComposerSurface } from './composer-surface';
+import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
 import { glassEdge } from './glass-surface';
 import { NativeInputMetadata } from './native-input-metadata';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
@@ -116,6 +117,7 @@ import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { resourcePath, resourceWithin } from './resources-model';
 import { NativeChatQueue, NativeDraftFeedback } from './chat-queue';
+import { NativeChatBackgroundWork } from './chat-background-work';
 import { NativeChatMcp } from './chat-mcp';
 import { NativeChangesSheet, NativeComposerChanges } from './chat-changes';
 import type { ChangesSource } from './chat-changes-model';
@@ -1113,6 +1115,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const footerState = signal(footer.snapshot());
   cleanup(footer.dispose);
   const chat = createChat(props.target, { deviceChatPreferences, messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto', followUpBehavior: () => nativeAppearance.current()?.followUpBehavior ?? null, beforeHistoryPresentationFlush: footer.beforeHistoryPresentationFlush });
+  const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
   effect(() => {
     current(); nav.routes(); lifecycle();
     untracked(footer.syncActivity);
@@ -1241,11 +1244,20 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const selected = { providerId: text(model.providerID) || text(selection.providerID), modelId: text(model.id) || text(model.modelID) || text(selection.modelID) };
     return nativeTurnHeaderMessage(row, { active: row.isLastTurn && (chat.busy() || row.turn?.completionDisposition === 'active'), composer: selected, session: selected, agent: text(selection.agent) || undefined });
   }
+  let historyOlderEdge: ViewRef | undefined;
   const historyScroll = createNativeHistoryScroll({
     current: () => current() && chat.active() && lifecycle() === 'active',
     loading: () => chat.loading() || chat.olderLoading(),
     more: chat.more, error: chat.historyError, loadOlder: chat.loadOlder,
     loadLatest: () => { footerEvents().onLatest(); return chat.load(false, ['messages']); },
+    atOlderEdge: async () => {
+      const list = transcriptRef(), edge = historyOlderEdge;
+      if (!list || !edge) return false;
+      const [viewport, marker] = await Promise.all([list.measure(), edge.measure()]);
+      return list === transcriptRef() && edge === historyOlderEdge && !!viewport && !!marker
+        && viewport.bounds.size.height > 0 && marker.pagePosition.y >= viewport.pagePosition.y - 1
+        && marker.pagePosition.y < viewport.pagePosition.y + viewport.bounds.size.height;
+    },
   });
   effect(() => { if (!chat.active() || lifecycle() !== 'active') historyScroll.reset(); });
   cleanup(historyScroll.reset);
@@ -1276,6 +1288,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       onMomentumEnd: () => { if (admitted()) chrome.end(); },
       onLoadMore: () => { if (admitted()) historyScroll.onLoadMore(); },
       onLoadMoreAtStart: () => { if (admitted()) historyScroll.onLoadMoreAtStart(); },
+      onTouchStart: (event: Parameters<typeof historyScroll.onTouchStart>[0]) => { if (admitted()) historyScroll.onTouchStart(event); },
+      onTouchEnd: (event: Parameters<typeof historyScroll.onTouchEnd>[0]) => { if (admitted()) historyScroll.onTouchEnd(event); },
+      onTouchCancel: () => { if (admitted()) historyScroll.onTouchCancel(); },
     };
   });
   let editor: InputRef | undefined;
@@ -1313,7 +1328,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     untracked(() => timelineOpen.set(false));
     const capturedRuntime = Object.freeze({ ...operation.scope });
     const binding = createNativeBtwOwner({ runtime: capturedRuntime, sessionID: props.target.id, directory: props.target.directory },
-      () => operation === operations.operation() && operation.current() && sameRuntimeScope(capturedRuntime, app.runtimeScope()) && chat.active() && lifecycle() === 'active' && nav.routes().at(-1) === props.route);
+      () => !readOnlyPrompt() && operation === operations.operation() && operation.current() && sameRuntimeScope(capturedRuntime, app.runtimeScope()) && chat.active() && lifecycle() === 'active' && nav.routes().at(-1) === props.route);
     untracked(() => btw.set({ ...binding, operation }));
     cleanup(binding.owner.retire);
   });
@@ -1321,10 +1336,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const commandRouter = createChatComposerCommands({
     read: () => {
       const operation = operations.operation();
-      if (props.target.kind !== 'session' || !operation?.current() || !chat.active() || lifecycle() !== 'active' || nav.routes().at(-1) !== props.route || chat.draftStatus() !== 'ready' || admissionState() !== 'complete') return null;
+      if (props.target.kind !== 'session' || !operation?.current() || !chat.canSend() || nav.routes().at(-1) !== props.route || chat.draftStatus() !== 'ready' || admissionState() !== 'complete') return null;
       return { owner: operation, revision: chat.draftRevision(), document: chat.referenceDocument(), inputMode: inputMode(), context: commandContext() };
     },
-    write: (document, expected) => operations.operation() === expected.owner && chat.draftRevision() === expected.revision && chat.setReferenceDocument(document, expected.document),
+    write: (document, expected) => !readOnlyPrompt() && operations.operation() === expected.owner && chat.draftRevision() === expected.revision && chat.setReferenceDocument(document, expected.document),
     btw: () => { const binding = btw(); return binding?.operation === operations.operation() && binding.operation.current() ? binding.owner : null; },
     openNewDraft: openNewSessionDraft,
     openModel: () => { Keyboard.dismiss(); openSelection(); },
@@ -1353,7 +1368,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   effect(() => { if (!chat.active() || lifecycle() !== 'active') changesSource.set(null); });
   const composerAnchor = signal<ViewRef | null>(null);
   const referenceKeyboard = createNativeReferenceKeyboard({
-    active: () => props.target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !recording(),
+    active: () => !readOnlyPrompt() && props.target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !recording(),
     scope: () => chat.referenceScope, text: chat.draft, references: chat.references,
     insert: (candidate, start, end) => chat.insertReference(candidate, start, end),
     chooseCommand: commandRouter.choose,
@@ -1366,14 +1381,15 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const pinned = editorFocused() || keyboardFrame().height > 0 || recording() || attaching() || !!modelPicker() || goalPanel() || !!changesSource() || mcpPanel() || timelineOpen() || btw()?.state().open === true;
     untracked(() => chrome.pin(pinned));
   });
-  function editCompactDraft() { if (current() && chat.active()) { chrome.expand(); editor?.focus(); } }
+  function editCompactDraft() { if (!readOnlyPrompt() && current() && chat.active()) { chrome.expand(); editor?.focus(); } }
   function resumeLatest() { if (current() && chat.active()) { chrome.expand(); transcriptRef()?.scrollToIndex({ index: 0, animated: true, viewPosition: 1 }); } }
   const btwDraft = () => props.target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode());
   function sendDisabled() {
-    if (btwDraft()) return !operations.current() || !chat.active() || lifecycle() !== 'active' || admissionState() !== 'complete' || chat.draftStatus() !== 'ready' || recording() || attaching();
+    if (btwDraft()) return !operations.current() || !chat.canSend() || admissionState() !== 'complete' || chat.draftStatus() !== 'ready' || recording() || attaching();
     return !chat.canSend() || chat.sending() || admissionState() !== 'complete' || chat.historyBusy() || chat.historyRepairPending() || chat.draftStatus() !== 'ready' || !!chat.queueEdit() || recording() || attaching() || (!chat.draft().trim() && !chat.attachments().length);
   }
   function sendDraft() {
+    if (readOnlyPrompt()) return;
     const lane = operations.operation(); if (!lane?.current()) return;
     if (props.target.kind === 'session' && commandRouter.submit() !== 'pass') return;
     void chat.send({
@@ -1382,6 +1398,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     });
   }
   function chooseAttachment() {
+    if (readOnlyPrompt()) return;
     void run(async () => {
       const lane = operations.capture();
       const choice = await AlertDialog.show({ title: t('chat.chatInput.actions.addAttachment'), presentation: 'actionSheet', actions: [
@@ -1396,12 +1413,14 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     speechOperation = 0, speechStarting = false;
   function endSpeech() {
     speechOperation++;
+    speechStarting = false;
     speech?.abort();
     speech = undefined;
     recording.set(false);
     autoRead.endRecognition();
   }
   async function dictate() {
+    if (readOnlyPrompt()) return;
     const lane = operations.capture();
     if (recording()) {
       speech?.stop();
@@ -1413,12 +1432,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     try {
       await autoRead.beginRecognition();
       if (!(await Speech.available())) throw new Error(t("chat.dictation.failed"));
-      if (!lane.current() || operation !== speechOperation || !chat.active() || lifecycle() !== "active") return;
+      if (!lane.current() || operation !== speechOperation || readOnlyPrompt() || !chat.active() || lifecycle() !== "active") return;
       const initial = chat.draft();
       speech = Speech.start({ interim: true });
       recording.set(true);
       speech.on("result", result => {
-        if (lane.current() && chat.active() && operation === speechOperation)
+        if (lane.current() && chat.active() && !readOnlyPrompt() && operation === speechOperation)
           chat.setDraftText(initial + (initial ? "\n" : "") + result.text);
       });
       speech.on("end", result => {
@@ -1442,7 +1461,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     if (!chat.active() || lifecycle() !== "active") endSpeech();
   });
   cleanup(endSpeech);
-  const attachmentPicker = createAttachmentPick({ target: props.target, current: () => current() && chat.active() && lifecycle() === 'active', call: native,
+  const attachmentPicker = createAttachmentPick({ target: props.target, current: () => !readOnlyPrompt() && current() && chat.active() && lifecycle() === 'active', call: native,
     busy: value => attaching.set(value),
     failed: (phase, failure, retirement) => {
       const code = String(failure ?? '');
@@ -1455,11 +1474,24 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       if (current() && chat.active()) chat.error.set(message);
       if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending');
     } });
-  effect(() => { chat.active(); lifecycle(); operations.operation(); untracked(attachmentPicker.sync); });
+  effect(() => { readOnlyPrompt(); chat.active(); lifecycle(); operations.operation(); untracked(attachmentPicker.sync); });
+  effect(() => {
+    if (!readOnlyPrompt()) return;
+    untracked(() => {
+      if (chat.active() && editorFocused()) Keyboard.dismiss();
+      editorFocused.set(false);
+      endSpeech();
+      modelPicker.set(null);
+      goalPanel.set(false);
+      statusPopovers.close();
+      if (btw()?.state().open) btw()?.owner.close();
+      chrome.reset();
+    });
+  });
   cleanup(attachmentPicker.dispose);
-  operations.onRetire(() => { endSpeech(); speechStarting = false; void attachmentPicker.cancel(); });
+  operations.onRetire(() => { endSpeech(); void attachmentPicker.cancel(); });
   async function attach(kind: "files" | "images", lane = operations.capture()) {
-    if (attaching() || !lane.current() || !chat.active()) return;
+    if (readOnlyPrompt() || attaching() || !lane.current() || !chat.active()) return;
     const selection = chat.captureAttachment(lane);
     if (!selection.expectedHost || !sameRuntimeScope(selection.expectedHost, lane.scope) || selection.target.kind !== props.target.kind || selection.target.id !== props.target.id) {
       selection.retire(); chat.error.set(t('common.unavailable')); return;
@@ -1490,7 +1522,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       const bot = app.bots().find(bot => bot.id === props.target.id) ?? (authority.id === props.target.id ? authority : undefined);
       if (bot) nav.push({ kind: 'assistant-details', bot });
       else report(new Error(t('common.unavailable')));
-    } else modelPicker.set('model');
+    } else if (!readOnlyPrompt()) modelPicker.set('model');
   }
   function openNewSessionDraft() {
     nav.push({ kind: 'new-session', project: app.projects().find(project => resourceWithin(props.target.directory, project.path)), directory: props.target.directory });
@@ -1513,6 +1545,15 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     if (action === 'refresh') await chat.load();
     if (action === 'auto-read') await autoRead.toggle();
   }
+  const session = props.target.kind === 'session';
+  const androidSession = platform.os === 'android' && session;
+  const headerBottom = () => androidSession
+    ? Math.max(safeArea().top, androidChatHeaderLayout.top) + androidChatHeaderLayout.contentHeight
+    : safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight;
+  function goBack() { if (current() && chat.active()) nav.pop(); }
+  const headerOptions = (action: ChatHeaderOption) => { void run(() => openOptions(action)); };
+  const renderHeader = () => <NativeChatHeader target={props.target} active={chat.active()} busy={chat.busy()} current={current}
+    operation={operations.operation} autoRead={autoReadHeader()} chrome={androidSession ? chromeState() : undefined} onBack={goBack} onOptions={headerOptions} />;
   return (
     <NavPage
       title={props.target.kind === 'assistant' ? '' : props.target.title}
@@ -1520,27 +1561,29 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       headerTransparent
       headerBackTitle=""
       headerClass="text-foreground tint-foreground"
+      headerVisible={!androidSession}
       headerBackVisible={platform.os !== 'android'}
-      headerLeft={platform.os === 'android' ? <ChatHeaderAndroidBack onPress={() => { if (current() && chat.active()) nav.pop(); }} /> : undefined}
-      headerTitle={platform.os === 'android' && props.target.kind === 'session' ? <ChatHeaderAndroidTitle title={props.target.title} /> : undefined}
-      headerRight={props.target.kind === 'session' ? <ChatHeaderActions native target={props.target} active={chat.active()} busy={chat.busy()} current={current} operation={operations.operation} autoRead={autoReadHeader()} onError={error => chat.error.set(String(error))} onOptions={action => { void run(() => openOptions(action)); }} /> : undefined}
-      header={props.target.kind === 'session' ? <NativeChatHeader target={props.target} active={chat.active()} busy={chat.busy()} current={current} operation={operations.operation} autoRead={autoReadHeader()} onBack={() => { if (current() && chat.active()) nav.pop(); }} onOptions={action => { void run(() => openOptions(action)); }} /> : <View class="h-11 justify-center px-4"><Button class="w-10 h-10 items-center justify-center" accessibilityLabel={t('header.actions.backAria')} onPress={() => nav.pop()}><Icon name="arrow-left-s" /></Button></View>}
+      headerLeft={platform.os === 'android' && !session ? <ChatHeaderBack onPress={goBack} /> : undefined}
+      headerRight={session && !androidSession ? <ChatHeaderActions native target={props.target} active={chat.active()} busy={chat.busy()} current={current} operation={operations.operation} autoRead={autoReadHeader()} onError={error => chat.error.set(String(error))} onOptions={headerOptions} /> : undefined}
+      header={session ? (androidSession ? undefined : renderHeader()) : <View class="h-11 justify-center px-4"><Button class="w-10 h-10 items-center justify-center" accessibilityLabel={t('header.actions.backAria')} onPress={() => nav.pop()}><Icon name="arrow-left-s" /></Button></View>}
       class="flex-1 bg-background"
     >
       <If when={props.target.kind === 'assistant'}><AssistantWallpaper /></If>
-      <NativeChatHeaderCollapse progress={chromeState().swap.progress} duration={chromeState().swap.phase === 'snapping' ? 240 : 0}
-        active={props.target.kind === 'session' && current() && chat.active() && lifecycle() === 'active'} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} />
-      <NativeChatHeaderEdge color={String(token('background'))} fade={props.target.kind === 'session'} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} />
-      <If when={platform.os !== 'ios' && props.target.kind === 'session'}><View testID="chat-header-fade" accessible={false} accessibilityElementsHidden style={{
-        position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1, pointerEvents: 'none',
-        height: safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight + HEADER_FADE_LENGTH,
-        ...headerFadeStyle(safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight + HEADER_FADE_LENGTH, safeArea().top),
+       <If when={platform.os === 'ios'}>
+         <NativeChatHeaderCollapse progress={chromeState().swap.progress} duration={chromeState().swap.phase === 'snapping' ? 240 : 0}
+          active={session && current() && chat.active() && lifecycle() === 'active'} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} />
+         <NativeChatHeaderEdge color={String(token('background'))} fade={session} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} />
+       </If>
+       <If when={platform.os !== 'ios' && session && !androidSession}><View testID="chat-header-fade" accessible={false} accessibilityElementsHidden style={{
+         position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1, pointerEvents: 'none',
+         height: headerBottom() + HEADER_FADE_LENGTH,
+         ...headerFadeStyle(headerBottom() + HEADER_FADE_LENGTH, safeArea().top),
       }} /></If>
       <NativeSpeechSettingsError speech={messageSpeech} />
       <NativeChatMcp directory={props.target.directory} active={chat.active()} open={mcpPanel()} onOpenChange={value => mcpPanel.set(value)} onCreate={() => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'mcp', directory: props.target.directory, create: true } }); }} />
       <TranscriptSearchBar
         open={searchOpen()}
-        topInset={safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight}
+         topInset={headerBottom()}
         query={searchQuery()}
         selectedIndex={activeSearchIndex()}
         total={searchHits().length}
@@ -1551,12 +1594,13 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       <If when={chat.error()}>
         <Text class="px-4 py-2 text-destructive">{chat.error()}</Text>
       </If>
-      <If when={!!chat.pendingSend() || ['unconfirmed', 'error'].includes(admissionState())}>
+      <If when={!readOnlyPrompt() && (!!chat.pendingSend() || ['unconfirmed', 'error'].includes(admissionState()))}>
         <Button
           class={quiet}
           testID="chat-send-retry"
           disabled={chat.sending() || admissionState() === 'sending'}
           onPress={() => {
+            if (readOnlyPrompt()) return;
             if (admission && admissionState() !== 'complete') void admission.run();
             else void chat.retrySend();
           }}
@@ -1588,14 +1632,18 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         onScrollDragEnd={listHistoryEvents().onScrollDragEnd}
         onScrollEnd={listHistoryEvents().onScrollEnd}
         onMomentumEnd={listHistoryEvents().onMomentumEnd}
+        onTouchStartCapture={listHistoryEvents().onTouchStart}
+        onTouchEndCapture={listHistoryEvents().onTouchEnd}
+        onTouchCancelCapture={listHistoryEvents().onTouchCancel}
         onLoadMore={listHistoryEvents().onLoadMore}
-        loadMoreThreshold={0.5}
         onLoadMoreAtStart={listHistoryEvents().onLoadMoreAtStart}
         footer={() => <View style={{ minHeight: footerState().minHeight, paddingBottom: props.target.kind === 'assistant' ? 120 : 0 }}>
           <Each of={[footerState().naturalGeneration]} key={generation => String(generation)}>{() => {
             const natural = footer.captureNatural();
             return <View class="gap-2" ref={value => { if (natural.ref(value) && value) void natural.confirm(); }} onLayout={natural.onLayout}>
-          <If when={chat.more()}><Button testID="history-load-older" class={quiet} disabled={chat.loading() || chat.olderLoading()} onPress={() => { void chat.loadOlder(); }}><Text class="text-muted-foreground">{t(chat.olderLoading() ? 'common.loading' : chat.historyError() ? 'chat.questionDelegate.retry' : 'chat.history.loadOlder')}</Text></Button></If>
+           <If when={chat.more() || chat.olderLoading()}><View ref={value => { historyOlderEdge = value ?? undefined; }} class="min-h-7 items-center justify-center">
+             <If when={chat.olderLoading()}><Text testID="history-loading-older" class="text-sm text-muted-foreground">{t('chat.history.loadingMore')}</Text></If>
+           </View></If>
           <If when={chat.historyError()}><Text testID="history-page-error" class="text-sm text-destructive">{chat.historyError()}</Text></If>
           <If when={chat.historyBoundaryMissing() || chat.historyRepairPending() || chat.hasGap()}><Button testID="history-refresh" class={quiet} disabled={chat.loading() || chat.historyBusy()} onPress={() => { void chat.load(false, ['messages']); }}><Text class="text-muted-foreground">{t('mobile.chat.syncingMessages')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
             </View>;
@@ -1620,7 +1668,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
                 const present = new Set(bodyRows().map(entry => entry.turn?.turnId ?? entry.key));
                 activityChoices.set({ ...Object.fromEntries(Object.entries(activityChoices()).filter(([key]) => present.has(key))), [turnID]: expanded });
               }}
-              onOpenChat={target => openChat(target)}
+              childExecuting={id => sessionWork().executing.has(id)} onOpenChat={target => openChat(target)}
               onOpenFile={(path, target) => { void run(async () => { if (current() && chat.active()) openResourceFile(path, target.directory); }); }}
               onOpenDiff={(file, target, messageID, files) => {
                 if (!current() || !chat.active() || target.kind !== 'session') return;
@@ -1641,6 +1689,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         <If when={focusState()?.status === 'error'}><Button testID="history-focus-retry" class={quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       </View></If>
       <If when={props.target.kind === 'assistant'}><AssistantHeaderScrim><AssistantIdentity bot={contactBot()} active={chat.active()} onPress={openSelection} /></AssistantHeaderScrim></If>
+      <If when={readOnlyPrompt()}>
+        <NativeReadOnlyPromptBanner messages={chat.messages()} modelName={turnModelName} onHeight={value => composerHeight.set(value)} />
+      </If>
+      <If when={!readOnlyPrompt()}>
       <NativeComposerChrome state={chromeState()} bottom={safeArea().bottom + 16} onHeight={value => composerHeight.set(value)} compact={<>
         <If when={props.target.kind === 'session'}><Button testID="compact-attach" class="size-8 items-center justify-center" disabled={attaching()} accessibilityLabel={t('chat.chatInput.actions.addAttachment')} onPress={chooseAttachment}><Icon name="attachment-2" size={20} /></Button></If>
         <Button testID="compact-edit" class="flex-1 min-w-0 min-h-11 justify-center" accessibilityLabel={t('chat.chatInput.placeholder.chatCompact')} onPress={editCompactDraft}><Text class={chat.draft().trim() ? 'text-foreground' : 'text-muted-foreground'} style={{ numberOfLines: 1, fontSize: 14 }}>{chat.draft().trim() || t('chat.chatInput.placeholder.chatCompact')}</Text></Button>
@@ -1660,6 +1712,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       >
         <history.Indicator />
         <If when={props.target.kind === 'session'}>
+          <NativeChatBackgroundWork sessionID={props.target.id} directory={props.target.directory} messages={chat.visibleMessages}
+            active={current() && chat.active()} expanded={chromeState().swap.progress < .5} historyReady={chat.messagesResolved()}
+            onOpenChat={target => { if (current() && chat.active()) openChat(target); }} />
           <View accessibilityElementsHidden={chromeState().dock >= 1} style={{ opacity: 1 - chromeState().dock, pointerEvents: chromeState().dock >= 1 ? 'none' : 'auto' }}><View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={nativeDensity().chat.status}>
             <View class="flex-1 min-w-0"><NativeComposerChanges directory={props.target.directory} active={chat.active()} expanded={statusPopovers.opened() === 'changes'} onExpandedChange={open => statusPopovers.changes(open)} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onOpenPreview={(path, line) => { statusPopovers.close(); void run(async () => openResourceFile(path, props.target.directory, line)); }} /></View>
             <NativeComposerTasks todos={chat.tasks()} liveWorking={chat.busy()} active={chat.active()} expanded={statusPopovers.opened() === 'tasks'} onExpandedChange={open => statusPopovers.tasks(open)} />
@@ -1669,7 +1724,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         <View
           testID="composer-glass"
           ref={view => composerAnchor.set(view)}
-          style={{ ...nativeComposerSurface, ...glassEdge(), ...nativeDensity().chat.composerSurface, ...(props.target.kind === 'assistant' ? { ...assistantPanelStyle(), glassEffect: 'none' as const, backdropFilter: 'none', borderWidth: 0, boxShadow: assistantPanelShadow() } : {}) }}
+           style={{ ...(platform.os === 'android' ? androidChatComposerSurface : nativeComposerSurface), ...glassEdge(), ...nativeDensity().chat.composerSurface, ...(props.target.kind === 'assistant' ? { ...assistantPanelStyle(), glassEffect: 'none' as const, backdropFilter: 'none', borderWidth: 0, boxShadow: assistantPanelShadow() } : {}) }}
           class="px-3 pt-1 pb-1"
         >
           <NativeDraftFeedback chat={chat} />
@@ -1695,6 +1750,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             onSelectionChange={referenceKeyboard.onSelectionChange}
             onCompositionChange={referenceKeyboard.onCompositionChange}
             onChange={(e) => {
+              if (readOnlyPrompt()) return;
               const value = referenceKeyboard.beforeChange(e.value);
               if (props.target.kind === 'session' && inputMode() === 'normal' && !chat.draft() && value.startsWith('!')) {
                 inputMode.set('shell'); chat.setDraftText(value.slice(1));
@@ -1763,7 +1819,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       </View>
       </View>
       </NativeComposerChrome>
-      <If when={platform.os === 'android' && props.target.kind === 'session'}><ChatHeaderAndroidFade /></If>
+      </If>
+       <If when={androidSession}>{renderHeader()}</If>
       <If when={props.target.kind === 'session'}><NativeChatTimeline open={timelineOpen()} operation={operations.operation()} onOpenChange={value => timelineOpen.set(value)} messages={chat.messages} messagesResolved={chat.messagesResolved} focusedMessageID={() => focusState()?.messageID ?? props.messageID ?? null} more={chat.more} olderLoading={chat.olderLoading} historyError={chat.historyError} loadOlder={chat.loadOlder} focusMessage={messageFocus.focus} resumeLatest={resumeLatest} messageOptions={history.props} /></If>
       <If when={!!btw()}><NativeBtwSheet owner={btw()!.owner} state={btw()!.state} active={btw()?.operation === operations.operation() && operations.current() && chat.active() && lifecycle() === 'active' && nav.routes().at(-1) === props.route} /></If>
       <If when={!!changesSource()}><NativeChangesSheet source={changesSource()!} open active={chat.active()} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => changesSource.set(null)} onOpenPreview={(path, line) => { void run(async () => { changesSource.set(null); openResourceFile(path, props.target.directory, line); }); }} /></If>
@@ -1981,10 +2038,10 @@ function ConnectionEditorPage(props: { route: Extract<Route, { kind: 'connection
   const active = () => nav.routes().at(-1) === props.route;
   return <NavPage title={t(props.route.mode === 'rename' ? 'mobile.connect.history.rename' : 'mobile.instances.editTitle')} headerBackTitle="" class="flex-1 bg-background"
     popOnBack={!navigation().blocked} popOnSwipe={!navigation().blocked} onBackPress={() => { if (navigation().blocked) navigation().back(); }}>
-    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10"><NativeConnectionEditor id={props.route.id} mode={props.route.mode} active={active()} current={current}
+    <NativeConnectionEditor id={props.route.id} mode={props.route.mode} active={active()} current={current}
       onNavigation={next => navigation.set(next)} onCancel={() => { if (current() && active()) nav.pop(); }}
       onSaved={snapshot => { if (!current() || !active()) return; app.connections.set(snapshot.connections); nav.pop(); }}
-      onReauthorize={edit => { if (current() && active()) nav.push({ kind: 'connect', edit }); }} /></Scroll>
+      onReauthorize={edit => { if (current() && active()) nav.push({ kind: 'connect', edit }); }} />
   </NavPage>;
 }
 

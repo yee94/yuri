@@ -29,11 +29,11 @@
 - `stableHistoryMessages`：内容相同保对象，顺序/对象都未变保数组；successful complete empty 仍能真正清除。
 - `mergeHistoryMessages`：重叠权威顺序复用 Web shared rule，disjoint 明确 prepend/append；older overlap 保留当前内容。
 - `createNativeHistoryRows()`：每个 mounted Chat 一个实例；只在展示端 newest-first。旧 assistant siblings 加入原 run 时继承已经挂载的 key，但 head/tail 仍是实际消息。split 时 key 跟随它所代表的真实消息，避免重复。未变化的行与整个投影保引用；缓存只持有上一个 displayed snapshot，不累积历史版本。
-- `createNativeHistoryScroll(source)`：只管理分页意图、没有 scrollTo/offset writer/timer。drag start 建立单页预算，向旧端进入半屏阈值时同步消耗；布局/惯性/反复 onLoadMore 不补发。手势开始时正在加载则不排队；失败后必须手动重试。`reset()` 清理隐藏/失活预算。
+- `createNativeHistoryScroll(source)` 只管理分页意图。向旧端进入 `max(1200pt, 1.5 × 视口高度)` 时消耗该手势的单页预算。向旧端下拉但偏移未改变时，只核对一次旧端占位是否在视口内，再决定是否请求。布局、惯性、分页完成都不会重新授权。真实失败后冷却 1.5 秒，由后续手势重试。`reset()` 清理隐藏或失活时的手势与未完成的边缘核对。
 
 性能合同：输入路径不新增枚举/请求；历史 merge/projection 线性于当前已加载窗口与 incoming 页，不按 ID/时间重排。5000-row fixture 验证同 source 不重投影，以及 append 时未变历史行引用稳定；**没有设备帧时/P95 或 UIKit 大历史内存结论**。
 
-## 主线程生产接线（尚须完成）
+## 主线程生产接线
 
 ```tsx
 const projectHistoryRows = createNativeHistoryRows();
@@ -45,6 +45,7 @@ const historyScroll = createNativeHistoryScroll({
   error: chat.historyError,
   loadOlder: chat.loadOlder,
   loadLatest: () => chat.load(false, ['messages']),
+  atOlderEdge, // 核对旧端占位是否仍挂载且在列表视口内
 });
 
 // 保留 inverted / stable keyExtractor；不再 slice().reverse() 第二次反序。
@@ -52,14 +53,16 @@ const historyScroll = createNativeHistoryScroll({
   onScrollDragStart={historyScroll.onScrollDragStart}
   onScroll={historyScroll.onScroll}
   onScrollEnd={historyScroll.onScrollEnd}
+  onTouchStartCapture={historyScroll.onTouchStart}
+  onTouchEndCapture={historyScroll.onTouchEnd}
+  onTouchCancelCapture={historyScroll.onTouchCancel}
   onLoadMore={historyScroll.onLoadMore}
-  loadMoreThreshold={0.5}
   onLoadMoreAtStart={historyScroll.onLoadMoreAtStart} />
 ```
 
 - hidden/background/cleanup 时调用 `historyScroll.reset()`，避免恢复后继承未消费的旧手势。不要同时另装一套 auto-follow、maintainVisibleContentPosition 或 rAF 补偿。
 - 保留 `onLoadMoreAtStart`，即使不需要网络刷新也不能删除这个 listener；它是 NSH 核心 reading-away 行为的 opt-in。
-- 手动 retry 必须使用 `chat.loadOlder()`（无 true），并读 `historyError` / `olderLoading`。不因自动错误永久隐藏 more。主线程负责本地化错误/重试展示；状态控件不能无意改变 transcript 可视高度，需用滚动内 slot 或不挤压 viewport 的承载并实测。
+- 正文分页状态读取 `historyError` 和 `olderLoading`，加载文字使用列表内占位。冷却后的新手势调用同一个 `chat.loadOlder`，以显式用户请求方式清除原错误；Timeline 的显式导航继续使用已有分页入口。
 - `hasGap` 必须有明确“同步未补齐/继续同步”状态及 `chat.load(false, ['messages'])` 入口；不要把已经显示旧窗口说成最新完整窗口。安全 poll 会继续补，但 busy 的 live poll 原本不读 messages；此时手动入口尤其必要。
 - 其他 transcript 子任务正在给 `nativeBodyRows(messages, previous)` 增加保 key 能力；整合时二选一明确唯一投影 owner，不能在每次 render 新建 projectHistoryRows，不能双重 reverse。若改用对方实现，仍需满足本页 keys/引用回归。
 

@@ -9,10 +9,11 @@ import * as model from './model';
 import * as custom from '../web/shared/custom-provider-protocol';
 import * as removal from './settings-provider-removal';
 import { nativeLayoutDensity } from './native-density';
+import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const flush = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
-type Node = { type: string; props: Record<string, any>; children: any[] };
+type Node = { type: string | ((props: Record<string, any>) => Node); props: Record<string, any>; children: any[] };
 // Inert native boundary; evaluate production JSX attributes lazily as NSH does.
 function fixture(kind: 'git' | 'providers') {
   let observer: (() => void) | null = null;
@@ -51,13 +52,15 @@ function fixture(kind: 'git' | 'providers') {
   };
   const captureHostOperation = () => { const captured = generation(); return { generation: captured, scope: { hostID: 'synthetic', lease: String(captured) }, current: () => captured === generation() && foreground(), request }; };
   const modules: Record<string, unknown> = {
-    './appearance': { nativeDensity: () => nativeLayoutDensity() },
-    nsh: { signal, effect, untracked, cleanup() {}, lifecycle: () => foreground() ? 'active' : 'inactive', Scroll: 'Scroll', Text: 'Text', View: 'View' },
+    './appearance': { nativeDensity: () => nativeLayoutDensity(), nativeAppearance: { current: () => null } },
+    '../ui/src/lib/theme/themes': { getDefaultTheme },
+    nsh: { signal, effect, untracked, cleanup() {}, Keyboard: { dismiss() {} }, colorScheme: () => 'light', token: () => 'synthetic-color', lifecycle: () => foreground() ? 'active' : 'inactive', Scroll: 'Scroll', Text: 'Text', View: 'View' },
     'nsh/base': { Button: 'Button', Input: 'Input', Switch: 'Switch', AlertDialog: { show: async () => ({ action: 'delete' }) } },
     './native-select': { NativeSelect: 'Select' }, './native-switch': { NativeSwitch: 'Switch' }, './native-sheet': { NativeSheet: 'Sheet' },
     './i18n': { t: (key: string) => key }, './model': model, './settings-protocol': protocol,
     './state': { captureHostOperation, captureHostRequest: () => request, epoch: generation, app: { connection, runtimeScope: () => null } },
-    './settings-github': { SettingsGitHub: 'GitHub' }, './settings-git-credentials': { SettingsGitCredentials: 'Credentials', credentialColors: ['keyword', 'error', 'string', 'function', 'type'], credentialIcons: ['branch', 'briefcase', 'house', 'graduation', 'code'] },
+    './Icon': { Icon: 'Icon' },
+    './settings-github': { SettingsGitHub: 'GitHub' }, './settings-git-credentials': { SettingsGitCredentials: 'Credentials' },
     './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll() {}, reveal() {} }) },
     '../web/shared/custom-provider-protocol': custom, './settings-provider-removal': removal,
     './settings-integration': { SettingsIntegration: 'Integration' }, './settings-quota-credentials': { SettingsQuotaCredentials: 'Quota' },
@@ -65,7 +68,7 @@ function fixture(kind: 'git' | 'providers') {
   };
   function evaluate(filename: string): any {
     const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
       transformers: { after: [context => source => {
         const visit: ts.Visitor = node => {
           if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'jsx') {
@@ -79,21 +82,35 @@ function fixture(kind: 'git' | 'providers') {
       }] },
     }).outputText;
     const exports = {};
-    vm.runInNewContext(output, { exports, jsx: (type: string, props: Node['props'], ...children: any[]) => ({ type, props: props || {}, children }), If: 'If', Each: 'Each', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected import ' + id); return modules[id]; } });
+    vm.runInNewContext(output, { exports, jsx: (type: Node['type'], props: Node['props'], ...children: any[]) => ({ type, props: props || {}, children }), If: 'If', Each: 'Each', Fragment: 'Fragment', require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected import ' + id); return modules[id]; } });
     return exports;
   }
   const controls = evaluate('settings-controls.tsx');
-  for (const name of ['SettingsInput', 'SettingsChoice', 'SettingsToggle', 'SettingsGroup', 'SettingsFeedback']) controls[name] = name;
+  for (const name of ['SettingsInput', 'SettingsChoice', 'SettingsToggle', 'SettingsGroup', 'SettingsFeedback', 'SettingsActionHeader', 'SettingsField', 'SettingsRow', 'SettingsSelect', 'SettingsTextInput', 'SettingsToggleRow']) controls[name] = name;
   modules['./settings-controls'] = controls;
+  modules['./settings-git-fields'] = evaluate('settings-git-fields.tsx');
   const Page = evaluate(`settings-${kind}.tsx`)[kind === 'git' ? 'SettingsGit' : 'SettingsProviders'];
   const pages: Node[] = [], backs: string[] = [];
-  const open = (route: model.Row = {}) => { const tree = Page({ ...route, get active() { return active(); }, onBack: () => backs.push('back'), onOpen() {} }); pages.push(tree); return tree; };
+  const open = (route: model.Row = {}) => {
+    const tree = Page({ ...route, get active() { return active(); }, onBack: () => backs.push('back'), onOpen() {} });
+    if (kind === 'git' && tree.props.testID === 'settings-git-editor') {
+      let wasOpen = tree.props.open;
+      effect(() => {
+        const open = tree.props.open;
+        if (wasOpen && !open) tree.props.onClose();
+        wasOpen = open;
+      });
+    }
+    pages.push(tree);
+    return tree;
+  };
   function nodes(value: any): Node[] {
     if (Array.isArray(value)) return value.flatMap(nodes);
     if (!value || typeof value !== 'object' || !('props' in value)) return [];
-    if (value.type === 'If' && !value.props.when) return [];
-    if (value.type === 'Each') return value.props.of.flatMap((item: unknown) => nodes(value.children[0](() => item)));
-    return [value, ...value.children.flatMap(nodes)];
+    if (value.type === 'If' && !value.props.when) return nodes(value.props.else);
+    if (value.type === 'Each') return value.props.of.flatMap((item: unknown, index: number) => nodes(value.children[0](() => item, () => index)));
+    if (typeof value.type === 'function') return nodes(value.type(value.props));
+    return [value, ...nodes(value.props.actions), ...value.children.flatMap(nodes)];
   }
   const find = (tree: Node, id: string) => { const node = nodes(tree).find(item => item.props.testID === id); if (!node) throw new Error('Missing production control ' + id); return node; };
   return { open, active, generation, foreground, connection, calls, backs, find, nodes, setResponse: (next: typeof respond) => { respond = next; },
@@ -107,12 +124,28 @@ it('ordinary Git creates one stable ID, clears irrelevant authentication metadat
   const f = fixture('git'), parent = f.open(), editor = f.open({ create: true }); await flush();
   f.change(editor, 'settings-git-userName', ' Ada '); f.change(editor, 'settings-git-userEmail', ' ada@example.invalid ');
   f.change(editor, 'settings-git-sshKey', '/synthetic/key'); f.change(editor, 'settings-git-auth', 'token'); f.change(editor, 'settings-git-host', ' github.com ');
-  f.change(editor, 'settings-git-color', 'error'); f.change(editor, 'settings-git-icon', 'house');
+  f.press(editor, 'settings-git-color-error'); f.press(editor, 'settings-git-icon-house');
   f.press(editor, 'settings-git-save'); await flush();
   const writes = f.calls.filter(call => call.method === 'POST'); expect(writes).toHaveLength(1);
   expect(writes[0].body).toMatchObject({ id: expect.stringMatching(/^profile-/), name: 'Ada', userName: 'Ada', userEmail: 'ada@example.invalid', host: 'github.com', sshKey: null, color: 'error', icon: 'house' });
   expect(f.backs).toHaveLength(1); expect(f.nodes(parent).some(node => node.children.includes('Ada'))).toBe(true);
   f.press(editor, 'settings-git-save'); await flush(); expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1);
+});
+
+it('Git preferences retain Host values and write independently of the default identity', async () => {
+  const f = fixture('git');
+  f.setPreferences({ defaultGitIdentityId: 'global', gitChangesViewMode: 'tree', gitmojiEnabled: true, filesViewShowGitignored: true });
+  const page = f.open(); await flush();
+  const group = f.nodes(page).find(node => node.props.label === 'settings.yuri.git.title')!;
+  const view = f.nodes(group).find(node => node.type === 'SettingsSelect')!;
+  expect(view.props.value).toBe('tree');
+  view.props.onChange('flat');
+  expect(f.calls.filter(call => call.method === 'PUT')).toHaveLength(0);
+  group.props.actions.props.onPress(); await flush();
+  expect(f.calls.filter(call => call.method === 'PUT')).toEqual([{
+    path: '/api/config/settings', method: 'PUT', body: { gitChangesViewMode: 'flat', gitmojiEnabled: true, filesViewShowGitignored: true },
+  }]);
+  expect(f.nodes(page).find(node => node.type === 'SettingsSelect' && node.props.label === 'settings.gitIdentities.page.badge.default')?.props.value).toBe('global');
 });
 
 it('unknown Git create is reconciled by read only across lane replacement; stale pre-save reads cannot roll back ACK', async () => {
@@ -124,6 +157,30 @@ it('unknown Git create is reconciled by read only across lane replacement; stale
   expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1); expect(f.backs).toHaveLength(0);
   f.setResponse(null); f.setIdentities([saved]); f.generation.set(2); await flush();
   expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1); expect(f.backs).toHaveLength(1);
+});
+
+it('ordinary Git ignores Sheet dismissal while saving and only closes after adopting its write', async () => {
+  const f = fixture('git'), editor = f.open({ create: true }); await flush();
+  f.change(editor, 'settings-git-userName', 'Ada');
+  f.change(editor, 'settings-git-userEmail', 'ada@example.invalid');
+  let finish!: () => void;
+  f.setResponse(async (_path, method, body) => {
+    if (method !== 'POST') return undefined;
+    await new Promise<void>(resolve => { finish = resolve; });
+    return body;
+  });
+  f.press(editor, 'settings-git-save'); await flush();
+  expect(editor.props.closeOnSwipe).toBe(false);
+  expect(editor.props.closeOnEscape).toBe(false);
+  expect(editor.props.closeOnBackdropPress).toBe(false);
+  editor.props.onOpenChange({ open: false });
+  f.press(editor, 'settings-git-cancel'); await flush();
+  expect(editor.props.open).toBe(true);
+  expect(f.backs).toHaveLength(0);
+  finish(); await flush();
+  expect(editor.props.open).toBe(false);
+  expect(f.backs).toHaveLength(1);
+  expect(f.calls.filter(call => call.method === 'POST')).toHaveLength(1);
 });
 
 it('Provider model sheet guards every native dismissal channel while save is pending', async () => {
@@ -154,7 +211,7 @@ it('Provider create ACK publishes catalog revision and repeated Done never repea
   f.change(page, 'settings-provider-name', 'Created'); f.change(page, 'settings-provider-url', 'https://provider.example.invalid/v1');
   f.press(page, 'settings-provider-add-model'); f.change(page, 'settings-provider-model-id', 'coder'); f.press(page, 'settings-provider-model-save'); await flush();
   f.press(page, 'settings-provider-save'); await flush();
-  expect(f.nodes(parent).some(node => node.children.includes('Created'))).toBe(true);
+  expect(f.nodes(parent).some(node => node.props.label === 'Created' || node.children.includes('Created'))).toBe(true);
   f.press(page, 'settings-provider-save'); await flush(); expect(f.calls.filter(call => call.path === '/api/config/providers/custom' && call.method === 'POST')).toHaveLength(1);
 });
 
@@ -201,7 +258,7 @@ it.each(['git', 'providers'] as const)('%s retained parent queues revision refre
     f.press(page, 'settings-provider-add-model'); f.change(page, 'settings-provider-model-id', 'coder'); f.press(page, 'settings-provider-model-save'); await flush(); f.press(page, 'settings-provider-save');
   }
   await flush(); release(kind === 'git' ? [] : { schemaVersion: 1, providers: [] }); await flush();
-  expect(f.nodes(parent).some(node => node.children.includes('Created'))).toBe(true);
+  expect(f.nodes(parent).some(node => node.props.label === 'Created' || node.children.includes('Created'))).toBe(true);
   f.active.set(false); await flush(); const before = f.calls.length; f.active.set(true); await flush(); expect(f.calls.length).toBeGreaterThan(before);
 });
 
@@ -253,7 +310,7 @@ it.each(['edit', 'delete'] as const)('ordinary Git %s ACK refreshes the already 
 it.each([false, true])('Provider recovery only clears its in-memory key when the captured stable ID is found (matched=%s)', async matched => {
   const f = fixture('providers'), page = f.open({ create: true }); await flush();
   f.change(page, 'settings-provider-name', 'Created'); f.change(page, 'settings-provider-url', 'https://provider.example.invalid/v1');
-  const key = () => f.nodes(page).find(node => node.props.title === 'settings.voice.page.field.apiKey')!;
+  const key = () => f.nodes(page).find(node => node.props.accessibilityLabel === 'settings.voice.page.field.apiKey' || node.props.title === 'settings.voice.page.field.apiKey')!;
   key().props.onChange('synthetic-key'); f.press(page, 'settings-provider-add-model'); f.change(page, 'settings-provider-model-id', 'coder'); f.press(page, 'settings-provider-model-save'); await flush();
   let submitted: any;
   f.setResponse(async (_path, method, body) => { if (method === 'POST') { submitted = body; throw new Error('Lost ACK'); } });

@@ -36,13 +36,12 @@ export async function verifySessionSwitcherBack(app: Pick<App, 'waitFor' | 'valu
   check(app.value('id:composer')).toBe('Unsaved actual worktree draft');
 }
 
-/** Public worktree disclosure -> actual session row. No route/state injection. */
+/** Public session row under its owning project. No route/state injection. */
 export async function enterActualChat(app: App, check: Check) {
   await app.waitFor('text:Actual parent project');
-  await app.waitFor('id:project-worktree-/fixture/second/.worktrees/topic');
-  await app.press('id:project-worktree-/fixture/second/.worktrees/topic');
-  await app.waitFor('id:project-session-ses_actual');
-  await app.press('id:project-session-ses_actual');
+  const session = 'id:projects-card-second >> id:project-session-ses_actual';
+  await app.waitFor(session);
+  await app.press(session);
   await app.waitFor('id:composer');
   await app.type('id:composer', 'Unsaved actual worktree draft');
   check(app.value('id:composer')).toBe('Unsaved actual worktree draft');
@@ -77,19 +76,25 @@ export async function chatMcpScenario(app: App, audit: () => SettingsNavigationA
   await app.press('id:chat-header-root >> id:chat-header-options');
   await app.waitFor('id:chat-menu-mcp');
   await app.press('id:chat-menu-mcp');
-  await app.waitFor('text:scope-mcp');
-  await app.press('text:scope-mcp');
-  await app.waitUntil(() => app.value('id:settings-url') === 'https://mcp.example.invalid/original');
-  await typeSettingsURL(app, check);
-  await app.waitUntil(() => app.enabled('text:Save'));
-  await app.press('text:Save');
-  await app.waitFor('text:Done');
-  await app.press('text:Done');
-  await app.back();
+  const toggle = 'id:chat-mcp-toggle-scope-mcp';
+  await app.waitFor(toggle);
+  await app.waitUntil(() => app.enabled(toggle));
+  await app.press(toggle);
+  const disconnect = '/api/experimental/mcp/scope-mcp/disconnect';
+  const scope = '?location%5Bdirectory%5D=%2Ffixture%2Fsecond%2F.worktrees%2Ftopic';
+  await app.waitUntil(() => {
+    const requests = audit().requests;
+    const index = requests.findIndex(row => row.path === disconnect && row.method === 'POST' && row.resource === disconnect + scope);
+    return index >= 0 && app.enabled(toggle) && requests.slice(index + 1).some(row => row.method === 'GET' && row.resource === '/api/mcp' + scope);
+  });
+  check(app.shows('id:chat-mcp-unconfirmed')).toBe(false);
+  await app.press('id:chat-mcp-close');
+  await app.waitFor('id:chat-mcp-sheet', { state: 'gone' });
   await app.waitFor('id:composer');
   check(app.value('id:composer')).toBe('Unsaved actual worktree draft');
   const value = audit();
-  check(value.writes).toEqual([{ path: '/api/config/mcp/scope-mcp', directory: '/fixture/second/.worktrees/topic', body: { url: 'https://mcp.example.invalid/edited', scope: 'project' } }]);
+  check(value.requests.filter(row => row.path === disconnect).length).toBe(1);
+  check(value.writes).toEqual([]);
   check(value.rejected).toEqual([]);
   check(value.notification.osAuthorization).toBe('unknown');
   check(value.notification.scheduled).toBe(0);

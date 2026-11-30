@@ -16,7 +16,7 @@ function nativeTest(steps: string[]) {
     ].join('\n') });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
-  });
+  }, { stageApp: true });
 }
 run('project actions preserve rejected drafts and retry read-back without replaying the write', () => {
   nativeTest([
@@ -86,7 +86,7 @@ run('setup command rows, deletion and wait strategy use the same captured root c
     'expect(app.value("id:project-setup-command-1")).toBe("added fixture setup");',
     'await app.press("id:project-setup-save");',
     'await app.waitFor("text:Saved");',
-    'await app.press("id:project-setup-wait");',
+    'await app.press("id:project-setup-wait-off");',
     'await app.waitFor("text:Saved");',
     'await app.back();',
     'await app.waitFor("id:project-settings-open");',

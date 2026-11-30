@@ -22,8 +22,8 @@ it('local management models match Web and Host catalogs without loading either r
     hostSayCatalog: ['sayVoice'],
     deviceSpeechCatalog: ['browserVoice'],
   };
-  expect(managed.map(field => field.key)).toEqual(Object.values(groups).flat());
-  expect(managed.filter(field => groups.hostLocalModels.includes(field.key)).map(field => settingsBasicTarget('voice', field))).toEqual(['voice.sttLocalModel', 'voice.localTtsVoiceId']);
+  expect(managed.map(field => field.key).sort()).toEqual(Object.values(groups).flat().sort());
+  expect(managed.filter(field => groups.hostLocalModels.includes(field.key)).map(field => settingsBasicTarget('voice', field)).sort()).toEqual(['voice.localTtsVoiceId', 'voice.sttLocalModel']);
   for (const key of [...groups.hostSayCatalog, ...groups.deviceSpeechCatalog]) expect(fields.find(field => field.key === key)).toMatchObject({ kind: 'text', managed: true });
   // A device-owned voice directory does not make its saved Web name a device-only preference.
   for (const field of managed) expect(field.local).not.toBe(true);
@@ -43,7 +43,7 @@ it('separates the Host say catalog from device browser speech identities without
 it('the unique native Host-storage explanation exists in all ten real dictionaries', () => {
   const locales = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];
   const values = locales.map(locale => {
-    const dictionary = source(`../ui/src/lib/i18n/messages/${locale}.settings.ts`);
+    const dictionary = source(`../ui/src/lib/i18n/messages/${locale}.ts`);
     const matches = [...dictionary.matchAll(/['"]settings\.voice\.nativeModels\.hostStorage['"]:\s*(['"])(.+)\1,/g)];
     expect(matches).toHaveLength(1); expect(matches[0][2].length).toBeGreaterThan(20); return matches[0][2];
   });

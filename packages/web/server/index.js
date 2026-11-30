@@ -82,6 +82,7 @@ import { resolveTranscriptCacheDbPath } from './lib/transcript-cache/resolve-db-
 import { createMessageQueueRuntime } from './lib/message-queue/runtime.js';
 import { resolveMessageQueueDbPath } from './lib/message-queue/resolve-db-path.js';
 import { createYuriEventBroadcaster } from './lib/opencode/feature-routes-runtime.js';
+import { sessionWorkEvent } from './lib/event-stream/session-work-events.js';
 import { createSessionMetadataStore } from './lib/session-metadata/session-metadata-store.js';
 import {
   createHttpSessionRecordClient,
@@ -1488,6 +1489,14 @@ async function main(options = {}) {
     getYuriEventClients: () => uiYuriEventClients,
     writeSseEvent,
   });
+  const unsubscribeSessionWork = globalMessageStreamHub.subscribeEvent(event => {
+    if (!uiYuriEventClients.size) return;
+    const work = sessionWorkEvent(event);
+    if (work) broadcastYuriEvent({ type: 'yuri:session-work', properties: work });
+  });
+  const unsubscribeSessionWorkStatus = globalMessageStreamHub.subscribeStatus(status => {
+    if (status.type === 'connect' && uiYuriEventClients.size) broadcastYuriEvent({ type: 'yuri:session-work-ready' });
+  });
   const messageQueueRuntime = createMessageQueueRuntime({
     dbPath: resolveMessageQueueDbPath({ messageQueueDbPath }, YURI_DATA_DIR),
     attachmentRoot: options.messageQueueAttachmentRoot,
@@ -2139,6 +2148,8 @@ async function main(options = {}) {
       sessionTitleRuntime.stop();
       try {
         unsubscribeSessionIndexEvents();
+        unsubscribeSessionWork();
+        unsubscribeSessionWorkStatus();
         sessionArchiveServiceRef?.stop?.();
         unsubscribeContentSearch();
         await contentSearch.close();

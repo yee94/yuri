@@ -6,8 +6,9 @@ import type { createChat } from './state';
 import { Icon } from './Icon';
 
 type Chat = ReturnType<typeof createChat>;
-type QueueChat = Pick<Chat, 'inbox' | 'queueError' | 'active' | 'queueBusy' | 'sending' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
+type QueueChat = Pick<Chat, 'inbox' | 'queueError' | 'active' | 'queueBusy' | 'sending' | 'compactionBarrier' | 'editInbox' | 'steerInbox' | 'cancelInbox'>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
+const actionLabel = { fontSize: 11, lineHeight: 11, fontWeight: '500' } as const;
 
 /** The server inbox is separate from history; draft changes never enumerate it. */
 export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element; trailingVisible?: boolean }) {
@@ -15,26 +16,37 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
   const hasQueue = () => chat.inbox().length > 0 || !!chat.queueError();
   const disabled = () => !chat.active() || !!chat.queueBusy() || chat.sending();
   return <If when={hasQueue() || props.trailingVisible}>
-    <View testID="chat-queue-shell" class="relative overflow-hidden rounded-[20px] bg-background border border-border/50" style={{ borderColor: colorScheme() === 'dark' ? 'transparent' : undefined, marginBottom: 4 }}>
+    <View testID="chat-queue-shell" class="relative overflow-hidden rounded-[20px] bg-background border border-border/50" style={{ borderColor: colorScheme() === 'dark' ? 'transparent' : undefined, marginBottom: hasQueue() ? -4 : 4 }}>
       <If when={colorScheme() === 'dark'}><View accessible={false} class="absolute inset-0 bg-foreground" style={{ opacity: .04, pointerEvents: 'none' }} /></If>
-      <View class="px-1.5 py-1.5">
+      <View class="px-1.5 py-1">
       <If when={hasQueue()}><View testID="chat-queue">
-        <If when={!!chat.queueError()}><Text role="alert" class="px-1 text-xs text-destructive">{chat.queueError()}</Text></If>
+        <If when={!!chat.queueError()}><Text role="alert" class="px-1 text-xs text-destructive">{t('chat.chatInput.toast.queueOperationFailed')}</Text></If>
         <Scroll testID="chat-queue-list" class="max-h-48">
-          <Each of={chat.inbox()} key={item => text(item.id)}>{item => <View testID={`queue-row-${text(item().id)}`} class="flex-row items-center gap-1 py-0.5">
-            <View testID={`queue-reorder-disabled-${text(item().id)}`} accessible={false} class="items-center justify-center" style={{ width: 12, height: 28, opacity: .5 }}><Icon name="draggable" size={12} color={token('muted-foreground')} /></View>
-            <Button testID={`queue-remove-${text(item().id)}`} class="items-center justify-center disabled:opacity-50" style={{ width: 20, height: 28, flexShrink: 0 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.removeAria')} onPress={() => { void chat.cancelInbox(text(item().id)); }}><Icon name="delete-bin" size={12} color={token('muted-foreground')} /></Button>
+          <Each of={chat.inbox()} key={item => text(item.id)}>{item => {
+            const waiting = () => chat.compactionBarrier();
+            const steering = () => item().delivery === 'steer';
+            const status = () => waiting() || steering();
+            return <View testID={`queue-row-${text(item().id)}`} class="flex-row min-w-0 items-center gap-1 py-0.5">
+            <Button testID={`queue-reorder-disabled-${text(item().id)}`} disabled accessibilityLabel={t('chat.queuedMessage.reorderAria')} class="items-center justify-center" style={{ width: 12, height: 28, flexShrink: 0, opacity: .5 }}><Icon name="draggable" size={12} color={token('muted-foreground')} /></Button>
+            <Button testID={`queue-remove-${text(item().id)}`} class="items-center justify-center disabled:opacity-50" style={{ width: 12, height: 28, flexShrink: 0 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.removeAria')} onPress={() => { void chat.cancelInbox(text(item().id)); }}><Icon name="delete-bin" size={12} color={token('muted-foreground')} /></Button>
             <View class="flex-1 min-w-0 flex-row items-center gap-1" accessibilityLabel={text(record(item().payload).text) || t('chat.queuedMessage.empty')}>
               <Text testID={`queue-preview-${text(item().id)}`} class="flex-1 min-w-0 text-xs text-foreground" style={{ numberOfLines: 1, lineHeight: 20 }}>{text(record(item().payload).text) ? text(record(item().payload).text).split('\n')[0] + (text(record(item().payload).text).includes('\n') ? '...' : '') : t('chat.queuedMessage.empty')}</Text>
               <If when={list(record(item().payload).files).length > 0}><View class="flex-row items-center gap-0.5" accessibilityLabel={t('chat.queuedMessage.attachments', { count: list(record(item().payload).files).length })}><Icon name="attachment-2" size={12} color={token('muted-foreground')} /><Text class="text-xs text-muted-foreground">{list(record(item().payload).files).length}</Text></View></If>
             </View>
-            <If when={item().delivery === 'queue'} else={<View testID={`queue-steering-${text(item().id)}`} class="flex-row items-center gap-1" style={{ height: 28, flexShrink: 0 }} accessibilityLabel={t('chat.queuedMessage.sendingAria')}><View style={{ animationName: chat.active() && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 1000, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }}><Icon name="loader-4" size={12} color={token('muted-foreground')} /></View><Text class="text-muted-foreground" style={{ fontSize: 11 }}>{t('chat.queuedMessage.sending')}</Text></View>}>
+            <If when={status()} else={
               <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={() => { void chat.editInbox(text(item().id)); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ fontSize: 11 }}>{t('chat.queuedMessage.edit')}</Text></Button>
-                <Button testID={`queue-steer-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.send')} onPress={() => { void chat.steerInbox(text(item().id)); }}><Icon name="corner-down-left" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ fontSize: 11 }}>{t('chat.queuedMessage.send')}</Text></Button>
+                <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={() => { void chat.editInbox(text(item().id)); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.edit')}</Text></Button>
+                <Button testID={`queue-steer-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.send')} onPress={() => { void chat.steerInbox(text(item().id)); }}><Icon name="corner-down-left" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.send')}</Text></Button>
+              </View>
+            }>
+              <View testID={`queue-${waiting() ? 'compacting' : 'steering'}-${text(item().id)}`} class="flex-row items-center gap-1" style={{ height: 28, maxWidth: '60%', flexShrink: 0 }}
+                accessibilityLabel={t(waiting() ? 'chat.queuedMessage.waitingForCompactionAria' : 'chat.queuedMessage.sendingAria')}>
+                <View style={{ animationName: chat.active() && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 1000, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }}><Icon name="loader-4" size={12} color={token('muted-foreground')} /></View>
+                <Text class="min-w-0 shrink text-muted-foreground" style={{ ...actionLabel, numberOfLines: 1 }}>{t(waiting() ? 'chat.queuedMessage.waitingForCompaction' : 'chat.queuedMessage.sending')}</Text>
               </View>
             </If>
-          </View>}</Each>
+          </View>;
+          }}</Each>
         </Scroll>
       </View></If>
       <If when={hasQueue() && props.trailingVisible}><View testID="chat-queue-goal-divider" class="my-0.5 border-t border-border/40" /></If>

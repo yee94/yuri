@@ -1,10 +1,11 @@
-import { Scroll, signal, Text, View } from 'nsh';
+import { computed, Scroll, signal, Text, View } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { t } from './i18n';
-import { nativeCodeTextViewStyles, nativeDensity } from './appearance';
+import { Icon } from './Icon';
+import { nativeCodeTextViewStyles } from './appearance';
 import { messagesFrom, record, text, type Message, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsFeedback, SettingsGroup, settingsAction, settingsPageLifetime, type SettingsOperation } from './settings-controls';
+import { SettingsActionHeader, SettingsFeedback, SettingsGroup, SettingsRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
 import { createSettingsArchiveRestore, settingsObject, settingsRows, visibleArchivedSettingsSession } from './settings-protocol';
 
 export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
@@ -51,23 +52,63 @@ export function SettingsArchive(props: SettingsCallbacks & SettingsRoute) {
       if (props.entity) props.onBack();
     }, operation);
   }
-  const projects = () => [...new Set(sessions().map(directory))];
-  return <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.settings}>
+  const archivedByProject = computed(() => {
+    const groups = new Map<string, Row[]>();
+    for (const session of sessions()) {
+      const path = directory(session);
+      const group = groups.get(path);
+      if (group) group.push(session);
+      else groups.set(path, [session]);
+    }
+    return groups;
+  });
+  const projects = () => [...archivedByProject().keys()];
+  const projectLabel = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path || t('settings.yuri.archivedSessions.otherProjects');
+  const projectSessions = () => archivedByProject().get(selectedProject() ?? '') ?? [];
+  return <Scroll class="flex-1" contentStyle={settingsPageContent()}>
+    <If when={!!props.entity}>
+      <SettingsActionHeader actions={<Button class={settingsAction} disabled={state.busy() || !state.ready()} onPress={() => { void restore(selected()); }}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.restore')}</Text></Button>}>
+        <Text class="text-foreground">{text(selected().title)}</Text>
+      </SettingsActionHeader>
+    </If>
     <SettingsFeedback state={state} retry={() => { void load(); }} />
     <If when={!props.entity}>
-      <Each of={projects().filter(project => selectedProject() === null || selectedProject() === project)}>{project => <SettingsGroup title={project() || t('settings.yuri.archivedSessions.otherProjects')}>
-        <If when={selectedProject() === null}><Button class={settingsAction} onPress={() => selectedProject.set(project())}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.preview')}</Text></Button></If>
-        <If when={selectedProject() !== null}><Each of={sessions().filter(session => directory(session) === project())}>{session => <View class="py-3 gap-2"><Text class="text-base text-foreground">{text(session().title) || text(session().id)}</Text><Button class={settingsAction} onPress={() => props.onOpen({ page: 'archived-sessions', entity: text(session().id), directory: directory(session()) })}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.preview')}</Text></Button><Button class={settingsAction} disabled={state.busy()} onPress={() => { void restore(session()); }}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.restore')}</Text></Button></View>}</Each></If>
-      </SettingsGroup>}</Each>
-      <If when={selectedProject() !== null}><Button class={settingsAction} onPress={() => selectedProject.set(null)}><Text class="text-foreground">{t('settings.yuri.archivedSessions.dialog.backToProjects')}</Text></Button></If>
+      <If when={selectedProject() === null && projects().length > 0}>
+        <SettingsGroup description={t('settings.yuri.archivedSessions.dialog.description')}>
+          <Each of={projects()}>{(project, index) => {
+            const count = () => archivedByProject().get(project())?.length ?? 0;
+            return <Button class="active:bg-accent" accessibilityLabel={projectLabel(project())} onPress={() => selectedProject.set(project())}>
+              <SettingsRow separated={index() > 0} label={projectLabel(project())} description={project() || undefined}>
+                <If when={!cursor()}><SettingsValue numeric>{t(count() === 1 ? 'settings.yuri.archivedSessions.dialog.sessionCountSingle' : 'settings.yuri.archivedSessions.dialog.sessionCountPlural', { count: count() })}</SettingsValue></If>
+                <Icon name="arrow-right-s" size={16} />
+              </SettingsRow>
+            </Button>;
+          }}</Each>
+        </SettingsGroup>
+      </If>
+      <If when={selectedProject() !== null}>
+        <View class="items-start"><Button class={settingsAction} onPress={() => selectedProject.set(null)}><Text class="text-foreground">{t('settings.yuri.archivedSessions.dialog.backToProjects')}</Text></Button></View>
+        <SettingsGroup label={projectLabel(selectedProject() ?? '')}>
+          <If when={!projectSessions().length}><SettingsRow description={t('settings.yuri.archivedSessions.dialog.emptyProject')} /></If>
+          <Each of={projectSessions()}>{(session, index) => <SettingsRow separated={index() > 0} layout="stacked"
+            label={text(session().title) || t('sessions.sidebar.session.untitled')} description={directory(session()) || undefined}>
+            <View class="flex-row flex-wrap gap-2">
+              <Button class={settingsAction} onPress={() => props.onOpen({ page: 'archived-sessions', entity: text(session().id), directory: directory(session()) })}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.preview')}</Text></Button>
+              <Button class={settingsAction} disabled={state.busy()} onPress={() => { void restore(session()); }}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.restore')}</Text></Button>
+            </View>
+          </SettingsRow>}</Each>
+        </SettingsGroup>
+      </If>
       <If when={!!cursor()}><Button class={settingsAction} disabled={state.busy()} onPress={() => { void load(true); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.loadMore')}</Text></Button></If>
-      <If when={state.ready() && !sessions().length}><Text class="text-muted-foreground">{t('settings.yuri.archivedSessions.dialog.empty')}</Text></If>
+      <If when={selectedProject() === null && state.ready() && !sessions().length}><Text class="text-muted-foreground">{t('settings.yuri.archivedSessions.dialog.empty')}</Text></If>
     </If>
     <If when={!!props.entity}>
-      <Text class="text-xl font-semibold text-foreground">{text(selected().title)}</Text>
-      <Button class={settingsAction} disabled={state.busy() || !state.ready()} onPress={() => { void restore(selected()); }}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.restore')}</Text></Button>
       <If when={!!messageCursor()}><Button class={settingsAction} disabled={state.busy()} onPress={() => { void load(true); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.loadMore')}</Text></Button></If>
-      <Each of={messages()}>{message => <SettingsGroup title={message().role}><TextView markdown={message().text} class="text-foreground" styles={nativeCodeTextViewStyles()} selectable /><If when={!!message().reasoning}><TextView markdown={message().reasoning} class="text-muted-foreground" styles={nativeCodeTextViewStyles()} selectable /></If><Each of={message().tools}>{tool => <Text class="text-sm text-muted-foreground">{text(tool().tool)} · {text(tool().status)}</Text>}</Each></SettingsGroup>}</Each>
+      <Each of={messages()}>{message => <SettingsGroup label={message().role}><SettingsRow layout="stacked">
+        <TextView markdown={message().text} class="text-foreground" styles={nativeCodeTextViewStyles()} selectable />
+        <If when={!!message().reasoning}><TextView markdown={message().reasoning} class="text-muted-foreground" styles={nativeCodeTextViewStyles()} selectable /></If>
+        <Each of={message().tools}>{tool => <Text class="text-sm text-muted-foreground">{text(tool().tool)} · {text(tool().status)}</Text>}</Each>
+      </SettingsRow></SettingsGroup>}</Each>
     </If>
   </Scroll>;
 }

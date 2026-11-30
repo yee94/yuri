@@ -58,14 +58,15 @@ test('native header opens real metadata, refreshes, closes, and preserves both t
   } finally { driver.dispose(); }
 }, 60000);
 
-test('Chat delegates back/title to the system navigation bar and puts only context/workspace in its trailing slot', () => {
+test('Android sessions have one in-page header while iOS retains the system navigation bar', () => {
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8').split('function Chat(props:')[1].split('function ResourceCard(')[0];
-  expect(source).not.toContain('headerVisible={false}');
-  expect(source).not.toContain('headerBackVisible={false}');
-  expect(source).toContain("headerRight={props.target.kind === 'session' ? <ChatHeaderActions");
-  expect(source).toContain("header={props.target.kind === 'session' ? <NativeChatHeader");
-  expect(source).toContain('<NativeChatHeader');
-  expect(source).not.toMatch(/headerLeft=\{(?!platform\.os === 'android')/);
+  expect(source).toContain("const androidSession = platform.os === 'android' && session;");
+  expect(source).toContain('headerVisible={!androidSession}');
+  expect(source).toContain('headerRight={session && !androidSession ? <ChatHeaderActions');
+  expect(source).toContain('<If when={androidSession}>{renderHeader()}</If>');
+  expect(source).toContain('header={session ? (androidSession ? undefined : renderHeader())');
+  expect(source).toContain('<NativeChatHeaderCollapse');
+  expect(source).toContain('onBack={goBack}');
   expect(source).toContain("headerBackVisible={platform.os !== 'android'}");
   expect(source).not.toContain('headerRightSymbol');
   for (const action of ['new-session', 'files', 'changes', 'mcp', 'selection', 'refresh', 'auto-read', 'remote-desktop']) expect(source).toContain(`action === '${action}'`);

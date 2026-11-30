@@ -20,7 +20,7 @@ export function prepareSettingsEngineFixture(root, directory, entry, hostSource,
 }
 
 /** Driver remains under the repository; App/config/bytecode/Host/Storage are scenario-local. */
-export function runSettingsEngineFixture(root, entry, hostSource, steps, timeout, extraCapabilities = []) {
+export function runSettingsEngineFixture(root, entry, hostSource, steps, timeout, extraCapabilities = [], platform = 'macos') {
   const parent = process.env.OPENCODE_TMP_DIR || path.join(tmpdir(), 'opencode');
   mkdirSync(parent, { recursive: true });
   const temporary = mkdtempSync(path.join(parent, 'nsh-settings-engine-'));
@@ -31,7 +31,7 @@ export function runSettingsEngineFixture(root, entry, hostSource, steps, timeout
     writeFileSync(driver, [
       'import { expect, open, test } from "nsh/test";',
       'test("production settings with admitted synthetic Host", async () => {',
-      `const app = await open(${JSON.stringify(path.join(fixture.appDir, fixture.entry))}, { platform: "macos", storage: {}, network: {} });`,
+      `const app = await open(${JSON.stringify(path.join(fixture.appDir, fixture.entry))}, { platform: ${JSON.stringify(platform)}, storage: {}, network: {} });`,
       'try {', ...steps, '} finally { app.dispose(); }', '});',
     ].join('\n'));
     return spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver, '--web-host', fixture.host], { cwd: fixture.appDir, encoding: 'utf8', timeout });

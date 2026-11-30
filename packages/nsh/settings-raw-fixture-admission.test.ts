@@ -64,7 +64,10 @@ async function pageFixture(kind: 'github' | 'git-credentials' | 'about') {
   const modules: Record<string, unknown> = { nsh, 'nsh/base': { Button: 'Button' }, './state': state, './runtime': runtime,
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
     './native-select': { NativeSelect: 'NativeSelect' },
+    './native-sheet': { NativeSheet: 'NativeSheet' },
     './native-switch': { NativeSwitch: 'Switch' },
+    './settings-git-fields': { GitIdentityFields: 'GitIdentityFields' },
+    './branding': { YuriMark: 'YuriMark' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': protocol,
     './settings-github-core': githubCore, './settings-github-protocol': gitProtocol, './settings-git-credentials-core': credentialsCore,
     './settings-about-core': aboutCore, './settings-about-diagnostics': diagnostics, './settings-target': { SettingsTarget: 'Target' },
@@ -80,8 +83,8 @@ async function pageFixture(kind: 'github' | 'git-credentials' | 'about') {
   };
   function evaluate<T>(filename: string): T {
     const exports = {};
-    const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
-    vm.runInNewContext(output, { exports, If: 'If', Each: 'Each', setTimeout, clearTimeout,
+    const output = ts.transpileModule(readFileSync(path.join(root, filename), 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' }, transformers: { before: [lazy] } }).outputText;
+    vm.runInNewContext(output, { exports, If: 'If', Each: 'Each', Fragment: 'Fragment', setTimeout, clearTimeout,
       jsx(type: string, props: Node['props'] | null, ...children: unknown[]) { const next = { ...props }; if (typeof next.of === 'function') Object.defineProperty(next, 'of', { get: next.of as () => unknown }); return { type, props: next, children }; },
       require(id: string) { if (!(id in modules)) throw new Error('Unexpected module ' + id); return modules[id]; } });
     return exports as T;
@@ -91,7 +94,12 @@ async function pageFixture(kind: 'github' | 'git-credentials' | 'about') {
   const tree = kind === 'github' ? github.SettingsGitHub({ active: true, open: async url => host.call('github.fixture.open', { url }) })
     : kind === 'about' ? evaluate<typeof import('./settings-about')>('settings-about.tsx').SettingsAbout({ active: true })
     : evaluate<typeof import('./settings-git-credentials')>('settings-git-credentials.tsx').SettingsGitCredentials({ active: true, id: () => 'synthetic-import' });
-  const nodes = (value: unknown): Node[] => Array.isArray(value) ? value.flatMap(nodes) : value && typeof value === 'object' && 'props' in value ? [value as Node, ...(value as Node).children.flatMap(nodes)] : [];
+  const nodes = (value: unknown): Node[] => {
+    if (Array.isArray(value)) return value.flatMap(nodes);
+    if (!value || typeof value !== 'object' || !('props' in value)) return [];
+    const node = value as Node;
+    return [node, ...nodes(node.props.actions), ...node.children.flatMap(nodes)];
+  };
   return { host, state, nsh, nodes: nodes(tree) };
 }
 

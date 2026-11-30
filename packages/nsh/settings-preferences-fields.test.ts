@@ -24,6 +24,7 @@ vm.runInNewContext(ts.transpileModule(source, {
   if (id === 'nsh/base') return { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup' };
   if (id === './i18n') return { t: (key: string) => key };
   if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
+  if (id === './settings-controls') return { SettingsRow: 'SettingsRow' };
   throw new Error('Presentation imported side-effect dependency: ' + id);
 } });
 function nodes(value: unknown): Node[] {
@@ -46,13 +47,13 @@ const controls = (rendered: Node[]) => rendered.filter(node => node.type === 'Bu
 test('scope matches exactly four keys and has no persistence/runtime/component-owner dependency', () => {
   expect(fields.map(field => field.key)).toEqual(['fileEditorKeymap', 'chatRenderMode', 'messageStreamTransport', 'diffLayoutPreference']);
   expect(exports.hasPreferenceChoicePresentation('followUpBehavior')).toBe(false);
-  expect(imports).toEqual(['nsh', 'nsh/base', './i18n', './appearance']);
+  expect(imports).toEqual(['nsh', 'nsh/base', './i18n', './appearance', './settings-controls']);
 });
 
 test.each(fields)('$key renders its real options once and delivers exact raw values only on explicit activation', field => {
   const fixture = fixtureFor(field);
   const rendered = fixture.render();
-  expect(rendered.filter(node => node.type === 'Text' && node.children.includes(field.title))).toHaveLength(1);
+  expect(rendered.filter(node => node.props.label === field.title)).toHaveLength(field.key === 'fileEditorKeymap' ? 1 : 0);
   expect(controls(rendered)).toHaveLength(field.options!.length);
   expect(fixture.onChange).not.toHaveBeenCalled();
   for (const [index, node] of controls(rendered).entries()) {
@@ -74,7 +75,7 @@ test.each([50, 100, 105, 200])('actual preference controls consume %s%% without 
         const style = button.props.style as { padding?: number; paddingHorizontal?: number; minHeight: number };
         expect(style.minHeight).toBeGreaterThanOrEqual(36);
         if (field.key === 'chatRenderMode') expect(style.padding).toBeCloseTo(12 * scale);
-        else expect(style.paddingHorizontal).toBeCloseTo((field.key === 'messageStreamTransport' ? 8 : 14) * scale);
+        else expect(style.paddingHorizontal).toBeCloseTo((field.key === 'diffLayoutPreference' ? 14 : 8) * (field.key === 'diffLayoutPreference' ? 1 : scale));
         ((button.props.onPress ?? button.props.onChange) as () => void)();
         expect(fixture.onChange.mock.calls.at(-1)).toEqual([field.options![index].value]);
       }
@@ -221,6 +222,7 @@ function animatedFixture(key = 'chatRenderMode') {
       if (id === 'nsh/base') return { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup' };
       if (id === './i18n') return { t: (key: string) => key };
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(100) };
+      if (id === './settings-controls') return { SettingsRow: 'SettingsRow' };
       throw new Error('Unexpected animated presentation import: ' + id);
     },
   });

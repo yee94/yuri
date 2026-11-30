@@ -1,22 +1,23 @@
-import { effect, lifecycle, signal, Text, untracked, View } from 'nsh';
+import { computed, effect, lifecycle, signal, Text, untracked } from 'nsh';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { native } from './runtime';
-import { SettingsChoice, settingsAction, type SettingsOperation } from './settings-controls';
+import { SettingsField, SettingsSelect, settingsAction, type SettingsOperation } from './settings-controls';
 import { parseNativeVoiceCatalog, readSayVoiceCatalog } from './settings-voice-catalog-core';
 
 export function SettingsVoiceCatalog(props: { provider: () => unknown; value: () => string; active: () => boolean; operation: () => SettingsOperation | null; disabled: () => boolean; onChange: (key: 'sayVoice' | 'browserVoice', value: string) => void }) {
   const items = signal<{ value: string; title: string }[]>([]), failed = signal(false), busy = signal(false);
+  const provider = computed(() => props.provider());
   let generation = 0;
   async function load() {
-    const provider = props.provider(), operation = props.operation(), ticket = ++generation;
+    const selected = provider(), operation = props.operation(), ticket = ++generation;
     items.set([]); failed.set(false); busy.set(false);
-    if (!props.active() || lifecycle() !== 'active' || !operation?.current() || !['say', 'browser'].includes(String(provider))) return;
-    const current = () => ticket === generation && props.active() && lifecycle() === 'active' && props.provider() === provider && operation.current();
+    if (!props.active() || lifecycle() !== 'active' || !operation?.current() || (selected !== 'say' && selected !== 'browser')) return;
+    const current = () => ticket === generation && props.active() && lifecycle() === 'active' && provider() === selected && operation.current();
     busy.set(true);
     try {
       let rows: { value: string; title: string }[];
-      if (provider === 'say') {
+      if (selected === 'say') {
         const result = await readSayVoiceCatalog(operation.request);
         rows = result.available ? result.voices.map(voice => ({ value: voice.name, title: `${voice.name} · ${voice.locale}` })) : [];
       } else {
@@ -30,6 +31,20 @@ export function SettingsVoiceCatalog(props: { provider: () => unknown; value: ()
     } catch { if (current()) failed.set(true); }
     finally { if (current()) busy.set(false); }
   }
-  effect(() => { props.provider(); props.active(); props.operation(); lifecycle(); untracked(() => { void load(); }); });
-  return <View class="gap-2"><If when={items().length > 0}><SettingsChoice testID="settings-voice-catalog" title={t('settings.voice.page.field.voice')} value={props.value()} items={items()} disabled={props.disabled() || busy()} onChange={value => { if (items().some(item => item.value === value)) props.onChange(props.provider() === 'say' ? 'sayVoice' : 'browserVoice', value); }} /></If><If when={failed()}><Text class="text-destructive">{t('common.unavailable')}</Text><Button testID="settings-voice-catalog-retry" class={settingsAction} disabled={busy() || !props.active()} onPress={() => { void load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If></View>;
+  effect(() => { provider(); props.active(); props.operation(); lifecycle(); untracked(() => { void load(); }); });
+  const label = () => t('settings.voice.page.field.voice');
+  return <If when={items().length > 0 || failed()}>
+    <SettingsField label={label()} description={failed() ? t('common.unavailable') : undefined}>
+      <If when={items().length > 0}>
+        <SettingsSelect testID="settings-voice-catalog" label={label()} value={props.value()} items={items()} searchable
+          disabled={props.disabled() || busy()} onChange={value => {
+            if (items().some(item => item.value === value)) props.onChange(provider() === 'say' ? 'sayVoice' : 'browserVoice', value);
+          }} />
+      </If>
+      <If when={failed()}>
+        <Button testID="settings-voice-catalog-retry" class={settingsAction} disabled={busy() || !props.active()}
+          onPress={() => { void load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button>
+      </If>
+    </SettingsField>
+  </If>;
 }

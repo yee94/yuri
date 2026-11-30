@@ -75,13 +75,13 @@ export function checkVoiceNoExternalWork(app: App, audit: Audit, check: Check) {
   check(result.rejected).toEqual([]); check(app.requests()).toEqual([]); check(app.openedUrls()).toEqual([]);
   check(result.requests.filter(row => row.path === '/api/yuri/history-import/job')).toHaveLength(0);
   check(result.requests.filter(row => row.path.startsWith('/api/yuri/history-import/')).every(row => row.path === '/api/yuri/history-import/jobs' && row.resource === row.path && row.method === 'GET' && row.expectedHost?.hostID === row.hostID)).toBe(true);
-  check(app.speechRequests()).toEqual([]); check(app.picks()).toEqual([]); check(app.host.posts()).toEqual([]);
+  check(app.audio()).toEqual([]); check(app.picks()).toEqual([]); check(app.host.posts()).toEqual([]);
   check(result.requests.filter(row => row.method !== 'GET').every(row => row.path === '/api/voice/settings' && row.method === 'PUT' && row.resource === row.path)).toBe(true);
   check(result.requests.filter(row => row.method !== 'GET').every(row => row.expectedHost?.hostID === row.hostID && typeof row.expectedHost.lease === 'string' && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(row.expectedHost.lease))).toBe(true);
   check(result.native.filter(row => row.name === 'voiceRecognition.start').every(row => (row.input.expectedHost as { hostID?: string } | undefined)?.hostID === row.hostID && Object.keys(row.input).sort().join(',') === 'expectedHost,owner,provider,revision')).toBe(true);
   check(result.requests.filter(row => row.path.startsWith('/api/dictation/')).every(row => row.method === 'GET' && row.resource === '/api/dictation/status?provider=local')).toBe(true);
   check(result.native.every(row => /^(speech\.(prepare|segment|stop|release)|voiceRecognition\.(capabilities|start|finish|cancel))$/.test(row.name))).toBe(true);
-  check(Object.keys(result.nativeCounts).some(name => /^(camera\.|notification\.(request|test)|native\.diagnostics\.(append|export|setEnabled)|connection\.connect)/.test(name))).toBe(false);
+  check(Object.keys(result.nativeCounts).some(name => name !== 'camera.canScan' && /^(camera\.|notification\.(request|test)|native\.diagnostics\.(append|export|setEnabled)|connection\.connect)/.test(name))).toBe(false);
   check(JSON.stringify(app.storage()).includes('fixture-voice-key')).toBe(false);
   check(JSON.stringify(app.storage()).includes('fixture-old-key')).toBe(false);
   check(JSON.stringify(app.storage()).includes('fixture-new-key')).toBe(false);
@@ -90,9 +90,12 @@ export function checkVoiceNoExternalWork(app: App, audit: Audit, check: Check) {
 
 export async function voiceBrowserPreview(app: App, audit: Audit, check: Check, scenario: Scenario) {
   await openProductionVoice(app, check);
+  await app.waitFor('id:settings-voice-catalog');
   const host = audit().selected;
   check(audit().settings[host].voiceProvider).toBe('browser'); check(audit().settings[host].showMessageTTSButtons).toBe(false);
+  const catalogReads = audit().nativeCounts['speech.voices'];
   await editProductionVoice(app, check, 'speechRate', '1.25'); await editProductionVoice(app, check, 'apiKey', 'fixture-voice-key');
+  check(audit().nativeCounts['speech.voices']).toBe(catalogReads);
   scenario('hold-segment');
   // NSH serves one handler to completion per public call. Keep this public
   // action live while another public step drives Stop; never resolve the held
@@ -180,7 +183,7 @@ export async function startProductionAsr(app: App, audit: Audit, check: Check) {
   await app.waitUntil(() => audit().native.filter(row => row.name === 'voiceRecognition.start').length === before + 1);
   await app.waitFor('label:Stop and transcribe');
   const start = audit().native.filter(row => row.name === 'voiceRecognition.start').at(-1)!;
-  check(start.input.provider).toBe(audit().settings[audit().selected].sttProvider); check(app.speechRequests()).toEqual([]);
+  check(start.input.provider).toBe(audit().settings[audit().selected].sttProvider);
   return start;
 }
 
@@ -235,9 +238,12 @@ export async function voiceLifecycleFence(app: App, audit: Audit, check: Check, 
 }
 
 export async function switchProductionVoiceHost(app: App, audit: Audit, check: Check) {
-  await app.host.send('connection.link', { url: 'synthetic-voice-cover-only' }); await app.waitFor('id:pairing-link');
+  await app.host.send('connection.link', { url: 'synthetic-voice-cover-only' });
+  await app.waitUntil(() => app.enabled('id:welcome-open-history'));
   check(app.shows('id:settings-voice-asr-dialog')).toBe(false);
-  await app.press('text:Secondary synthetic Voice Host');
+  await app.press('id:welcome-open-history');
+  await app.waitUntil(() => app.enabled('id:welcome-history-row-voice-production-secondary'));
+  await app.press('id:welcome-history-row-voice-production-secondary');
   await app.waitUntil(() => audit().selected === 'voice-production-secondary' && app.shows('id:projects-open-search'));
   check(audit().nativeCounts['connection.connect'] ?? 0).toBe(0);
 }

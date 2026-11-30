@@ -1,9 +1,9 @@
 import { cleanup, effect, lifecycle, locale, signal, Text, untracked, View, type ViewRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { language, t } from './i18n';
-import { nativeAppearance } from './appearance';
+import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { native } from './runtime';
-import { SettingsChoice, SettingsGroup, SettingsInput, SettingsToggle, settingsAction, type SettingsOperation } from './settings-controls';
+import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, SettingsToggleRow, settingsAction, type SettingsOperation } from './settings-controls';
 import { createSettingsSessions, type NativePasskeyRegistration, type SessionsState } from './settings-sessions-core';
 import { SettingsTarget } from './settings-target';
 import { passkeyManagementLabels } from './settings-passkey-native';
@@ -57,18 +57,50 @@ export function SettingsSessions(props: { operation: () => SettingsOperation | n
   effect(() => { const active = current(), operation = props.operation(); untracked(() => { const ticket = ++viewGeneration; busyFlight = null; busy.set(''); void owner.invalidate().then(() => { if (ticket === viewGeneration && active && operation) void load(); }, () => { if (ticket === viewGeneration && active) errors.set({ ...errors(), passkeys: true }); }); }); });
   cleanup(() => { viewGeneration++; void owner.invalidate().catch(() => {}); });
   return <View class="gap-5">
-    <SettingsTarget id="sessions.opencode-binary" target={props.target} onReveal={props.onReveal}><SettingsGroup title={t('settings.yuri.opencodeCli.title')}>
-      <SettingsInput testID="settings-sessions-cli-path" title={t('settings.yuri.opencodeCli.field.binaryPath')} value={path()} disabled={!!busy() || !snapshot().settings} onChange={value => { path.set(value); edited.set(true); }} />
-      <Button testID="settings-sessions-cli-save" class={settingsAction} disabled={!!busy() || !snapshot().settings} onPress={() => { void run('cli', async () => { await owner.saveCli(path()); edited.set(false); }); }}><Text class="text-foreground">{t('settings.yuri.opencodeCli.actions.saveAndReload')}</Text></Button>
-    </SettingsGroup></SettingsTarget>
-    <SettingsTarget id="sessions.opencode-update-notifications" target={props.target} onReveal={props.onReveal}><SettingsToggle testID="settings-sessions-update-notifications" title={t('settings.yuri.opencodeCli.field.showUpdateNotifications')} value={snapshot().settings?.showOpenCodeUpdateNotifications !== false} disabled={!!busy() || !snapshot().settings} onChange={value => { void run('cli', () => owner.notifications(value)); }} /></SettingsTarget>
-    <If when={!!snapshot().browsers?.providers.length}><SettingsTarget id="sessions.browser-provider" target={props.target} onReveal={props.onReveal}><SettingsGroup title={t('settings.yuri.browserProvider.label')}><Text class="text-xs text-muted-foreground">{t('settings.yuri.browserProvider.info')}</Text><SettingsChoice testID="settings-sessions-browser" title={t('settings.yuri.browserProvider.label')} value={snapshot().browsers?.selectedId ?? ''} items={(snapshot().browsers?.providers ?? []).map(row => ({ value: row.id, title: row.name }))} disabled={!!busy()} onChange={id => { void run('browser', () => owner.selectBrowser(id)); }} /></SettingsGroup></SettingsTarget></If>
-    <SettingsTarget id="sessions.passkeys" target={props.target} onReveal={props.onReveal}><SettingsGroup title={t('settings.yuri.passkeys.title')}>
-      <If when={snapshot().enabled === false}><Text class="text-muted-foreground">{t('settings.yuri.passkeys.state.uiPasswordRequired')}</Text></If>
-      <Button testID="settings-sessions-passkey-add" class={settingsAction} disabled={snapshot().enabled !== true || (!!busy() && !snapshot().registering)} onPress={() => { if (snapshot().registering) void cancelRegistration(); else void run('passkeys', owner.register); }}><Text class="text-foreground">{t(snapshot().registering ? 'settings.yuri.passkeys.actions.cancelSetup' : 'settings.yuri.passkeys.actions.add')}</Text></Button>
-      <If when={snapshot().passkeys?.length === 0}><Text class="text-muted-foreground">{t('settings.yuri.passkeys.state.noneSaved')}</Text></If>
-      <Each of={snapshot().passkeys ?? []}>{row => <View class="gap-2"><Text class="text-foreground">{row().label}</Text><Text class="text-xs text-muted-foreground">{row().lastUsedAt ? t('settings.yuri.passkeys.item.lastUsed', { time: timestamp(row().lastUsedAt) }) : t('settings.yuri.passkeys.item.added', { time: timestamp(row().createdAt) })}</Text><Button testID={`settings-sessions-passkey-delete-${row().id}`} class={settingsAction} disabled={!!busy()} onPress={() => { void run('passkeys', () => owner.removePasskey(row().id)); }}><Text class="text-foreground">{t('settings.common.actions.delete')}</Text></Button></View>}</Each>
-      <Button testID="settings-sessions-auth-reset" class={settingsAction} disabled={!!busy() || snapshot().enabled === null} onPress={() => { void run('passkeys', async () => { const result = await AlertDialog.show({ title: t('settings.yuri.passkeys.actions.signOutEverywhere'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'reset', role: 'destructive', label: t('settings.yuri.passkeys.actions.signOutEverywhere') }] }); if (result.action === 'reset' && current()) await owner.resetAuth(); }); }}><Text class="text-foreground">{t('settings.yuri.passkeys.actions.signOutEverywhere')}</Text></Button>
+    <SettingsGroup label={t('settings.yuri.opencodeCli.title')}
+      description={`${t('settings.yuri.opencodeCli.tipPrefix')} OPENCODE_BINARY ${t('settings.yuri.opencodeCli.tipMiddle')} ~/.config/yuri/settings.json.`}
+      actions={<Button testID="settings-sessions-cli-save" class={settingsAction} disabled={!!busy() || !snapshot().settings} onPress={() => { void run('cli', async () => { await owner.saveCli(path()); edited.set(false); }); }}><Text class="text-foreground">{t('settings.yuri.opencodeCli.actions.saveAndReload')}</Text></Button>}>
+      <SettingsTarget id="sessions.opencode-binary" target={props.target} onReveal={props.onReveal}>
+        <SettingsRow label={t('settings.yuri.opencodeCli.field.binaryPath')}>
+          <SettingsTextInput testID="settings-sessions-cli-path" accessibilityLabel={t('settings.yuri.opencodeCli.field.binaryPath')}
+            placeholder={t('settings.yuri.opencodeCli.field.binaryPathPlaceholder')} value={path()} disabled={!!busy() || !snapshot().settings}
+            autoCapitalize="none" autoCorrect={false} inputStyle={{ fontFamily: nativeChatTextStyle('code').fontFamily }}
+            onChange={value => { path.set(value); edited.set(true); }} />
+        </SettingsRow>
+      </SettingsTarget>
+      <SettingsTarget id="sessions.opencode-update-notifications" target={props.target} onReveal={props.onReveal}>
+        <If when={!!snapshot().settings} else={() => <SettingsRow separated label={t('settings.yuri.opencodeCli.field.showUpdateNotifications')} />}>
+          <SettingsToggleRow separated testID="settings-sessions-update-notifications" label={t('settings.yuri.opencodeCli.field.showUpdateNotifications')}
+            accessibilityLabel={t('settings.yuri.opencodeCli.field.showUpdateNotificationsAria')} checked={snapshot().settings?.showOpenCodeUpdateNotifications !== false}
+            disabled={!!busy()} onChange={value => { void run('cli', () => owner.notifications(value)); }} />
+        </If>
+      </SettingsTarget>
+    </SettingsGroup>
+    <If when={!!snapshot().browsers?.providers.length}>
+      <SettingsTarget id="sessions.browser-provider" target={props.target} onReveal={props.onReveal}>
+        <SettingsField label={t('settings.yuri.browserProvider.label')} description={t('settings.yuri.browserProvider.info')} descriptionPlacement="outside">
+          <SettingsSelect testID="settings-sessions-browser" label={t('settings.yuri.browserProvider.aria')} value={snapshot().browsers?.selectedId ?? ''}
+            items={[
+              { value: '', title: t('settings.yuri.browserProvider.placeholder'), disabled: true },
+              ...(snapshot().browsers?.providers ?? []).map(row => ({ value: row.id, title: row.name })),
+            ]}
+            searchable disabled={!!busy()} onChange={id => { void run('browser', () => owner.selectBrowser(id)); }} />
+        </SettingsField>
+      </SettingsTarget>
+    </If>
+    <SettingsTarget id="sessions.passkeys" target={props.target} onReveal={props.onReveal}><SettingsGroup label={t('settings.yuri.passkeys.title')}
+      description={snapshot().enabled === false ? t('settings.yuri.passkeys.state.uiPasswordRequired') : undefined}>
+      <SettingsRow label={t('settings.yuri.passkeys.field.currentDevice')}>
+        <View class="flex-row flex-wrap justify-end gap-2">
+          <Button testID="settings-sessions-passkey-add" class={settingsAction} disabled={snapshot().enabled !== true || (!!busy() && !snapshot().registering)} onPress={() => { if (snapshot().registering) void cancelRegistration(); else void run('passkeys', owner.register); }}><Text class="text-foreground">{t(snapshot().registering ? 'settings.yuri.passkeys.actions.cancelSetup' : 'settings.yuri.passkeys.actions.add')}</Text></Button>
+          <Button testID="settings-sessions-auth-reset" class={settingsAction} disabled={!!busy() || snapshot().enabled === null} onPress={() => { void run('passkeys', async () => { const result = await AlertDialog.show({ title: t('settings.yuri.passkeys.actions.signOutEverywhere'), actions: [{ id: 'cancel', role: 'cancel', label: t('settings.common.actions.cancel') }, { id: 'reset', role: 'destructive', label: t('settings.yuri.passkeys.actions.signOutEverywhere') }] }); if (result.action === 'reset' && current()) await owner.resetAuth(); }); }}><Text class="text-foreground">{t('settings.yuri.passkeys.actions.signOutEverywhere')}</Text></Button>
+        </View>
+      </SettingsRow>
+      <If when={snapshot().passkeys?.length === 0}><SettingsRow separated description={t('settings.yuri.passkeys.state.noneSaved')} /></If>
+      <Each of={snapshot().passkeys ?? []}>{row => <SettingsRow separated label={row().label}
+        description={row().lastUsedAt ? t('settings.yuri.passkeys.item.lastUsed', { time: timestamp(row().lastUsedAt) }) : t('settings.yuri.passkeys.item.added', { time: timestamp(row().createdAt) })}>
+        <Button testID={`settings-sessions-passkey-delete-${row().id}`} class={settingsAction} disabled={!!busy()} onPress={() => { void run('passkeys', () => owner.removePasskey(row().id)); }}><Text class="text-foreground">{t('settings.common.actions.delete')}</Text></Button>
+      </SettingsRow>}</Each>
     </SettingsGroup></SettingsTarget>
     <Each of={Object.keys(errors()).filter(key => errors()[key])}>{resource => <View class="gap-2"><Text class="text-destructive">{t('common.unavailable')}</Text><Button testID={`settings-sessions-retry-${resource()}`} class={settingsAction} disabled={!!busy()} onPress={() => { if (resource() === 'passkeys') void run('passkeys', owner.retryPasskeys); else void load(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></View>}</Each>
   </View>;

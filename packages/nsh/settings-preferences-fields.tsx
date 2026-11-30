@@ -1,8 +1,9 @@
-import { effect, lifecycle, reduceMotion, signal, Text, View } from 'nsh';
+import { effect, lifecycle, reduceMotion, signal, Text, token, View } from 'nsh';
 import { Button, Radio, RadioGroup } from 'nsh/base';
 import { t } from './i18n';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
-import { nativeDensity } from './appearance';
+import { nativeChatTextStyle, nativeDensity } from './appearance';
+import { SettingsRow } from './settings-controls';
 
 export type PreferenceChoiceField = Readonly<{
   key: string;
@@ -14,14 +15,35 @@ export function hasPreferenceChoicePresentation(key: string): boolean {
   return key === 'chatRenderMode' || key === 'messageStreamTransport' || key === 'diffLayoutPreference' || key === 'fileEditorKeymap';
 }
 
-/** Owns the section label and material; mount directly inside SettingsTarget,
- * without SettingsGroup/SettingsChoice around it. Values remain owner authority. */
+export function SettingsPreferenceSegments(props: {
+  label: string;
+  value: unknown;
+  items: readonly { value: string; title: string }[];
+  disabled?: boolean;
+  testID?: string;
+  onChange: (value: string) => void;
+}) {
+  return <RadioGroup accessibilityLabel={props.label} class="flex-row flex-wrap justify-end min-w-0 bg-muted"
+    style={nativeDensity().settings.switchTrack}>
+    <Each of={props.items}>{item => <Radio testID={props.testID ? `${props.testID}-${item().value}` : undefined}
+      checked={props.value === item().value} accessibilityLabel={item().title} disabled={props.disabled}
+      class={props.value === item().value ? 'items-center justify-center bg-card' : 'items-center justify-center active:bg-accent'}
+      style={nativeDensity().settings.switchOption}
+      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('ring') }}
+      onChange={() => { if (!props.disabled && props.value !== item().value) props.onChange(item().value); }}>
+      <Text class={props.value === item().value ? 'text-foreground' : 'text-muted-foreground'} style={nativeChatTextStyle('uiLabel')}>{item().title}</Text>
+    </Radio>}</Each>
+  </RadioGroup>;
+}
+
+/** The page owns the group and search target. Values remain owner authority. */
 export function SettingsPreferenceChoiceField(props: {
   field: PreferenceChoiceField;
   value: unknown;
   disabled?: boolean;
   active?: boolean;
   previewVisible?: boolean;
+  separated?: boolean;
   onChange: (value: string) => void;
 }) {
   const previewTick = signal(0);
@@ -44,17 +66,17 @@ export function SettingsPreferenceChoiceField(props: {
     if (selected?.value === 'sse') return t('settings.yuri.visual.option.messageTransport.sse.description');
     return '';
   };
-  return <View testID={`settings-preference-${props.field.key}`} class="gap-2" style={nativeDensity().settings.section}>
-    <Text class="text-xs text-muted-foreground px-2" style={nativeDensity().settings.choiceLabel}>{t(props.field.title)}</Text>
+  return <View testID={`settings-preference-${props.field.key}`} class="flex-col min-w-0">
     <If when={props.field.key === 'fileEditorKeymap'}>
+      <SettingsRow label={t(props.field.title)} separated={props.separated}>
       <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)}>
-      <RadioGroup class="flex-row flex-wrap rounded-2xl bg-card" style={nativeDensity().settings.chips}>
+      <RadioGroup class="flex-row flex-wrap justify-end" style={nativeDensity().settings.chips}>
         <Each of={props.field.options ?? []}>{option => <Radio
           testID={`settings-preference-fileEditorKeymap-${option().value}`}
           checked={props.value === option().value} disabled={props.disabled}
           accessibilityLabel={t(option().title)}
-          class="min-h-13 px-3.5 py-3 flex-row items-center gap-2 active:bg-accent focus:bg-accent disabled:opacity-40"
-          style={nativeDensity().settings.radio}
+          class="flex-row items-center gap-2 active:bg-accent focus:bg-accent disabled:opacity-40"
+          style={nativeDensity().settings.chip}
           onChange={() => choose(option().value)}>
           <View class={props.value === option().value ? 'size-3.5 rounded-full border border-primary bg-primary items-center justify-center' : 'size-3.5 rounded-full border border-border items-center justify-center'}>
             <If when={props.value === option().value}><View class="size-1 rounded-full bg-primary-foreground" /></If>
@@ -63,6 +85,7 @@ export function SettingsPreferenceChoiceField(props: {
         </Radio>}</Each>
       </RadioGroup>
       </View>
+      </SettingsRow>
     </If>
     <If when={props.field.key === 'chatRenderMode'}>
       <View accessible={false} role="radiogroup" accessibilityLabel={t('settings.yuri.visual.section.chatRenderModeAria')} class="gap-3" style={nativeDensity().settings.options}>
@@ -79,8 +102,8 @@ export function SettingsPreferenceChoiceField(props: {
       </View>
     </If>
     <If when={props.field.key === 'messageStreamTransport'}>
-      <View class="rounded-2xl bg-card px-3.5 py-3 gap-2" style={nativeDensity().settings.transport}>
-        <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)} class="flex-row flex-wrap gap-1" style={nativeDensity().settings.chips}>
+      <SettingsRow layout="stacked">
+        <View accessible={false} role="radiogroup" accessibilityLabel={t(props.field.title)} class="flex-row flex-wrap" style={nativeDensity().settings.chips}>
           <Each of={props.field.options ?? []}>{option => <Button
             testID={`settings-preference-messageStreamTransport-${option().value}`}
             role="radio" selected={props.value === option().value}
@@ -90,22 +113,22 @@ export function SettingsPreferenceChoiceField(props: {
             onPress={() => choose(option().value)}><Text class="text-sm text-foreground">{t(option().title)}</Text></Button>}</Each>
         </View>
         <If when={!!description()}><Text testID="settings-preference-messageStreamTransport-description" class="text-xs text-muted-foreground">{description()}</Text></If>
-      </View>
+      </SettingsRow>
     </If>
     <If when={props.field.key === 'diffLayoutPreference'}>
-      <RadioGroup class="rounded-2xl bg-card">
-        <Each of={props.field.options ?? []}>{(option, index) => <Radio
+      <RadioGroup accessibilityLabel={t('settings.yuri.visual.section.diffLayoutAria')} class="flex-col">
+        <Each of={props.field.options ?? []}>{(option, index) => <SettingsRow layout="flush" separated={index() > 0}><Radio
           testID={`settings-preference-diffLayoutPreference-${option().value}`}
           checked={props.value === option().value} disabled={props.disabled}
           accessibilityLabel={t('settings.yuri.visual.field.diffLayoutAria', { option: t(option().title) })}
-          class="min-h-13 px-3.5 py-3 flex-row items-center gap-2 border-border active:bg-accent focus:bg-accent disabled:opacity-40"
-          style={{ ...nativeDensity().settings.radio, borderTopWidth: index() > 0 ? 1 : 0 }}
+          class="flex-row items-center active:bg-accent focus:bg-accent disabled:opacity-40"
+          style={nativeDensity().settings.row}
           onChange={() => choose(option().value)}>
           <View class={props.value === option().value ? 'size-3.5 rounded-full border border-primary bg-primary items-center justify-center' : 'size-3.5 rounded-full border border-border items-center justify-center'}>
             <If when={props.value === option().value}><View class="size-1 rounded-full bg-primary-foreground" /></If>
           </View>
           <Text class={props.value === option().value ? 'flex-1 text-sm text-foreground' : 'flex-1 text-sm text-muted-foreground'}>{t(option().title)}</Text>
-        </Radio>}</Each>
+        </Radio></SettingsRow>}</Each>
       </RadioGroup>
     </If>
   </View>;
