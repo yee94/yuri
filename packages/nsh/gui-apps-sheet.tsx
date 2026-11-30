@@ -7,6 +7,7 @@ import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
 import { projectHomeControl } from './projects-presentation';
 import { nativeChatTextStyle } from './appearance';
+import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
 
 type IconName = keyof typeof iconSpriteData;
 
@@ -64,14 +65,10 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
         </View>
       </If>
       <If when={phase() === 'error' || (phase() === 'ready' && cards().length === 0)}>
-        <View class="min-h-40 items-center justify-center gap-3 px-4">
-          <Text testID={phase() === 'error' ? 'gui-apps-error' : 'gui-apps-empty'} role={phase() === 'error' ? 'alert' : undefined}
-            class="text-sm text-muted-foreground text-center">{t(phase() === 'error' ? 'guiPlugins.error' : 'guiPlugins.mobile.noApps')}</Text>
-          <If when={phase() === 'error'}>
-            <Button testID="gui-apps-retry" class="min-h-9 items-center justify-center rounded-xl bg-secondary px-4 py-2 active:opacity-80"
-              onPress={() => props.apps.retry(catalog)}><Text class="text-sm text-foreground">{t('guiPlugins.mobile.retry')}</Text></Button>
-          </If>
-        </View>
+        <NativeFilePreviewUnavailable testID={phase() === 'error' ? 'gui-apps-error' : 'gui-apps-empty'} error={phase() === 'error'}
+          message={t(phase() === 'error' ? 'guiPlugins.error' : 'guiPlugins.mobile.noApps')}
+          retry={phase() === 'error' ? () => props.apps.retry(catalog) : undefined}
+          retryTestID="gui-apps-retry" retryLabel={t('guiPlugins.mobile.retry')} />
       </If>
       <If when={cards().length > 0}>
         <Scroll testID="gui-apps-list" class="flex-1" contentStyle={{ padding: 16, gap: 12 }}>

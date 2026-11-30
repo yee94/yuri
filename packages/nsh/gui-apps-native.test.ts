@@ -81,6 +81,8 @@ test('loading, retry, empty catalog, open and exact close', async () => {
     await send('list', 'fail'); await app.waitFor('id:gui-apps-error');
     await app.press('id:gui-apps-retry'); await app.waitFor('id:gui-apps-loading');
     await send('list', []); await app.waitFor('id:gui-apps-empty');
+    await app.waitFor('id:file-preview-unavailable-artwork');
+    expect(app.shows('id:gui-apps-retry')).toBe(false);
     await send('hide'); await app.waitFor(sheet, { state: 'gone' }); await send('show');
     await app.press(entry); await app.waitFor('id:gui-apps-loading');
     await send('list', pages); await app.waitFor('id:gui-app-one');

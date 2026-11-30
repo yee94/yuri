@@ -58,7 +58,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw' } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown }) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -119,6 +119,7 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
       else if (url.pathname === '/api/fs/find') data = { location: { directory: '/work' }, data: [{ path: 'a.report.json', type: 'file' }] };
       else if (url.pathname === '/api/rpc/synthetic.contract/read') data = { data: { output: true } };
       else throw Error('Unexpected fixture route ' + url.pathname);
+      if (response.locationEnvelope && ['/api/plugin', '/api/plugin/gui'].includes(url.pathname)) data = { location: { directory: '/work' }, data };
       return { status: 200, mime, base64: btoa(Array.from(new TextEncoder().encode(typeof data === 'string' ? data : JSON.stringify(data)), byte => String.fromCharCode(byte)).join('')) };
     } },
     storagePrompt(name: string, text: string) {
@@ -146,6 +147,21 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
 }
 
 describe('actual offline GUI browser artifact', () => {
+  it('counts, lists, and mounts plugins served in the Host location envelope', async () => {
+    const response = { locationEnvelope: true };
+    const inventory = await launch(false, false, undefined, undefined, response, { intent: { kind: 'catalog', inventoryOnly: true } });
+    expect(inventory.catalog).toEqual([expect.objectContaining({ enabledPluginCount: 1, apps: [] })]);
+    close?.();
+    inventory.root.remove();
+    const catalog = await launch(false, false, undefined, undefined, response, { intent: { kind: 'catalog', inventoryOnly: false } });
+    const key = '["synthetic-plugin","overview"]';
+    expect(catalog.catalog).toEqual([expect.objectContaining({ apps: expect.arrayContaining([expect.objectContaining({ key })]) })]);
+    close?.();
+    catalog.root.remove();
+    const page = await launch(false, false, undefined, undefined, response, { intent: { kind: 'page', key }, network: { ready: true } });
+    expect(page.states).toContain('mounted');
+    expect(page.root.textContent).toBe('Real page');
+  });
   it('probes registrations without rendering and returns only the catalog metadata', async () => {
     const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: false } });
     expect(f.catalog).toEqual([{ name: 'catalog', expectedHost: { hostID: 'synthetic-device', lease: 'synthetic-lease' }, enabledPluginCount: 1,

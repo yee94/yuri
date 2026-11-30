@@ -16,6 +16,7 @@ import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { NativeContentImage } from './native-image-preview';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
+import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
 import { navigationIconActionClass } from './navigation-actions';
 import { hasUIKitNavigation, SubviewNavigation } from './subview-navigation';
 import { ResourceHtmlViewer } from './resource-html-viewer';
@@ -479,9 +480,10 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         <Button class={iconAction} disabled={busy()} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => void perform('share')}><Icon name="share-2" size={18} /></Button>
       </If>
     </View>;
+  const blockingReadError = () => !!error() && !busy() && !content();
   const status = () => <View>
     <If when={busy() && readID !== undefined}><Text testID="resource-read-loading" class="text-muted-foreground">{t('common.loading')}</Text></If>
-    {error() ? sheetClose ? <Button class={iconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button> : <Text class="text-destructive">{error()}</Text> : null}
+    {error() && !blockingReadError() ? sheetClose ? <Button class={iconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button> : <Text class="text-destructive">{error()}</Text> : null}
     {guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
   </View>;
   const codeStyle = computed(() => nativeChatTextStyle('code'));
@@ -564,6 +566,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         }} />
     {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4">{renderRaster()}</Scroll> : renderRaster() : null}
     {content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
+    <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error"
+      message={sheetClose ? t('mobile.files.error.readUnavailable') : error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>
     {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}><Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text></View> : null}
   </View>;
 }

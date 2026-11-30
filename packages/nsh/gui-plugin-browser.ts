@@ -11,6 +11,11 @@ const json = (value: unknown): value is GuiPluginPreviewJson => value === null |
   || typeof value === 'number' && Number.isFinite(value) || Array.isArray(value) && value.every(json)
   || typeof value === 'object' && value !== null && Object.values(value).every(json);
 const options = (value: unknown): value is Record<string, GuiPluginPreviewJson> => typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(json);
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function guiResponseData(value: unknown): unknown {
+  return record(value) && record(value.location) && Object.hasOwn(value, 'data') ? value.data : value;
+}
 
 /** Browser-only content entry. Bundle separately, never import into QuickJS/App.
  * The composition root must supply real captured SDK/files/storage adapters;
@@ -38,9 +43,9 @@ export function createGuiPluginBrowser(input: {
   input.host.setAppearance({ ...input.appearance, narrow: true });
   const preview = createGuiPluginPreview({
     ...input, scope: expectedHost,
-    list: signal => client.plugin.list(undefined, { signal }),
+    list: async signal => guiResponseData(await client.plugin.list(undefined, { signal })),
     bundle: async (id, signal) => {
-      const bundle = await client.plugin.gui({ id }, { signal });
+      const bundle = guiResponseData(await client.plugin.gui({ id }, { signal }));
       if (!bundle || typeof bundle !== 'object' || !('code' in bundle) || typeof bundle.code !== 'string'
         || !('revision' in bundle) || typeof bundle.revision !== 'string' || !('options' in bundle) || !options(bundle.options)) throw new Error('GUI_PLUGIN_INVALID_BUNDLE');
       return { code: bundle.code, revision: bundle.revision, options: bundle.options };

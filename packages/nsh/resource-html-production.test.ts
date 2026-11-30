@@ -12,9 +12,11 @@ import { createResourceWatcher } from './resources-watcher';
 import { createResourceGuiFile } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import { createResourceRouteExit, createResourceConnectionClear } from './resource-retirement';
+import { routeContext } from './route-registry';
 import { nativeAnchor, type NativeAnchorEvent } from './tests/resource-presentation-native';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
+import { filePreviewUnavailableArtwork } from '../ui/src/lib/filePreviewUnavailableArtwork';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 type Node = { type: string | ((props: Record<string, unknown>) => unknown); props: Record<string, unknown>; children: unknown[] };
@@ -97,6 +99,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './speech': { NativeSpeechAction: 'NativeSpeechAction' },
     '../ui/src/lib/markdown/frontmatter': { stripLeadingFrontmatter },
     '../ui/src/lib/formatFileSize': { formatFileSize },
+    '../ui/src/lib/filePreviewUnavailableArtwork': { filePreviewUnavailableArtwork },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
@@ -110,6 +113,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     return exports as T;
   }
   modules['./resource-html-viewer'] = evaluate('resource-html-viewer.tsx');
+  modules['./file-preview-unavailable'] = evaluate('file-preview-unavailable.tsx');
   const owner = evaluate<typeof import('./resources') & { owner: (props: Record<string, unknown>) => Node }>('resources.tsx', '\nexport const owner = ResourcePreviewOwner;');
   modules['./resources'] = owner;
   const navigation = evaluate<typeof import('./resource-navigation')>('resource-navigation.tsx');
@@ -290,6 +294,7 @@ test('failed read completion ends only its loading caption and preserves the rea
   f.failRead(); f.completeRead(); await flush();
   expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(false);
   expect(f.nodes().some(node => node.type === 'HTMLNative')).toBe(false);
+  expect(f.nodes().some(node => node.props.testID === 'file-preview-unavailable-artwork')).toBe(true);
   expect(f.nodes().some(node => node.type === 'Text' && node.children.some(child => typeof child === 'function' && String(child()).includes('synthetic_read_failed')))).toBe(true);
 });
 
@@ -589,14 +594,27 @@ test('application consumes the guarded Files and direct-preview pages as the act
     ts.forEachChild(node, visit);
   };
   visit(file);
+  const route = { kind: 'resource-preview' }, covering = { kind: 'chat' };
+  let stack = [route, covering];
+  const pop = vi.fn();
+  const context = routeContext({ routes: () => stack, pop }, route);
+  expect(context.active).toBe(false);
+  context.close();
+  expect(pop).not.toHaveBeenCalled();
+  stack = [route];
+  expect(context.active).toBe(true);
+  context.close();
+  expect(pop).toHaveBeenCalledOnce();
   for (const name of ['ResourceFilesPage', 'ResourcePreviewPage']) {
     const matches = pages.get(name)!; expect(matches).toHaveLength(1);
-    const page = matches[0]; expect(ts.isReturnStatement(page.parent)).toBe(true);
+    const page = matches[0];
+    const renderer = ts.isConditionalExpression(page.parent) ? page.parent.parent : page.parent;
+    expect(ts.isArrowFunction(renderer) && ts.isPropertyAssignment(renderer.parent)).toBe(true);
     const attrs = page.attributes.properties.filter(ts.isJsxAttribute);
     expect(attrs.find(attr => attr.name.getText(file) === 'connectionExit')?.getText(file)).toContain('resourceConnectionClear.register(route, owner)');
     const active = attrs.find(attr => attr.name.getText(file) === 'active')!, close = attrs.find(attr => attr.name.getText(file) === 'onClose')!;
-    expect(active.getText(file)).toContain('nav.routes().at(-1) === route');
-    expect(close.getText(file)).toContain('if (nav.routes().at(-1) === route) nav.pop()');
+    expect(active.initializer?.getText(file)).toBe('{ctx.active}');
+    expect(close.initializer?.getText(file)).toBe('{ctx.close}');
     if (name === 'ResourcePreviewPage') for (const key of ['expectedHost', 'targetLine', 'onOpen']) expect(attrs.some(attr => attr.name.getText(file) === key)).toBe(true);
   }
 });
