@@ -1,4 +1,8 @@
-import type { ViewStyle } from 'nsh';
+import { nativeComponent, type ViewStyle } from 'nsh';
+
+export const NativeSessionGlass = nativeComponent<Record<never, never>, { ready: Record<never, never> }>(
+  'yuri.session.composer.glass', { props: [], events: ['ready'] },
+);
 
 /** One native material owner; transparent editor/list children must not paint over Liquid Glass. */
 export const nativeComposerSurface: ViewStyle = { glassEffect: 'regular', borderRadius: 24, backgroundColor: 'transparent', backdropFilter: 'blur(20px)' };

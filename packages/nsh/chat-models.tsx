@@ -213,6 +213,7 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
   </View>;
   void load();
   const modelInset = tab === 'model' ? 'px-4' : 'px-2';
+  const usesSystemGrabber = props.embedded && platform.os === 'ios';
   const hasRail = () => tab === 'model' && !variantTarget();
   const railButton = (providerID: string | null, label: string) => {
     const selected = () => !hasQuery() && activeProvider() === providerID;
@@ -226,13 +227,13 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
   const content = <View class={tab === 'model' ? 'flex-1 gap-3' : 'flex-1 gap-2'}>
     <If when={props.embedded}><NativeModelPickerHandle sheet={props.sheet} /></If>
     <If when={variantTarget()}><NativeModelVariantHeader entry={variantTarget()!} onBack={() => variantTarget.set(null)} onClose={props.onDone} /></If>
-    <If when={hasRail() || loadError() || loading()}><View class={`${modelInset} gap-2${props.embedded && platform.os === 'ios' && hasRail() ? ' pt-3' : ''}`}>
+    <If when={hasRail() || loadError() || loading()}><View class={`${modelInset} gap-2${usesSystemGrabber && hasRail() ? ' pt-3' : ''}`}>
       <If when={hasRail()}><NativeSheetSearch compact testID="model-search" value={search()} onChange={event => updateSearch(event.value)} placeholder={t('chat.modelControls.searchProvidersOrModels')} accessibilityLabel={t('chat.modelControls.searchProvidersOrModels')} clearTestID="model-search-clear" onClear={() => updateSearch('')} /></If>
       <If when={loadError()}><Text class="text-sm text-destructive">{loadError()}</Text><Button testID="model-picker-retry" class={rowClass + ' bg-secondary rounded-xl'} disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={loading()}><View class="flex-row items-center gap-1.5"><View class="animate-spin"><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></View></If>
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
-    <View class={`flex-1 flex-row gap-1 ${modelInset}`}>
+    <View class={`flex-1 flex-row gap-1 ${modelInset}${usesSystemGrabber && tab === 'agent' ? ' pt-3' : ''}`}>
     <If when={hasRail()}><Scroll class="w-11 shrink-0" contentClass="gap-1 pb-6" scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={{ opacity: hasQuery() ? 0.4 : 1 }}>
       {railButton(null, t('chat.modelControls.modeValue.all'))}
       <Each of={groups()}>{group => railButton(group().providerID, text(group().provider.name) || group().providerID)}</Each>

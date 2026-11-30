@@ -107,7 +107,7 @@ import { TranscriptSearchBar } from './transcript-search-bar';
 import { searchTranscriptRows, stepTranscriptSearchIndex, type TranscriptSearchHit } from './transcript-search';
 import { compileNativePrompt, magicCommand } from './composer';
 import { NativeCommandSuggestions } from './composer-controls';
-import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
+import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
 import { glassEdge } from './glass-surface';
 import { NativeInputMetadata } from './native-input-metadata';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
@@ -1540,6 +1540,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const composerAnchor = signal<ViewRef | null>(null);
   const composerActionsAnchor = signal<ViewRef | null>(null);
   const fullscreenComposer = signal(false);
+  const nativeSessionGlassReady = signal(false);
+  effect(() => { if (readOnlyPrompt()) nativeSessionGlassReady.set(false); });
   const composerDragTop = signal<number | null>(null);
   const composerAccessoriesHeight = signal(0);
   const resizedComposer = computed(() => fullscreenComposer() || composerDragTop() !== null);
@@ -2143,10 +2145,14 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         </If>
         <View accessibilityElementsHidden={chromeState().dock >= 1} style={{ opacity: 1 - chromeState().dock, pointerEvents: chromeState().dock >= 1 ? 'none' : 'auto' }}><NativeChatQueue chat={chat} onFlightSource={session ? bindQueueFlightSource : undefined} onSteer={session ? steerWithFlight : undefined} trailingVisible={props.target.kind === 'session' && goalEnabled() && !!chat.goal.state().goal} trailing={<NativeGoalRow owner={chat.goal} enabled={goalEnabled()} active={chat.active()} open={goalPanel()} notification={chatToast()} onOpenChange={open => { if (open) statusPopovers.close(); goalPanel.set(open); }} />} /></View>
         </View>
+        <View class={resizedComposer() ? 'flex-1 min-h-0' : undefined}>
+        <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
+          <NativeSessionGlass class="absolute inset-0" onReady={() => nativeSessionGlassReady.set(true)} />
+        </If>
         <View
           testID="composer-glass"
           ref={view => composerAnchor.set(view)}
-           style={{ ...(platform.os === 'android' ? androidChatComposerSurface : nativeComposerSurface), ...glassEdge(), ...nativeDensity().chat.composerSurface }}
+           style={{ ...(platform.os === 'android' ? androidChatComposerSurface : nativeSessionGlassReady() ? {} : nativeComposerSurface), ...glassEdge(), ...nativeDensity().chat.composerSurface }}
           class={resizedComposer() ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'}
         >
           <If when={canExpandComposer()}><NativeComposerResizeHandle active={current() && chat.active() && lifecycle() === 'active'} fullscreen={fullscreenComposer()}
@@ -2185,18 +2191,22 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             }}
             placeholder={t(inputMode() === 'shell' ? 'chat.chatInput.placeholder.shell' : voicePlaceholder())}
           /><If when={voiceTouchVisible()}><NativeHoldToTalkTouch owner={holdToTalk} testID="composer-voice-hold" /></If></View>
-          <View ref={view => composerActionsAnchor.set(view)} class="min-h-10 flex-row items-center" style={{ ...nativeDensity().chat.actions, paddingHorizontal: nativeDensity().chat.composerActionInset }}>
-            <If when={!remote}>
-              <NativeComposerAttachmentMenu testID="composer-attach" disabled={!statusCurrent() || attaching() || inputMode() === 'shell' || chromeState().swap.progress >= .5} onSelect={chooseAttachment} />
-            </If>
-            <If when={voiceEnabled()}><Button
-              class="size-8 rounded-full items-center justify-center active:bg-accent"
-              hitSlop={6}
-              accessibilityLabel={t(recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')}
-              onPress={pressDictation}
-            >
-              <NativeVoiceActivityIcon kind="mic" active={recording()} size={18} />
-            </Button></If>
+          <View ref={view => composerActionsAnchor.set(view)} class="min-h-10 flex-row items-center" style={{ ...nativeDensity().chat.actions, marginHorizontal: nativeDensity().chat.composerActionMargin }}>
+            {/* WebView uses 24pt slots plus an 8pt gap. Adjacent 32pt targets keep the same icon centers. */}
+            <View class="flex-row items-center">
+              <If when={!remote}>
+                <NativeComposerAttachmentMenu testID="composer-attach" iconSize={18} disabled={!statusCurrent() || attaching() || inputMode() === 'shell' || chromeState().swap.progress >= .5} onSelect={chooseAttachment} />
+              </If>
+              <If when={voiceEnabled()}><Button
+                testID="composer-dictation"
+                class="size-8 rounded-full items-center justify-center active:bg-accent"
+                hitSlop={{ top: 6, bottom: 6, right: 6 }}
+                accessibilityLabel={t(recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')}
+                onPress={pressDictation}
+              >
+                <NativeVoiceActivityIcon kind="mic" active={recording()} size={18} />
+              </Button></If>
+            </View>
             <If when={inputMode() === 'shell'}><Button testID="composer-normal-mode" class={quiet} accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => inputMode.set('normal')}><Text class="text-foreground text-xs">! ×</Text></Button></If>
             <View class="flex-1" />
             <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
@@ -2212,6 +2222,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
               }, text(authority.agent) || undefined);
             }} /></If>
             <NativeComposerSend
+              filledWhenDisabled
               canAbort={chat.busy()}
               hasContent={hasComposerContent()}
               onStop={stopReply}
@@ -2220,6 +2231,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
               onPress={sendDraft}
             />
           </View>
+        </View>
         </View>
         <If when={!!referenceKeyboard.commandTrigger() && !!suggestionsAnchor()}>
           <Overlay testID="composer-command-panel" anchor={suggestionsAnchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={dismissReferences} onCancel={dismissReferences}>

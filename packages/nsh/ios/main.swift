@@ -266,6 +266,7 @@ import NativeShell
             NativeInputMetadataOwner.install(on: surface)
             NativeComposerSpellcheck.install(on: surface)
             NativeAssistantComposerGlass.install(on: surface)
+            NativeSessionComposerGlass.install(on: surface)
             NativeComposerInlineChips.install(on: surface)
             #if YURI_NSH_DEV
             // Hot-reload build only (scripts/dev-ios.mjs): JS and assets come from `nsh dev --server-only`.

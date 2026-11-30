@@ -58,11 +58,12 @@ test('the production composer keeps Changes/Tasks above the shared queue/Goal sh
     ts.forEachChild(node, visit);
   };
   visit(source);
-  expect(elements.map(node => node.tagName.getText(source))).toEqual(['NativeComposerChanges', 'NativeComposerTasks', 'NativeChatQueue']);
-  expect(elements[0].pos).toBeLessThan(elements[1].pos);
-  expect(elements[1].pos).toBeLessThan(elements[2].pos);
-  expect(elements[2].pos).toBeLessThan(editor);
-  const trailing = elements[2].attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'trailing');
+  const sessionElements = elements.filter(node => node.tagName.getText(source) !== 'NativeChatQueue' || node.attributes.properties.some(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'trailing'));
+  expect(sessionElements.map(node => node.tagName.getText(source))).toEqual(['NativeComposerChanges', 'NativeComposerTasks', 'NativeChatQueue']);
+  expect(sessionElements[0].pos).toBeLessThan(sessionElements[1].pos);
+  expect(sessionElements[1].pos).toBeLessThan(sessionElements[2].pos);
+  expect(sessionElements[2].pos).toBeLessThan(editor);
+  const trailing = sessionElements[2].attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'trailing');
   expect(trailing?.getText(source)).toContain('<NativeGoalRow');
 });
 

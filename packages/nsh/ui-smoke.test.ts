@@ -227,31 +227,30 @@ test('chat attachment popover adopts photos and files without losing the draft',
 }, 60_000);
 
 test("native engine opens a real TSX chat and sends through the native boundary", () => {
-  const steps = [
+  runWithHost('tests/composer-spacing-host.js', [
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
     'await app.waitFor("text:Hello from the native engine");',
     'await app.waitFor("text:Native test model");',
+    'await app.waitFor("id:composer-dictation");',
     'const card = app.layout("id:composer-glass"), attach = app.layout("id:composer-attach"), send = app.layout("id:send");',
+    'const mic = app.layout("id:composer-dictation");',
     'const agent = app.layout("id:chat-agent-selection"), model = app.layout("id:chat-selection");',
-    'expect(Math.round(attach.x - card.x)).toBe(16);',
-    'expect(Math.round(card.x + card.width - send.x - send.width)).toBe(16);',
+    'expect(Math.round(mic.x + mic.width / 2 - attach.x - attach.width / 2)).toBe(32);',
+    'expect(Math.round(attach.x - card.x)).toBe(10);',
+    'expect(Math.round(card.x + card.width - send.x - send.width)).toBe(10);',
     'expect(Math.round(model.x - agent.x - agent.width)).toBe(6);',
     'expect(Math.round(send.x - model.x - model.width)).toBe(6);',
+    'expect(app.enabled("id:send")).toBe(false);',
+    'expect(app.shows("id:send-disc")).toBe(true);',
+    'expect(app.shows("id:send-arrow")).toBe(true);',
     'expect(app.texts()).not.toContain("Yuri");',
     'await app.type("id:composer", "Hello native Yuri with fifty characters of input now");',
     'await app.press("id:send");',
     'await app.waitFor("text:Message accepted by native transport");',
     'expect(app.value("id:composer")).toBe("");',
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected request|Invalid active membership/);',
-  ].join("\n");
-  const result = spawnSync(
-    cli,
-    ["test", "App.tsx", "--web-host", "tests/host.js"],
-    { cwd: directory, input: steps, encoding: "utf8", timeout: 45_000 },
-  );
-  expect(result.error, result.stdout + result.stderr).toBeUndefined();
-  expect(result.status, result.stdout + result.stderr).toBe(0);
+  ]);
 }, 60_000);
 
 test('session composer snaps below the header and preserves the draft across drags', () => {
