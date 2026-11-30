@@ -1,8 +1,9 @@
-import { cleanup, computed, effect, lifecycle, signal, untracked, colorScheme, locale, safeArea, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { cleanup, computed, effect, lifecycle, signal, token, untracked, colorScheme, locale, safeArea, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef, type ScrollRef } from 'nsh';
+import { Button, Editor, Input } from 'nsh/base';
+import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
 import { NativeMessageText } from './message-text';
-import { NativeSpeechAction, type NativeSpeech } from './speech';
+import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction, NativeSpeechFollowButton, type NativeSpeech } from './speech';
 import { NativeAttachmentCard } from './attachment-card';
 import { bindRequest, native } from './runtime';
 import { app, epoch } from './state';
@@ -27,19 +28,56 @@ import type { ResourceRetirementOwner } from './resource-retirement';
 import { id, type ContactAttachment } from './model';
 import { resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, resourceName, resourceParent, resourcePath, resourceSearchEntries, resourceWatchable, resourceWithin, type ResourceContent, type ResourceEntry } from './resources-model';
 
-const action = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
-export type ResourcesBrowserProps = { directory: string; path?: string; sessionId?: string; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void; sheetClose?: () => void; speech?: NativeSpeech };
+const browserIconAction = 'size-10 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
+const browserTitleStyle = () => ({ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1, textOverflow: 'ellipsis' as const });
+const browserIconColor = () => token('muted-foreground');
+export type ResourcesBrowserProps = { directory: string; workspaceDirectories?: readonly string[]; path?: string; sessionId?: string; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void; sheetClose?: () => void; speech?: NativeSpeech };
 
-function createResourceNavigation(props: ResourcesBrowserProps) {
-  const root = resourcePath(props.directory);
-  return { root, directory: signal(root), search: signal(''), preview: signal(props.path && props.path !== root ? resourcePath(props.path) : '') };
+function createResourceNavigation(root: string, initialPath?: string) {
+  const path = initialPath ? resourcePath(initialPath) : '';
+  return { root, directory: signal(root), search: signal(''), preview: signal(path && path !== root && resourceWithin(path, root) ? path : '') };
+}
+
+function workspaceResourceRoots(root: string, members: readonly string[] | undefined): string[] {
+  if (!members || members.length < 2) return [];
+  try {
+    const roots = [...new Set(members.map(resourcePath))];
+    return roots.length > 1 && roots.includes(root) ? roots : [];
+  } catch { return []; }
 }
 
 export function ResourcesBrowser(props: ResourcesBrowserProps) {
-  const navigation = createResourceNavigation(props);
-  return <ResourceScopeBoundary {...props} unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}>
-    {(scope, attach) => <ResourcesBrowserOwner {...props} retirementOwner={attach} navigation={navigation} expectedHost={scope} />}
+  const root = resourcePath(props.directory);
+  const expectedHost = props.expectedHost === undefined ? undefined : runtimeScopeFrom(props.expectedHost);
+  const roots = expectedHost ? workspaceResourceRoots(root, props.workspaceDirectories) : [];
+  const navigation = createResourceNavigation(root, props.path);
+  return <ResourceScopeBoundary expectedHost={expectedHost} retirementOwner={props.retirementOwner} unavailable={props.sheetClose ? () => <UnavailableResourceSheet close={props.sheetClose!} /> : undefined}>
+    {(scope, attach) => roots.length
+      ? <WorkspaceResourcesBrowser {...props} expectedHost={scope} retirementOwner={attach} initial={navigation} roots={roots} />
+      : <ResourcesBrowserOwner {...props} retirementOwner={attach} navigation={navigation} expectedHost={scope} />}
   </ResourceScopeBoundary>;
+}
+
+type ResourceNavigation = ReturnType<typeof createResourceNavigation>;
+
+function WorkspaceResourcesBrowser(props: ResourcesBrowserProps & { initial: ResourceNavigation; roots: readonly string[] }) {
+  const selected = signal(props.initial.root);
+  const navigations = new Map(props.roots.map(root => [root, root === props.initial.root ? props.initial : createResourceNavigation(root)]));
+  const labels = props.roots.map(root => ({ root, name: resourceName(root) }));
+  const repeated = new Set(labels.filter(({ name }, index) => labels.findIndex(entry => entry.name === name) !== index).map(entry => entry.name));
+  const choices = labels.map(({ root, name }) => ({ root, name: repeated.has(name) ? root : name }));
+  let child: ResourceRetirementOwner | undefined, retiring = false;
+  props.retirementOwner?.({ retire: async () => { retiring = true; await child?.retire(); } });
+  return <Each of={[selected()]}>{root => {
+    const currentRoot = root();
+    const current = () => !retiring && selected() === currentRoot && props.active !== false;
+    const navigation = navigations.get(currentRoot)!;
+    return <ResourcesBrowserOwner {...props} active={current()} navigation={navigation}
+      sessionId={currentRoot === props.initial.root ? props.sessionId : undefined} retirementOwner={owner => { child = owner; }}
+      rootChoices={choices} selectRoot={next => {
+        if (current() && next !== currentRoot && navigations.has(next) && !navigation.preview()) selected.set(next);
+      }} />;
+  }}</Each>;
 }
 
 function UnavailableResourceSheet(props: { close: () => void }) {
@@ -89,21 +127,33 @@ function ResourceScopeBoundary(props: { expectedHost?: RuntimeScope | null; reti
     const body = props.children(scope(), value => { child = value; });
     return <View class="flex-1">
     {body}
-    <If when={!!error()}><Text class="text-destructive">{t('mobile.files.error.readUnavailable')}</Text><Button testID="resource-scope-retire-retry" onPress={() => { failed = false; error.set(''); replace(); }}><Text>{t('contextPanel.preview.actions.retry')}</Text></Button></If>
+    <If when={!!error()}><Text class="text-destructive">{t('mobile.files.error.readUnavailable')}</Text><Button testID="resource-scope-retire-retry" class={browserIconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => { failed = false; error.set(''); replace(); }}><Icon name="refresh" size={18} /></Button></If>
   </View>;
   }}</Each>;
   if (props.unavailable) return <View class="flex-1"><If when={!shown()}>{() => props.unavailable?.()}</If>{content()}</View>;
   return content();
 }
 
-function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: ReturnType<typeof createResourceNavigation> }) {
+function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: ResourceNavigation; rootChoices?: readonly { root: string; name: string }[]; selectRoot?: (root: string) => void }) {
   const expectedHost = runtimeScopeFrom(props.expectedHost === undefined ? app.runtimeScope() : props.expectedHost);
   const request = bindRequest(expectedHost), generation = epoch();
   let retiring = false, previewOwner: ResourceRetirementOwner | undefined;
   const active = () => !retiring && !!expectedHost && generation === epoch() && sameRuntimeScope(expectedHost, app.runtimeScope()) && props.active !== false && lifecycle() === 'active';
   const { root, directory, search, preview } = props.navigation;
-  const entries = signal<ResourceEntry[]>([]), busy = signal(false), error = signal('');
+  const entries = signal<ResourceEntry[]>([]), busy = signal(true), error = signal('');
   const fence = resourceFence(epoch);
+  const searching = () => !!search().trim();
+  const parent = () => searching() ? null : resourceParent(directory(), root);
+  function resetListing() {
+    fence.cancel();
+    entries.set([]);
+    error.set('');
+    busy.set(true);
+  }
+  function openDirectory(path: string) {
+    if (path === directory()) return;
+    resetListing(); search.set(''); directory.set(path);
+  }
   props.retirementOwner?.({ retire: async () => { retiring = true; fence.cancel(); await previewOwner?.retire(); } });
   cleanup(() => { retiring = true; fence.cancel(); });
   async function load() {
@@ -115,8 +165,8 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Retu
       const result = term ? await request(resourceFindRoute(at, term)) : await request(`/api/fs/list?path=${encodeURIComponent(at)}`);
       const next = term ? resourceSearchEntries(result, at, root) : resourceEntries(result, root);
       if (valid() && active()) entries.set(next);
-    } catch (cause) { if (valid()) error.set(String(cause)); }
-    finally { if (valid()) busy.set(false); }
+    } catch (cause) { if (valid() && active()) error.set(String(cause)); }
+    finally { if (valid() && active()) busy.set(false); }
   }
   effect(() => {
     if (retiring) return;
@@ -126,35 +176,72 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Retu
     cleanup(() => { clearTimeout(timer); fence.cancel(); });
   });
   function open(entry: ResourceEntry) {
-    if (!active()) return;
-    if (entry.isDirectory) { entries.set([]); search.set(''); directory.set(entry.path); }
+    if (!active() || !resourceWithin(entry.path, root)) return;
+    if (entry.isDirectory) openDirectory(entry.path);
     else { props.onOpen?.(entry.path); preview.set(entry.path); }
   }
   async function follow(path: string) {
-    if (!active() || path === preview()) return;
+    if (!active() || path === preview() || !resourceWithin(resourcePath(path), root)) return;
     const from = preview();
-    if (props.sheetClose) await previewOwner?.retire();
+    if (props.sheetClose || props.rootChoices) await previewOwner?.retire();
     if (active() && preview() === from) { props.onOpen?.(path); preview.set(path); }
   }
-  return <View class={props.sheetClose ? 'flex-1 bg-background' : 'flex-1 bg-background gap-3 p-4'}>
+  return <View class="flex-1 bg-background">
     <Each of={preview() ? [preview()] : []}>{path => <ResourcePreviewOwner kind="file" directory={root} path={path()} sessionId={props.sessionId} expectedHost={expectedHost} active={props.active}
       sheetClose={props.sheetClose} speech={props.speech} retirementOwner={value => { previewOwner = value; }} onClose={() => preview.set('')}
       onOpen={path => { void follow(path).catch(cause => error.set(String(cause))); }} />}</Each>
-    <If when={!preview()}><View class={props.sheetClose ? 'flex-1 gap-3 p-4' : 'flex-1 gap-3'}>
-      <View class="flex-row gap-2 items-center">
-        {props.sheetClose ? <>
-          <Text class="flex-1 text-sm font-semibold text-foreground">{t('mobile.menu.files')}</Text>
-          <Button testID="session-resource-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.sheetClose}><Icon name="close" size={20} /></Button>
-        </> : props.onClose ? <Button class={action} onPress={props.onClose}><Text class="text-foreground">{t('gitView.common.close')}</Text></Button> : null}
-        {resourceParent(directory(), root) ? <Button class={action} onPress={() => { entries.set([]); search.set(''); directory.set(resourceParent(directory(), root)!); }}><Text class="text-foreground">{t('mobile.files.parentDirectory')}</Text></Button> : null}
-        <Button class={action} disabled={busy()} onPress={() => void load()}><Text class="text-foreground">{t('mobile.files.refreshAria')}</Text></Button>
+    <If when={!preview()}><View class="flex-1">
+      <View class="h-14 flex-row items-center gap-2 px-3">
+        {props.sheetClose || props.onClose ? <Button testID="session-resource-close" class={`${browserIconAction} -ml-1`} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.sheetClose ?? props.onClose}><Icon name="close" color={browserIconColor()} /></Button> : null}
+        <If when={!!parent()}><Button testID="resource-parent" class={browserIconAction}
+          accessibilityLabel={t('mobile.files.backToParentAria', { name: resourceName(parent() ?? root) })}
+          onPress={() => { const path = parent(); if (path && active()) openDirectory(path); }}><Icon name="arrow-left" color={browserIconColor()} /></Button></If>
+        <Text class="flex-1 min-w-0 px-1 text-foreground" style={browserTitleStyle()}>{directory() === root ? t('mobile.files.rootDirectory') : resourceName(directory())}</Text>
+        <Button testID="resource-refresh" class={browserIconAction} disabled={busy()} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => void load()}>
+          <View class={busy() ? 'animate-spin' : undefined}><Icon name="refresh" color={browserIconColor()} /></View>
+        </Button>
       </View>
-      <Text class="text-sm text-muted-foreground">{directory()}</Text>
-      <Input testID="resource-search" class="text-foreground min-h-11 px-3 rounded-xl bg-secondary" value={search()} placeholder={t('mobile.files.search.placeholder')} onChange={event => { fence.cancel(); entries.set([]); search.set(event.value); }} />
-      {busy() ? <Text class="text-muted-foreground">{t('common.loading')}</Text> : null}
-      {error() ? <Text class="text-destructive">{error()}</Text> : null}
-      {!busy() && !entries().length && !error() ? <Text class="text-muted-foreground">{t(search().trim() ? 'mobile.files.search.empty' : 'mobile.files.empty.directory')}</Text> : null}
-      <List class="flex-1" each={entries()} keyExtractor={entry => entry.path}>{entry => <Button class="min-h-14 px-3 py-3 flex-row items-center gap-2 bg-card active:bg-accent" onPress={() => open(entry())}><NativeFileTypeIcon path={entry().path} isDirectory={entry().isDirectory} /><View class="flex-1 min-w-0 gap-1"><Text class="text-foreground">{entry().name}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{entry().path}{entry().size === undefined ? '' : ` · ${entry().size} B`}</Text></View></Button>}</List>
+      {props.rootChoices ? <View class="border-b border-border/30" style={{ height: 52 }}>
+        <Scroll horizontal contentClass="px-3 py-1 flex-row gap-2 items-center" keyboardShouldPersistTaps="handled">
+          <Each of={props.rootChoices}>{choice => <Button testID={`resource-root-${choice().root}`} accessibilityLabel={choice().root} selected={choice().root === root}
+            class="min-h-11 max-w-full rounded-lg px-3 justify-center active:bg-accent selected:bg-secondary"
+            onPress={() => { if (active() && !preview()) props.selectRoot?.(choice().root); }}>
+            <Text class={choice().root === root ? 'text-sm font-semibold text-foreground' : 'text-sm text-muted-foreground'} style={browserTitleStyle()}>{choice().name}</Text>
+          </Button>}</Each>
+        </Scroll>
+      </View> : null}
+      <View class="relative mx-4 pb-2 pt-1">
+        <Input testID="resource-search" class="h-11 min-w-0 rounded-lg bg-card pl-9 pr-3 text-foreground"
+          style={{ ...nativeChatTextStyle('composer'), placeholderColor: browserIconColor() }} value={search()}
+          placeholder={t('mobile.files.search.placeholder')} accessibilityLabel={t('mobile.files.search.placeholder')}
+          autoCapitalize="none" autoCorrect={false} returnKeyType="search"
+          onChange={event => { if (event.value !== search()) { resetListing(); search.set(event.value); } }} />
+        <View class="absolute left-3 top-[18px]" style={{ pointerEvents: 'none' }}><Icon name="search" size={16} color={browserIconColor()} /></View>
+      </View>
+      <If when={entries().length > 0}><List testID="resource-list" class="flex-1" contentClass="px-4 pb-3"
+        keyboardShouldPersistTaps="handled" each={entries()} keyExtractor={entry => entry.path}>{(entry, index) => {
+          const first = () => index() === 0;
+          const last = () => index() === entries().length - 1;
+          const meta = computed(() => {
+            const file = entry();
+            if (file.isDirectory) return '';
+            return searching() ? file.path.slice(root === '/' ? 1 : root.length + 1) : formatFileSize(file.size);
+          });
+          return <Button class={`min-h-14 flex-row items-center gap-3 px-3 py-2.5 bg-card active:bg-accent border-x border-b ${first() || last() ? 'border-border/40' : 'border-border/30'} ${first() ? 'border-t rounded-t-2xl' : ''} ${last() ? 'rounded-b-2xl' : ''}`} onPress={() => open(entry())}>
+            <If when={entry().isDirectory} else={<NativeFileTypeIcon path={entry().path} size={20} />}><Icon name="folder-3-fill" color={browserIconColor()} /></If>
+            <Text class="flex-1 min-w-0 text-foreground" style={browserTitleStyle()}>{entry().name}</Text>
+            <If when={!!meta()}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('micro'), maxWidth: '50%', numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{meta()}</Text></If>
+            <If when={entry().isDirectory}><Icon name="arrow-right-s" size={16} color={browserIconColor()} /></If>
+          </Button>;
+        }}</List></If>
+      <If when={!!error() || entries().length === 0}>
+        <If when={!!error() || busy() || searching()} else={<View class="mx-4 rounded-2xl border border-border/40 bg-card px-4 py-8"><Text class="text-center text-muted-foreground" style={nativeChatTextStyle('markdown')}>{t('mobile.files.empty.directory')}</Text></View>}>
+          <View class={entries().length ? 'items-center px-6 pb-3' : 'flex-1 items-center justify-center gap-2 px-6'}>
+            <If when={entries().length === 0}><View class={busy() ? 'animate-spin' : undefined}><Icon name={busy() ? 'loader-4' : 'folder-open-fill'} size={busy() ? 20 : 24} color={browserIconColor()} /></View></If>
+            <Text class={error() ? 'text-center text-destructive' : 'text-center font-semibold text-foreground'} style={nativeChatTextStyle('uiLabel')}>{error() || t(busy() ? 'common.loading' : 'mobile.files.search.empty')}</Text>
+          </View>
+        </If>
+      </If>
     </View></If>
   </View>;
 }
@@ -170,7 +257,7 @@ export function ResourcePreview(props: ResourcePreviewProps) {
 export type ContactAttachmentPreviewProps = { file: ContactAttachment; expectedHost: RuntimeScope; active: boolean; onClose?: () => void; retirementOwner?: (owner: ResourceRetirementOwner) => void };
 
 export function ContactAttachmentPreview(props: ContactAttachmentPreviewProps) {
-  return <ResourceScopeBoundary expectedHost={runtimeScopeFrom(props.expectedHost)} retirementOwner={props.retirementOwner} unavailable={() => <View class="flex-1 gap-3"><Text class="text-sm text-muted-foreground">{t('mobile.files.error.previewExpired')}</Text><If when={!!props.onClose}><Button onPress={() => props.onClose?.()}><Text>{t('gitView.common.close')}</Text></Button></If></View>}>{(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="contact" expectedHost={scope} />}</ResourceScopeBoundary>;
+  return <ResourceScopeBoundary expectedHost={runtimeScopeFrom(props.expectedHost)} retirementOwner={props.retirementOwner} unavailable={() => <View class="flex-1 gap-3"><Text class="text-sm text-muted-foreground">{t('mobile.files.error.previewExpired')}</Text><If when={!!props.onClose}><Button class={browserIconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onClose?.()}><Icon name="close" /></Button></If></View>}>{(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="contact" expectedHost={scope} />}</ResourceScopeBoundary>;
 }
 
 type ResourcePreviewOwnerProps = (ResourcePreviewProps & { kind: 'file' })
@@ -184,11 +271,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const webPreview = fs() ? bindResourceWebPreview(expectedHost, native, id) : undefined;
   const name = () => props.kind === 'contact' ? props.file.name : resourceName(props.path);
   const sheetClose = fs()?.sheetClose;
-  const speech = fs()?.speech;
   const sourceKey = () => props.kind === 'contact' ? JSON.stringify(['contact', props.file]) : JSON.stringify(['file', resourcePath(props.path), props.sessionId, props.targetLine, props.guiPreview]);
   const targetLine = () => fs()?.targetLine;
   const generation = epoch();
   const content = signal<ResourceContent | null>(null), busy = signal(false), error = signal(''), source = signal(false);
+  let contentSource = sourceKey();
   let cleanupLease = content()?.lease;
   const viewerOwner = id(), guiResolution = signal<ResourceHtmlGui>('preparing'), presenterReady = signal('');
   let imageViewer: { close: () => Promise<void> } | undefined;
@@ -208,6 +295,22 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   let disposed = false, readAuthority = true, retirement: Promise<void> | undefined, retired = false;
   const mediaActive = signal(true);
   const active = () => !disposed && readAuthority && mediaActive() && generation === epoch() && sameRuntimeScope(expectedHost, app.runtimeScope()) && (props.kind === 'contact' ? props.active === true : props.active !== false) && lifecycle() === 'active';
+  const markdown = () => /\.(md|mdx|markdown)$/i.test(name()) || props.kind === 'contact' && props.file.mime.split(';')[0].trim().toLowerCase() === 'text/markdown';
+  const rich = () => markdown() && !source() && targetLine() === undefined;
+  const markdownBody = computed(() => markdown() && content()?.kind === 'text' ? stripLeadingFrontmatter(content()?.text ?? '') : '');
+  const canReadAloud = () => active() && contentSource === sourceKey() && rich() && !!markdownBody().trim();
+  const speech = fs()?.speech ?? (markdown() && targetLine() === undefined ? createNativeSpeech({ current: canReadAloud }) : undefined);
+  const speechScroll = signal<ScrollRef | null>(null);
+  const speechFollow = speech && createNativeSpeechFollow({ speech, viewport: speechScroll, current: canReadAloud, owns: owner => owner === viewerOwner });
+  let previousMarkdown = '';
+  effect(() => {
+    if (!speech) return;
+    const currentText = canReadAloud() ? markdownBody() : '';
+    if (previousMarkdown && currentText !== previousMarkdown) untracked(() => {
+      if (speech.target() === viewerOwner) void speech.stop('lifecycle').catch(() => {});
+    });
+    previousMarkdown = currentText;
+  });
   const connection = app.connection();
   const appearanceScope = connection ? Object.freeze({ hostID: connection.id, generation, url: connection.url }) : null;
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
@@ -223,7 +326,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       locale: language() === 'system' ? locale() : language(), t, call: native, identify: id, isCurrent: active });
   } }) : undefined;
   const guiIntent = () => { const file = fs(); if (!file) throw new Error('resource_path_required'); return { directory: file.directory, path: file.path, ...(file.sessionId === undefined ? {} : { sessionId: file.sessionId }) }; };
-  let readID: string | undefined, loadedScope = '', contentSource = sourceKey(), guiCycle = 0;
+  let readID: string | undefined, loadedScope = '', guiCycle = 0;
   function cancelRead() {
     const requestId = readID; readID = undefined;
     if (requestId) void native('resources.cancel', { requestId }).catch(() => {});
@@ -307,9 +410,6 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     catch (cause) { if (valid()) error.set(String(cause)); }
     finally { void htmlController?.setPresentationPending(false); if (valid()) busy.set(false); }
   }
-  const markdown = () => /\.(md|mdx|markdown)$/i.test(name()) || props.kind === 'contact' && props.file.mime.split(';')[0].trim().toLowerCase() === 'text/markdown';
-  const rich = () => markdown() && !source() && targetLine() === undefined;
-  const markdownBody = computed(() => markdown() && content()?.kind === 'text' ? stripLeadingFrontmatter(content()?.text ?? '') : '');
   async function previewHTML(href?: string) {
     const file = fs();
     if (!file || !webPreview || !active() || busy()) return;
@@ -336,44 +436,56 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   }
   const copyPath = () => { const file = fs(); if (file && active()) void Clipboard.writeText(file.path).catch(cause => error.set(String(cause))); };
   const copyContent = () => { if (active() && contentSource === sourceKey()) void Clipboard.writeText(content()?.text || '').catch(cause => error.set(String(cause))); };
-  const iconAction = 'min-h-11 min-w-11 items-center justify-center rounded-lg active:bg-accent';
-  const sheetHeader = (controls: JSX.Element) => <View class="min-h-14 px-3 flex-row items-center border-b border-border/30">
-    {props.onClose ? <Button testID="session-resource-back" class={iconAction} accessibilityLabel={t('header.actions.backAria')} onPress={() => { void back(); }}><Icon name="arrow-left" size={20} /></Button> : null}
-    <NativeFileTypeIcon path={name()} /><Text class="flex-1 min-w-0 text-sm font-semibold text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
+  const iconAction = 'size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-40';
+  const readAloud = () => <If when={!!speech && canReadAloud()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} file current={canReadAloud} /> : null}</If>;
+  const previewHeader = (controls: JSX.Element) => <View class="min-h-14 px-3 flex-row items-center border-b border-border/50">
+    {props.onClose ? <Button testID="session-resource-back" class={iconAction} accessibilityLabel={t(fs() ? 'header.actions.backAria' : 'mobile.surface.closeAria')} onPress={() => { void back(); }}><Icon name={fs() ? 'arrow-left' : 'close'} size={20} color={browserIconColor()} /></Button> : null}
+    <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
     {controls}
-    <Button testID="session-resource-close" class={iconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={sheetClose}><Icon name="close" size={20} /></Button>
+    {sheetClose ? <Button testID="session-resource-close" class={iconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={sheetClose}><Icon name="close" size={20} color={browserIconColor()} /></Button> : null}
   </View>;
+  const canSystemPreview = () => { const value = content(); return !!value && resourceCanPreview(value); };
+  const mediaPreview = () => { const kind = content()?.kind; return kind === 'pdf' || kind === 'video' || kind === 'audio'; };
+  const showGuiAction = () => guiState().matched || (sheetClose ? guiState().failed && !markdown() && !html() : guiState().preparing || guiState().failed);
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
     <Button testID="resource-html-save" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
     <Button testID="resource-html-share" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => { void perform('share', owner); }}><Icon name="share-2" size={18} /></Button>
-   </View> : sheetClose ? <View testID="resource-inline-actions" class="flex-row items-center">
-      <If when={!!speech && rich() && !!markdownBody()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} /> : null}</If>
-      <If when={guiState().matched || guiState().failed && !markdown() && !html()}><Button testID="resource-gui-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('filesView.editor.switchToPreviewMode')} onPress={() => { void chooseGUI(); }}><Icon name="eye" size={18} /></Button></If>
-      <If when={content()?.kind === 'text' && !html()} else={<Button class={iconAction} accessibilityLabel={t('mobile.files.copyPathAria')} onPress={copyPath}><Icon name="clipboard" size={18} /></Button>}>
+   </View> : <View testID="resource-inline-actions" class="flex-row shrink-0 items-center">
+      {readAloud()}
+      <If when={!sheetClose}><Button testID="resource-preview-refresh" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button></If>
+      <If when={showGuiAction()}><Button testID="resource-gui-preview" class={iconAction} disabled={busy()} accessibilityLabel={t(guiState().preparing ? 'filesView.editor.switchToEditMode' : 'filesView.editor.switchToPreviewMode')} onPress={() => { void chooseGUI(); }}><Icon name={guiState().preparing ? 'file-code' : 'eye'} size={18} /></Button></If>
+      <If when={!sheetClose && content()?.kind === 'text' && targetLine() === undefined && markdown()}><Button class={iconAction} accessibilityLabel={t(source() ? 'mobile.files.html.viewPreviewAria' : 'mobile.files.html.viewSourceAria')} onPress={() => source.set(!source())}><Icon name={source() ? 'eye' : 'file-code'} size={18} /></Button></If>
+      <If when={canSystemPreview() && content()?.kind === 'svg'}><Button testID="resource-svg-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.fullscreenAria')} onPress={() => void perform('preview')}><Icon name="fullscreen" size={18} /></Button></If>
+      <If when={canSystemPreview() && mediaPreview()}><Button testID="resource-media-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.viewPreviewAria')} onPress={() => void perform('preview')}><Icon name="eye" size={18} /></Button></If>
+      <If when={content()?.kind === 'text' && !html()}>
         <Button class={iconAction} accessibilityLabel={t('mobile.files.copyContentAria')} onPress={copyContent}><Icon name="file-copy" size={18} /></Button>
       </If>
-      <If when={!!content() && content()?.kind !== 'text'}>
+      <If when={!!fs() && (content()?.kind !== 'text' || html())}>
+        <Button class={iconAction} accessibilityLabel={t('mobile.files.copyPathAria')} onPress={copyPath}><Icon name="clipboard" size={18} /></Button>
+      </If>
+      <If when={!!content() && (!sheetClose || content()?.kind !== 'text')}>
         <Button class={iconAction} disabled={busy()} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => void perform('save')}><Icon name="download" size={18} /></Button>
         <Button class={iconAction} disabled={busy()} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => void perform('share')}><Icon name="share-2" size={18} /></Button>
       </If>
-    </View> : <View testID="resource-inline-actions" class="w-full min-w-0 flex-row flex-wrap gap-2">
-      {props.onClose ? <Button class={action} disabled={busy()} onPress={() => { void back(); }}><Text class="text-foreground">{t('gitView.common.close')}</Text></Button> : null}
-      <Button class={action} disabled={busy()} onPress={() => void load()}><Text class="text-foreground">{t('mobile.files.refreshAria')}</Text></Button>
-      {fs() ? <Button class={action} onPress={copyPath}><Text class="text-foreground">{t('mobile.files.copyPathAria')}</Text></Button> : null}
-      {gui && (guiState().preparing || guiState().matched || guiState().failed) ? <Button testID="resource-gui-preview" class={action} disabled={busy()} onPress={() => { void chooseGUI(); }}><Text class="text-foreground">{t(guiState().preparing ? 'filesView.editor.switchToEditMode' : 'filesView.editor.switchToPreviewMode')}</Text></Button> : null}
-      {content()?.kind === 'text' ? <>
-        {targetLine() === undefined && markdown() ? <Button class={action} onPress={() => source.set(!source())}><Text class="text-foreground">{t(source() ? 'mobile.files.html.viewPreviewAria' : 'mobile.files.html.viewSourceAria')}</Text></Button> : null}
-        <Button class={action} onPress={copyContent}><Text class="text-foreground">{t('mobile.files.copyContent')}</Text></Button>
-      </> : null}
-      <Button class={action} disabled={busy() || !content()} onPress={() => void perform('save')}><Text class="text-foreground">{t('sessions.scheduledTasks.editor.actions.save')}</Text></Button>
-      <Button class={action} disabled={busy() || !content()} onPress={() => void perform('share')}><Text class="text-foreground">{t('sessions.sidebar.session.menu.share')}</Text></Button>
     </View>;
   const status = () => <View>
     <If when={busy() && readID !== undefined}><Text testID="resource-read-loading" class="text-muted-foreground">{t('common.loading')}</Text></If>
     {error() ? sheetClose ? <Button class={iconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button> : <Text class="text-destructive">{error()}</Text> : null}
     {guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
   </View>;
-  const renderSource = () => content()?.kind === 'text' ? <If when={targetLine() !== undefined} else={<Scroll class="flex-1" contentClass={sheetClose ? 'p-4' : undefined}><NativeMessageText selectable links="report" current={active} styles={nativeCodeTextViewStyles()} markdown={rich() ? markdownBody() : undefined} document={rich() ? undefined : { blocks: [{ type: 'codeBlock', code: content()?.text || '', language: name().split('.').pop() }] }} renderImage={image => {
+  const codeStyle = computed(() => nativeChatTextStyle('code'));
+  const renderSource = () => content()?.kind === 'text' ? <If when={targetLine() !== undefined} else={
+    <If when={rich()} else={<Editor testID="resource-source-editor" class="flex-1 bg-background"
+      value={content()?.text ?? ''} language={name()} readOnly lineNumbers softWrap
+      folding={false} activeLine={false} indentGuides={false} completion={false} scrollBeyondLastLine={false}
+      fontFamily={codeStyle().fontFamily} fontSize={codeStyle().fontSize} lineHeight={20 * codeStyle().fontSize / 13}
+      classes={{ content: 'p-0', gutter: 'py-0', lineNumber: 'text-muted-foreground' }}
+      accessibilityLabel={name()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4"
+    ref={speechFollow ? value => speechScroll.set(value) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause}
+    onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
+    <NativeMessageText selectable links="report" current={active} styles={nativeCodeTextViewStyles()} markdown={markdownBody()}
+      speech={speech} speechMessageID={viewerOwner} speechFollow={speechFollow}
+      renderImage={image => {
     const file = fs();
     if (file && sheetClose) {
       const resolved = resolveResourceLink(file.path, image.src, file.directory);
@@ -391,7 +503,9 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       const path = resolveResourceLink(file.path, event.url, file.directory);
       if (path) file.onOpen?.(path);
       else if (resourceWebPreviewIntent({ directory: file.directory, href: event.url }).supported) void previewHTML(event.url);
-    }} /></Scroll>}>
+    }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4">
+      {speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}
+    </View></If></View></If>}>
       <If when={targetIndex() < 0}><Text class="text-muted-foreground">{t('diffView.actions.openFileAtFirstChangedLine')} · {t('common.unavailable')}</Text></If>
       <List testID="resource-source-lines" class="flex-1" ref={value => { lineList = value; }} each={lines()} keyExtractor={(_, index) => String(index)} initialScrollIndex={Math.max(0, targetIndex())} onLayout={revealLine}>{(line, index) => <View selectable testID={`resource-line-${index() + 1}`} class={index() === targetIndex() ? 'flex-row gap-3 px-2 py-0.5 bg-accent' : 'flex-row gap-3 px-2 py-0.5'}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('code'), width: 48 }}>{index() + 1}</Text><Text class="flex-1 text-foreground" style={nativeChatTextStyle('code')}>{line() || ' '}</Text></View>}</List>
     </If> : null;
@@ -417,10 +531,9 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       width={value?.width} height={value?.height} frameWidth={width} frameHeight={width && value?.width && value.height ? width * value.height / value.width : undefined}
       renderImage={rasterRenderer()} retirementOwner={owner => { imageViewer = owner; }} />;
   };
-  return <View class={sheetClose ? 'flex-1' : 'flex-1 gap-3'}>
-    {sheetClose ? null : <Text class="text-lg font-semibold text-foreground">{name()}</Text>}
-    <If when={!html()}>{sheetClose ? sheetHeader(actions()) : actions()}{status()}{renderSource()}</If>
-      <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} identifyMount={id} onBack={() => { void back(); }} controllerReady={value => { htmlController = value; }} renderInlineHeader={sheetClose ? sheetHeader : undefined}
+  return <View class="flex-1">
+    <If when={!html()}>{previewHeader(actions())}{status()}{renderSource()}</If>
+      <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} identifyMount={id} onBack={() => { void back(); }} controllerReady={value => { htmlController = value; }} renderInlineHeader={previewHeader}
          closePreview={async owner => {
            if (!webPreview) throw new Error('resource_web_scope_required');
           await webPreview.closeOwner(owner);
@@ -438,8 +551,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
           return <ResourceHTMLView testID="resource-html-native" class="flex-1" config={config} onFailed={event => htmlController?.previewFailed(event.owner)} />;
         }} />
     {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4">{renderRaster()}</Scroll> : renderRaster() : null}
-    {content()?.kind === 'svg' ? <View class="flex-1 gap-3"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /><If when={resourceCanPreview(content()!)}><Button testID="resource-svg-preview" class={action} disabled={busy()} onPress={() => void perform('preview')}><Text class="text-foreground">{t('mobile.files.html.fullscreenAria')}</Text></Button></If></View> : null}
-    {content() && ['pdf', 'video', 'audio'].includes(content()!.kind) && resourceCanPreview(content()!) ? <Button testID="resource-media-preview" class={action} disabled={busy()} onPress={() => void perform('preview')}><Text class="text-foreground">{t('mobile.files.html.viewPreviewAria')}</Text></Button> : null}
+    {content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
     {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}><Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text></View> : null}
   </View>;
 }

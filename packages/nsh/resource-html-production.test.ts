@@ -14,6 +14,7 @@ import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web
 import { createResourceRouteExit, createResourceConnectionClear } from './resource-retirement';
 import { nativeAnchor, type NativeAnchorEvent } from './tests/resource-presentation-native';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
+import { formatFileSize } from '../ui/src/lib/formatFileSize';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 type Node = { type: string | ((props: Record<string, unknown>) => unknown); props: Record<string, unknown>; children: unknown[] };
@@ -77,13 +78,14 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
   };
   const modules: Record<string, unknown> = {
     nsh: { View: 'View', Text: 'Text', Scroll: 'Scroll', Image: 'Image', List: 'List', signal: source, computed: (read: () => unknown) => read,
-      effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', colorScheme: () => 'dark', locale: () => 'en', Clipboard: { writeText: vi.fn(async () => {}) } },
-    'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
+      effect, untracked, cleanup: (close: () => void) => cleanups.push(close), lifecycle: () => 'active', colorScheme: () => 'dark', locale: () => 'en', token: () => '#888888', Clipboard: { writeText: vi.fn(async () => {}) } },
+    'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
     './runtime': { native, bindRequest: () => request }, './state': { app: { runtimeScope: receipt, connection }, epoch: () => 1 },
     './runtime-scope': scopes, './resources-request': requests, './resources-model': model, './resources-watcher': { createResourceWatcher },
     './resource-svg': { ResourceSVGImage: 'NativeSVG' }, './resource-html-native': { ResourceHTMLView: 'HTMLNative', ResourceHTMLPresentationAnchor: 'HTMLAnchor' },
     './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRaster' }, './native-image-preview': { NativeContentImage: 'NativeContentImage' },
     './Icon': { Icon: 'Icon' },
+    './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
     './resource-html-viewer-state': { createResourceHtmlViewer: (input: Parameters<typeof createResourceHtmlViewer>[0]) => { controller = createResourceHtmlViewer(input); return controller; } },
     './resource-retirement': { createResourceRouteExit },
@@ -92,6 +94,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
     './speech': { NativeSpeechAction: 'NativeSpeechAction' },
     '../ui/src/lib/markdown/frontmatter': { stripLeadingFrontmatter },
+    '../ui/src/lib/formatFileSize': { formatFileSize },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
@@ -293,12 +296,12 @@ test('actual HTML content with unsupported generic presenter uses its dedicated 
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
   const html = f.find('HTMLNative'); expect(f.nodes().some(node => node.props.testID === 'resource-preview-unavailable')).toBe(false);
   const row = f.nodes().find(node => node.props.testID === 'resource-html-actions')!;
-  expect(row.props.class).toContain('w-full'); expect(row.props.class).not.toContain('flex-row');
+  expect(row.props.class).toContain('flex-row');
   const common = f.nodes().find(node => node.props.testID === 'resource-inline-actions')!;
-  expect(common.props.class).toContain('w-full'); expect(common.props.class).toContain('flex-wrap');
+  expect(common.props.class).toContain('flex-row'); expect(common.props.class).not.toContain('flex-wrap');
   for (const id of ['resource-html-mode', 'resource-html-fullscreen']) {
     const button = f.nodes().find(node => node.props.testID === id)!;
-    expect(button.type).toBe('Button'); expect(button.props.class).toContain('min-h-11'); expect(button.props.class).toContain('min-w-11');
+    expect(button.type).toBe('Button'); expect(button.props.class).toContain('size-9');
     expect(button.props.accessibilityLabel).toBe(id === 'resource-html-mode' ? 'mobile.files.html.viewSourceAria' : 'mobile.files.html.fullscreenAria');
   }
   f.failRead(); f.press(f.button('mobile.files.refreshAria')); await flush();
@@ -312,7 +315,7 @@ for (const contact of [false, true]) test(`${contact ? 'contact' : 'file'} sourc
   const f = production({ contact, path: '/fixture/note.txt', targetLine: 1, content: { preview: 'unsupported', previewError: 'preview_unavailable' } }); await flush();
   expect(f.nodes().some(node => node.props.testID === 'resource-preview-unavailable')).toBe(false);
   const actions = f.nodes().find(node => node.props.testID === 'resource-inline-actions')!;
-  expect(actions.props.class).toContain('w-full'); expect(actions.props.class).toContain('flex-wrap');
+  expect(actions.props.class).toContain('flex-row'); expect(actions.props.class).not.toContain('flex-wrap');
   f.failPresent(); f.press(f.button('sessions.scheduledTasks.editor.actions.save')); await flush();
   expect(f.native.mock.calls.filter(([name]) => name === 'resources.present')).toHaveLength(1);
   expect(f.nodes().some(node => node.type === 'Text' && node.children.some(child => typeof child === 'function' && String(child()).includes('synthetic_permission_denied')))).toBe(true);
@@ -347,7 +350,10 @@ test('exact native anchor completion, not Dialog.open removal, owns the fullscre
 for (const source of [false, true]) test(`compiled production Swift anchor closes after pre-attach receipt rejection (${source ? 'source without WK' : 'preview'}), and global clear waits its completion`, async () => {
   const f = production({ route: 'preview', globalConnection: true }); await flush();
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
-  if (source) { f.press(f.nodes().find(node => node.props.testID === 'resource-html-mode')!); await flush(); }
+  if (source) {
+    f.press(f.nodes().find(node => node.props.testID === 'resource-html-mode')!); await flush();
+    expect(f.find('Editor').props).toMatchObject({ testID: 'resource-source-editor', readOnly: true, lineNumbers: true, softWrap: true, language: 'page.html' });
+  }
   f.press(f.nodes().find(node => node.props.testID === 'resource-html-fullscreen')!); await flush();
   const anchor = f.find('HTMLAnchor'), owner = (anchor.props.config as { owner: string }).owner, events: NativeAnchorEvent[] = [];
   const native = nativeAnchor(event => {

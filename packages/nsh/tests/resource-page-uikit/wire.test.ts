@@ -11,7 +11,7 @@ describe('isolated resource page fixture ownership', () => {
   it.skipIf(process.platform !== 'darwin')('runs actual synthetic transport and production Foundation parsers with strict scope/read/write contracts', () => {
     const output = mkdtempSync(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'resource-page-wire-'));
     const packageRoot = path.resolve(root, '../..');
-    const inputs = ['ios/RuntimeHostScope.swift', 'ios/ResourceWebPreviewBridge.swift', 'ios/GuiPluginPreviewBridge.swift', 'ios/GuiPluginDeviceBridge.swift', 'ios/GuiPluginResourceResolver.swift', 'tests/resource-page-uikit/SyntheticHost.swift', 'tests/resource-page-uikit/wire-contract.swift'];
+    const inputs = ['ios/RuntimeHostScope.swift', 'ios/ResourceWebPreviewBridge.swift', 'ios/GuiPluginPreviewBridge.swift', 'ios/GuiNetworkWire.swift', 'ios/GuiNetworkGateway.swift', 'ios/GuiNetworkLease.swift', 'ios/GuiPluginDeviceBridge.swift', 'ios/GuiPluginResourceResolver.swift', 'tests/resource-page-uikit/SyntheticHost.swift', 'tests/resource-page-uikit/wire-contract.swift'];
     // Freeze this contract run too; never compile mutable production files in place.
     const frozen = inputs.map(file => {
       const target = path.join(output, file); mkdirSync(path.dirname(target), { recursive: true });

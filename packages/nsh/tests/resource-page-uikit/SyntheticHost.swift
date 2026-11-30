@@ -59,7 +59,17 @@ import Foundation
         } else if route == "/api/config/settings" { response = try json(["useSystemTheme": true, "fontSize": 100, "terminalFontSize": 13]) }
         else if route == "/api/config/themes" { response = try json(["themes": []]) }
         else if route == "/api/fs/list?path=%2Ffixture" {
-            response = try json(["entries": ["index.html", "note.md", "plain.txt", "art.svg"].map { ["path": "/fixture/" + $0, "name": $0, "isDirectory": false] as [String: Any] }])
+            let entries: [[String: Any]] = try ["index.html", "note.md", "plain.txt", "art.svg"].map { name in
+                let path = "/fixture/" + name
+                var entry = try metadata(path)
+                entry["path"] = path
+                return entry
+            }
+            response = try json(["entries": [["path": "/fixture/docs", "isDirectory": true]] + entries])
+        } else if route == "/api/fs/list?path=%2Ffixture%2Fdocs" {
+            response = try json(["entries": []])
+        } else if route == "/api/fs/find?location%5Bdirectory%5D=%2Ffixture&query=note&limit=40&type=file" {
+            response = try json(["data": [["path": "note.md", "type": "file"]]])
         } else { throw reject("unmapped synthetic GET") }
         guard response.data.count <= limit else { throw reject("read limit") }; return response
     }

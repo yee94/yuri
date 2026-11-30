@@ -93,7 +93,7 @@ test.skipIf(!enabled)('production media button requires native decoder capabilit
     'await app.waitFor("id:resource-preview-unavailable");',
     'expect(app.shows("id:resource-media-preview")).toBe(false);',
     'expect(js().previewCalls).toBe(1);',
-    'expect(app.enabled("text:Save")).toBe(true);',
+    'expect(app.enabled("label:Save")).toBe(true);',
     'await app.press("id:media-open-audio");',
     'await app.waitFor("id:resource-media-preview");',
     'expect(js().kind).toBe("audio");',
@@ -104,11 +104,11 @@ test.skipIf(!enabled)('undecoded video with no preview field never gets a fake n
   run([
     'await app.press("id:media-open-unsupported");',
     'await app.waitUntil(() => js().successes === 1);',
-    'await app.waitUntil(() => app.enabled("text:Save"));',
+    'await app.waitUntil(() => app.enabled("label:Save"));',
     'expect(js().preview).toBe("missing");',
     'expect(app.shows("id:resource-media-preview")).toBe(false);',
     'expect(js().previewCalls).toBe(0);',
-    'expect(app.enabled("text:Save")).toBe(true);',
+    'expect(app.enabled("label:Save")).toBe(true);',
   ], true);
 }, 75_000);
 
@@ -119,18 +119,18 @@ test.skipIf(!enabled)('failed refresh retains the old media lease until successf
     'const retained = js().lease;',
     'await app.press("id:media-fail-refresh");',
     'await app.waitUntil(() => app.texts().some(text => text.includes("\\"failNextServe\\":true")));',
-    'await app.press("text:Refresh files");',
+    'await app.press("id:resource-preview-refresh");',
     'await app.waitUntil(() => app.texts().some(text => text.includes("Neutral media refresh failed; previous lease retained")));',
     'expect(js().lease).toBe(retained);',
     'expect(js().currentLeaseReleased).toBe(false);',
     'expect(app.shows("id:resource-media-preview")).toBe(true);',
     'await app.press("id:resource-media-preview");',
     'await app.waitUntil(() => js().lastPreviewLease === retained);',
-    'await app.press("text:Refresh files");',
+    'await app.press("id:resource-preview-refresh");',
     'await app.waitUntil(() => js().successes === 2 && js().releaseCalls >= 1);',
     'expect(js().lease).not.toBe(retained);',
     'expect(js().currentLeaseReleased).toBe(false);',
-    'await app.press("text:Close");',
+    'await app.press("id:session-resource-back");',
     'await app.waitFor("id:media-source-closed");',
     'await app.waitUntil(() => js().currentLeaseReleased === true && js().closeCalls >= 2);',
   ]);
@@ -140,7 +140,7 @@ test.skipIf(!enabled)('back cancels pending reads; hide closes without releasing
   run([
     'await app.press("id:media-open-slow");',
     'await app.waitUntil(() => app.texts().some(text => text.includes("\\"pending\\":1")));',
-    'await app.press("text:Close");',
+    'await app.press("id:session-resource-back");',
     'await app.waitFor("id:media-source-closed");',
     'await app.press("id:media-inspect");',
     'await app.waitUntil(() => app.texts().some(text => text.includes("\\"cancelled\\":1")));',

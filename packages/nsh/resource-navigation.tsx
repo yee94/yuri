@@ -13,7 +13,7 @@ export function ResourceFilesPage(props: ResourceRouteProps) {
 }
 
 export function ResourcePreviewPage(props: ResourceRouteProps & { path: string; targetLine?: number }) {
-  return <ResourceRoutePage {...props}>{attach => <View class="flex-1 p-4"><ResourcePreview {...props} retirementOwner={attach} onClose={undefined} /></View>}</ResourceRoutePage>;
+  return <ResourceRoutePage {...props}>{attach => <ResourcePreview {...props} retirementOwner={attach} onClose={undefined} />}</ResourceRoutePage>;
 }
 
 export function SessionResourceSheet(props: Omit<ResourceRouteProps, 'title'> & { targetLine?: number }) {

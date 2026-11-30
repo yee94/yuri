@@ -14,7 +14,7 @@ const nav = createNavStack<Route>([{ kind: 'root' }]);
 const ready = signal(false), foreground = signal(false), error = signal(''), audit = signal('');
 
 function Fixture() {
-  const sheetPath = signal('');
+  const sheetPath = signal<string | null>(null);
   effect(() => {
     if (lifecycle() !== 'active') { foreground.set(false); return; }
     let alive = true;
@@ -38,13 +38,14 @@ function Fixture() {
             <Button testID={`resource-sheet-open-${name().split('.')[0]}`} onPress={() => sheetPath.set('/fixture/' + name())}><Text>Sheet</Text></Button>
           </View>}</Each>
           <Button testID="resource-page-open-files" onPress={() => nav.push({ kind: 'files' })}><Text>Production resources browser</Text></Button>
+          <Button testID="resource-sheet-open-files" onPress={() => sheetPath.set('')}><Text>Production files sheet</Text></Button>
           <Button testID="resource-page-watch-version" onPress={() => { void native('fixture.resourcePage.bumpStat').then(inspect).catch(cause => error.set(String(cause))); }}><Text>Advance synthetic stat version (same bytes)</Text></Button>
           <Button testID="resource-page-audit" onPress={inspect}><Text>Read bounded native audit</Text></Button>
           <Text testID="resource-page-audit-value" class="text-foreground">{audit()}</Text>
           <Text testID="resource-page-build" class="text-muted-foreground">{String(host.params.buildID)}</Text>
           <Text testID="resource-page-error" class="text-destructive">{error()}</Text>
-        </Scroll><Each of={sheetPath() ? [sheetPath()] : []}>{path => <SessionResourceSheet directory="/fixture" path={path()} expectedHost={app.runtimeScope()}
-          active={active()} onClose={() => sheetPath.set('')} onOpen={path => sheetPath.set(path)} />}</Each></NavPage>;
+        </Scroll><Each of={sheetPath() === null ? [] : [sheetPath()!]}>{path => <SessionResourceSheet directory="/fixture" path={path() || undefined} expectedHost={app.runtimeScope()}
+          active={active()} onClose={() => sheetPath.set(null)} onOpen={path => sheetPath.set(path)} />}</Each></NavPage>;
       }}</NavStack>
     </If>
   </View>;
