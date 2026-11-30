@@ -4,6 +4,7 @@ import { useHostRuntime } from '@/contexts/HostRuntimeProvider';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { Icon } from '@/components/icon/Icon';
+import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/i18n';
 import { useEffectiveDirectory, useEffectiveWorkspaceDirectories } from '@/hooks/useEffectiveDirectory';
@@ -76,9 +77,12 @@ const TurnChangesCardFileButton = React.memo(({
                 isMobile ? 'px-2 py-1.5 text-xs' : 'px-2.5 py-1.5 text-[13px]',
             )}
         >
-            <span className="flex min-w-0 flex-1 items-baseline leading-snug">
-                {dirPrefix ? <span className="min-w-0 truncate text-[var(--surface-muted-foreground)]">{dirPrefix}</span> : null}
-                <span className="min-w-0 max-w-full shrink-0 truncate text-foreground">{fileName}</span>
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <FileTypeIcon filePath={file.file} className="h-3.5 w-3.5" />
+                <span className="flex min-w-0 items-baseline leading-snug">
+                    {dirPrefix ? <span className="min-w-0 truncate text-[var(--surface-muted-foreground)]">{dirPrefix}</span> : null}
+                    <span className="min-w-0 max-w-full shrink-0 truncate text-foreground">{fileName}</span>
+                </span>
             </span>
             {hasCounts ? (
                 <span className={cn('inline-flex shrink-0 items-center gap-1.5 font-medium leading-none tabular-nums', isMobile ? 'text-[11px]' : 'text-xs')}>
