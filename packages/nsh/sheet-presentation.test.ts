@@ -1,21 +1,36 @@
 import { expect, test } from 'vitest';
-import { createSheetPresentation, systemSheetContentStyle, type SheetPresentation } from './sheet-presentation';
+import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-test('the iOS system Dialog reserves the native keyboard environment once outside scrolling content', () => {
+test('the iOS system Dialog receives its opening geometry and reserves the native keyboard environment outside scrolling content', () => {
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-sheet.tsx');
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const dialogs: ts.JsxOpeningElement[] = [];
   const visit = (node: ts.Node) => { if (ts.isJsxOpeningElement(node) && node.tagName.getText() === 'Dialog') dialogs.push(node); ts.forEachChild(node, visit); };
   visit(source);
   expect(dialogs).toHaveLength(1);
-  const style = dialogs[0].attributes.properties.find(node => ts.isJsxAttribute(node) && node.name.getText() === 'style');
-  expect(style).toBeDefined();
-  expect(style!.getText()).toContain("paddingBottom: 'env(keyboard-inset-height)'");
+  const attributes = dialogs[0].attributes.properties.filter(ts.isJsxAttribute);
+  const attribute = (name: string) => attributes.find(node => node.name.getText() === name)?.initializer?.getText();
+  expect(attribute('style')).toContain("paddingBottom: 'env(keyboard-inset-height)'");
+  expect(attribute('detents')).toBe('{opening.detents}');
+  expect(attribute('defaultDetent')).toBe('{opening.defaultDetent}');
+  expect(attributes.some(node => node.name.getText() === 'grabber')).toBe(true);
   expect(source.text).not.toContain('keyboardFrame()');
+});
+
+test('opening detents match the system bridge for model pickers, viewport sizes and legacy iOS', () => {
+  expect(systemSheetOpeningDetents([.98, .72, .72, NaN], 0, 26)).toEqual({
+    detents: [{ fraction: .72 }, { fraction: .98 }], defaultDetent: { fraction: .72 },
+  });
+  expect(systemSheetOpeningDetents([.72, .98], 1, 26, 800)).toEqual({
+    detents: [{ height: 576 }, { height: 784 }], defaultDetent: { height: 784 },
+  });
+  expect(systemSheetOpeningDetents([1], 0, 26)).toEqual({ detents: ['large'], defaultDetent: 'large' });
+  expect(systemSheetOpeningDetents([.42, .72, 1], 2, 15)).toEqual({ detents: ['medium', 'large'], defaultDetent: 'large' });
+  expect(systemSheetOpeningDetents([.98], 0, 15)).toEqual({ detents: ['large'], defaultDetent: 'large' });
 });
 
 test('system container strips legacy height and keyboard margins without losing content styling', () => {

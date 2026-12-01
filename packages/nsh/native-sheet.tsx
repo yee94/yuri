@@ -1,6 +1,6 @@
-import { cleanup, effect, keymap, nativeComponent, platform, signal, untracked, View, type NativeComponentRef } from 'nsh';
+import { cleanup, effect, keymap, nativeComponent, platform, signal, untracked, View, windowSize, type NativeComponentRef } from 'nsh';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
-import { createSheetPresentation, systemSheetContentStyle, type SheetPresentation } from './sheet-presentation';
+import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 
@@ -35,6 +35,9 @@ export function NativeSheet(props: NativeSheetProps) {
   cleanup(owner.dispose);
   return <Each of={presentation() ? [presentation()!.generation] : []}>{generation => {
     const id = generation(), ready = signal(false), headlessDialog = signal(false), native = signal<NativeComponentRef | null>(null);
+    // Configure the first frame before the registration view can reach its UIKit controller.
+    const opening = untracked(() => systemSheetOpeningDetents(props.detents, props.initialDetent,
+      Number.parseInt(platform.version, 10), props.viewportDetents ? windowSize().height : undefined));
     let finished = false;
     const dismiss = () => native()?.command('dismiss', { generation: id });
     const finish = (interactive: boolean) => {
@@ -52,7 +55,8 @@ export function NativeSheet(props: NativeSheetProps) {
       else if (headlessDialog() && !ready()) untracked(() => finish(false));
     });
     cleanup(dismiss);
-    return <Dialog open={!headlessDialog() || presentation()?.phase !== 'closing'} presentation="pageSheet" class="flex-1 bg-background" style={{ paddingBottom: 'env(keyboard-inset-height)' }} closeOnSwipe={false} closeOnBackdropPress={false} closeOnEscape={false}
+    return <Dialog open={!headlessDialog() || presentation()?.phase !== 'closing'} presentation="pageSheet" detents={opening.detents} defaultDetent={opening.defaultDetent} grabber
+      class="flex-1 bg-background" style={{ paddingBottom: 'env(keyboard-inset-height)' }} closeOnSwipe={false} closeOnBackdropPress={false} closeOnEscape={false}
       onOpen={() => { if (!ready()) { headlessDialog.set(true); if (owner.opened(id)) props.onOpen?.(); } }}
       onCancel={cancel}>
       <Presentation generation={id} detents={props.detents ?? [.5, 1]} initialDetent={props.initialDetent ?? 0} viewportDetents={props.viewportDetents === true}
