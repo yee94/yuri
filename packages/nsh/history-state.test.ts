@@ -96,19 +96,22 @@ it('keeps reporting an incomplete initial turn across slow status and shell-only
 it('keeps the displayed history and loading state until the finger-driven scroll rests', async () => {
   const older = deferred<unknown>();
   read = url => url.searchParams.has('cursor') ? older.promise : page(20);
-  const { chat } = await open(false, () => scroll.waitForRest());
+  const afterCommit = vi.fn(() => chat.messages().length);
+  const { chat } = await open(false, async () => { await scroll.waitForRest(); return afterCommit; });
   const scroll = createNativeHistoryScroll({ current: () => true, loading: chat.olderLoading, more: chat.more, error: chat.historyError, loadOlder: chat.loadOlder, loadLatest: async () => {} });
   const initial = chat.messages();
   scroll.onScrollDragStart({ offset: { x: 0, y: 600 } });
-  scroll.onScroll({ offset: { x: 0, y: 500 }, size: { width: 400, height: 600 }, contentSize: { width: 400, height: 2400 } });
+  scroll.onScroll({ offset: { x: 0, y: 20 }, size: { width: 400, height: 600 }, contentSize: { width: 400, height: 2400 } });
   older.resolve(page(0, null)); await flush();
   expect(chat.olderLoading()).toBe(true);
   expect(chat.messages()).toBe(initial);
   expect(chat.more()).toBe(true);
+  expect(afterCommit).not.toHaveBeenCalled();
   scroll.onScrollEnd(); await flush();
   expect(chat.olderLoading()).toBe(false);
   expect(chat.messages()).toHaveLength(40);
   expect(chat.more()).toBe(false);
+  expect(afterCommit.mock.results).toEqual([{ type: 'return', value: 40 }]);
 });
 
 it('retains the split turn on a failed auto-page and resumes from its cursor after a manual retry', async () => {

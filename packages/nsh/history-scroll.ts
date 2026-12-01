@@ -9,40 +9,59 @@ type HistoryScrollSource = {
   loadOlder: (automatic: boolean) => Promise<void>;
   loadLatest: () => Promise<void>;
   atOlderEdge?: () => Promise<boolean>;
-  onOlderRequested?: () => void;
+  /** Whether a gesture's page is still loading while the older edge is in view. */
+  onLoadingVisible?: (visible: boolean) => void;
 };
 
 const RETRY_COOLDOWN_MS = 1_500;
+/** Physical offset from the oldest end within which the reader is at the older edge. */
+const OLDER_EDGE_THRESHOLD = 24;
+const CLAMPED_PULL_THRESHOLD = 12;
 
 /** Pagination intent only. NSH's inverted List remains the sole scroll writer. */
 export function createNativeHistoryScroll(source: HistoryScrollSource, now = Date.now) {
-  let budget = false, upward = false, nearOlder = false, previousY = 0;
+  let budget = false, upward = false, previousY = 0, dragStartY = 0;
   let touch: { x: number; y: number; used: boolean } | undefined;
   let touching = false, scrolling = false;
   let rest: { promise: Promise<void>; resolve: () => void } | undefined;
-  let gesture = 0, scope = 0, retryAfter = 0;
-  const canLoad = () => source.current() && !source.loading() && source.more() && (!source.error() || now() >= retryAfter);
+  let gesture = 0, scope = 0, retryAfter = 0, interactions = 0;
+  let requested = false, atEdge = false, shown = false;
+  let hasFrame = false, clamped = false, pulledWhileLoading = false;
+  const canLoad = () => source.current() && !requested && !source.loading() && source.more() && (!source.error() || now() >= retryAfter);
+  function publish() {
+    const next = requested && atEdge;
+    if (next === shown) return;
+    shown = next;
+    source.onLoadingVisible?.(next);
+  }
   function load() {
     budget = false;
     if (touch) touch.used = true;
     const started = scope;
+    requested = true; publish();
+    const settled = () => { if (started === scope) { requested = false; publish(); } };
     // A new gesture can retry a failed page after the Web cooldown. Leaving
     // the finger down, or committing a page, never grants a second request.
     void source.loadOlder(!source.error()).then(() => {
       if (started === scope && source.current() && source.error()) retryAfter = now() + RETRY_COOLDOWN_MS;
-    });
-    source.onOlderRequested?.();
+    }).then(settled, settled);
   }
-  function older() { if (budget && upward && nearOlder && !touch?.used && canLoad()) load(); }
-  function resetDrag() { budget = false; upward = false; nearOlder = false; }
+  function older() {
+    if (budget && upward && atEdge && (!clamped || dragStartY - previousY >= CLAMPED_PULL_THRESHOLD) && !touch?.used && canLoad()) load();
+  }
+  function resetDrag() { budget = false; upward = false; }
   function cancelTouch() { touch = undefined; gesture++; }
   function settle() {
     if (touching || scrolling || !rest) return;
     const pending = rest; rest = undefined; pending.resolve();
   }
-  function reset() { resetDrag(); cancelTouch(); scope++; touching = false; scrolling = false; settle(); }
+  function reset() { resetDrag(); cancelTouch(); scope++; touching = false; scrolling = false; requested = false; atEdge = false; hasFrame = false; clamped = false; pulledWhileLoading = false; publish(); settle(); }
   return {
     reset,
+    /** Changes on every touch or drag of the transcript. */
+    interaction: () => interactions,
+    idle: () => !touching && !scrolling,
+    atRequestedOlderEdge: () => atEdge && (requested || pulledWhileLoading && source.loading()),
     waitForRest() {
       if (!touching && !scrolling) return undefined;
       if (!rest) {
@@ -53,7 +72,9 @@ export function createNativeHistoryScroll(source: HistoryScrollSource, now = Dat
       return rest.promise;
     },
     onTouchStart(event: Touch) {
+      interactions++;
       cancelTouch();
+      pulledWhileLoading = false;
       touching = event.touches.length > 0;
       if (event.touches.length === 1 && canLoad()) touch = { x: event.pageX, y: event.pageY, used: false };
     },
@@ -61,21 +82,23 @@ export function createNativeHistoryScroll(source: HistoryScrollSource, now = Dat
       touching = event.touches.length > 0;
       settle();
       const captured = touch, started = gesture;
-      if (!source.atOlderEdge || !captured || captured.used || touching || !canLoad()) { cancelTouch(); return; }
+      if (!source.atOlderEdge || !captured || captured.used || touching || !canLoad() || hasFrame && !atEdge) { cancelTouch(); return; }
       const dy = event.pageY - captured.y, dx = event.pageX - captured.x;
-      if (dy < 12 || dy <= Math.abs(dx)) { cancelTouch(); return; }
+      if (dy < CLAMPED_PULL_THRESHOLD || dy <= Math.abs(dx)) { cancelTouch(); return; }
       // A clamped edge may emit no offset or only a rubber-band offset.
       // Verify against the live viewport when scrolling did not spend the gesture.
       void source.atOlderEdge().then(visible => {
         if (started !== gesture || touch !== captured) return;
-        if (visible && !captured.used && canLoad()) load();
+        if (visible && (!hasFrame || atEdge) && !captured.used && canLoad()) { atEdge = true; load(); }
         cancelTouch();
       }, () => { if (started === gesture) cancelTouch(); });
     },
     onTouchCancel() { cancelTouch(); touching = false; settle(); },
     onScrollDragStart(event: Offset) {
+      interactions++;
       scrolling = true;
-      resetDrag(); previousY = event.offset.y;
+      pulledWhileLoading = false;
+      resetDrag(); dragStartY = previousY = event.offset.y;
       budget = !touch?.used && canLoad();
     },
     onScroll(event: ScrollFrame) {
@@ -85,8 +108,13 @@ export function createNativeHistoryScroll(source: HistoryScrollSource, now = Dat
         upward = event.offset.y < previousY;
       }
       previousY = event.offset.y;
-      nearOlder = event.size.height > 0 && event.offset.y <= Math.max(1200, event.size.height * 1.5);
+      hasFrame = event.size.height > 0;
+      atEdge = hasFrame && event.offset.y <= OLDER_EDGE_THRESHOLD;
+      clamped = hasFrame && event.contentSize.height - event.size.height <= 1;
+      if (!atEdge || !source.loading()) pulledWhileLoading = false;
+      else if (clamped && scrolling && upward && dragStartY - previousY >= CLAMPED_PULL_THRESHOLD) pulledWhileLoading = true;
       older();
+      publish();
     },
     onScrollEnd() { resetDrag(); scrolling = false; settle(); },
     onLoadMore() { older(); },

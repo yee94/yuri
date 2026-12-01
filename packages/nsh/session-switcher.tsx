@@ -168,7 +168,10 @@ export function NativeSessionSwitcherSheet(props: SessionSwitcherActions & {
 }) {
   const { sheet } = props;
   const offset = computed(() => sheet.height.interpolate({ inputRange: [0, expanded], outputRange: [windowSize().height * expanded, 0] }));
-  const dim = sheet.height.interpolate({ inputRange: [0, collapsed], outputRange: [0, .45] });
+  // An animated fill keeps Android from compositing a full-screen alpha layer.
+  const backdropStyle = platform.os === 'android'
+    ? { backgroundColor: sheet.height.interpolate({ inputRange: [0, collapsed], outputRange: ['rgba(0,0,0,0)', 'rgba(0,0,0,0.45)'] }) }
+    : { backgroundColor: 'black', opacity: sheet.height.interpolate({ inputRange: [0, collapsed], outputRange: [0, .45] }) };
   const dismiss = () => { if (sheet.interactive()) void sheet.settle(0); };
   const openSearch = () => {
     sheet.reset();
@@ -209,7 +212,7 @@ export function NativeSessionSwitcherSheet(props: SessionSwitcherActions & {
   // The UIKit overlay must already exist when the transcript receives the first touch.
   return <If when={platform.os === 'ios' || sheet.visible()}>
     <Overlay testID="session-switcher-overlay" margin={0} onCancel={sheet.modal() ? () => { if (sheet.interactive()) dismiss(); else sheet.reset(); } : undefined} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: sheet.modal() ? 'auto' : 'none' }}>
-      <View testID="session-switcher-backdrop" class="absolute inset-0" accessibilityElementsHidden style={{ backgroundColor: 'black', opacity: dim, pointerEvents: sheet.modal() ? 'auto' : 'none' }} onPress={dismiss} />
+      <View testID="session-switcher-backdrop" class="absolute inset-0" accessibilityElementsHidden style={{ ...backdropStyle, pointerEvents: sheet.modal() ? 'auto' : 'none' }} onPress={dismiss} />
       <View testID={sheet.visible() ? 'session-switcher-sheet' : undefined} role="dialog" accessibilityLabel={t('mobile.sessions.sheet.title')}
         accessibilityElementsHidden={!sheet.interactive()} class="absolute bottom-0 inset-x-0 overflow-hidden rounded-t-2xl bg-background"
         style={{ height: windowSize().height * expanded, transform: [{ translateY: offset() }], pointerEvents: sheet.interactive() ? 'auto' : 'none' }}>

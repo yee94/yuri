@@ -173,8 +173,13 @@ test('production transcript uses native inversion with a newest-first display co
   expect(send).not.toMatch(/scrollToIndex\(/);
   expect(list).toContain('historyOlderEdge = value');
   expect(list).not.toContain('NativeHistoryLoading');
-  expect(source).toMatch(/<If when=\{!openingHistory\(\) && chat\.olderLoading\(\)[^\n]*\}>\s*<NativeHistoryLoading topInset=\{headerBottom\(\)\}/);
-  expect(source).toContain('beforeOlderHistoryCommit: () => historyScroll.waitForRest()');
+  // Only an admitted edge request paints the fixed indicator.
+  expect(source).toMatch(/<If when=\{!openingHistory\(\) && historyLoadingVisible\(\) && chat\.olderLoading\(\)[^\n]*\}>\s*<NativeHistoryLoading topInset=\{headerBottom\(\)\}/);
+  expect(source).toContain('onLoadingVisible: visible => historyLoadingVisible.set(visible)');
+  expect(source).toContain('beforeOlderHistoryCommit: holdReadingPosition');
+  expect(source).toMatch(/const rest = historyScroll\.waitForRest\(\);\s*if \(rest\) await rest;\s*const afterCommit = await readingHold\.prepare\(\);\s*if \(historyScroll\.idle\(\)\) return afterCommit;/);
+  // Load more is silent to the touch.
+  expect(source).not.toMatch(/onOlderRequested:[^\n]*Haptics/);
   expect(source).toContain('testID="history-initial-loading"');
   expect(source.slice(source.indexOf('function Chat('), source.indexOf('testID="transcript"')).includes('<If when={chat.more()}>')).toBe(false);
 });
