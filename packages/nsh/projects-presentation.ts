@@ -53,7 +53,8 @@ export function projectHomeSurface(elevated: string, dark: boolean): ViewStyle {
 export function projectHomeControl(dark: boolean, inverseTint?: string): ViewStyle {
   const highlight = dark ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)';
   return {
-    backgroundColor: inverseTint ? projectColorOpacity(inverseTint, .68) : dark ? 'rgb(38 38 44 / 0.66)' : 'rgb(255 255 255 / 0.68)',
+    backgroundColor: inverseTint ? projectColorOpacity(inverseTint, .68)
+      : dark ? 'rgb(38 38 44 / 0.66)' : 'rgb(255 255 255 / 0.68)',
     backgroundImage: `linear-gradient(135deg, rgb(255 255 255 / ${dark ? '0.058' : '0.192'}), transparent 42%, transparent 72%, rgb(255 255 255 / ${dark ? '0.022' : '0.072'}))`,
     backdropFilter: `blur(20px) saturate(${dark ? 1.2 : 1.25})`,
     boxShadow: [

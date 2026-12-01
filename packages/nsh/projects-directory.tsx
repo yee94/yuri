@@ -17,7 +17,7 @@ type Identity = { id: string; name: string };
 const normalize = (path: string) => normalizePath(path) ?? '';
 const action = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent items-center justify-center disabled:opacity-40';
 const quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justify-center';
-const field = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
+const field = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground android:placeholder:text-foreground/70';
 const isSingleProject = (project: { id: string; paths?: unknown }) => !isWorkspaceId(project.id) && (!Array.isArray(project.paths) || project.paths.length === 1);
 const isAbsoluteDirectory = (path: string) => /^(\/|[A-Za-z]:\/)/.test(path);
 const canSelectMachine = (host: RemoteHost) => host.available !== false && host.state !== 'unauthorized' && host.state !== 'incompatible' && host.capabilities?.remoteProjects !== false;

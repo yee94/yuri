@@ -245,6 +245,9 @@ public final class ResourceWebPreviewBridge {
         Ownership.Ticket ticket = ownership.active;
         if (ticket != null) terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled")));
         ownership.invalidateClosedOwners();
+    }
+
+    public void shutdown() {
         executor.shutdownNow();
     }
 
@@ -271,7 +274,7 @@ public final class ResourceWebPreviewBridge {
     private void present(Object data, NshHostReply reply) {
         Ownership.Ticket ticket;
         try {
-            if (activity.isFinishing() || activity.isDestroyed()) throw ResourceFailure.stale();
+            if (executor.isShutdown() || activity.isFinishing() || activity.isDestroyed()) throw ResourceFailure.stale();
             ticket = ownership.begin(data, capture);
         } catch (Exception failure) {
             reply.reject(ResourceBridge.messageOf(failure));

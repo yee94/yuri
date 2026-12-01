@@ -11,6 +11,7 @@ javac --release 17 -d "$OUT/classes" -cp "$ANDROID_JAR" \
   src/com/yee94/yuri/nsh/HostLease.java src/com/yee94/yuri/nsh/HostLeaseProvider.java \
   src/com/yee94/yuri/nsh/RuntimeHostScope.java src/com/yee94/yuri/nsh/RuntimeHostScopeFailure.java \
   src/com/yee94/yuri/nsh/RuntimeHostText.java \
+  src/com/yee94/yuri/nsh/ForegroundHold.java \
   src/com/yee94/yuri/nsh/Resource*.java src/com/yee94/yuri/nsh/GuiPlugin*.java \
   src/com/yee94/yuri/nsh/YuriViewExport*.java
 

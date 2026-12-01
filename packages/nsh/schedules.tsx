@@ -32,6 +32,7 @@ export type ScheduledHomeProps = {
   onOpenTask?: (item: Row) => void;
   onOpenAssistant?: (target: ChatTarget) => void;
   active?: boolean;
+  topInset?: number;
   bottomInset?: number;
 };
 export type ScheduledTaskDetailProps = { item: Row; onEdit: (item: Row) => void; onOpenSession: (target: ChatTarget) => void; onDeleted?: () => void; active?: boolean };
@@ -343,7 +344,7 @@ function ScopedHome(props: ScheduledHomeProps) {
   observeRuns(active, () => { void catalog.revalidate(); }, catalog.invalidate);
   const headerCollapse = createOuterHeaderCollapse();
   return <View class="flex-1 bg-background">
-    <OuterHeader title={t('sessions.scheduledTasks.dialog.title')} collapse={headerCollapse} paddingHorizontal={18} titleSize={32} overlay={false}><If when={!!props.onOpenAssistant}><ScheduleAssistant onOpen={target => props.onOpenAssistant?.(target)} current={active} /></If></OuterHeader>
+    <OuterHeader title={t('sessions.scheduledTasks.dialog.title')} collapse={headerCollapse} topInset={props.topInset} paddingHorizontal={18} titleSize={32} overlay={false}><If when={!!props.onOpenAssistant}><ScheduleAssistant onOpen={target => props.onOpenAssistant?.(target)} current={active} /></If></OuterHeader>
     <View class="px-[18px] pt-2 gap-3">
       <View role="tablist" accessibilityLabel={t('sessions.scheduledTasks.workspace.views.aria')} class="flex-row rounded-full border border-border/30 bg-card p-1 shadow-sm">
         <Button testID="scheduled-tasks-tab" role="tab" selected={view() === 'tasks'} busy={view() === 'tasks' && taskLoading()} class="flex-1 min-h-10 flex-row gap-2 items-center justify-center rounded-full selected:bg-accent active:bg-accent" onPress={() => view.set('tasks')}><LoadingIcon name="calendar-schedule" busy={view() === 'tasks' && taskLoading()} /><Text class="text-sm font-semibold text-muted-foreground">{t('sessions.scheduledTasks.workspace.views.tasks')}</Text></Button>

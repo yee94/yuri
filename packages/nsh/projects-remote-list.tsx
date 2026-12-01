@@ -3,6 +3,7 @@ import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { Icon } from './Icon';
 import { nativeAppearance } from './appearance';
+import { androidFloatingSurface } from './glass-surface';
 import { t } from './i18n';
 import { nameOf, record, runtimeEventFrom, text } from './model';
 import { createPageOperations } from './page-operations';
@@ -80,12 +81,13 @@ function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: RemoteList;
   };
   const footer = () => [hostLabel(), status(), count()].filter(Boolean).join(' · ');
   function toggle() { expanded.set(!expanded()); }
-  return <View testID={`projects-remote-card-${project().id}`} style={projectHomeSurface(String(token('card')), dark())}>
+  const android = platform.os === 'android';
+  return <View testID={`projects-remote-card-${project().id}`} style={android ? { ...androidFloatingSurface(), borderRadius: projectHomeGeometry.radius } : projectHomeSurface(token('card'), dark())}>
     <View accessible role="button" testID={`projects-remote-toggle-${project().id}`} class="min-w-0 flex-row items-center"
       accessibilityLabel={`${label()}, ${footer()}`} accessibilityState={{ expanded: expanded() }} onPress={toggle}
       accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={event => { if (event.actionName === 'activate') toggle(); }}
       activeStyle={rowPress()} style={{ minHeight: dimensions().headerHeight, padding: dimensions().headerInset, gap: dimensions().headerGap, borderRadius: projectHomeGeometry.radius }}>
-      <View class="rounded-full shrink-0 items-center justify-center" style={{ ...projectHomeControl(dark()), width: dimensions().icon, height: dimensions().icon }}>
+      <View class="rounded-full shrink-0 items-center justify-center" style={{ ...(android ? androidFloatingSurface(token('secondary')) : projectHomeControl(dark())), width: dimensions().icon, height: dimensions().icon }}>
         <Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={dimensions().glyph} color={muted()} />
       </View>
       <View class="min-w-0 flex-1 gap-1">

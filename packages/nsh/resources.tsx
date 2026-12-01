@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, lifecycle, signal, token, untracked, colorScheme, locale, safeArea, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, lifecycle, signal, token, untracked, colorScheme, locale, platform, safeArea, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef, type ScrollRef } from 'nsh';
 import { Button, Editor, Input } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
@@ -219,14 +219,14 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
         </Scroll>
       </View> : null}
       <View class="relative mx-4 pb-2 pt-1">
-        <Input testID="resource-search" class="h-11 min-w-0 rounded-lg bg-card pl-9 pr-3 text-foreground"
-          style={{ ...nativeChatTextStyle('composer'), placeholderColor: browserIconColor() }} value={search()}
+        <Input testID="resource-search" class="h-11 min-w-0 rounded-lg bg-card pl-9 pr-3 text-foreground android:placeholder:text-foreground/70"
+          style={{ ...nativeChatTextStyle('composer'), placeholderColor: platform.os === 'android' ? undefined : browserIconColor() }} value={search()}
           placeholder={t('mobile.files.search.placeholder')} accessibilityLabel={t('mobile.files.search.placeholder')}
           autoCapitalize="none" autoCorrect={false} returnKeyType="search"
           onChange={event => { if (event.value !== search()) { resetListing(); search.set(event.value); } }} />
         <View class="absolute left-3 top-[18px]" style={{ pointerEvents: 'none' }}><Icon name="search" size={16} color={browserIconColor()} /></View>
       </View>
-      <If when={entries().length > 0}><List testID="resource-list" class="flex-1" contentClass="px-4 pb-3"
+      <If when={entries().length > 0}><List testID="resource-list" class="flex-1" contentClass="px-4 pb-3" contentInset={props.sheetClose ? { bottom: safeArea().bottom } : undefined}
         keyboardShouldPersistTaps="handled" each={entries()} keyExtractor={entry => entry.path}>{(entry, index) => {
           const first = () => index() === 0;
           const last = () => index() === entries().length - 1;
@@ -490,13 +490,15 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     {usesGuiPreview() && guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
   </View>;
   const codeStyle = computed(() => nativeChatTextStyle('code'));
+  const codeLineHeight = () => 20 * codeStyle().fontSize / 13;
   const renderSource = () => content()?.kind === 'text' ? <If when={targetLine() !== undefined} else={
     <If when={rich()} else={<Editor testID="resource-source-editor" class="flex-1 bg-background"
       value={content()?.text ?? ''} language={name()} readOnly lineNumbers softWrap
-      folding={false} activeLine={false} indentGuides={false} completion={false} scrollBeyondLastLine={false}
-      fontFamily={codeStyle().fontFamily} fontSize={codeStyle().fontSize} lineHeight={20 * codeStyle().fontSize / 13}
+      folding={false} activeLine={false} indentGuides={false} completion={false}
+      scrollBeyondLastLine={sheetClose ? Math.ceil(safeArea().bottom / codeLineHeight()) : false}
+      fontFamily={codeStyle().fontFamily} fontSize={codeStyle().fontSize} lineHeight={codeLineHeight()}
       classes={{ content: 'p-0', gutter: 'py-0', lineNumber: 'text-muted-foreground' }}
-      accessibilityLabel={name()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4"
+      accessibilityLabel={name()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4" contentStyle={sheetClose ? { paddingBottom: 16 + safeArea().bottom } : undefined}
     ref={speechFollow ? value => speechScroll.set(value) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause}
     onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
     <NativeMessageText selectable links="report" current={active} styles={nativeCodeTextViewStyles()} markdown={markdownBody()}
@@ -519,11 +521,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       const path = resolveResourceLink(file.path, event.url, file.directory);
       if (path) file.onOpen?.(path);
       else if (resourceWebPreviewIntent({ directory: file.directory, href: event.url }).supported) void previewHTML(event.url);
-    }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4">
+    }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4" style={sheetClose ? { bottom: 16 + safeArea().bottom } : undefined}>
       {speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}
     </View></If></View></If>}>
       <If when={targetIndex() < 0}><Text class="text-muted-foreground">{t('diffView.actions.openFileAtFirstChangedLine')} · {t('common.unavailable')}</Text></If>
-      <List testID="resource-source-lines" class="flex-1" ref={value => { lineList = value; }} each={lines()} keyExtractor={(_, index) => String(index)} initialScrollIndex={Math.max(0, targetIndex())} onLayout={revealLine}>{(line, index) => <View selectable testID={`resource-line-${index() + 1}`} class={index() === targetIndex() ? 'flex-row gap-3 px-2 py-0.5 bg-accent' : 'flex-row gap-3 px-2 py-0.5'}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('code'), width: 48 }}>{index() + 1}</Text><Text class="flex-1 text-foreground" style={nativeChatTextStyle('code')}>{line() || ' '}</Text></View>}</List>
+      <List testID="resource-source-lines" class="flex-1" ref={value => { lineList = value; }} contentInset={sheetClose ? { bottom: safeArea().bottom } : undefined} each={lines()} keyExtractor={(_, index) => String(index)} initialScrollIndex={Math.max(0, targetIndex())} onLayout={revealLine}>{(line, index) => <View selectable testID={`resource-line-${index() + 1}`} class={index() === targetIndex() ? 'flex-row gap-3 px-2 py-0.5 bg-accent' : 'flex-row gap-3 px-2 py-0.5'}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('code'), width: 48 }}>{index() + 1}</Text><Text class="flex-1 text-foreground" style={nativeChatTextStyle('code')}>{line() || ' '}</Text></View>}</List>
     </If> : null;
   const previewUnavailable = () => {
     const value = content();
@@ -567,7 +569,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
           const config = Object.freeze({ owner: mount.owner, expectedHost, directory: file.directory, path: file.path, lease: original.lease, ...(key ? { presentationOwner: key } : {}) });
           return <ResourceHTMLView testID="resource-html-native" class="flex-1" config={config} onFailed={event => htmlController?.previewFailed(event.owner)} />;
         }} />
-    {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4">{renderRaster()}</Scroll> : renderRaster() : null}
+    {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>{renderRaster()}</Scroll> : renderRaster() : null}
     {content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
     <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error"
       message={sheetClose ? t('mobile.files.error.readUnavailable') : error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>

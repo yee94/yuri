@@ -146,6 +146,60 @@ test('project artwork survives session return and shares the versioned cache wit
   });
 }, 60000);
 
+test('project artwork stays mounted on return and starts visible on a warm remount', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    writeFileSync(path.join(fixture.directory, fixture.entry), `
+      import { mount, signal, Text, View } from 'nsh';
+      import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
+      import { ProjectsHome } from ${JSON.stringify(path.join(root, 'projects'))};
+      import { app, captureHostRequest } from ${JSON.stringify(path.join(root, 'state'))};
+      import { projectsFixtureAdmission } from ${JSON.stringify(path.join(root, 'tests/projects-fixture-admission'))};
+      const publishProject = () => app.projects.set([{ id: 'p', name: 'Native projects fixture', path: '/repo', iconImage: { updatedAt: 10 } }]);
+      function Fixture() {
+        const admission = projectsFixtureAdmission(publishProject);
+        const nav = createNavStack<'home' | 'session'>(['home']);
+        const revision = signal(0), audit = signal('');
+        return <If when={admission.ready()}><NavStack state={nav}>{route => route === 'home'
+          ? <NavPage title="Projects"><View class="flex-1 flex-col"><Each of={[revision()]} key={value => value}>{() =>
+              <ProjectsHome active={nav.routes().length === 1} onOpenChat={() => nav.push('session')}
+                onOpenProject={() => {}} onOpenFiles={() => {}} onOpenChanges={() => {}} onAddProject={() => {}} onEditProject={() => {}} />}
+              </Each>
+              <Button testID="fixture-remount" onPress={() => revision.set(revision() + 1)}><Text>Remount Projects</Text></Button>
+              <Button testID="fixture-icon-reads" onPress={() => { void captureHostRequest()('/fixture/project-icon-reads').then(value => audit.set(String(value))); }}><Text>Read audit</Text></Button>
+              <Text>{audit()}</Text></View></NavPage>
+          : <NavPage title="Session"><Button testID="fixture-refresh-project" onPress={publishProject}><Text>Refresh project</Text></Button>
+              <Button testID="fixture-back" onPress={() => nav.pop()}><Text>Back</Text></Button></NavPage>
+        }</NavStack></If>;
+      }
+      mount(Fixture);
+    `);
+    const script = [
+      'await app.waitFor("id:native-project-image");',
+      'await app.press("id:project-session-projects_session >> nth=0");',
+      'await app.press("id:fixture-refresh-project");',
+      'await app.press("id:fixture-back");',
+      'await app.waitFor("id:native-project-image");',
+      'await app.press("id:fixture-remount");',
+      'await app.waitFor("id:native-project-image");',
+      'await app.press("id:fixture-icon-reads");',
+      'await app.waitFor("text:icon reads:1");',
+    ].join('\n');
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host, '--trace'], { cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000 });
+    const trace = result.stdout + result.stderr;
+    expect(result.error, trace.slice(-5000)).toBeUndefined();
+    expect(result.status, trace.slice(-5000)).toBe(0);
+    const [beforeRemount, afterRemount] = trace.split('── press(id:fixture-remount)');
+    const imageIDs = (segment: string) => [...new Set([...segment.matchAll(/ViewProps \{ id: (\d+),.*test_id: Some\("native-project-image"\)/g)].map(match => match[1]))];
+    expect(imageIDs(beforeRemount!)).toHaveLength(1);
+    const mounted = imageIDs(afterRemount!);
+    expect(mounted).toHaveLength(1);
+    expect(mounted).not.toEqual(imageIDs(beforeRemount!));
+    const firstOpacity = new RegExp(`ViewStyle \\{ id: ${mounted[0]},.*opacity: ([\\d.]+)`).exec(afterRemount!)?.[1];
+    expect(Number(firstOpacity ?? 1)).toBe(1);
+  });
+}, 60000);
+
 test('production Projects retains expanded paging through collapse/remount and hidden tabs', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(directory, 'home', (fixture: { directory: string; entry: string; host: string }) => {
@@ -252,6 +306,45 @@ test('Tasks display the Host execution time on first open', () => {
     'expect(app.texts()).toContain("Running 7m");',
   ]);
 }, 60000);
+
+test('a running task retains its status when covered and updates the same text on a timer', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string }) => {
+    writeFileSync(path.join(fixture.directory, fixture.entry), `
+      import { mount, signal, Text, View } from 'nsh';
+      import { Button } from 'nsh/base';
+      import { ProjectsTaskCard } from ${JSON.stringify(path.join(root, 'projects-task-card'))};
+      import { language } from ${JSON.stringify(path.join(root, 'i18n'))};
+      language.set('en');
+      mount(() => {
+        const current = signal(true), startedAt = signal(Date.now() - 120_000);
+        return <View>
+          <ProjectsTaskCard id="task" identity="task" title="Fixture task" activity="Yesterday" startedAt={startedAt()}
+            indicator="running" unread={false} pinned={false} current={current()} revealed={null} actions={[]}
+            onReveal={() => {}} onSelect={() => current.set(false)} onMenu={() => {}} onAction={() => {}} />
+          <Button testID="fixture-resume" onPress={() => current.set(true)}><Text>Resume</Text></Button>
+          <Button testID="fixture-correct-start" onPress={() => startedAt.set(Date.now() - 58_000)}><Text>Correct start</Text></Button>
+        </View>;
+      });
+    `);
+    const input = [
+      'await app.waitFor("text:Running 2m");',
+      'await app.press("id:projects-task-task");',
+      'expect(app.enabled("id:projects-task-task")).toBe(false);',
+      'expect(app.texts()).toContain("Running 2m");',
+      'await app.press("id:fixture-resume");',
+      'await app.press("id:fixture-correct-start");',
+      'await app.waitFor("text:Running 1m");',
+    ].join('\n');
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--trace'], { cwd: fixture.directory, input, encoding: 'utf8', timeout: 20000 });
+    const trace = result.stdout + result.stderr;
+    expect(result.error, trace.slice(-5000)).toBeUndefined();
+    expect(result.status, trace.slice(-5000)).toBe(0);
+    const labelIDs = [...trace.matchAll(/Text \{ id: (\d+),.*Running (?:2m|1m)/g)].map(match => match[1]);
+    expect(labelIDs.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(labelIDs).size).toBe(1);
+  });
+}, 30000);
 
 test('Projects replace the fallback running indicator with unread on product-stream completion', () => {
   runHomePopoverFixture([

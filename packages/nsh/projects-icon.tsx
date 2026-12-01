@@ -67,7 +67,9 @@ export function NativeProjectIcon(props: { project?: ProjectMark; active: boolea
     if (!binding() || !scope || !projectID || !version) return props.fallback;
     const key = binding();
     const cached = cache && sameRuntimeScope(cache.scope, scope) ? cache.images.get(key) : undefined;
-    const source = signal<string | null>(cached ?? null), ready = signal(false);
+    const source = signal<string | null>(cached ?? null);
+    // A native cache hit paints in the mount batch, before JS receives onLoad.
+    const showArtwork = signal(!!cached);
     let live = true;
     cleanup(() => { live = false; });
     const current = () => live && identity() === key;
@@ -81,10 +83,12 @@ export function NativeProjectIcon(props: { project?: ProjectMark; active: boolea
     return <View style={{ width: props.size, height: props.size, pointerEvents: 'none' }} accessible={false}>
       <If when={current() && !!source()}>
         <Image testID="native-project-image" src={source()!} accessible={false} fadeDuration={0}
-          style={{ width: props.size, height: props.size, objectFit: 'contain', opacity: ready() ? 1 : 0 }}
-          onLoad={() => { if (current()) ready.set(true); }} onError={() => { if (current()) { ready.set(false); source.set(null); } }} />
+          style={{ width: props.size, height: props.size, objectFit: 'contain', opacity: showArtwork() ? 1 : 0 }}
+          onLoadStart={() => { if (current()) showArtwork.set(false); }}
+          onLoad={() => { if (current()) showArtwork.set(true); }}
+          onError={() => { if (current()) { showArtwork.set(false); source.set(null); } }} />
       </If>
-      <If when={!ready() || !current()}><View class="absolute inset-0 items-center justify-center">{props.fallback}</View></If>
+      <If when={!showArtwork() || !current()}><View class="absolute inset-0 items-center justify-center">{props.fallback}</View></If>
     </View>;
   }}</Each>;
 }

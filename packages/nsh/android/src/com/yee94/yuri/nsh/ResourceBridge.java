@@ -280,12 +280,13 @@ public final class ResourceBridge {
     private final Map<String, String> requests = new HashMap<>();
     private final Map<String, Presenter> presenters = new HashMap<>();
     private final Map<String, Map<String, Runnable>> leaseObservers = new HashMap<>();
-    private int generation = 0;
+    private volatile int generation;
     private String presented;
     private CompletableFuture<Object> completion;
     private Dialog dialog;
     private MediaPlayer player;
     private String presentedOwner;
+    private ForegroundHold.Token saveHold;
 
     public ResourceBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -329,11 +330,16 @@ public final class ResourceBridge {
         });
     }
 
-    /** Host/authorization/generation change or teardown: revoke reads and presentations. */
+    /** Host/authorization/generation change: revoke reads and presentations. */
     public void invalidate() {
         suspend();
         presenters.clear();
-        for (String key : new ArrayList<>(held.keySet())) release(key);
+        List<String> keys;
+        synchronized (this) { keys = new ArrayList<>(held.keySet()); }
+        for (String key : keys) release(key);
+    }
+
+    public void shutdown() {
         executor.shutdownNow();
         deleteTree(folder);
     }
@@ -349,6 +355,7 @@ public final class ResourceBridge {
     // ---------------------------------------------------------------- handlers
 
     private void handleRead(Object data, NshHostReply reply) {
+        if (executor.isShutdown()) { reply.reject("cancelled"); return; }
         ReadRequest request;
         HostLease transport;
         try {
@@ -391,7 +398,7 @@ public final class ResourceBridge {
             reads.put(ticket, task);
             if (request.requestID != null) requests.put(request.requestID, ticket);
         }
-        task.whenComplete((result, error) -> {
+        task.whenComplete((result, error) -> main.post(() -> {
             synchronized (this) {
                 reads.remove(ticket);
                 if (request.requestID != null) requests.remove(request.requestID);
@@ -408,10 +415,11 @@ public final class ResourceBridge {
                 return;
             }
             reply.resolve(result);
-        });
+        }));
     }
 
     private void handlePresent(Object data, NshHostReply reply) {
+        if (executor.isShutdown()) { reply.reject("cancelled"); return; }
         Map<String, Object> args = ResourceJson.object(data);
         String key = args == null ? null : ResourceJson.text(args.get("lease"));
         String action = args == null ? null : ResourceJson.text(args.get("action"));
@@ -449,6 +457,9 @@ public final class ResourceBridge {
 
     private void showPresentation(Map<String, Object> args, Lease lease, NshHostReply reply) {
         String key = ResourceJson.text(args.get("lease"));
+        synchronized (this) {
+            if (held.get(key) != lease || !lease.current()) { reply.reject("cancelled"); return; }
+        }
         String action = ResourceJson.text(args.get("action"));
         String owner = ResourceJson.text(args.get("presentationOwner"));
         if (owner != null) {
@@ -492,8 +503,10 @@ public final class ResourceBridge {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(lease.mime == null || lease.mime.isEmpty() ? "application/octet-stream" : lease.mime);
         intent.putExtra(Intent.EXTRA_TITLE, lease.file.getName());
+        saveHold = new ForegroundHold.Token();
         activity.startActivityForResult(intent, SaveRequest.REQUEST_CODE);
         SaveRequest.pending = uri -> {
+            if (completion != pending || !lease.current() || executor.isShutdown()) return;
             if (uri == null) {
                 finishPresentation(null, completed(false));
                 return;
@@ -507,10 +520,10 @@ public final class ResourceBridge {
                     while ((count = input.read(buffer)) > 0) output.write(buffer, 0, count);
                     output.flush();
                 } catch (IOException error) {
-                    finishPresentation(ResourceWebPreviewScope.unchecked(error));
+                    main.post(() -> { if (completion == pending) finishPresentation(ResourceWebPreviewScope.unchecked(error)); });
                     return;
                 }
-                finishPresentation(null, completed(true));
+                main.post(() -> { if (completion == pending) finishPresentation(null, completed(true)); });
             }, executor);
         };
     }
@@ -654,6 +667,11 @@ public final class ResourceBridge {
     private void finishPresentation(Throwable failure, Object value) {
         CompletableFuture<Object> pending = completion;
         completion = null;
+        if (saveHold != null) {
+            saveHold.release();
+            saveHold = null;
+            SaveRequest.pending = null;
+        }
         String key = presented;
         presented = null;
         presentedOwner = null;
@@ -938,8 +956,8 @@ public final class ResourceBridge {
                 }
             }
             if (request.contact != null) request.contact.validateGeneration(transport);
-            if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
             synchronized (this) {
+                if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
                 if (held.size() >= 32) throw new ResourceFailure("busy", "打开文件过多，请关闭部分预览后重试");
                 Lease lease = new Lease();
                 lease.file = file;

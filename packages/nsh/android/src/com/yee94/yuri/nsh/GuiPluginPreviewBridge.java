@@ -777,6 +777,9 @@ public final class GuiPluginPreviewBridge {
     public void invalidate() {
         Ownership.Ticket ticket = ownership.active;
         if (ticket != null) terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("stale")));
+    }
+
+    public void shutdown() {
         executor.shutdownNow();
     }
 
@@ -789,7 +792,7 @@ public final class GuiPluginPreviewBridge {
     private void present(Object data, NshHostReply reply) {
         Ownership.Ticket ticket;
         try {
-            if (activity.isFinishing() || activity.isDestroyed()) throw ResourceFailure.stale();
+            if (executor.isShutdown() || activity.isFinishing() || activity.isDestroyed()) throw ResourceFailure.stale();
             ticket = ownership.begin(data, provider, true);
         } catch (Exception failure) {
             reply.reject(ResourceBridge.messageOf(failure));
@@ -1343,4 +1346,3 @@ public final class GuiPluginPreviewBridge {
         }
     }
 }
-

@@ -17,6 +17,7 @@ javac --release 17 -d "$OUT/classes" -cp "$ANDROID_JAR" \
   src/com/yee94/yuri/nsh/HostLease.java src/com/yee94/yuri/nsh/HostLeaseProvider.java \
   src/com/yee94/yuri/nsh/RuntimeHostScope.java src/com/yee94/yuri/nsh/RuntimeHostScopeFailure.java \
   src/com/yee94/yuri/nsh/RuntimeHostText.java \
+  src/com/yee94/yuri/nsh/ForegroundHold.java \
   src/com/yee94/yuri/nsh/Resource*.java src/com/yee94/yuri/nsh/GuiPlugin*.java \
   src/com/yee94/yuri/nsh/YuriViewExport*.java
 
@@ -62,8 +63,9 @@ gui.setCaptureProvider(expected -> guiResources.capture(expected, runtime::isCur
 gui.install();
 ```
 
-- Call `web.setForeground(false)`, `gui.setForeground(false)` and each `invalidate()`
-  from `onPause` / `RuntimeBridge.onInvalidate` / `onDestroy`.
+- Use `web.setForeground(false)` and `gui.setForeground(false)` on pause. On scope
+  changes invalidate the three resource owners on the main thread. Call their
+  `shutdown()` methods after invalidation during Activity teardown.
 - Forward activity results: `ResourceBridge.SaveRequest.deliver(requestCode, uri)` and
   `GuiPluginDeviceBridge.DocumentTarget.deliver(requestCode, uri)`.
 - `resources.present` action `share` needs the manifest provider (no AndroidX):

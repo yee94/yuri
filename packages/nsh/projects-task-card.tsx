@@ -11,6 +11,7 @@ import { NativeProjectIcon } from './projects-icon';
 import type { Project } from './model';
 import { configuredProjectIcon, projectArchiveRailColors } from './projects-presentation';
 import { nativeAppearance } from './appearance';
+import { androidMotionInFlight } from './glass-surface';
 import type { Theme } from '../ui/src/types/theme';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
@@ -27,6 +28,7 @@ export type TaskRailAction = {
 
 const inset = 18, bodyInset = inset + 54, actionSize = 36, railActionWidth = 64;
 const meta = { fontSize: 11, lineHeight: 14, numberOfLines: 1 } as const;
+const noActions: readonly TaskRailAction[] = [];
 
 /** Same configured project accents as Web TaskProjectBadge; task surfaces stay neutral. */
 function taskProjectIconColor(key: string | undefined): string {
@@ -44,28 +46,33 @@ function taskProjectIconColor(key: string | undefined): string {
 
 function TaskRunningStatus(props: { startedAt?: number; observedRunningAt?: number; active: boolean }) {
   const svg = () => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 11"><circle cx="5.5" cy="5.5" r="4.65" stroke="${token('border')}" fill="none" stroke-width="1.7"/><circle cx="5.5" cy="5.5" r="4.65" stroke="${projectsStatusColor('info')}" fill="none" stroke-width="1.7" stroke-dasharray="8.2 29.3" stroke-linecap="round"/></svg>`);
-  const elapsed = signal(0);
   const startAt = () => props.startedAt ?? props.observedRunningAt;
+  const initialStart = untracked(startAt);
+  const elapsed = signal(initialStart === undefined ? 0 : Math.max(0, Date.now() - initialStart));
   effect(() => {
     const start = startAt();
-    if (start === undefined || !props.active || lifecycle() !== 'active') return;
-    let timer: ReturnType<typeof setTimeout>;
+    if (start === undefined) return;
+    const ticking = props.active && lifecycle() === 'active';
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = () => {
       const since = Math.max(0, Date.now() - start);
       elapsed.set(since);
-      timer = setTimeout(tick, since < 60_000 ? 1_000 : 15_000);
+      if (ticking) {
+        const unit = since < 60_000 ? 1_000 : 60_000;
+        timer = setTimeout(tick, unit - since % unit);
+      }
     };
     tick(); cleanup(() => clearTimeout(timer));
   });
-  const duration = () => {
+  const duration = computed(() => {
     const seconds = Math.floor(elapsed() / 1000), minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
     if (seconds < 60) return `${seconds}s`;
     if (!hours) return `${minutes}m`;
     return `${hours}h${minutes % 60 ? `${minutes % 60}m` : ''}`;
-  };
+  });
   return <View class="flex-row items-center gap-1">
-    <View accessibilityLabel={t('sessions.sidebar.session.status.active')}><Image accessible={false} src={svg()} style={{ width: 11, height: 11, animationName: props.active && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 900, animationIterationCount: 'infinite', animationTimingFunction: 'linear' }} /></View>
-    <If when={startAt() !== undefined}><Text class="font-medium" style={{ ...meta, color: projectsStatusColor('info') }}>{t('sessions.sidebar.task.runningFor', { duration: props.startedAt === undefined ? `≥${duration()}` : duration() })}</Text></If>
+    <View accessibilityLabel={t('sessions.sidebar.session.status.active')}><Image accessible={false} fadeDuration={0} src={svg()} style={{ width: 11, height: 11, animationName: props.active && lifecycle() === 'active' && !reduceMotion() && !androidMotionInFlight() ? 'spin' : 'none', animationDuration: 900, animationIterationCount: 'infinite', animationTimingFunction: 'linear' }} /></View>
+    <If when={startAt() !== undefined}><Text class="font-medium" style={{ ...meta, color: projectsStatusColor('info'), fontVariant: ['tabular-nums'] }}>{t('sessions.sidebar.task.runningFor', { duration: props.startedAt === undefined ? `≥${duration()}` : duration() })}</Text></If>
   </View>;
 }
 
@@ -75,16 +82,17 @@ export function ProjectsTaskCard(props: {
   projectMark?: Pick<Project, 'id' | 'iconImage'>;
   branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
   activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
-  current: boolean; revealed: string | null; actions: readonly TaskRailAction[];
-  onReveal: (id: string | null) => void; onSelect: () => void; onMenu: () => void; onAction: (id: TaskRailAction['id']) => void;
+  current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
+  onReveal?: (id: string | null) => void; onSelect: () => void; onMenu?: () => void; onAction?: (id: TaskRailAction['id']) => void;
 }) {
   const offset = signal(0), dragging = signal(false), width = signal(0);
-  const railWidth = () => props.actions.length * railActionWidth;
-  const full = () => props.actions.find(action => action.fullSwipe && !action.disabled);
+  const actions = () => props.actions ?? noActions;
+  const railWidth = () => actions().length * railActionWidth;
+  const full = () => actions().find(action => action.fullSwipe && !action.disabled);
   const fullDistance = () => railWidth() + Math.max(64, (Math.max(railWidth() + 96, width()) - railWidth()) * .55);
   const progress = () => full() ? Math.max(0, Math.min(1, (-offset() - railWidth()) / (fullDistance() - railWidth()))) : 0;
   const fullWidth = () => railActionWidth + (Math.max(railWidth(), -offset()) - railActionWidth) * progress();
-  const availability = computed(() => props.actions.map(action => `${action.id}:${action.label}:${!!action.disabled}:${!!action.fullSwipe}`).join('|'));
+  const availability = computed(() => actions().map(action => `${action.id}:${action.label}:${!!action.disabled}:${!!action.fullSwipe}`).join('|'));
   let start = 0, suppress = false, vertical = false, claimed = false, impactDelivered = false;
   const close = () => {
     claimed = false;
@@ -103,30 +111,30 @@ export function ProjectsTaskCard(props: {
     }
   });
   const action = (id: TaskRailAction['id']) => {
-    const item = props.actions.find(entry => entry.id === id);
+    const item = actions().find(entry => entry.id === id);
     if (!props.current || !item || item.disabled) return;
     close();
-    props.onReveal(null);
-    props.onAction(id);
+    props.onReveal?.(null);
+    props.onAction?.(id);
   };
-  const pan = PanResponder.create({
+  const pan = props.onReveal && PanResponder.create({
     onStartShouldSetPanResponder: () => {
-      if (props.revealed && props.revealed !== props.identity) props.onReveal(null);
+      if (props.revealed && props.revealed !== props.identity) props.onReveal?.(null);
       suppress = false; vertical = false; return false;
     },
     onMoveShouldSetPanResponder: (_, g) => {
       if (!props.current || vertical || g.numberActiveTouches !== 1 || !railWidth()) return false;
       if (Math.abs(g.dy) > 10 && Math.abs(g.dy) > Math.abs(g.dx)) {
         vertical = true; suppress = true; close();
-        if (props.revealed === props.identity) props.onReveal(null);
+        if (props.revealed === props.identity) props.onReveal?.(null);
         return false;
       }
       return Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) && (offset() !== 0 || g.dx < 0);
     },
-    onPanResponderGrant: () => { start = offset(); suppress = true; claimed = true; impactDelivered = false; dragging.set(true); props.onReveal(props.identity); },
+    onPanResponderGrant: () => { start = offset(); suppress = true; claimed = true; impactDelivered = false; dragging.set(true); props.onReveal?.(props.identity); },
     onPanResponderMove: (_, g) => {
       if (!claimed || !props.current) return;
-      if (g.numberActiveTouches !== 1) { close(); props.onReveal(null); return; }
+      if (g.numberActiveTouches !== 1) { close(); props.onReveal?.(null); return; }
       const primary = full();
       const limit = primary ? Math.max(railWidth() + 96, width()) : railWidth();
       const next = Math.max(-limit, Math.min(0, start + g.dx));
@@ -144,28 +152,28 @@ export function ProjectsTaskCard(props: {
       dragging.set(false);
       const open = !(start !== 0 && offset() - start > 10) && offset() < -railWidth() * .35;
       offset.set(open ? -railWidth() : 0);
-      if (!open) props.onReveal(null);
+      if (!open) props.onReveal?.(null);
     },
     onPanResponderTerminate: () => {
       if (!claimed) return;
       claimed = false; dragging.set(false); offset.set(start);
-      if (!start) props.onReveal(null);
+      if (!start) props.onReveal?.(null);
     },
     onPanResponderTerminationRequest: () => true,
     onShouldBlockNativeResponder: () => claimed,
   });
   const openMenu = () => {
     if (!props.current) return;
-    close(); props.onReveal(null); props.onMenu();
+    close(); props.onReveal?.(null); props.onMenu?.();
   };
   const waiting = () => props.indicator === 'question' || props.indicator === 'permission';
   const waitingLabel = () => t(props.indicator === 'question' ? 'sessions.sidebar.session.status.questionRequired' : 'sessions.sidebar.session.status.permissionRequired');
   const transition = () => dragging() || reduceMotion() ? 0 : 150;
   const muted = () => String(token('muted-foreground'));
-  return <View {...pan.panHandlers} class="relative flex-col overflow-hidden" testID={`projects-task-row-${props.id}`} onLayout={event => width.set(event.bounds.size.width)}>
+  return <View {...pan?.panHandlers} class="relative flex-col overflow-hidden" testID={`projects-task-row-${props.id}`} onLayout={pan ? event => width.set(event.bounds.size.width) : undefined}>
     <If when={offset() < 0}>
       <View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: Math.max(railWidth(), -offset()), transform: [{ translateX: Math.max(0, railWidth() + offset()) }] }}>
-        <Each of={props.actions} key={entry => entry.id}>{entry => {
+        <Each of={actions()} key={entry => entry.id}>{entry => {
           const isFull = () => !!entry().fullSwipe && !entry().disabled;
           const foreground = () => entry().destructive ? projectArchiveRailColors.foreground : String(token('foreground'));
           return <Button testID={`projects-task-${entry().id}-${props.id}`} accessibilityLabel={t(entry().accessibilityLabel ?? entry().label)} disabled={entry().disabled || !props.current}
@@ -181,13 +189,14 @@ export function ProjectsTaskCard(props: {
       </View>
     </If>
     <View class="relative flex-col bg-background" style={{ transform: [{ translateX: offset() }], transitionProperty: 'transform', transitionDuration: transition(), transitionTimingFunction: 'ease-out' }}>
-      <View testID={`projects-task-${props.id}`} class="relative flex-col active:bg-accent" role="button" focusable disabled={!props.current}
+      <View testID={`projects-task-${props.id}`} class={`relative flex-col active:bg-accent ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
+        accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }}
         style={{ paddingLeft: bodyInset, paddingRight: inset, paddingVertical: 14 }}
-        onLongPress={() => { if (!suppress) { suppress = true; openMenu(); } }}
+        onLongPress={props.onMenu ? () => { if (!suppress) { suppress = true; openMenu(); } } : undefined}
         onPress={() => {
           if (!props.current || suppress) return;
-          if (offset()) { close(); props.onReveal(null); return; }
-          props.onReveal(null); props.onSelect();
+          if (offset()) { close(); props.onReveal?.(null); return; }
+          props.onReveal?.(null); props.onSelect();
         }}>
         <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
           <View class="absolute inset-0 rounded-full bg-muted" style={{ opacity: .45, pointerEvents: 'none' }} />
@@ -195,10 +204,10 @@ export function ProjectsTaskCard(props: {
           <NativeProjectIcon project={props.projectMark} size={22} active={props.current}
             fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={22} color={taskProjectIconColor(props.projectColor)} />} />
         </View>
-        <View class="flex-row items-center" style={{ height: 16, paddingRight: actionSize, gap: 6 }}>
+        <View class="flex-row items-center" style={{ height: 16, paddingRight: props.onMenu ? actionSize : 0, gap: 6 }}>
           <If when={props.indicator === 'completed-unread'}><View class="rounded-full" style={{ width: 8, height: 8, backgroundColor: projectsStatusColor('info') }} accessibilityLabel={t('sessions.sidebar.session.status.unread')} /></If>
           <Text class="flex-1 text-muted-foreground" style={{ fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>
-          <If when={waiting()} else={<If when={props.indicator === 'running' && props.current} else={<Text class="text-muted-foreground" style={meta}>{props.activity}</Text>}>
+          <If when={waiting()} else={<If when={props.indicator === 'running'} else={<Text class="text-muted-foreground" style={meta}>{props.activity}</Text>}>
             <TaskRunningStatus startedAt={props.startedAt} observedRunningAt={props.observedRunningAt} active={props.current} />
           </If>}>
             <View class="flex-row items-center gap-1" style={{ maxWidth: '55%' }}>
@@ -221,10 +230,10 @@ export function ProjectsTaskCard(props: {
           <If when={props.pinned}><View class="items-center justify-center" style={{ width: actionSize, marginRight: -inset }} accessibilityLabel={t('sessions.sidebar.session.actions.pinned')}><Icon name="pushpin-2-fill" size={12} color={muted()} /></View></If>
         </View>
       </View>
-      <Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full active:bg-accent"
+      <If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full active:bg-accent"
         style={{ top: 4, width: actionSize, height: actionSize }} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}>
         <Icon name="more-2" size={14} color={muted()} />
-      </Button>
+      </Button></If>
       <View class="absolute bottom-0 right-0 bg-foreground" style={{ left: bodyInset, height: 1, opacity: .07, pointerEvents: 'none' }} />
     </View>
   </View>;

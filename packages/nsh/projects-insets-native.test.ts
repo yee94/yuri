@@ -31,6 +31,7 @@ const openChat = noop, GuiAppsButton = noop;
 const projectsNavigation = { onOpenChat: noop, onOpenProject: noop, onOpenFiles: noop, onOpenChanges: noop, onAddProject: noop, onEditProject: noop };
 const nav = { routes: () => [{}], push: noop };
 const props = { bottomInset: 0 }, shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
+const topInset = () => 62;
 const tourHistoryMonitor = signal(${taskState === 'absent' ? 'null' : '{ current: () => true }'});
 // Match the real task entry's conditional footprint; task data/lifecycle belong to its own owner.
 function NativeHistoryImportTaskEntry() { return <If when={${taskState === 'visible'}}><View class="min-h-11"><Text>Visible synthetic task entry</Text></View></If>; }
@@ -40,7 +41,13 @@ function Fixture() {
   return <View class="flex-1 flex-col"><If when={admission.ready()}>${tab!.getText(ast)}</If></View>;
 }
 mount(Fixture);`);
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host, '--trace'], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000, input: 'await app.waitFor("id:projects-menu-p"); await app.setViewport(402, 874);' });
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host, '--trace'], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000, input: `
+await app.waitFor("id:projects-menu-p");
+await app.setViewport(402, 874);
+expect(app.layout("id:projects-home-scroll").y).toBe(0);
+expect(app.layout("id:outer-header").height).toBe(124);
+expect(app.layout("id:projects-card-p").y).toBeGreaterThan(124);
+` });
     expect(result.error, result.stdout + result.stderr).toBeUndefined(); expect(result.status, result.stdout + result.stderr).toBe(0);
     const frames = new Map<number, { x: number; width: number }>(), ids = new Map<string, number>();
     for (const line of (result.stdout + result.stderr).split('\n')) {
