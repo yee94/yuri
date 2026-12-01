@@ -31,6 +31,32 @@ test('streaming updates the last turn without republishing List keys or invalida
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
+test.skipIf(process.env.NSH_HISTORY_IOS !== '1' && !process.env.NSH_HISTORY_ANDROID_DEVICE)('native history loading stays visible after a single drag and clears after the page is adopted', () => {
+  const android = process.env.NSH_HISTORY_ANDROID_DEVICE;
+  const device = android || process.env.NSH_HISTORY_IOS_DEVICE;
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'history-layout-fixture.tsx', '--target', android ? 'android' : 'ios', ...(device ? ['--device', device] : [])], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.press("id:history-layout-slow");',
+      'await app.drag("id:history-layout-list", {x: 0, y: 300});',
+      'const loading = "id:history-loading-older";',
+      'await app.waitFor(loading, {timeout: 1500});',
+      'const marker = app.layout(loading);',
+      'expect(marker.clipped).toBe(false);',
+      'expect(marker.y >= 100).toBe(true);',
+      'await app.wait(450);',
+      'expect(app.layout(loading)?.y).toBe(marker.y);',
+      'expect(app.texts()).toContain("Loading more…");',
+      'expect(app.texts()).toContain("adoptions:0");',
+      ...(process.env.NSH_HISTORY_LOADING_SCREENSHOT ? [`await app.screenshot(${JSON.stringify(process.env.NSH_HISTORY_LOADING_SCREENSHOT)});`] : []),
+      'await app.waitFor("text:adoptions:1");',
+      'await app.waitUntil(() => !app.shows(loading));',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 // NSH 0.4 headless measure() does not reflect UIKit's inverted-list scroll compensation.
 test.skipIf(process.env.NSH_HISTORY_IOS !== '1')('UIKit history adopts eight delayed pages while preserving a released reading anchor', () => {
   const device = process.env.NSH_HISTORY_IOS_DEVICE;
