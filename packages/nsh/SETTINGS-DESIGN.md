@@ -34,6 +34,7 @@ Android 在上述共用几何内将组间距设为 18dp、行内纵向留白设�
 - 导航栏确认按钮沿用 NSH 的图标动作尺寸。iOS 26 使用 36pt 正方形内容，由 UIKit 为单个动作绘制 44pt 圆形玻璃底。半浮层和旧系统沿用 40pt 自绘圆形按钮。
 - 半浮层编辑使用 `NativeSheet` 与 `SettingsEditorSheetHeader`，标题栏左侧关闭，右侧使用同一个圆形确认按钮，正文使用相同的分组、字段和输入控件。关闭保护、校验和写入回读由原编辑者负责。
 - 设置页和半浮层在固定视口内叠放加载菊花，菊花不占正文空间、不拦截触摸。目录或状态随页面打开读取，支持下拉的页面也可通过手势重新读取。项目切换和技能附属文件读取失败时可在原浮层重试，技能文件读完才允许保存。
+- 设置首页搜索在 iOS 使用 `UISearchTextField`，iOS 26 使用交互式 `UIGlassEffect`，旧版 iOS 使用系统模糊材质。UIKit 在聚焦和失焦时收放搜索框和取消按钮，并遵循「减少动态效果」。NSH 继续负责设置索引、结果导航和返回时保留查询。未注册 UIKit 控件的宿主继续使用 NSH 搜索输入。
 - 独立字段用 `SettingsField`，字段名只显示一次；短辅助信息留在行内，长说明用 `descriptionPlacement="outside"`。复杂编辑器用 `layout="stacked"`；无行内标签、需要贴卡边的独立编辑器用 `layout="flush"`。`footer` 跨列，邻接操作放同一控件列。
 - `SettingsTarget`、本地／Host 权限、ready/busy、原请求、提交、回读和重试沿用页面 owner；不要将初始未知值当作 Off。保持控制自身的 AX 名称及测试 ID。`SettingsGroup title`、`SettingsInput`、`SettingsChoice`、`SettingsToggle` 为迁移前的兼容入口，新页面统一采用 `label` 与上述行控件。
 

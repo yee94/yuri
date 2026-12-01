@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, keymap, lifecycle, Scroll, signal, Text, token, untracked, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, keymap, lifecycle, nativeComponent, platform, Scroll, signal, Text, token, untracked, View, type InputRef, type NativeComponentRef, type ScrollRef, type ViewRef } from 'nsh';
 import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
 import { OUTER_HEADER_EXPANDED } from './outer-header-core';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
@@ -111,8 +111,12 @@ function SettingsNavigationRow(props: {
 
 /** Embeddable root content. The owner supplies the NavStack and connection flow. */
 export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; bottomInset?: number; active?: boolean }) {
+  const NativeSearch = nativeComponent<{ initialValue?: string; active: boolean; dark: boolean; hint: string; label: string; cancelLabel: string }, {
+    ready: object; change: { value: string }; editing: { focused: boolean }; composition: { composing: boolean }; submit: object;
+  }>('yuri.settings.search', { props: ['initialValue', 'active', 'dark', 'hint', 'label', 'cancelLabel'], events: ['ready', 'change', 'editing', 'composition', 'submit'] });
   const search = signal('');
   const focused = signal(false), composing = signal(false), selected = signal(0);
+  const nativeReady = signal(false);
   const hasQuery = computed(() => search().trim().length > 0);
   const groups = computed(() => groupSettingsSearchResults(searchSettingsFields(search(), t, pageTitle)));
   const results = computed(() => groups().flatMap(group => group.rows));
@@ -120,14 +124,19 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
   const active = () => props.active !== false && lifecycle() === 'active';
   const resultViews = new Map<string, ViewRef>();
   let input: InputRef | undefined;
+  let nativeInput: NativeComponentRef | undefined;
   let scroll: ScrollRef | undefined;
   const headerCollapse = createOuterHeaderCollapse();
   const showTitle = () => props.showTitle !== false;
   effect(() => {
     if (active()) return;
-    untracked(() => { if (focused()) input?.blur(); focused.set(false); composing.set(false); });
+    untracked(() => { if (focused()) blurSearch(); focused.set(false); composing.set(false); });
   });
 
+  function blurSearch() {
+    if (nativeReady()) nativeInput?.command('blur');
+    else input?.blur();
+  }
   function updateSearch(value: string) {
     if (value === search()) return;
     search.set(value);
@@ -135,12 +144,14 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
     scroll?.scrollTo({ y: 0, animated: false });
   }
   function clearSearch() {
-    if (active() && !composing()) updateSearch('');
+    if (!active() || composing()) return;
+    if (nativeReady()) nativeInput?.command('clear');
+    updateSearch('');
   }
   function openResult(item: SettingsSearchItem) {
     if (!active()) return;
     focused.set(false);
-    input?.blur();
+    blurSearch();
     props.onOpen({ page: item.page, target: item.id });
   }
   function submitSearch() {
@@ -176,21 +187,32 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
         paddingTop: nativeDensity().pages.settingsHome.paddingTop + (showTitle() ? OUTER_HEADER_EXPANDED : 0),
         paddingBottom: (props.bottomInset ?? 0) + 40,
       }}>
-      <View testID="settings-search-field" class="flex-row items-center"
-        style={{ height: 44, borderRadius: 20, paddingHorizontal: 8, gap: 6, boxShadow: settingsSearchShadows[colorScheme()], ...(focused() ? { outlineColor: token('ring'), outlineWidth: 2 } : {}) }}>
-        <View accessible={false} class="absolute inset-0 bg-card opacity-70" style={{ borderRadius: 20, pointerEvents: 'none' }} />
-        <Icon name="search" size={16} color={token('muted-foreground')} />
-        <Input ref={node => { input = node; }} testID="settings-search" class="flex-1 min-w-0 bg-transparent text-foreground"
-          style={{ ...nativeChatTextStyle('uiLabel'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, placeholderColor: token('muted-foreground') }}
-          value={search()} onChange={event => updateSearch(event.value)}
-          onFocus={() => focused.set(true)} onBlur={() => { focused.set(false); composing.set(false); }}
-          onCompositionChange={event => composing.set(event.composing)}
-          returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch}
-          autoCapitalize="none" autoCorrect={false} placeholder={t('settings.view.search.placeholder')} accessibilityLabel={t('settings.view.search.aria')} />
-        <If when={hasQuery()}><Button testID="settings-search-clear" class="items-center justify-center rounded hover:bg-accent active:bg-accent"
-          style={{ width: 28, height: 28 }} hitSlop={8} accessibilityLabel={t('settings.view.search.clear')} onPress={clearSearch}>
-          <Icon name="close" size={14} color={token('muted-foreground')} />
-        </Button></If>
+      <View testID="settings-search-field" style={{ height: 44 }}>
+        <If when={platform.os === 'ios'}>
+          <NativeSearch ref={node => { nativeInput = node; }} class="absolute inset-0" style={{ pointerEvents: nativeReady() ? 'auto' : 'none' }}
+            initialValue={nativeReady() ? undefined : search()} active={active()} dark={colorScheme() === 'dark'}
+            hint={t('settings.view.search.placeholder')} label={t('settings.view.search.aria')} cancelLabel={t('settings.common.actions.cancel')}
+            onReady={() => { input?.blur(); focused.set(false); composing.set(false); nativeReady.set(true); }}
+            onChange={event => { if (active()) updateSearch(event.value); }}
+            onEditing={event => { focused.set(event.focused && active()); if (!event.focused) composing.set(false); }}
+            onComposition={event => composing.set(event.composing && active())} onSubmit={submitSearch} />
+        </If>
+        <If when={!nativeReady()}><View class="flex-row items-center"
+          style={{ height: 44, borderRadius: 20, paddingHorizontal: 8, gap: 6, boxShadow: settingsSearchShadows[colorScheme()], ...(focused() ? { outlineColor: token('ring'), outlineWidth: 2 } : {}) }}>
+          <View accessible={false} class="absolute inset-0 bg-card opacity-70" style={{ borderRadius: 20, pointerEvents: 'none' }} />
+          <Icon name="search" size={16} color={token('muted-foreground')} />
+          <Input ref={node => { input = node; }} testID="settings-search" class="flex-1 min-w-0 bg-transparent text-foreground"
+            style={{ ...nativeChatTextStyle('uiLabel'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, placeholderColor: token('muted-foreground') }}
+            value={search()} onChange={event => updateSearch(event.value)}
+            onFocus={() => focused.set(true)} onBlur={() => { focused.set(false); composing.set(false); }}
+            onCompositionChange={event => composing.set(event.composing)}
+            returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch}
+            autoCapitalize="none" autoCorrect={false} placeholder={t('settings.view.search.placeholder')} accessibilityLabel={t('settings.view.search.aria')} />
+          <If when={hasQuery()}><Button testID="settings-search-clear" class="items-center justify-center rounded hover:bg-accent active:bg-accent"
+            style={{ width: 28, height: 28 }} hitSlop={8} accessibilityLabel={t('settings.view.search.clear')} onPress={clearSearch}>
+            <Icon name="close" size={14} color={token('muted-foreground')} />
+          </Button></If>
+        </View></If>
       </View>
       <If when={hasQuery()} else={() => <Each of={settingsGroups} key={group => group.group}>{group =>
         <SettingsGroup label={t(`settings.view.navigation.groups.${group().group}`)}>
