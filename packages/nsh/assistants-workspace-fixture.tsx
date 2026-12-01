@@ -13,9 +13,8 @@ import { messageFrom } from './model';
 import { language, t } from './i18n';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
 import { NativeSendFlight, NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
-import { AssistantTailHeight } from './assistants-tail-height';
-import { createNativeReplyStatusPresentation, NativeSessionReplyStatus } from './transcript-tools-turn';
-import { nativeSessionReplyStatus } from './transcript-tools-turn-model';
+import { createNativeReplyStatusPresentation, NativeSessionReplyFooter, NativeSessionReplyStatus, NativeTurnHeader } from './transcript-tools-turn';
+import { nativeSessionReplyStatus, nativeTurnHeaderMessage } from './transcript-tools-turn-model';
 import { createNativeHistoryList } from './history-list';
 import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { NativeComposerSend } from './composer-send';
@@ -98,10 +97,15 @@ function SessionFlightFixture() {
   const longHistory = signal(false);
   const earlier = Array.from({ length: 60 }, (_, index) => messageFrom({ id: `earlier-${index}`, role: 'user', text: `更早的消息 ${index + 1}` })!);
   const tool = signal('');
-  const assistant = (finish?: string) => messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content: [
-    { type: 'text', text: finish ? '已收到消息' : '已收到消息。\n\n这是回复的第二段。\n\n这是回复的第三段。' },
-    ...(!finish && tool() ? [{ type: 'tool', id: 'status-tool', tool: tool(), state: { status: 'running', input: {} } }] : []),
-  ] })!;
+  const measureSpacing = signal(false), growReply = signal(false), toolPhase = signal<'running' | 'completed' | undefined>(undefined);
+  const assistant = (finish?: string) => {
+    const spacing = measureSpacing();
+    const content: unknown[] = [{ type: 'text', text: spacing || finish ? '已收到消息' : '已收到消息。\n\n这是回复的第二段。\n\n这是回复的第三段。' }];
+    if (spacing && toolPhase()) content.push({ type: 'tool', id: 'spacing-tool', tool: 'question', state: { status: toolPhase(), input: {} } });
+    if (spacing && growReply()) content.push({ type: 'text', id: 'spacing-text', text: '这是回复的第二段。\n\n第三段。' });
+    if (!finish && tool()) content.push({ type: 'tool', id: 'status-tool', tool: tool(), state: { status: 'running', input: {} } });
+    return messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content })!;
+  };
   const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]).reverse());
   const history = createNativeHistoryList(rows);
   const motion = createSessionReplyMotion(() => true, history.indexOf);
@@ -122,7 +126,9 @@ function SessionFlightFixture() {
     sending: false, pendingID: stage() ? user.id : undefined, live: stage() === 2, sessionID: target.id, translate: t,
   }), () => true);
   const statusSamples = signal('');
-  const gap = (row: ReturnType<typeof rows>[number]) => status.displayed() && rows()[0]?.key === row.key ? row.tail.role === 'user' ? 0 : 8 : 20;
+  const pendingHeader = () => measureSpacing() && stage() === 1;
+  const headerStatus = () => !!status.displayed() && stage() === 1;
+  const gap = (row: ReturnType<typeof rows>[number]) => headerStatus() && rows()[0]?.key === row.key && !pendingHeader() ? 0 : 20;
   function sampleStatusChange() {
     tool.set('bash');
     const start = performance.now(), opacity: number[] = [], labels = new Set<string>();
@@ -152,20 +158,32 @@ function SessionFlightFixture() {
     </View>
     <Button testID="session-flight-reply-during-send" onPress={() => replyDuringSend.set(true)}><Text>Reply during send</Text></Button>
     <Button testID="session-flight-change-status" onPress={sampleStatusChange}><Text>Change status</Text></Button>
+    <Button testID="session-flight-measure-spacing" onPress={() => measureSpacing.set(true)}><Text>Measure spacing</Text></Button>
+    <If when={measureSpacing()}><View class="flex-row gap-3">
+      <Button testID="session-flight-tool" onPress={() => toolPhase.set(toolPhase() === 'completed' ? undefined : toolPhase() ? 'completed' : 'running')}><Text>Update tool</Text></Button>
+      <Button testID="session-flight-grow-reply" onPress={() => growReply.set(true)}><Text>Grow reply</Text></Button>
+    </View></If>
     <If when={!!statusSamples()}><Text style={{ position: 'absolute', left: 0, top: 0, height: 1, opacity: 0 }}>{statusSamples()}</Text></If>
     <List inverted onLoadMoreAtStart={() => {}} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}
-      header={() => <SessionReplyMotionTail motion={motion} enabled gap={status.displayed() ? 20 : 0}>
-        <If when={!!status.displayed()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
+      header={() => <SessionReplyMotionTail motion={motion} enabled gap={headerStatus() ? 20 : 0}>
+        <If when={pendingHeader()}><View class="pb-1"><NativeTurnHeader message={nativeTurnHeaderMessage(rows()[0]!)} modelName="Fixture" /></View></If>
+        <If when={headerStatus()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
       </SessionReplyMotionTail>}>
       {key => {
         const observed = history.observe(key);
         return <If when={observed()}>{row => <Each of={[key()]} key={id => id}>{id =>
           <NativeSendFlightRow flight={flight} id={row().head.id} render={measure =>
-            <SessionReplyMotionRow motion={motion} rowKey={id()} track={(history.indexOf(id()) ?? Infinity) < 2 && !flight.locksRow(id())} entering={id() === 'flight-reply'} gap={gap(row())}>
-              <View class={row().head.role === 'user' ? 'pt-2' : 'gap-2'} style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height + gap(row()))}>
+            <SessionReplyMotionRow motion={motion} rowKey={id()} track={(history.indexOf(id()) ?? Infinity) < 2 && !flight.locksRow(id())} entering={id() === 'flight-reply'} gap={gap(row())} testID={`session-flight-row-${id()}`}>
+              <View class={row().head.role === 'user' ? 'pt-2' : ''} style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height + gap(row()))}>
+                <If when={row().head.role === 'assistant'}><NativeTurnHeader message={nativeTurnHeaderMessage(row())} modelName="Fixture" /></If>
                 <View style={{ backgroundColor: row().head.id === user.id ? '#ff00bb' : undefined }}>
-                  <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} />
+                  <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} live={stage() === 2}
+                    hasTurnHeader={row().head.role === 'assistant'} trailingReplyChrome={row().head.role === 'assistant' && (!!status.displayed() || stage() === 3)} />
                 </View>
+                <If when={row().head.role === 'assistant' && !!status.displayed()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
+                <If when={row().head.role === 'assistant' && stage() === 3}><NativeSessionReplyFooter>
+                  <View testID="session-flight-footer" class="h-6 justify-center"><Text>Reply actions</Text></View>
+                </NativeSessionReplyFooter></If>
               </View>
             </SessionReplyMotionRow>} />
         }</Each>}</If>;
@@ -186,28 +204,37 @@ function SessionFlightFixture() {
 }
 
 function TailFixture() {
-  const stage = signal(0), samples = signal(0), holdFlight = signal(false), shortReply = signal(false);
+  const stage = signal(0), samples = signal(0), shortReply = signal(false);
   const heights = new Set<number>();
   const history = ['user', ...Array.from({ length: 29 }, (_, index) => `earlier-${index + 1}`)];
+  const keys = computed(() => stage() ? ['reply', ...history] : history);
+  const motion = createSessionReplyMotion(() => true, key => {
+    const index = keys().indexOf(key);
+    return index < 0 ? undefined : index;
+  });
   const reply = computed(() => nativeBodyRows([messageFrom({ messageID: 'reply', role: 'assistant', assistantID: bot.id, turnID: 'reply-turn', status: stage() >= 2 ? 'complete' : 'streaming',
     createdAt: stage() >= 2 ? 1800000000000 : undefined,
     parts: [{ type: 'text', text: shortReply() ? '我在，大白老板。' : stage() >= 2 ? '正式回复已经完成。\n\n**这里是最终正文。**\n\n还有第三段说明。' : '回复正在生成。' }] })!], [], bot.id)[0]!);
   return <NavPage headerVisible={false} class="flex-1 bg-background">
     <Button testID="workspace-grow-tail" class="mt-20 min-h-11" onPress={() => { heights.clear(); samples.set(0); stage.set(stage() + 1); }}><Text>Grow reply</Text></Button>
-    <Button testID="workspace-hold-tail" onPress={() => holdFlight.set(true)}><Text>Hold flight</Text></Button>
     <Button testID="workspace-short-tail" onPress={() => shortReply.set(true)}><Text>Short reply</Text></Button>
     <Text testID="workspace-tail-samples">{`Reply height samples ${samples()}`}</Text>
-    <List testID="workspace-tail-history" class="flex-1" inverted each={stage() ? ['reply', ...history] : history}
-      header={() => <View><AssistantTailHeight enabled><View style={{ height: stage() >= (shortReply() ? 2 : 1) ? 0 : 44 }} /></AssistantTailHeight><View style={{ height: 96 }} /></View>}>
-      {id => <If when={id() === 'reply'} else={<View style={{ height: 100 }}><Text>{id()}</Text></View>}>
+    <List testID="workspace-tail-history" class="flex-1" inverted each={keys()}
+      header={() => <View><SessionReplyMotionTail motion={motion} enabled gap={0}><View style={{ height: stage() >= (shortReply() ? 2 : 1) ? 0 : 44 }} /></SessionReplyMotionTail><View style={{ height: 96 }} /></View>}>
+      {id => <If when={id() === 'reply'} else={
+        <SessionReplyMotionRow motion={motion} entering={false} track={false} rowKey={id()} gap={0}>
+          <View style={{ height: 100 }}><Text>{id()}</Text></View>
+        </SessionReplyMotionRow>}>
         <View onLayout={event => {
           const h = Math.round(event.bounds.size.height);
           if (h > 1 && !heights.has(h)) { heights.add(h); samples.set(heights.size); }
-        }}><AssistantTailHeight testID="workspace-tail-reply" enabled entering paused={!shortReply() && stage() === 1 || holdFlight()}>
+        }}>
+          <SessionReplyMotionRow motion={motion} entering track rowKey={id()} gap={0} testID="workspace-tail-reply">
           <AssistantTranscriptRow enabled outgoing={false} bot={bot} active={false}>
             <NativeTranscriptBody row={reply()} contactBot={bot} target={{ kind: 'assistant', id: bot.id, title: bot.name, directory: '/workspace' }} current={() => true} renderCard={() => null} />
           </AssistantTranscriptRow>
-        </AssistantTailHeight></View>
+          </SessionReplyMotionRow>
+        </View>
       </If>}
     </List>
   </NavPage>;

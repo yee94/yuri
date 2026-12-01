@@ -10,13 +10,18 @@ type Measurement = NonNullable<Awaited<ReturnType<ViewRef['measure']>>>;
 export type NativeSendFlightSource = Promise<Measurement | null>;
 type Flight = { id: string; text: string; source: Promise<Measurement | null>; reserveRow: boolean; previousRows: ReadonlySet<string>; media: boolean; initialComposerHeight: number; viewport: { width: number; height: number }; plan: ReturnType<typeof createSendFlightPlan> };
 type Landing = { x: number; y: number; width: number; height: number };
-type FlightPose = Landing & { dx: number; dy: number; composerHeight: number; progress: ReturnType<typeof createAnimatedValue>; snapshot: boolean;
+type FlightPose = Landing & { dx: number; dy: number; multiline: boolean; exceedsSource: boolean; composerHeight: number; progress: ReturnType<typeof createAnimatedValue>; snapshot: boolean;
   page: { x: number; y: number }; shifted: Signal<number>; correction: { x: AnimatedValue; y: AnimatedValue } };
 /** Row motion that owns layout changes after the send commits its footprint. */
 export type NativeSendFlightFollow = { offset: (id: string) => AnimatedNode | undefined; observe: (id: string, listener: (delta: number) => void) => () => void };
 const duration = 320;
 const verticalEase: [number, number, number, number] = [.22, .3, .34, 1];
+const longTextEase: [number, number, number, number] = [.3, .08, .34, 1];
 const settleSpring = { stiffness: 320, damping: 34, mass: 1 };
+const flightLineHeight = (contact: boolean) => {
+  const body = nativeChatTextStyle('user');
+  return contact ? body.fontSize * 1.65 : body.lineHeight ?? body.fontSize * 1.4;
+};
 
 export function createNativeSendFlight(contact: boolean, composerHeight = () => 0, follow?: NativeSendFlightFollow) {
   const pending = signal<Flight | null>(null);
@@ -109,7 +114,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
       const plan = createSendFlightPlan({ composerHeight: initialComposerHeight, reserveRow, sourceInset,
         capture: media && (platform.os === 'ios' || platform.os === 'android'),
         requireUpward,
-        textPadding: media ? { x: 0, y: 0 } : contact ? { x: 10, y: 5 } : { x: 12, y: 6 } });
+        textPadding: media ? { x: 0, y: 0 } : contact ? { x: 10, y: 5 } : { x: 12, y: 6 }, lineHeight: media ? undefined : flightLineHeight(contact) });
       pending.set({ id, text, source, reserveRow, previousRows, media, initialComposerHeight, viewport: windowSize(), plan });
       timer = setTimeout(cancel, contact ? 600 : 1500);
     },
@@ -158,7 +163,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
           if (follows(flight)) unfollow = follow!.observe(flight.id, delta => shifted.set(untracked(shifted) + delta));
           if (flight.reserveRow) {
             // Commit the footprint once and visually compensate only rows already on screen.
-            previousRowOffset.set(progress.interpolate({ inputRange: [0, 1], outputRange: [displacement, 0], easing: verticalEase }));
+            previousRowOffset.set(progress.interpolate({ inputRange: [0, 1], outputRange: [displacement, 0], easing: landing.exceedsSource ? longTextEase : verticalEase }));
             rowHeight.set(fullHeight);
           }
         });
@@ -215,7 +220,7 @@ export function NativeSendFlight(props: { flight: ReturnType<typeof createNative
   const seed = props.seed;
   return <View ref={flight.ref} class="absolute inset-0" accessible={false} accessibilityElementsHidden style={{ zIndex: 8, pointerEvents: 'none' }}>
     <If when={flight.pending()?.media ? null : flight.pose()}>{value => {
-      const { x, y, width, height, dx, dy, progress } = value();
+      const { x, y, width, height, dx, dy, multiline, exceedsSource, progress } = value();
       const contact = seed !== undefined;
       const move = (from: number, easing: [number, number, number, number]) => progress.interpolate({ inputRange: [0, 1], outputRange: [from, 0], easing });
       const textX = move(dx, [.25, .52, .36, 1]);
@@ -223,14 +228,24 @@ export function NativeSendFlight(props: { flight: ReturnType<typeof createNative
       const foreground = String(token('foreground'));
       const outline = contact ? 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height}" viewBox="0 0 ${width + 16} ${height}"><path fill="${assistantAvatarMessageColors(resolveAssistantAvatar(seed).color).background}" d="${assistantBubblePath(width, height, true)}"/></svg>`) : undefined;
       const shift = () => flight.shift();
-      return <View testID={seed === undefined ? 'session-send-flight' : 'assistant-send-flight'} style={{ position: 'absolute', left: x, top: y + value().composerHeight - flight.composerInset(), width, height,
-        transform: [{ translateX: shift()?.x ?? 0 }, { translateY: shift() ? move(dy, verticalEase).add(shift()!.y) : move(dy, verticalEase) }] }}>
+      // The landing follows the composer as it shrinks after the measurement; the take-off stays on the input's text.
+      const settled = () => value().composerHeight - flight.composerInset();
+      const rise = () => move(dy - settled(), exceedsSource ? longTextEase : verticalEase);
+      const horizontal = () => {
+        const correction = shift()?.x;
+        return multiline ? correction?.add(textX) ?? textX : correction ?? 0;
+      };
+      // The complete bubble becomes visible at the input, before the upward motion gathers speed.
+      const opacity = exceedsSource ? progress.interpolate({ inputRange: [0, .12, 1], outputRange: [.4, 1, 1] }) : undefined;
+      return <View testID={seed === undefined ? 'session-send-flight' : 'assistant-send-flight'} style={{ position: 'absolute', left: x, top: y + settled(), width, height,
+        opacity, transform: [{ translateX: horizontal() }, { translateY: shift() ? rise().add(shift()!.y) : rise() }] }}>
         <View class={contact ? undefined : 'bg-chat-user rounded-xl'} style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
           ...(contact ? {} : nativeSessionUserBubbleStyle()),
-          opacity: progress.interpolate({ inputRange: [0, .1, .85, 1], outputRange: [0, .04, 1, 1] }),
-          transformOrigin: 'top right', transform: [{ scaleX: textX.mul(-1 / width).add(1) }],
+          // The bubble is solid almost from take-off, so flying text never shows over the rows and chips it passes.
+          opacity: multiline ? undefined : progress.interpolate({ inputRange: [0, .12, 1], outputRange: [0, 1, 1] }),
+          transformOrigin: 'top right', transform: multiline ? undefined : [{ scaleX: textX.mul(-1 / width).add(1) }],
         }}><If when={outline}>{src => <Image src={src()} style={{ position: 'absolute', left: -8, top: 0, width: width + 16, height, objectFit: 'fill' }} />}</If></View>
-        <View testID="send-flight-text-frame" style={{ width, height, overflow: 'hidden', paddingHorizontal: contact ? 10 : 12, paddingTop: contact ? 5 : 6, transform: [{ translateX: textX }] }}>
+        <View testID="send-flight-text-frame" style={{ width, height, paddingHorizontal: contact ? 10 : 12, paddingTop: contact ? 5 : 6, transform: multiline ? undefined : [{ translateX: textX }] }}>
           <Text style={{ ...textStyle, color: progress.interpolate({ inputRange: [0, .45, 1], outputRange: [foreground, foreground, String(textStyle.color ?? foreground)] }) }}>{flight.pending()?.text}</Text>
         </View>
       </View>;

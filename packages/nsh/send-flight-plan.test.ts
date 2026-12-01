@@ -18,15 +18,19 @@ describe('send flight placement', () => {
     expect(plan.measure(source, sample)).toEqual({ kind: 'wait' });
   });
 
-  it('keeps a multi-line bubble on the input last line and grows it from the input visible box', () => {
+  it('aligns the bottom of a multi-line bubble and detects when it outgrows the source', () => {
     const plan = createSendFlightPlan({ ...config, lineHeight: 22 });
     plan.measure(source, sample);
-    // Text bottoms: input 640 + 8 + 22 = 670, bubble 501 + 124 - 6 = 619. Hidden above the input box: 124 - 22 - 12.
-    expect(plan.measure(source, sample)).toMatchObject({ kind: 'animate', landing: { dy: 51, reveal: 90 } });
+    // Text bottoms: input 640 + 8 + 22 = 670, bubble 501 + 124 - 6 = 619.
+    expect(plan.measure(source, sample)).toMatchObject({ kind: 'animate', landing: { dy: 51, multiline: true, exceedsSource: true } });
+    const fitting = createSendFlightPlan({ ...config, lineHeight: 22 });
+    const tallSource = { ...source, height: 128 };
+    fitting.measure(tallSource, sample);
+    expect(fitting.measure(tallSource, sample)).toMatchObject({ kind: 'animate', landing: { dy: 141, multiline: true, exceedsSource: false } });
     const single = createSendFlightPlan({ ...config, lineHeight: 22 });
     const line = { ...sample, target: { ...target, height: 34 } };
     single.measure(source, line);
-    expect(single.measure(source, line)).toMatchObject({ kind: 'animate', landing: { dy: 141, reveal: 0 } });
+    expect(single.measure(source, line)).toMatchObject({ kind: 'animate', landing: { dy: 141, multiline: false, exceedsSource: false } });
   });
 
   it('uses the new position after keyboard or scroll movement during a one-time snapshot', () => {

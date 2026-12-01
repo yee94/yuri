@@ -1,8 +1,7 @@
 export type SendFlightRect = { x: number; y: number; width: number; height: number };
 
 type Sample = { target: SendFlightRect; composerHeight: number; rowHeight: number };
-/** `reveal` is how far the bubble's top starts below its own top: the bubble grows from the input's visible box to its full height. */
-type Landing = SendFlightRect & { composerHeight: number; rowHeight: number; displacement: number; dx: number; dy: number; reveal: number };
+type Landing = SendFlightRect & { composerHeight: number; rowHeight: number; displacement: number; dx: number; dy: number; multiline: boolean; exceedsSource: boolean };
 type Decision = { kind: 'wait' | 'capture' | 'reveal' } | { kind: 'animate'; landing: Landing };
 
 export const initialSendRowHeight = 1;
@@ -27,9 +26,8 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
 
       const displacement = options.reserveRow ? rowHeight - initialSendRowHeight + composerHeight - options.composerHeight : 0;
       const y = target.y - displacement;
-      // The input wraps at its own width and the bubble at another, so only one edge of the text can line up. A single
-      // line keeps its first line where it was; a multi-line bubble keeps its last line on the input's last visible line,
-      // where the caret was, and the lines the input did not show are revealed as the bubble grows upward.
+      // The input and the bubble can wrap at different widths. Align the bottom for multi-line text so the last
+      // visible line remains the reference even when the input has scrolled.
       const multiline = !options.capture && !!options.lineHeight && target.height - 2 * options.textPadding.y > options.lineHeight * 1.5;
       const sourceText = Number.isFinite(source.height) ? source.height - 2 * options.sourceInset : 0;
       const top = source.y + options.sourceInset - y - options.textPadding.y;
@@ -37,7 +35,7 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
       const landing = { ...target, y, rowHeight, composerHeight, displacement,
         dx: source.x - target.x - options.textPadding.x,
         dy: multiline && sourceText > 0 ? bottom : top,
-        reveal: multiline && sourceText > 0 ? Math.max(0, target.height - sourceText - 2 * options.textPadding.y) : 0 };
+        multiline, exceedsSource: multiline && sourceText > 0 && target.height - 2 * options.textPadding.y > sourceText + tolerance };
       const stable = previous && Math.abs(previous.x - landing.x) <= tolerance && Math.abs(previous.y - y) <= tolerance
         && previous.width === target.width && previous.height === target.height
         && previous.rowHeight === rowHeight && previous.composerHeight === composerHeight;
