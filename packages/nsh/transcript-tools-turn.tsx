@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, signal, Text, token, View } from 'nsh';
+import { cleanup, computed, createMotion, effect, lifecycle, locale, reduceMotion, signal, Text, token, untracked, View } from 'nsh';
 import { record, list, text, type Message } from './model';
 import { query } from './runtime';
 import { createPageOperations } from './page-operations';
@@ -6,10 +6,13 @@ import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-id
 import { formatEffortLabel } from '../ui/src/components/chat/mobileControlsUtils';
 import { Icon } from './Icon';
 import { nativeChatTextStyle } from './appearance';
-import { nativeTurnErrorPresentation, nativeTurnModelName } from './transcript-tools-turn-model';
+import { nativeTurnErrorPresentation, nativeTurnModelName, type NativeReplyStatus } from './transcript-tools-turn-model';
 import type { NativeBodyRow } from './transcript-body-model';
-import { t } from './i18n';
+import { language, t } from './i18n';
 import { NativeShimmerText } from './text-motion';
+import { androidMotionInFlight } from './glass-surface';
+import { formatAssistantRetryLabel, STATUS_CLEAR_LINGER_MS, STATUS_DISPLAY_TIME_MS, STATUS_FADE_IN_MS, STATUS_FADE_OUT_MS } from '../ui/src/components/chat/lib/assistantStatusLabel';
+import { formatDuration } from '../ui/src/lib/formatDuration';
 
 /** One catalog read per page; it labels historical IDs, never supplies their identity. */
 export function createNativeTurnModelNames(current: () => boolean, directory: string) {
@@ -74,7 +77,7 @@ function NativeReplyOrb(props: { current: () => boolean }) {
       const initial = point(0);
       const motion = createMotion({ initial });
       effect(() => {
-        if (!props.current() || lifecycle() !== 'active' || reduceMotion()) { motion.reset(); return; }
+        if (!props.current() || lifecycle() !== 'active' || reduceMotion() || androidMotionInFlight()) { motion.reset(); return; }
         void motion.play({ duration: 4800, iterations: 'infinite', easing: [.4, 0, .2, 1],
           keyframes: [0, .05, .25, .30, .50, .55, .75, .80, 1].map((offset, step) => ({ offset, ...point(Math.floor(step / 2) % 4) })),
         });
@@ -87,12 +90,133 @@ function NativeReplyOrb(props: { current: () => boolean }) {
   </View>;
 }
 
-export function NativeSessionReplyStatus(props: { status: 'sending' | 'working' | 'compacting'; current: () => boolean }) {
-  return <View testID="session-reply-status" class="min-h-6 flex-row items-center gap-1.5" accessibilityLiveRegion="polite">
+/** The active page owns one presentation, even when the latest List cell changes. */
+export function createNativeReplyStatusPresentation(read: () => NativeReplyStatus | null, current: () => boolean) {
+  const displayed = signal<NativeReplyStatus | null>(null);
+  const paintedLabel = signal('');
+  const motion = createMotion({ initial: { opacity: 1 } });
+  const animate = () => current() && !reduceMotion() && !androidMotionInFlight();
+  let generation = 0, fading = false, shownAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clearTimer = () => { clearTimeout(timer); timer = undefined; };
+  const resetFade = (label: string) => {
+    generation++;
+    fading = false;
+    motion.reset();
+    paintedLabel.set(label);
+  };
+  function fadeToLatest() {
+    const label = () => displayed()?.label ?? '';
+    if (fading || paintedLabel() === label()) return;
+    fading = true;
+    const id = ++generation;
+    void motion.play({ keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: STATUS_FADE_OUT_MS, easing: 'easeIn' }).then(result => {
+      if (id !== generation || !result.finished) return;
+      paintedLabel.set(label());
+      // Commit the replacement while the persistent label and clock are hidden.
+      return motion.play({ keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: STATUS_FADE_IN_MS, easing: 'easeOut' }).then(result => {
+        if (id !== generation || !result.finished) return;
+        fading = false;
+        fadeToLatest();
+      });
+    });
+  }
+  function show(next: NativeReplyStatus, immediate = false) {
+    clearTimer();
+    const previous = displayed();
+    const sameLabel = previous?.label === next.label && previous.waiting === next.waiting;
+    if (!sameLabel) shownAt = Date.now();
+    displayed.set(next);
+    if (immediate || !previous || previous.retry || next.retry || !animate()) resetFade(next.label);
+    else fadeToLatest();
+  }
+
+  const turnID = computed(() => read()?.turnID);
+  const label = computed(() => read()?.label);
+  const generic = computed(() => read()?.generic);
+  const turnStartedAt = computed(() => read()?.turnStartedAt);
+  const waiting = computed(() => read()?.waiting);
+  const retryActive = computed(() => !!read()?.retry);
+  const retryAttempt = computed(() => read()?.retry?.attempt);
+  const retryDeadline = computed(() => read()?.retry?.next);
+  const retryReason = computed(() => read()?.retry?.message);
+  effect(() => {
+    const nextLabel = label(), nextTurn = turnID(), isGeneric = generic(), started = turnStartedAt(), permission = waiting();
+    const retry = retryActive() ? { attempt: retryAttempt(), next: retryDeadline(), message: retryReason() } : undefined;
+    // Subscribe to presentation facts only. Token deltas with the same label
+    // cannot restart a timer, publish to the List, or touch the animation.
+    const allowAnimation = animate();
+    untracked(() => {
+      const previous = displayed();
+      const switchedTurn = previous?.turnID !== undefined && nextTurn !== undefined && previous.turnID !== nextTurn;
+      if (nextLabel === undefined || switchedTurn) {
+        clearTimer();
+        if (previous) { displayed.set(null); resetFade(''); }
+      }
+      if (nextLabel === undefined) return;
+      if (!allowAnimation && fading) resetFade(displayed()?.label ?? '');
+      if (!nextLabel) {
+        clearTimer();
+        if (!previous || switchedTurn) return;
+        if (previous.retry || previous.waiting) { displayed.set(null); resetFade(''); return; }
+        if (previous.turnStartedAt !== undefined) displayed.set({ ...previous, turnStartedAt: undefined });
+        timer = setTimeout(() => { timer = undefined; displayed.set(null); resetFade(''); }, STATUS_CLEAR_LINGER_MS);
+        return;
+      }
+      const incoming: NativeReplyStatus = { turnID: nextTurn, turnStartedAt: started, label: nextLabel, generic: !!isGeneric, waiting: permission, retry };
+      if (!previous || switchedTurn || retry || previous.retry || !isGeneric || nextLabel === previous.label) {
+        show(incoming);
+        return;
+      }
+      if (previous.generic) {
+        clearTimer();
+        if (previous.turnStartedAt !== started || previous.turnID !== nextTurn) displayed.set({ ...previous, turnID: nextTurn, turnStartedAt: started });
+        return;
+      }
+      clearTimer();
+      if (previous.turnStartedAt !== started) displayed.set({ ...previous, turnStartedAt: started });
+      const remaining = STATUS_DISPLAY_TIME_MS - (Date.now() - shownAt);
+      if (remaining <= 0) show(incoming);
+      else timer = setTimeout(() => show(incoming), remaining);
+    });
+  });
+  cleanup(() => { clearTimer(); generation++; motion.stop(); });
+  return { displayed, paintedLabel, opacity: motion.opacity };
+}
+
+export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeof createNativeReplyStatusPresentation>; current: () => boolean }) {
+  const status = props.presentation.displayed;
+  const now = signal(Date.now());
+  const deadline = computed(() => status()?.retry?.next);
+  const started = computed(() => status()?.retry ? undefined : status()?.turnStartedAt);
+  effect(() => {
+    const retryAt = deadline(), startedAt = started();
+    if (!props.current() || (startedAt === undefined && retryAt === undefined)) return;
+    const initial = Date.now();
+    now.set(initial);
+    if (retryAt !== undefined && retryAt <= initial) return;
+    const timer = setInterval(() => {
+      const tick = Date.now();
+      now.set(tick);
+      if (retryAt !== undefined && retryAt <= tick) clearInterval(timer);
+    }, retryAt === undefined ? 1000 : 500);
+    return () => clearInterval(timer);
+  });
+  const elapsed = () => started() === undefined ? '' : formatDuration(Math.max(0, now() - started()!)).replace(/m(?=\d)/u, 'm\u2009');
+  const retryLabel = computed(() => {
+    const retry = status()?.retry;
+    if (!retry) return '';
+    const seconds = retry.next === undefined ? 0 : Math.max(0, Math.ceil((retry.next - now()) / 1000));
+    return formatAssistantRetryLabel(retry, seconds, language() === 'system' ? locale() : language(), t);
+  });
+  return <View testID="session-reply-status" class="min-h-6 flex-row items-center gap-1.5" accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'}
+    accessibilityLabel={retryLabel() || status()?.label} accessible>
     <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb current={props.current} /></View>
-    <NativeShimmerText active current={props.current} class="text-muted-foreground"
-      text={t(props.status === 'sending' ? 'chat.assistantStatus.sendingMessage' : props.status === 'compacting' ? 'chat.activity.compacting' : 'chat.assistantStatus.working')}
-      style={nativeChatTextStyle('meta')} />
+    <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ opacity: props.presentation.opacity }}>
+      <NativeShimmerText active current={props.current} class="text-muted-foreground" testID="session-reply-status-label"
+        text={retryLabel() || props.presentation.paintedLabel()} style={{ ...nativeChatTextStyle('meta'), numberOfLines: retryLabel() ? undefined : 1 }} />
+      <If when={!!elapsed()}><Text testID="session-reply-status-elapsed" class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), opacity: .7, fontWeight: '300', fontVariant: ['tabular-nums'], flexShrink: 0 }}>{elapsed()}</Text></If>
+    </View>
   </View>;
 }
 

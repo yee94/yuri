@@ -498,6 +498,27 @@ describe('registerOpenCodeProxy runtime contract gate (ticket 11)', () => {
 });
 
 describe('registerOpenCodeProxy reasoning projection routes', () => {
+  it('defers large settled tool bodies for an opted-in history list and preserves text, attachments and cursors', async () => {
+    const before = 'opaque-token';
+    const output = 'synthetic result '.repeat(4096);
+    const tool = { id: 't', type: 'tool', name: 'read', state: { status: 'completed', input: { path: 'sample.txt' }, output } };
+    const pending = { ...tool, id: 'p', state: { ...tool.state, status: 'running' } };
+    const file = { type: 'file', mime: 'image/png', url: 'data:image/png;base64,AAAA' };
+    const text = { type: 'text', text: 'keep' };
+    const runningMessage = { id: 'active', type: 'assistant', content: [tool] };
+    const payload = { data: [{ id: 'm', type: 'assistant', time: { completed: 1500 }, content: [tool, pending, file, text] }, runningMessage], cursor: { next: before } };
+    const upstream = vi.fn(async () => Response.json(payload));
+    globalThis.fetch = upstream;
+    const app = mountProxy();
+    const url = '/api/session/ses_1/message?limit=20&order=desc&directory=%2Frepo';
+    expect((await request(app).get(url)).body).toEqual(payload);
+    const projected = await request(app).get(url).set('X-Yuri-Message-Projection', 'compact-tool-output-v1');
+    expect(projected.status).toBe(200);
+    expect(projected.body).toEqual({ ...payload, data: [{ ...payload.data[0], content: [
+      { ...tool, slim: true, state: { status: 'completed', input: tool.state.input } }, pending, file, text,
+    ] }, runningMessage] });
+    expect(upstream.mock.calls.at(-1)?.[1]?.headers).not.toHaveProperty('x-yuri-message-projection');
+  });
   it.each(['message', 'context'])('strips native replay fields from %s without hiding reasoning', async (surface) => {
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
       data: [{ id: 'm', type: 'assistant', native: { replay: 'opaque' }, content: [

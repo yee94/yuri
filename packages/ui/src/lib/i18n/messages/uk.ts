@@ -400,6 +400,7 @@ export const dict: Record<I18nKey, string> = {
   "mobile.changes.diffDetail.missingTitle": "Файл більше не змінений",
   "mobile.changes.diffDetail.missingDescription": "Поверніться до Змін і оновіть список.",
   "mobile.changes.diffDetail.imageUnavailable": "Image diffs поки недоступні в мобільних Змінах.",
+  "mobile.changes.diffDetail.tooLarge": "Ця зміна завелика для відображення на телефоні.",
   "mobile.settings.placeholder.title": "Налаштування",
   "mobile.settings.placeholder.description": "Тут будуть сфокусовані мобільні налаштування підключення та апки.",
   "layout.rightSidebar.git": "Git",

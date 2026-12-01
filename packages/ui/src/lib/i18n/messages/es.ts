@@ -400,6 +400,7 @@ export const dict: Record<I18nKey, string> = {
   "mobile.changes.diffDetail.missingTitle": "El archivo ya no tiene cambios",
   "mobile.changes.diffDetail.missingDescription": "Vuelve a Cambios y actualiza la lista.",
   "mobile.changes.diffDetail.imageUnavailable": "Los diffs de imagen aún no están disponibles en Cambios móvil.",
+  "mobile.changes.diffDetail.tooLarge": "Este cambio es demasiado grande para mostrarlo en el móvil.",
   "mobile.settings.placeholder.title": "Ajustes",
   "mobile.settings.placeholder.description": "Aquí vivirán los ajustes móviles de conexión y app.",
   "layout.rightSidebar.git": "Git",

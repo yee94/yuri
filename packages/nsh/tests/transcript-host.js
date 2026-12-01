@@ -1,10 +1,10 @@
 /** Fixture-only history mutations. Never touches a real Host or user history. */
 import { assertFixtureRequestScope, createHost as baseHost } from './host.js';
-export function createHost(options = {}) {
+export function createHost(options = {}, player) {
   const base = baseHost();
   let revert = null;
   let appearanceRevision = 0;
-  let submitted;
+  let submitted, chatStream, liveStatus;
   const settings = () => ({
     ...base.call('runtime.request', { path: '/api/config/settings', method: 'GET' }).body,
     useSystemTheme: true, themeVariant: 'dark', themeId: 'jetbrains-dark',
@@ -28,7 +28,14 @@ export function createHost(options = {}) {
     { type: 'text', text: 'Historical answer' },
   ] };
   let splitReads = 0;
+  const emit = (type, data = {}) => player.hostEvent('runtime.event', { ...chatStream,
+    data: JSON.stringify({ type, data: { sessionID: 'ses_1', assistantMessageID: 'submitted-reply', ...data }, created: Date.now(), location: { directory: '/workspace/project' } }),
+  });
   return { call(name, input) {
+    if (options.liveStatus && name === 'runtime.stream' && input.key === 'chat') {
+      chatStream = { key: input.key, ownerID: input.ownerID, expectedHost: base.call('connection.list', {}).runtimeScope };
+      setTimeout(() => player.hostEvent('runtime.event', { ...chatStream, type: 'reconnected' }), 0);
+    }
     if (name === 'appearance.reset') {
       if (Object.keys(input).join(',') !== 'hostID' || input.hostID !== null && input.hostID !== 'fixture') throw new Error('Unsafe transcript appearance reset');
       return { revision: ++appearanceRevision };
@@ -77,15 +84,46 @@ export function createHost(options = {}) {
     if (path.startsWith('/api/session/ses_1/message/history-user?')) return { status: 200, body: user };
     if (path.startsWith('/api/session/ses_1/message/history-answer?')) return { status: 200, body: answer };
     if (path.startsWith('/api/session/ses_1/message/history-final-answer?')) return { status: 200, body: finalAnswer };
+    if (options.liveStatus && path.startsWith('/api/session/ses_1/prompt?') && method === 'POST') {
+      submitted = { id: body.id, type: 'user', time: { created: Date.now() }, content: [{ type: 'text', text: body.text }] };
+      liveStatus = 'busy';
+      setTimeout(() => emit('session.execution.started'), 40);
+      setTimeout(() => emit('session.reasoning.delta', { ordinal: 0, delta: 'Considering the fixture' }), 360);
+      setTimeout(() => {
+        emit('session.reasoning.ended', { ordinal: 0, text: 'Considering the fixture' });
+        emit('session.tool.called', { id: 'read-fixture', name: 'read', input: {} });
+      }, 1500);
+      setTimeout(() => {
+        emit('session.tool.success', { id: 'read-fixture' });
+        emit('session.retry.scheduled', { at: Date.now() + 2500, attempt: 1, error: { message: 'Fixture rate limit' } });
+      }, 2600);
+      setTimeout(() => {
+        emit('session.step.started');
+        emit('session.text.delta', { ordinal: 0, delta: 'Streaming the fixture reply' });
+      }, 3750);
+      setTimeout(() => {
+        liveStatus = 'settled';
+        emit('session.execution.succeeded');
+      }, 5050);
+      return { status: 200, body: { ...submitted, sessionID: 'ses_1', delivery: body.delivery } };
+    }
     if (path.startsWith('/api/session/ses_1/prompt?') && method === 'POST' && body.text === 'A delayed session prompt') {
       return new Promise(resolve => setTimeout(() => {
         submitted = { id: body.id, type: 'user', time: { created: Date.now() }, content: [{ type: 'text', text: body.text }] };
         resolve({ status: 200, body: { id: body.id, sessionID: 'ses_1', type: 'user', delivery: body.delivery } });
       }, 2200));
     }
-    if (path.startsWith('/api/session/ses_1/message?')) return { status: 200, body: { data: revert ? [] : [...(submitted ? [{
-      id: 'submitted-reply', parentID: submitted.id, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'The final reply' }],
-    }, submitted] : []), finalAnswer, answer, user], cursor: { next: null } } };
+    if (options.liveStatus && path === '/api/session/active') return { status: 200, body: liveStatus === 'busy' ? { ses_1: { type: 'running' } } : {} };
+    if (path.startsWith('/api/session/ses_1/message?')) {
+      const data = [finalAnswer, answer, user];
+      if (submitted) {
+        data.unshift(submitted);
+        if (!options.liveStatus || liveStatus === 'settled') data.unshift({
+          id: 'submitted-reply', parentID: submitted.id, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'The final reply' }],
+        });
+      }
+      return { status: 200, body: { data: revert ? [] : data, cursor: { next: null } } };
+    }
     if (path.startsWith('/api/session/ses_1?')) return { status: 200, body: { id: 'ses_1', model: { id: 'current-other', providerID: 'fixture', variant: 'low' }, agent: 'plan', execution: { type: 'idle' }, revert } };
     if (path.startsWith('/api/session/child-session?')) return { status: 200, body: { id: 'child-session', directory: '/workspace/project', title: 'Authoritative child session', execution: { type: 'idle' } } };
     if (path.startsWith('/api/session/child-session/message?')) return { status: 200, body: { data: [{ id: 'child-answer', type: 'assistant', content: [{ type: 'text', text: 'Authoritative child content' }] }] } };

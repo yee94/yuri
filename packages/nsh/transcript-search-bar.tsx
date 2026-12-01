@@ -2,7 +2,7 @@ import { Text, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { glassEdge } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 
 export interface TranscriptSearchBarProps {
   open: boolean;
@@ -20,13 +20,13 @@ export function TranscriptSearchBar(props: TranscriptSearchBarProps) {
     <View
       testID="transcript-search-bar"
       class="mx-3 mt-1 rounded-2xl bg-card border border-border/60 overflow-hidden"
-      style={{ position: 'absolute', top: props.topInset, left: 0, right: 0, zIndex: 20, backdropFilter: 'blur(20px)', ...glassEdge() }}
+      style={{ position: 'absolute', top: props.topInset, left: 0, right: 0, zIndex: 20, backdropFilter: 'blur(20px)', ...androidFloatingSurface() }}
     >
       <View class="flex-row items-center gap-2 px-3 py-1">
         <Icon name="search" size={16} />
         <Input
           testID="transcript-search-input"
-          class="flex-1 bg-transparent text-foreground"
+          class="flex-1 bg-transparent text-foreground android:placeholder:text-foreground/70"
           style={{ minHeight: 38, fontSize: 15, paddingHorizontal: 0, borderWidth: 0 }}
           value={props.query}
           placeholder={t('chat.find.label')}

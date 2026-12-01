@@ -3282,6 +3282,7 @@ export const dict = {
   'mobile.changes.diffDetail.missingTitle': 'Le fichier n’est plus modifié',
   'mobile.changes.diffDetail.missingDescription': 'Retournez aux modifications et actualisez la liste.',
   'mobile.changes.diffDetail.imageUnavailable': 'Les diffs d’images ne sont pas encore disponibles dans les modifications mobile.',
+  'mobile.changes.diffDetail.tooLarge': 'Cette modification est trop volumineuse pour être affichée sur mobile.',
   'mobile.settings.placeholder.title': 'Paramètres',
   'mobile.settings.placeholder.description': 'Les paramètres mobiles ciblés de connexion et d’application seront ici.',
   'sessions.sidebar.header.displayMode.showArchived': 'Afficher les sessions archivées',

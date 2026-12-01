@@ -11,6 +11,7 @@ import { getSkillNameFromToolPart } from '../ui/src/components/chat/message/part
 import { formatToolInput, resolveToolDisplayName } from '../ui/src/lib/toolHelpers';
 import { NativeAgentAvatar } from './chat-identity';
 import { NativeAnimatedNumber, NativeCharacterFadeText, NativeFadeInText, NativeShimmerText } from './text-motion';
+import { androidMotionInFlight } from './glass-surface';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
@@ -27,7 +28,7 @@ export type NativeToolRowProps = {
   onOpenChat?: (target: ChatTarget) => void;
   onOpenFile?: (path: string, target: ChatTarget, line?: number) => void;
   /** Patch is historical tool data, never substituted with the current working-tree diff. */
-  onOpenDiff?: (file: NativeToolFile, target: ChatTarget, files: NativeToolFile[]) => void;
+  onOpenDiff?: (path: string | undefined, target: ChatTarget, files: NativeToolFile[]) => void;
 };
 const action = 'min-h-9 px-2 py-1 rounded-lg active:bg-accent disabled:opacity-40 items-center justify-center';
 const toolDisplayName = (name: string) => resolveToolDisplayName(name, t);
@@ -47,7 +48,7 @@ export function NativeToolOrb(props: { current: () => boolean; color?: string })
     const x = index() % 3, y = Math.floor(index() / 3), center = x === 1 && y === 1;
     const motion = createMotion({ initial: { opacity: .16 } });
     effect(() => {
-      if (!props.current() || lifecycle() !== 'active' || reduceMotion()) { motion.stop(); motion.opacity.set(center ? 1 : .16); return; }
+      if (!props.current() || lifecycle() !== 'active' || reduceMotion() || androidMotionInFlight()) { motion.stop(); motion.opacity.set(center ? 1 : .16); return; }
       void motion.play({ keyframes: [{ offset: 0, opacity: .16 }, { offset: .35, opacity: 1 }, { offset: 1, opacity: .16 }], duration: 2400, delay: Math.hypot(x - 1, y - 1) * 700 - (center ? 180 : 0), iterations: 'infinite', easing: 'easeInOut' });
       return motion.stop;
     });
@@ -141,8 +142,10 @@ export function NativeToolRow(props: NativeToolRowProps) {
     const path = directFile();
     if (path) { navigate(() => props.onOpenFile?.(path, props.target)); return; }
     if (!props.target.remote && first && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(d.name)) {
-      if (props.onOpenDiff && (first.patch || first.before !== undefined || first.after !== undefined)) navigate(() => props.onOpenDiff?.(first, props.target, d.files));
-      else if (props.onOpenFile) navigate(() => props.onOpenFile?.(first.path, props.target));
+      const multipleFiles = d.files.some(file => file.path !== first.path);
+      if (props.onOpenDiff && (multipleFiles || first.patch || first.before !== undefined || first.after !== undefined)) {
+        navigate(() => props.onOpenDiff?.(multipleFiles ? undefined : first.path, props.target, d.files));
+      } else if (props.onOpenFile) navigate(() => props.onOpenFile?.(first.path, props.target));
       return;
     }
     expanded.set(!expanded());
@@ -187,7 +190,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       <View class="flex-row items-center gap-2"><NativeFileTypeIcon path={file().path} size={14} /><Text class="flex-1 min-w-0 text-sm text-foreground">{file().path}{file().additions === undefined ? '' : ` +${file().additions}`}{file().deletions === undefined ? '' : ` −${file().deletions}`}</Text></View>
       <View class="flex-row flex-wrap gap-2">
          <If when={!props.target.remote && !!props.onOpenFile}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenFile?.(file().path, props.target))}><Text class="text-foreground">{t('chat.toolPart.openFileAtFirstChange')}</Text></Button></If>
-         <If when={!props.target.remote && !!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file(), props.target, details().files))}><Text class="text-foreground">{t('chat.toolPart.openFileDiff')}</Text></Button></If>
+         <If when={!props.target.remote && !!props.onOpenDiff && !!(file().patch || file().before !== undefined || file().after !== undefined)}><Button class={action} disabled={!current()} onPress={() => navigate(() => props.onOpenDiff?.(file().path, props.target, details().files))}><Text class="text-foreground">{t('chat.toolPart.openFileDiff')}</Text></Button></If>
       </View>
     </View>}</Each>
       <Scroll style={{ maxHeight: Math.max(0, windowSize().height - safeArea().top - safeArea().bottom) * .4 }} contentClass="ml-2 pl-3 border-l py-1 gap-2" contentStyle={nativeToolRailStyle()}>
@@ -219,7 +222,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
         <Text class="flex-1 text-foreground font-medium" style={{ numberOfLines: 1 }}>{skillPreview()?.title}</Text>
         <Button testID="tool-skill-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => skillOpen.set(false)}><Icon name="close" size={18} /></Button>
       </View>
-      <Scroll class="flex-1" contentClass="px-4 pb-6">
+      <Scroll class="flex-1" contentClass="px-4" contentStyle={{ paddingBottom: 24 + safeArea().bottom }}>
         <TextView testID="tool-skill-markdown" markdown={skillPreview()?.markdown ?? ''} selectable links="report" options={nativeRemoteTranscriptMarkdownOptions}
           class="text-foreground" styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />
       </Scroll>

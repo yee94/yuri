@@ -46,7 +46,7 @@ export function createNativeCompactionDisclosure() {
 type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff'> & {
   speech?: import('./speech').NativeSpeech;
   speechFollow?: ReturnType<typeof import('./speech').createNativeSpeechFollow>;
-  onOpenDiff?: (file: NativeToolFile, target: ChatTarget, messageID: string, files: NativeToolFile[]) => void;
+  onOpenDiff?: (path: string | undefined, target: ChatTarget, messageID: string, files: NativeToolFile[]) => void;
   autoRead?: NativeAutoRead;
   autoReadScope?: string;
   streaming?: boolean;
@@ -59,7 +59,7 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff'> & {
   compactionDisclosure?: ReturnType<typeof createNativeCompactionDisclosure>;
   renderCard: (card: Row) => JSX.Element;
   contactBot?: Row;
-  sendFlight?: { hidden: (id: string) => boolean; destination: (id: string, view: ViewRef) => void };
+  sendFlight?: { hidesBubble: (id: string) => boolean; destination: (id: string, view: ViewRef) => void };
   onOpenAttachment?: (file: Row) => void;
   onOpenSkill?: (name: string) => void;
   onOpenLink?: (href: string) => void;
@@ -134,7 +134,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
 function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
   return <NativeToolRow tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
-    onOpenDiff={(file, target, files) => props.body.onOpenDiff?.(file, target, props.part.messageID, files)} />;
+    onOpenDiff={(path, target, files) => props.body.onOpenDiff?.(path, target, props.part.messageID, files)} />;
 }
 function Reasoning(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolean }) {
   const presentation = computed(() => nativeReasoningPresentation(text(props.part.source.text), nativeAppearance.current()?.collapsibleThinkingBlocks, props.inActivity));
@@ -206,7 +206,7 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
   });
   return <View style={{ position: 'relative', paddingBottom: expanded() ? 12 : 0 }}>
     <View testID={`user-text-viewport-${props.part.key}`} style={{ maxHeight: clamped() ? limit() : undefined, overflow: clamped() ? 'hidden' : 'visible' }}>
-      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)}
+      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, false)}
         referenceContext={nativeMessageReferenceContext(props.body.row.messages.find(message => message.id === props.part.messageID) ? nativeMessageEntry(props.body.row.messages.find(message => message.id === props.part.messageID)!).parts : [], text(props.part.source.text))}
         onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill}
         onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? path => { if (!props.body.target.remote) props.body.onOpenFile?.(path, props.body.target); } : undefined}
@@ -252,7 +252,7 @@ function visibleAttachment(part: NativeBodyPart) {
 }
 
 function SessionUserAttachmentsBubble(props: { body: BodyProps; texts: NativeBodyPart[]; files: NativeBodyPart[]; filesHidden: boolean; onClamp: UserClamp }) {
-  const hidden = () => props.body.sendFlight?.hidden(props.body.row.head.id) === true;
+  const hidden = () => props.body.sendFlight?.hidesBubble(props.body.row.head.id) === true;
   const images = computed(() => props.files.filter(part => nativeAttachmentImage(part.source)));
   const otherFiles = computed(() => props.files.filter(part => !nativeAttachmentImage(part.source)));
   let view: ViewRef | null = null;
@@ -277,7 +277,7 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   const seed = () => text(props.body.contactBot?.avatarSeed) || props.body.target.id;
   const contactStyles = () => ({ ...nativeTranscriptMarkdownStyles(role()), root: assistantContactTextStyle(role() === 'user', seed()), paragraph: { marginTop: 0, marginBottom: 7 } });
   const renderImage = (image: TextViewImage) => <MarkdownImage image={image} body={props.body} part={props.part} />;
-  const flightHidden = () => role() === 'user' && props.body.sendFlight?.hidden(props.part.messageID) === true;
+  const flightHidden = () => role() === 'user' && props.body.sendFlight?.hidesBubble(props.part.messageID) === true;
   const fileFlightHidden = () => !contact() && flightHidden() && !props.body.row.head.text.trim();
   let flightView: ViewRef | null = null;
   function registerFlight(view: ViewRef | null) {

@@ -15,7 +15,11 @@ function ChangesFixture() {
       <Button testID="changes-fixture-workspace" onPress={() => open.set(true)}><Text>Workspace fixture</Text></Button>
       <Button testID="changes-fixture-history" onPress={() => historical.set(true)}><Text>History fixture</Text></Button>
       <NativeChangesSheet source={{ kind: 'workspace', directory: '/fixture' }} open={open()} active onClose={() => open.set(false)} />
-      <NativeChangesSheet source={{ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', files: [{ path: 'history.ts', patch: '@@ -1 +1 @@\n-old\n+HISTORICAL_ONLY' }, { path: 'thin.ts' }] }} open={historical()} active onClose={() => historical.set(false)} />
+      <NativeChangesSheet source={{ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', files: [
+        { path: 'history.ts', patch: '@@ -1 +1 @@\n-old\n+HISTORICAL_ONLY' },
+        { path: 'large.ts', patch: '@@ -1 +1,20001 @@\n-old\n' + '+x\n'.repeat(20_001) },
+        { path: 'thin.ts' },
+      ] }} open={historical()} active onClose={() => historical.set(false)} />
       <Button testID="changes-fixture-multi" onPress={() => multi.set(true)}><Text>Multi-directory fixture</Text></Button>
     </If>
     <If when={multi()}>

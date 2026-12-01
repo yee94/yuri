@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { messageFrom, messagesFrom, type Message } from './model';
+import { applySessionContent, messageFrom, messagesFrom, type Message } from './model';
 import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeTurnPresentation } from './transcript-tools-turn-model';
 import { createNativePendingHeaders, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnErrorPresentation } from './transcript-tools-turn-model';
 import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
@@ -78,12 +78,50 @@ describe('authoritative native turn identity and settle metadata', () => {
   });
   it('shows compacting only while live and distinguishes automatic continuation from manual completion and failure', () => {
     const row = (status: string, reason: string) => nativeBodyRows([message({ id: 'c', type: 'compaction', status, reason })])[0];
-    const live = { live: true, sending: false };
-    expect(nativeSessionReplyStatus(row('running', 'manual'), live)).toBe('compacting');
+    const live = { live: true, sending: false, sessionID: 'session', translate: (key: string) => key };
+    expect(nativeSessionReplyStatus(row('running', 'manual'), live)).toMatchObject({ label: 'chat.activity.compacting' });
     expect(nativeSessionReplyStatus(row('running', 'auto'), { ...live, live: false })).toBeNull();
-    expect(nativeSessionReplyStatus(row('completed', 'auto'), live)).toBe('working');
+    expect(nativeSessionReplyStatus(row('completed', 'auto'), live)).toMatchObject({ generic: true });
     expect(nativeSessionReplyStatus(row('completed', 'manual'), live)).toBeNull();
     expect(nativeSessionReplyStatus(row('failed', 'auto'), live)).toBeNull();
+  });
+  it('projects the bottom label from live reasoning, tool and text events in the current turn', () => {
+    const user = message({ id: 'user', type: 'user', time: { created: 1000 }, text: 'Question' });
+    let assistant: Message | undefined;
+    const status = () => nativeSessionReplyStatus(nativeBodyRows(assistant ? [user, assistant] : [user]).at(-1), {
+      live: true, sending: false, sessionID: 'session', translate: key => key,
+    });
+    const receive = (type: string, data: Record<string, unknown> = {}) => {
+      assistant = applySessionContent(assistant, { key: 'chat', directory: '', type, body: { assistantMessageID: 'answer', ...data } });
+    };
+    expect(status()).toMatchObject({ generic: true, turnStartedAt: 1000 });
+    receive('session.reasoning.started');
+    expect(status()).toMatchObject({ label: 'chat.assistantStatus.thinking', generic: false });
+    receive('session.reasoning.ended', { text: 'Considered' });
+    expect(status()).toMatchObject({ generic: true });
+    receive('session.tool.called', { id: 'tool', name: 'mcp.read' });
+    expect(status()).toMatchObject({ label: 'chat.assistantStatus.readingFile' });
+    receive('session.tool.success', { id: 'tool' });
+    expect(status()).toMatchObject({ generic: true });
+    receive('session.text.delta', { delta: 'Answer' });
+    expect(status()).toMatchObject({ label: 'chat.assistantStatus.composing' });
+    receive('session.text.ended', { text: 'Answer' });
+    expect(status()).toMatchObject({ generic: true });
+    assistant = { ...assistant!, finish: 'stop' };
+    // A completed tool on the same step remains a continuation cue.
+    expect(status()).toMatchObject({ generic: true });
+  });
+  it('keeps retry and permission authoritative and dismisses a confirmed final body despite a lagging busy event', () => {
+    const user = message({ id: 'user', type: 'user', time: { created: 1000 }, text: 'Question' });
+    const row = (body: Record<string, unknown>) => nativeBodyRows([user, message({ id: 'answer', type: 'assistant', ...body })]).at(-1);
+    const live = { live: true, sending: false, sessionID: 'session', translate: (key: string) => key };
+    const failedStep = row({ error: { message: 'Temporary failure' } });
+    const retry = { at: 5000, attempt: 1, error: { message: 'Temporary failure' } };
+    expect(nativeSessionReplyStatus(failedStep, { ...live, retry })).toMatchObject({ retry: { next: 5000, attempt: 1, message: 'Temporary failure' } });
+    const tool = row({ content: [{ type: 'tool', tool: 'edit', state: { status: 'running' } }] });
+    expect(nativeSessionReplyStatus(tool, { ...live, retry, permission: true })).toMatchObject({ label: 'chat.assistantStatus.waitingForPermission', waiting: true });
+    expect(nativeSessionReplyStatus(tool, { ...live, live: false })).toMatchObject({ label: '' });
+    expect(nativeSessionReplyStatus(row({ finish: 'stop', content: [{ type: 'text', text: 'Answer' }] }), live)).toBeNull();
   });
   it('uses a complete assistant identity, then user identity, never a hybrid provider/model pair', () => {
     const user = message({ id: 'u', type: 'user', metadata: { model: { providerID: 'user-provider', modelID: 'user-model', variant: 'high' }, agent: 'plan' } });

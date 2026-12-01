@@ -304,6 +304,7 @@ export const registerOpenCodeProxy = (app, deps) => {
   });
   const forwardRequestHeaders = (req) => {
     const headers = normalizeForwardedDirectoryHeaders(collectForwardProxyHeaders(req.headers, getOpenCodeAuthHeaders()));
+    delete headers['x-yuri-message-projection'];
     if (approvedClientOrigins.has(req)) {
       for (const name of fetchMetadataHeaders) delete headers[name];
     }
@@ -953,7 +954,8 @@ export const registerOpenCodeProxy = (app, deps) => {
       }
 
       res.setHeader('content-type', result.contentType);
-      res.json(projectMessagesPayloadForReasoning(stripSessionMessageNativePayload(result.payload), includeReasoning));
+      const deferToolOutput = result.upstream.ok && req.headers['x-yuri-message-projection'] === 'compact-tool-output-v1';
+      res.json(projectMessagesPayloadForReasoning(stripSessionMessageNativePayload(result.payload, deferToolOutput), includeReasoning));
     } catch (error) {
       if (isAbortError(error)) {
         return;

@@ -399,6 +399,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.changes.diffDetail.missingTitle': '檔案已不再有變更',
   'mobile.changes.diffDetail.missingDescription': '返回變更並重新整理清單。',
   'mobile.changes.diffDetail.imageUnavailable': '行動版變更尚不支援圖片 diff。',
+  'mobile.changes.diffDetail.tooLarge': '這份差異太大，無法在手機上顯示。',
   'mobile.settings.placeholder.title': '設定',
   'mobile.settings.placeholder.description': '行動版連線與應用程式設定會顯示在這裡。',
   'header.services.remoteUpdate.title': '遠端實例更新',

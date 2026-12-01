@@ -10,6 +10,15 @@ are opaque and preserved; upstream objects are never mutated. Web proxy and VS
 Code bridge share this helper. Reasoning text and token totals remain governed
 by the existing reasoning projection. SSE events retain their existing payloads.
 
+The official `GET /api/session/:id/message` list also accepts the Host-only
+`X-Yuri-Message-Projection: compact-tool-output-v1` request header. For completed
+assistant messages, completed `read`, `grep`, `glob`, `list`, and `webfetch` parts
+with at least 16 Ki UTF-16 code units of text output omit the tool output and
+carry `slim: true`. Their metadata, inputs, identity and status remain available.
+The NSH Relay client requests this projection and loads the specific full message
+when displaying the Activity output. Text, files, page order, and opaque cursors
+stay intact. Exact reads and requests without the header return full tool output.
+
 Yuri-owned turn-window pagination and anchor reconcile for session messages.
 
 1. **Turn pages** — clients request the last N **authored user turns** (default 3) rather than a raw message count. The host loops OpenCode v2 `message.list` pages (first page `limit` + `order=desc`; continuation `limit` + `cursor` from the previous body `cursor.next` — upstream rejects `order` together with `cursor` with 400) until the turn budget is met or history is exhausted.

@@ -400,6 +400,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.changes.diffDetail.missingTitle': 'Plik nie jest już zmieniony',
   'mobile.changes.diffDetail.missingDescription': 'Wróć do Zmian i odśwież listę.',
   'mobile.changes.diffDetail.imageUnavailable': 'Diffy obrazów nie są jeszcze dostępne w mobilnych Zmianach.',
+  'mobile.changes.diffDetail.tooLarge': 'Ta zmiana jest zbyt duża, aby wyświetlić ją na telefonie.',
   'mobile.settings.placeholder.title': 'Ustawienia',
   'mobile.settings.placeholder.description': 'Tutaj będą mobilne ustawienia połączenia i aplikacji.',
   'layout.rightSidebar.git': 'Git',

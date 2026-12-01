@@ -11,7 +11,8 @@ function run(steps: string[], ios = false) {
     'if (capture) await app.screenshot(frames + "/tools-chrome-uikit.png");', ...steps,
   ], { ios, capture: ios && process.env.NSH_TOOL_DIFF_SCREENSHOTS === '1' });
   try {
-    const target = ios ? ['--target', 'ios'] : ['--web-host', driver.bundleHost('tool-diff-fixture-host.js')];
+    const device = process.env.NSH_TOOL_DIFF_DEVICE;
+    const target = ios ? ['--target', 'ios', ...(device ? ['--device', device] : [])] : ['--web-host', driver.bundleHost('tool-diff-fixture-host.js')];
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, ...target], { cwd: directory, encoding: 'utf8', timeout: 90_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -40,6 +41,9 @@ const steps = [
   'await app.press("id:changes-open-preview");',
   'await app.waitFor("text:preview:/fixture/example.ts:undefined");',
   'await app.press("id:tool-expand-multi");',
+  'await app.waitFor("id:native-changes-sheet >> text:other.ts");',
+  'expect(app.shows("id:changes-native-diff")).toBe(false);',
+  'await app.press("id:native-changes-sheet >> text:first.ts");',
   'await app.waitFor("text:FIRST_HISTORY");',
   'await app.press("id:changes-back");',
   'await app.press("id:native-changes-sheet >> text:other.ts");',
@@ -47,6 +51,12 @@ const steps = [
   'expect(app.shows("text:FIRST_HISTORY")).toBe(false);',
   'await app.press("id:changes-open-preview");',
   'await app.waitFor("text:preview:other.ts:undefined");',
+  'await app.press("id:tool-expand-partial-multi");',
+  'await app.waitFor("id:changes-history-file-thin.ts");',
+  'await app.press("id:changes-history-file-complete.ts");',
+  'await app.waitFor("text:COMPLETE_HISTORY");',
+  'await app.press("id:changes-close");',
+  'await app.waitUntil(() => !app.shows("id:native-changes-sheet"));',
   'await app.press("id:fixture-text-pair");',
   'await app.waitFor("id:changes-native-diff");',
   'await app.waitFor("text:const value = \\\"PAIR_NEW\\\";");',

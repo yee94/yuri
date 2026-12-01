@@ -1,3 +1,5 @@
+import { isImageFile } from '../ui/src/lib/toolHelpers';
+
 export type ChangesSnapshot = {
   isClean: boolean;
   current?: string;
@@ -18,6 +20,27 @@ let authorityRevision = 0;
 /** One monotonic order for status dispatch and write completion, independent of wall-clock time. */
 export const nextChangesAuthorityRevision = () => ++authorityRevision;
 
+class DiffTooLarge extends Error {}
+
+// Check before splitting a patch or creating DiffView's virtual rows and intraline data.
+function requireBoundedDiff(raster: boolean, ...texts: string[]) {
+  const maxUnits = 512 * 1024, maxLines = 16_000, maxLineUnits = 16 * 1024;
+  let units = 0, lines = 0;
+  for (const text of texts) {
+    units += text.length;
+    if (units > maxUnits) throw new DiffTooLarge();
+    // Historical raster data is decoded as a thumbnail rather than diffed as one line.
+    if (raster && text.startsWith('data:image/')) continue;
+    let start = 0;
+    while (start < text.length) {
+      const newline = text.indexOf('\n', start);
+      if ((newline < 0 ? text.length : newline) - start > maxLineUnits || ++lines > maxLines) throw new DiffTooLarge();
+      if (newline < 0) break;
+      start = newline + 1;
+    }
+  }
+}
+
 function validHistoricalPatch(patch: string) {
   let hunks = 0, changed = false, oldRemaining = 0, newRemaining = 0;
   for (const line of patch.split('\n')) {
@@ -37,9 +60,14 @@ function validHistoricalPatch(patch: string) {
 }
 
 function historicalBody(file: HistoricalChange): HistoricalChange | null {
-  if (file.isBinary === true || typeof file.patch === 'string' && /^(Binary files .+ differ|GIT binary patch)$/m.test(file.patch)) return { ...file, isBinary: true };
-  if (typeof file.patch === 'string' && file.patch.trim() && validHistoricalPatch(file.patch)) return file;
+  if (file.isBinary === true) return file;
+  if (typeof file.patch === 'string' && file.patch.length) {
+    requireBoundedDiff(false, file.patch);
+    if (/^(Binary files .+ differ|GIT binary patch)$/m.test(file.patch)) return { ...file, isBinary: true };
+    if (validHistoricalPatch(file.patch)) return file;
+  }
   if (typeof file.before === 'string' && typeof file.after === 'string') {
+    requireBoundedDiff(isImageFile(file.path), file.before, file.after);
     // An invalid patch must not outrank a complete text pair in DiffView.
     const { patch: _patch, ...pair } = file;
     return pair;
@@ -108,10 +136,10 @@ export function patchLines(patch: string): PatchLine[] {
   });
 }
 
-type ChangesState = { snapshot: ChangesSnapshot | null; statusAuthorityRevision: number; gitRepository: boolean | null; loading: boolean; error: string; path: string; staged: boolean; diff: HistoricalChange | null; diffLoading: boolean; diffError: string };
+type ChangesState = { snapshot: ChangesSnapshot | null; statusAuthorityRevision: number; gitRepository: boolean | null; loading: boolean; error: string; path: string; staged: boolean; diff: HistoricalChange | null; diffLoading: boolean; diffError: string; diffTooLarge: boolean };
 /** A page-owned reader, not a second cache: close/Host/selection fences all awaits. */
 export function createChangesReader(source: ChangesSource, read: ChangesRead, current: () => boolean = () => true, notify: () => void = () => {}) {
-  let state: ChangesState = { snapshot: null, statusAuthorityRevision: 0, gitRepository: null, loading: false, error: '', path: '', staged: false, diff: null, diffLoading: false, diffError: '' };
+  let state: ChangesState = { snapshot: null, statusAuthorityRevision: 0, gitRepository: null, loading: false, error: '', path: '', staged: false, diff: null, diffLoading: false, diffError: '', diffTooLarge: false };
   let statusSerial = 0, diffSerial = 0;
   const update = (next: Partial<ChangesState>) => { state = { ...state, ...next }; notify(); };
   const failure = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
@@ -139,28 +167,34 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
     if (!current()) return;
     const serial = ++diffSerial;
     const same = state.path === path && state.staged === staged;
-    update({ path, staged, diff: same ? state.diff : null, diffLoading: true, diffError: '' });
+    update({ path, staged, diff: same ? state.diff : null, diffLoading: true, diffError: '', diffTooLarge: false });
     try {
       let diff: HistoricalChange;
       if (source.kind === 'workspace') {
         const body = object(await read(`/api/git/file-diff?directory=${encodeURIComponent(source.directory)}&path=${encodeURIComponent(path)}&staged=${staged}`));
         if (typeof body.original !== 'string' || typeof body.modified !== 'string') throw new Error('Invalid Git file diff');
+        if (body.isBinary !== true) requireBoundedDiff(false, body.original, body.modified);
         diff = { path, before: body.original, after: body.modified, isBinary: body.isBinary === true };
       } else {
         const file = source.files.find(file => file.path === path);
         if (!file) throw new Error('Historical file unavailable');
         const available = historicalBody(file);
-        const loaded = available ?? await source.loadFile?.(path);
-        const body = historicalBody(loaded ?? await historicalFile(source, file.repoRelativePath ?? path, read, () => current() && serial === diffSerial).then(diff => ({ ...diff, path })));
+        const loaded = available ? undefined : await source.loadFile?.(path);
+        const body = available ?? historicalBody(loaded ?? await historicalFile(source, file.repoRelativePath ?? path, read, () => current() && serial === diffSerial).then(diff => ({ ...diff, path })));
         if (!body || body.path !== path) throw new Error('Historical diff body unavailable');
         diff = body;
       }
       if (current() && serial === diffSerial) update({ diff, diffError: '' });
-    } catch (cause) { if (current() && serial === diffSerial) update({ diffError: failure(cause) }); }
+    } catch (cause) {
+      if (current() && serial === diffSerial) {
+        if (cause instanceof DiffTooLarge) update({ diff: null, diffTooLarge: true });
+        else update({ diffError: failure(cause) });
+      }
+    }
     finally { if (current() && serial === diffSerial) update({ diffLoading: false }); }
   }
   return { source, current, state: () => state, refresh, select, retryDiff: () => select(state.path, state.staged),
-    back() { diffSerial++; update({ path: '', diff: null, diffLoading: false, diffError: '' }); },
+    back() { diffSerial++; update({ path: '', diff: null, diffLoading: false, diffError: '', diffTooLarge: false }); },
     cancel() { statusSerial++; diffSerial++; update({ loading: false, diffLoading: false }); },
   };
 }

@@ -399,6 +399,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.changes.diffDetail.missingTitle': '파일이 더 이상 변경되지 않았습니다',
   'mobile.changes.diffDetail.missingDescription': '변경사항으로 돌아가 목록을 새로고침하세요.',
   'mobile.changes.diffDetail.imageUnavailable': '이미지 diff는 아직 모바일 변경사항에서 사용할 수 없습니다.',
+  'mobile.changes.diffDetail.tooLarge': '변경 내용이 너무 커서 모바일에 표시할 수 없습니다.',
   'mobile.settings.placeholder.title': '설정',
   'mobile.settings.placeholder.description': '모바일 연결 및 앱 설정이 여기에 표시됩니다.',
   'layout.rightSidebar.git': 'Git',

@@ -189,7 +189,7 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
   });
   cleanup(() => { alive = false; pendingPreview = undefined; if (!props.workspace) for (const bound of owners.values()) bound.reader.cancel(); });
   return <Sheet detents={[1]} open={props.open && props.active && !closing()} closeOnSwipe onOpenChange={event => { if (!event.open) close(); }} onClose={dismissed} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: available(), marginBottom: keyboardFrame().height }} backdropClass="bg-background/50">
-    <If when={props.open && props.active}><View testID="native-changes-sheet" class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height > 0 ? 0 : safeArea().bottom, paddingLeft: safeArea().left, paddingRight: safeArea().right, pointerEvents: closing() ? 'none' : 'auto' }}>
+    <If when={props.open && props.active}><View testID="native-changes-sheet" class="flex-1 bg-background" style={{ paddingLeft: safeArea().left, paddingRight: safeArea().right, pointerEvents: closing() ? 'none' : 'auto' }}>
       <Each of={[owner().reader]} key={reader => reader}>{() => <NativeChangesHeader owner={owner()} repoLabel={labels?.get(selected())} onClose={() => close()} />}</Each>
       <If when={multi && !owner().state().path}>
         <View class="border-b border-border/30" style={{ height: 52 }}>
@@ -207,7 +207,7 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
       </If>
       <Each of={visited()}>{dir => {
         const directory = dir(), bound = owners.get(directory)!;
-        return <View class="flex-1" style={{ display: selected() === directory ? 'flex' : 'none' }}><Each of={[bound.reader]} key={reader => reader}>{() => <NativeChangesContent owner={bound} active={!closing()} generationContext={generationContext(directory)} diffLayoutPreference={props.diffLayoutPreference} onOpenPreview={props.onOpenPreview ? (path, line) => {
+        return <View class="flex-1" style={{ display: selected() === directory ? 'flex' : 'none' }}><Each of={[bound.reader]} key={reader => reader}>{() => <NativeChangesContent owner={bound} active={!closing()} bottomInset={keyboardFrame().height > 0 ? 0 : safeArea().bottom} generationContext={generationContext(directory)} diffLayoutPreference={props.diffLayoutPreference} onOpenPreview={props.onOpenPreview ? (path, line) => {
           const source = bound.reader.source;
           const file = source.kind === 'turn' ? source.files.find(item => item.path === path) : undefined;
           close({ path: file?.repoDirectory ? file.repoRelativePath ?? path : path, line, directory: source.kind === 'workspace' ? directory : file?.repoDirectory });
@@ -230,19 +230,19 @@ function NativeChangesHeader(props: { owner: Owner; repoLabel?: string; onClose:
   </View>;
 }
 
-function NativeChangesContent(props: { owner: Owner; active: boolean; onOpenPreview?: (path: string, line?: number) => void; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null }) {
+function NativeChangesContent(props: { owner: Owner; active: boolean; bottomInset: number; onOpenPreview?: (path: string, line?: number) => void; generationContext?: ChangesGenerationContext; diffLayoutPreference?: NativeDiffLayoutPreference | null }) {
   const { reader, state } = props.owner;
   const history = computed(() => reader.source.kind === 'turn' ? [...reader.source.files].sort((a, b) => a.path.localeCompare(b.path)) : []);
   return <View class="flex-1">
-    <If when={reader.source.kind === 'workspace'}><View class="flex-1" style={{ display: state().path ? 'none' : 'flex' }}><NativeWorkspaceChanges owner={props.owner} active={props.active} generationContext={props.generationContext} /></View></If>
+    <If when={reader.source.kind === 'workspace'}><View class="flex-1" style={{ display: state().path ? 'none' : 'flex' }}><NativeWorkspaceChanges owner={props.owner} active={props.active} bottomInset={props.bottomInset} generationContext={props.generationContext} /></View></If>
     <If when={!state().path}>
-      <If when={reader.source.kind === 'turn'}><List class="flex-1 px-2" each={history()} keyExtractor={file => file.path}>{file => <Button testID={`changes-history-file-${file().path}`} class="min-h-11 px-2 flex-row items-center gap-2 rounded-lg active:bg-accent" onPress={() => { void reader.select(file().path); }}><NativeFileTypeIcon path={file().path} /><Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file().path}</Text><If when={(file().additions ?? 0) > 0}><Text class="text-xs text-success">+{file().additions}</Text></If><If when={(file().deletions ?? 0) > 0}><Text class="text-xs text-destructive">−{file().deletions}</Text></If></Button>}</List><If when={history().length === 0}><Text class="p-4 text-muted-foreground">{t('diffView.state.noLastTurnChanges')}</Text></If></If>
+      <If when={reader.source.kind === 'turn'}><List class="flex-1 px-2" contentInset={{ bottom: props.bottomInset }} each={history()} keyExtractor={file => file.path}>{file => <Button testID={`changes-history-file-${file().path}`} class="min-h-11 px-2 flex-row items-center gap-2 rounded-lg active:bg-accent" onPress={() => { void reader.select(file().path); }}><NativeFileTypeIcon path={file().path} /><Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file().path}</Text><If when={(file().additions ?? 0) > 0}><Text class="text-xs text-success">+{file().additions}</Text></If><If when={(file().deletions ?? 0) > 0}><Text class="text-xs text-destructive">−{file().deletions}</Text></If></Button>}</List><If when={history().length === 0}><Text class="p-4 text-muted-foreground">{t('diffView.state.noLastTurnChanges')}</Text></If></If>
     </If>
-    <If when={!!state().path}><NativeChangeDiff owner={props.owner} onOpenPreview={props.onOpenPreview} diffLayoutPreference={props.diffLayoutPreference} /></If>
+    <If when={!!state().path}><NativeChangeDiff owner={props.owner} bottomInset={props.bottomInset} onOpenPreview={props.onOpenPreview} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
 }
 
-function NativeChangeDiff(props: { owner: Owner; onOpenPreview?: (path: string, line?: number) => void; diffLayoutPreference?: NativeDiffLayoutPreference | null }) {
+function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPreview?: (path: string, line?: number) => void; diffLayoutPreference?: NativeDiffLayoutPreference | null }) {
   const { reader, state } = props.owner;
   const viewError = signal(''), ready = signal(false), hunks = signal<DiffHunk[]>([]);
   const wrap = signal(reader.source.kind === 'workspace'), wrapError = signal('');
@@ -277,11 +277,12 @@ function NativeChangeDiff(props: { owner: Owner; onOpenPreview?: (path: string, 
       <If when={textDiff()}><Button testID="changes-layout" class={diffAction} accessibilityLabel={t(layout() === 'split' ? 'settings.yuri.visual.option.diffLayout.inline.label' : 'settings.yuri.visual.option.diffLayout.sideBySide.label')} onPress={toggleLayout}><Icon name={layout() === 'split' ? 'align-justify' : 'layout-column'} size={18} /></Button></If>
     </View>
     <If when={state().diffLoading}><Text class="px-4 text-sm text-muted-foreground">{t('diffView.state.loadingDiff')}</Text></If>
+    <If when={state().diffTooLarge}><Text testID="changes-diff-too-large" role="alert" class="px-4 text-sm text-muted-foreground">{t('mobile.changes.diffDetail.tooLarge')}</Text></If>
     <If when={!!state().diffError || !!viewError() || !!wrapError()}><Text role="alert" class="px-4 text-sm text-destructive">{state().diffError || viewError() || wrapError()}</Text><Button testID="changes-diff-refresh" class={action} disabled={state().diffLoading} onPress={() => { void reader.retryDiff(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
     <If when={state().diff?.isBinary}><Text class="p-4 text-muted-foreground">{t('diffView.binary.unavailable')}</Text></If>
     <If when={!!state().diff && !state().diff?.isBinary && image()}>
       <If when={reader.source.kind === 'turn' && [state().diff?.before, state().diff?.after].some(value => typeof value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value))} else={<Text testID="changes-image-unavailable" class="p-4 text-muted-foreground">{t('mobile.changes.diffDetail.imageUnavailable')}</Text>}>
-        <Scroll testID="changes-history-images" class="flex-1"><Each of={[{ side: 'before', value: state().diff?.before }, { side: 'after', value: state().diff?.after }].filter(item => typeof item.value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(item.value))}>{item => <View class="p-4 gap-2"><Text class="text-xs text-muted-foreground">{t(item().side === 'before' ? 'diffView.image.original' : state().diff?.before ? 'diffView.image.modified' : 'diffView.image.new')}</Text><Image src={item().value!} accessibilityLabel={t(item().side === 'before' ? 'diffView.image.originalAlt' : 'diffView.image.modifiedAlt', { path: state().path })} style={{ width: windowSize().width - 32, height: windowSize().height * .45, objectFit: 'contain' }} onError={() => viewError.set(t('diffView.state.failedToLoadDiff'))} /></View>}</Each></Scroll>
+        <Scroll testID="changes-history-images" class="flex-1" contentInset={{ bottom: props.bottomInset }}><Each of={[{ side: 'before', value: state().diff?.before }, { side: 'after', value: state().diff?.after }].filter(item => typeof item.value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(item.value))}>{item => <View class="p-4 gap-2"><Text class="text-xs text-muted-foreground">{t(item().side === 'before' ? 'diffView.image.original' : state().diff?.before ? 'diffView.image.modified' : 'diffView.image.new')}</Text><Image src={item().value!} accessibilityLabel={t(item().side === 'before' ? 'diffView.image.originalAlt' : 'diffView.image.modifiedAlt', { path: state().path })} style={{ width: windowSize().width - 32, height: windowSize().height * .45, objectFit: 'contain' }} onError={() => viewError.set(t('diffView.state.failedToLoadDiff'))} /></View>}</Each></Scroll>
       </If>
     </If>
     <If when={!!state().diff && !state().diff?.isBinary && !image()}>

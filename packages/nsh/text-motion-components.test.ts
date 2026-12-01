@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as model from './text-motion-model';
 
-function harness() {
+function harness(os = 'ios') {
   let listener: (() => void) | undefined;
   const disposals: Array<() => void> = [], states: Array<() => unknown> = [];
   const signal = <T,>(initial: T) => {
@@ -17,7 +17,7 @@ function harness() {
     return Object.assign(read, { set(next: T) { if (Object.is(value, next)) return; value = next; for (const callback of [...listeners]) callback(); } });
   };
   const untracked = <T,>(fn: () => T) => { const saved = listener; listener = undefined; try { return fn(); } finally { listener = saved; } };
-  const lifecycle = signal('active'), reduceMotion = signal(false);
+  const lifecycle = signal('active'), reduceMotion = signal(false), navigating = signal(false);
   const values: ReturnType<typeof animated>[] = [], motions: ReturnType<typeof motion>[] = [];
   function animated() {
     return { set: vi.fn(), stop: vi.fn(async () => ({ value: 0 })), keyframes: vi.fn(() => new Promise(() => {})) };
@@ -38,8 +38,9 @@ function harness() {
     exports, If: 'If', Each: 'Each', jsx: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
     require(name: string) {
       if (name === './text-motion-model') return model;
+      if (name === './glass-surface') return { androidMotionInFlight: navigating };
       if (name !== 'nsh') throw new Error(`Unexpected dependency: ${name}`);
-      return { signal, untracked, lifecycle, reduceMotion, Text: 'Text', View: 'View', ShaderEffect: 'ShaderEffect', token: (name: string) => name,
+      return { signal, untracked, lifecycle, reduceMotion, platform: { os }, Text: 'Text', View: 'View', ShaderEffect: 'ShaderEffect', token: (name: string) => name,
         cleanup: (fn: () => void) => disposals.push(fn),
         createAnimatedValue: () => { const value = animated(); values.push(value); return value; },
         createMotion: () => { const value = motion(); motions.push(value); return value; },
@@ -51,7 +52,7 @@ function harness() {
       };
     },
   });
-  return { exports, signal, values, motions, lifecycle, reduceMotion, dispose: () => disposals.forEach(fn => fn()),
+  return { exports, signal, values, motions, lifecycle, reduceMotion, navigating, dispose: () => disposals.forEach(fn => fn()),
     flip: () => states.map(read => read()).find(value => typeof value === 'object' && value !== null && 'shown' in value) };
 }
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
@@ -67,6 +68,19 @@ it('a live sweep submits one native loop, ignores text bursts and stops on retir
   expect(h.values[0].keyframes).toHaveBeenCalledTimes(2);
   current.set(false);
   expect(h.values[0].set).toHaveBeenLastCalledWith(0);
+  h.dispose();
+});
+
+it('Android renders the live label as native text and pauses its pulse during navigation', () => {
+  const h = harness('android');
+  const label = h.exports.NativeShimmerText({ text: 'Working', active: true });
+  expect(label).toMatchObject({ type: 'Text', children: ['Working'] });
+  expect(h.values[0].keyframes).toHaveBeenCalledOnce();
+  h.navigating.set(true);
+  expect(h.values[0].stop).toHaveBeenCalledOnce();
+  expect(h.values[0].set).toHaveBeenLastCalledWith(1);
+  h.navigating.set(false);
+  expect(h.values[0].keyframes).toHaveBeenCalledTimes(2);
   h.dispose();
 });
 

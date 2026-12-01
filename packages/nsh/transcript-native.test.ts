@@ -252,6 +252,23 @@ test('production session clears the composer during dispatch, keeps sending feed
   ]);
 }, 75_000);
 
+test('production transcript status follows reasoning, tool, retry, resumed text and settlement', () => {
+  const entry = path.join(temporary, 'live-status-host.ts'), host = path.join(temporary, 'live-status-host.js');
+  writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};\nexport const createHost = player => createTranscriptHost({ liveStatus: true }, player);\n`);
+  const build = spawnSync('bun', ['build', entry, '--target=browser', '--outfile', host], { encoding: 'utf8' });
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+  run([
+    'await app.type("id:composer", "Follow the fixture status");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:Thinking");',
+    'await app.waitFor("text:Reading file");',
+    'await app.waitUntil(() => app.texts().some(text => text.startsWith("Retrying") && text.includes("attempt 1") && text.includes("Fixture rate limit")));',
+    'await app.waitFor("text:Composing");',
+    'await app.waitFor("text:The final reply");',
+    'expect(app.shows("id:session-reply-status")).toBe(false);',
+  ], host);
+}, 75_000);
+
 test('opening a production session with an assistant-only tail automatically loads its user message', () => {
   const entry = path.join(temporary, 'split-host.ts'), host = path.join(temporary, 'split-host.js');
   writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};\nexport const createHost = () => createTranscriptHost({ splitTurn: true });\n`);

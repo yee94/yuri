@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, keymap, List, locale, signal, Text, untracked, View, type ListRef } from 'nsh';
+import { cleanup, computed, effect, keyboardFrame, keymap, List, locale, safeArea, signal, Text, untracked, View, type ListRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { NativeSheet } from './native-sheet';
 import { NativeSheetSearch } from './sheet-search';
@@ -119,7 +119,7 @@ function NativeTimelineContent(input: { props: NativeChatTimelineProps; state: (
     if (!presentation.interactive() || composing()) return;
     cleanup(keymap.bind({ up: () => move(-1), down: () => move(1), enter: () => { if (!disabled() && selected()) void goto(selected()!); }, escape: presentation.close }, { when: 'always', repeat: true }));
   });
-  return <View class="flex-1 p-4 gap-3" style={nativeDensity().select.content}>
+  return <View class="flex-1 p-4 gap-3" style={{ ...nativeDensity().select.content, paddingBottom: 0 }}>
     <View class="flex-row items-center gap-2" style={nativeDensity().select.header}>
       <Text class="flex-1 text-foreground font-semibold" style={nativeTextStyle('uiLabel')}>{t('chat.timeline.title')}</Text>
       <Button testID="chat-timeline-close" disabled={disabled()} class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={presentation.close}><Icon name="close" size={20} /></Button>
@@ -149,6 +149,8 @@ function NativeTimelineContent(input: { props: NativeChatTimelineProps; state: (
       }}</If>}
     </List>
     <If when={props.messagesResolved() && !ids().length && !props.historyError()}><Text class="text-muted-foreground" style={nativeTextStyle('markdown')}>{t(search().trim() ? 'chat.timeline.empty.search' : 'chat.timeline.empty.session')}</Text></If>
-    <Button testID="chat-timeline-latest" disabled={disabled()} class="min-h-11 bg-secondary rounded-xl items-center justify-center" style={nativeDensity().forms.action} onPress={() => { void run('latest', null, async valid => { if (!valid()) return false; await props.resumeLatest(); }, presentation.dismiss); }}><Text class="text-foreground">{t('chat.timeline.actions.latest')}</Text></Button>
+    <View style={{ paddingBottom: Math.max(nativeDensity().select.content.padding, keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
+      <Button testID="chat-timeline-latest" disabled={disabled()} class="min-h-11 bg-secondary rounded-xl items-center justify-center" style={nativeDensity().forms.action} onPress={() => { void run('latest', null, async valid => { if (!valid()) return false; await props.resumeLatest(); }, presentation.dismiss); }}><Text class="text-foreground">{t('chat.timeline.actions.latest')}</Text></Button>
+    </View>
   </View>;
 }

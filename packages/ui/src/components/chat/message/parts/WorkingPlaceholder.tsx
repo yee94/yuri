@@ -5,6 +5,7 @@ import { useReducedMotion } from 'motion/react';
 import { useI18n } from '@/lib/i18n';
 import { formatDuration } from '@/lib/formatDuration';
 import { MorphOrb } from './MorphOrb';
+import { formatAssistantRetryLabel, STATUS_CLEAR_LINGER_MS, STATUS_DISPLAY_TIME_MS, STATUS_FADE_IN_MS, STATUS_FADE_OUT_MS, type AssistantRetryInfo } from '../../lib/assistantStatusLabel';
 
 interface WorkingPlaceholderProps {
   isWorking: boolean;
@@ -12,16 +13,12 @@ interface WorkingPlaceholderProps {
   statusText: string | null;
   isGenericStatus?: boolean;
   isWaitingForPermission?: boolean;
-  retryInfo?: { attempt?: number; next?: number; message?: string } | null;
+  retryInfo?: AssistantRetryInfo | null;
   turnStartedAt?: number;
   agentName?: string;
   /** Authoritative turn settle — hide immediately, no step-gap linger. */
   isTurnSettled?: boolean;
 }
-
-const STATUS_DISPLAY_TIME_MS = 1200;
-/** Keep the last status painted briefly after isWorking drops so step gaps do not collapse the row. */
-const STATUS_CLEAR_LINGER_MS = 600;
 
 function WorkingStatusText({ text, elapsed, reducedMotion }: { text: string; elapsed: string | null; reducedMotion: boolean | null }) {
   const element = React.useRef<HTMLSpanElement>(null);
@@ -48,12 +45,12 @@ function WorkingStatusText({ text, elapsed, reducedMotion }: { text: string; ela
     // only ever chain from a finished animation, so the start value is known.
     const transition = () => {
       if (animation.current || label.textContent === latestText.current) return;
-      const exit = animate(node, { opacity: [1, 0] }, { duration: 0.25, ease: 'easeIn' });
+      const exit = animate(node, { opacity: [1, 0] }, { duration: STATUS_FADE_OUT_MS / 1000, ease: 'easeIn' });
       animation.current = exit;
       void exit.then(() => {
         if (animation.current !== exit) return;
         label.textContent = latestText.current;
-        const enter = animate(node, { opacity: [0, 1] }, { duration: 0.35, ease: 'easeOut' });
+        const enter = animate(node, { opacity: [0, 1] }, { duration: STATUS_FADE_IN_MS / 1000, ease: 'easeOut' });
         animation.current = enter;
         void enter.then(() => {
           if (animation.current !== enter) return;
@@ -282,18 +279,7 @@ export function WorkingPlaceholder({
 
   // Retry state: show countdown and attempt info
   if (retryInfo && isWorking) {
-    const retryDuration = retryCountdown !== null && retryCountdown > 0
-      ? new Intl.RelativeTimeFormat(locale, { numeric: 'always', style: 'short' }).format(retryCountdown, 'second')
-      : null;
-    const retryText = retryDuration
-      ? retryInfo.attempt && retryInfo.attempt > 0
-        ? t('chat.assistantStatus.retryingInAttempt', { duration: retryDuration, attempt: retryInfo.attempt })
-        : t('chat.assistantStatus.retryingIn', { duration: retryDuration })
-      : retryInfo.attempt && retryInfo.attempt > 0
-        ? t('chat.assistantStatus.retryingAttempt', { attempt: retryInfo.attempt })
-         : t('chat.assistantStatus.retrying');
-
-    const retryLabel = retryInfo.message ? `${retryText} · ${retryInfo.message}` : retryText;
+    const retryLabel = formatAssistantRetryLabel(retryInfo, retryCountdown ?? 0, locale, t);
 
     return (
       <div

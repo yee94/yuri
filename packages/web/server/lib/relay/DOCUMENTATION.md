@@ -109,8 +109,8 @@ See also `packages/web/server/lib/opencode/DOCUMENTATION.md` (“Catalog / Yuri-
 
 ## Negotiated JSON response compression
 
-Each HTTP request may advertise `acceptEncoding: 'gzip'` in its tunnel JSON head
-when the client supports `DecompressionStream`. The Host may then set
+Web clients with `DecompressionStream` and buffered GETs from NSH on iOS and
+Android advertise `acceptEncoding: 'gzip'` in the tunnel JSON head. The Host may then set
 `encoding: 'gzip'` on the response head and stream gzip bytes as ordinary HttpBody
 frames **before encryption**. The client decompresses before exposing its Fetch
 Response; HTTP headers describe the decoded body, with no compressed content-length

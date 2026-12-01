@@ -1,4 +1,4 @@
-import { computed, effect, lifecycle, Scroll, signal, Text, untracked, View, windowSize } from 'nsh';
+import { computed, effect, lifecycle, safeArea, Scroll, signal, Text, untracked, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { NativeAgentAvatar } from './chat-identity';
@@ -84,7 +84,7 @@ export function NativeChatBackgroundWork(props: {
   const label = () => t('chat.sessionBackground.tasksRunning', { count: count() });
   effect(() => { if (!props.active || !props.expanded || !count()) untracked(() => open.set(false)); });
   const faces = () => agents().slice(0, 4);
-  const sheetHeight = () => Math.min(.65, Math.max(.24, (76 + 48 * count() + (agents().length && shells().length ? 52 : 26)) / windowSize().height));
+  const sheetHeight = () => Math.min(.65, Math.max(.24, (76 + 48 * count() + (agents().length && shells().length ? 52 : 26) + safeArea().bottom) / windowSize().height));
   const labelFor = (value: string) => value.trim() || t('chat.workStatus.subagent.untitled');
   const shellFace = (size: number) => <View class="items-center justify-center rounded-sm bg-muted" style={{ width: size, height: size }}><Icon name="terminal" size={size === 24 ? 14 : 16} /></View>;
   return <If when={count() > 0}>
@@ -101,7 +101,7 @@ export function NativeChatBackgroundWork(props: {
         <Text class="text-sm font-medium text-foreground">{label()}</Text>
         <Button class="size-9 items-center justify-center rounded-full active:bg-accent" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => open.set(false)}><Icon name="close" size={18} /></Button>
       </View>
-      <Scroll class="flex-1" contentClass="pb-4">
+      <Scroll class="flex-1" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>
         <If when={agents().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.subagents')}</Text>
           <Each of={agents()} key={agent => agent.key}>{agent => <Button testID={`background-subagent-${agent().key}`} class="min-h-12 flex-row items-center gap-3 px-4 active:bg-accent"

@@ -399,6 +399,7 @@ export const dict = {
   'mobile.changes.diffDetail.missingTitle': 'File is no longer changed',
   'mobile.changes.diffDetail.missingDescription': 'Go back to Changes and refresh the list.',
   'mobile.changes.diffDetail.imageUnavailable': 'Image diffs are not available in mobile Changes yet.',
+  'mobile.changes.diffDetail.tooLarge': 'This change is too large to display on mobile.',
   'mobile.settings.placeholder.title': 'Settings',
   'mobile.settings.placeholder.description': 'Focused mobile connection and app settings will live here.',
   'layout.rightSidebar.git': 'Git',

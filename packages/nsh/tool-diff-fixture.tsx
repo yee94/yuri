@@ -1,10 +1,11 @@
-import { mount, signal, Text, View } from 'nsh';
+import { cleanup, host, mount, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
-import { NativeToolRow } from './transcript-tools';
+import { NativeToolRow, type NativeToolRowProps } from './transcript-tools';
 import { NativeChangesSheet } from './chat-changes';
 import { language } from './i18n';
 import type { ChangesSource } from './chat-changes-model';
 import { prepareChangesFixture } from './chat-changes-fixture-bootstrap';
+import { createHost } from './tool-diff-fixture-host.js';
 
 function Fixture() {
   language.set('en-US');
@@ -12,10 +13,12 @@ function Fixture() {
   const target = { kind: 'session' as const, id: 'fixture', title: 'Fixture', directory: '/fixture' };
   const patch = '@@ -8,2 +8,2 @@\n same\n-old word\n+NEW_WORD\n@@ -120,1 +120,1 @@\n-old target\n+TARGET_WORD';
   const history = (path: string, body: { patch?: string; before?: string; after?: string; isBinary?: boolean }, targetLine?: number) => source.set({ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', path, targetLine, files: [{ path, ...body }] });
+  const openToolChanges: NativeToolRowProps['onOpenDiff'] = (path, target, files) => source.set({ kind: 'turn', directory: target.directory, sessionID: target.id, messageID: 'tool-message', path, files });
   return <View class="flex-1 bg-background p-4 gap-2">
     <Text>TOOL DIFF READY</Text>
-    <NativeToolRow tool={{ id: 'edit', name: 'patch', time: { ran: 1000, completed: 4000 }, state: { status: 'completed', metadata: { files: [{ filePath: '/fixture/example.ts', patch, additions: 2, deletions: 2 }] } } }} target={target} current={active} onOpenDiff={file => history(file.path, file)} />
-    <NativeToolRow tool={{ id: 'multi', name: 'patch', state: { status: 'completed', metadata: { files: [{ filePath: 'first.ts', patch: '@@ -1 +1 @@\n-old\n+FIRST_HISTORY' }, { filePath: 'other.ts', patch: '@@ -4 +4 @@\n-old\n+OTHER_HISTORY' }] } } }} target={target} current={active} onOpenDiff={(file, _target, files) => source.set({ kind: 'turn', directory: target.directory, sessionID: target.id, messageID: 'multi-message', path: file.path, files })} />
+    <NativeToolRow tool={{ id: 'edit', name: 'patch', time: { ran: 1000, completed: 4000 }, state: { status: 'completed', metadata: { files: [{ filePath: '/fixture/example.ts', patch, additions: 2, deletions: 2 }] } } }} target={target} current={active} onOpenDiff={openToolChanges} />
+    <NativeToolRow tool={{ id: 'multi', name: 'patch', state: { status: 'completed', metadata: { files: [{ filePath: 'first.ts', patch: '@@ -1 +1 @@\n-old\n+FIRST_HISTORY' }, { filePath: 'other.ts', patch: '@@ -4 +4 @@\n-old\n+OTHER_HISTORY' }] } } }} target={target} current={active} onOpenDiff={openToolChanges} />
+    <NativeToolRow tool={{ id: 'partial-multi', name: 'multiedit', state: { status: 'completed', metadata: { files: [{ filePath: 'thin.ts' }, { filePath: 'complete.ts', patch: '@@ -1 +1 @@\n-old\n+COMPLETE_HISTORY' }] } } }} target={target} current={active} onOpenDiff={openToolChanges} onOpenFile={path => preview.set(`file:${path}`)} />
     <NativeToolRow tool={{ id: 'grep', name: 'grep', time: { ran: 1000, completed: 4000 }, state: { status: 'completed', input: { pattern: 'word', path: '/fixture' }, output: 'fixture literal **result**' } }} target={target} current={active} />
     <NativeToolRow tool={{ id: 'failed', name: 'webfetch', state: { status: 'error', input: { url: 'https://example.invalid' }, error: 'fixture request failed' } }} target={target} current={active} />
     <NativeToolRow tool={{ id: 'live', name: 'skill', state: { status: 'running', input: { name: 'fixture' } } }} target={target} current={active} />
@@ -31,6 +34,13 @@ function Fixture() {
   </View>;
 }
 mount(() => {
+  if (!host.available()) {
+    const { call, available } = host;
+    const fixture = createHost();
+    host.available = () => true;
+    host.call = async <T,>(name: string, input?: unknown) => fixture.call(name, input) as T;
+    cleanup(() => { host.call = call; host.available = available; });
+  }
   const boot = prepareChangesFixture();
   return <If when={boot.ready()} else={<Text testID="tool-diff-fixture-boot">{boot.error() || 'Loading fixture connection'}</Text>}><Fixture /></If>;
 });

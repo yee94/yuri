@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { changeGroups, changesSnapshot, createChangesReader, nativeChangeLocation, nativeSourceHunks, patchLines } from './chat-changes-model';
 import { buildChangesTree, flattenChangesTree } from './chat-changes-tree.js';
 import { nativeToolDetails } from './transcript-tools-model';
@@ -157,5 +157,32 @@ describe('native Changes authority', () => {
     await reader.select('a.ts');
     expect(reader.state().diff?.patch).toContain('+turn-two');
     expect(paths).toEqual(['/api/yuri/sessions/s/changes?directory=%2Ffixture&messageID=user-2&file=a.ts']);
+  });
+
+  test('oversized inline patches stop before parsing or fetching, and other files still open', async () => {
+    const patch = '@@ -1 +1,20001 @@\n-old\n' + '+x\n'.repeat(20_001);
+    const read = vi.fn(async () => { throw new Error('An inline diff should not fetch'); });
+    const reader = createChangesReader({ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', files: [
+      { path: 'large.ts', patch }, { path: 'small.ts', patch: '@@ -1 +1 @@\n-old\n+small' },
+    ] }, read);
+    await reader.select('large.ts');
+    expect(reader.state()).toMatchObject({ path: 'large.ts', diff: null, diffLoading: false, diffTooLarge: true });
+    expect(read).not.toHaveBeenCalled();
+    await reader.select('small.ts');
+    expect(reader.state()).toMatchObject({ diff: { path: 'small.ts' }, diffTooLarge: false });
+  });
+
+  test('workspace and fetched historical bodies obey the same rendering limits', async () => {
+    const body = 'x'.repeat(17_000);
+    const workspace = createChangesReader({ kind: 'workspace', directory: '/fixture' }, async () => ({ original: '', modified: body }));
+    const history = createChangesReader({ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', files: [{ path: 'file.ts' }],
+      loadFile: async path => ({ path, before: '', after: body }),
+    }, async () => { throw new Error('The turn loader owns this file'); });
+    for (const reader of [workspace, history]) {
+      await reader.select('file.ts');
+      expect(reader.state()).toMatchObject({ diff: null, diffLoading: false, diffTooLarge: true });
+      reader.back();
+      expect(reader.state().diffTooLarge).toBe(false);
+    }
   });
 });

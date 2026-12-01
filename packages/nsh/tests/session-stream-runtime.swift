@@ -78,9 +78,20 @@ import NativeShell
         let configuration = relay ? RelayConfiguration(relayUrl: "wss://relay.example.invalid/ws", serverId: "fixture", hostEncPubJwk: ["kty": "EC", "crv": "P-256", "x": b64(key.subdata(in: 1..<33)), "y": b64(key.subdata(in: 33..<65))]) : nil
         try store.save(url: URL(string: "https://fixture.example.invalid")!, token: "fixture-client-credential", label: "fixture", relay: configuration)
         var minted = 0
-        let bridge = RuntimeBridge(app: app, store: store)
+        var projectedReads = 0
+        let bridge = RuntimeBridge(app: app, store: store, hostIO: RuntimeHostIO(json: { request, _ in
+            if let projection = request.value(forHTTPHeaderField: "X-Yuri-Message-Projection") {
+                guard relay, request.url?.path == "/api/session/s/message", projection == "compact-tool-output-v1" else { fatalError("projection reached the wrong request") }
+                projectedReads += 1
+            }
+            return (200, [:] as [String: Any])
+        }))
         bridge.setForeground(true)
         let scope = bridge.snapshot["runtimeScope"]!
+        for path in ["/api/session/s/message?directory=%2Frepo", "/api/session/s/message/m?directory=%2Frepo"] {
+            _ = try await app.handlers["runtime.request"]!(["path": path, "method": "GET", "expectedHost": scope])
+        }
+        guard projectedReads == (relay ? 1 : 0) else { fatalError("Relay history projection was not requested") }
         var opened = 0, streams = 0, closed = 0
         var read = RuntimeDeferred<String>(), streamWait = RuntimeDeferred<Void>()
         bridge.sessionStreamIO = RuntimeBridge.SessionStreamIO(open: { request, tunnel, token in

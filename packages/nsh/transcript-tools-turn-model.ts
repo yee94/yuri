@@ -1,4 +1,4 @@
-import type { Message } from './model';
+import { record, text, type Message, type Row } from './model';
 import { computeAssistantTps, formatAssistantTps } from '../ui/src/components/chat/message/assistantTps';
 import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurationFormat';
 import { nativeBodyRows, nativeMessageEntry, nativeMessageRole, nativeRowTurns, type NativeBodyRow } from './transcript-body-model';
@@ -13,6 +13,7 @@ import { isAssistantMessageCompleted } from '../ui/src/components/chat/lib/visib
 import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 import { hasConfirmedTerminalStop } from '../ui/src/components/chat/lib/turns/assistantMessageLifecycle';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
+import { createParsedStatus, type AssistantRetryInfo } from '../ui/src/components/chat/lib/assistantStatusLabel';
 
 export type NativeTurnPresentation = { header: boolean; footer: boolean; tps: string; duration: string; changes?: true };
 
@@ -78,22 +79,45 @@ export function nativePendingHeader(row: NativeBodyRow, live: boolean, hasStream
   });
 }
 
-export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: { sending: boolean; pendingID?: string; live: boolean }): 'sending' | 'working' | 'compacting' | null {
+export type NativeReplyStatus = { turnID?: string; label: string; generic: boolean; turnStartedAt?: number; retry?: AssistantRetryInfo; waiting?: true };
+type NativeReplyStatusInput = {
+  sending: boolean; pendingID?: string; live: boolean; sessionID: string; translate: Parameters<typeof createParsedStatus>[2];
+  retry?: Row | null; permission?: boolean; executionFailed?: boolean;
+};
+
+/** A blank label allows a brief idle gap. Null is an authoritative dismissal. */
+export function nativeSessionReplyStatus(row: NativeBodyRow | undefined, state: NativeReplyStatusInput): NativeReplyStatus | null {
   const turn = row?.turn;
+  const assistant = turn?.assistantMessages.at(-1);
   const matchesSend = !!state.pendingID && turn?.userMessageId === state.pendingID;
-  if (state.sending && !state.pendingID && !state.live) return 'sending';
   const checkpoint = row && nativeMessageRole(row.tail) === 'compaction' ? getSessionCompactionCard(nativeMessageEntry(row.tail).parts) : undefined;
-  if (checkpoint) {
-    if (!state.live || checkpoint.status === 'failed') return null;
-    if (checkpoint.status === 'running') return 'compacting';
-    return checkpoint.reason === 'auto' ? 'working' : null;
+  const startedAt = checkpoint?.reason === 'manual' ? row?.tail.time?.created : turn?.startedAt;
+  const turnStartedAt = typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0 ? startedAt : undefined;
+  const turnID = turn?.turnId ?? row?.key;
+  const t = state.translate;
+  const specific = (key: Parameters<typeof t>[0]): NativeReplyStatus => ({ turnID, turnStartedAt, label: t(key), generic: false });
+  if (state.sending && !state.pendingID && !state.live) return specific('chat.assistantStatus.sendingMessage');
+  if (turn?.hasConfirmedFinalBody || turn?.turnIdleOutcome || checkpoint?.status === 'failed' || checkpoint?.reason === 'manual' && checkpoint.status === 'completed') return null;
+  if (state.live && state.retry && !state.permission) {
+    const { attempt, at, next } = state.retry;
+    const deadline = at ?? next;
+    return { ...specific('chat.assistantStatus.retrying'), retry: {
+      attempt: typeof attempt === 'number' && Number.isFinite(attempt) ? attempt : undefined,
+      next: typeof deadline === 'number' && Number.isFinite(deadline) ? deadline : undefined,
+      message: text(record(state.retry.error).message) || text(state.retry.message),
+    } };
   }
-  const settled = turn?.hasConfirmedFinalBody || turn?.completionDisposition === 'abnormal' || row?.tail.error;
-  if (settled) return null;
-  if (state.live && turn?.activityPresentationKind === 'compaction') return 'compacting';
-  if (matchesSend && !turn?.assistantMessages.length && !state.live) return 'sending';
-  if (state.live || matchesSend) return 'working';
-  return null;
+  if (turn?.completionDisposition === 'abnormal' || row?.tail.error || state.executionFailed) return null;
+  if (state.live && state.permission) return { ...specific('chat.assistantStatus.waitingForPermission'), waiting: true };
+  if (checkpoint) {
+    if (!state.live) return null;
+    if (checkpoint.status === 'running') return specific('chat.activity.compacting');
+  }
+  if (state.live && !checkpoint && turn?.activityPresentationKind === 'compaction') return specific('chat.activity.compacting');
+  if (matchesSend && !assistant && !state.live) return specific('chat.assistantStatus.sendingMessage');
+  if (!state.live && !matchesSend) return { turnID, label: '', generic: false };
+  const parsed = createParsedStatus(assistant?.parts ?? [], `${state.sessionID}:${assistant?.info.id ?? ''}`, t);
+  return { turnID, turnStartedAt, label: parsed.statusText, generic: parsed.isGenericStatus };
 }
 
 /** A shown pending header survives status gaps until its assistant takes ownership. */

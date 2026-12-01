@@ -399,6 +399,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.changes.diffDetail.missingTitle': '文件不再有更改',
   'mobile.changes.diffDetail.missingDescription': '返回“更改”并刷新列表。',
   'mobile.changes.diffDetail.imageUnavailable': '移动“更改”暂不支持图片 diff。',
+  'mobile.changes.diffDetail.tooLarge': '这份差异太大，无法在手机上显示。',
   'mobile.settings.placeholder.title': '设置',
   'mobile.settings.placeholder.description': '移动连接和应用设置将在这里显示。',
   'layout.rightSidebar.git': 'Git',

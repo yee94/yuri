@@ -399,6 +399,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.changes.diffDetail.missingTitle': 'ファイルは変更されていません',
   'mobile.changes.diffDetail.missingDescription': '変更画面に戻ってリストを更新してください。',
   'mobile.changes.diffDetail.imageUnavailable': 'モバイルの変更画面では画像差分はまだ利用できません。',
+  'mobile.changes.diffDetail.tooLarge': 'この差分は大きすぎるため、モバイルでは表示できません。',
   'mobile.settings.placeholder.title': '設定',
   'mobile.settings.placeholder.description': 'モバイル接続とアプリの設定はここに表示されます。',
   'layout.rightSidebar.git': 'Git',

@@ -1,4 +1,5 @@
-import { cleanup, computed, createAnimatedValue, createMotion, effect, lifecycle, reduceMotion, ShaderEffect, signal, Text, token, untracked, View, type TextStyle } from 'nsh';
+import { cleanup, computed, createAnimatedValue, createMotion, effect, lifecycle, platform, reduceMotion, ShaderEffect, signal, Text, token, untracked, View, type TextStyle } from 'nsh';
+import { androidMotionInFlight } from './glass-surface';
 import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFadeDelay, characterFadePlan, characterFadeTotal, flipPlan, FLIP_DURATION, numberCells } from './text-motion-model';
 
 /** Motions only while the app is on screen and the user allows motion. */
@@ -21,8 +22,21 @@ export function NativeShimmerText(props: {
   /** Host generation / chat fence, so a retired row never animates. */
   current?: () => boolean;
 }) {
+  const on = () => props.active && active() && !androidMotionInFlight() && (props.current?.() ?? true);
+  if (platform.os === 'android') {
+    // A native opacity animation keeps the live label legible without a per-frame shader readback.
+    const opacity = createAnimatedValue(1);
+    effect(() => {
+      if (!on()) { opacity.set(1); return; }
+      const base = typeof props.style?.opacity === 'number' ? props.style.opacity : 1;
+      void opacity.keyframes([base, base * .64, base], {
+        duration: SHIMMER_DURATION, easing: 'easeInOut', iterations: 'infinite',
+      });
+      return () => { void opacity.stop(); };
+    });
+    return <Text testID={props.testID} class={props.class} style={{ flexShrink: 1, ...props.style, ...(on() ? { opacity } : {}) }}>{props.text}</Text>;
+  }
   const progress = createAnimatedValue(0);
-  const on = () => props.active && active() && (props.current?.() ?? true);
   effect(() => {
     if (!on()) {
       progress.set(0);
