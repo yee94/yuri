@@ -79,6 +79,10 @@ it('typechecks the updated synthetic UIKit resource capture fixture without exec
  public func loadBundle(at url: URL) throws {}
 }`);
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temp, 'NativeShell.swiftmodule')]);
-    run(['swiftc', ...flags, '-I', temp, '-typecheck', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), path.join(root, 'tests/resource-media/uikit-main.swift')]);
+    const registration = path.join(temp, 'Registration.swift');
+    writeFileSync(registration, `import NativeShell
+@MainActor extension ResourceBridge { func installPresentationAnchor(on app: NshAppView) {} }
+@MainActor enum NativeSheetPresentation { static func install(on surface: NshAppView) {} }`);
+    run(['swiftc', ...flags, '-I', temp, '-typecheck', registration, path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), path.join(root, 'tests/resource-media/uikit-main.swift')]);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }, 150_000);

@@ -204,7 +204,7 @@ import NativeShell
 /// inject Authorization itself, use its existing direct/Relay owner, and enforce limit while
 /// receiving (including unknown Content-Length). Never return a fully buffered unbounded body.
 @MainActor final class ResourceBridge: NSObject, QLPreviewControllerDataSource, @preconcurrency QLPreviewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-    private struct Lease { let url: URL; let current: () -> Bool; let expectedHost: RuntimeHostScope; let kind: String; let preview: String; let asset: AVURLAsset?; let sourcePath: String?; let mime: String; let contact: ContactAttachmentResource?; let transport: ResourceTransport?; var media: ResourceMediaSource? = nil }
+    private struct Lease { let url: URL; let current: () -> Bool; let expectedHost: RuntimeHostScope; let kind: String; let preview: String; let asset: AVURLAsset?; let sourcePath: String?; let mime: String; let contact: ContactAttachmentResource?; let transport: ResourceTransport?; var media: ResourceMediaSource? = nil; var presentationRevision = 0 }
     private final class Presenter {
         weak var controller: UIViewController?
         let registration: UUID, expectedHost: RuntimeHostScope
@@ -348,11 +348,13 @@ import NativeShell
         return result
     }
     func close(_ key: String) {
+        leases[key]?.presentationRevision += 1
         exports[key]?.cancel()
         retireLeaseObservers(key)
         if key == presented { closePresentation(.failure(CancellationError())) }
     }
     func release(_ key: String) {
+        leases[key]?.presentationRevision += 1
         exports[key]?.cancel()
         retireLeaseObservers(key)
         if key == presented { pendingRelease.insert(key); return }
@@ -486,17 +488,17 @@ import NativeShell
         let args = input as? [String: Any] ?? [:]
         guard let key = args["lease"] as? String, let lease = leases[key], lease.current() else { throw failure("Host 已切换或文件已关闭，请重新加载") }
         guard let action = args["action"] as? String, ["preview", "save", "share"].contains(action) else { throw failure("无效的文件操作") }
+        let scope = generation
         if action != "preview", let source = lease.media {
             try await materialize(source, key: key, lease: lease)
-            guard leases[key]?.url == lease.url, lease.current() else { throw CancellationError() }
         }
         if let contact = lease.contact {
             guard let transport = lease.transport else { throw RuntimeHostScopeFailure.invalid }
             // A new presentation is a new admission, not an already-owned turn's
             // materialization. Keep the original descriptor and authenticated transport.
             _ = try await contact.readVerified(limit: contact.size, current: transport.isCurrent, read: transport.read)
-            guard leases[key]?.url == lease.url, lease.current() else { throw RuntimeHostScopeFailure.stale }
         }
+        guard generation == scope, leases[key]?.presentationRevision == lease.presentationRevision, lease.current() else { throw CancellationError() }
         let owner: String?
         let presenter: UIViewController?
         if let requested = args["presentationOwner"] {
@@ -584,6 +586,7 @@ import NativeShell
         presentationClosing = true
         let currentSheet = sheet
         player?.pause(); player?.replaceCurrentItem(with: nil)
+        mediaLoader?.cancel(); mediaLoader = nil
         if let currentSheet, currentSheet.presentingViewController != nil {
             currentSheet.dismiss(animated: false) { [self] in finish(result, id: id) }
         } else { finish(result, id: id) }
