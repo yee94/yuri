@@ -23,6 +23,17 @@ function runWithHost(host: string, steps: string[]) {
   }
 }
 
+test('the open chat title updates when the Host publishes a delayed summary', () => {
+  runWithHost('tests/session-title-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:chat-header-title");',
+    'await app.waitFor("text:Generated conversation title", { timeout: 2500 });',
+    'expect(app.shows("text:Native conversation")).toBe(false);',
+    'expect(app.shows("text:Hello from the native engine")).toBe(true);',
+  ]);
+}, 60_000);
+
 test('settled turn Changes keeps its preview on failure, then opens historical diff and confirms undo after reopening', () => {
   runWithHost('tests/turn-changes-host.js', [
     'await app.waitFor("text:Native conversation");',

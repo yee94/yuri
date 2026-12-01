@@ -8,7 +8,6 @@ import { createChangesDraft, createChangesGeneration } from './chat-changes-gene
 import { changeGroups, changesSnapshot, createChangesReader } from './chat-changes-model';
 import * as searchModel from './projects-search-core';
 import * as pickerModel from './chat-models-helpers';
-import * as draftModel from './new-session-ui-helpers';
 import { inboxFrom, record, unwrap } from './model';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -57,7 +56,7 @@ const base = { signal, computed: (work: () => unknown) => work, cleanup: () => {
 
 describe('business production request owners: immutable Host lease (pure, no native bridge)', () => {
   it('migrated production surfaces cannot import the unbound runtime sender as a value', () => {
-    const files = ['features.tsx', 'new-session.ts', 'new-session-admission.ts', 'new-session-selection.ts', 'new-session-page.tsx', 'new-session-models.tsx', 'projects.tsx', 'projects-directory.tsx', 'projects-search.tsx', 'assistants.tsx', 'assistants-settings.tsx', 'assistants-details.tsx', 'assistants-channels.tsx', 'schedules.tsx', 'schedules-state.ts', 'task-editor-prompt.tsx', 'chat-models.tsx', 'chat-composer-selection.tsx', 'chat-header.tsx', 'chat-changes.tsx', 'chat-changes-workspace.tsx', 'transcript-actions-core.ts', 'transcript-actions.tsx', 'transcript-tools.tsx', 'transcript-tools-turn.tsx', 'context-usage-route.tsx', 'resources.tsx', 'appearance.tsx', 'speech.tsx'];
+    const files = ['features.tsx', 'new-session.ts', 'new-session-admission.ts', 'new-session-selection.ts', 'new-session-page.tsx', 'new-session-branches.tsx', 'projects.tsx', 'projects-directory.tsx', 'projects-search.tsx', 'assistants.tsx', 'assistants-settings.tsx', 'assistants-details.tsx', 'assistants-channels.tsx', 'schedules.tsx', 'schedules-state.ts', 'task-editor-prompt.tsx', 'chat-models.tsx', 'chat-composer-selection.tsx', 'chat-header.tsx', 'chat-changes.tsx', 'chat-changes-workspace.tsx', 'transcript-actions-core.ts', 'transcript-actions.tsx', 'transcript-tools.tsx', 'transcript-tools-turn.tsx', 'context-usage-route.tsx', 'resources.tsx', 'appearance.tsx', 'speech.tsx'];
     for (const file of files) {
       const source = ts.createSourceFile(file, readFileSync(path.join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       for (const statement of source.statements) {
@@ -123,20 +122,18 @@ describe('business production request owners: immutable Host lease (pure, no nat
   it('new-session favorite GET continuation cannot recapture Host for its PUT after A→B→A', async () => {
     const b = boundary(), read = deferred<unknown>();
     b.respond(() => read.promise);
-    const catalog = { providers: signal([]), agents: signal([]), preferences: signal({}), resolved: () => true, busy: () => false, error: () => '', load: vi.fn(async () => {}), setPreferences: vi.fn(), dispose: () => {} };
-    const catalogFactory = vi.fn(() => catalog);
-    const scopeKey = JSON.stringify(b.runtimeScope()), select = vi.fn(), onDone = vi.fn();
-    const make = owner('new-session-models.tsx', 'NativeNewSessionModels', 'toggleFavorite, error', { ...base, ...pickerModel, ...draftModel, record, app: { runtimeScope: b.runtimeScope }, captureHostRequest: b.captureHostRequest, createNewSessionCatalog: catalogFactory, newSessionText: (key: string) => key });
+    const request = b.captureHostRequest();
+    const make = productionFunction('new-session-selection.ts', 'createNewSessionCatalog', {
+      ...base, ...pickerModel, record, createNativeCatalogCache: () => ({ peek: () => undefined }),
+    });
     // Deliberately permissive presentation fence: the immutable request is still mandatory.
-    const page = make({ owner: { directory: '/neutral', current: () => true, selection: () => ({}), select }, active: () => true, mode: 'model', onDone });
-    const pending = page.toggleFavorite({ providerID: 'provider', modelID: 'model' });
-    b.switchHost('B'); b.switchHost('A'); read.resolve({ favoriteModels: [] }); await pending;
+    const catalog = make('/neutral', () => true, request);
+    const pending = catalog.persistPreference('favorite', { providerID: 'provider', modelID: 'model' });
+    b.switchHost('B'); b.switchHost('A'); read.resolve({ favoriteModels: [] }); await expect(pending).rejects.toThrow();
     expect(b.captureHostRequest).toHaveBeenCalledTimes(1);
-    expect(catalogFactory).toHaveBeenCalledExactlyOnceWith('/neutral', expect.any(Function), expect.any(Function), scopeKey);
     expect(b.accepted.map(row => row.method)).toEqual(['GET']);
     expect(b.rejected).toEqual([{ hostID: 'A', generation: 1, method: 'PUT' }]);
-    expect(page.error()).toBe('operationFailed');
-    expect(select).not.toHaveBeenCalled(); expect(onDone).not.toHaveBeenCalled(); expect(catalog.setPreferences).not.toHaveBeenCalled();
+    expect(catalog.preferences()).toEqual({});
   });
 
   it('search never refills a retired controller epoch, even when the same Host returns', async () => {

@@ -51,6 +51,43 @@ async function open(assistant = false) {
 }
 function changes<T>(reader: () => T) { let previous = reader(); const values: T[] = []; h.observers.push(() => { const next = reader(); if (!Object.is(previous, next)) { values.push(next); previous = next; } }); return values; }
 
+it('adopts live and recovered titles without reloading history for title events', async () => {
+  const normal = read, detail = deferred<unknown>();
+  const { state, chat } = await open();
+  expect(chat.title()).toBe(target.title);
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), type: 'reconnected' });
+  await vi.advanceTimersByTimeAsync(120);
+  read = path => path.startsWith('/api/session/authority-scope?') ? detail.promise : normal(path);
+  const pending = chat.refreshHistory();
+  const calls = h.call.mock.calls.length;
+  const sendGlobal = (info: Record<string, unknown>) => {
+    for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', expectedHost: state.app.runtimeScope(), data: JSON.stringify({
+      type: 'session.updated', properties: { directory: target.directory, info },
+    }) });
+  };
+  sendGlobal({ id: 'another-session', title: 'Wrong session', time: { updated: 30 } });
+  expect(chat.title()).toBe(target.title);
+  sendGlobal({ id: target.id, title: 'Generated title', time: { updated: 20 } });
+  expect(chat.title()).toBe('Generated title');
+  sendGlobal({ id: target.id, title: 'Older title', time: { updated: 10 } });
+  detail.resolve({ id: target.id, title: 'Late title without a clock' });
+  await pending;
+  expect(chat.title()).toBe('Generated title');
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), data: JSON.stringify({
+    type: 'session.renamed.1', created: 30, data: { sessionID: target.id, title: 'Native rename' },
+  }) });
+  expect(chat.title()).toBe('Native rename');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.call.mock.calls).toHaveLength(calls);
+  read = path => path.startsWith('/api/session/authority-scope?') ? { id: target.id, title: 'Older snapshot', time: { updated: 25 } } : normal(path);
+  await chat.refreshHistory();
+  expect(chat.title()).toBe('Native rename');
+  read = path => path.startsWith('/api/session/authority-scope?') ? { id: target.id, title: 'Recovered title', time: { updated: 40 } } : normal(path);
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', expectedHost: state.app.runtimeScope(), type: 'reconnected' });
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(chat.title()).toBe('Recovered title');
+});
+
 it('keeps failed hydration unresolved despite live events, status success and finally; successful empty GET resolves', async () => {
   const normal = read; read = path => { if (path.includes('/message?')) throw new Error('fixture hydration offline'); return normal(path); };
   const { chat } = await open(); expect(chat.messagesResolved()).toBe(false);

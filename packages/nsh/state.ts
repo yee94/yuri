@@ -29,7 +29,7 @@ import { t } from './i18n';
 import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectsFrom, record, rowsFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -566,6 +566,17 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   };
   let operationLane = makeOperationLane();
   const initialOperationLane = operationLane, laneRevision = signal(0);
+  const title = signal(target.title);
+  let titleClock = -Infinity, titleEventRevision = 0;
+  function adoptTitle(value: unknown, timestamp: unknown, live = false) {
+    if (typeof value !== 'string' || !value.trim()) return;
+    const clock = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : titleClock;
+    const previous = title();
+    if (clock < titleClock || (clock === titleClock && value === previous)) return;
+    titleClock = clock;
+    if (live) titleEventRevision++;
+    if (previous !== value) title.set(value);
+  }
   const cacheKey = remote ? null : nativeHistoryCacheKey(app.connection(), target);
   const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(app.connection(), target) && !switching && runtimeReady();
   const historySWR = createReadSWR(() => operationLane);
@@ -1016,11 +1027,15 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   async function refreshHistory(valid: () => boolean = current, lane = operationLane) {
     const request = lane.request;
     if (target.kind !== 'session') return null;
-    const revision = historyRevision, metadataRevision = historyMetadataRevision;
+    const revision = historyRevision, metadataRevision = historyMetadataRevision, titleAtStart = titleEventRevision;
     const session = record(unwrap(await request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
     if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
     if (session.id !== target.id) throw new Error('Invalid session history authority');
     if (session.parentID !== undefined && session.parentID !== null && typeof session.parentID !== 'string') throw new Error('Invalid session parent authority');
+    if (titleAtStart === titleEventRevision) {
+      const time = record(session.time);
+      adoptTitle(session.title, time.updated ?? time.created);
+    }
     const parentID = typeof session.parentID === 'string' && session.parentID ? session.parentID : null;
     const previousParent = parentAuthority();
     if (!previousParent.fresh || previousParent.parentID !== parentID) parentAuthority.set({ parentID, fresh: true });
@@ -1993,6 +2008,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   function receiveEvent(event: RuntimeEvent) {
     if (event.type === 'reconnected') {
       if (assistantQueue && event.key === 'global') resetAssistantQueue();
+      if (target.kind === 'session' && event.key === 'global') invalidateHistoryMetadata();
       if (event.key === (target.kind === 'session' ? 'chat' : 'global')) {
         const opening = warmOpening && !nativeStreamReady && !streamDisconnected;
         warmOpening = false;
@@ -2016,14 +2032,19 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     // A current native ticket admits replay before ready; the barrier above
     // flushes these writes before scheduling authoritative GET compensation.
     if (target.kind === 'session' && goalCore.event(event.directory || event.key !== 'chat' ? event : { ...event, directory: target.directory })) return;
+    const titleUpdate = target.kind === 'session' ? sessionTitleUpdate(event) : undefined;
     const relevant = target.kind === 'assistant'
       ? text(event.body.assistantID) === target.id || event.type === 'yuri:assistants-changed'
-      : eventSessionID(event) === target.id;
+      : (titleUpdate?.id || eventSessionID(event)) === target.id;
     if (!relevant) return;
     if (event.id) {
       if (seenEvents.has(event.id)) return;
       seenEvents.add(event.id);
       if (seenEvents.size > 4096) seenEvents.delete(seenEvents.values().next().value!);
+    }
+    if (titleUpdate) {
+      adoptTitle(titleUpdate.title, titleUpdate.timestamp, true);
+      return;
     }
     if (event.type === 'session.inbox.delivered' || event.type === 'session.inbox.cancelled') {
       const inboxID = text(event.body.inboxID);
@@ -2268,5 +2289,5 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (laneCurrent(initialOperationLane) && pendingSend()) await recoverPendingSend();
   }).catch(fail);
   cleanup(() => { historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
-  return { captureOperation, initialHistoryPending, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
+  return { title, captureOperation, initialHistoryPending, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
 }
