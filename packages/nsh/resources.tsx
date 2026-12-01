@@ -543,7 +543,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const renderRaster = () => {
     const value = content();
     const width = sheetClose ? Math.max(1, windowSize().width - safeArea().left - safeArea().right - 32) : undefined;
-    return <NativeContentImage src={value?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active}
+    return <NativeContentImage testID="resource-raster-thumbnail" src={value?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active}
       width={value?.width} height={value?.height} frameWidth={width} frameHeight={width && value?.width && value.height ? width * value.height / value.width : undefined}
       renderImage={rasterRenderer()} retirementOwner={owner => { imageViewer = owner; }} />;
   };

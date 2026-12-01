@@ -93,3 +93,31 @@ it('renders remote body and task media with a live synthetic Hub scope and zero 
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
+
+it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens a Markdown source link at its line and a Bot photo link in the native preview', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', '--target', 'ios', '--device', process.env.NSH_MESSAGE_MEDIA_DEVICE!], {
+    cwd: directory, encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.press("id:media-dark");',
+      'await app.press("id:media-links");',
+      'const surface = app.layout("id:media-link-surface");',
+      'const tapLink = async text => {',
+      '  const link = app.layout("text:" + text + " >> nth=0");',
+      '  await app.press("id:media-link-surface", { position: { x: link.x - surface.x + 18, y: link.y - surface.y + link.height / 2 } });',
+      '};',
+      'await tapLink("Open source");',
+      'await app.waitFor("id:resource-line-2");',
+      'expect(app.texts()).toContain("Focused source line");',
+      'await app.press("id:session-resource-close");',
+      'await app.waitFor("id:session-resource-close", { state: "gone" });',
+      'await tapLink("Open photo");',
+      'await app.waitFor("text:my image.png");',
+      'await app.waitFor("id:resource-raster-thumbnail");',
+      'await app.press("id:resource-raster-thumbnail");',
+      'await app.waitFor("id:image-preview-close");',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 70_000);

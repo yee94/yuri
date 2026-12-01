@@ -1,6 +1,7 @@
 import { cleanup, colorScheme, computed, effect, Text, View, type ViewRef } from 'nsh';
 import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
+import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
 import type { MessageReferenceDecoration, MessageReferenceDetectContext } from '../ui/src/lib/messages/references/types';
 import { Icon } from './Icon';
@@ -42,6 +43,11 @@ export function NativeMessageText(props: TextViewProps & { referenceContext?: Me
   let selectionView: TextViewRef | undefined;
   cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
   const options = () => ({ math: true, ...props.options });
+  const styles = computed(() => {
+    const scheme = colorScheme();
+    const { markdown, primary } = (nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark')).colors;
+    return { link: { color: markdown?.link || primary.base }, ...props.styles };
+  });
   const extensions = computed(() => props.extensions ? [...props.extensions, mermaidExtension] : mermaidExtensions);
   const document = computed(() => {
     const source = props.markdown ?? '';
@@ -58,7 +64,7 @@ export function NativeMessageText(props: TextViewProps & { referenceContext?: Me
   return <TextView {...props} options={options()} class={props.class} style={props.style}
     ref={props.onQuoteSelection ? view => { selectionView = view; } : props.ref}
     onSelectionChange={props.onQuoteSelection ? event => { if (selectionView) props.onQuoteSelection?.(selectionView, event.text); } : props.onSelectionChange}
-    styles={props.styles} classes={marked() ? { ...props.classes, highlight: `${props.classes?.highlight ?? ''} bg-voice-active-fill/35` } : props.classes}
+    styles={styles()} classes={marked() ? { ...props.classes, highlight: `${props.classes?.highlight ?? ''} bg-voice-active-fill/35` } : props.classes}
     renderImage={props.renderImage} selectable={props.selectable} links={props.links} extensions={extensions()}
     markdown={marked() || document() ? undefined : props.markdown} document={marked() ?? document() ?? props.document}
     renderCustom={node => {

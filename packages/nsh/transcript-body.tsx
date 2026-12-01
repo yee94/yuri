@@ -310,7 +310,7 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
         media={role() === 'assistant' && /^!\[(?:\\.|[^\]\\\n])*\]\(\s*(?:<[^>\n]+>|[^\s()]+)(?:\s+"[^"\n]*")?\s*\)$/.test(text(props.part.source.text).trim())}
         plainText={role() === 'user' ? text(props.part.source.text) : undefined} textID={`body-part-${props.part.key}`}
         hidden={flightHidden()} onFlightLayout={view => props.body.sendFlight?.destination(props.part.messageID, view)}>
-        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links="open" options={{ streaming: true }} renderImage={renderImage} current={props.body.current} style={{ ...assistantContactTextStyle(false, seed()), width: '100%', flexShrink: 0 }} styles={contactStyles()} codeBlockActions={[{ id: 'copy' }]} />
+        <NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current} style={{ ...assistantContactTextStyle(false, seed()), width: '100%', flexShrink: 0 }} styles={contactStyles()} codeBlockActions={[{ id: 'copy' }]} />
       </AssistantTextBubble></If>
     </If>
     <If when={props.part.source.type === 'tool'}><Tool part={props.part} body={props.body} /></If>
