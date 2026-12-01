@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   buildQueueComposerRestoration,
   buildSentMessageComposerRestoration,
+  collapseSentImageCitations,
   commitComposerRestoration,
   pathFromFileURLString,
   relativePathUnderDirectory,
@@ -168,6 +169,26 @@ describe('buildSentMessageComposerRestoration', () => {
     expect(full.snapshot.attachments).toHaveLength(1)
     expect(full.snapshot.attachments[0]?.locator.kind).toBe('blob')
     expect(full.values.get(full.snapshot.attachments[0]!.attachmentRefID)).toBeInstanceOf(Blob)
+  })
+
+  test('relinks expanded host-path image citations to the restored attachment filename', async () => {
+    const path = '/data/yuri/prompt-attachments/aa/one.png'
+    const payload = await buildSentMessageComposerRestoration([
+      { type: 'text', text: `what is [${path}] here` },
+      { type: 'file', url: `file://${path}`, mime: 'image/png', filename: 'image-1.png' },
+    ], { createID: () => 'att-1' })
+    expect(payload.snapshot.text).toBe('what is [image-1.png] here')
+    expect(payload.snapshot.attachments.map((attachment) => attachment.filename)).toEqual(['image-1.png'])
+  })
+})
+
+describe('collapseSentImageCitations', () => {
+  test('maps each image path to its own file part and leaves other brackets alone', () => {
+    expect(collapseSentImageCitations('[/p/a.png] [/p/b.png] [/p/other.png] [note]', [
+      { type: 'file', url: 'file:///p/a.png', mime: 'image/png', filename: 'image-1.png' },
+      { type: 'file', url: 'file:///p/b.png', mime: 'image/png', filename: 'image-2.png' },
+      { type: 'file', url: 'file:///p/c.txt', mime: 'text/plain', filename: 'c.txt' },
+    ])).toBe('[image-1.png] [image-2.png] [/p/other.png] [note]')
   })
 })
 

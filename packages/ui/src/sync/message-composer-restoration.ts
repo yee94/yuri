@@ -6,6 +6,7 @@ export type { ComposerRestorationPayload } from './message-composer-restoration-
 export {
   buildQueueComposerRestoration,
   buildSentMessageComposerRestoration,
+  collapseSentImageCitations,
   pathFromFileURLString,
   relativePathUnderDirectory,
 } from './message-composer-restoration-sources'

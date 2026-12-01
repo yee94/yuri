@@ -255,6 +255,7 @@ import {
     stripComposerTriggerIconSlot,
     stripComposerTriggerIconSlotsForPlainText,
 } from '@/composer/inline-visual';
+import { getCopiedAttachmentsForPaste, resolveCopiedAttachmentFile, stashCopiedAttachments } from '@/composer/attachment-clipboard';
 import { buildAssistantQueueDeliveryParts, buildAssistantQueueSyntheticSidecar, buildSyntheticDeliveryParts, compileChatComposerDelivery, legacyTextToAuthoredPlan } from './chatComposerDelivery';
 import { useComposerTextareaAutosize } from './useComposerTextareaAutosize';
 import { MobileComposerHeightHandle } from './MobileComposerHeightHandle';
@@ -5500,6 +5501,36 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         const pastedText = imageFiles.length > 0 && pastedFilePaths.includes(
             normalizeFileDropPath(clipboardText.trim().replace(/^(['"])(.*)\1$/, '$2')),
         ) ? '' : clipboardText;
+
+        // Text copied from a composer with attachment chips: bring the files along.
+        const copiedAttachments = imageFiles.length === 0 && inputMode === 'normal' && (currentSessionId || newSessionDraftOpen)
+            ? getCopiedAttachmentsForPaste(clipboardText)
+            : [];
+        if (copiedAttachments.length > 0) {
+            e.preventDefault();
+            const attachedNames = new Set(attachedFiles.map((file) => file.filename.trim().toLowerCase()));
+            const missingAttachments = copiedAttachments.filter((file) => !attachedNames.has(file.filename.trim().toLowerCase()));
+            const textBeforeReplacement = getDocument().text;
+            const textarea = textareaRef.current;
+            const selectionStart = textarea?.selectionStart ?? message.length;
+            const selectionEnd = textarea?.selectionEnd ?? message.length;
+            insertTextAtSelection(clipboardText, getFileMentionInputSourceForInsertedText(clipboardText));
+            detachAttachmentsMissingCitations(textBeforeReplacement, `${message.slice(0, selectionStart)}${clipboardText}${message.slice(selectionEnd)}`);
+            for (const attachment of missingAttachments) {
+                pendingPastedAttachmentFilenamesRef.current.add(attachment.filename);
+                try {
+                    const file = await resolveCopiedAttachmentFile(attachment, attachment.filename);
+                    if (file) await surfaceResources.addAttachment(file);
+                } catch (error) {
+                    console.error('Copied attachment attach failed', error);
+                    toast.error(error instanceof Error ? error.message : t('chat.chatInput.toast.clipboardAttachFailed'));
+                } finally {
+                    pendingPastedAttachmentFilenamesRef.current.delete(attachment.filename);
+                }
+            }
+            return;
+        }
+
         if (imageFiles.length === 0) {
             if (inputMode === 'normal' && canCompactPastedText(getDocument(), pastedText)) {
                 e.preventDefault();
@@ -5641,6 +5672,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         const rangeEnd = atomicSelection?.end ?? selectionEnd;
         const selected = message.slice(rangeStart, rangeEnd);
         const plain = stripComposerTriggerIconSlotsForPlainText(selected);
+        stashCopiedAttachments(plain, attachedFiles);
         if (plain === selected && !atomicSelection) return;
 
         event.preventDefault();
