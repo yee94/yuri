@@ -27,7 +27,8 @@ import { createProjectsSessionDrag, type ProjectsSessionGeometry, type ProjectsS
 import { configuredProjectIcon, projectArchiveRailColors, projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry as geometry, projectHomeSurface } from './projects-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
-import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, OuterHeaderAddMenu, OUTER_HEADER_MENU_HEIGHT, outerHeaderOverlap } from './outer-header';
+import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, OuterHeaderAddMenu, outerHeaderOverlap } from './outer-header';
+import { outerHeaderContentTop } from './outer-header-core';
 import { nativeProjectHomeSummaries } from './projects-summary';
 import { NativeWorktreeFields } from './projects-worktree-fields';
 import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
@@ -1904,10 +1905,8 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       ] as const).map(option => ({ ...option, symbol: addMenuSymbols[option.icon] }));
     },
   };
-  const headerCollapse = createOuterHeaderCollapse(48);
-  const headerHeight = () => OUTER_HEADER_MENU_HEIGHT + (props.topInset ?? 0);
+  const headerCollapse = createOuterHeaderCollapse();
   const homeWidth = () => homeView() === 'projects' ? 452 : undefined;
-  const headerGap = () => homeView() === 'projects' ? homeGeometry().pageGap : 12;
   const dark = () => colorScheme() === 'dark';
   const android = platform.os === 'android';
   const cardMaterial = computed(() => android ? { ...androidFloatingSurface(), borderRadius: geometry.radius } : projectHomeSurface(token('card'), dark()));
@@ -1915,14 +1914,14 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     ...(android ? androidFloatingSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon,
   }));
   return <View class="flex-1 bg-background">
-    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset} maxWidth={homeWidth()} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale} loading={!hasProjectSnapshot() && controller.loading()}>
+    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset} loading={!hasProjectSnapshot() && controller.loading()}>
         {props.leadingActions?.()}
         <OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
           <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
         </OuterHeaderAction>
         <OuterHeaderAddMenu menu={addMenu} />
     </OuterHeader>
-    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(headerHeight())} contentStyle={{ paddingTop: headerHeight() + 2 * headerGap(), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void Promise.all([controller.refresh(), remote.refresh()]).finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
+    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void Promise.all([controller.refresh(), remote.refresh()]).finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
       <View style={{ maxWidth: homeWidth(), width: '100%', alignSelf: 'center' }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>

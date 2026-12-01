@@ -1,6 +1,6 @@
 import { cleanup, colorScheme, computed, effect, keymap, lifecycle, nativeComponent, platform, Scroll, signal, Text, token, untracked, View, type InputRef, type NativeComponentRef, type ScrollRef, type ViewRef } from 'nsh';
 import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
-import { OUTER_HEADER_EXPANDED } from './outer-header-core';
+import { outerHeaderContentTop } from './outer-header-core';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
@@ -128,7 +128,6 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
   let scroll: ScrollRef | undefined;
   const headerCollapse = createOuterHeaderCollapse();
   const showTitle = () => props.showTitle !== false;
-  const headerHeight = () => showTitle() ? OUTER_HEADER_EXPANDED + (props.topInset ?? 0) : 0;
   effect(() => {
     if (active()) return;
     untracked(() => { if (focused()) blurSearch(); focused.set(false); composing.set(false); });
@@ -179,13 +178,13 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
   });
 
   return <View class="flex-1 bg-background">
-    <If when={showTitle()}><OuterHeader title={t('mobile.settings.placeholder.title')} collapse={headerCollapse} topInset={props.topInset} paddingHorizontal={22} titleSize={32} /></If>
+    <If when={showTitle()}><OuterHeader title={t('mobile.settings.placeholder.title')} collapse={headerCollapse} topInset={props.topInset} /></If>
     <Scroll testID="settings-home-scroll" ref={node => { scroll = node; }} scrollsToTop={props.active !== false} class="flex-1"
-      style={showTitle() ? outerHeaderOverlap(headerHeight()) : undefined} onScroll={headerCollapse.onScroll}
+      style={showTitle() ? outerHeaderOverlap(props.topInset) : undefined} onScroll={headerCollapse.onScroll} scrollEventThrottle={16}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="none"
       contentStyle={{
         ...nativeDensity().pages.settingsHome,
-        paddingTop: nativeDensity().pages.settingsHome.paddingTop + headerHeight(),
+        paddingTop: showTitle() ? outerHeaderContentTop(props.topInset) : nativeDensity().pages.settingsHome.paddingTop,
         paddingBottom: (props.bottomInset ?? 0) + 40,
       }}>
       <View testID="settings-search-field" style={{ height: 44 }}>

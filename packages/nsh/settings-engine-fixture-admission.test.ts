@@ -185,7 +185,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
     './settings-controls': { SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', settingsPageContent: () => nativeLayoutDensity().settings.page },
     './outer-header': { OuterHeader: 'OuterHeader', OuterHeaderAction: 'OuterHeaderAction', OuterHeaderAddMenu: 'OuterHeaderAddMenu', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
-    './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
+    './outer-header-core': { outerHeaderHeight: () => 62, outerHeaderContentTop: () => 86 },
     './assistants-workspace': { AssistantWallpaper: 'AssistantWallpaper' },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Input: 'Input' }, './Icon': { Icon: 'Icon' },
     './navigation-page': { NavPage: 'NavPage' },

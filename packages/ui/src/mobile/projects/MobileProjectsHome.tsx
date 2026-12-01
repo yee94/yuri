@@ -6,12 +6,7 @@ import { GlobalSearchButton } from '@/components/layout/GlobalSearchButton';
 import { MobileGuiApps } from '@/components/gui-plugins/MobileGuiApps';
 import { SETTLED_SHELF_PAGE_SIZE, type SidebarView } from '@/components/session/sidebar/taskView';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import {
   createMobileLongPressController,
   type MobileLongPressController,
@@ -30,6 +25,7 @@ import {
 } from '@/sync/sync-context';
 
 import { MobileTabPageHeader } from '../MobileTabPageHeader';
+import { MobileTabAddMenu } from '../MobileTabAddMenu';
 import { MobileFloatingSurface, MobileLabeledSurfaceGroup } from '../MobileSurface';
 import {
   MobileProjectCard,
@@ -577,16 +573,14 @@ export function MobileProjectsHome({
   const { t } = useI18n();
   const visibleRemoteProjects = renderRemoteProject ? remoteProjects ?? [] : [];
   const [pinnedExpanded, setPinnedExpanded] = React.useState(true);
-  const [menuOpen, setMenuOpen] = React.useState(false);
 
   const handleAddProject = useEvent(onAddProject);
   const handleNewSession = useEvent(onNewSession);
   const handleScanQr = useEvent(() => onScanQr?.());
   const handleSwitchInstance = useEvent(() => onSwitchInstance?.());
-  const handleMenuOpenChange = useEvent((open: boolean) => setMenuOpen(open));
 
   return (
-    <main className={cn('relative isolate mx-auto flex w-full flex-col', task?.view === 'tasks' ? 'gap-3' : 'max-w-[26rem] gap-5', className)}>
+    <main className={cn('relative isolate mx-auto flex w-full flex-col [--yuri-tab-header-flow-gap:0px]', className)}>
       <MobileTabPageHeader
         title={task
           ? <MobileHomeViewMenu value={task.view} onChange={task.onViewChange} />
@@ -595,25 +589,7 @@ export function MobileProjectsHome({
           <>
             <MobileGuiApps />
             <GlobalSearchButton mobile />
-            <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="mobileGlass"
-                  size="mobileIcon"
-                  className="yuri-mobile-inverse-action"
-                  aria-label={t('mobile.projects.menu.label')}
-                >
-                  <Icon
-                    name="add"
-                    className={cn(
-                      'size-5 transition-transform duration-150 motion-reduce:transition-none',
-                      menuOpen ? 'rotate-45' : 'rotate-0',
-                    )}
-                  />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" side="bottom" className="min-w-44">
+            <MobileTabAddMenu label={t('mobile.projects.menu.label')}>
                 <DropdownMenuItem className="min-h-11" onSelect={handleNewSession}>
                   <Icon name="chat-new" className="size-4" />
                   {t('mobile.projects.menu.newChat')}
@@ -652,12 +628,12 @@ export function MobileProjectsHome({
                     {t('remoteDesktop.title')}
                   </DropdownMenuItem>
                 ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            </MobileTabAddMenu>
           </>
         )}
       />
 
+      <div className={cn('mx-auto flex w-full flex-col', task?.view === 'tasks' ? 'gap-3' : 'max-w-[26rem] gap-5')}>
       {task?.view === 'tasks' && task.model ? (
         <MobileTaskView task={task} model={task.model} onPinSession={onPinSession} onArchiveSession={onArchiveSession} onNewSession={handleNewSession} />
       ) : null}
@@ -755,6 +731,7 @@ export function MobileProjectsHome({
       <button type="button" className="sr-only" onClick={handleAddProject}>
         {t('sessions.sidebar.header.actions.addProject')}
       </button>
+      </div>
     </main>
   );
 }

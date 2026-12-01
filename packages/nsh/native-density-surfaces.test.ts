@@ -6,11 +6,11 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { nativeLayoutDensity, nativeSheetSpacing } from './native-density';
 import { createSheetPresentation, systemSheetContentStyle } from './sheet-presentation';
-import { OUTER_HEADER_EXPANDED } from './outer-header-core';
+import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
 import { worktreeFormLayout } from './projects-presentation';
 import { nativeTypographyStyle } from './appearance-core';
 
-const outerHeaderOverlap = (height: number) => ({ marginTop: -height });
+const outerHeaderOverlap = (topInset?: number) => ({ marginTop: -outerHeaderHeight(topInset) });
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -80,11 +80,9 @@ describe('real Settings outer Scroll density props', () => {
     const source = opening('settings.tsx', 'Scroll', 'testID="settings-home-scroll"');
     for (const titleVisible of [true, false]) {
       const showTitle = () => titleVisible;
-      const headerHeight = binding('settings.tsx', 'headerHeight', { showTitle, OUTER_HEADER_EXPANDED, props });
-      const node = render(source, { nativeDensity: () => density, props, showTitle, headerHeight, outerHeaderOverlap, headerCollapse: { onScroll: vi.fn() } });
-      const overlap = titleVisible ? topInset + OUTER_HEADER_EXPANDED : 0;
-      expect(node.props.style).toEqual(titleVisible ? { marginTop: -overlap } : undefined);
-      expect(node.props.contentStyle).toMatchObject({ paddingTop: density.pages.settingsHome.paddingTop + overlap, paddingBottom: 69 });
+      const node = render(source, { nativeDensity: () => density, props, showTitle, outerHeaderContentTop, outerHeaderOverlap, headerCollapse: { onScroll: vi.fn() } });
+      expect(node.props.style).toEqual(titleVisible ? { marginTop: -outerHeaderHeight(topInset) } : undefined);
+      expect(node.props.contentStyle).toMatchObject({ paddingTop: titleVisible ? outerHeaderContentTop(topInset) : density.pages.settingsHome.paddingTop, paddingBottom: 69 });
     }
   });
 

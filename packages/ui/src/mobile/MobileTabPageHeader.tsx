@@ -1,8 +1,9 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 
 import { useEvent } from '@reactuses/core';
 
 import { cn } from '@/lib/utils';
+import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from './mobileTabHeaderGeometry';
 
 export type MobileTabPageHeaderProps = {
   title: ReactNode;
@@ -11,8 +12,19 @@ export type MobileTabPageHeaderProps = {
   className?: string;
 };
 
-/** Scroll distance (px) that maps to full visual collapse. Layout height never changes. */
-const MOBILE_TITLE_COLLAPSE_DISTANCE = 48;
+const geometry = {
+  '--yuri-tab-header-top': `${mobileTabHeader.topPadding}px`,
+  '--yuri-tab-header-expand': `${mobileTabHeader.expandedShift}px`,
+  '--yuri-tab-header-inline': `${mobileTabHeader.inlinePadding}px`,
+  '--yuri-tab-header-action-size': `${mobileTabHeader.actionSize}px`,
+  '--yuri-tab-header-title-size': `${mobileTabHeader.titleSize}px`,
+  '--yuri-tab-header-title-line': mobileTabHeader.titleLineHeight,
+  '--yuri-tab-header-title-tracking': `${mobileTabHeader.titleTracking}em`,
+  '--yuri-tab-header-title-gap': `${mobileTabHeader.titleGap}px`,
+  '--yuri-tab-header-action-gap': `${mobileTabHeader.actionGap}px`,
+  '--yuri-tab-header-fade-height': `${mobileTabHeader.fadeHeight}px`,
+} as CSSProperties;
+const spacer = { height: mobileTabHeader.expandedShift + mobileTabHeader.contentGap };
 
 /** Safe-area-aware collapsing title + trailing actions for mobile root tabs. */
 export function MobileTabPageHeader({
@@ -33,21 +45,21 @@ export function MobileTabPageHeader({
     const scrollParent = scrollParentRef.current;
     if (!header || !scrollParent) return;
 
-    const progress = Math.min(1, Math.max(0, scrollParent.scrollTop / MOBILE_TITLE_COLLAPSE_DISTANCE));
-    const renderedProgress = reducedMotionRef.current?.matches
-      ? Number(progress >= 0.5)
-      : progress;
+    const motion = mobileTabHeaderMotion(mobileTabHeaderProgress(scrollParent.scrollTop), reducedMotionRef.current?.matches === true);
 
     // Skip no-op writes so we do not dirty style when idle at the ends.
     if (
       lastProgressRef.current !== null &&
-      Math.abs(lastProgressRef.current - renderedProgress) < 0.001
+      lastProgressRef.current === motion.progress
     ) {
       return;
     }
-    lastProgressRef.current = renderedProgress;
+    lastProgressRef.current = motion.progress;
     // Compositor-friendly only: CSS must not change layout box from this var.
-    header.style.setProperty('--yuri-mobile-title-collapse', renderedProgress.toFixed(4));
+    header.style.setProperty('--yuri-mobile-title-collapse', String(motion.progress));
+    header.style.setProperty('--yuri-tab-header-translate-y', `${motion.translateY}px`);
+    header.style.setProperty('--yuri-tab-header-title-scale', String(motion.titleScale));
+    header.style.setProperty('--yuri-tab-header-actions-scale', String(motion.actionsScale));
   });
 
   const scheduleCollapseProgress = useEvent(() => {
@@ -90,6 +102,7 @@ export function MobileTabPageHeader({
       <header
         ref={headerRef}
         className={cn('yuri-mobile-collapsing-header flex shrink-0 items-start gap-4', className)}
+        style={geometry}
       >
         <div className="yuri-mobile-collapsing-header-inner">
           <div className="yuri-mobile-collapsing-header-title-block min-w-0 flex-1">
@@ -102,7 +115,7 @@ export function MobileTabPageHeader({
               {title}
             </h1>
           </div>
-          <div className="yuri-mobile-collapsing-header-trailing flex min-h-10 shrink-0 items-center gap-3.5">
+          <div className="yuri-mobile-collapsing-header-trailing flex shrink-0 items-center">
             {trailing}
           </div>
         </div>
@@ -111,7 +124,7 @@ export function MobileTabPageHeader({
         Static in-flow clearance for the expanded visual offset. Scrolls away
         natively so collapse never rewrites sticky layout height (bounce source).
       */}
-      <div className="yuri-mobile-collapsing-header-spacer" aria-hidden="true" />
+      <div className="yuri-mobile-collapsing-header-spacer" style={spacer} aria-hidden="true" />
     </>
   );
 }

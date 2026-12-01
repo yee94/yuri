@@ -1,25 +1,26 @@
 import { describe, expect, test } from 'vitest';
-import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, OUTER_HEADER_RANGE, outerHeaderFadeOpacity, outerHeaderMetrics, outerHeaderProgress } from './outer-header-core';
+import { mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
+import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
 
 describe('outer header collapse', () => {
   test('progress is clamped, including rubber-band overscroll and bad input', () => {
-    expect(outerHeaderProgress(-80)).toBe(0);
-    expect(outerHeaderProgress(0)).toBe(0);
-    expect(outerHeaderProgress(OUTER_HEADER_RANGE / 2)).toBe(0.5);
-    expect(outerHeaderProgress(OUTER_HEADER_RANGE)).toBe(1);
-    expect(outerHeaderProgress(5000)).toBe(1);
-    expect(outerHeaderProgress(Number.NaN)).toBe(0);
+    expect(mobileTabHeaderProgress(-80)).toBe(0);
+    expect(mobileTabHeaderProgress(0)).toBe(0);
+    expect(mobileTabHeaderProgress(24)).toBe(0.5);
+    expect(mobileTabHeaderProgress(48)).toBe(1);
+    expect(mobileTabHeaderProgress(5000)).toBe(1);
+    expect(mobileTabHeaderProgress(Number.NaN)).toBe(0);
   });
 
-  test('metrics shrink monotonically from expanded to compact', () => {
-    const expanded = outerHeaderMetrics(0), middle = outerHeaderMetrics(.5), compact = outerHeaderMetrics(1);
-    expect(expanded.titleScale).toBe(1);
-    expect(expanded.actionsScale).toBe(1);
-    expect(middle.height).toBeLessThan(expanded.height);
-    expect(compact.height).toBeLessThan(middle.height);
-    expect(compact.titleScale).toBeLessThan(middle.titleScale);
-    expect(compact.actionsScale).toBeLessThan(middle.actionsScale);
-    expect(compact.titleScale).toBeGreaterThan(.5);
+  test('only transforms and fade change from expanded to compact', () => {
+    const expanded = mobileTabHeaderMotion(0, false), compact = mobileTabHeaderMotion(1, false);
+    expect(expanded).toEqual({ progress: 0, translateY: 10, titleScale: 1, actionsScale: 1 });
+    expect(mobileTabHeaderMotion(.5, false)).toEqual({ progress: .5, translateY: 5, titleScale: .8125, actionsScale: .9 });
+    expect(compact).toEqual({ progress: 1, translateY: 0, titleScale: .625, actionsScale: .8 });
+    expect(mobileTabHeaderMotion(.49, true)).toEqual(expanded);
+    expect(mobileTabHeaderMotion(.5, true)).toEqual(compact);
+    expect(outerHeaderHeight(62)).toBe(124);
+    expect(outerHeaderContentTop(62)).toBe(148);
   });
 
   test('fade is the Web translucent 85% hold then a full transparent ramp, never opaque', () => {
@@ -37,10 +38,4 @@ describe('outer header collapse', () => {
     expect(headerFadeGradient('#101010ff', 84)).toBe('linear-gradient(to bottom, #101010d9 0%, #101010d9 35.00%, #10101000 100%)');
   });
 
-  test('fade follows the title collapse and is absent at rest', () => {
-    expect(outerHeaderFadeOpacity(0)).toBe(0);
-    expect(outerHeaderFadeOpacity(.5)).toBe(.5);
-    expect(outerHeaderFadeOpacity(3)).toBe(1);
-    expect(outerHeaderFadeOpacity(Number.NaN)).toBe(0);
-  });
 });

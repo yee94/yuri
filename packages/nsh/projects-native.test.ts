@@ -59,7 +59,7 @@ mount(() => <View class="flex-1" style={{ paddingLeft: ${left}, paddingRight: ${
       expect(scroll.width).toBe(width - left - right);
       expect(card.x).toBeCloseTo(inset, 1);
       expect(card.width).toBeCloseTo(shell - 36, 1);
-      expect(add.x + add.width).toBeCloseTo(card.x + card.width - 4 * Math.sqrt(padding / 100), 0);
+      expect(add.x + add.width).toBeCloseTo(width - right - 22, 0);
       const menu = bounds('projects-menu-p'), toggle = bounds('projects-toggle-p');
       expect(menu.x + menu.width).toBeCloseTo(card.x + card.width - 4 * Math.sqrt(padding / 100), 0);
       expect(toggle.x).toBeCloseTo(card.x, 1);

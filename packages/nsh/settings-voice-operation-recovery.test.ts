@@ -139,7 +139,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './settings-sessions': { SettingsSessions: 'SettingsSessions' }, './settings-voice-catalog': { SettingsVoiceCatalog: 'SettingsVoiceCatalog' },
     './settings-preferences': { SettingsPreferences: 'SettingsPreferences' }, './settings-about': { SettingsAbout: 'SettingsAbout' },
     './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
-    './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
+    './outer-header-core': { outerHeaderHeight: () => 62, outerHeaderContentTop: () => 86 },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {

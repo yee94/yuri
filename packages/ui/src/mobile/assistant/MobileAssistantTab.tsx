@@ -17,6 +17,7 @@ import { getAssistantPresentation } from '@/components/assistants/assistantPrese
 import { ASSISTANT_MESSAGE_PREVIEW_CLASS, getAssistantMessagePreview } from '@/components/assistants/assistantMessagePreview';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { MobileSwipeActionRail } from '@/components/ui/MobileSwipeActionRail';
 import { useMobileSwipeActions } from '@/components/ui/useMobileSwipeActions';
 import { useI18n } from '@/lib/i18n';
@@ -30,6 +31,7 @@ import { openAssistantSettings, useAssistantUIStore } from '@/stores/useAssistan
 import { useMobileAppActions } from '@/apps/mobileAppContext';
 
 import { MobileFloatingSurface, MobileLabeledSurfaceGroup, MobileTabPageScaffold } from '../MobileSurface';
+import { MobileTabAddMenu } from '../MobileTabAddMenu';
 
 export type MobileAssistantTabProps = {
   onEnable: () => void;
@@ -249,19 +251,15 @@ export function MobileAssistantTab({ onEnable, onOpenAssistant, className }: Mob
         surface={false}
         scrollsWithPage
         trailing={(
-          <div className="flex items-center gap-2">
+          <>
             <AssistantMarkAllReadButton snapshot={snapshot.data} compact mobile />
-            <Button
-              type="button"
-              variant="mobileGlass"
-              size="mobileIcon"
-              className="yuri-mobile-inverse-action"
-              aria-label={t('assistants.settings.create')}
-              onClick={handleCreate}
-            >
-              <Icon name="add" className="size-5" />
-            </Button>
-          </div>
+            <MobileTabAddMenu label={t('assistants.settings.create')}>
+              <DropdownMenuItem className="min-h-11" onSelect={handleCreate}>
+                <Icon name="add" className="size-4" />
+                {t('assistants.settings.create')}
+              </DropdownMenuItem>
+            </MobileTabAddMenu>
+          </>
         )}
       >
         <div

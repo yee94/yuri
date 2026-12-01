@@ -199,8 +199,11 @@ export function ProjectsTaskCard(props: {
           props.onReveal?.(null); props.onSelect();
         }}>
         <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
-          <View class="absolute inset-0 rounded-full bg-muted" style={{ opacity: .45, pointerEvents: 'none' }} />
-          <View class="absolute inset-0 rounded-full border border-foreground" style={{ opacity: .07, pointerEvents: 'none' }} />
+          <View class="absolute inset-0 rounded-full border" style={{
+            backgroundColor: `color-mix(in srgb, ${token('muted')} 45%, transparent)`,
+            borderColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`,
+            pointerEvents: 'none',
+          }} />
           <NativeProjectIcon project={props.projectMark} size={22} active={props.current}
             fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={22} color={taskProjectIconColor(props.projectColor)} />} />
         </View>
@@ -234,7 +237,7 @@ export function ProjectsTaskCard(props: {
         style={{ top: 4, width: actionSize, height: actionSize }} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}>
         <Icon name="more-2" size={14} color={muted()} />
       </Button></If>
-      <View class="absolute bottom-0 right-0 bg-foreground" style={{ left: bodyInset, height: 1, opacity: .07, pointerEvents: 'none' }} />
+      <View class="absolute bottom-0 right-0" style={{ left: bodyInset, height: 1, backgroundColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} />
     </View>
   </View>;
 }

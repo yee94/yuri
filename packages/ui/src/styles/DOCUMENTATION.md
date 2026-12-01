@@ -2,6 +2,10 @@
 
 Owning module for global CSS under `packages/ui/src/styles/`, including touch-mode adaptations in `mobile.css`.
 
+## Mobile root tabs
+
+`mobile/mobileTabHeaderGeometry.ts` supplies the top and side insets, title and action sizes, content clearance, and scroll motion to `MobileTabPageHeader` and NSH `OuterHeader`. Mobile Web renders a sticky row and a static spacer. NSH renders an overlay with the same initial content clearance. Scroll updates only title and action transforms and fade opacity. The active scroll container continues to own its offset, including when returning to a retained tab. Page-specific widths and spacing belong to the body below the shared header. The Projects and Bots actions use the same `MobileTabAddMenu` trigger and popup on mobile Web.
+
 ## Hidden spinner lifetime
 
 The parked mobile root-tab underlay pauses descendant `animate-spin` animations

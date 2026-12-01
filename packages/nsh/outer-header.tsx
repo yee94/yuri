@@ -1,4 +1,4 @@
-import { colorScheme, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
+import { colorScheme, computed, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, MenuButton, Popover, type ButtonProps } from 'nsh/base';
 import { Icon } from './Icon';
 import { androidFloatingSurface } from './glass-surface';
@@ -6,18 +6,18 @@ import { t } from './i18n';
 import { projectHomeControl } from './projects-presentation';
 import type { IconName } from '../ui/src/components/icon/icons';
 
-import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, OUTER_HEADER_EXPANDED, outerHeaderFadeOpacity, outerHeaderMetrics, outerHeaderProgress } from './outer-header-core';
+import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
+import { headerFadeGradient, headerFadeMask, outerHeaderHeight } from './outer-header-core';
 
 /** One writer per page; feed `onScroll` from the page's scroll container. */
-export function createOuterHeaderCollapse(collapseRange?: number) {
+export function createOuterHeaderCollapse() {
   const progress = signal(0);
   return {
     progress,
+    reset() { progress.set(0); },
     onScroll(event: ScrollEvent) {
-      const next = outerHeaderProgress(event.offset.y, collapseRange);
-      // Skip sub-pixel churn, but always land exactly on the ends.
-      if (next === progress() || (next !== 0 && next !== 1 && Math.abs(next - progress()) < 0.01)) return;
-      progress.set(next);
+      const next = mobileTabHeaderProgress(event.offset.y);
+      if (next !== progress()) progress.set(next);
     },
   };
 }
@@ -37,7 +37,8 @@ type HeaderMenu = {
   options: readonly { testID: string; label: string; accessibilityLabel?: string; icon: IconName; symbol: string; selected?: boolean; disabled?: boolean; onSelect: () => void }[];
 };
 
-const headerActionClass = 'w-10 h-10 rounded-full items-center justify-center';
+const headerActionClass = 'rounded-full items-center justify-center';
+const headerActionFrame = { width: mobileTabHeader.actionSize, height: mobileTabHeader.actionSize };
 
 function headerActionStyle(inverse = false): ViewStyle {
   const tint = inverse ? token('foreground') : undefined;
@@ -50,12 +51,12 @@ function headerActionStyle(inverse = false): ViewStyle {
 
 export function OuterHeaderAction(props: Pick<ButtonProps, 'testID' | 'accessibilityLabel' | 'disabled' | 'onPress' | 'children'>) {
   return <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress}
-    class={`${headerActionClass} disabled:opacity-40`} style={headerActionStyle()}>{props.children}</Button>;
+    class={`${headerActionClass} disabled:opacity-40`} style={{ ...headerActionFrame, ...headerActionStyle() }}>{props.children}</Button>;
 }
 
 export function OuterHeaderAddMenu(props: { menu: HeaderMenu }) {
   return <OuterHeaderMenu menu={props.menu} align="end" triggerClass={`${headerActionClass} focus-visible:ring-2 focus-visible:ring-ring`}
-    triggerStyle={{ ...headerActionStyle(true), opacity: props.menu.active ? 1 : .4 }}
+    triggerStyle={{ ...headerActionFrame, ...headerActionStyle(true), opacity: props.menu.active ? 1 : .4 }}
     renderTrigger={(open, duration) => <View style={{ transform: [{ rotate: open ? '45deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="add" size={20} color={token('background')} /></View>} />;
 }
 
@@ -133,50 +134,49 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
   </Popover>;
 }
 
-function OuterHeaderTitleMenu(props: { title: string; size: number; progress: number; menu: HeaderMenu }) {
+const headerTitleStyle = {
+  numberOfLines: 1,
+  fontSize: mobileTabHeader.titleSize,
+  lineHeight: mobileTabHeader.titleSize * mobileTabHeader.titleLineHeight,
+  letterSpacing: mobileTabHeader.titleSize * mobileTabHeader.titleTracking,
+};
+
+function OuterHeaderTitleMenu(props: { title: string; menu: HeaderMenu }) {
   return <OuterHeaderMenu menu={props.menu} renderTrigger={(open, duration) => <>
-    <Text class="shrink font-semibold text-foreground" style={{ numberOfLines: 1, fontSize: props.size, lineHeight: props.size * 1.2, letterSpacing: props.size * (-0.04 + 0.02 * props.progress) }}>{props.title}</Text>
+    <Text class="shrink font-semibold text-foreground" style={headerTitleStyle}>{props.title}</Text>
     <View style={{ transform: [{ rotate: open ? '180deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}>
-      <Icon name="arrow-down-s" color={token('muted-foreground')} size={props.size * 0.6} />
+      <Icon name="arrow-down-s" color={token('muted-foreground')} size={mobileTabHeader.titleSize * .6} />
     </View>
   </>} />;
 }
 
-// MobileTabPageHeader has 12pt above its 40pt action row, plus a 10pt expanded spacer.
-export const OUTER_HEADER_MENU_HEIGHT = 62;
-
 /**
  * Fixed (non-scrolling) page header with no background or border. Render it as a sibling above the page's
  * scroll container, never inside it. The title and the action cluster shrink as the page scrolls.
- * By default it floats over the scroll container (which overlaps the full header height and pads its content
- * by the same amount, including `topInset`): content scrolls under it through Web's translucent fade. `overlay={false}` keeps
- * it in flow, with no fade, for pages with fixed controls below it.
+ * The scroll container overlaps the full header height and uses outerHeaderContentTop for its initial padding.
  * `loading` paints a small centered caption over the row (no extra height) instead of a space-taking spinner.
  */
-export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; topInset?: number; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; loading?: boolean; children?: JSX.Element }) {
-  const metrics = () => outerHeaderMetrics(props.collapse.progress());
-  const menuProgress = () => reduceMotion() ? Number(props.collapse.progress() >= 0.5) : props.collapse.progress();
-  const overlay = () => props.overlay !== false;
+export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; topInset?: number; loading?: boolean; children?: JSX.Element }) {
+  const motion = computed(() => mobileTabHeaderMotion(props.collapse.progress(), reduceMotion()));
   const topInset = () => props.topInset ?? 0;
-  const height = () => topInset() + (props.titleMenu ? OUTER_HEADER_MENU_HEIGHT : OUTER_HEADER_EXPANDED);
-  const fadeHeight = () => topInset() + (props.titleMenu ? OUTER_HEADER_MENU_HEIGHT - 10 : metrics().height) + HEADER_FADE_LENGTH;
-  return <View testID="outer-header" style={overlay() ? { height: height(), paddingTop: topInset(), zIndex: 2, pointerEvents: 'box-none' } : { paddingTop: topInset() }}>
-    <If when={overlay()}><View testID="outer-header-fade" accessible={false} accessibilityElementsHidden style={{
+  const fadeHeight = () => topInset() + mobileTabHeader.fadeHeight;
+  return <View testID="outer-header" style={{ height: outerHeaderHeight(topInset()), paddingTop: topInset() + mobileTabHeader.topPadding, zIndex: 2, pointerEvents: 'box-none' }}>
+    <View testID="outer-header-fade" accessible={false} accessibilityElementsHidden style={{
       position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none',
-      opacity: outerHeaderFadeOpacity(props.titleMenu ? menuProgress() : props.collapse.progress()),
+      opacity: motion().progress,
       ...headerFadeStyle(fadeHeight(), topInset()),
-    }} /></If>
-    <View class="flex-row items-center" style={{ height: props.titleMenu ? 40 : metrics().height, marginTop: props.titleMenu ? 12 : 0, transform: props.titleMenu ? [{ translateY: 10 * (1 - menuProgress()) }] : undefined, width: '100%', alignSelf: 'center', paddingHorizontal: props.paddingHorizontal ?? 20, gap: props.titleMenu ? 16 : 8, ...(props.maxWidth ? { maxWidth: props.maxWidth } : {}) }}>
-      <View class={props.titleMenu ? 'flex-1 flex-col items-start' : 'flex-1'} style={{ transform: [{ scale: props.titleMenu ? 1 - 0.375 * menuProgress() : metrics().titleScale }], transformOrigin: 'left center' }}>
-        <If when={props.titleMenu} else={<Text role="header" class="font-bold text-foreground" style={{ numberOfLines: 1, fontSize: props.titleSize ?? 30 }}>{props.title}</Text>}>
-          {menu => <OuterHeaderTitleMenu title={props.title} size={props.titleSize ?? 32} progress={menuProgress()} menu={menu()} />}
+    }} />
+    <View testID="outer-header-row" class="flex-row items-center" style={{ height: mobileTabHeader.actionSize, transform: [{ translateY: motion().translateY }], paddingHorizontal: mobileTabHeader.inlinePadding, gap: mobileTabHeader.titleGap, pointerEvents: 'box-none' }}>
+      <View testID="outer-header-title" class="flex-1 min-w-0 flex-col items-start" style={{ transform: [{ scale: motion().titleScale }], transformOrigin: 'left center' }}>
+        <If when={props.titleMenu} else={<Text role="header" class="max-w-full font-semibold text-foreground" style={headerTitleStyle}>{props.title}</Text>}>
+          {menu => <OuterHeaderTitleMenu title={props.title} menu={menu()} />}
         </If>
       </View>
-      <View class="flex-row items-center" style={{ gap: props.titleMenu ? 14 : 8, transform: [{ scale: props.titleMenu ? 1 : metrics().actionsScale }], transformOrigin: 'right center' }}>{props.children}</View>
+      <View testID="outer-header-actions" class="flex-row items-center" style={{ gap: mobileTabHeader.actionGap, transform: [{ scale: motion().actionsScale }], transformOrigin: 'right center' }}>{props.children}</View>
       <If when={props.loading}><View testID="outer-header-loading" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></View></If>
     </View>
   </View>;
 }
 
 /** Scroll containers under an overlaying OuterHeader: start at the page top, keep first content below the header. */
-export const outerHeaderOverlap = (height: number) => ({ marginTop: -height });
+export const outerHeaderOverlap = (topInset?: number) => ({ marginTop: -outerHeaderHeight(topInset) });

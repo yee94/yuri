@@ -1,12 +1,11 @@
-import { colorScheme, computed, platform, reduceMotion, safeArea, Scroll, Text, token, View } from 'nsh';
+import { computed, reduceMotion, safeArea, Scroll, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { GuiApp, GuiAppsController } from './gui-apps';
 import { Icon } from './Icon';
-import { androidFloatingSurface } from './glass-surface';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
-import { projectHomeControl } from './projects-presentation';
+import { OuterHeaderAction } from './outer-header';
 import { nativeChatTextStyle } from './appearance';
 import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
 
@@ -24,13 +23,11 @@ function appIcon(name?: string): IconName {
 }
 
 export function GuiAppsButton(props: { apps: GuiAppsController; disabled?: boolean }) {
-  const systemGlass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   return <If when={props.apps.entryVisible()}>
-    <Button testID="projects-open-gui-apps" class="w-10 h-10 rounded-full items-center justify-center"
-      style={systemGlass ? { glassEffect: 'regular' } : platform.os === 'android' ? androidFloatingSurface() : projectHomeControl(colorScheme() === 'dark')}
+    <OuterHeaderAction testID="projects-open-gui-apps"
       accessibilityLabel={t('guiPlugins.apps')} disabled={props.disabled} onPress={props.apps.show}>
       <Icon name="apps-2-ai" size={20} />
-    </Button>
+    </OuterHeaderAction>
   </If>;
 }
 

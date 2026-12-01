@@ -3,7 +3,9 @@ import { AlertDialog, Button, TextView } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
-import { createOuterHeaderCollapse, OuterHeader } from './outer-header';
+import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
+import { outerHeaderContentTop } from './outer-header-core';
+import { mobileTabHeader } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { language, t } from './i18n';
 import { nativeAgentPaletteTokens, nativeCodeTextViewStyles, nativeDensity } from './appearance';
 import { record, runtimeEventFrom, text, type ChatTarget, type Project, type Row } from './model';
@@ -203,7 +205,7 @@ function LoadingIcon(props: { name: 'calendar-schedule' | 'history'; busy: boole
   return <View accessible={false} style={{ animationName: animate() ? 'pulse' : 'none', animationDuration: 1200, animationIterationCount: 'infinite', opacity: props.busy && !animate() ? 0.55 : 1 }}><Icon name={props.name} size={16} /></View>;
 }
 
-function History(props: { identity?: TaskIdentity; header?: JSX.Element; onScroll?: (event: ScrollEvent) => void; onOpenSession: (target: ChatTarget) => void; onLoadingChange?: (busy: boolean) => void; active?: boolean; bottomInset?: number }) {
+function History(props: { identity?: TaskIdentity; header?: JSX.Element; headerContentTop?: number; onScroll?: (event: ScrollEvent) => void; onOpenSession: (target: ChatTarget) => void; onLoadingChange?: (busy: boolean) => void; active?: boolean; bottomInset?: number }) {
   const history = createScheduledHistory(props.identity, () => props.active !== false);
   const useNativeRefresh = () => !props.onLoadingChange || platform.os === 'android';
   const pullRefreshing = signal(false);
@@ -227,7 +229,7 @@ function History(props: { identity?: TaskIdentity; header?: JSX.Element; onScrol
     return () => clearInterval(timer);
   });
   observeRuns(active, () => { void history.revalidate(); }, history.invalidate);
-  return <List testID="scheduled-history" scrollsToTop={props.active !== false} class="flex-1" onScroll={props.onScroll} contentClass="px-[18px] pt-4 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledHistory, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={history.runs()} keyExtractor={run => run.id}
+  return <List testID="scheduled-history" scrollsToTop={props.active !== false} class="flex-1" onScroll={props.onScroll} scrollEventThrottle={16} contentClass="px-[18px] pt-4 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledHistory, paddingTop: props.headerContentTop ?? nativeDensity().pages.scheduledHistory.paddingTop, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={history.runs()} keyExtractor={run => run.id}
     refreshing={useNativeRefresh() ? pullRefreshing() : undefined} onRefresh={useNativeRefresh() ? () => { void pull(); } : undefined}
     onScrollDragEnd={useNativeRefresh() ? undefined : pullToRefresh(history.loading, pull)}
     onLoadMore={loadMore} loadMoreThreshold={0.5}
@@ -252,10 +254,10 @@ function Meta(props: { label: string; value: string }) {
 }
 
 function ScheduleAssistantButton(props: { bot: Row; active: boolean; onPress: () => void }) {
-  const width = signal(40), expanded = signal(false), copy = signal(false), visiting = signal(false);
+  const size = mobileTabHeader.actionSize;
+  const width = signal<number>(size), expanded = signal(false), copy = signal(false), visiting = signal(false);
   let greeted = false;
-  const size = () => 40 * nativeDensity().scale;
-  const travel = () => Math.max(0, width() - size());
+  const travel = () => Math.max(0, width() - size);
   const transition = { transitionDuration: 500, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' } as const;
   effect(() => {
     if (!props.active || reduceMotion() || greeted) return;
@@ -275,17 +277,17 @@ function ScheduleAssistantButton(props: { bot: Row; active: boolean; onPress: ()
       visiting.set(false);
     };
   });
-  return <View class="relative" style={{ height: size(), minWidth: size(), maxWidth: 248 }}>
+  return <View class="relative" style={{ height: size, minWidth: size, maxWidth: 248 }}>
     <View class="flex-row items-center rounded-full" accessibilityElementsHidden
-      onLayout={event => width.set(event.bounds.size.width)} style={{ height: size(), pointerEvents: 'none', clipPath: `inset(0 0 0 ${expanded() ? 0 : travel()}px round ${size() / 2}px)`, ...transition, transitionProperty: 'clip-path' }}>
+      onLayout={event => width.set(event.bounds.size.width)} style={{ height: size, pointerEvents: 'none', clipPath: `inset(0 0 0 ${expanded() ? 0 : travel()}px round ${size / 2}px)`, ...transition, transitionProperty: 'clip-path' }}>
       <View class="absolute inset-0 rounded-full bg-card" style={{ opacity: expanded() ? 1 : 0, ...transition, transitionProperty: 'opacity' }} />
-      <Text class="shrink text-xs font-medium text-foreground" style={{ paddingLeft: size() + 8, paddingRight: 12, opacity: copy() ? 1 : 0, transitionProperty: 'opacity', transitionDuration: 200, transitionTimingFunction: 'ease-out' }}>{t('sessions.scheduledTasks.assistant.offer')}</Text>
+      <Text class="shrink text-xs font-medium text-foreground" style={{ paddingLeft: size + 8, paddingRight: 12, opacity: copy() ? 1 : 0, transitionProperty: 'opacity', transitionDuration: 200, transitionTimingFunction: 'ease-out' }}>{t('sessions.scheduledTasks.assistant.offer')}</Text>
       <View class="absolute right-0" style={{ transform: [{ translateX: expanded() ? -travel() : 0 }], ...transition, transitionProperty: 'transform' }}>
-        <AssistantAvatar bot={props.bot} size={size()} greeting={visiting()} />
+        <AssistantAvatar bot={props.bot} size={size} greeting={visiting()} />
       </View>
     </View>
     <Button testID="scheduled-assistant" class="absolute top-0 right-0 bottom-0 rounded-full"
-      style={{ width: expanded() ? width() : size() }}
+      style={{ width: expanded() ? width() : size }}
       accessibilityLabel={t('sessions.scheduledTasks.assistant.openAria', { name: text(props.bot.name) })} onPress={props.onPress} />
   </View>;
 }
@@ -334,7 +336,13 @@ function ScopedHome(props: ScheduledHomeProps) {
     const status = filter();
     return status === 'all' ? sorted() : sorted().filter(item => (record(item.task).enabled === true) === (status === 'active'));
   });
-  const openHistory = (item: Row | null) => { if (!active()) return; historyTask.set(item); historyVisited.set(true); view.set('history'); };
+  const tasksHeader = createOuterHeaderCollapse(), historyHeader = createOuterHeaderCollapse();
+  const changeHistoryTask = (item: Row | null) => {
+    const previous = historyTask();
+    if ((previous ? taskKey(previous) : null) !== (item ? taskKey(item) : null)) historyHeader.reset();
+    historyTask.set(item);
+  };
+  const openHistory = (item: Row | null) => { if (!active()) return; changeHistoryTask(item); historyVisited.set(true); view.set('history'); };
   effect(() => { const visible = active(); untracked(() => { if (visible) void catalog.revalidate(); else pullRefreshing.set(false); }); });
   const pull = async () => {
     if (!active() || catalog.loading()) return;
@@ -342,28 +350,28 @@ function ScopedHome(props: ScheduledHomeProps) {
     try { await catalog.load(); } finally { if (active()) pullRefreshing.set(false); }
   };
   observeRuns(active, () => { void catalog.revalidate(); }, catalog.invalidate);
-  const headerCollapse = createOuterHeaderCollapse();
-  return <View class="flex-1 bg-background">
-    <OuterHeader title={t('sessions.scheduledTasks.dialog.title')} collapse={headerCollapse} topInset={props.topInset} paddingHorizontal={18} titleSize={32} overlay={false}><If when={!!props.onOpenAssistant}><ScheduleAssistant onOpen={target => props.onOpenAssistant?.(target)} current={active} /></If></OuterHeader>
-    <View class="px-[18px] pt-2 gap-3">
+  const controls = (pane: 'tasks' | 'history') => <View class="gap-3">
       <View role="tablist" accessibilityLabel={t('sessions.scheduledTasks.workspace.views.aria')} class="flex-row rounded-full border border-border/30 bg-card p-1 shadow-sm">
         <Button testID="scheduled-tasks-tab" role="tab" selected={view() === 'tasks'} busy={view() === 'tasks' && taskLoading()} class="flex-1 min-h-10 flex-row gap-2 items-center justify-center rounded-full selected:bg-accent active:bg-accent" onPress={() => view.set('tasks')}><LoadingIcon name="calendar-schedule" busy={view() === 'tasks' && taskLoading()} /><Text class="text-sm font-semibold text-muted-foreground">{t('sessions.scheduledTasks.workspace.views.tasks')}</Text></Button>
         <Button testID="scheduled-history-tab" role="tab" selected={view() === 'history'} busy={view() === 'history' && historyBusy()} class="flex-1 min-h-10 flex-row gap-2 items-center justify-center rounded-full selected:bg-accent active:bg-accent" onPress={() => openHistory(null)}><LoadingIcon name="history" busy={view() === 'history' && historyBusy()} /><Text class="text-sm font-semibold text-muted-foreground">{t('sessions.scheduledTasks.workspace.views.history')}</Text></Button>
       </View>
-      <If when={view() === 'tasks'}><View class="flex-row rounded-full border border-border/30 bg-card p-1 shadow-sm">
+      <If when={pane === 'tasks'}><View class="flex-row rounded-full border border-border/30 bg-card p-1 shadow-sm">
         <Each of={['all', 'active', 'paused'] as const}>{value => <Button testID={`scheduled-filter-${value()}`} class="flex-1 min-h-10 rounded-full selected:bg-accent active:bg-accent items-center justify-center" selected={filter() === value()} onPress={() => filter.set(value())}><Text class="text-sm font-semibold text-muted-foreground">{t(value() === 'all' ? 'sessions.scheduledTasks.workspace.filters.all' : value() === 'active' ? 'sessions.scheduledTasks.workspace.filters.active' : 'sessions.scheduledTasks.workspace.filters.paused')}</Text></Button>}</Each>
         <Button testID="scheduled-create" class="size-10 rounded-full bg-foreground items-center justify-center active:opacity-80 disabled:opacity-40" disabled={!app.projects().length || !active()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.create')} onPress={() => { if (active() && app.projects().length) props.onCreate(); }}><Icon name="add" tone="background" size={20} /></Button>
       </View></If>
-      <If when={view() === 'history' && !!historyTask()}><View class="flex-row pt-2">
+      <If when={pane === 'history' && !!historyTask()}><View class="flex-row pt-2">
         <View class="max-w-full flex-row items-center gap-1 rounded-full border border-border/60 bg-card pl-3 pr-1 py-1">
           <Text class="shrink text-sm text-foreground" style={{ numberOfLines: 1 }} accessibilityLabel={t('sessions.scheduledTasks.history.filter.aria', { name: text(record(historyTask()?.task).name) })}>{text(record(historyTask()?.task).name)}</Text>
-          <Button testID="scheduled-history-clear" class="size-8 shrink-0 rounded-full items-center justify-center active:bg-accent" accessibilityLabel={t('sessions.scheduledTasks.history.filter.clearAria')} onPress={() => historyTask.set(null)}><Icon name="close" size={14} /></Button>
+          <Button testID="scheduled-history-clear" class="size-8 shrink-0 rounded-full items-center justify-center active:bg-accent" accessibilityLabel={t('sessions.scheduledTasks.history.filter.clearAria')} onPress={() => changeHistoryTask(null)}><Icon name="close" size={14} /></Button>
         </View>
       </View></If>
-    </View>
-    <View class="flex-1 flex-col" style={{ display: view() === 'tasks' ? 'flex' : 'none' }} accessibilityElementsHidden={view() !== 'tasks'}><Scroll testID="scheduled-tasks" scrollsToTop={active() && view() === 'tasks'} class="flex-1" onScroll={headerCollapse.onScroll} contentClass="px-[18px] pt-5 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledTasks, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
+    </View>;
+  return <View class="flex-1 bg-background">
+    <OuterHeader title={t('sessions.scheduledTasks.dialog.title')} collapse={view() === 'tasks' ? tasksHeader : historyHeader} topInset={props.topInset}><If when={!!props.onOpenAssistant}><ScheduleAssistant onOpen={target => props.onOpenAssistant?.(target)} current={active} /></If></OuterHeader>
+    <View class="flex-1 flex-col" style={{ ...outerHeaderOverlap(props.topInset), display: view() === 'tasks' ? 'flex' : 'none' }} accessibilityElementsHidden={view() !== 'tasks'}><Scroll testID="scheduled-tasks" scrollsToTop={active() && view() === 'tasks'} class="flex-1" onScroll={tasksHeader.onScroll} scrollEventThrottle={16} contentClass="px-[18px] pt-5 pb-8 gap-4" contentStyle={{ ...nativeDensity().pages.scheduledTasks, paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
       refreshing={platform.os === 'android' ? pullRefreshing() : undefined} onRefresh={platform.os === 'android' ? () => { void pull(); } : undefined}
       onScrollDragEnd={platform.os === 'android' ? undefined : pullToRefresh(catalog.loading, pull)}>
+      {controls('tasks')}
       <Feedback catalog={catalog} />
       <If when={filtered().length === 0 && catalog.loaded()}><View class="rounded-xl border border-dashed border-border p-4"><Text class="text-sm text-muted-foreground">{t(sorted().length ? 'sessions.scheduledTasks.workspace.search.noResults' : 'sessions.scheduledTasks.dialog.empty.noTasks')}</Text></View></If>
       <Each of={filtered()} key={taskKey}>{item => <View class={`${card} flex-row items-center px-2`}>
@@ -375,7 +383,7 @@ function ScopedHome(props: ScheduledHomeProps) {
         <Button class={quiet} disabled={catalog.busy(item())} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: text(record(item().task).name) })} onPress={() => { void taskMenu(catalog, item(), props.onEdit, openHistory, props.onOpenSession); }}><Icon name="more" size={18} /></Button>
       </View>}</Each>
     </Scroll></View>
-    <If when={historyVisited()}><View class="flex-1 flex-col" style={{ display: view() === 'history' ? 'flex' : 'none' }} accessibilityElementsHidden={view() !== 'history'}><Each of={[historyTask()]} key={item => item ? taskKey(item) : 'global'}>{selected => <History bottomInset={props.bottomInset} onScroll={headerCollapse.onScroll} active={active() && view() === 'history'} identity={selected() ? taskIdentity(selected()!) : undefined} onOpenSession={props.onOpenSession} onLoadingChange={historyBusy.set} />}</Each></View></If>
+    <If when={historyVisited()}><View class="flex-1 flex-col" style={{ ...outerHeaderOverlap(props.topInset), display: view() === 'history' ? 'flex' : 'none' }} accessibilityElementsHidden={view() !== 'history'}><Each of={[historyTask()]} key={item => item ? taskKey(item) : 'global'}>{selected => <History bottomInset={props.bottomInset} header={controls('history')} headerContentTop={outerHeaderContentTop(props.topInset)} onScroll={historyHeader.onScroll} active={active() && view() === 'history'} identity={selected() ? taskIdentity(selected()!) : undefined} onOpenSession={props.onOpenSession} onLoadingChange={historyBusy.set} />}</Each></View></If>
   </View>;
 }
 
