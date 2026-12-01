@@ -13,6 +13,7 @@ import {
   View,
   windowSize,
   type AnimatedNode,
+  type AnimatedValue,
   type ViewRef,
 } from 'nsh';
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
@@ -33,7 +34,7 @@ import {
 } from './native-image-preview-model';
 import {
   dragImageViewer, estimateImageViewerVelocity, getImageViewerDismissStyle,
-  IMAGE_VIEWER_DOUBLE_TAP_MS, IMAGE_VIEWER_DOUBLE_TAP_SCALE, IMAGE_VIEWER_TAP_MOVE_THRESHOLD,
+  IMAGE_VIEWER_DISMISS_X_FOLLOW, IMAGE_VIEWER_DOUBLE_TAP_MS, IMAGE_VIEWER_DOUBLE_TAP_SCALE, IMAGE_VIEWER_TAP_MOVE_THRESHOLD,
   IMAGE_VIEWER_VELOCITY_WINDOW_MS, isImageViewerDoubleTap, panImageViewer, pinchImageViewer,
   resolveImageViewerDragRelease, zoomImageViewerAtPoint,
   type ImageViewerDragAxis, type ImageViewerDragFrame, type ImageViewerPointerSample, type ImageViewerTransform,
@@ -170,6 +171,9 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   // NSH's native Dialog reacts to open prop updates even when the derived value stays true.
   // Only publish a presentation change after the return animation finishes.
   const presented = signal(false);
+  // A native original (`renderImage`) is not clipped by the morphing frame. During the source
+  // transitions the current page draws its verified thumbnail instead.
+  const transitioning = signal(false);
   const index = signal(nativeImagePreviewClampIndex(props.index ?? 0, props.items.length));
   const neighborSide = signal(1);
   const viewport = signal<NativeImagePreviewSize>(windowSize());
@@ -189,6 +193,9 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   let transform = fitted;
   let settle = 0;
   let settling = false;
+  /** The page a running settle lands on: a new touch commits it instead of snapping back. */
+  let pendingIndex = 0;
+  let lastDrag: ImageViewerDragFrame | null = null;
   let lastTap: ImageViewerPointerSample | null = null;
   let suppressPress = false;
   let gesture: { id: number; start: ImageViewerPointerSample; transform: ImageViewerTransform; axis: ImageViewerDragAxis;
@@ -285,6 +292,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   };
   const resetZoom = () => writeTransform(fitted, true);
   const writeDrag = (frame?: ImageViewerDragFrame) => {
+    lastDrag = frame ?? null;
     const x = frame?.galleryX ?? 0;
     if (x !== 0) neighborSide.set(x > 0 ? -1 : 1);
     trackX.set(x);
@@ -340,6 +348,8 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       ? nativeImagePreviewTransition(naturalOf(itemAt(next)), viewport(), props.sourceFrame)
       : null;
     const motion = !reduceMotion();
+    const token = epoch;
+    transitioning.set(motion && !!from);
     imageX.set(motion ? from?.x ?? 0 : 0);
     imageY.set(motion ? from?.y ?? 0 : 0);
     imageScale.set(motion ? from?.scale ?? 1 : 1);
@@ -354,7 +364,8 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     const timing = { duration: from ? NATIVE_IMAGE_PREVIEW_OPEN_DURATION_MS : NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS, easing: ease };
     void backdrop.timing(1, timing);
     if (from) {
-      for (const [value, target] of [[imageX, 0], [imageY, 0], [imageScale, 1], [cropX, 1], [cropY, 1]] as const) void value.timing(target, timing);
+      void Promise.all(([[imageX, 0], [imageY, 0], [imageScale, 1], [cropX, 1], [cropY, 1]] as const).map(([value, target]) => value.timing(target, timing)))
+        .then(() => { if (token === epoch && phase() === 'open') transitioning.set(false); });
     } else void imageOpacity.timing(1, timing);
   };
 
@@ -367,6 +378,8 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     const token = (epoch += 1);
     clearTap();
     phase.set('closing');
+    // Swap to the clippable thumbnail before measuring, so it is drawn by the first return frame.
+    if (!reduceMotion()) transitioning.set(true);
     void (async () => {
       const measured = (reason === 'return' || reason === 'dismiss') && props.measureSource
         ? await props.measureSource(index()).catch(() => null)
@@ -411,14 +424,27 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     }, IMAGE_VIEWER_DOUBLE_TAP_MS);
   };
 
-  const settleDrag = (direction = 0) => {
+  const settleDrag = (direction = 0, velocity: { x: number; y: number } = { x: 0, y: 0 }) => {
     const token = ++settle;
     const destination = wrapIndex(index() + direction);
     const target = -direction * (pageWidth() + PAGE_GAP);
     if (reduceMotion()) { selectIndex(destination); writeDrag(); return; }
-    const timing = { duration: destination === index() ? 320 : 260, easing: ease };
+    // WebView's critically damped spring (Motion `visualDuration` 0.32 / 0.26, bounce 0). It
+    // starts at the finger's release speed, only toward the target, so a fling never stalls.
+    const root = 2 * Math.PI / ((destination === index() ? .32 : .26) * 1.2);
+    const spring = (value: AnimatedValue, to: number, from: number, speed = 0) => value.spring(to, {
+      stiffness: root * root, damping: 2 * root, mass: 1,
+      velocity: speed * (to - from) > 0 ? speed * 1000 : 0,
+    });
+    const frame = lastDrag;
     settling = true;
-    void Promise.all([trackX.timing(target, timing), dismissX.timing(0, timing), dismissY.timing(0, timing), backdrop.timing(1, timing)]).then(() => {
+    pendingIndex = destination;
+    void Promise.all([
+      spring(trackX, target, frame?.galleryX ?? 0, velocity.x),
+      spring(dismissX, 0, frame?.dismissX ?? 0, velocity.x * IMAGE_VIEWER_DISMISS_X_FOLLOW),
+      spring(dismissY, 0, frame?.dismissY ?? 0, velocity.y),
+      spring(backdrop, 1, frame?.backdropOpacity ?? 1),
+    ]).then(() => {
       if (token !== settle || phase() !== 'open') return;
       settling = false;
       selectIndex(destination);
@@ -438,7 +464,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   const touchStart = (event: GestureResponderEvent) => {
     if (phase() !== 'open') return;
     clearTap();
-    if (settling) { settle++; settling = false; writeDrag(); }
+    if (settling) { settle++; settling = false; selectIndex(pendingIndex); writeDrag(); }
     if (event.touches.length === 1) { suppressPress = false; startDrag(event.touches[0]); }
     else if (event.touches.length === 2) {
       gesture = null;
@@ -472,7 +498,9 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       const point = sample(touch);
       gesture.samples.push(point);
       while (gesture.samples.length > 2 && point.time - gesture.samples[0].time > IMAGE_VIEWER_VELOCITY_WINDOW_MS) gesture.samples.shift();
-      if (gesture.moved || gesture.suppressTap || Math.hypot(point.x - gesture.start.x, point.y - gesture.start.y) > IMAGE_VIEWER_TAP_MOVE_THRESHOLD) dragTo(point);
+      // Like WebView, follow from the first move: a zoomed picture pans 1:1 at once, and a fitted
+      // one stays put until the shared axis threshold decides the drag.
+      dragTo(point);
     }
   };
   const touchEnd = (event: GestureResponderEvent, cancelled = false) => {
@@ -493,9 +521,10 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     gesture = null;
     lastTap = null;
     if (!frame) return;
-    const action = resolveImageViewerDragRelease(frame, estimateImageViewerVelocity([...finished.samples, point]), viewport());
+    const velocity = estimateImageViewerVelocity([...finished.samples, point]);
+    const action = resolveImageViewerDragRelease(frame, velocity, viewport());
     if (action === 'close') requestClose('dismiss');
-    else settleDrag(action === 'next' ? 1 : action === 'previous' ? -1 : 0);
+    else settleDrag(action === 'next' ? 1 : action === 'previous' ? -1 : 0, velocity);
   };
 
   effect(() => {
@@ -616,6 +645,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                     <PageBody
                       item={item()}
                       fullscreen={at() === index()}
+                      transitioning={at() === index() && transitioning()}
                       source={sourceOf(item())}
                       failed={!!failed()[sourceOf(item())]}
                       onLoad={size => loaded.set({ ...loaded(), [sourceOf(item())]: size })}
@@ -657,14 +687,19 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   </Dialog>;
 }
 
+/** The verified thumbnail URL a plain `Image` can draw; `resource:` sources need their native renderer. */
+const transitionThumbnail = (item: NativeImagePreviewItem): string => (item.src && !item.src.startsWith('resource:') ? item.src : '');
+
 function PageBody(props: {
   item: NativeImagePreviewItem;
   fullscreen: boolean;
+  transitioning: boolean;
   source: string;
   failed: boolean;
   onLoad: (size: NativeImagePreviewSize) => void;
   onError: () => void;
 }) {
+  const thumbnail = () => (props.fullscreen ? transitionThumbnail(props.item) : '');
   return <If when={props.item.renderImage} else={<If when={!!props.source && !props.failed} else={
     <View class="flex-1 items-center justify-center gap-2">
       <Icon name="file-image" size={28} color={WHITE} />
@@ -674,7 +709,14 @@ function PageBody(props: {
       onLoad={event => {
         if (event.size.width > 0 && event.size.height > 0) props.onLoad({ width: event.size.width, height: event.size.height });
       }} onError={props.onError} />
-  </If>}>{render => <View style={{ width: '100%', height: '100%' }}>{render()(props.fullscreen)}</View>}</If>;
+  </If>}>{render => <View style={{ width: '100%', height: '100%' }}>
+    {/* Stays decoded beneath the original, so swapping in for a transition never flashes. */}
+    <If when={!!thumbnail()}><Image testID="image-preview-transition-thumbnail" src={thumbnail()} fadeDuration={0}
+      style={{ position: 'absolute', width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} /></If>
+    <If when={!props.transitioning || !thumbnail()}>
+      <View style={{ position: 'absolute', width: '100%', height: '100%' }}>{render()(props.fullscreen)}</View>
+    </If>
+  </View>}</If>;
 }
 
 /**

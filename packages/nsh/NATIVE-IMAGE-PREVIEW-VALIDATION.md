@@ -90,7 +90,10 @@ NativeImagePreview({
 - **Return.** The close re-measures the same visible-rect source through `measureSource`; the
   native animation moves and shrinks the current bitmap and crops its clip to that area for
   `240ms`, so it lands on the thumbnail's crop; the last `60ms` only blend in the thumbnail's rounded
-  corners. Neighbor pages are hidden during a dismiss drag and the return. The native Dialog stays presented until the animation
+  corners. Neighbor pages are hidden during a dismiss drag and the return. A native original
+  (`renderImage`, e.g. the lease `ResourceRasterImage`) is not clipped by that frame, so during the
+  opening and return transitions the current page draws the item's verified thumbnail (`src`)
+  instead; the thumbnail stays decoded beneath the original, so the swap does not flash. The native Dialog stays presented until the animation
   finishes and retains its end frame through dismissal. A `null` frame (row unmounted, recycled,
   gallery replaced, unknown aspect) or reduced motion fades both bitmap and backdrop for `160ms`.
   Source measurement and animation completion are guarded by an epoch.

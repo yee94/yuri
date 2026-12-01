@@ -198,8 +198,9 @@ export const dragImageViewer = (
   const zoomed = start.scale > 1.01;
   axis ??= resolveImageViewerDragAxis(delta, overflow, zoomed, hasMultipleImages);
   const transferThreshold = zoomed ? IMAGE_VIEWER_ZOOMED_TRANSFER_THRESHOLD : 0;
-  const galleryX = axis === 'x' && hasMultipleImages
-    ? Math.sign(overflow.x) * Math.max(0, Math.abs(overflow.x) - transferThreshold) : 0;
+  // Past a zoomed image's edge the track follows the finger at once; the threshold only locks
+  // the axis, and release pages only once it is locked.
+  const galleryX = hasMultipleImages && (axis === 'x' || (axis === null && zoomed)) ? overflow.x : 0;
   const dismissY = axis === 'y' ? Math.max(0, overflow.y - transferThreshold) : 0;
   const dismiss = getImageViewerDismissStyle(dismissY, geometry.viewport.height);
   return {
@@ -240,7 +241,7 @@ export const resolveImageViewerDragRelease = (
   velocity: ImageViewerPoint,
   viewport: ImageViewerSize,
 ): 'none' | 'previous' | 'next' | 'close' => {
-  const distance = Math.abs(frame.galleryX);
+  const distance = frame.axis === 'x' ? Math.abs(frame.galleryX) : 0;
   if (distance >= Math.min(96, viewport.width * 0.22)
     || (distance > 18 && Math.abs(velocity.x) > 0.55 && velocity.x * frame.galleryX > 0)) {
     return frame.galleryX < 0 ? 'next' : 'previous';
