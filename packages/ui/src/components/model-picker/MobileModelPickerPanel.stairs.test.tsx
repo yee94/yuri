@@ -96,6 +96,20 @@ describe('MobileModelPickerPanel stairs layout', () => {
       .toEqual(['all', 'magpie-remote-magpie%2Fvps-us%2Fclaude', 'anthropic']);
   });
 
+  test('orders thinking options by strength before taking the inline subset', async () => {
+    const model = { ...claudeOpus, variants: { high: {}, customZ: {}, low: {}, max: {}, medium: {}, ultra: {}, xhigh: {}, customA: {} } };
+    const onSelect = vi.fn();
+    await renderPanel({ providers: [{ id: 'anthropic', name: 'Anthropic', models: [model] }], onSelect });
+    const buttonLabels = (selector: string) => Array.from(container.querySelectorAll(selector), (button) => button.textContent);
+    const inline = ['chat.modelControls.default', 'Low', 'Medium', 'High', 'Xhigh', 'Max', 'Ultra', 'CustomZ'];
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="chat.modelControls.showThinkingModes"]')!.click());
+    expect(buttonLabels('button[aria-pressed]')).toEqual(inline);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="chat.modelControls.moreThinkingModes"]')!.click());
+    expect(buttonLabels('[data-testid="scroller"] button')).toEqual([...inline, 'CustomA']);
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="scroller"] button')).find((button) => button.textContent === 'CustomA')!.click());
+    expect(onSelect).toHaveBeenCalledWith('anthropic', model.id, 'customA');
+  });
+
   test('keeps the optional clear action pinned and the multi-run counts independent from selection', async () => {
     const clear = vi.fn();
     const onSelect = vi.fn();

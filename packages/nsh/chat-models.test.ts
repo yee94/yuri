@@ -23,7 +23,7 @@ beforeAll(() => {
       if (pathname === '/api/config/catalog/providers') return { status: 200, body: { schemaVersion: 1, providers: [
         { id: 'fixture', name: 'Fixture provider', models: { current: { id: 'current', name: 'Current native model', variants: { low: {}, high: {} }, capabilities: { reasoning: true, toolcall: true, input: { image: true, pdf: true } }, limit: { context: 400000 } }, hidden: { id: 'hidden', name: 'Hidden model' } } },
         { id: 'other', name: 'Other provider', models: { second: { id: 'second', name: 'Second native model', variants: { low: {}, high: {} } } } },
-        { id: 'openai', name: 'OpenAI', models: { overflow: { id: 'overflow', name: 'Overflow model', variants: Object.fromEntries(['low', 'medium', 'high', 'xhigh', 'one', 'two', 'three', 'four', 'ultra'].map(key => [key, {}])) } } }
+        { id: 'openai', name: 'OpenAI', models: { overflow: { id: 'overflow', name: 'Overflow model', variants: { high: {}, one: {}, low: {}, medium: {}, xhigh: {}, two: {}, three: {}, four: {}, ultra: {} } } } }
       ] } };
       if (pathname === '/api/agent') return { status: 200, body: [{ name: 'build', mode: 'primary' }, { name: 'plan', mode: 'primary' }, { name: 'hidden-agent', hidden: true }, { name: 'child', mode: 'subagent' }] };
       if (pathname === '/api/session/test-session') return { status: 200, body: { id: 'test-session', model: selection, agent } };
@@ -129,7 +129,9 @@ test('overflow has seven inline variants plus Default, a full secondary list, ba
     'await app.press("id:model-provider-openai");',
     'await app.press("id:model-provider-group-openai >> id:model-variant-openai-overflow");',
     'await app.waitFor("id:model-effort-openai-overflow-more");',
-    'expect(app.shows("id:model-effort-openai-overflow-three")).toBe(true);',
+    'expect(app.shows("id:model-effort-openai-overflow-ultra")).toBe(true);',
+    'expect(app.shows("id:model-effort-openai-overflow-two")).toBe(true);',
+    'expect(app.shows("id:model-effort-openai-overflow-three")).toBe(false);',
     'expect(app.shows("id:model-effort-openai-overflow-four")).toBe(false);',
     'await app.press("id:model-effort-openai-overflow-more");',
     'await app.waitFor("id:model-variant-option-ultra");',
@@ -147,24 +149,24 @@ test('overflow has seven inline variants plus Default, a full secondary list, ba
 test('new-session picker uses the same branded overflow page, search clear and recent-write retry without session writes', () => {
   run([
     'await app.press("id:open-new-model");',
-    'await app.waitFor("id:new-session-provider-openai");',
+    'await app.waitFor("id:model-provider-openai");',
     'await app.type("id:new-session-selection-search", "overflow");',
-    'await app.waitFor("id:new-session-all-model-openai-overflow");',
-    'await app.press("id:new-session-effort-all-openai-overflow");',
-    'await app.waitFor("id:new-session-variant-all-openai-overflow-more");',
-    'await app.press("id:new-session-search-clear");',
+    'await app.waitFor("id:model-openai-overflow");',
+    'await app.press("id:model-variant-openai-overflow");',
+    'await app.waitFor("id:model-effort-openai-overflow-more");',
+    'await app.press("id:model-search-clear");',
     'expect(app.value("id:new-session-selection-search")).toBe("");',
-    'expect(app.shows("id:new-session-variant-all-openai-overflow-more")).toBe(false);',
-    'await app.press("id:new-session-provider-openai");',
-    'await app.press("id:new-session-effort-all-openai-overflow");',
-    'await app.press("id:new-session-variant-all-openai-overflow-more");',
-    'await app.waitFor("id:new-session-variant-option-ultra");',
+    'expect(app.shows("id:model-effort-openai-overflow-more")).toBe(false);',
+    'await app.press("id:model-provider-openai");',
+    'await app.press("id:model-variant-openai-overflow");',
+    'await app.press("id:model-effort-openai-overflow-more");',
+    'await app.waitFor("id:model-variant-option-ultra");',
     'await app.press("id:model-variant-back");',
     'await app.waitFor("id:new-session-selection-search");',
-    'await app.press("id:new-session-variant-all-openai-overflow-more");',
-    'await app.press("id:new-session-variant-option-ultra");',
-    'await app.waitUntil(() => app.shows("id:new-session-catalog-retry") && app.enabled("id:new-session-catalog-retry"));',
-    'await app.press("id:new-session-catalog-retry");',
+    'await app.press("id:model-effort-openai-overflow-more");',
+    'await app.press("id:model-variant-option-ultra");',
+    'await app.waitUntil(() => app.shows("id:model-picker-retry") && app.enabled("id:model-picker-retry"));',
+    'await app.press("id:model-picker-retry");',
     'await app.waitFor("id:open-new-model");',
   ]);
 }, 75_000);

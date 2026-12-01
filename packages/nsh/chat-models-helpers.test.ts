@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { compactVariantLabel, contextLabel, inlineModelVariants, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelRefs, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
+import { compactVariantLabel, contextLabel, liftSelectedProvider, modelCapabilities, modelLabel, modelMatches, modelPickerVariantOptions, modelRefs, pickerLists, pickerModels, pickerPreferences, pickerSheetHeight, preferenceUpdate, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, variantLabel } from './chat-models-helpers';
 
 test('compact model controls omit default effort without hiding explicit levels', () => {
   for (const variant of [undefined, '', 'default', ' Default ']) expect(compactVariantLabel(variant)).toBe('');
@@ -79,8 +79,11 @@ describe('native model picker mirrors Web catalog/preferences contracts', () => 
     expect(resolvedVariant(entry, entry, preferences, false, 'low')).toBeUndefined();
   });
   test('inline options, labels and both snap heights match the mobile panel', () => {
-    const entry = { ...pickerModels(providers, {})[0], model: { variants: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`v${i}`, {}])) } };
-    expect(inlineModelVariants(entry)).toEqual(['', 'v0', 'v1', 'v2', 'v3', 'v4', 'v5', 'v6']);
+    const variants = { high: {}, customZ: {}, low: {}, max: {}, medium: {}, ultra: {}, xhigh: {}, customA: {} };
+    const entry = { ...pickerModels(providers, {})[0], model: { variants } };
+    const inline = ['', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'customZ'];
+    expect(modelPickerVariantOptions(entry)).toEqual(inline);
+    expect(modelPickerVariantOptions(entry, true)).toEqual([...inline, 'customA']);
     expect(variantLabel(' high ', 'Default')).toBe('High'); expect(variantLabel('1024', 'Default')).toBe('1024');
     expect(variantLabel('', '默认')).toBe('默认');
     expect(pickerSheetHeight(874, { top: 62, bottom: 34 }, true)).toBeCloseTo(796.44);

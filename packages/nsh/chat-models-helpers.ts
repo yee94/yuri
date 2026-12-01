@@ -1,5 +1,6 @@
 import { list, record, text, type Row } from './model';
 import { getModelDisplayName } from '../ui/src/lib/modelDisplay';
+import { orderModelVariants } from '../ui/src/lib/modelVariantOrder';
 import { buildModelSearchText, matchesModelSearch, scoreModelSearch } from '../ui/src/lib/search/modelSearch';
 
 export type ModelRef = { providerID: string; modelID: string; variant?: string };
@@ -105,7 +106,10 @@ export function resolvedVariant(entry: PickerModel, selected: ModelRef, preferen
   if (preferRemembered && remembered) return remembered;
   return sameModel(entry, selected) ? valid(selected.variant) : valid(fallback);
 }
-export const inlineModelVariants = (entry: PickerModel) => ['', ...modelVariants(entry)].slice(0, 8);
+export function modelPickerVariantOptions(entry: PickerModel, full = false): string[] {
+  const options = ['', ...orderModelVariants(modelVariants(entry))];
+  return full ? options : options.slice(0, 8);
+}
 export const variantLabel = (variant: string | undefined, defaultLabel: string) => variant?.trim() ? variant.trim().charAt(0).toUpperCase() + variant.trim().slice(1) : defaultLabel;
 
 /** Compact model controls show only explicit non-default effort. */

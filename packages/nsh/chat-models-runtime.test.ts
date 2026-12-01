@@ -17,12 +17,13 @@ function graph(entry: string): Record<string, Module> {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
-test('picker helpers bundle only the native model adapter and two import-free shared pure modules', () => {
+test('picker helpers bundle only the native model adapter and import-free shared modules', () => {
   const modules = graph('packages/nsh/chat-models-helpers.ts');
   expect(Object.keys(modules).sort()).toEqual([
     'packages/nsh/chat-models-helpers.ts',
     'packages/nsh/model.ts',
     'packages/ui/src/lib/modelDisplay.ts',
+    'packages/ui/src/lib/modelVariantOrder.ts',
     'packages/ui/src/lib/search/modelSearch.ts',
   ]);
   for (const [file, module] of Object.entries(modules)) {
@@ -47,15 +48,36 @@ test.each(['chat-models-fixture.tsx', 'chat-composer-selection-fixture.tsx'])('p
   const allowedShared = /^packages\/ui\/src\/(?:assets\/|components\/(?:icon\/sprite\.ts$|chat\/(?:mobileControlsUtils\.ts$|todo\/todoStatus\.ts$))|contexts\/theme-validation\.ts$|sync\/(?:session-fork-boundary|transcript-order)\.ts$|lib\/(?:opencode\/goal\.ts$|followUpBehavior\.ts$|(?:modelBrand|providerBrand)\.ts$|modelDisplay\.ts$|search\/(?:modelSearch|fileMentionSearch|fuzzySearch)\.ts$|composer-autocomplete\/(?:rows|icons|mention-rank)\.ts$|agent(?:Colors|AvatarPalette)\.ts$|(?:typography|fontOptions)\.ts$|touch-gestures\/tap\.ts$|theme\/(?:baseTextColors\.ts$|themes\/)|i18n\/messages\/))/;
   const pureSearchDependency = /^node_modules\/\.bun\/(?:fuzzysort|fuse\.js)@[^/]+\/node_modules\/(?:fuzzysort|fuse\.js)\//;
   const purePathDependency = /^node_modules\/\.bun\/pathe@[^/]+\/node_modules\/pathe\/dist\/(?:index|shared\/pathe\.[\w-]+)\.mjs$/;
-  const pureLeaves = new Set(['packages/ui/src/lib/slimActivityPart.ts', 'packages/ui/src/lib/projectId.ts', 'packages/ui/src/lib/modelIdentifier.ts', 'packages/ui/src/lib/draftStarters.ts', 'packages/ui/src/components/ui/heightSnapPhysics.ts', 'packages/ui/src/sync/conversation-order.ts', 'packages/ui/src/sync/question-form.ts']);
+  const pureModules = new Map<string, string[]>([
+    ['packages/ui/src/components/chat/attachmentCitations.ts', ['../../composer/inline-attachment-sync']],
+    ['packages/ui/src/components/chat/insertionBoundaries.ts', []],
+    ['packages/ui/src/components/ui/heightSnapPhysics.ts', []],
+    ['packages/ui/src/composer/inline-attachment-sync.ts', []],
+    ['packages/ui/src/composer/inline-visual.ts', ['../sync/input-draft-types']],
+    ['packages/ui/src/lib/draftStarters.ts', []],
+    ['packages/ui/src/lib/modelIdentifier.ts', []],
+    ['packages/ui/src/lib/modelVariantOrder.ts', []],
+    ['packages/ui/src/lib/projectId.ts', []],
+    ['packages/ui/src/lib/remote-projects/location.ts', []],
+    ['packages/ui/src/lib/slimActivityPart.ts', []],
+    ['packages/ui/src/lib/unicodeMetrics.ts', []],
+    ['packages/ui/src/stores/composerQuotes.ts', []],
+    ['packages/ui/src/sync/context-usage-projection.ts', ['./session-tool-content']],
+    ['packages/ui/src/sync/conversation-order.ts', []],
+    ['packages/ui/src/sync/input-draft-types.ts', ['../lib/unicodeMetrics', '../lib/remote-projects/location']],
+    ['packages/ui/src/sync/question-form.ts', []],
+    ['packages/ui/src/sync/session-compaction.ts', []],
+    ['packages/ui/src/sync/session-tool-content.ts', []],
+  ]);
   for (const [file, module] of Object.entries(modules)) {
-    expect(file.startsWith('packages/nsh/') || allowedShared.test(file) || pureLeaves.has(file) || pureSearchDependency.test(file) || file === 'packages/ui/src/lib/pathNormalization.ts' || purePathDependency.test(file), `Non-native runtime dependency: ${file}`).toBe(true);
+    expect(file.startsWith('packages/nsh/') || allowedShared.test(file) || pureModules.has(file) || pureSearchDependency.test(file) || file === 'packages/ui/src/lib/pathNormalization.ts' || purePathDependency.test(file), `Non-native runtime dependency: ${file}`).toBe(true);
     if (file === 'packages/ui/src/lib/pathNormalization.ts') expect(module.imports.map(dependency => dependency.original)).toEqual(['pathe']);
     if (purePathDependency.test(file)) for (const dependency of module.imports) {
       expect(dependency.external).not.toBe(true);
       expect(purePathDependency.test(dependency.path), `Non-path runtime entered pathe: ${dependency.path}`).toBe(true);
     }
-    if (pureLeaves.has(file)) expect(module.imports).toEqual([]);
+    const expectedImports = pureModules.get(file);
+    if (expectedImports) expect([...new Set(module.imports.flatMap(dependency => dependency.original ? [dependency.original] : []))].sort()).toEqual([...expectedImports].sort());
     if (file === 'packages/ui/src/lib/opencode/goal.ts' || file === 'packages/ui/src/lib/followUpBehavior.ts' || file === 'packages/ui/src/components/chat/todo/todoStatus.ts') expect(module.imports).toEqual([]);
     for (const dependency of module.imports) {
       expect(dependency.original?.startsWith('@'), `Unresolved alias in ${file}: ${dependency.original}`).not.toBe(true);

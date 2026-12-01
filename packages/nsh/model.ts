@@ -197,10 +197,18 @@ export function createSessionStatusEventFence() {
 export function remoteChatEventFrom(payload: Row, directory: string | undefined, target: ChatTarget) {
   if (!target.remote || directory !== target.directory) return null;
   const event = eventFrom('chat', payload, directory);
-  return event && eventSessionID(event) === target.id ? event : null;
+  return event && (sessionTitleUpdate(event)?.id || eventSessionID(event)) === target.id ? event : null;
 }
 export function eventSessionID(event: RuntimeEvent): string {
   return text(event.body.sessionID) || text(event.body.sessionId) || text(record(event.body.info).sessionID) || text(record(event.body.part).sessionID);
+}
+export function sessionTitleUpdate(event: RuntimeEvent) {
+  if (event.type === 'session.renamed') return { id: eventSessionID(event), title: event.body.title, timestamp: event.created };
+  if (event.type !== 'session.updated') return;
+  const info = record(event.body.info), id = text(info.id);
+  if (!id || typeof info.title !== 'string') return;
+  const time = record(info.time);
+  return { id, title: info.title, timestamp: time.updated ?? time.created };
 }
 export function eventBusy(event: RuntimeEvent): boolean | undefined {
   if (event.type === 'session.execution.started' || event.type === 'session.step.started' || event.type === 'session.retry.scheduled') return true;

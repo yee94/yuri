@@ -1,4 +1,4 @@
-import { cleanup, computed, locale, platform, signal, Scroll, Text, token, View, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, locale, platform, signal, Scroll, Text, token, untracked, View, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { chatPressFeedback } from './chat-haptics';
@@ -15,35 +15,43 @@ import { NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader,
 import { openModelVariantMemory, rememberedModelVariant } from './model-variant-memory';
 import { variantLabel as formatPickerVariantLabel } from './chat-models-helpers';
 import { contextLabel, modelCapabilities, modelKey, modelLabel, modelRefs, modelVariants, pickerLists, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, type ModelRef, type PickerModel } from './chat-models-helpers';
+import { NativeNewSessionInputAX } from './new-session-native-owners';
+import type { NativeNewSessionOwner } from './new-session';
+import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
 
 const rowClass = 'min-h-11 px-2 py-2 flex-row items-center gap-2 active:bg-accent disabled:opacity-40';
 const searchPageSize = 40;
 
-/** Selection is read from the session, never inferred from persisted message history. */
-export function ChatModels(props: { target: ChatTarget; onDone: () => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet; sessionSelection?: {
+type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?: {
   value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose: (ref: ModelRef) => void; catalogScope?: string;
-} }) {
+} } | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
+
+/** The picker renders the same controls for a draft, a session, and an assistant. */
+export function ChatModels(props: ModelPickerSource & { onDone: () => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
   const request = captureHostRequest();
   const generation = epoch(), tab = props.initialTab ?? 'model';
+  const draft = props.draft, target = props.target;
+  const directory = draft?.directory ?? target!.directory;
   let alive = true, attempt = 0;
   let retryOperation: (() => Promise<void>) | undefined;
   cleanup(() => { alive = false; attempt++; });
-  const current = () => alive && epoch() === generation;
+  const current = () => alive && epoch() === generation && (!props.draft || props.active() && props.draft.current());
   const sessionSelection = props.sessionSelection;
-  const catalog = createNewSessionCatalog(props.target.directory, current, request, sessionSelection?.catalogScope ?? (app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined));
+  const catalog = createNewSessionCatalog(directory, current, request, sessionSelection?.catalogScope ?? (app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined));
   cleanup(catalog.dispose);
   const { providers, agents, preferences, preferencesReady, partial } = catalog;
   const localSelection = signal<Row>({}), localSelectionReady = signal(false);
-  const selection = sessionSelection?.value ?? localSelection;
-  const selectionReady = sessionSelection?.ready ?? localSelectionReady;
+  const selection = draft?.selection ?? sessionSelection?.value ?? localSelection;
+  const selectionReady = draft ? () => draft.status() === 'ready' : sessionSelection?.ready ?? localSelectionReady;
   const search = signal(''), expandedModel = signal('');
   const readingSelection = signal(false), pending = signal(false), error = signal('');
-  const loading = () => catalog.busy() || (sessionSelection?.loading() ?? readingSelection());
+  const loading = () => catalog.busy() || (draft ? draft.status() === 'loading' : sessionSelection?.loading() ?? readingSelection());
   const loadError = () => error() || (!loading() && !selectionReady() ? t('common.unavailable') : '');
   const variantTarget = signal<PickerModel | null>(null), memory = signal<Row>({});
-  const variantMemory = openModelVariantMemory(props.target.kind === 'session' && app.runtimeScope() ? { hostID: app.runtimeScope()!.hostID, directory: props.target.directory, sessionID: props.target.id } : null);
+  const variantMemory = openModelVariantMemory(target?.kind === 'session' && app.runtimeScope() ? { hostID: app.runtimeScope()!.hostID, directory, sessionID: target.id } : null);
   const selectedModel = (): ModelRef => {
-    const model = props.target.kind === 'session' ? record(selection().model) : { providerID: selection().providerID, id: selection().modelID, variant: selection().variant };
+    const value = record(selection());
+    const model = target?.kind === 'assistant' ? { providerID: value.providerID, id: value.modelID, variant: value.variant } : record(value.model);
     return { providerID: text(model.providerID), modelID: text(model.id), ...(text(model.variant) ? { variant: text(model.variant) } : {}) };
   };
   async function load(preserveError = false) {
@@ -51,16 +59,17 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
     if (!current()) return;
     readingSelection.set(!selectionReady()); if (!preserveError) error.set('');
     const applySelection = async () => {
+      if (!target) return;
       if (sessionSelection) {
         if (!selectionReady() && !sessionSelection.loading()) await sessionSelection.reload();
         return;
       }
-      const value = props.target.kind === 'session'
-        ? await request(`/api/session/${encodeURIComponent(props.target.id)}?${query(props.target.directory)}`)
+      const value = target.kind === 'session'
+        ? await request(`/api/session/${encodeURIComponent(target.id)}?${query(directory)}`)
         : await request('/api/yuri/assistants/snapshot');
       if (!current() || serial !== attempt) return;
-      const result = props.target.kind === 'session' ? record(unwrap(value)) : list(record(value).assistants).find(bot => bot.id === props.target.id);
-      if (!result || result.id !== props.target.id) throw new Error(t('assistants.state.invalidConfiguration'));
+      const result = target.kind === 'session' ? record(unwrap(value)) : list(record(value).assistants).find(bot => bot.id === target.id);
+      if (!result || result.id !== target.id) throw new Error(t('assistants.state.invalidConfiguration'));
       localSelection.set(result); localSelectionReady.set(true); readingSelection.set(false);
     };
     const results = await Promise.allSettled([
@@ -131,9 +140,9 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
     }
     setActiveProvider(providerID);
   };
-  const filteredAgents = computed(() => agents().filter(agent => `${text(agent.name)} ${text(agent.description)}`.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase())));
+  const filteredAgents = computed(() => tab === 'agent' ? agents().filter(agent => `${text(agent.name)} ${text(agent.displayName)} ${text(agent.description)}`.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase())) : []);
   const favorite = (entry: ModelRef) => modelRefs(preferences().favoriteModels).some(ref => sameModel(ref, entry));
-  const resolveVariant = (entry: PickerModel, clickRemembered = false) => resolvedVariant(entry, selectedModel(), preferences(), clickRemembered, rememberedModelVariant(memory(), text(selection().agent), entry));
+  const resolveVariant = (entry: PickerModel, clickRemembered = false) => resolvedVariant(entry, selectedModel(), preferences(), clickRemembered, draft ? text(preferences().defaultVariant) : rememberedModelVariant(memory(), text(selection().agent), entry));
   const displayVariant = (entry: PickerModel, showProvider = false) => resolveVariant(entry, showProvider && !sameModel(entry, selectedModel()));
   const persistPreference = catalog.persistPreference;
   async function toggleFavorite(entry: PickerModel) {
@@ -146,16 +155,25 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
     catch (cause) { if (current()) { error.set(cause instanceof Error ? cause.message : String(cause)); await load(true); } }
     finally { if (current()) pending.set(false); }
   }
-  async function save(body: { model?: Row; agent?: string }) {
+  async function save(body: { model?: { providerID: string; id: string; variant?: string }; agent?: string }) {
     if (!current() || pending() || loading() || !selectionReady() || retryOperation) return;
     pending.set(true); error.set(''); retryOperation = undefined;
     try {
-      if (props.target.kind === 'session') {
-        await request(`${sessionPath(props.target.id, body.model ? 'model' : 'agent')}?${query(props.target.directory)}`, 'POST', body);
-      } else {
-        const bot = typeof selection().revision === 'number' ? selection() : app.bots().find(item => item.id === props.target.id);
+      if (draft) {
+        if (body.agent && record(agents().find(row => row.name === body.agent)?.model).modelID && !catalog.providersReady()) {
+          await catalog.load('model');
+          if (!current()) return;
+          if (catalog.error()) throw new Error(t('common.unavailable'));
+        }
+        const previous = draft.selection();
+        await draft.select(body.agent ? agentDraftSelection(previous, body.agent, agents(), providers(), true) : { ...previous, ...body });
+      } else if (target?.kind === 'session') {
+        await request(`${sessionPath(target.id, body.model ? 'model' : 'agent')}?${query(directory)}`, 'POST', body);
+      } else if (target) {
+        const value = record(selection());
+        const bot = typeof value.revision === 'number' ? value : app.bots().find(item => item.id === target.id);
         if (!bot || typeof bot.revision !== 'number') throw new Error(t('assistants.composer.selectionSaveFailed'));
-        await request(assistantPath(props.target.id, '').replace(/\/$/, ''), 'PATCH', {
+        await request(assistantPath(target.id, '').replace(/\/$/, ''), 'PATCH', {
           expectedRevision: bot.revision,
           ...(body.model ? { providerID: body.model.providerID, modelID: body.model.id, variant: text(body.model.variant) } : { agent: body.agent }),
         });
@@ -166,9 +184,11 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
         // The model is already saved. A failed recent-list write retries only that write.
         const agent = text(selection().agent);
         retryOperation = async () => {
-          const saved = await variantMemory.save(agent, ref, current);
-          if (!current()) return;
-          memory.set(saved);
+          if (!draft) {
+            const saved = await variantMemory.save(agent, ref, current);
+            if (!current()) return;
+            memory.set(saved);
+          }
           await persistPreference('recent', ref);
           if (current()) props.onDone();
         };
@@ -194,7 +214,10 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
   };
   const variantLabel = (variant?: string) => formatPickerVariantLabel(variant, t('chat.modelControls.default'));
   const contextText = (entry: PickerModel) => contextLabel(entry.model, language() === 'system' ? locale() : language());
-  const renderModel = (entry: PickerModel, showProvider = false) => {
+  const renderModel = (entry: PickerModel, section?: 'favorite' | 'recent' | 'search') => {
+    const showProvider = section !== undefined;
+    const key = `${section ?? 'provider'}:${modelKey(entry)}`;
+    const expanded = () => expandedModel() === key;
     const pressed = signal(false);
     const pressFeedback = { onPressDown: () => pressed.set(true), onPressUp: () => pressed.set(false) };
     return <View>
@@ -210,13 +233,22 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
             </View>
           </View>
         </Button>
-        <If when={modelVariants(entry).length > 0}><Button testID={`model-variant-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 px-1 flex-row items-center gap-1" accessibilityLabel={t(expandedModel() === modelKey(entry) ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expandedModel() === modelKey(entry) ? '' : modelKey(entry))}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5, fontWeight: '500' }}>{variantLabel(displayVariant(entry, showProvider))}</Text><Icon name={expandedModel() === modelKey(entry) ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
+        <If when={modelVariants(entry).length > 0}><Button testID={`model-variant-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 px-1 flex-row items-center gap-1" accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : key)}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5, fontWeight: '500' }}>{variantLabel(displayVariant(entry, showProvider))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
         <Button testID={`model-favorite-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry); }}><View style={{ opacity: favorite(entry) ? 1 : 0.6 }}><Icon name={favorite(entry) ? 'star-fill' : 'star'} size={16} /></View></Button>
       </View>
-      <If when={expandedModel() === modelKey(entry) && modelVariants(entry).length > 0}><NativeModelVariants entry={entry} selected={displayVariant(entry, showProvider)} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry.providerID}-${entry.modelID}`} onSelect={variant => selectModel(entry, variant)} onMore={() => variantTarget.set({ ...entry, variant: displayVariant(entry, showProvider) })} /></If>
+      <If when={expanded() && modelVariants(entry).length > 0}><NativeModelVariants entry={entry} selected={displayVariant(entry, showProvider)} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry.providerID}-${entry.modelID}`} onSelect={variant => selectModel(entry, variant)} onMore={() => variantTarget.set({ ...entry, variant: displayVariant(entry, showProvider) })} /></If>
     </View>;
   };
-  void load();
+  if (draft) {
+    let wasActive = false;
+    effect(() => {
+      const active = current();
+      if (active === wasActive) return;
+      wasActive = active;
+      if (active) untracked(() => { void load(); });
+    });
+  }
+  else void load();
   const modelInset = tab === 'model' ? 'px-4' : 'px-2';
   const usesSystemGrabber = props.embedded && platform.os === 'ios';
   const hasRail = () => tab === 'model' && !variantTarget();
@@ -232,13 +264,18 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
   const content = <View class={tab === 'model' ? 'flex-1 gap-3' : 'flex-1 gap-2'}>
     <If when={props.embedded}><NativeModelPickerHandle sheet={props.sheet} /></If>
     <If when={variantTarget()}><NativeModelVariantHeader entry={variantTarget()!} onBack={() => variantTarget.set(null)} onClose={props.onDone} /></If>
-    <If when={hasRail() || loadError() || loading()}><View class={`${modelInset} gap-2${usesSystemGrabber && hasRail() ? ' pt-3' : ''}`}>
-      <If when={hasRail()}><NativeSheetSearch compact testID="model-search" value={search()} onChange={event => updateSearch(event.value)} placeholder={t('chat.modelControls.searchProvidersOrModels')} accessibilityLabel={t('chat.modelControls.searchProvidersOrModels')} clearTestID="model-search-clear" onClear={() => updateSearch('')} /></If>
+    <If when={!variantTarget() || loadError() || loading()}><View class={`${modelInset} gap-2${usesSystemGrabber && !variantTarget() ? ' pt-3' : ''}`}>
+      <If when={!variantTarget()}><NativeSheetSearch compact testID={draft ? 'new-session-selection-search' : tab === 'model' ? 'model-search' : 'model-agent-search'}
+        value={search()} readonly={!!draft && !current()} onChange={event => { if (current()) updateSearch(event.value); }}
+        placeholder={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')}
+        accessibilityLabel={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')}
+        registration={draft ? <NativeNewSessionInputAX field="selection" label={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')} /> : undefined}
+        clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} /></If>
       <If when={loadError()}><Text class="text-sm text-destructive">{loadError()}</Text><Button testID="model-picker-retry" class={rowClass + ' bg-secondary rounded-xl'} disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={loading()}><View class="flex-row items-center gap-1.5"><View class="animate-spin"><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></View></If>
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
-    <View class={`flex-1 flex-row gap-1 ${modelInset}${usesSystemGrabber && tab === 'agent' ? ' pt-3' : ''}`}>
+    <View class={`flex-1 flex-row gap-1 ${modelInset}`}>
     <If when={hasRail()}><Scroll class="w-11 shrink-0" contentClass="gap-1 pb-6" scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={{ opacity: hasQuery() ? 0.4 : 1 }}>
       {railButton(null, t('chat.modelControls.modeValue.all'))}
       <Each of={groups()}>{group => railButton(group().providerID, text(group().provider.name) || group().providerID)}</Each>
@@ -248,8 +285,8 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
       <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id="model-variant-option" full onSelect={variant => selectModel(variantTarget()!, variant)} /></If>
       <If when={hasRail()}>
         <If when={hasQuery()} else={<If when={groups().length > 0}><View class="bg-card rounded-2xl overflow-hidden">
-          <If when={lists().favorites.length > 0}><View testID="model-favorites"><Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{t('chat.modelControls.favorites')}</Text><Each of={lists().favorites}>{entry => renderModel(entry(), true)}</Each></View></If>
-          <If when={lists().recents.length > 0}><View testID="model-recents"><Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{t('chat.modelControls.recent')}</Text><Each of={lists().recents}>{entry => renderModel(entry(), true)}</Each></View></If>
+          <If when={lists().favorites.length > 0}><View testID="model-favorites"><Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{t('chat.modelControls.favorites')}</Text><Each of={lists().favorites}>{entry => renderModel(entry(), 'favorite')}</Each></View></If>
+          <If when={lists().recents.length > 0}><View testID="model-recents"><Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{t('chat.modelControls.recent')}</Text><Each of={lists().recents}>{entry => renderModel(entry(), 'recent')}</Each></View></If>
           <Each of={groups()}>{group => {
             const providerID = group().providerID;
             return <View testID={`model-provider-group-${providerID}`}
@@ -260,11 +297,19 @@ export function ChatModels(props: { target: ChatTarget; onDone: () => void; init
             </View>;
           }}</Each>
         </View></If>}>
-          <If when={results().length > 0}><View class="bg-card rounded-2xl overflow-hidden"><Each of={results().slice(0, searchLimit())}>{entry => renderModel(entry(), true)}</Each></View></If>
+          <If when={results().length > 0}><View class="bg-card rounded-2xl overflow-hidden"><Each of={results().slice(0, searchLimit())}>{entry => renderModel(entry(), 'search')}</Each></View></If>
         </If>
         <If when={!loading() && preferencesReady() && (hasQuery() ? results().length === 0 : groups().length === 0)}><Text class="p-4 text-sm text-muted-foreground">{t('chat.modelControls.noProvidersOrModelsFound')}</Text></If>
       </If>
-      <If when={tab === 'agent'}><Each of={filteredAgents()}>{agent => <Button testID={`model-agent-${text(agent().id) || text(agent().name)}`} class={'p-3 flex-row items-start gap-2 rounded-xl border ' + (selection().agent === (agent().id || agent().name) ? ' bg-card border-primary' : 'border-border/40')} disabled={pending() || loading() || !selectionReady()} onPress={() => { void save({ agent: text(agent().id) || text(agent().name) }); }}><NativeAgentAvatar name={text(agent().name)} size={18} /><View class="flex-1 gap-1.5"><Text style={{ color: nativeAgentAccent(text(agent().name)), fontSize: 14, lineHeight: 18, fontWeight: '600' }}>{text(agent().name).charAt(0).toUpperCase() + text(agent().name).slice(1)}</Text><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19 }}>{text(agent().description)}</Text></View><If when={selection().agent === (agent().id || agent().name)}><Icon name="check" size={16} /></If></Button>}</Each><If when={!loading() && filteredAgents().length === 0}><Text class="p-4 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If></If>
+      <If when={tab === 'agent'}><Each of={filteredAgents()}>{agent => {
+        const name = text(agent().name), id = draft ? name : text(agent().id) || name;
+        const selected = () => selection().agent === id;
+        return <Button testID={`model-agent-${id}`} class={'p-3 flex-row items-start gap-2 rounded-xl border ' + (selected() ? 'bg-card border-primary' : 'border-border/40')}
+          selected={selected()} disabled={pending() || loading() || !selectionReady()} onPress={() => { void save({ agent: id }); }}>
+          <NativeAgentAvatar name={name} size={18} /><View class="flex-1 gap-1.5"><Text style={{ color: nativeAgentAccent(name), fontSize: 14, lineHeight: 18, fontWeight: '600' }}>{draftAgentLabel(agent())}</Text><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19 }}>{text(agent().description)}</Text></View>
+          <If when={selected()}><Icon name="check" size={16} /></If>
+        </Button>;
+      }}</Each><If when={!loading() && filteredAgents().length === 0}><Text class="p-4 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If></If>
     </Scroll>
     </View>
   </View>;

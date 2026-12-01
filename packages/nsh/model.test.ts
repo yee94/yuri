@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, inboxFrom, messageFrom, messagesFrom, runtimeEventFrom, slashCommand, type RuntimeEvent } from './model';
+import { activeFrom, applySessionContent, eventBusy, eventSessionID, inboxFrom, messageFrom, messagesFrom, remoteChatEventFrom, runtimeEventFrom, slashCommand, type ChatTarget, type RuntimeEvent } from './model';
 
 describe('native protocol projections', () => {
   it('strips native version suffixes, preserves identity/clocks, and drops sync replicas', () => {
@@ -65,5 +65,12 @@ describe('native protocol projections', () => {
     expect(eventSessionID(event!)).toBe('s'); expect(eventBusy(event!)).toBe(true);
     expect(eventBusy(runtimeEventFrom({ key: 'chat', data: JSON.stringify({ type: 'session.execution.interrupted', properties: { sessionID: 's', reason: 'shutdown' } }) })!)).toBe(true);
     expect(runtimeEventFrom({ key: 'global', data: 'malformed' })).toBeNull();
+  });
+  it('admits a remote Host session title only for the matching session and directory', () => {
+    const target: ChatTarget = { kind: 'session', id: 's', title: 'Initial', directory: '/repo', remote: { hubId: 'hub', hostId: 'host', instanceId: 'instance' } };
+    const update = (id: string) => ({ type: 'session.updated', properties: { info: { id, title: 'Generated title' } } });
+    expect(remoteChatEventFrom(update(target.id), target.directory, target)?.type).toBe('session.updated');
+    expect(remoteChatEventFrom(update('other'), target.directory, target)).toBeNull();
+    expect(remoteChatEventFrom(update(target.id), '/other', target)).toBeNull();
   });
 });
