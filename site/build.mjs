@@ -24,6 +24,11 @@ const pages = [
 ];
 
 const escapeHtml = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const statsUrl = process.env.SITE_STATS_URL?.trim();
+const statsLink = statsUrl ? new URL(statsUrl) : null;
+if (statsLink && (statsLink.protocol !== 'https:' || statsLink.username || statsLink.password)) {
+  throw new Error('SITE_STATS_URL must be a public HTTPS URL');
+}
 
 for (const page of pages) {
   const dict = dictionaries[page.lang];
@@ -61,6 +66,7 @@ for (const page of pages) {
     .replaceAll('{{base}}', page.base)
     .replaceAll('{{switchHref}}', page.switchHref)
     .replaceAll('{{docsHref}}', page.lang === 'zh' ? '/docs/' : '/en/docs/')
+    .replaceAll('{{statsNav}}', statsLink ? `<a href="${escapeHtml(statsLink.href)}">${escapeHtml(text('nav.stats'))}</a>` : '')
     .replace(/(src|href)="((?:\.\.\/)?assets\/[^"?]+)"/g, (_, attr, url) => {
       const file = path.join(root, url.replace(/^\.\.\//, ''));
       assets.add(url.replace(/^\.\.\//, ''));

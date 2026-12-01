@@ -1,6 +1,6 @@
 :root {
   color-scheme:dark;
-  --surface-background:#0a0a09;
+  --surface-background:var(--yuri-canvas);
   --surface-elevated:#141416;
   --surface-foreground:#eeede8;
   --surface-muted-foreground:#a9a8a0;
@@ -15,7 +15,7 @@
   --theme-tokyo:#7aa2f7;
   --theme-cursor:#4c9df3;
   --theme-nord:#88c0d0;
-  --pad:clamp(24px,5.55vw,88px);
+  --pad:var(--yuri-content-padding);
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
 }
 * { box-sizing:border-box; }
@@ -28,17 +28,14 @@ img { display:block; max-width:100%; height:auto; }
 [hidden] { display:none!important; }
 a:focus-visible,button:focus-visible,summary:focus-visible { outline:2px solid var(--interactive-focus-ring); outline-offset:6px; }
 ::selection { color:var(--surface-background); background:var(--interactive-selection); }
-.wrap { max-width:1440px; margin-inline:auto; padding-inline:var(--pad); }
+.wrap { max-width:var(--yuri-content-width); margin-inline:auto; padding-inline:var(--pad); }
 .skip { position:fixed; top:8px; left:16px; padding:10px 18px; z-index:100; background:var(--primary-base); color:var(--primary-foreground); transform:translateY(-200%); }
 .skip:focus-visible { transform:none; }
-.nav { position:fixed; inset:0 0 auto; z-index:20; background:color-mix(in srgb,var(--surface-background) 85%,transparent); backdrop-filter:blur(18px); }
-.nav-row { display:flex; align-items:center; gap:28px; height:72px; }
 .brand { display:flex; align-items:center; gap:10px; font-size:21px; font-weight:550; letter-spacing:-.04em; }
 .icon-defs { position:absolute; width:0; height:0; overflow:hidden; }
 .icon { width:20px; height:20px; flex:none; fill:currentColor; }
 .brand .nav-wordmark { width:64px; height:auto; }
 .hero-wordmark { width:clamp(240px,24vw,360px); height:auto; }
-.nav-github { display:inline-flex; align-items:center; gap:8px; }
 .button[data-download-primary] { gap:12px; }
 .hero-release { margin-top:14px; font-size:12px; color:var(--surface-muted-foreground); }
 .hero-release a { text-decoration:underline; text-underline-offset:3px; }
@@ -55,13 +52,6 @@ a:focus-visible,button:focus-visible,summary:focus-visible { outline:2px solid v
 #downloads>.text-link { margin:0 12px; }
 @media(max-width:700px) { .download-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .download-grid a { gap:10px; padding:16px 12px; } .download-grid a>.icon:last-child { display:none; } .hero-wordmark { width:220px; } }
 @media(max-width:360px) { .download-grid { grid-template-columns:1fr; } }
-.nav nav { display:flex; align-items:center; gap:28px; margin-left:auto; font-size:13px; color:var(--surface-muted-foreground); }
-.nav nav a,.language,.nav-github { padding-block:12px; }
-.nav a:hover { color:var(--interactive-selection); }
-.language { font-size:12px; margin-left:18px; }
-.nav-github { font-size:13px; }
-.nav-docs { font-size:13px; padding-block:12px; }
-.nav-github span { margin-left:6px; color:var(--surface-muted-foreground); }
 .button { display:inline-flex; align-items:center; justify-content:center; gap:30px; padding:12px 20px; border:1px solid var(--primary-base); border-radius:6px; background:var(--primary-base); color:var(--primary-foreground); font-size:14px; font-weight:500; }
 .button:hover { background:var(--interactive-selection); }
 .text-link { font-size:14px; padding-block:12px; }
@@ -320,9 +310,6 @@ footer a:hover { text-decoration:underline; }
 }
 
 @media(max-width:999px) {
-  .nav nav { gap:18px; }
-  .nav-row { gap:20px; }
-  .language { margin-left:auto; }
   .hero { min-height:740px; }
   .hero-art { object-position:65% center; }
   .connection-stage { min-height:680px; padding-top:65px; }
@@ -345,10 +332,6 @@ footer a:hover { text-decoration:underline; }
 
 @media(max-width:650px) {
   html { scroll-padding-top:85px; }
-  .nav-row { height:64px; gap:14px; }
-  .language { margin-left:auto; }
-  .nav nav { display:none; }
-  .nav-github { font-size:12px; }
   .brand { font-size:20px; }
   .hero { height:auto; min-height:100svh; max-height:none; flex-direction:column; align-items:stretch; }
   .hero-art { position:relative; inset:auto; z-index:0; order:2; height:clamp(300px,85vw,440px); flex:none; object-position:78% center; opacity:.8; mask-image:linear-gradient(transparent,#000 18%,#000 75%,transparent); }
@@ -437,5 +420,5 @@ footer a:hover { text-decoration:underline; }
   .footer-row { gap:16px; flex-wrap:wrap; }
   .footer-row span { font-size:11px; }
 }
-@media(max-width:380px) { .nav-github span { display:none; } }
+
 @media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
