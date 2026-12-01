@@ -532,7 +532,7 @@ export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Pr
   return flight;
 }
 let nextChatOwner = 0;
-export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void> | undefined; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; loadLatestUser?: boolean } = {}) {
+export function createChat(target: ChatTarget, dependencies: { messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null; deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null; beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void; pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void; onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; loadLatestUser?: boolean } = {}) {
   const remote = target.remote === undefined ? undefined : Object.freeze({ ...target.remote });
   if (remote) {
     if (target.kind !== 'session' || ![remote.hubId, remote.hostId, remote.instanceId, ...(remote.scopeGeneration === undefined ? [] : [remote.scopeGeneration])]
@@ -1406,9 +1406,10 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
               if (!overlap && !boundary.complete) { catchup = { page, anchors: known, visited }; batch(() => { if (historyPresentationListener) presentHistory('presentation', { hasGap: true }); hasGap.set(true); }); return; }
            }
            if (!older) catchup = undefined;
+          let afterOlderHistoryCommit: void | (() => void) = undefined;
           if (older) {
             const rest = dependencies.beforeOlderHistoryCommit?.();
-            if (rest) await rest;
+            if (rest) afterOlderHistoryCommit = await rest;
             if (!valid()) return;
           }
           if (historyAtStart !== historyRevision) { queued = true; pendingRefresh.add('messages'); return; }
@@ -1470,6 +1471,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
               updateTasks();
               adoptedMessages = true;
             });
+             afterOlderHistoryCommit?.();
              snapshotCommitted();
              if (!historyReadFailed) {
                rememberHistory();

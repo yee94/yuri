@@ -111,6 +111,14 @@ const server = createServer(async (req, res) => {
     if (url.searchParams.has('oversized')) { res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': String(32 * 1024 * 1024 + 1) }); return res.end(); }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('native fixture 文本');
   }
+  if (url.pathname === '/api/fs/raw') {
+    if (req.headers.authorization !== `Bearer ${credential}` || req.headers.accept !== '*/*') return json({ error: 'unauthorized' }, 401);
+    const range = req.headers.range;
+    if (url.searchParams.get('path') !== '/fixture/录音 + clip.mp3' || range !== 'bytes=1048576-2097151') return json({ error: 'invalid_media_range' }, 400);
+    const body = Buffer.alloc(1024 * 1024, 73);
+    res.writeHead(206, { 'Content-Type': 'audio/mpeg', 'Content-Length': body.length, 'Content-Range': 'bytes 1048576-2097151/31457280', ETag: '"audio-fixture"' });
+    return res.end(body);
+  }
   if (url.pathname.startsWith('/api/fs/serve/')) {
     if (req.headers.authorization !== `Bearer ${credential}`) return json({ error: 'unauthorized' }, 401);
     if (url.pathname.endsWith('/redirect')) { res.writeHead(302, { Location: '/api/config/settings' }); return res.end(); }
@@ -398,6 +406,10 @@ final class ProbeProtocol: URLProtocol {
         try require((attachment["uri"] as? String)?.removingPercentEncoding == "file:///fixture/附件 #.txt", "invalid Host file URI")
         func verifyResources(_ label: String) async throws {
             let transport = try bridge.resourceTransport()
+            let range = try bridge.resourceMediaTransport(expectedHost: RuntimeHostScope(bridge.snapshot["runtimeScope"]))
+            let media = try await range("/fixture/录音 + clip.mp3", 1_048_576, 2_097_151)
+            try require(media.status == 206 && media.mime == "audio/mpeg" && media.range == "bytes 1048576-2097151/31457280"
+                && media.etag == "\\\"audio-fixture\\\"" && media.data == Data(repeating: 73, count: 1_048_576), "media range failed: \\(label)")
             let value = try await transport.read("/api/fs/serve/fixture/neutral.txt", 1024)
             try require(value.status == 200 && String(decoding: value.data, as: UTF8.self) == "neutral resource 文本", "resource bearer/body failed: \\(label)")
             let redirect = try await transport.read("/api/fs/serve/fixture/redirect", 1024)
@@ -501,7 +513,7 @@ final class ProbeProtocol: URLProtocol {
         let reconnected = try await call("runtime.request", ["path": "/api/config/settings"]) as? [String: Any]
         try require((reconnected?["body"] as? [String: Any])?["authorized"] as? Bool == true, "relay reconnect failed")
         bridge.stop()
-        print("Native bridge passed: direct and Relay auth, remote targets and scope generations, stale scopes, attachments, SSE, resource limits and redirects; Relay pairing fallback, one-time redemption, trusted HTTPS discovery and anonymous reachability")
+        print("Native bridge passed: direct and Relay auth, remote targets and scope generations, stale scopes, attachments, SSE, authorized media ranges, resource limits and redirects; Relay pairing fallback, one-time redemption, trusted HTTPS discovery and anonymous reachability")
     }
 }
 `);

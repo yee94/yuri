@@ -148,11 +148,12 @@ import { createNativeCompactionDisclosure, NativeTranscriptBody } from './transc
 import { createNativeHistoryRows } from './history-rows';
 import { createNativeHistoryList } from './history-list';
 import { createNativeHistoryScroll } from './history-scroll';
+import { createNativeReadingHold } from './history-reading-hold';
 import { NativeHistoryLoading } from './history-loading';
 import { createNativeHistoryFocus, type NativeHistoryFocusState } from './history-focus';
 import { createNativeHistoryFooterController } from './history-footer-controller';
 import { createNativePendingHeaders, nativeRowTurnPresentation, nativeSessionReplyStatus, nativeTurnHeaderMessage, nativeUserActionsVisible } from './transcript-tools-turn-model';
-import { createNativeReplyStatusPresentation, createNativeTurnModelNames, NativeSessionReplyStatus, NativeTurnError, NativeTurnHeader } from './transcript-tools-turn';
+import { createNativeReplyStatusPresentation, createNativeTurnModelNames, NativeSessionReplyFooter, NativeSessionReplyStatus, NativeTurnError, NativeTurnHeader } from './transcript-tools-turn';
 import { ProjectsHome, ProjectDetail, type ProjectsNavigation } from './projects';
 import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-sheet';
 import { createGuiAppsController, type GuiAppsController, type GuiAppsSource } from './gui-apps';
@@ -170,7 +171,6 @@ import { AssistantComposerField } from './assistants-composer-field';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
 import { NativeSendFlight, NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
 import { sameAttachment } from './drafts';
-import { AssistantTailHeight } from './assistants-tail-height';
 import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { SETTINGS_ENTRIES, SettingsHome, SettingsPage, type SettingsRoute, type SettingsCallbacks } from './settings';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
@@ -192,6 +192,7 @@ import { NativeRemoteDesktopPage } from './remote-desktop';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
 import { hasUIKitNavigation, NavPage } from './navigation-page';
 import { NativeNewSessionPage, type NativeFirstSendPresentation } from './new-session-page';
+import { NativeForkProgress, type NativeForkStage } from './fork-progress';
 import type { NativeNewSessionPageHandoff } from './new-session';
 import { createNewSessionAdmission, type NewSessionAdmissionState } from './new-session-admission';
 import { NativeGoalChip, NativeGoalObjectiveCounter, NativeGoalRow } from './chat-goal';
@@ -231,7 +232,7 @@ type Route =
   | { kind: "connect"; link?: string; edit?: ConnectionEditorMutation }
   | { kind: 'connection-editor'; id: string }
   | { kind: "project"; project: Project; createWorktree?: boolean }
-  | { kind: "chat"; target: ChatTarget; messageID?: string; handoff?: NativeNewSessionPageHandoff; firstSend?: NativeFirstSendPresentation }
+  | { kind: "chat"; target: ChatTarget; messageID?: string; handoff?: NativeNewSessionPageHandoff; firstSend?: NativeFirstSendPresentation; forked?: boolean }
   | { kind: 'new-session'; project?: Project; directory?: string }
   | { kind: 'project-directory' }
   | { kind: 'remote-desktop' }
@@ -327,7 +328,7 @@ function openTaskEditor(item?: Row) {
   } : undefined });
 }
 const projectChangesSource = signal<Extract<ChangesSource, { kind: 'workspace' }> | null>(null);
-const openChat = (target: ChatTarget, options?: { messageID?: string }) => nav.push({ kind: "chat", target, messageID: options?.messageID });
+const openChat = (target: ChatTarget, options?: { messageID?: string; forked?: boolean }) => nav.push({ kind: "chat", target, messageID: options?.messageID, ...(options?.forked ? { forked: true } : {}) });
 function openResourceFile(path: string, directory: string, targetLine?: number) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
   if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
@@ -1170,7 +1171,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       const staged = conversationQuotes();
       if (staged.length === quotes.length && staged.every((quote, index) => quote === quotes[index])) conversationQuotes.set(EMPTY_COMPOSER_QUOTES);
     },
-    ...(props.target.kind === 'session' ? { beforeInboxDelivery: animateInboxDelivery, loadLatestUser: true, beforeOlderHistoryCommit: () => historyScroll.waitForRest(), onLiveContent: (event, previous) => {
+    ...(props.target.kind === 'session' ? { beforeInboxDelivery: animateInboxDelivery, loadLatestUser: true, beforeOlderHistoryCommit: holdReadingPosition, onLiveContent: (event, previous) => {
       if (nav.routes().at(-1) === props.route && !sessionResource() && !changesSource() && !modelPicker() && !timelineOpen() && !mcpPanel() && !btw()?.state().open) {
         chatStreamFeedback(event, previous, showReasoningFeedback);
       }
@@ -1201,13 +1202,25 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   mountedChats.set(props.route, chat);
   cleanup(() => mountedChats.delete(props.route));
   const admissionState = signal<NewSessionAdmissionState>(props.handoff ? 'idle' : 'complete');
+  // The first send replaces the draft page in place: UIKit takes the entering page's animation for a replace, so it must not slide in.
+  const enteringFromDraft = signal(!!props.handoff);
+  effect(() => {
+    if (!enteringFromDraft() || !operations.current()) return;
+    requestAnimationFrame(() => enteringFromDraft.set(false));
+  });
   let firstSend = props.route.firstSend;
   const messageSpeech = createNativeSpeech({ current: () => !remote && current() && chat.active(), operation: operations.operation, onError: showChatError });
+  const forkStage = signal<Exclude<NativeForkStage, 'loading'> | null>(null);
   const history = createNativeTranscriptHistory({ chat, target: props.target, current, operation: operations.operation,
     key: remote ? JSON.stringify([epoch(), ...remoteIdentity, props.target.directory, props.target.id]) : `${epoch()}:${props.target.kind}:${props.target.directory}:${props.target.id}`,
     storageKey: encodeURIComponent(JSON.stringify([app.connection()?.id, ...remoteIdentity, props.target.directory, props.target.kind, props.target.id])),
-    onOpenChat: target => { if (current() && chat.active()) openChat(target); },
+    onOpenChat: target => { if (current() && chat.active()) openChat(target, { forked: true }); },
+    onForkStage: forkStage.set,
   });
+  // The loading step is the opened page's own: it covers the cold first page until history resolves.
+  const forkProgressStage = computed<NativeForkStage | null>(() => forkStage() ?? (props.route.forked && chat.initialHistoryPending() && !chat.historySeedShown() ? 'loading' : null));
+  effect(() => { if (forkStage() === 'opening' && nav.routes().at(-1) !== props.route) forkStage.set(null); });
+  operations.onRetire(() => forkStage.set(null));
   const sessionProject = computed(() => {
     if (props.target.kind !== 'session' || remote) return undefined;
     const session = app.sessions().find(item => item.id === props.target.id && item.directory === props.target.directory) ?? props.target;
@@ -1347,7 +1360,6 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     }
     return rows;
   });
-  const easeContactTail = () => contactFollowing() && current() && chat.active() && lifecycle() === 'active';
   const hasTranscript = () => props.target.kind === 'assistant' ? bodyRows().length > 0 : displayedMessages().length > 0 || !!replyStatusPresentation?.displayed();
   // A cold open reveals the first page and its automatic older pages together instead of growing page by page.
   const noBodyRows: readonly NativeBodyRow[] = [];
@@ -1357,9 +1369,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const latestRowKey = computed(() => bodyRows()[0]?.key);
   const latestIsReply = computed(() => bodyRows()[0]?.head.role === 'assistant');
   const statusBelowRows = () => !!latestRowKey() && !!replyStatusPresentation?.displayed();
+  const statusInListHeader = () => !latestIsReply() && !!replyStatusPresentation?.displayed();
   const transcriptRef = signal<ListRef | null>(null);
   const searchOpen = signal(false), searchQuery = signal(''), searchIndex = signal(0);
-  const replyMotion = createSessionReplyMotion(() => !contactFlight && sessionFollowing() && !searchOpen() && operations.current() && chat.active() && lifecycle() === 'active', historyList.indexOf);
+  const replyMotion = createSessionReplyMotion(() => (contactFlight ? contactFollowing() : sessionFollowing()) && !searchOpen() && operations.current() && chat.active() && lifecycle() === 'active', historyList.indexOf);
   const searchHits = computed(() => searchOpen() ? searchTranscriptRows(bodyRows(), searchQuery()) : []);
   const activeSearchIndex = () => searchHits().length ? Math.min(Math.max(0, searchIndex()), searchHits().length - 1) : 0;
   const activeSearchHit = computed<TranscriptSearchHit | null>(() => searchHits()[activeSearchIndex()] ?? null);
@@ -1433,10 +1446,17 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     ? nativeSessionReplyStatus(bodyRows()[0], { sending: chat.sending(), pendingID: sendDispatch()?.message.id, live: chat.busy(),
       sessionID: props.target.id, translate: t, retry: chat.retry(), permission: chat.permissions().length > 0, executionFailed: !!chat.executionError() }) : null);
   const replyStatusPresentation = props.target.kind === 'session' ? createNativeReplyStatusPresentation(replyStatus, statusCurrent) : undefined;
+  const renderReplyStatus = () => <View style={{ opacity: sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!sendFlight.pending()}>
+    <NativeSessionReplyStatus presentation={replyStatusPresentation!} current={statusCurrent} />
+  </View>;
   if (!contactFlight) effect(() => {
     if (sendDispatch() && !chat.sending() && !optimisticMessage() && !replyStatus()?.label) clearDispatch();
   });
   const pendingHeaders = computed(() => projectPendingHeaders(bodyRows(), chat.busy() || !!sendDispatch() && !!replyStatus()?.label, chat.streamingMessageIDs().size > 0));
+  const pendingTailHeader = computed(() => {
+    const row = bodyRows()[0];
+    return row && pendingHeaders().has(row.head.id) ? row : undefined;
+  });
   const activityChoices = signal<Record<string, boolean>>({});
   const compactionScope = computed(() => JSON.stringify([app.connection()?.id, props.target.directory, props.target.id]));
   const compactionDisclosure = computed(() => { compactionScope(); return createNativeCompactionDisclosure(); });
@@ -1457,6 +1477,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   let historyOlderEdge: ViewRef | undefined;
   const keepSessionHistorySlot = signal(false);
   effect(() => { if (props.target.kind === 'session' && chat.more()) keepSessionHistorySlot.set(true); });
+  const historyLoadingVisible = signal(false);
   const historyScroll = createNativeHistoryScroll({
     current: () => current() && chat.active() && lifecycle() === 'active',
     loading: () => chat.olderLoading(),
@@ -1465,8 +1486,14 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       await chat.loadOlder(automatic);
       if (operation?.current() && chat.historyError()) showChatError('chat.history.loadOlderFailed');
     },
-    onOlderRequested: () => { if (chat.olderLoading()) Haptics.impact('light'); },
-    loadLatest: () => { if (chat.loading() || chat.olderLoading()) return Promise.resolve(); footerEvents().onLatest(); return chat.load(false, ['messages']); },
+    onLoadingVisible: visible => historyLoadingVisible.set(visible),
+    loadLatest: () => {
+      if (chat.loading() || chat.olderLoading()) return Promise.resolve();
+      footerEvents().onLatest();
+      // NSH raises this as soon as the reader leaves the newest rows; a live, contiguous window has nothing newer to read.
+      if (!chat.hasGap() && chat.streamState() === 'live') return Promise.resolve();
+      return chat.load(false, ['messages']);
+    },
     atOlderEdge: async () => {
       const list = transcriptRef(), edge = historyOlderEdge;
       if (!list || !edge) return false;
@@ -1476,8 +1503,22 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         && marker.pagePosition.y < viewport.pagePosition.y + viewport.bounds.size.height;
     },
   });
-  effect(() => { if (!current() || !chat.active() || lifecycle() !== 'active') historyScroll.reset(); });
-  cleanup(historyScroll.reset);
+  // An older page commits only at rest, and the reader's row stays where it was across the commit.
+  const readingHold = createNativeReadingHold({
+    list: transcriptRef, keys: historyList.keys, indexOf: historyList.indexOf,
+    atLatest: () => chrome.atLatest(), pinEdge: historyScroll.atRequestedOlderEdge,
+    interaction: historyScroll.interaction, idle: historyScroll.idle,
+  });
+  async function holdReadingPosition() {
+    do {
+      const rest = historyScroll.waitForRest();
+      if (rest) await rest;
+      const afterCommit = await readingHold.prepare();
+      if (historyScroll.idle()) return afterCommit;
+    } while (current() && chat.active());
+  }
+  effect(() => { if (!current() || !chat.active() || lifecycle() !== 'active') { historyScroll.reset(); readingHold.cancel(); } });
+  cleanup(() => { historyScroll.reset(); readingHold.cancel(); });
   const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory);
   const recording = signal(false), tapRecording = signal(false),
     attaching = signal(false);
@@ -1704,6 +1745,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const sourceQuotes = inputMode() === 'normal' && !chat.draft().trimStart().startsWith('/') ? conversationQuotes() : EMPTY_COMPOSER_QUOTES;
     const pressedKeyboardHeight = keyboardFrame().height;
     const attachmentSource = sourceAttachments.length && chromeState().dock < 1 ? composerAttachmentStrip?.measure().catch(() => null) : undefined;
+    // Measured while the draft still shows: once it is hidden the editor shrinks to one line.
+    const pressedEditor = !contactFlight && chromeState().dock >= 1 ? compactEditor : editor;
+    const editorSource = pressedEditor?.measure().catch(() => null);
     let dispatchedID: string | undefined, enqueuedID: string | undefined;
     function stage(messageID: string, body: string, draftRevision: number, files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>) {
       if (!lane?.current()) return;
@@ -1714,7 +1758,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       const media = files.length > 0;
       const sourceView = !contactFlight && dock >= 1 ? compactEditor : editor;
       const stripSource = media && dock < 1 && keyboardFrame().height === pressedKeyboardHeight ? attachmentSource : undefined;
-      const source = draftRevision === sourceRevision && draftRevision === chat.draftRevision() ? stripSource ?? sourceView?.measure().catch(() => null) : undefined;
+      const pressedSource = sourceView === pressedEditor && keyboardFrame().height === pressedKeyboardHeight ? editorSource : undefined;
+      const source = draftRevision === sourceRevision && draftRevision === chat.draftRevision() ? stripSource ?? pressedSource ?? sourceView?.measure().catch(() => null) : undefined;
       const reserveRow = chrome.atLatest() && (!contactFlight || contactFollowing());
       if (contactFlight && !contactFollowing()) transcriptRef()?.scrollTo({ y: contactEndOffset, animated: true });
       if (!contactFlight && chromeState().dock > 0) resumeLatest();
@@ -2045,10 +2090,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     && !mcpPanel() && !goalPanel() && !modelPicker() && !timelineOpen() && !changesSource() && !sessionResource()
     && !statusPopovers.opened() && !btw()?.state().open,
   armed => Haptics.impact(armed ? 'medium' : 'light'));
-  return (
-    <NavPage
+  function renderPage(content: JSX.Element) {
+    return <NavPage
       title={session && !ios ? chat.title() : ''}
       hidesBottomBarWhenPushed
+      animation={enteringFromDraft() ? 'none' : undefined}
       headerTransparent
       headerBackTitle=""
       headerClass="text-foreground tint-foreground"
@@ -2061,6 +2107,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       header={session && !androidSession ? renderHeader() : undefined}
       class="flex-1 bg-background"
     >
+      {content}
+    </NavPage>;
+  }
+  // Keep the touch responder mounted when NavPage updates its recording chrome.
+  return renderPage(
+    <>
       <If when={props.target.kind === 'assistant'}><AssistantWallpaper /></If>
        <If when={ios}>
          <NativeChatBackButton label={t('header.actions.backAria')}
@@ -2094,6 +2146,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         onClose={closeSearch}
       />
       <NativeToast testID="chat-toast" active={current() && chat.active() && !goalPanel()} message={chatToast()} topInset={headerBottom()} />
+      <If when={forkProgressStage()}>{stage => <NativeForkProgress stage={stage} current={() => current() && chat.active()} />}</If>
       <If when={!readOnlyPrompt() && !chat.sending() && ((!!chat.pendingSend() && !uncertainGoal()) || ['unconfirmed', 'error'].includes(admissionState()))}>
         <Button
           class={quiet}
@@ -2147,14 +2200,17 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           paddingRight: nativeDensity().chat.transcript.paddingHorizontal + safeArea().right,
         }}
         header={() => <View>
-          {/* The reply status sits below every row, so rows move around it instead of carrying it along. */}
-          <SessionReplyMotionTail motion={replyMotion} enabled={session} gap={statusBelowRows() ? nativeDensity().chat.transcript.gap : 0}>
-            <If when={!!replyStatusPresentation?.displayed()}><NativeSessionReplyStatus presentation={replyStatusPresentation!} current={statusCurrent} /></If>
-          </SessionReplyMotionTail>
+          {/* The pending model and status hand their combined footprint to the first reply. */}
+          <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled gap={pendingTailHeader() || statusInListHeader() && statusBelowRows() ? nativeDensity().chat.transcript.gap : 0}>
+            <If when={pendingTailHeader()}>{row => <View style={{ paddingBottom: statusInListHeader() ? 4 : 0, opacity: sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!sendFlight.pending()}>
+              <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />
+            </View>}</If>
+            <If when={statusInListHeader()}>{renderReplyStatus()}</If>
+          </SessionReplyMotionTail></If>
           <BlockingRequests chat={chat} />
-          <If when={!session}><AssistantTailHeight enabled={easeContactTail()} paused={!!contactFlight?.pending()}>
+          <If when={!session}><SessionReplyMotionTail motion={replyMotion} enabled gap={0}>
             <If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} /></If>
-          </AssistantTailHeight></If>
+          </SessionReplyMotionTail></If>
           <View testID="transcript-composer-inset" style={{ height: sendFlight.composerInset() + 16 }} /></View>}
         inverted
         onScrollDragStart={event => { clearQuoteSelection(); listHistoryEvents().onScrollDragStart(event); }}
@@ -2187,8 +2243,18 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           const streaming = computed(() => chat.streamingMessageIDs().has(item().id));
           const working = () => row().isLastTurn && chat.busy();
           const presentation = computed(() => session ? nativeRowTurnPresentation(row(), working()) : undefined);
+          const hasTurnHeader = () => row().head.role === 'assistant' && presentation()?.header === true;
+          const hasPendingHeader = () => session && latestRowKey() !== row().key && pendingHeaders().has(row().head.id);
+          const hasReplyFooter = () => session && !remote && presentation()?.footer === true;
+          const followedByStatus = () => latestRowKey() === row().key && statusBelowRows();
           const provisionalActions = () => item().role === 'user' && (sendFlight.hidden(item().id) || optimisticMessage()?.id === item().id);
           const cardTurn = () => session && !remote && nativeAppearance.current()?.showTurnChangedFiles !== false && presentation()?.changes ? row().turn : undefined;
+          const renderActions = () => (
+            /* A sent message holds its footer's footprint from the start; the actions stay inert until the Host echo. */
+            <View accessibilityElementsHidden={provisionalActions()} style={{ opacity: provisionalActions() ? 0 : undefined, pointerEvents: provisionalActions() ? 'none' : undefined }}>
+              <NativeMessageActions history={history} message={item} speech={messageSpeech} tps={presentation()?.tps} duration={presentation()?.duration} />
+            </View>
+          );
           const searchFocused = () => searchOpen() && activeSearchHit()?.rowKey === row().key;
           const sender = () => {
             if (props.target.kind !== 'assistant') return {};
@@ -2196,12 +2262,13 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             return peerID ? app.bots().find(bot => bot.id === peerID) ?? { id: peerID, name: text(message?.fromAssistantName) } : contactBot();
           };
           const renderContent = (measure: (height: number) => void) => (
-          <View class={(props.target.kind === 'assistant' ? '' : item().role === 'user' ? 'pt-2' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={{ flexShrink: 0, minHeight: streaming() && floor() > 0 ? floor() : undefined }}
+          <View class={(!session ? '' : item().role === 'user' ? 'pt-2' : row().head.role === 'assistant' ? '' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={{ flexShrink: 0, minHeight: streaming() && floor() > 0 ? floor() : undefined }}
             onLayout={event => { const height = event.bounds.size.height; measure(height); const current = untracked(floor), next = nextStreamingHeightFloor(current, height, untracked(streaming)); if (next !== current) floor.set(next); }}>
-            <If when={session && row().head.role === 'assistant' && presentation()?.header}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></If>
+            <If when={hasTurnHeader()}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></If>
             <AssistantTranscriptRow enabled={props.target.kind === 'assistant'} outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'} bot={sender()} active={chat.active()} queued={chat.queuedAssistantTurn?.(row().head)}
               date={row().contact?.date} joinedBefore={row().contact?.joinedBefore} joinedAfter={row().contact?.joinedAfter} failed={!!row().head.error}>
             <NativeTranscriptBody row={row()} sendFlight={sendFlight} contactBot={props.target.kind === 'assistant' ? contactBot() : undefined} live={working()} activityMaterialization={chat.activityMaterialization} autoRead={remote ? undefined : autoRead} autoReadScope={autoReadScope()} streaming={streaming()} collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null} renderCard={card => remote ? <></> : <ResourceCard card={card} contact={props.target.kind === 'assistant'} branches={contactBranches} operation={operations.operation} />} target={props.target} current={statusCurrent} onOpenAttachment={remote ? undefined : previewMessageAttachment} onOpenSkill={remote ? undefined : name => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'skills.installed', entity: name, directory: props.target.directory } }); }}
+              hasTurnHeader={hasTurnHeader()} trailingReplyChrome={session && row().head.role === 'assistant' && (followedByStatus() || hasReplyFooter() && !cardTurn())}
               speech={remote ? undefined : messageSpeech} speechFollow={remote ? undefined : speechFollow}
               onQuoteSelection={session ? onQuoteSelection : undefined}
               compactionDisclosure={compactionDisclosure()} activityChoice={activityChoices()[row().turn?.turnId ?? row().key]} onToggleActivity={(turnID, expanded) => {
@@ -2218,29 +2285,26 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
               }}
             />
             </AssistantTranscriptRow>
+            <If when={session && !remote && nativeUserActionsVisible(row())}>{renderActions()}</If>
+            <If when={hasPendingHeader()}><View style={{ marginTop: nativeDensity().chat.transcript.gap }}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
+            <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
             <Each of={cardTurn() ? [cardTurn()!] : []} key={turn => `${turn.turnId}:${turnChangesSignature(turn)}`}>{turn => {
               const signature = turnChangesSignature(turn());
-              return <NativeTurnChangesCard turn={turn()} target={props.target} directories={workspaceDirectories()} operation={operations.operation}
+              return <View class={row().head.role === 'assistant' ? 'mt-2' : ''}><NativeTurnChangesCard turn={turn()} target={props.target} directories={workspaceDirectories()} operation={operations.operation}
                 onOpen={source => openTurnChanges(source, row())}
                 onRevert={readOnlyPrompt() ? undefined : messageID => revertTurnChanges(messageID, () => {
                   const visible = cardTurn();
                   return !!visible && visible.turnId === turn().turnId && turnChangesSignature(visible) === signature;
-                })} revertDisabled={chat.busy() || chat.sending() || chat.historyBusy()} />;
+                })} revertDisabled={chat.busy() || chat.sending() || chat.historyBusy()} /></View>;
             }}</Each>
-            <If when={session && !remote && (nativeUserActionsVisible(row()) || !!presentation()?.footer)}>
-              {/* A sent message holds its footer's footprint from the start; the actions stay inert until the Host echo. */}
-              <View accessibilityElementsHidden={provisionalActions()} style={{ opacity: provisionalActions() ? 0 : undefined, pointerEvents: provisionalActions() ? 'none' : undefined }}>
-                <NativeMessageActions history={history} message={item} speech={messageSpeech} tps={presentation()?.tps} duration={presentation()?.duration} />
-              </View>
-            </If>
-            <If when={session && pendingHeaders().has(row().head.id)}><View class="mt-2"><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
-            <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
+            <If when={session && followedByStatus() && row().head.role === 'assistant'}>{renderReplyStatus()}</If>
+            <If when={hasReplyFooter()}><NativeSessionReplyFooter followsChanges={!!cardTurn()}>{renderActions()}</NativeSessionReplyFooter></If>
           </View>
           );
           const renderFlightRow = (render: typeof renderContent) => <NativeSendFlightRow flight={sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={render} />;
           if (session) {
-            // Above the reply status the newest row keeps the spacing the status had inside it; the status carries the row gap.
-            const gap = () => statusBelowRows() && latestRowKey() === row().key ? item().role === 'user' ? 0 : 8 : nativeDensity().chat.transcript.gap;
+            // Keep the normal row gap after the latest chrome, even before the assistant row exists.
+            const gap = () => followedByStatus() && statusInListHeader() && !pendingTailHeader() ? 0 : nativeDensity().chat.transcript.gap;
             const track = (id: string) => latestRowKey() === id || historyList.indexOf(id) === 1 && latestIsReply();
             return <Each of={[key()]} key={value => value}>{rowID => {
               const id = rowID();
@@ -2253,8 +2317,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           }
           return <Each of={[row().key]} key={id => id}>{id => {
             const entering = enteringContactRows.has(id());
-            return <AssistantTailHeight entering={entering} paused={!!contactFlight?.pending()}
-              enabled={easeContactTail() && (entering || row().head.role === 'assistant' && latestRowKey() === id())}>{renderFlightRow(renderContent)}</AssistantTailHeight>;
+            return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id()} entering={entering} gap={0}
+              track={entering || row().head.role === 'assistant' && latestRowKey() === id()}>{renderContent(measure)}</SessionReplyMotionRow>);
           }}</Each>;
         }}</If>;
         }}
@@ -2262,7 +2326,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       </If>
       </View>
       <If when={openingHistory()}><View testID="history-initial-loading" class="absolute inset-x-0 items-center" style={{ top: headerBottom() + 8, zIndex: 2, pointerEvents: 'none' }}><NativeHistoryLoading /></View></If>
-      <If when={!openingHistory() && chat.olderLoading() && statusCurrent() && !resizedComposer() && !sessionSheet.modal() && !voiceOverlayVisible()}>
+      <If when={!openingHistory() && historyLoadingVisible() && chat.olderLoading() && statusCurrent() && !resizedComposer() && !sessionSheet.modal() && !voiceOverlayVisible()}>
         <NativeHistoryLoading topInset={headerBottom()} />
       </If>
       <If when={!!focusState() && !['idle', 'revealed', 'cancelled'].includes(focusState()!.status)}><View class="px-3 py-2 gap-2">
@@ -2426,7 +2490,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           onOpenSearch={() => nav.push({ kind: 'project-search', directory: props.target.directory })}
           onNewSession={(project, directory) => nav.push({ kind: 'new-session', project, directory })} />
       </If>
-    </NavPage>
+    </>
   );
 }
 

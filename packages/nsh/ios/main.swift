@@ -159,6 +159,9 @@ import NativeShell
                 let resources = try ResourceBridge(controller: self, capture: { [weak bridge] expectedHost in
                     guard let bridge else { throw CancellationError() }
                     return try bridge.resourceTransport(expectedHost: expectedHost)
+                }, captureMedia: { [weak bridge] expectedHost in
+                    guard let bridge else { throw CancellationError() }
+                    return try bridge.resourceMediaTransport(expectedHost: expectedHost)
                 })
                 self.resources = resources
                 resources.install(on: surface)
