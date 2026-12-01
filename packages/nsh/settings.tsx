@@ -110,7 +110,7 @@ function SettingsNavigationRow(props: {
 }
 
 /** Embeddable root content. The owner supplies the NavStack and connection flow. */
-export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; bottomInset?: number; active?: boolean }) {
+export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; topInset?: number; bottomInset?: number; active?: boolean }) {
   const NativeSearch = nativeComponent<{ initialValue?: string; active: boolean; dark: boolean; hint: string; label: string; cancelLabel: string }, {
     ready: object; change: { value: string }; editing: { focused: boolean }; composition: { composing: boolean }; submit: object;
   }>('yuri.settings.search', { props: ['initialValue', 'active', 'dark', 'hint', 'label', 'cancelLabel'], events: ['ready', 'change', 'editing', 'composition', 'submit'] });
@@ -128,6 +128,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
   let scroll: ScrollRef | undefined;
   const headerCollapse = createOuterHeaderCollapse();
   const showTitle = () => props.showTitle !== false;
+  const headerHeight = () => showTitle() ? OUTER_HEADER_EXPANDED + (props.topInset ?? 0) : 0;
   effect(() => {
     if (active()) return;
     untracked(() => { if (focused()) blurSearch(); focused.set(false); composing.set(false); });
@@ -178,13 +179,13 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
   });
 
   return <View class="flex-1 bg-background">
-    <If when={showTitle()}><OuterHeader title={t('mobile.settings.placeholder.title')} collapse={headerCollapse} paddingHorizontal={22} titleSize={32} /></If>
+    <If when={showTitle()}><OuterHeader title={t('mobile.settings.placeholder.title')} collapse={headerCollapse} topInset={props.topInset} paddingHorizontal={22} titleSize={32} /></If>
     <Scroll testID="settings-home-scroll" ref={node => { scroll = node; }} scrollsToTop={props.active !== false} class="flex-1"
-      style={showTitle() ? outerHeaderOverlap : undefined} onScroll={headerCollapse.onScroll}
+      style={showTitle() ? outerHeaderOverlap(headerHeight()) : undefined} onScroll={headerCollapse.onScroll}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="none"
       contentStyle={{
         ...nativeDensity().pages.settingsHome,
-        paddingTop: nativeDensity().pages.settingsHome.paddingTop + (showTitle() ? OUTER_HEADER_EXPANDED : 0),
+        paddingTop: nativeDensity().pages.settingsHome.paddingTop + headerHeight(),
         paddingBottom: (props.bottomInset ?? 0) + 40,
       }}>
       <View testID="settings-search-field" style={{ height: 44 }}>
@@ -199,10 +200,10 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; b
         </If>
         <If when={!nativeReady()}><View class="flex-row items-center"
           style={{ height: 44, borderRadius: 20, paddingHorizontal: 8, gap: 6, boxShadow: settingsSearchShadows[colorScheme()], ...(focused() ? { outlineColor: token('ring'), outlineWidth: 2 } : {}) }}>
-          <View accessible={false} class="absolute inset-0 bg-card opacity-70" style={{ borderRadius: 20, pointerEvents: 'none' }} />
+          <View accessible={false} class="absolute inset-0 bg-card opacity-70 android:opacity-100" style={{ borderRadius: 20, pointerEvents: 'none' }} />
           <Icon name="search" size={16} color={token('muted-foreground')} />
-          <Input ref={node => { input = node; }} testID="settings-search" class="flex-1 min-w-0 bg-transparent text-foreground"
-            style={{ ...nativeChatTextStyle('uiLabel'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, placeholderColor: token('muted-foreground') }}
+          <Input ref={node => { input = node; }} testID="settings-search" class="flex-1 min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70"
+            style={{ ...nativeChatTextStyle('uiLabel'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, placeholderColor: platform.os === 'android' ? undefined : token('muted-foreground') }}
             value={search()} onChange={event => updateSearch(event.value)}
             onFocus={() => focused.set(true)} onBlur={() => { focused.set(false); composing.set(false); }}
             onCompositionChange={event => composing.set(event.composing)}

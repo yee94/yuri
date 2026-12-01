@@ -10,7 +10,7 @@ import { OUTER_HEADER_EXPANDED } from './outer-header-core';
 import { worktreeFormLayout } from './projects-presentation';
 import { nativeTypographyStyle } from './appearance-core';
 
-const outerHeaderOverlap = { marginTop: -OUTER_HEADER_EXPANDED };
+const outerHeaderOverlap = (height: number) => ({ marginTop: -height });
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -73,9 +73,19 @@ describe('real Settings outer Scroll density props', () => {
       }
       if (node.props.ref && file !== 'settings-collections') expect(node.props.ref).toBe(scroll);
     }
-    const node = render(opening('settings.tsx', 'Scroll', 'contentClass='), { nativeDensity: () => density, props: { bottomInset: 29 }, outerHeaderOverlap, headerCollapse: { onScroll: vi.fn() }, OUTER_HEADER_EXPANDED });
-    expect((node.props.contentStyle as { paddingTop: number }).paddingTop).toBe(16 + OUTER_HEADER_EXPANDED);
-    expect((node.props.contentStyle as { paddingBottom: number }).paddingBottom).toBe(29 + 40);
+  });
+
+  it.each([0, 62])('Settings home keeps scroll overlap, initial content padding, and tab inset at a %s pt status bar inset', topInset => {
+    const density = nativeLayoutDensity(100), props = { topInset, bottomInset: 29 };
+    const source = opening('settings.tsx', 'Scroll', 'testID="settings-home-scroll"');
+    for (const titleVisible of [true, false]) {
+      const showTitle = () => titleVisible;
+      const headerHeight = binding('settings.tsx', 'headerHeight', { showTitle, OUTER_HEADER_EXPANDED, props });
+      const node = render(source, { nativeDensity: () => density, props, showTitle, headerHeight, outerHeaderOverlap, headerCollapse: { onScroll: vi.fn() } });
+      const overlap = titleVisible ? topInset + OUTER_HEADER_EXPANDED : 0;
+      expect(node.props.style).toEqual(titleVisible ? { marginTop: -overlap } : undefined);
+      expect(node.props.contentStyle).toMatchObject({ paddingTop: density.pages.settingsHome.paddingTop + overlap, paddingBottom: 69 });
+    }
   });
 
   it('maps Settings fixed geometry to its real CSS definitions and var consumers', () => {

@@ -20,7 +20,7 @@ function fixture(os: string, nativeSlot: boolean) {
     nsh: { platform: { os }, cleanup: () => {}, effect: (work: () => void) => effects.push(work),
       signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set: (next: unknown) => { value = next; } }); },
       untracked: (work: () => void) => work(), windowSize: () => ({ width: 390, height: 844 }), Overlay: 'Overlay' },
-    'nsh/base': { Popover: 'Popover' }, './runtime': { native: calls }, './glass-surface': { glassEdge: () => ({ boxShadow: 'glass' }) },
+    'nsh/base': { Popover: 'Popover' }, './runtime': { native: calls }, './glass-surface': { androidFloatingSurface: () => ({ boxShadow: 'glass' }) },
   };
   const exports: { ChatHeaderPopup?: (props: unknown) => unknown } = {};
   const source = ts.transpileModule(readFileSync(path.join(directory, 'chat-header-popup.tsx'), 'utf8'), {

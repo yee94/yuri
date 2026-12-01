@@ -63,16 +63,16 @@ test('native header shows ordered account quotas through partial failures and pr
   } finally { driver.dispose(); }
 }, 60000);
 
-test('session headers and the iOS Bot identity use their own navigation surfaces', () => {
+test('session headers and the Bot identity use their own navigation surfaces', () => {
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8').split('function Chat(props:')[1].split('function ResourceCard(')[0];
   expect(source).toContain("const androidSession = platform.os === 'android' && session;");
-  expect(source).toContain('headerVisible={!voiceOverlayVisible() && !androidSession && (!ios || session)}');
+  expect(source).toContain('headerVisible={session && !androidSession && !voiceOverlayVisible()}');
   expect(source).toContain('headerRight={session && !androidSession ? <ChatHeaderActions');
   expect(source).toContain('<If when={androidSession && !voiceOverlayVisible()}>{renderHeader()}</If>');
   expect(source).toContain('header={session && !androidSession ? renderHeader() : undefined}');
   expect(source).toContain('<NativeChatHeaderCollapse');
   expect(source).toContain('onBack={goBack}');
-  expect(source).toContain("headerBackVisible={!session && platform.os === 'android'}");
+  expect(source).toContain('headerBackVisible={false}');
   expect(source).toContain("<NativeChatBackButton label={t('header.actions.backAria')}");
   expect(source).toContain("iosBackButton?.command('pop')");
   expect(source).not.toContain('headerRightSymbol');

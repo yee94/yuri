@@ -1,4 +1,4 @@
-import { Scroll, signal, Text } from 'nsh';
+import { safeArea, Scroll, signal, Text } from 'nsh';
 import { NativeSheet } from './native-sheet';
 import { NativeSheetSearch } from './sheet-search';
 import { t } from './i18n';
@@ -28,7 +28,7 @@ export function SettingsCollectionDirectory(props: { directory?: string; disable
     </SettingsRow></SettingsGroup>
     <NativeSheet open={open()} detents={[.5, 1]} closeOnSwipe onOpen={() => { void load(); }} onOpenChange={event => open.set(event.open)}
       onClose={() => { const next = selection; selection = undefined; if (next?.current() && !props.selectingDisabled) props.onChange(next.directory); }} popupClass="bg-background">
-      <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always">
+      <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="always">
         <Text class="text-base font-semibold text-foreground">{label}</Text>
         <If when={!!state.error()}>
           <SettingsFeedback state={state} retry={() => { void load(); }} />

@@ -14,7 +14,7 @@ import { androidChatHeaderLayout, chatHeaderLayout, chatMetadataGeometry } from 
 import type { ChatChromeState } from './chat-chrome';
 import { NativeChatHeaderPress } from './chat-chrome-native';
 import { ChatHeaderPopup } from './chat-header-popup';
-import { glassEdge } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { headerFadeStyle } from './outer-header';
 
@@ -38,7 +38,7 @@ function contextColor(percentage?: number): string {
 export function ChatHeaderBack(props: { onPress: () => void }) {
   const android = platform.os === 'android';
   return <Button testID="chat-header-back" class={android ? 'rounded-full items-center justify-center active:bg-accent' : circle}
-    style={android ? { width: androidChatHeaderLayout.button, height: androidChatHeaderLayout.button, borderRadius: 999, ...glassEdge() } : { ...circleSize, backdropFilter: 'blur(20px)' }}
+    style={android ? { width: androidChatHeaderLayout.button, height: androidChatHeaderLayout.button, borderRadius: 999, ...androidFloatingSurface() } : { ...circleSize, backdropFilter: 'blur(20px)' }}
     accessibilityLabel={t('header.actions.backAria')} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="arrow-left-s" size={20} /></Button>;
 }
 
@@ -167,11 +167,11 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
     width: size(), height: size(),
     borderRadius: 999,
     // UIKit already supplies the glass background for the shared trailing slot.
-    ...(android ? glassEdge() : sharesSystemBackground() ? {} : { backdropFilter: 'blur(20px)' }),
+    ...(android ? androidFloatingSurface() : sharesSystemBackground() ? {} : { backdropFilter: 'blur(20px)' }),
   });
   return <View class="flex-row items-center shrink-0" style={{ gap: chatHeaderLayout.actionGap, height: size() }}>
     <If when={props.native && platform.os === 'ios'}><NativeChatHeaderPress onPress={event => { if ('id' in event) nativePress(event.id); }} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
-    <If when={props.target.kind === 'session' && !props.target.remote}><ChatHeaderPopup native={props.native} anchorID="chat-header-metadata" current={current} onError={error => props.onError?.(error)} open={open()} placement="bottom" align="end" offset={panel().offset} margin={panel().margin} popupClass="bg-card rounded-[20px] p-2" popupStyle={{ width: panel().width, maxHeight: panel().maxHeight, backdropFilter: 'blur(20px)', ...glassEdge() }}
+    <If when={props.target.kind === 'session' && !props.target.remote}><ChatHeaderPopup native={props.native} anchorID="chat-header-metadata" current={current} onError={error => props.onError?.(error)} open={open()} placement="bottom" align="end" offset={panel().offset} margin={panel().margin} popupClass="bg-card rounded-[20px] p-2" popupStyle={{ width: panel().width, maxHeight: panel().maxHeight, backdropFilter: 'blur(20px)', ...androidFloatingSurface() }}
       onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (acceptPress('chat-header-metadata')) onPress?.(); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} compact={android} /></Button>}>
       <Scroll testID="chat-metadata-panel" style={{ maxHeight: panel().scrollMaxHeight }} contentClass="gap-1">
       <View class="flex-row items-center gap-3 px-3 py-3"><Icon name="git-branch" size={18} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.branch')}</Text><Text class="text-sm font-semibold text-foreground flex-1 text-right" style={{ numberOfLines: 1 }}>{metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : 'common.unavailable')}</Text></View>
@@ -191,7 +191,7 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
         chatPressFeedback();
         select(item.id);
       }}><Icon name="more-2" size={20} /></MenuButton> :
-    <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={error => props.onError?.(error)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass="bg-card rounded-2xl border border-border" popupStyle={{ width: 220, backdropFilter: 'blur(20px)', ...glassEdge() }} onOpenChange={event => { if (current()) { menu.set(event.open); if (event.open) open.set(false); } }}
+    <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={error => props.onError?.(error)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass="bg-card rounded-2xl border border-border" popupStyle={{ width: 220, backdropFilter: 'blur(20px)', ...androidFloatingSurface() }} onOpenChange={event => { if (current()) { menu.set(event.open); if (event.open) open.set(false); } }}
       trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (acceptPress('chat-header-options')) onPress?.(); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
       <Each of={workspaceItems()} key={item => item.id}>{(item, index) => <WorkspaceAction id={item().id} first={index() === 0} label={item().label} icon={item().icon}
         dirty={item().id === 'changes' && metadata().dirty} selected={item().id === 'auto-read' && props.autoRead?.preferred}

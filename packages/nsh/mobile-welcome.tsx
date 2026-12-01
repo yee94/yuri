@@ -276,6 +276,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
   const previewHeight = signal<number | null>(null);
   const available = () => Math.max(0, windowSize().height - Math.max(12, safeArea().top) - keyboardFrame().height);
   const expandedHeight = () => Math.min(windowSize().height * 0.98, available());
+  const fittedHeight = () => Math.min(available(), contentHeight() + optionsHandleHeight + optionsHeaderHeight);
   const bottomPadding = () => Math.max(16, safeArea().bottom);
   const sideMargin = () => Math.max(0, (windowSize().width - optionsMaxWidth) / 2);
   const insetLeft = () => safeArea().left - sideMargin();
@@ -324,8 +325,8 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
       const { value } = await progress.stop();
       if (ticket !== generation) return;
       if (value > 0) {
-        const result = await animate(0, value);
-        if (ticket !== generation || !result.finished) return;
+        await animate(0, value);
+        if (ticket !== generation) return;
       }
     }
     // The history handoff must run after the sheet's exit, including a dragged exit.
@@ -399,7 +400,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
     gesture = {
       id: event.identifier, x: event.pageX, y: event.pageY, lastY: event.pageY, time: event.timestamp,
       lastMove: event.timestamp, velocity: 0, source, startHeight,
-      collapsedHeight: Math.min(available(), contentHeight() + optionsHandleHeight + optionsHeaderHeight + bottomPadding()),
+      collapsedHeight: fittedHeight(),
       distance: 0, captured: false, samples: [{ height: startHeight, time: event.timestamp }],
     };
   }
@@ -573,9 +574,9 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
           onLayout={event => height.set(event.bounds.size.height)}
           style={{
             width: '100%', maxWidth: optionsMaxWidth, flexShrink: 1, minHeight: 0,
-            height: previewHeight() ?? (expanded() ? expandedHeight() : undefined),
+            height: previewHeight() ?? (expanded() ? expandedHeight() : contentHeight() ? fittedHeight() : undefined),
             borderTopLeftRadius: 16, borderTopRightRadius: 16, overflow: 'hidden',
-            backgroundColor: p().background, paddingBottom: bottomPadding(),
+            backgroundColor: p().background,
             opacity: progress, transform: [{ translateY: translate() }],
             pointerEvents: sheetOpen() ? 'auto' : 'none',
           }}
@@ -648,7 +649,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
             keyboardShouldPersistTaps="always"
           >
             <View onLayout={event => contentHeight.set(event.bounds.size.height)}
-              style={{ paddingLeft: Math.max(25, insetLeft()), paddingRight: Math.max(25, insetRight()), paddingVertical: 22 }}>
+              style={{ paddingLeft: Math.max(25, insetLeft()), paddingRight: Math.max(25, insetRight()), paddingTop: 22, paddingBottom: 22 + bottomPadding() }}>
             <If when={pending()?.reason === 'pairing'}>
               <View class="gap-4">
                 <View class="flex-row items-center gap-3">
@@ -725,6 +726,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                 </Text>
                 <Input
                   testID="welcome-password-input"
+                  class="android:placeholder:text-foreground/70"
                   onTouchStart={keepInputTouch}
                   {...inputFocus}
                   masked
@@ -908,6 +910,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                   <View testID={pairingInputRowID} class="flex-row items-center" style={{ gap: 10 }}>
                     <Input
                       testID={pairingInputID}
+                      class="android:placeholder:text-foreground/70"
                       onTouchStart={keepInputTouch}
                       {...inputFocus}
                       value={c.pairingLink()}

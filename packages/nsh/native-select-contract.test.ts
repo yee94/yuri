@@ -14,7 +14,7 @@ import { worktreeFormLayout } from './projects-presentation';
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?: Parameters<typeof WorktreeBranchPicker>[0]) {
-  const live = new Set(['open', 'value', 'when', 'each', 'selected', 'disabled', 'accessibilityLabel', 'placeholder', 'class', 'style', 'popupClass', 'popupStyle', 'backdropClass', 'backdropStyle']);
+  const live = new Set(['open', 'value', 'when', 'each', 'selected', 'disabled', 'accessibilityLabel', 'placeholder', 'class', 'style', 'popupClass', 'popupStyle', 'listStyle', 'backdropClass', 'backdropStyle']);
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => source => {
     const visit: ts.Visitor = node => {
       if (ts.isJsxAttribute(node) && live.has(node.name.getText()) && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
@@ -45,10 +45,11 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     './appearance': { nativeDensity: () => nativeLayoutDensity(padding), nativeChatTextStyle: () => ({ fontSize: 13 }) },
     './projects-presentation': { worktreeFormLayout },
     './native-density': { nativeSheetSpacing },
+    './glass-surface': { androidPickerSurface: () => os === 'android' ? { backdropFilter: 'blur(20px)' } : {} },
   };
   const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-select.tsx');
   const source = ts.transpileModule(readFileSync(filename, 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
-  (modules.nsh as { platform: { os: string } }).platform.os = os;
+  Object.assign(modules.nsh as object, { platform: { os }, safeArea: () => ({ bottom: 0 }) });
   const exports: { NativeSelect?: (props: NativeSelectProps) => Node } = {};
   vm.runInNewContext(source, { exports, jsx, If: 'If', require: (key: string) => { if (!(key in modules)) throw new Error('Unexpected dependency ' + key); return modules[key]; } });
   let tree: Node;
@@ -79,6 +80,14 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
 }
 
 describe('NativeSelect production callbacks without engine', () => {
+  it('puts the Android material on the popup and leaves its list transparent', () => {
+    const picker = mount({ listClass: 'bg-card' }, 100, 'android').find('Select');
+    expect(picker.props.popupStyle).toContainEqual({ backdropFilter: 'blur(20px)' });
+    expect(picker.props.listStyle).toContainEqual({ backgroundColor: 'transparent' });
+    const sheetPicker = mount({ listHeader: 'header' }, 100, 'android');
+    expect(sheetPicker.find('Sheet').props.popupStyle).toContainEqual({ backdropFilter: 'blur(20px)' });
+    expect(sheetPicker.find('List').props.style).toContainEqual({ backgroundColor: 'transparent' });
+  });
   it('production worktree picker distinguishes load/failure/empty and retains nonmatching rows with explicit retry', () => {
     let branches = ['main', 'remotes/origin/release'], loading = false, error = '';
     const prepare = vi.fn(), selectExisting = vi.fn();
@@ -149,7 +158,8 @@ describe('NativeSelect production callbacks without engine', () => {
     const page = mount({ get value() { return value; }, get open() { return open; }, items: [{ value: 'one', title: 'One', group: 'Group' }, { value: 'two', title: 'Two', group: 'Group', disabled: true }], searchable: true, cleanable: true, accessibilityLabel: null, searchPlaceholder: null, searchAccessibilityLabel: null, renderItem, renderGroup, onChange, onOpenChange, onOpen, onClose, onCancel, popupClass: 'custom-popup', popupStyle, backdropClass: 'custom-backdrop', backdropStyle });
     (page.nodes().find(node => node.props.role === 'combobox')!.props.onPress as () => void)();
     const sheet = page.find('Sheet');
-    expect(sheet.props).toMatchObject({ open: true, popupClass: 'custom-popup', popupStyle, backdropClass: 'custom-backdrop', backdropStyle, onCancel });
+    expect(sheet.props).toMatchObject({ open: true, popupClass: 'custom-popup', backdropClass: 'custom-backdrop', backdropStyle, onCancel });
+    expect(sheet.props.popupStyle).toContainEqual(popupStyle);
     (sheet.props.onOpen as () => void)(); expect(onOpen).toHaveBeenCalledTimes(1);
     expect(renderItem.mock.calls[0][0]).toMatchObject({ value: 'one', disabled: false, index: 0 });
     expect(renderGroup).toHaveBeenCalledWith({ title: 'Group' });

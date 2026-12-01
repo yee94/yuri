@@ -1,4 +1,4 @@
-import { Clipboard, Scroll, signal, Text, View } from 'nsh';
+import { Clipboard, safeArea, Scroll, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeSheet } from './native-sheet';
 import { t } from './i18n';
@@ -27,7 +27,7 @@ export function SettingsCollectionKV(props: { value: Row; headers?: boolean; dis
     <NativeSheet open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape onOpenChange={event => { if (!event.open) close(); }} onClose={() => { entries.set([]); error.set(''); }} popupClass="bg-background" detents={[.72, .98]}>
       <SettingsEditorSheetHeader title={label} onClose={close} actions={<SettingsConfirmButton label={t('settings.common.actions.saveChanges')}
         disabled={props.disabled} onPress={() => { if (!props.current() || props.disabled) return; try { props.onChange(snapshot()); close(); } catch { error.set(t('assistants.state.invalidConfiguration')); } }} />} />
-      <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always">
+      <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="always">
         <If when={!!error()}><Text class="text-destructive">{error()}</Text></If>
         <Each of={entries().map(entry => entry.id)} key={id => id}>{id => {
           const entry = () => entries().find(entry => entry.id === id()) ?? { id: id(), key: '', value: '', revealed: false };

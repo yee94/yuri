@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, token, untracked, View, type JSX, type ViewRef, type ScrollRef } from 'nsh';
+import { effect, safeArea, Scroll, signal, Text, token, untracked, View, type JSX, type ViewRef, type ScrollRef } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
 import { t } from './i18n';
 import { nativeCodeTextViewStyles } from './appearance';
@@ -376,7 +376,7 @@ export function SettingsCollection(props: Props) {
       <NativeSheet open={renameOpen()} closeOnSwipe={!state.busy()} closeOnBackdropPress={!state.busy()} closeOnEscape={!state.busy()} onOpenChange={event => renameOpen.set(event.open)} popupClass="bg-background">
         <SettingsEditorSheetHeader title={t('settings.common.actions.rename')} onClose={() => renameOpen.set(false)} closeDisabled={state.busy()}
           actions={<SettingsConfirmButton label={t('settings.common.actions.rename')} disabled={state.busy()} onPress={() => { void rename(); }} />} />
-        <Scroll class="flex-1" contentStyle={settingsPageContent()}>
+        <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)}>
           <SettingsFeedback state={state} />
           <SettingsField label={t('settings.common.actions.rename')}>
             <SettingsTextInput accessibilityLabel={t('settings.common.actions.rename')} value={renameName()} disabled={state.busy() || (!!renamePhase() && renamePhase() !== 'draft')}

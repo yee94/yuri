@@ -1,6 +1,7 @@
 import { colorScheme, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
 import { MenuButton, Popover } from 'nsh/base';
 import { Icon } from './Icon';
+import { androidFloatingSurface } from './glass-surface';
 import { t } from './i18n';
 import type { IconName } from '../ui/src/components/icon/icons';
 
@@ -69,8 +70,10 @@ export function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'en
   return <Popover open={open() && props.menu.active} placement="bottom" align={props.align ?? 'start'} offset={4} margin={8}
     class="self-start max-w-full" popupClass="min-w-44 gap-1 rounded-xl bg-card/50 p-1"
     popupStyle={{
-      backdropFilter: 'blur(20px)',
-      boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${popupEdge()}`,
+      ...(platform.os === 'android' ? androidFloatingSurface() : {
+        backdropFilter: 'blur(20px)',
+        boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${popupEdge()}`,
+      }),
       transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out',
     }}
     popupStartingClass="opacity-0 scale-95" popupEndingClass="opacity-0 scale-95"
@@ -122,22 +125,23 @@ export const OUTER_HEADER_MENU_HEIGHT = 62;
 /**
  * Fixed (non-scrolling) page header with no background or border. Render it as a sibling above the page's
  * scroll container, never inside it. The title and the action cluster shrink as the page scrolls.
- * By default it floats over the scroll container (which takes `outerHeaderOverlap` and pads its content by
- * `OUTER_HEADER_EXPANDED`): content scrolls under it through Web's translucent fade. `overlay={false}` keeps
+ * By default it floats over the scroll container (which overlaps the full header height and pads its content
+ * by the same amount, including `topInset`): content scrolls under it through Web's translucent fade. `overlay={false}` keeps
  * it in flow, with no fade, for pages with fixed controls below it.
  * `loading` paints a small centered caption over the row (no extra height) instead of a space-taking spinner.
  */
-export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; loading?: boolean; children?: JSX.Element }) {
+export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; topInset?: number; paddingHorizontal?: number; titleSize?: number; maxWidth?: number; overlay?: boolean; loading?: boolean; children?: JSX.Element }) {
   const metrics = () => outerHeaderMetrics(props.collapse.progress());
   const menuProgress = () => reduceMotion() ? Number(props.collapse.progress() >= 0.5) : props.collapse.progress();
   const overlay = () => props.overlay !== false;
-  const height = () => props.titleMenu ? OUTER_HEADER_MENU_HEIGHT : OUTER_HEADER_EXPANDED;
-  const fadeHeight = () => (props.titleMenu ? OUTER_HEADER_MENU_HEIGHT - 10 : metrics().height) + HEADER_FADE_LENGTH;
-  return <View testID="outer-header" style={overlay() ? { height: height(), zIndex: 2, pointerEvents: 'box-none' } : undefined}>
+  const topInset = () => props.topInset ?? 0;
+  const height = () => topInset() + (props.titleMenu ? OUTER_HEADER_MENU_HEIGHT : OUTER_HEADER_EXPANDED);
+  const fadeHeight = () => topInset() + (props.titleMenu ? OUTER_HEADER_MENU_HEIGHT - 10 : metrics().height) + HEADER_FADE_LENGTH;
+  return <View testID="outer-header" style={overlay() ? { height: height(), paddingTop: topInset(), zIndex: 2, pointerEvents: 'box-none' } : { paddingTop: topInset() }}>
     <If when={overlay()}><View testID="outer-header-fade" accessible={false} accessibilityElementsHidden style={{
       position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none',
       opacity: outerHeaderFadeOpacity(props.titleMenu ? menuProgress() : props.collapse.progress()),
-      ...headerFadeStyle(fadeHeight()),
+      ...headerFadeStyle(fadeHeight(), topInset()),
     }} /></If>
     <View class="flex-row items-center" style={{ height: props.titleMenu ? 40 : metrics().height, marginTop: props.titleMenu ? 12 : 0, transform: props.titleMenu ? [{ translateY: 10 * (1 - menuProgress()) }] : undefined, width: '100%', alignSelf: 'center', paddingHorizontal: props.paddingHorizontal ?? 20, gap: props.titleMenu ? 16 : 8, ...(props.maxWidth ? { maxWidth: props.maxWidth } : {}) }}>
       <View class={props.titleMenu ? 'flex-1 flex-col items-start' : 'flex-1'} style={{ transform: [{ scale: props.titleMenu ? 1 - 0.375 * menuProgress() : metrics().titleScale }], transformOrigin: 'left center' }}>
@@ -152,4 +156,4 @@ export function OuterHeader(props: { title: string; titleMenu?: HeaderMenu; coll
 }
 
 /** Scroll containers under an overlaying OuterHeader: start at the page top, keep first content below the header. */
-export const outerHeaderOverlap = { marginTop: -OUTER_HEADER_EXPANDED };
+export const outerHeaderOverlap = (height: number) => ({ marginTop: -height });

@@ -1,4 +1,4 @@
-import { cleanup, effect, lifecycle, Scroll, signal, Text, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, effect, lifecycle, safeArea, Scroll, signal, Text, untracked, View, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { t } from './i18n';
 import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, settingsAction, settingsPageContent, settingsPageLifetime, type SettingsOperation } from './settings-controls';
@@ -67,7 +67,7 @@ export function SettingsGitCredentials(props: { active: boolean; target?: string
       onOpenChange={event => { if (!event.open) controller.cancel(); }}>
       <SettingsEditorSheetHeader title={t('settings.gitIdentities.editor.title.importCredential')} closeTestID="git-credential-cancel"
         onClose={() => controller.cancel()} closeDisabled={disabled()} actions={<SettingsConfirmButton testID="git-credential-save" label={t('settings.gitIdentities.editor.actions.create')} disabled={disabled()} onPress={() => { void controller.save(); }} />} />
-      <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
+      <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent(safeArea().bottom)}>
         <If when={!!state().issue}><Text testID="git-credentials-error" class="text-sm text-destructive">{error()}</Text></If>
         <GitIdentityFields draft={state().draft ?? {}} importing disabled={disabled()} onChange={controller.edit} onSignCommits={controller.setSignCommits} />
         <View class="flex-row flex-wrap justify-end gap-2">

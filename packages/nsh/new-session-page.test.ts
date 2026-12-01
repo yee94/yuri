@@ -58,23 +58,23 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     if (typeof type === 'function' && children.length) observed.children = children.length === 1 ? children[0] : children;
     return { type, props: observed, children };
   };
-  const active = source(true), keyboardHeight = source(0), lifecycle = source('active'), onBack = vi.fn(), nativeCommand = vi.fn();
+  const active = source(true), keyboardHeight = source(0), lifecycle = source('active'), onBack = vi.fn(), nativeCommand = vi.fn(), keyboardDismiss = vi.fn(), firstSend = vi.fn();
   const uiRequest = vi.fn(async (path: string, method?: string, body?: unknown) => uiResponse(path, method, body));
-  const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), selectedRange: () => undefined, onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
+  const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), composing: () => false, selectedRange: () => undefined, onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
   const commandPorts: Array<Parameters<typeof createNativeReferenceKeyboard>[0]> = [];
   const imports: Record<string, unknown> = {
     nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
       if (name !== 'yuri.sheet.presentation') throw new Error(`Unexpected native leaf ${name}`);
       expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
       return name;
-    }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: 390, height: 844 }), Keyboard: { dismiss: () => {} }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
+    }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: 390, height: 844 }), Keyboard: { dismiss: keyboardDismiss }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
     'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog' },
     './navigation-page': { NavPage: 'NavPage' },
     './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => density.nativeLayoutDensity() }, './native-density': density, './chat-identity': { NativeAgentAvatar: 'Avatar', NativeModelLogo: 'Logo', nativeAgentAccent: () => 'foreground' }, './chat-models-helpers': pickerHelpers, './system-speech': { Speech: { available: async () => false } },
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,
     './new-session-selection': { createNewSessionCatalog: (directory: string, current: () => boolean) => selection.createNewSessionCatalog(directory, current, uiRequest) },
     './composer-controls': { NativeCommandSuggestions: 'CommandSuggestions' }, './composer-reference-keyboard-native': { createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { commandPorts.push(options); return keyboard; } }, './composer-references-controls': { NativeReferencePicker: 'ReferencePicker' },
-    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: {} }, './glass-surface': { glassEdge: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
+    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}), androidPickerSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,
@@ -133,7 +133,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const js = transpile(sourceFile);
   const exports: { NativeNewSessionPage?: (props: Record<string, unknown>) => Node } = {};
   vm.runInNewContext(js, { exports, ...ports }, { filename: 'new-session-page.tsx' });
-  const props = { project, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff) => { receipt = next; } };
+  const props = { project, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
   const root = exports.NativeNewSessionPage!(props); await owners[0]!.owner.ready;
   const cache = new Map<Node['type'], Map<unknown, unknown>>();
   const eachCache = new WeakMap<Node, Map<unknown, unknown>>();
@@ -165,7 +165,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const tree = nodes(root);
   await flush();
   const find = (id: string) => { const result = nodes(root).find(node => node.props.testID === id); if (!result) throw new Error(`Missing page node: ${id}`); return result; };
-  return { owners, active, keyboard, keyboardHeight, lifecycle, onBack, nativeCommand, commandPorts, uiRequest, root, tree, find, render: () => nodes(root), runEffects: () => effects.forEach(work => work()), unmount: () => { callbacks.splice(0).forEach(work => work()); } };
+  return { owners, active, keyboard, keyboardHeight, keyboardDismiss, firstSend, lifecycle, onBack, nativeCommand, commandPorts, uiRequest, root, tree, find, render: () => nodes(root), runEffects: () => effects.forEach(work => work()), unmount: () => { callbacks.splice(0).forEach(work => work()); } };
 }
 
 describe('new-session production page callback boundary', () => {
@@ -340,8 +340,18 @@ describe('new-session production page callback boundary', () => {
     await vi.advanceTimersByTimeAsync(300); expect(harness.set).toHaveBeenCalledTimes(1); expect(requests()).toEqual([]); expect(page.uiRequest).not.toHaveBeenCalled(); page.unmount();
   });
   it('page send callback transfers its real owner, surviving unmount through actual Chat admission', async () => {
-    const page = await pageFixture(); (page.find('new-session-composer').props.onChange as (event: { value: string }) => void)({ value: 'actual page send' });
+    const page = await pageFixture(), input = page.find('new-session-composer').props;
+    const geometry = { pagePosition: { x: 26, y: 455 }, bounds: { origin: { x: 12, y: 0 }, size: { width: 320, height: 52 } } };
+    const measure = vi.fn(async () => geometry);
+    (input.ref as (ref: unknown) => void)({ measure });
+    (input.onFocus as () => void)();
+    page.keyboardHeight.set(320);
+    (input.onChange as (event: { value: string }) => void)({ value: 'actual page send' });
     (page.find('send').props.onPress as () => void)(); await flush(); expect(receipt).toBeDefined();
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(page.keyboardDismiss).not.toHaveBeenCalled();
+    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, sourceInset: 10 }));
+    await expect(page.firstSend.mock.calls[0]![0].source).resolves.toEqual(geometry);
     expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1); page.unmount(); expect(receipt!.released()).toBe(false);
     const state = await import('./state'), api = await import('./new-session'), chat = state.createChat(receipt!.receipt.target); await chat.draftReady; await flush();
     expect(await api.sendNewSessionHandoff(chat, receipt!.receipt)).toBe(true); await receipt!.owner.complete(receipt!.receipt); expect(receipt!.owner.durable.draft()).toBe('');

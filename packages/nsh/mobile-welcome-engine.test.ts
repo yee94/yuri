@@ -130,11 +130,13 @@ test('short viewport preserves safe area and scrolls to the form controls', asyn
   const sheet = app.layout('id:welcome-options-sheet')!;
   expect([sheet.y, sheet.y + sheet.height]).toEqual([62, 380]);
   const scroll = app.layout('id:welcome-sheet-scroll')!;
-  expect(scroll.y + scroll.height).toBe(346);
+  expect(scroll.y + scroll.height).toBe(380);
   await app.scroll('id:welcome-sheet-scroll', 220);
   await app.drag('id:welcome-open-history', { x: 0, y: 70 });
   expect(app.shows('id:welcome-options-sheet')).toBe(true);
   await app.scroll('id:welcome-sheet-scroll', 220);
+  const history = app.layout('id:welcome-open-history')!;
+  expect(history.y + history.height).toBeLessThanOrEqual(346);
   await app.press('id:welcome-open-history');
   await app.waitFor('id:welcome-history-back');
   expect(app.shows('id:welcome-options-sheet')).toBe(false);
@@ -145,7 +147,7 @@ test('landscape keeps the fitted sheet centered clear of hardware insets', async
   const sheet = app.layout('id:welcome-options-sheet')!;
   const scroll = app.layout('id:welcome-sheet-scroll')!;
   expect([sheet.x, sheet.y, sheet.width, sheet.y + sheet.height]).toEqual([181, 12, 512, 402]);
-  expect([app.layout('id:welcome-pairing-help')!.x, scroll.y + scroll.height]).toEqual([206, 381]);
+  expect([app.layout('id:welcome-pairing-help')!.x, scroll.y + scroll.height]).toEqual([206, 402]);
 });
 test('focused link blurs before options exit and focus returns to the trigger', async () => {
   const app = await setup();

@@ -14,7 +14,7 @@ function load(file: string, padding: number) {
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
   }).outputText, { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
-    if (id === 'nsh') return { View: 'View', Text: 'Text', platform: { os: 'ios' }, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+    if (id === 'nsh') return { View: 'View', Text: 'Text', platform: { os: 'ios' }, computed: (read: () => unknown) => read, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
@@ -25,7 +25,6 @@ function load(file: string, padding: number) {
     if (id === './state' || id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
-    if (id === './glass-surface') return { glassEdge: () => ({}) };
     throw new Error('Unexpected density render dependency: ' + id);
   } });
   return exports;

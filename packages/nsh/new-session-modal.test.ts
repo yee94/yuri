@@ -30,8 +30,8 @@ function fixture() {
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' }, transformers: { before: [observe] } }).outputText;
   const exports: { NativeNewSessionModal?: (props: Record<string, unknown>) => Node } = {};
   const imports: Record<string, unknown> = {
-    nsh: { signal, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work) },
-    './native-sheet': { NativeSheet: 'NativeSheet' }, './new-session-modal-owner': lifecycle,
+    nsh: { signal, platform: { os: 'ios' }, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work) },
+    './native-sheet': { NativeSheet: 'NativeSheet' }, './glass-surface': { androidPickerSurface: () => ({}) }, './new-session-modal-owner': lifecycle,
     './model-picker-presentation': { createModelPickerSheet: () => ({ height: () => 594 }) },
   };
   vm.runInNewContext(js, { exports, h, Fragment: 'Fragment', Each: 'Each', require: (name: string) => { if (!(name in imports)) throw new Error(`Unexpected modal import: ${name}`); return imports[name]; } });

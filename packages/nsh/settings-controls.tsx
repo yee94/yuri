@@ -191,7 +191,7 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
     ...props.inputStyle,
   });
   // Keep reactive props on the actual Input; unwrap only the shared presentation options.
-  return <Input {...props} class="shrink min-w-0 bg-transparent text-foreground"
+  return <Input {...props} class="shrink min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70"
     style={appearance()} focusStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}
     hoverStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}
     onChange={event => props.onChange(event.value)} />;

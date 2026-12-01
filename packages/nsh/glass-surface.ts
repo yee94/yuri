@@ -1,19 +1,48 @@
-import { colorScheme, platform, type ViewStyle } from 'nsh';
+import { effect, host, platform, signal, token, type ViewStyle } from 'nsh';
 
-/** Android has no Liquid Glass: same tokens as ui mobile.css (--yuri-mobile-glass-*), drawn as blur, edge, shadow and top highlight. */
-/** Extra style a glass view needs where `glassEffect` is not drawn; empty on iOS/desktop. */
-export function glassEdge(): ViewStyle {
+const scrolling = signal(false);
+const navigating = signal(false);
+
+export function androidMotionInFlight() {
+  return platform.os === 'android' && (scrolling() || navigating());
+}
+
+export function observeAndroidGlassMotion(topPage: () => object | undefined) {
+  if (platform.os !== 'android') return () => {};
+  let previous = topPage();
+  let settled: ReturnType<typeof setTimeout> | undefined;
+  effect(() => {
+    const current = topPage();
+    if (current === previous) return;
+    previous = current;
+    navigating.set(true);
+    clearTimeout(settled);
+    // NSH's Android stack slides for 300 ms. Resume idle animations after both pages settle.
+    settled = setTimeout(() => navigating.set(false), 340);
+  });
+  const stop = host.on('appearance.glassScroll', value => scrolling.set(value === true));
+  return () => { stop(); clearTimeout(settled); scrolling.set(false); navigating.set(false); };
+}
+
+/** Opaque Android fallback for floating controls. */
+export function androidFloatingSurface(fill?: string): ViewStyle {
   if (platform.os !== 'android') return {};
-  const dark = colorScheme() === 'dark';
-  const highlight = dark ? 'rgb(255 255 255 / 0.14)' : 'rgb(255 255 255 / 0.6)';
   return {
-    backgroundColor: dark ? 'rgb(38 38 44 / 0.66)' : 'rgb(255 255 255 / 0.68)',
-    borderWidth: 0.5, borderColor: dark ? 'rgb(255 255 255 / 0.07)' : 'rgb(255 255 255 / 0.25)',
-    boxShadow: [
-      `0 0 2px rgb(0 0 0 / ${dark ? '0.3' : '0.05'})`,
-      `0 0 12px rgb(0 0 0 / ${dark ? '0.28' : '0.06'})`,
-      `0 8px 20px -6px rgb(0 0 0 / ${dark ? '0.4' : '0.12'})`,
-      `inset 0 1px 0 ${highlight}`,
-    ].join(', '),
+    backgroundColor: fill ?? token('card'),
+    borderWidth: 0.5,
+    borderColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`,
+    glassEffect: 'none',
+    backdropFilter: 'none',
+  };
+}
+
+export function androidPickerSurface(fill?: string): ViewStyle {
+  if (platform.os !== 'android') return {};
+  const surface = androidFloatingSurface(fill);
+  if (!(Number.parseInt(platform.version, 10) >= 31)) return surface;
+  return {
+    ...surface,
+    backgroundColor: `color-mix(in srgb, ${surface.backgroundColor} 55%, transparent)`,
+    backdropFilter: 'blur(20px)',
   };
 }

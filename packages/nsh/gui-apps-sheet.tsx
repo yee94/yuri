@@ -1,8 +1,9 @@
-import { colorScheme, computed, platform, reduceMotion, Scroll, Text, token, View } from 'nsh';
+import { colorScheme, computed, platform, reduceMotion, safeArea, Scroll, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { GuiApp, GuiAppsController } from './gui-apps';
 import { Icon } from './Icon';
+import { androidFloatingSurface } from './glass-surface';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
 import { projectHomeControl } from './projects-presentation';
@@ -26,7 +27,7 @@ export function GuiAppsButton(props: { apps: GuiAppsController; disabled?: boole
   const systemGlass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   return <If when={props.apps.entryVisible()}>
     <Button testID="projects-open-gui-apps" class="w-10 h-10 rounded-full items-center justify-center"
-      style={systemGlass ? { glassEffect: 'regular' } : projectHomeControl(colorScheme() === 'dark')}
+      style={systemGlass ? { glassEffect: 'regular' } : platform.os === 'android' ? androidFloatingSurface() : projectHomeControl(colorScheme() === 'dark')}
       accessibilityLabel={t('guiPlugins.apps')} disabled={props.disabled} onPress={props.apps.show}>
       <Icon name="apps-2-ai" size={20} />
     </Button>
@@ -56,7 +57,6 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
       detents={[.5, .98]} onOpen={() => props.apps.onSheetOpened(catalog)}
       onOpenChange={event => { if (!event.open) props.apps.dismiss(catalog); }}
       onClose={() => { void props.apps.onSheetClosed(catalog); }}>
-      <Text role="header" class="px-4 pb-2 text-lg font-semibold text-foreground">{t('settings.page.plugins.title')}</Text>
       <If when={phase() === 'loading'}>
         <View testID="gui-apps-loading" role="progressbar" accessibilityLabel={t('guiPlugins.loading')}
           class="min-h-40 flex-row items-center justify-center gap-2 px-4">
@@ -71,7 +71,7 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
           retryTestID="gui-apps-retry" retryLabel={t('guiPlugins.mobile.retry')} />
       </If>
       <If when={cards().length > 0}>
-        <Scroll testID="gui-apps-list" class="flex-1" contentStyle={{ padding: 16, gap: 12 }}>
+        <Scroll testID="gui-apps-list" class="flex-1" contentStyle={{ padding: 16, paddingBottom: 16 + safeArea().bottom, gap: 12 }}>
           <Each of={cards()}>{row => <View class="flex-row items-stretch gap-3">
             <Each of={row()}>{app => <GuiAppCard app={app()} onSelect={key => props.apps.choose(catalog, key)} />}</Each>
             <If when={row().length === 1}><View class="flex-1 min-w-0" /></If>

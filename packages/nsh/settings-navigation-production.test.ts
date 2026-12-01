@@ -75,10 +75,11 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>) {
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => { const node = { type, props: props ?? {}, children }; nodes.push(node); return node; };
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set(next: T) { value = next; } }); };
   const imports: Record<string, unknown> = {
-    nsh: { signal, lifecycle: () => 'active', computed: (work: () => unknown) => work, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), cleanup: (work: () => void) => cleanups.push(work), List: 'List', Scroll: 'Scroll', Text: 'Text', View: 'View', safeArea: () => ({ top: 0, left: 0, right: 0, bottom: 0 }), colorScheme: () => 'dark', token: (name: string) => name },
+    nsh: { signal, platform: { os: 'android' }, lifecycle: () => 'active', computed: (work: () => unknown) => work, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), cleanup: (work: () => void) => cleanups.push(work), List: 'List', Scroll: 'Scroll', Text: 'Text', View: 'View', safeArea: () => ({ top: 0, left: 0, right: 0, bottom: 0 }), colorScheme: () => 'dark', token: (name: string) => name },
     'nsh/base': { Button: 'Button', Input: 'Input' }, './navigation-page': { NavPage: 'NavPage', hasFixedNavigationBack: () => false }, './Icon': { Icon: 'Icon' }, './i18n': { language: () => 'en', t: (key: string) => key },
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults }, '../ui/src/lib/pathNormalization': { normalizePath }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
+    './glass-surface': { androidFloatingSurface: () => ({}) },
     './model': model, './projects-search-core': projectsSearchCore, './runtime': { request: send }, './state': { captureHostRequest: () => send, captureHostOperation: () => ({ generation: 1, scope: null, current: () => true, request: send }), epoch: () => 1, app: { connection: () => ({ id: 'settings-navigation-production' }), runtimeScope: () => null, projects: () => [] } },
   };
   const pageOperationsSource = ts.transpileModule(readFileSync(path.join(root, 'page-operations.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -166,7 +167,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
   vm.runInContext(ts.transpileModule(declaration.getText(stateSyntax), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, operationContext);
   const captureHostOperation = operationExports.captureHostOperation!;
   const modules: Record<string, unknown> = {
-    nsh: { signal, cleanup: (work: () => void) => cleanups.push(work), effect, untracked, Scroll: 'Scroll', Text: 'Text', View: 'View', token: (name: string) => name },
+    nsh: { signal, cleanup: (work: () => void) => cleanups.push(work), effect, untracked, Scroll: 'Scroll', Text: 'Text', View: 'View', safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), token: (name: string) => name },
     'nsh/base': { Button: 'Button', Input: 'Input', Select: 'Select', Switch: 'Switch', TextView: 'TextView', AlertDialog: {} },
     './native-select': { NativeSelect: 'NativeSelect' },
     './native-switch': { NativeSwitch: 'Switch' },
@@ -218,7 +219,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
       (control.props.onChange as (value: string) => void)(value);
     },
     save() {
-      const control = findControl(node => node.type === 'Button' && node.children.some(child => (child as Node)?.children?.includes('settings.plugins.page.action.save')));
+      const control = findControl(node => node.type === controls.SettingsConfirmButton && node.props.label === 'settings.plugins.page.action.save');
       expect(control.props.disabled).toBe(false);
       (control.props.onPress as () => void)();
     },

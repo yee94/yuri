@@ -1,4 +1,4 @@
-import { computed, effect, Keyboard, safeArea, Scroll, signal, Text, untracked, View } from 'nsh';
+import { computed, effect, Keyboard, keyboardFrame, safeArea, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { DEFAULT_BRANCH_RENDER_LIMIT, rankBranchesForQuery, type BranchRecencySource, type RankedBranchItem } from '../ui/src/lib/worktrees/branchSearch';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
@@ -22,7 +22,7 @@ type Branches = { all: string[]; current: string; recency: Record<string, Branch
 type Worktree = { path: string; branch: string; name: string };
 const row = 'min-h-[54px] px-3 py-2 flex-row items-center gap-3 rounded-xl active:bg-accent disabled:opacity-40';
 const card = 'bg-card rounded-2xl overflow-hidden p-1';
-const field = 'min-h-12 rounded-xl bg-secondary px-3 text-foreground';
+const field = 'min-h-12 rounded-xl bg-secondary px-3 text-foreground android:placeholder:text-foreground/70';
 
 export function createDraftBranchCatalog(owner: NativeNewSessionOwner, root: string, active: () => boolean) {
   const key = (domain: 'branches' | 'worktrees' | 'remotes', directory: string) => JSON.stringify([owner.hostID, owner.generation, directory, domain]);
@@ -218,7 +218,7 @@ export function NewSessionBranches(props: {
   </View>;
   const actionIcon = (action: 'checkout' | 'worktree' | 'branch', icon: 'arrow-left-right' | 'git-branch' | 'add') =>
     <View class={acting() === action ? 'animate-spin' : ''}><Icon name={acting() === action ? 'loader-4' : icon} size={18} /></View>;
-  return <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}>
+  return <View class="flex-1">
     <NativeModelPickerHandle sheet={props.sheet} />
     <NativeToast testID="new-session-branch-toast" message={notice()} active={props.active()} />
     <If when={configured()} else={<View class="flex-1 px-4 pt-3 gap-3">
@@ -250,7 +250,7 @@ export function NewSessionBranches(props: {
           <Text class="px-2 py-3 text-sm text-muted-foreground">{t('gitView.branch.empty')}</Text>
         </If>
       </Scroll>
-      <View class="pb-3">
+      <View style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
         <If when={createStep() === 'name'} else={<If when={createStep() === 'remote'} else={<View class={card}>
           <If when={canCreate()}><Button testID="new-session-branch-new" class={row} disabled={unavailable() || !remoteReady()} onPress={() => { if (!unavailable() && remoteReady()) { notice.set(null); createStep.set('name'); } }}>
             <Icon name="add" size={18} /><Text class="text-sm font-medium text-foreground">{t('gitView.branch.create')}</Text>

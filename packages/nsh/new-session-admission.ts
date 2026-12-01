@@ -12,6 +12,7 @@ export function createNewSessionAdmission(input: {
   current: () => boolean;
   changed: (state: NewSessionAdmissionState) => void;
   send?: typeof sendNewSessionHandoff;
+  onPromptDispatch?: NonNullable<Parameters<typeof sendNewSessionHandoff>[2]>['onPromptDispatch'];
   operation?: () => PageOperation | null;
 }) {
   const source = input.handoff.owner;
@@ -56,7 +57,7 @@ export function createNewSessionAdmission(input: {
             || (replaced || phase !== undefined) && !preparation;
           if (!readOnly) await source.noteAdmission(input.handoff.receipt, 'preparing', operation);
           if (!current()) { if (!disposed && captured === assigned && source.ownedScope()) input.changed('unconfirmed'); return; }
-          const result = await (input.send ?? sendNewSessionHandoff)(input.chat, input.handoff.receipt, {}, operation.request,
+          const result = await (input.send ?? sendNewSessionHandoff)(input.chat, input.handoff.receipt, input.onPromptDispatch ? { onPromptDispatch: input.onPromptDispatch } : {}, operation.request,
             { operation, source, reconcileOnly: readOnly });
           if (!current()) { if (!disposed && captured === assigned && source.ownedScope()) input.changed('unconfirmed'); return; }
           if (!result) {

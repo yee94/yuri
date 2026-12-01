@@ -3,7 +3,6 @@ import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSamp
 import type { ChatChromeState } from './chat-chrome';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
 import { nativeDensity } from './appearance';
-import { glassEdge } from './glass-surface';
 import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
 import { t } from './i18n';
@@ -95,7 +94,7 @@ export function NativeReadOnlyPromptBanner(props: {
 
 /** Keep the expanded footprint: chrome motion must not resize the inverted List. */
 export function NativeComposerChrome(props: { state: ChatChromeState; bottom: number; children: JSX.Element; compact: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean }) {
-  const material = platform.os === 'android' ? androidChatComposerSurface : nativeComposerSurface;
+  const material = computed(() => platform.os === 'android' ? androidChatComposerSurface() : nativeComposerSurface);
   const height = signal(120);
   const fullscreen = () => props.fullscreenTop !== undefined;
   const expanded = () => Math.min(1, props.state.swap.progress * 2);
@@ -108,7 +107,7 @@ export function NativeComposerChrome(props: { state: ChatChromeState; bottom: nu
       {props.children}
     </View>
     <View testID="chat-composer-compact" accessibilityElementsHidden={props.covered || fullscreen() || props.state.swap.progress < 1}
-      class="flex-row items-center gap-1 px-2" style={{ ...material, ...glassEdge(), ...nativeDensity().chat.compact, position: 'absolute', left: '10%', width: '80%', height: 44, bottom: props.bottom, display: fullscreen() ? 'none' : 'flex', opacity: props.covered ? 0 : compact() * (props.voiceHeld ? .02 : 1), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: !props.covered && props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
+      class="flex-row items-center gap-1 px-2" style={{ ...material(), ...nativeDensity().chat.compact, position: 'absolute', left: '10%', width: '80%', height: 44, bottom: props.bottom, display: fullscreen() ? 'none' : 'flex', opacity: props.covered ? 0 : compact() * (props.voiceHeld ? .02 : 1), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: !props.covered && props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
       {props.compact}
     </View>
   </View>;

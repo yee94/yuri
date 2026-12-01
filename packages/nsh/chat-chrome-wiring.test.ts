@@ -11,7 +11,7 @@ test('visible expanded composer controls keep touch admission while chrome begin
   const declaration = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'NativeComposerChrome')!;
   const output = ts.transpileModule(declaration.getText(file), { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS } }).outputText;
   const exports: { NativeComposerChrome?: (props: unknown) => { children: Array<{ props: { style: { opacity: number; pointerEvents: string } } }> } } = {};
-  vm.runInNewContext(output, { exports, platform: { os: 'ios' }, View: 'View', nativeComposerSurface: {}, glassEdge: () => ({}), nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
+  vm.runInNewContext(output, { exports, platform: { os: 'ios' }, View: 'View', nativeComposerSurface: {}, computed: (read: () => unknown) => read, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
   const result = exports.NativeComposerChrome!({ state: { swap: { progress: .1, phase: 'dragging' } }, bottom: 0 });
   expect(result.children[0].props.style.opacity).toBeGreaterThan(.5);
   expect(result.children[0].props.style.pointerEvents).not.toBe('none');
@@ -34,7 +34,7 @@ test('production latest action targets inverted row zero, without a second occup
   let active = true;
   const code = ts.transpileModule(`${resume}\nexports.press = ${handler};`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: { press?: () => void } = {};
-  vm.runInNewContext(code, { exports, current: () => active, chat: { active: () => active }, chrome: { expand }, transcriptRef: () => ({ scrollToIndex, scrollToEnd }) });
+  vm.runInNewContext(code, { exports, current: () => active, chat: { active: () => active }, chrome: { expand, atLatest: () => false }, contactFlight: null, transcriptRef: () => ({ scrollToIndex, scrollToEnd }) });
   exports.press!(); expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, animated: true, viewPosition: 1 });
   expect(scrollToEnd).not.toHaveBeenCalled(); expect(expand).toHaveBeenCalledTimes(1);
   active = false; exports.press!(); expect(scrollToIndex).toHaveBeenCalledTimes(1);

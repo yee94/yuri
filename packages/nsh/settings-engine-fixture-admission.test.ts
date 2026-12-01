@@ -184,7 +184,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
   const modules: Record<string, unknown> = { nsh, './state': state, './model': model, './i18n': { t: (key: string) => key }, './assistants-core': core,
     './appearance': { nativeDensity: () => nativeLayoutDensity() },
     './settings-controls': { SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', settingsPageContent: () => nativeLayoutDensity().settings.page },
-    './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: { marginTop: 0 } },
+    './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
     './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
     './assistants-workspace': { AssistantWallpaper: 'AssistantWallpaper' },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Input: 'Input' }, './Icon': { Icon: 'Icon' },

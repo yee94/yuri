@@ -1,4 +1,4 @@
-import { effect, Keyboard, Scroll, signal, Text, token, untracked, View, type ScrollRef } from 'nsh';
+import { effect, Keyboard, safeArea, Scroll, signal, Text, token, untracked, View, type ScrollRef } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -122,7 +122,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
         <If when={!props.create}><Button testID="settings-git-delete" class="size-9 items-center justify-center" accessibilityLabel={t('settings.common.actions.delete')} disabled={editorDisabled()} onPress={() => { void remove(); }}><Icon name="delete-bin" color={token('destructive')} /></Button></If>
         <SettingsConfirmButton testID="settings-git-save" icon={pending() ? 'refresh' : 'check'} label={t(pending() ? 'settings.voice.volcengine.retry' : props.create ? 'settings.gitIdentities.editor.actions.create' : 'settings.gitIdentities.editor.actions.save')} disabled={state.busy()} onPress={() => { void save(); }} />
       </View></If>} />
-    <Scroll testID="settings-git-editor-scroll" class="flex-1" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent()}>
+    <Scroll testID="settings-git-editor-scroll" class="flex-1" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" contentStyle={settingsPageContent(safeArea().bottom)}>
       <Text class="text-xs text-muted-foreground">{description()}</Text>
       <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
       <If when={state.ready()}>

@@ -2,7 +2,7 @@ import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas,
 import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
-import { glassEdge } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg } from '../ui/src/lib/assistant-avatar/engine';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 
@@ -59,7 +59,7 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string })
   return <TabAvatarImage index={props.index} title={props.title} png={png()} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, pointerEvents: 'none' }} accessible={false} />;
 }
 
-/** iOS keeps the system TabBar (Liquid Glass); elsewhere a floating glass pill with edge, shadow and highlight. */
+/** iOS uses its system TabBar. Android uses a floating pill with a solid theme fill. */
 export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void }) {
   if (platform.os === 'ios') {
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
@@ -73,7 +73,7 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
   }
   return <View testID={props.testID} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: safeArea().bottom + 8, pointerEvents: 'box-none' }}
     onLayout={event => props.onHeight(event.bounds.size.height)}>
-    <View class="flex-row items-center" style={{ height: 64, borderRadius: 32, padding: 6, ...(platform.os === 'android' ? glassEdge() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
+    <View class="flex-row items-center" style={{ height: 64, borderRadius: 32, padding: 6, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
       {props.items.map((item, index) => {
         const selected = () => index === props.selectedIndex;
         const avatar = computed(() => {
@@ -81,7 +81,7 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
           return seed ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(seed, eyeColor())) : undefined;
         });
         return <Button class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={selected()}
-          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: 52, borderRadius: 26, gap: 2, ...(selected() ? glassEdge() : {}), backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: selected() ? glassEdge().borderColor : 'transparent', boxShadow: selected() ? glassEdge().boxShadow : 'none' }}
+           style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: 52, borderRadius: 26, gap: 2, backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent' }}
           onPress={() => props.onChange(index)}>
           <If when={!!avatar()} else={<View style={{ opacity: selected() ? 1 : 0.55 }}><Icon name={item.glyph} size={22} color={String(token('foreground'))} /></View>}>
             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: avatarSize, height: avatarSize }} />

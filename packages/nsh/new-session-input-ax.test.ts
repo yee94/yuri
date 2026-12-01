@@ -19,12 +19,12 @@ function editor(file: string, id: string) {
   };
   visit(source); expect(found).toHaveLength(1); return found[0];
 }
-function jsxModule(file: string): Record<string, (props: Record<string, unknown>) => Element> {
+function jsxModule(file: string, os = 'ios'): Record<string, (props: Record<string, unknown>) => Element> {
   const exports = {};
   const h = (type: string | ((props: Record<string, unknown>) => Element), props: Record<string, unknown> | null, ...children: Element[]) => typeof type === 'function' ? type({ ...props, children }) : { type, props: props ?? {}, children };
   const js = ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
   vm.runInNewContext(js, { exports, h, If: 'If', require: (id: string) => {
-    if (id === 'nsh') return { token: (name: string) => name, View: 'View', nativeComponent: (name: string) => name };
+    if (id === 'nsh') return { platform: { os }, token: (name: string) => name, View: 'View', nativeComponent: (name: string) => name };
     if (id === 'nsh/base') return { Input: 'nsh/base.Input', Button: 'Button' };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './i18n') return { t: (key: string) => key };
@@ -33,8 +33,8 @@ function jsxModule(file: string): Record<string, (props: Record<string, unknown>
   } });
   return exports;
 }
-function realSearch(props: Record<string, unknown>) {
-  const tree = jsxModule('sheet-search.tsx').NativeSheetSearch(props);
+function realSearch(props: Record<string, unknown>, os = 'ios') {
+  const tree = jsxModule('sheet-search.tsx', os).NativeSheetSearch(props);
   const inputs = tree.children.filter(node => node?.type === 'nsh/base.Input');
   expect(inputs).toHaveLength(1);
   return { tree, input: inputs[0], registration: tree.children[tree.children.indexOf(inputs[0]) + 1] };
@@ -84,8 +84,8 @@ describe('new-session real Input AX registration call sites (static, not UIKit)'
   it('keeps search/directory editor contracts and the Web mobile effort reset, with no native editor replacement', () => {
     for (const [file, id, className, value, onChange] of [
       ['chat-models.tsx', 'new-session-selection-search', undefined, '{search()}', '{event => { if (current()) updateSearch(event.value); }}'],
-      ['new-session-page.tsx', 'new-session-presets-search', 'min-h-9 rounded-xl bg-card px-3 text-foreground', '{search()}', '{event => { if (active()) search.set(event.value); }}'],
-      ['new-session-page.tsx', 'new-session-directory', 'flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground', '{directory()}', '{event => directory.set(event.value)}'],
+      ['new-session-page.tsx', 'new-session-presets-search', 'min-h-9 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70', '{search()}', '{event => { if (active()) search.set(event.value); }}'],
+      ['new-session-page.tsx', 'new-session-directory', 'flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70', '{directory()}', '{event => directory.set(event.value)}'],
     ]) {
       const node = editor(file!, id!), source = node.getSourceFile();
       const input = Object.fromEntries(node.attributes.properties.filter(ts.isJsxAttribute).map(prop => [prop.name.getText(source), prop.initializer?.getText(source) ?? 'true']));
@@ -104,8 +104,10 @@ describe('new-session real Input AX registration call sites (static, not UIKit)'
         const actualRegistration = jsxModule('new-session-native-owners.tsx').NativeNewSessionInputAX({ field: 'selection', label });
         const rendered = realSearch({ compact: true, testID: id, value: query, accessibilityLabel: label, placeholder: label, onChange: exports.change, onClear: exports.clear, registration: actualRegistration });
         expect(rendered.input.props).toMatchObject({ testID: id, value: '', accessibilityLabel: label, placeholder: label,
-          class: 'flex-1 bg-transparent text-foreground', returnKeyType: 'search', autoCapitalize: 'none', autoCorrect: false });
+          class: 'flex-1 bg-transparent text-foreground android:placeholder:text-foreground/70', returnKeyType: 'search', autoCapitalize: 'none', autoCorrect: false });
         expect(rendered.input.props.style).toEqual([{ minHeight: 44, fontSize: 17, placeholderColor: 'muted-foreground', paddingHorizontal: 0, borderWidth: 0 }, undefined]);
+        const androidStyle = realSearch({ compact: true, placeholder: label }, 'android').input.props.style;
+        expect(androidStyle).toEqual([{ minHeight: 44, fontSize: 17, placeholderColor: undefined, paddingHorizontal: 0, borderWidth: 0 }, undefined]);
         expect(rendered.input.props.onChange).toBe(exports.change);
         exports.change!({ value: 'reasoning model' }); expect(query).toBe('reasoning model'); expect(expanded).toBe('');
         expanded = 'all:provider/model'; exports.change!({ value: '' }); expect(query).toBe(''); expect(expanded).toBe('');
