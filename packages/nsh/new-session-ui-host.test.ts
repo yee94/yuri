@@ -123,7 +123,7 @@ describe('new-session UI fake Host contracts, without engine/browser globals', (
     const index = steps.indexOf('await app.longPress("id:new-session-agent");');
     expect(index).toBeGreaterThan(0);
     expect(steps[index + 1]).toBe('await app.waitFor("id:new-session-selection-search");');
-    expect(steps.join('\n')).toContain('new-session-variant-favorite-fixture-gpt-model-high');
+    expect(steps.join('\n')).toContain('model-favorites >> id:model-effort-fixture-gpt-model-high');
   });
 
   it.each([

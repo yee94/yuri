@@ -98,7 +98,7 @@ describe('NativeSelect production callbacks without engine', () => {
     (page.nodes().find(node => node.props.testID === 'projects-worktree-picker-retry-existing')!.props.onPress as () => void)(); expect(prepare).toHaveBeenCalledTimes(1);
     error = ''; expect(has('projects-worktree-no-branches')).toBe(true); expect(has('projects-worktree-no-matches')).toBe(false);
     branches = ['main', 'remotes/origin/release'];
-    (page.find('Input').props.onChange as (event: { value: string }) => void)({ value: 'origin/releaze' });
+    (page.find('Input').props.onChange as (event: { value: string }) => void)({ value: 'origin/relase' });
     page.effects(); expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 0, animated: false, viewPosition: .5 });
     const first = (page.find('List').props.each as Array<{ value: string }>)[0]; expect(first.value).toBe('remotes/origin/release');
     const option = page.nodes().find(node => node.props.role === 'option' && node.props.accessibilityLabel === 'origin/release')!;

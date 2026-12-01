@@ -49,27 +49,27 @@ NSH_BIN=/path/to/nsh/bin/nsh node packages/nsh/scripts/build-new-session-uikit.m
 
 `3f51bbee` 的真实 Agent 初开已隔离应用背景且 Build／Plan ID 可达，但其真实 TextField 没有 testID／label；选择 Build 后再点 Model 也未展开。两项均未通过，不能用初开成功覆盖。系统返回 Terminal breadcrumb 不处理。
 
-fixture 和 production native main 均注册 `ios/NewSessionPickerOwners.swift` 与 `ios/SheetPresentation.swift`：前者只给三个实际 UITextField 写原 testID／本地化 label，后者配置确切系统 Sheet。没有替代输入或假 AX 控件。关闭后通过真实 UIKit completion 释放 root，再 keyed 构造新 generation，**不依赖 public Dialog.onClose 必定送达，不设 delay**。完整接线见 `PICKER-NATIVE-OWNERS.md`，当前验收边界见 `../../SYSTEM-SHEETS-VALIDATION.md`。
+fixture 和 production native main 均注册 `ios/NewSessionPickerOwners.swift` 与 `ios/SheetPresentation.swift`：前者给模型／Agent、预设、目录、项目及分支的实际 UITextField 写 testID／本地化 label，后者配置确切系统 Sheet。没有替代输入或假 AX 控件。关闭后通过真实 UIKit completion 释放 root，再 keyed 构造新 generation，**不依赖 public Dialog.onClose 必定送达，不设 delay**。完整接线见 `PICKER-NATIVE-OWNERS.md`，当前验收边界见 `../../SYSTEM-SHEETS-VALIDATION.md`。
 
 新包优先验收：
 
 1. Agent 长按后，按 `new-session-selection-search` 找到实际 TextField（不是 Group／marker），localized label=Search agents。真实 focus、输入 Build／清空、中文输入、键盘收起；不能猜旧 frame 坐标。
-2. 点真正 `new-session-agent-build`，等待真实 Sheet 退出和 native completion；再点 `new-session-model`，必须出现 model Sheet 和同 ID 的真实 TextField，label=Search providers or models。循环 Agent→Model→Agent，不只首次展开。
+2. 点真正 `model-agent-build`，等待真实 Sheet 退出和 native completion；再点 `new-session-model`，必须出现 model Sheet 和同 ID 的真实 TextField，label=Search providers or models。循环 Agent→Model→Agent，不只首次展开。
 3. 预设 `new-session-presets-search` 和项目目录 `new-session-directory` 同样须为实际 TextField、带相应本地化 label，可聚焦／编辑；Input 原视觉、value／onChange／输入法行为不变。
 4. 同时核对 single scrim／panel 几何、背景 AX、选择／收藏与关闭恢复。native 日志仅含 `[new-session-presentation] <generation> ready/dismiss-requested/dismissed`、固定 input ID 或 failure code，不含输入内容；有 failure 即停。记录每代真实 completion，拒绝用等待数秒当修复。
 5. 任何 native owner 未注册、ID／label 仍缺失、键盘不可达、第二次打不开均保留红灯。下面的其它手势／审计仍全部保留，不缩减验收范围。
 
 ### 系统 pageSheet 承载：迁移后必须重验
 
-`NativeNewSessionModels` 的实际 picker 根 View 使用 `role="group" accessible={false}`，保留原有动态 label、布局、元数据和子控件 testIDs。NSH `e626a8d` 的 `native_view.rs:228–236,457–467` 会把有 label、未指定 accessible 且非容器 role 的 View 默认作为单个 AX 元素；原始失败 AX 因此只剩 Sheet 尺寸的 `Select agent`，没有 Search/Build/Plan。focused source props 合同测试覆盖 model/agent 两种模式及真实 Input/Button IDs，**不是 UIKit AX 运行结果**。
+共用 `ChatModels` 的内嵌 picker 根 View 使用 `role="group" accessible={false}`，保留动态 label 与子控件。NSH `e626a8d` 的 `native_view.rs:228–236,457–467` 会把有 label、未指定 accessible 且非容器 role 的 View 默认作为单个 AX 元素；原始失败 AX 因此只剩 Sheet 尺寸的 `Select agent`，没有 Search/Build/Plan。focused source props 合同测试覆盖 model/agent 两种模式及真实 Input/Button IDs，**不是 UIKit AX 运行结果**。
 
-main 安装本次新 manifest 对应 App 后，先重新做真实 650ms Agent 长按并捕获 AX：必须能找到 `new-session-selection-search`、`new-session-agent-build`、`new-session-agent-plan`，再通过真实控件继续选择、释放和关闭验收。模型 Sheet 同样须检查真实搜索、模型行、收藏和展开后的 variant ID。任何 ID 缺失即停下，不猜坐标，也不用背景伪控件代替。
+main 安装本次新 manifest 对应 App 后，先重新做真实 650ms Agent 长按并捕获 AX：必须能找到 `new-session-selection-search`、`model-agent-build`、`model-agent-plan`，再通过真实控件继续选择、释放和关闭验收。模型 Sheet 同样须检查真实搜索、模型行、收藏和展开后的 variant ID。任何 ID 缺失即停下，不猜坐标，也不用背景伪控件代替。
 
 **当前使用 `NativeSheet → Dialog presentation="pageSheet"`，不再嵌套窗口内 Sheet。** UIKit 唯一拥有 scrim／panel／grabber／拖关闭与滚动 handoff；模型采用系统 72%/98% detents。根 `accessible={false}` 仍只负责取消内容 AX 合并，不替代系统模态隔离的设备验收。
 
 业务 intent owner 保留不可逆的进入中取消和该代 active fence，通用 `NativeSheet` 管实际 controller。真实呈现完成后才激活内容；退出保留旧模式／内容，真实 UIKit dismiss completion 才释放该代并启动最新 queued intent；重复／迟到事件幂等。后台／Host 失效关闭 intent，cleanup 请求确切原生 owner dismiss；没有新增全局背景 AX gate。
 
-Chat 与新会话保留各自业务内容，但系统容器共用 `NativeSheet`；不是把新会话业务状态移入 Chat。
+Chat 与新会话共用 `NativeSheet`、`ChatModels` 和输入组件。新会话的模型和 Agent 仍保存到本地草稿。
 
 main 必须先分别打开 Agent／模型／项目／预设四种 Sheet，保存进入前、展开、键盘出现、退出中与关闭后的完整 AX 和截图：
 
@@ -150,16 +150,16 @@ main 用新 manifest 对应 App，重新执行完整“排序→Back→audit→�
 
 ### 3. 500ms Agent 长按、释放及取消
 
-1. 真实按住 `new-session-agent` 约 650ms；等待 `new-session-selection-search` 和 `new-session-agent-build`。选 Build 后关闭。
+1. 真实按住 `new-session-agent` 约 650ms；等待 `new-session-selection-search` 和 `model-agent-build`。选 Build 后关闭。
 2. 再长按；等待 Sheet 就绪后释放，不选任何 Agent，向下滑关 Sheet。按钮仍应是 Build；审计 lastCapture.agent 仍为 build，journal 不得出现释放引起的 plan。
 3. 短按按钮，应按真实 primary 目录顺序 `Build → Plan → 长名称 Agent → Build` 循环；不得进入 subagent Explore，短按不能打开 Sheet。每个实际 Agent 改变应有对应 capture。
 4. 长名称 Agent 的头像若没有预生成模板，保留生产的未知 seed 行为，不能用其他 Agent 冒充。分别记录长名、说明断行和循环标签动画表现。
 
 ### 4. 收藏不切模型/variant/Agent
 
-1. 点 `new-session-model`，等 `new-session-effort-favorite-fixture-gpt-model`；展开并选 `new-session-variant-favorite-fixture-gpt-model-low`。长按 Agent 选择 Plan。
-2. 重新打开模型 Sheet；点 `new-session-favorite-recent-fixture-claude-model`。Claude 应进入收藏，Sheet 不关闭，不能选中 Claude。
-3. 点 `new-session-favorite-favorite-fixture-gpt-model` 取消收藏；等该行消失，再点 `new-session-favorite-all-fixture-gpt-model` 加回。必要时展开 `new-session-provider-fixture`，不点模型行。Sheet 始终保持。
+1. 点 `new-session-model`，在 `model-favorites` 内展开 `model-variant-fixture-gpt-model` 并选 `model-effort-fixture-gpt-model-low`。长按 Agent 选择 Plan。
+2. 重新打开模型 Sheet，在 `model-recents` 内点 `model-favorite-fixture-claude-model`。Claude 应进入收藏，Sheet 保持打开，模型选择保持 GPT。
+3. 在 `model-favorites` 内点 `model-favorite-fixture-gpt-model` 取消收藏。等该行消失，再在 `model-provider-group-fixture` 内点同 ID 加回。可用 `model-provider-fixture` 定位供应商。
 4. 向下滑关闭，Back → 审计：本组三次星标操作严格增加 3 次 settingsWrites，窄 patch 只含 favoriteModels；最后 capture 必须仍为 fixture/gpt-model/low + plan。GPT 加回的 variant=low，recentModels 与其他 settings 不被覆盖。
 
 ### 5. 返回保草稿与目录隔离

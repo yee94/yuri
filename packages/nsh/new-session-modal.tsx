@@ -9,6 +9,7 @@ export function NativeNewSessionModal<T extends string>(props: {
   active: () => boolean;
   onClose: () => void;
   onDismiss?: (value: T) => void;
+  dismissible?: boolean;
   height: number;
   children: (value: T, active: () => boolean, close: () => void, sheet: ModelPickerSheet) => JSX.Element;
 }) {
@@ -22,16 +23,18 @@ export function NativeNewSessionModal<T extends string>(props: {
     const active = () => props.active() && props.value === value && presentation()?.generation === id && (phase() === 'sheet-opening' || phase() === 'open');
     const close = () => { if (owner.close(id)) props.onClose(); };
     const sheet = createModelPickerSheet(close);
+    const picker = value === 'model' || value === 'agent' || value === 'project' || value === 'branch';
     const finish = () => {
       const result = owner.dialogClosed(id);
       if (result === 'interrupted') props.onClose();
       if (result !== 'stale') props.onDismiss?.(value);
     };
-    return <NativeSheet open={phase() === 'native-opening' || phase() === 'native-opening-cancelled' || phase() === 'sheet-opening' || phase() === 'open'} closeOnSwipe
-      detents={value === 'model' || value === 'agent' ? [.72, .98] : [.5, 1]}
+    return <NativeSheet open={phase() === 'native-opening' || phase() === 'native-opening-cancelled' || phase() === 'sheet-opening' || phase() === 'open'}
+      closeOnSwipe={props.dismissible !== false} closeOnBackdropPress={props.dismissible !== false} closeOnEscape={props.dismissible !== false}
+      detents={picker ? [.72, .98] : [.5, 1]}
       onOpen={() => { owner.dialogOpened(id); owner.sheetOpened(id); }}
       onOpenChange={event => { if (!event.open) close(); }} onClose={finish}
-      popupClass="bg-background" popupStyle={{ height: value === 'model' || value === 'agent' ? sheet.height() : props.height }}>
+      popupClass="bg-background" popupStyle={{ height: picker ? sheet.height() : props.height }}>
       <Each of={[id]}>{() => <>
         {props.children(value, active, close, sheet)}
       </>}</Each>

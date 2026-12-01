@@ -8,21 +8,28 @@ import * as pickerHelpers from './chat-models-helpers';
 import * as model from './model';
 import { createAttachmentPick } from './attachment-pick';
 import { createNativeComposerCommandRouter } from './composer-command-router';
+import { getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace } from '../ui/src/lib/workspacePaths';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
 const flush = async () => { for (let turn = 0; turn < 30; turn++) await Promise.resolve(); };
 
 // Executes the production event/read/write closures as ordinary JS, not NSH or
-// UIKit. Only the final JSX return is replaced with a test observation seam.
+// UIKit. Omit the render-only content and return the closure observations.
 function componentClosures(file: string, name: string, observations: string, ports: Record<string, unknown>) {
   const source = ts.createSourceFile(file, readFileSync(path.join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
-  const body = declaration.body!.statements.filter(node => !ts.isReturnStatement(node)).map(node => node.getText(source)).join('\n');
-  const output = ts.transpileModule(`function ${name}(props) { ${body}; return { ${observations} }; }`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React } }).outputText;
+  const body = declaration.body!.statements.filter(node => {
+    if (ts.isReturnStatement(node)) return false;
+    if (name !== 'ChatModels' || !ts.isVariableStatement(node)) return true;
+    return !node.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === 'content');
+  }).map(node => node.getText(source)).join('\n');
+  const output = ts.transpileModule(`function ${name}(props) { ${body}; return { ${observations} }; }`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
   return new Function(...Object.keys(ports), `${output}; return ${name};`)(...Object.values(ports));
 }
 const basePorts = { ...helpers, ...model, ...pickerHelpers, app: { runtimeScope: () => null }, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: () => {}, cleanup: () => {}, t: (key: string) => key };
+const pickerPorts = { ...basePorts, epoch: () => 1, platform: { os: 'ios' }, searchPageSize: 40, rowClass: '', token: (name: string) => name,
+  openModelVariantMemory: () => ({ read: async () => ({}) }), View: 'View', Scroll: 'Scroll', Text: 'Text', Button: 'Button', If: 'If', Each: 'Each', NativeModelPickerHandle: 'Handle', NativeModelVariantHeader: 'VariantHeader', NativeModelVariants: 'Variants', NativeSheetSearch: 'Search', NativeNewSessionInputAX: 'InputAX', Icon: 'Icon', h: () => null };
 
 function starters() {
   let active = true, sameHost = true, settings: model.Row = { draftStarters: [{ type: 'command', name: 'explore' }, { type: 'command', name: 'weigh' }], keep: true };
@@ -48,7 +55,7 @@ function starters() {
 afterEach(() => vi.useRealTimers());
 
 describe('native picker AX container props contract (source only, not UIKit)', () => {
-  function picker(file = 'new-session-models.tsx', name = 'NativeNewSessionModels') {
+  function picker(file = 'chat-models.tsx', name = 'ChatModels') {
     const source = ts.createSourceFile(file, readFileSync(path.join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
     const returned = declaration.body!.statements.find(ts.isReturnStatement)!.expression!;
@@ -66,16 +73,6 @@ describe('native picker AX container props contract (source only, not UIKit)', (
       return [attribute.name.getText(source), value];
     }));
   }
-  it.each(['model', 'agent'] as const)('%s keeps its localized group label without merging or hiding child controls', mode => {
-    const { source, root } = picker();
-    expect(root.tagName.getText(source)).toBe('View');
-    const t = vi.fn((key: string) => key);
-    expect(propsOf(root.attributes, source, { props: { mode }, t })).toEqual({
-      class: 'flex-1 gap-2', role: 'group', accessible: false,
-      accessibilityLabel: mode === 'model' ? 'chat.modelControls.selectModel' : 'chat.modelControls.selectAgent',
-    });
-    expect(t).toHaveBeenCalledTimes(1);
-  });
   it.each(['model', 'agent'] as const)('embedded Chat %s keeps its label and real content without merging child controls', tab => {
     const { source, root, element } = picker('chat-models.tsx', 'ChatModels');
     expect(root.tagName.getText(source)).toBe('View');
@@ -93,28 +90,6 @@ describe('native picker AX container props contract (source only, not UIKit)', (
     expect(propsOf(returned.whenFalse.openingElement.attributes, source, { tab: 'agent', t: (key: string) => key })).toEqual({ title: 'chat.modelControls.selectAgent', class: 'flex-1 bg-background' });
     expect(returned.whenFalse.children.filter(ts.isJsxExpression).map(child => child.getText(source))).toEqual(['{content}']);
   });
-  it('retains search, Agent, model, favorite and variant testIDs on controls and the shared Sheet search', () => {
-    const { source, declaration } = picker(), controls: Array<[string, string]> = [];
-    const ports = { prefix: 'favorite', entry: { providerID: 'fixture', modelID: 'gpt-model' }, variant: () => 'low', agent: () => ({ name: 'build' }), group: () => ({ providerID: 'fixture' }), text: model.text };
-    function visit(node: ts.Node) {
-      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-        const attribute = node.attributes.properties.find((value): value is ts.JsxAttribute => ts.isJsxAttribute(value) && value.name.getText(source) === 'testID');
-        if (attribute) {
-          controls.push([node.tagName.getText(source), propsOf(ts.factory.createJsxAttributes([attribute]), source, ports).testID]);
-        }
-      }
-      ts.forEachChild(node, visit);
-    }
-    visit(declaration);
-    expect(controls).toEqual([
-      ['Button', 'new-session-favorite-model-fixture-gpt-model'],
-      ['Button', 'new-session-effort-favorite-fixture-gpt-model'],
-      ['Button', 'new-session-favorite-favorite-fixture-gpt-model'],
-      ['NativeSheetSearch', 'new-session-selection-search'], ['Button', 'new-session-catalog-retry'],
-      ['Button', 'new-session-provider-fixture'],
-      ['Button', 'new-session-agent-build'],
-    ]);
-  });
 });
 
 describe('new-session composer selection notification (no native engine)', () => {
@@ -123,11 +98,11 @@ describe('new-session composer selection notification (no native engine)', () =>
     const effects: Array<() => void> = [];
     const reads = vi.fn();
     const catalog = { load: vi.fn(async () => { if (active) reads(); }), dispose: vi.fn(), preferences: signal({}), agents: signal([]), providers: signal([]), busy: signal(false), error: signal(''), resolved: signal(false) };
-    const factory = componentClosures('new-session-models.tsx', 'NativeNewSessionModels', '', {
-      ...basePorts, effect: (work: () => void) => { effects.push(work); work(); }, createNewSessionCatalog: () => catalog,
-      captureHostRequest: () => vi.fn(), newSessionText: (key: string) => key,
+    const factory = componentClosures('chat-models.tsx', 'ChatModels', '', {
+      ...pickerPorts, effect: (work: () => void) => { effects.push(work); work(); }, createNewSessionCatalog: () => catalog,
+      captureHostRequest: () => vi.fn(),
     });
-    factory({ owner: { directory: '/fixture/project', current: () => true, selection: () => ({}) }, mode, active: () => active });
+    factory({ draft: { directory: '/fixture/project', current: () => true, selection: () => ({}), status: () => 'ready' }, initialTab: mode, active: () => active });
     await flush(); expect(reads).not.toHaveBeenCalled();
     active = true; effects.forEach(work => work()); await flush();
     expect(reads).toHaveBeenCalledOnce(); expect(catalog.load).toHaveBeenLastCalledWith(mode);
@@ -155,7 +130,7 @@ describe('new-session composer selection notification (no native engine)', () =>
     const readSelection = vi.fn(() => selection);
     const untracked = vi.fn((work: () => void) => work());
     const factory = componentClosures('new-session-page.tsx', 'NewSessionBody', '', {
-      ...basePorts, createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
+      ...basePorts, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, createDraftBranchCatalog: () => ({}), createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
     });
     factory({ ownership: { owner: { directory, current: () => currentHost, selection: readSelection, durable: { draft } } }, active: () => active, switching: () => switching, onSelection: publish });
     return { run: effects[0], dispose: cleanups[0], publish, request, draft, readSelection, untracked,
@@ -304,27 +279,36 @@ describe('production favorite closures (no native engine)', () => {
     let current = true, settings: model.Row = { favoriteModels: [], recentModels: [{ providerID: 'p', modelID: 'other', variant: 'low' }], keep: true };
     let handler: ((method: string, body: unknown) => unknown) | undefined;
     const preferences = signal(settings), load = vi.fn(async () => { preferences.set(settings); });
-    const catalog = { load, dispose: () => {}, preferences, setPreferences: preferences.set, agents: signal([]), providers: signal([]), busy: signal(false), error: signal(''), resolved: signal(true) };
     const select = vi.fn(async () => {}), selection = { agent: 'build', model: { providerID: 'p', id: 'current', variant: 'high' } };
     const request = vi.fn(async (_url: string, method = 'GET', body?: unknown) => {
       if (handler) return handler(method, body);
       if (method === 'PUT') settings = { ...settings, ...model.record(body) };
       return settings;
     });
-    const factory = componentClosures('new-session-models.tsx', 'NativeNewSessionModels', 'toggleFavorite, choose, retry, saving, error, favorite, resolveVariant, displayVariant', { ...basePorts, createNewSessionCatalog: () => catalog, captureHostRequest: () => request, newSessionText: (key: string) => key });
+    const persistPreference = async (action: 'favorite' | 'recent', ref: pickerHelpers.ModelRef) => {
+      const latest = pickerHelpers.pickerPreferences(await request('/api/config/settings'));
+      if (!current) return;
+      if (!latest) throw new Error('invalid-settings');
+      const patch = pickerHelpers.preferenceUpdate(latest, action, ref);
+      await request('/api/config/settings', 'PUT', patch);
+      if (current) preferences.set({ ...latest, ...patch });
+    };
+    const catalog = { load, dispose: () => {}, preferences, preferencesReady: () => true, partial: () => false, persistPreference, agents: signal([]), providers: signal([]), busy: signal(false), error: signal('') };
+    const factory = componentClosures('chat-models.tsx', 'ChatModels', 'toggleFavorite, save, retry, pending, error, favorite, resolveVariant, displayVariant', { ...pickerPorts, createNewSessionCatalog: () => catalog, captureHostRequest: () => request });
     const onDone = vi.fn();
-    const api = factory({ owner: { directory: '/workspace/root', current: () => current, selection: () => selection, select }, mode: 'model', active: () => true, onDone });
+    const api = factory({ draft: { directory: '/workspace/root', current: () => current, selection: () => selection, status: () => 'ready', select }, initialTab: 'model', active: () => true, onDone });
     return { api, request, select, preferences, load, onDone, settings: () => settings, switchHost: () => { current = false; }, handle: (next: typeof handler) => { handler = next; } };
   }
   it('toggles the shared favorite setting without selecting a model, closing the Sheet, or touching recents', async () => {
     const fixture = models(); await flush();
     await fixture.api.toggleFavorite({ providerID: 'p', modelID: 'current' });
-    expect(fixture.request.mock.calls.map(([, method, body]) => [method, body])).toEqual([
-      [undefined, undefined], ['PUT', { favoriteModels: [{ providerID: 'p', modelID: 'current', variant: 'high' }] }],
+    expect(fixture.request.mock.calls.map(([, method = 'GET', body]) => [method, body])).toEqual([
+      ['GET', undefined], ['PUT', { favoriteModels: [{ providerID: 'p', modelID: 'current', variant: 'high' }] }],
     ]);
     expect(fixture.api.favorite({ providerID: 'p', modelID: 'current' })).toBe(true);
     expect(fixture.settings().recentModels).toEqual([{ providerID: 'p', modelID: 'other', variant: 'low' }]);
     expect(fixture.select).not.toHaveBeenCalled();
+    expect(fixture.onDone).not.toHaveBeenCalled();
     await fixture.api.toggleFavorite({ providerID: 'p', modelID: 'current' });
     expect(fixture.settings().favoriteModels).toEqual([]);
   });
@@ -332,7 +316,7 @@ describe('production favorite closures (no native engine)', () => {
     const fixture = models(); await flush(); const previous = fixture.preferences();
     fixture.handle(method => method === 'GET' ? fixture.settings() : Promise.reject(new Error('unconfirmed-write')));
     await fixture.api.toggleFavorite({ providerID: 'p', modelID: 'current' });
-    expect(fixture.preferences()).toBe(previous); expect(fixture.api.error()).toBeTruthy(); expect(fixture.api.saving()).toBe(false);
+    expect(fixture.preferences()).toBe(previous); expect(fixture.api.error()).toBeTruthy(); expect(fixture.api.pending()).toBe(false);
     await fixture.load('model');
     expect(fixture.request.mock.calls.filter(([, method]) => method === 'PUT')).toHaveLength(1);
   });
@@ -351,10 +335,10 @@ describe('production favorite closures (no native engine)', () => {
       if (method === 'PUT' && !failed) { failed = true; throw new Error('recent-failed'); }
       return { ...fixture.settings(), ...model.record(body) };
     });
-    await fixture.api.choose({ providerID: 'p', modelID: 'next' }, 'high');
+    await fixture.api.save({ model: { providerID: 'p', id: 'next', variant: 'high' } });
     expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ agent: 'build', model: { providerID: 'p', id: 'next', variant: 'high' } });
     expect(fixture.api.error()).toBeTruthy(); expect(fixture.onDone).not.toHaveBeenCalled();
-    await fixture.api.choose({ providerID: 'p', modelID: 'wrong' });
+    await fixture.api.save({ model: { providerID: 'p', id: 'wrong' } });
     await fixture.api.toggleFavorite({ providerID: 'p', modelID: 'wrong' });
     expect(fixture.select).toHaveBeenCalledTimes(1);
     await fixture.api.retry();
@@ -368,6 +352,6 @@ describe('production favorite closures (no native engine)', () => {
     const entry = { providerID: 'p', modelID: 'other', provider: {}, model: { variants: { low: {}, high: {} } } };
     expect(fixture.api.resolveVariant(entry)).toBe('low');
     expect(fixture.api.resolveVariant(entry, true)).toBe('high');
-    expect(fixture.api.displayVariant({ ...entry, modelID: 'current', variant: 'low' }, 'recent')).toBe('high');
+    expect(fixture.api.displayVariant({ ...entry, modelID: 'current', variant: 'low' }, true)).toBe('high');
   });
 });

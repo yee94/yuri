@@ -13,6 +13,8 @@ import NativeShell
         surface.onError = { [weak self] message in self?.showError(message) }
         surface.onOpenURL = { _ in false }
         NewSessionPickerOwners.install(on: surface)
+        NativeSessionComposerGlass.install(on: surface)
+        NativeInputMetadataOwner.install(on: surface)
         NativeSheetPresentation.install(on: surface)
         do {
             guard let seedURL = Bundle.main.url(forResource: "seed", withExtension: "json", subdirectory: "fixture"),

@@ -30,7 +30,10 @@ import NativeShell
     private weak var editor: UITextField?
     private var savedID: String?, savedLabel: String?, writtenID: String?, writtenLabel: String?
     private var lastFailure: String?
-    private static let identifiers = ["selection": "new-session-selection-search", "presets": "new-session-presets-search", "directory": "new-session-directory"]
+    private static let identifiers = [
+        "selection": "new-session-selection-search", "presets": "new-session-presets-search", "directory": "new-session-directory",
+        "project": "new-session-project-search", "branch": "new-session-branch-search", "branch-name": "new-session-branch-name",
+    ]
 
     init(context: NshComponentContext) {
         self.context = context

@@ -2,10 +2,9 @@ import { BUILTIN_STARTERS, DEFAULT_GLOBAL_STARTERS, getBuiltInStarter, normalize
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
 import { parseModelIdentifier } from '../ui/src/lib/modelIdentifier';
 import { resolveAgentModelSelection } from '../ui/src/components/chat/mobileControlsUtils';
-import { getModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { list, record, text, type Row } from './model';
 import type { NativeNewSessionSelection } from './new-session';
-import { modelRefs, preferenceUpdate, sameModel, type ModelRef } from './chat-models-helpers';
+import { modelRefs } from './chat-models-helpers';
 
 export { BUILTIN_STARTERS, DEFAULT_GLOBAL_STARTERS, getBuiltInStarter, normalizeStarterLabel, sanitizeStarterRefs, starterKey };
 export type { DraftStarterRef };
@@ -140,12 +139,6 @@ export function defaultDraftSelection(agents: Row[], providers: Row[], settings:
   return { ...(agent ? { agent: text(agent.name) } : {}), ...(model ? { model } : {}) };
 }
 
-export function favoriteDraftPatch(settings: Row, entry: ModelRef, selection: NativeNewSessionSelection): Row {
-  const selected = { providerID: selection.model?.providerID ?? '', modelID: selection.model?.id ?? '' };
-  const variant = sameModel(entry, selected) ? selection.model?.variant : modelRefs(settings.favoriteModels).find(ref => sameModel(ref, entry))?.variant ?? modelRefs(settings.recentModels).find(ref => sameModel(ref, entry))?.variant;
-  return preferenceUpdate(settings, 'favorite', { providerID: entry.providerID, modelID: entry.modelID, ...(variant !== undefined ? { variant } : {}) });
-}
-
 /** Button release after a long press must never also cycle. Ports keep this testable without NSH. */
 export function createAgentPress(port: { enabled: () => boolean; cycle: () => void; open: () => void; schedule: (work: () => void) => unknown; cancelTimer: (timer: unknown) => void }) {
   let timer: unknown, suppressed = false;
@@ -156,13 +149,4 @@ export function createAgentPress(port: { enabled: () => boolean; cycle: () => vo
     press() { up(); if (!suppressed && port.enabled()) port.cycle(); suppressed = true; },
     cancel() { up(); suppressed = true; },
   };
-}
-
-/** Display name for a draft model ref from the loaded provider catalog; falls back to the raw id until it loads. */
-export function draftModelLabel(providers: Row[], model: { providerID: string; id: string } | undefined): string {
-  if (!model) return '';
-  const provider = providers.find(row => text(row.id) === model.providerID);
-  const rows = !provider ? [] : Array.isArray(provider.models) ? list(provider.models) : Object.values(record(provider.models)).map(record);
-  const row = rows.find(item => text(item.id) === model.id);
-  return row ? getModelDisplayName(row, model.id, { maxLength: 40 }) : model.id;
 }

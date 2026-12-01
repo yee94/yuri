@@ -14,7 +14,7 @@ const attr = (node: ts.JsxSelfClosingElement, name: string) => attribute(node, n
 function editor(file: string, id: string) {
   const source = sourceFile(file), found: ts.JsxSelfClosingElement[] = [];
   const visit = (node: ts.Node) => {
-    if (ts.isJsxSelfClosingElement(node) && ['Input', 'NativeSheetSearch'].includes(node.tagName.getText(source)) && attr(node, 'testID') === JSON.stringify(id)) found.push(node);
+    if (ts.isJsxSelfClosingElement(node) && ['Input', 'NativeSheetSearch'].includes(node.tagName.getText(source)) && attr(node, 'testID')?.includes(JSON.stringify(id).slice(1, -1))) found.push(node);
     ts.forEachChild(node, visit);
   };
   visit(source); expect(found).toHaveLength(1); return found[0];
@@ -41,16 +41,21 @@ function realSearch(props: Record<string, unknown>) {
 }
 describe('new-session real Input AX registration call sites (static, not UIKit)', () => {
   it.each([
-    ['new-session-models.tsx', 'new-session-selection-search', 'selection'],
+    ['chat-models.tsx', 'new-session-selection-search', 'selection'],
     ['new-session-page.tsx', 'new-session-presets-search', 'presets'],
     ['new-session-page.tsx', 'new-session-directory', 'directory'],
+    ['new-session-page.tsx', 'new-session-project-search', 'project'],
+    ['new-session-branches.tsx', 'new-session-branch-search', 'branch'],
+    ['new-session-branches.tsx', 'new-session-branch-name', 'branch-name'],
   ])('%s: %s registers the actual sibling editor without a replacement AX control', (file, id, field) => {
     const input = editor(file, id), source = input.getSourceFile();
     let registration: ts.JsxSelfClosingElement;
     if (input.tagName.getText(source) === 'NativeSheetSearch') {
       const initializer = attribute(input, 'registration')?.initializer;
-      if (!initializer || !ts.isJsxExpression(initializer) || !initializer.expression || !ts.isJsxSelfClosingElement(initializer.expression)) throw new Error('Expected actual registration passed to the search leaf');
-      registration = initializer.expression;
+      if (!initializer || !ts.isJsxExpression(initializer) || !initializer.expression) throw new Error('Expected actual registration passed to the search leaf');
+      const expression = ts.isConditionalExpression(initializer.expression) ? initializer.expression.whenTrue : initializer.expression;
+      if (!ts.isJsxSelfClosingElement(expression)) throw new Error('Expected a registration component');
+      registration = expression;
       expect(source.text).toContain("import { NativeSheetSearch } from './sheet-search'");
       const leaf = sourceFile('sheet-search.tsx');
       expect(leaf.text).toContain("import { Button, Input, type InputProps } from 'nsh/base'");
@@ -78,9 +83,9 @@ describe('new-session real Input AX registration call sites (static, not UIKit)'
   });
   it('keeps search/directory editor contracts and the Web mobile effort reset, with no native editor replacement', () => {
     for (const [file, id, className, value, onChange] of [
-      ['new-session-models.tsx', 'new-session-selection-search', undefined, '{search()}', "{event => { search.set(event.value); effort.set(''); }}"],
+      ['chat-models.tsx', 'new-session-selection-search', undefined, '{search()}', '{event => { if (current()) updateSearch(event.value); }}'],
       ['new-session-page.tsx', 'new-session-presets-search', 'min-h-9 rounded-xl bg-card px-3 text-foreground', '{search()}', '{event => { if (active()) search.set(event.value); }}'],
-      ['new-session-page.tsx', 'new-session-directory', 'min-h-11 rounded-xl bg-card px-3 text-foreground', '{directory()}', '{event => directory.set(event.value)}'],
+      ['new-session-page.tsx', 'new-session-directory', 'flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground', '{directory()}', '{event => directory.set(event.value)}'],
     ]) {
       const node = editor(file!, id!), source = node.getSourceFile();
       const input = Object.fromEntries(node.attributes.properties.filter(ts.isJsxAttribute).map(prop => [prop.name.getText(source), prop.initializer?.getText(source) ?? 'true']));
@@ -88,26 +93,28 @@ describe('new-session real Input AX registration call sites (static, not UIKit)'
       expect(input.accessibilityLabel).toBe(input.placeholder);
       expect(input.inputProps).toBeUndefined(); expect(input.style).toBeUndefined();
       if (id === 'new-session-selection-search') {
-        const search = { set: (value: string) => { query = value; } }, effort = { set: (value: string) => { expanded = value; } };
+        const search = Object.assign(() => query, { set: (value: string) => { query = value; } }), expandedModel = { set: (value: string) => { expanded = value; } };
         let query = '', expanded = 'favorite:provider/model';
         const exports: { change?: (event: { value: string }) => void; clear?: () => void } = {};
-        const js = ts.transpileModule(`exports.change = ${input.onChange.slice(1, -1)}; exports.clear = ${input.onClear.slice(1, -1)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-        vm.runInNewContext(js, { exports, search, effort });
+        const updateSearch = source.text.match(/const updateSearch = \(value: string\) => \{[\s\S]*?\n  \};/)?.[0];
+        expect(updateSearch).toBeDefined();
+        const js = ts.transpileModule(`${updateSearch} exports.change = ${input.onChange.slice(1, -1)}; exports.clear = ${input.onClear.slice(1, -1)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+        vm.runInNewContext(js, { exports, search, expandedModel, current: () => true, searchLimit: { set: () => {} }, searchPageSize: 40, railPin: undefined, setActiveProvider: () => {}, modelScroll: null });
         const label = input.accessibilityLabel;
         const actualRegistration = jsxModule('new-session-native-owners.tsx').NativeNewSessionInputAX({ field: 'selection', label });
-        const rendered = realSearch({ testID: id, value: query, accessibilityLabel: label, placeholder: label, onChange: exports.change, onClear: exports.clear, registration: actualRegistration });
+        const rendered = realSearch({ compact: true, testID: id, value: query, accessibilityLabel: label, placeholder: label, onChange: exports.change, onClear: exports.clear, registration: actualRegistration });
         expect(rendered.input.props).toMatchObject({ testID: id, value: '', accessibilityLabel: label, placeholder: label,
           class: 'flex-1 bg-transparent text-foreground', returnKeyType: 'search', autoCapitalize: 'none', autoCorrect: false });
-        expect(rendered.input.props.style).toEqual([{ minHeight: 50, fontSize: 17, placeholderColor: 'muted-foreground', paddingHorizontal: 0, borderWidth: 0 }, undefined]);
+        expect(rendered.input.props.style).toEqual([{ minHeight: 44, fontSize: 17, placeholderColor: 'muted-foreground', paddingHorizontal: 0, borderWidth: 0 }, undefined]);
         expect(rendered.input.props.onChange).toBe(exports.change);
         exports.change!({ value: 'reasoning model' }); expect(query).toBe('reasoning model'); expect(expanded).toBe('');
         expanded = 'all:provider/model'; exports.change!({ value: '' }); expect(query).toBe(''); expect(expanded).toBe('');
         query = 'query to clear'; expanded = 'favorite:provider/model';
-        const clearable = realSearch({ value: query, onChange: exports.change, onClear: exports.clear, clearTestID: 'new-session-search-clear', registration: actualRegistration });
+        const clearable = realSearch({ value: query, onChange: exports.change, onClear: exports.clear, clearTestID: 'model-search-clear', registration: actualRegistration });
         expect(clearable.input.props.value).toBe(query);
         const clearButton = clearable.tree.children.at(-1)!.children[0];
         expect(clearButton.type).toBe('Button');
-        expect(clearButton.props).toMatchObject({ testID: 'new-session-search-clear', accessibilityLabel: 'chat.modelControls.clearSearch', style: { width: 44, height: 44 } });
+        expect(clearButton.props).toMatchObject({ testID: 'model-search-clear', accessibilityLabel: 'chat.modelControls.clearSearch', style: { width: 44, height: 44 } });
         expect(clearButton.props.onPress).toBe(exports.clear);
         (clearButton.props.onPress as () => void)(); expect(query).toBe(''); expect(expanded).toBe('');
       }

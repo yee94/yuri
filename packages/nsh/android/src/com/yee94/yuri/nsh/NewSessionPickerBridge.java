@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Paired-local accessibility identity for the three new-session fields (iOS
+ * Paired-local accessibility identity for registered new-session fields (iOS
  * NewSessionPickerOwners.swift). Only registered new-session leaves take part;
  * there is no window/application traversal and no background AX write.
  *
@@ -24,7 +24,7 @@ import java.util.Set;
  * of writing a label to a guessed field.
  */
 public final class NewSessionPickerBridge implements NativeHandlers.Bridge {
-    private static final Set<String> FIELDS = Set.of("selection", "presets", "directory");
+    private static final Set<String> FIELDS = Set.of("selection", "presets", "directory", "project", "branch", "branch-name");
 
     private final Activity activity;
     private final HostLeaseProvider leases;

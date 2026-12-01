@@ -23,7 +23,7 @@ type Node = { type: string | ((props: Record<string, unknown>) => unknown); prop
 const project = { id: 'p', name: 'Project', path: '/repo' };
 let receipt: NativeNewSessionPageHandoff | undefined;
 const flush = async () => { for (let index = 0; index < 160; index++) await Promise.resolve(); };
-const requests = () => harness.call.mock.calls.filter(([name]) => name === 'runtime.request').map(([, input]) => input);
+const requests = () => harness.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && !input.path.startsWith('/api/git/branches?')).map(([, input]) => input);
 beforeEach(async () => {
   vi.resetModules(); vi.useFakeTimers(); receipt = undefined; harness.storage.clear(); harness.cleanups = []; harness.effects = []; harness.stops = [];
   harness.get.mockReset().mockImplementation(async (key: string) => harness.storage.get(key) ?? null);
@@ -32,7 +32,8 @@ beforeEach(async () => {
     if (name === 'connection.list') return { selected: 'one', connections: [{ id: 'one', label: 'Host', url: 'https://host.example', lastUsedAt: 0 }], runtimeScope: { hostID: 'one', lease: 'page-fixture-lease' } };
     if (name !== 'runtime.request') return true;
     const path = input.path;
-    const body = path === '/api/session' ? { id: 'created', location: { directory: '/repo' } }
+    const body = path.startsWith('/api/git/branches?') ? { all: [], current: '' }
+      : path === '/api/session' ? { id: 'created', location: { directory: '/repo' } }
       : path.startsWith('/api/session/created?') ? { id: 'created', location: { directory: '/repo' } }
       : path.includes('/message?') ? { data: [] }
       : path.includes('/prompt?') ? { id: input.body.id, sessionID: 'created', type: 'user', payload: { text: input.body.text } }
@@ -54,7 +55,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const h = (type: Node['type'], props: Node['props'] | null, ...children: unknown[]): Node => {
     const observed = { ...props };
     for (const reactive of ['popOnSwipe', 'when', 'of', 'open', 'value']) if (typeof observed[reactive] === 'function') Object.defineProperty(observed, reactive, { get: observed[reactive] as () => unknown });
-    if (typeof type === 'function' && children.length) observed.children = children[0];
+    if (typeof type === 'function' && children.length) observed.children = children.length === 1 ? children[0] : children;
     return { type, props: observed, children };
   };
   const active = source(true), keyboardHeight = source(0), lifecycle = source('active'), onBack = vi.fn(), nativeCommand = vi.fn();
@@ -62,7 +63,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), selectedRange: () => undefined, onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
   const commandPorts: Array<Parameters<typeof createNativeReferenceKeyboard>[0]> = [];
   const imports: Record<string, unknown> = {
-    nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios' }, nativeComponent: (name: string, spec: unknown) => {
+    nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
       if (name !== 'yuri.sheet.presentation') throw new Error(`Unexpected native leaf ${name}`);
       expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
       return name;
@@ -78,13 +79,22 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,
     './new-session': { ...api, createNativeNewSessionOwnership: (...args: Parameters<typeof api.createNativeNewSessionOwnership>) => { const owner = api.createNativeNewSessionOwnership(...args); owners.push(owner); return owner; } },
-    './new-session-copy': { newSessionText: (key: string) => key }, './new-session-models': { NativeNewSessionModels: 'Models' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest }, './state': { ...state, captureHostRequest: () => uiRequest },
+    './new-session-copy': { newSessionText: (key: string) => key }, './chat-models': { ChatModels: 'Models' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest, query: (directory: string) => `directory=${encodeURIComponent(directory)}` }, './state': { ...state, captureHostRequest: () => uiRequest },
     './new-session-native-owners': { NativeNewSessionPresentation: 'NativePresentation', NativeNewSessionInputAX: 'NativeInputAX' },
     './native-input-metadata': { NativeInputMetadata: 'NativeInputMetadata' }, './native-composer-spellcheck': { NativeComposerSpellcheck: 'NativeComposerSpellcheck' },
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
     './attachment-card': { NativeAttachmentCard: 'AttachmentCard' },
     './composer-attachment-menu': { NativeComposerAttachmentMenu: 'AttachmentMenu' },
     './voice-activity-icon': { NativeVoiceActivityIcon: 'VoiceActivityIcon' },
+    './chat-haptics': { chatPressFeedback: () => {} }, './page-operations': {}, './catalog-cache': await import('./catalog-cache'), './model-variant-memory': {},
+    './projects-icon': { NativeProjectIcon: 'ProjectIcon' }, './sheet-search': { NativeSheetSearch: 'Input' },
+    './error-notice': { NativeToast: 'Toast' },
+    './projects-worktree-fields': { NativeWorktreeFields: 'WorktreeFields' },
+    './projects-worktree-form': await import('./projects-worktree-form'),
+    '../ui/src/lib/modelDisplay': await import('../ui/src/lib/modelDisplay'),
+    '../ui/src/lib/search/fuzzySearch': await import('../ui/src/lib/search/fuzzySearch'),
+    '../ui/src/lib/worktrees/branchSearch': await import('../ui/src/lib/worktrees/branchSearch'),
+    '../ui/src/lib/worktrees/worktreeNames': await import('../ui/src/lib/worktrees/worktreeNames'),
     '../ui/src/lib/workspacePaths': await import('../ui/src/lib/workspacePaths'),
   };
   const sourceFile = readFileSync(fileURLToPath(new URL('./new-session-page.tsx', import.meta.url)), 'utf8');
@@ -115,6 +125,11 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const modal = {};
   vm.runInNewContext(transpile(readFileSync(fileURLToPath(new URL('./new-session-modal.tsx', import.meta.url)), 'utf8')), { ...ports, exports: modal }, { filename: 'new-session-modal.tsx' });
   imports['./new-session-modal'] = modal;
+  for (const name of ['session-composer', 'chat-composer-selection', 'new-session-branches']) {
+    const exports = {};
+    vm.runInNewContext(transpile(readFileSync(fileURLToPath(new URL(`./${name}.tsx`, import.meta.url)), 'utf8')), { ...ports, exports }, { filename: `${name}.tsx` });
+    imports[`./${name}`] = exports;
+  }
   const js = transpile(sourceFile);
   const exports: { NativeNewSessionPage?: (props: Record<string, unknown>) => Node } = {};
   vm.runInNewContext(js, { exports, ...ports }, { filename: 'new-session-page.tsx' });
@@ -365,7 +380,7 @@ describe('production page → system sheet native leaf callback boundary (not UI
     for (let generation = 1; generation <= 4; generation++) {
       const dialog = modalNode(page, 'Dialog'), native = nativeNode(page);
       opened(page, native); const sheet = modalNode(page, 'NativeSheet');
-      const models = modalNode(page, 'Models'); expect(models.props.mode).toBe(mode);
+      const models = modalNode(page, 'Models'); expect(models.props.initialTab).toBe(mode);
       call(models, 'onDone'); page.runEffects();
       expect(sheet.props.open).toBe(false); expect((models.props.active as () => boolean)()).toBe(false);
       expect(page.nativeCommand).toHaveBeenCalledWith('dismiss', { generation: native.props.generation });
@@ -382,12 +397,12 @@ describe('production page → system sheet native leaf callback boundary (not UI
   });
   it('retains original picker mode through exit, keeps one system sheet and ignores old selection/cancel callbacks after reopening', async () => {
     const { page, dialog, sheet, native, models } = await openModel();
-    expect(models.props.mode).toBe('model'); expect((models.props.active as () => boolean)()).toBe(true);
+    expect(models.props.initialTab).toBe('model'); expect((models.props.active as () => boolean)()).toBe(true);
     call(models, 'onDone'); page.runEffects();
     expect((models.props.active as () => boolean)()).toBe(false);
     expect(modalNode(page, 'Models')).toBe(models); expect(sheet.props.open).toBe(false); expect(dialog.props.open).toBe(true);
     call(page.find('new-session-project'), 'onPress'); page.runEffects();
-    expect(modalNode(page, 'Models').props.mode).toBe('model');
+    expect(modalNode(page, 'Models').props.initialTab).toBe('model');
     expect(dialog.props.open).toBe(true); expect(page.nativeCommand).toHaveBeenCalledWith('dismiss', { generation: native.props.generation });
     expect(dialog.props.onClose).toBeUndefined();
     dismissed(page, native); const next = modalNode(page, 'Dialog'); expect(next).not.toBe(dialog);
@@ -397,7 +412,7 @@ describe('production page → system sheet native leaf callback boundary (not UI
     expect(next.props.open).toBe(true); expect(nextSheet.props.open).toBe(true);
     expect(page.render().filter(node => node.type === 'Dialog')).toHaveLength(1);
     expect(page.render().filter(node => node.props.backdropClass !== undefined)).toHaveLength(0);
-    expect(next.props.presentation).toBe('pageSheet'); expect(nativeNode(page).props.detents).toEqual([.5, 1]);
+    expect(next.props.presentation).toBe('pageSheet'); expect(nativeNode(page).props.detents).toEqual([.72, .98]);
     expect(page.root.type).toBe('NavPage'); expect(page.onBack).not.toHaveBeenCalled(); expect(requests()).toEqual([]);
     page.unmount();
   });
@@ -422,11 +437,118 @@ describe('production page → system sheet native leaf callback boundary (not UI
   it('project selection retires the old draft partition only after the system sheet reports real native dismissal', async () => {
     const page = await pageFixture(); call(page.find('new-session-project'), 'onPress'); page.runEffects();
     const dialog = modalNode(page, 'Dialog'), native = nativeNode(page); opened(page, native); const sheet = modalNode(page, 'NativeSheet');
+    call(page.find('new-session-directory'), 'onChange', { value: '/repo/other' });
     call(page.find('new-session-directory-choose'), 'onPress'); await flush(); page.runEffects();
     expect(page.owners).toHaveLength(1); expect(sheet.props.open).toBe(false); expect(dialog.props.open).toBe(true);
     expect(page.nativeCommand).toHaveBeenCalledWith('dismiss', { generation: native.props.generation }); expect(page.owners).toHaveLength(1);
     expect(dialog.props.onClose).toBeUndefined(); dismissed(page, native); await flush(); expect(page.owners).toHaveLength(2);
     expect(page.onBack).not.toHaveBeenCalled(); expect(requests()).toEqual([]); page.unmount();
+  });
+  it('ranks branch results inside the open sheet and selects an existing worktree after dismissal', async () => {
+    const base = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.request' && input.path.startsWith('/api/git/branches?')) return { status: 200, body: { all: ['backup/main-old', 'main', 'feature/mobile-ui', 'remotes/origin/main'], current: 'main' } };
+      if (name === 'runtime.request' && input.path.startsWith('/api/git/worktrees?')) return { status: 200, body: [{ path: '/worktrees/mobile', branch: 'feature/mobile-ui', name: 'mobile' }] };
+      return base(name, input);
+    });
+    const page = await pageFixture();
+    const branchesRead = () => harness.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.path.startsWith('/api/git/branches?')).length;
+    expect(branchesRead()).toBe(1);
+    for (let i = 0; i < 50; i++) call(page.find('new-session-composer'), 'onChange', { value: 'draft ' + i });
+    expect(branchesRead()).toBe(1);
+    expect(requests()).toEqual([]);
+    call(page.find('new-session-branch'), 'onPress'); page.runEffects();
+    const native = nativeNode(page); opened(page, native); await flush();
+    const input = page.find('new-session-branch-search');
+    expect(page.render().some(node => node.props.testID === 'new-session-branch-new')).toBe(false);
+    call(input, 'onChange', { value: 'main' });
+    expect(page.render().map(node => node.props.testID).filter(id => typeof id === 'string' && /new-session-branch-(local|remote)/.test(id))).toEqual([
+      'new-session-branch-local-main', 'new-session-branch-remote-origin/main', 'new-session-branch-local-backup/main-old',
+    ]);
+    call(input, 'onChange', { value: 'mobile' });
+    call(page.find('new-session-branch-local-feature/mobile-ui'), 'onPress'); page.runEffects();
+    expect(page.owners).toHaveLength(1);
+    dismissed(page, native); await flush();
+    expect(page.owners[1].owner.directory).toBe('/worktrees/mobile');
+    expect(requests().some(request => request.method !== 'GET')).toBe(false);
+    page.unmount();
+  });
+  it('ranks the exact project name above prefix and path matches', async () => {
+    const page = await pageFixture(), { app } = await import('./state');
+    app.projects.set([
+      { id: 'path', name: 'Tools', path: '/some/ui/project' },
+      { id: 'prefix', name: 'UI test', path: '/test' },
+      { id: 'exact', name: 'UI', path: '/match' },
+    ]);
+    call(page.find('new-session-project'), 'onPress'); page.runEffects(); opened(page);
+    call(page.find('new-session-project-search'), 'onChange', { value: 'UI' });
+    expect(page.render().map(node => node.props.testID).filter(id => typeof id === 'string' && /^new-session-project-(exact|prefix|path)$/.test(id))).toEqual([
+      'new-session-project-exact', 'new-session-project-prefix', 'new-session-project-path',
+    ]);
+    page.unmount();
+  });
+  it.each(['checkout', 'create-worktree'])('requires explicit %s before changing Git or the draft target', async action => {
+    const base = harness.call.getMockImplementation()!;
+    let current = 'main';
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.request') {
+        if (input.path.startsWith('/api/git/branches?')) return { status: 200, body: { all: ['main', 'feature'], current } };
+        if (input.path.startsWith('/api/git/checkout?')) { current = input.body.branch; return { status: 200, body: { success: true } }; }
+        if (input.path.startsWith('/api/git/worktrees/validate?')) return { status: 200, body: { ok: true } };
+        if (input.path.startsWith('/api/git/worktrees?')) return { status: 200, body: input.method === 'GET' ? [] : { path: '/worktrees/feature' } };
+      }
+      return base(name, input);
+    });
+    const page = await pageFixture();
+    call(page.find('new-session-branch'), 'onPress'); page.runEffects();
+    const native = nativeNode(page); opened(page, native); await flush();
+    call(page.find('new-session-branch-local-feature'), 'onPress'); await flush();
+    expect(requests().filter(request => request.method !== 'GET')).toEqual([]);
+    call(page.find(`new-session-branch-${action}`), 'onPress'); await flush(); page.runEffects(); dismissed(page, native); await flush();
+    const writes = requests().filter(request => request.method !== 'GET');
+    if (action === 'checkout') {
+      expect(writes).toMatchObject([{ path: '/api/git/checkout?directory=%2Frepo', method: 'POST', body: { branch: 'feature' } }]);
+      expect(page.owners).toHaveLength(1);
+    } else {
+      expect(writes.map(request => request.path.split('?')[0])).toEqual(['/api/git/worktrees/validate', '/api/git/worktrees']);
+      expect(page.owners[1].owner.directory).toBe('/worktrees/feature');
+    }
+    page.unmount();
+  });
+  it('creates a sanitized branch only after remote selection, then offers the same two branch actions', async () => {
+    const base = harness.call.getMockImplementation()!;
+    let current = 'main';
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.request') {
+        if (input.path.startsWith('/api/git/branches?')) {
+          if (input.method === 'POST') return { status: 200, body: { success: true } };
+          return { status: 200, body: { all: ['main', current], current, supportsCreateWithoutCheckout: true } };
+        }
+        if (input.path.startsWith('/api/git/checkout?')) { current = input.body.branch; return { status: 200, body: { success: true } }; }
+        if (input.path.startsWith('/api/git/remotes?')) return { status: 200, body: [{ name: 'origin' }, { name: 'upstream' }] };
+        if (input.path.startsWith('/api/git/push?')) return { status: 200, body: { success: true } };
+      }
+      return base(name, input);
+    });
+    const writes = () => harness.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.method === 'POST').map(([, input]) => input);
+    const page = await pageFixture();
+    call(page.find('new-session-branch'), 'onPress'); page.runEffects();
+    const native = nativeNode(page); opened(page, native); await flush();
+    call(page.find('new-session-branch-new'), 'onPress');
+    call(page.find('new-session-branch-name'), 'onChange', { value: ' /feature// new idea/ ' });
+    call(page.find('new-session-branch-confirm-new'), 'onPress');
+    expect(writes()).toEqual([]);
+    call(page.find('new-session-branch-remote-target-upstream'), 'onPress'); await flush();
+    expect(writes()).toMatchObject([
+      { path: '/api/git/branches?directory=%2Frepo', body: { name: 'feature/new-idea', startPoint: 'main', checkout: false } },
+      { path: '/api/git/push?directory=%2Frepo', body: { remote: 'upstream', branch: 'feature/new-idea', options: ['--set-upstream'] } },
+    ]);
+    expect(page.find('new-session-branch-create-worktree')).toBeDefined();
+    call(page.find('new-session-branch-checkout'), 'onPress'); await flush();
+    expect(writes().slice(2)).toMatchObject([{ path: '/api/git/checkout?directory=%2Frepo', body: { branch: 'feature/new-idea' } }]);
+    page.runEffects(); dismissed(page, native); await flush();
+    expect(page.owners).toHaveLength(1);
+    page.unmount();
   });
   it('presets uses the same lifecycle and a retained add callback cannot write settings after cancellation', async () => {
     let blockRead = false, release!: (value: unknown) => void;

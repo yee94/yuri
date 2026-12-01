@@ -34,12 +34,13 @@ it('wires independent retirement, both production composers and both native inst
   const helper = readFileSync(path.join(root, 'native-composer-spellcheck.tsx'), 'utf8');
   expect(helper).toContain("cleanup(() => registration?.command('retire'))");
   expect(helper).not.toContain('active:');
-  for (const [file, ownerID, inputID] of [
-    ['application.tsx', 'composer-glass', 'composer'],
-    ['new-session-page.tsx', 'new-session-composer-glass', 'new-session-composer'],
+  for (const [file, inputID] of [
+    ['application.tsx', 'composer'],
+    ['new-session-page.tsx', 'new-session-composer'],
   ]) {
-    expect(readFileSync(path.join(root, file), 'utf8')).toContain(`<NativeComposerSpellcheck ownerID="${ownerID}" inputID="${inputID}" />`);
+    expect(readFileSync(path.join(root, file), 'utf8')).toContain(`<NativeSessionComposer inputID="${inputID}"`);
   }
+  expect(readFileSync(path.join(root, 'session-composer.tsx'), 'utf8')).toContain('<NativeComposerSpellcheck ownerID={glassID} inputID={props.inputID} />');
   for (const main of ['ios/main.swift', 'tests/history-production-uikit/main.swift']) {
     expect(readFileSync(path.join(root, main), 'utf8')).toContain('NativeComposerSpellcheck.install(on: surface)');
   }

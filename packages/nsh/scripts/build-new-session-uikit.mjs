@@ -19,7 +19,7 @@ const suffix = randomUUID().slice(0, 8), buildID = `${new Date().toISOString().r
 const bundleID = `example.nsh.new-session-uikit.run-${suffix}`, name = 'NewSessionUIKitFixture';
 const output = path.join(root, '.nsh/new-session-uikit', buildID), project = path.join(output, 'project'), bundle = path.join(output, 'bundle');
 const entry = 'packages/nsh/tests/new-session-uikit/fixture.tsx';
-const swiftSources = ['tests/new-session-uikit/SyntheticHost.swift', 'tests/new-session-uikit/uikit-main.swift', 'ios/NewSessionPickerOwners.swift', 'ios/SheetPresentation.swift'];
+const swiftSources = ['tests/new-session-uikit/SyntheticHost.swift', 'tests/new-session-uikit/uikit-main.swift', 'ios/NewSessionPickerOwners.swift', 'ios/SheetPresentation.swift', 'ios/SessionComposerGlass.swift', 'ios/NativeInputMetadataBinding.swift', 'ios/NativeInputMetadataOwner.swift'];
 const capabilities = ['connection.list', 'runtime.request', 'fixture.newSession.capture', 'fixture.newSession.audit'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const config = ts.getParsedCommandLineOfConfigFile(path.join(root, 'tsconfig.json'), {}, {
@@ -58,7 +58,7 @@ for (const [source, module] of Object.entries(graph)) {
   // Existing production search/avatar dependencies, not new dependencies. Keep
   // their exact installed packages in this sandbox; never replace their code.
   if (relative.startsWith('node_modules/')) {
-    const dependency = relative.match(/\/node_modules\/(fuzzysort|fuse\.js|@dicebear\/(?:core|styles))\//)?.[1];
+    const dependency = relative.match(/\/node_modules\/(fuzzysort|fuse\.js|pathe|@dicebear\/(?:core|styles))\//)?.[1];
     if (!dependency) throw new Error(`Unexpected installed dependency: ${relative}`);
     runtimePackages.add(dependency);
     continue;
@@ -85,7 +85,7 @@ for (const [source, module] of Object.entries(graph)) {
 const require = createRequire(path.join(repository, 'packages/ui/package.json'));
 for (const specifier of runtimePackages) {
   const packageName = specifier === '@dicebear/styles/bottts-neutral.json' ? '@dicebear/styles' : specifier;
-  if (!['fuzzysort', 'fuse.js', '@dicebear/core', '@dicebear/styles'].includes(packageName)) throw new Error(`Unexpected runtime package: ${specifier}`);
+  if (!['fuzzysort', 'fuse.js', 'pathe', '@dicebear/core', '@dicebear/styles'].includes(packageName)) throw new Error(`Unexpected runtime package: ${specifier}`);
   if (dependencyVersions[packageName]) continue;
   let directory = path.dirname(require.resolve(specifier)), metadata;
   while (directory !== path.dirname(directory)) {

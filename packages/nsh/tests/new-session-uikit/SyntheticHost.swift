@@ -17,6 +17,9 @@ final class NewSessionSyntheticHost {
     private var rejected = 0, deniedSessionWrites = 0, auditReads = 0, sequence = 0, journalDropped = 0
     private var journal: [[String: Any]] = []
     private var lastCapture: [String: Any] = [:]
+    private var createdBranches: Set<String> = []
+    private var checkedOutBranches: [String: String] = [:]
+    private let fixtureBranches = ["main", "backup/main-old", "feature/mobile-ui", "remotes/origin/main"]
 
     init(seed: [String: Any]) throws {
         guard seed["schemaVersion"] as? Int == 1, let home = seed["home"] as? String,
@@ -95,11 +98,46 @@ final class NewSessionSyntheticHost {
                 if method != "GET" { deniedSessionWrites += 1 }
                 throw Self.failure("Session creation and model invocation are disabled in this fixture")
             }
+            if ["/api/git/branches", "/api/git/worktrees", "/api/git/remotes", "/api/git/primary-root", "/api/git/status"].contains(path) {
+                try route.expect(path == "/api/git/branches" && method == "POST" ? "POST" : "GET", allowed: ["directory"], required: ["directory"])
+                try scope(route.params["directory"])
+                let directory = route.params["directory"]!
+                let current = checkedOutBranches[directory] ?? "main"
+                if method == "POST" {
+                    let body = try keys(input["body"], allowed: ["name", "startPoint", "checkout"], required: ["name", "startPoint", "checkout"])
+                    guard body["name"] as? String == "parity-feature", body["startPoint"] as? String == current,
+                          body["checkout"] as? Bool == false, createdBranches.insert(directory).inserted else { throw Self.failure("Unexpected synthetic branch creation") }
+                    record("branch-created", ["directory": directory, "branch": "parity-feature"])
+                    return ok(["success": true, "branch": "parity-feature"])
+                }
+                reads += 1
+                if path == "/api/git/worktrees" { return ok([] as [[String: Any]]) }
+                if path == "/api/git/remotes" { return ok([["name": "origin"], ["name": "upstream"]]) }
+                if path == "/api/git/primary-root" { return ok(["root": route.params["directory"]!]) }
+                if path == "/api/git/status" { return ok(["current": current]) }
+                return ok(["all": fixtureBranches + (createdBranches.contains(directory) ? ["parity-feature"] : []), "current": current, "branches": [:], "supportsCreateWithoutCheckout": true])
+            }
+            if path == "/api/git/checkout" || path == "/api/git/push" {
+                try route.expect("POST", allowed: ["directory"], required: ["directory"])
+                try scope(route.params["directory"])
+                let directory = route.params["directory"]!
+                let fields: Set<String> = path == "/api/git/push" ? ["remote", "branch", "options"] : ["branch"]
+                let body = try keys(input["body"], allowed: fields, required: fields)
+                guard let branch = body["branch"] as? String, branch == "parity-feature", createdBranches.contains(directory) else { throw Self.failure("Unexpected synthetic branch mutation") }
+                if path == "/api/git/push" {
+                    guard ["origin", "upstream"].contains(body["remote"] as? String ?? ""), body["options"] as? [String] == ["--set-upstream"] else { throw Self.failure("Unexpected synthetic push") }
+                    record("branch-pushed", ["directory": directory, "branch": branch])
+                } else {
+                    checkedOutBranches[directory] = branch
+                    record("branch-checked-out", ["directory": directory, "branch": branch])
+                }
+                return ok(["success": true, "branch": branch])
+            }
             if path == "/api/config/settings" {
                 try route.expect(method == "PUT" ? "PUT" : "GET")
                 if method == "PUT" {
-                    let patch = try keys(input["body"], allowed: ["draftStarters", "favoriteModels"], required: [])
-                    guard patch.count == 1, patch["draftStarters"] != nil ? starters(patch["draftStarters"]) : models(patch["favoriteModels"]) else { throw Self.failure("Invalid synthetic settings patch") }
+                    let patch = try keys(input["body"], allowed: ["draftStarters", "favoriteModels", "recentModels"], required: [])
+                    guard patch.count == 1, patch["draftStarters"] != nil ? starters(patch["draftStarters"]) : models(patch["favoriteModels"] ?? patch["recentModels"]) else { throw Self.failure("Invalid synthetic settings patch") }
                     settings.merge(patch) { _, new in new }; settingsWrites += 1; record("settings-write", patch)
                 } else { reads += 1 }
                 return ok(settings)
