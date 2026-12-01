@@ -1962,6 +1962,20 @@ describe('runContactTurn bubble index continuity', () => {
 })
 
 describe('read-only worker notifications', () => {
+  it.each([false, true])('only exposes the project review capabilities authorized for that stage (%s)', async (allowProjectAssignment) => {
+    await runContactTurn({
+      assistant: { providerID: 'p', modelID: 'm' }, history: [], userText: 'Project result review',
+      readOnly: true, allowSilent: true, projectReview: true, allowProjectAssignment,
+      tools: createContactTools({ configureProjectWatch: vi.fn() }),
+      createChatCompletion: async ({ body }) => {
+        expect(body.tools.map((tool) => tool.function.name).sort()).toEqual([
+          ...(allowProjectAssignment ? ['assign_session'] : []), 'read_session', 'stay_silent',
+        ]);
+        return toolCall('stay_silent', {});
+      },
+    });
+  });
+
   it.each([false, true])('only exposes watch_session with the explicit background capability (%s)', async (allowWatchSession) => {
     const tools = createContactTools({ watchSession: vi.fn() });
     await runContactTurn({
