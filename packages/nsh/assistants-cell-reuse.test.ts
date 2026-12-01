@@ -82,7 +82,7 @@ function fixture(instrument = false) {
     './state': { app, epoch: generation }, './assistants-core': core,
     './assistants-swipe-core': { createAssistantSwipe }, './assistants-avatar-live': { AssistantAvatar: 'Avatar' },
     './assistants-workspace': { AssistantWallpaper: 'Wallpaper', assistantPanelStyle: () => ({}), assistantPanelShadow: () => 'none' },
-    './outer-header': { OuterHeader: 'OuterHeader', createOuterHeaderCollapse: () => ({ onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
+    './outer-header': { OuterHeader: 'OuterHeader', OuterHeaderAction: 'OuterHeaderAction', OuterHeaderAddMenu: 'OuterHeaderAddMenu', createOuterHeaderCollapse: () => ({ onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
     './outer-header-core': { OUTER_HEADER_EXPANDED: 56 },
     './tests/assistants-list-pointer/trace': { recordPage: (event: string) => trace.push('page/' + event), recordRow: (event: string, pinned: () => boolean) => trace.push((pinned() ? 'pinned/' : 'normal/') + event) },
     './assistants-details': {}, './assistants-settings': {},

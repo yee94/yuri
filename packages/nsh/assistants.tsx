@@ -10,7 +10,7 @@ import { createReadSWR } from './read-swr';
 import { assistantContacts, assistantPreview, assistantRequest, markAssistantCatalogRead, mutateAssistant, readAssistantSnapshot, snapshotBots, type AssistantFence } from './assistants-core';
 import { AssistantSwipeRow } from './assistants-swipe';
 import { AssistantAvatar } from './assistants-avatar-live';
-import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './outer-header';
+import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, OuterHeaderAddMenu, outerHeaderOverlap } from './outer-header';
 import { OUTER_HEADER_EXPANDED } from './outer-header-core';
 import { AssistantWallpaper } from './assistants-workspace';
 
@@ -18,7 +18,6 @@ export { AssistantDetails } from './assistants-details';
 export { AssistantSettings } from './assistants-settings';
 export { AssistantAvatar } from './assistants-avatar-live';
 export const assistantChatTarget = (bot: Row): ChatTarget => ({ kind: 'assistant', id: text(bot.id), title: text(bot.name), directory: text(bot.effectiveWorkspacePath) });
-const small = 'h-10 w-10 rounded-full bg-secondary items-center justify-center active:bg-accent disabled:opacity-40';
 export type AssistantHomeProps = {
   onOpenChat: (target: ChatTarget) => void;
   onCreate: () => void;
@@ -152,21 +151,31 @@ export function AssistantHome(props: AssistantHomeProps) {
   }
   const headerCollapse = createOuterHeaderCollapse();
   const headerHeight = () => OUTER_HEADER_EXPANDED + (props.topInset ?? 0);
+  const addMenu = {
+    testID: 'assistants-open-menu',
+    get label() { return t('assistants.settings.create'); },
+    get active() { return foreground() && capability()?.supported === true && enabled() === true; },
+    get options() {
+      return [{ testID: 'assistants-option-create', label: t('assistants.settings.create'), icon: 'add', symbol: 'plus', onSelect: () => props.onCreate() }] as const;
+    },
+  };
   // Search, errors and the disabled guide sit in flow under the header; the list then stays below them, not under the header.
   const hasNotice = () => searching() || capability()?.supported === false || enabled() === false;
   return <View class="flex-1" testID="assistant-home">
     <If when={props.wallpaper !== false}><AssistantWallpaper /></If>
     <OuterHeader title={t('assistants.title')} collapse={headerCollapse} topInset={props.topInset} overlay={!hasNotice()} loading={!resolved() && loading()}>
-      <Button testID="assistant-toggle-search" class={small} accessibilityLabel={t('chat.timeline.searchPlaceholder')} onPress={() => searching.set(!searching())}><Icon name="search" /></Button>
-      <If when={app.bots().some(bot => Number(bot.unreadCount) > 0)}><Button class={small} disabled={busy()} accessibilityLabel={t('assistants.unread.markAll')} onPress={() => { void perform(async fence => {
+      <OuterHeaderAction testID="assistant-toggle-search" accessibilityLabel={t('chat.timeline.searchPlaceholder')} onPress={() => searching.set(!searching())}>
+        <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
+      </OuterHeaderAction>
+      <If when={app.bots().some(bot => Number(bot.unreadCount) > 0)}><OuterHeaderAction disabled={busy()} accessibilityLabel={t('assistants.unread.markAll')} onPress={() => { void perform(async fence => {
         const failed = await markAssistantCatalogRead(fence, app.bots());
         if (!fence.current()) return;
         swr.invalidate();
         await load();
         if (!fence.current()) return;
         if (failed) throw new Error(t('assistants.unread.markAllFailed'));
-      }); }}><Icon name="check-double" /></Button></If>
-      <Button class={small} disabled={capability()?.supported !== true || enabled() !== true} accessibilityLabel={t('assistants.settings.create')} onPress={props.onCreate}><Icon name="add" /></Button>
+      }); }}><Icon name="check-double" /></OuterHeaderAction></If>
+      <OuterHeaderAddMenu menu={addMenu} />
     </OuterHeader>
     <If when={searching()}><Input ref={node => { searchInput = node; }} testID="assistant-search" class="mx-5 mb-4 p-3 bg-secondary rounded-xl text-foreground android:placeholder:text-foreground/70" value={search()} onChange={event => search.set(event.value)} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} /></If>
     <If when={capability()?.supported === false || enabled() === false}><View class="mx-5 p-5 rounded-3xl bg-card gap-3"><Icon name="ai-agent" size={32} /><Text class="text-xl text-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedTitle' : 'assistants.guide.disabledTitle')}</Text><Text class="text-muted-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedDescription' : 'assistants.guide.disabledDescription')}</Text><If when={capability()?.supported === true && !!props.onOpenSettings}><Button onPress={props.onOpenSettings}><Text class="text-foreground">{t('assistants.guide.enableAction')}</Text></Button></If></View></If>

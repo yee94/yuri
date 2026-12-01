@@ -27,7 +27,7 @@ import { createProjectsSessionDrag, type ProjectsSessionGeometry, type ProjectsS
 import { configuredProjectIcon, projectArchiveRailColors, projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry as geometry, projectHomeSurface } from './projects-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
-import { createOuterHeaderCollapse, OuterHeader, OuterHeaderMenu, OUTER_HEADER_MENU_HEIGHT, outerHeaderOverlap } from './outer-header';
+import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, OuterHeaderAddMenu, OUTER_HEADER_MENU_HEIGHT, outerHeaderOverlap } from './outer-header';
 import { nativeProjectHomeSummaries } from './projects-summary';
 import { NativeWorktreeFields } from './projects-worktree-fields';
 import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
@@ -1909,15 +1909,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const homeWidth = () => homeView() === 'projects' ? 452 : undefined;
   const headerGap = () => homeView() === 'projects' ? homeGeometry().pageGap : 12;
   const dark = () => colorScheme() === 'dark';
-  const systemGlass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   const android = platform.os === 'android';
-  const searchActionStyle = computed(() => systemGlass ? { glassEffect: 'regular' as const } : android ? androidFloatingSurface() : projectHomeControl(dark()));
-  const addActionStyle = computed(() => {
-    const foreground = token('foreground');
-    if (android) return androidFloatingSurface(foreground);
-    const fallback = projectHomeControl(dark(), foreground);
-    return systemGlass ? { glassEffect: 'regular' as const, glassTintColor: String(fallback.backgroundColor) } : fallback;
-  });
   const cardMaterial = computed(() => android ? { ...androidFloatingSurface(), borderRadius: geometry.radius } : projectHomeSurface(token('card'), dark()));
   const iconMaterial = computed(() => ({
     ...(android ? androidFloatingSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon,
@@ -1925,11 +1917,10 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   return <View class="flex-1 bg-background">
     <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset} maxWidth={homeWidth()} paddingHorizontal={homeGeometry().pageInset + 4 * nativeDensity().scale} loading={!hasProjectSnapshot() && controller.loading()}>
         {props.leadingActions?.()}
-        <Button testID="projects-open-search" class="w-10 h-10 rounded-full items-center justify-center" style={searchActionStyle()} accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
+        <OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
           <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
-        </Button>
-        <OuterHeaderMenu menu={addMenu} align="end" triggerClass="w-10 h-10 rounded-full items-center justify-center focus-visible:ring-2 focus-visible:ring-ring" triggerStyle={addActionStyle()}
-          renderTrigger={(open, duration) => <View style={{ transform: [{ rotate: open ? '45deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="add" size={20} color={token('background')} /></View>} />
+        </OuterHeaderAction>
+        <OuterHeaderAddMenu menu={addMenu} />
     </OuterHeader>
     <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(headerHeight())} contentStyle={{ paddingTop: headerHeight() + 2 * headerGap(), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void Promise.all([controller.refresh(), remote.refresh()]).finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
       <View style={{ maxWidth: homeWidth(), width: '100%', alignSelf: 'center' }}>

@@ -1,8 +1,9 @@
 import { colorScheme, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
-import { MenuButton, Popover } from 'nsh/base';
+import { Button, MenuButton, Popover, type ButtonProps } from 'nsh/base';
 import { Icon } from './Icon';
 import { androidFloatingSurface } from './glass-surface';
 import { t } from './i18n';
+import { projectHomeControl } from './projects-presentation';
 import type { IconName } from '../ui/src/components/icon/icons';
 
 import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, OUTER_HEADER_EXPANDED, outerHeaderFadeOpacity, outerHeaderMetrics, outerHeaderProgress } from './outer-header-core';
@@ -36,7 +37,29 @@ type HeaderMenu = {
   options: readonly { testID: string; label: string; accessibilityLabel?: string; icon: IconName; symbol: string; selected?: boolean; disabled?: boolean; onSelect: () => void }[];
 };
 
-export function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; triggerClass?: string; triggerStyle?: ViewStyle; renderTrigger: (open: boolean, duration: number) => JSX.Element }) {
+const headerActionClass = 'w-10 h-10 rounded-full items-center justify-center';
+
+function headerActionStyle(inverse = false): ViewStyle {
+  const tint = inverse ? token('foreground') : undefined;
+  if (platform.os === 'android') return androidFloatingSurface(tint);
+  const systemGlass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
+  if (systemGlass && !inverse) return { glassEffect: 'regular' };
+  const fallback = projectHomeControl(colorScheme() === 'dark', tint);
+  return systemGlass ? { glassEffect: 'regular', glassTintColor: String(fallback.backgroundColor) } : fallback;
+}
+
+export function OuterHeaderAction(props: Pick<ButtonProps, 'testID' | 'accessibilityLabel' | 'disabled' | 'onPress' | 'children'>) {
+  return <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress}
+    class={`${headerActionClass} disabled:opacity-40`} style={headerActionStyle()}>{props.children}</Button>;
+}
+
+export function OuterHeaderAddMenu(props: { menu: HeaderMenu }) {
+  return <OuterHeaderMenu menu={props.menu} align="end" triggerClass={`${headerActionClass} focus-visible:ring-2 focus-visible:ring-ring`}
+    triggerStyle={{ ...headerActionStyle(true), opacity: props.menu.active ? 1 : .4 }}
+    renderTrigger={(open, duration) => <View style={{ transform: [{ rotate: open ? '45deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="add" size={20} color={token('background')} /></View>} />;
+}
+
+function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; triggerClass?: string; triggerStyle?: ViewStyle; renderTrigger: (open: boolean, duration: number) => JSX.Element }) {
   const triggerClass = () => props.triggerClass ?? 'max-w-full flex-row items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-ring';
   // The headless phone reports iOS 0.0 and has no system menu presenter.
   if (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0) {
