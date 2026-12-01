@@ -39,6 +39,7 @@ function ProjectsFixture() {
       <View class="flex-1" style={{ display: visible() ? 'flex' : 'none' }}>
         <ProjectsHome active={visible()} onOpenChat={target => { opened.set(target.title); targetDirectory.set(target.directory); }}
           onOpenProject={() => {}} onOpenFiles={() => {}} onOpenChanges={() => {}} onAddProject={() => opened.set('Add project requested')} onEditProject={() => {}}
+          onOpenArchivedSessions={() => opened.set('Archived sessions opened')}
           onSwitchInstance={id => switched.set(id ? `Selected instance: ${id}` : '')}
           instanceOptions={[
             { id: 'fixture', label: 'Current fixture', active: true, disabled: false },

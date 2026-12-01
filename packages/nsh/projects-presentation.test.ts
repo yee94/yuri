@@ -67,7 +67,7 @@ describe('native Projects uses the current mobile Web hierarchy', () => {
   });
 
   it('production worktree actions are siblings of the scroll region, ordered cancel then create', () => {
-    const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx');
+    const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects-worktree-fields.tsx');
     const source = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const identified = new Map<string, ts.JsxOpeningElement | ts.JsxSelfClosingElement>();
     const visit = (node: ts.Node) => {
@@ -89,7 +89,7 @@ describe('native Projects uses the current mobile Web hierarchy', () => {
   });
 
   it('assigns field hitSlop directly to the real Inputs without making label/error/reset groups press targets or forwarding focus', () => {
-    const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects.tsx');
+    const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects-worktree-fields.tsx');
     const source = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const inputs: ts.JsxSelfClosingElement[] = [];
     function visit(node: ts.Node) {

@@ -293,6 +293,32 @@ test('Projects Home only shows the Pinned card for explicitly pinned sessions', 
   ]);
 }, 60000);
 
+test('Projects archive Undo floats above the list and restores the session or opens archived sessions', () => {
+  runHomePopoverFixture([
+    'const row = "id:project-session-fixture_extra_1";',
+    'const toast = "id:projects-archive-toast";',
+    'const undo = toast + "-undo";',
+    'async function archive() {',
+    '  await app.press("id:project-session-menu-fixture_extra_1");',
+    '  await app.press("id:projects-session-option-archive");',
+    '  await app.waitFor(undo);',
+    '  await app.waitFor(row, {state:"gone"});',
+    '}',
+    'await app.waitFor(row);',
+    'const beforeY = app.layout("id:projects-card-p").y;',
+    'await archive();',
+    'expect(app.layout("id:projects-card-p").y).toBe(beforeY);',
+    'await app.press(undo);',
+    'await app.waitFor(row);',
+    'await app.waitFor(toast, {state:"gone"});',
+    'await archive();',
+    'await app.press(toast + "-secondary");',
+    'await app.waitFor("text:Archived sessions opened");',
+    'await app.waitFor(toast, {state:"gone"});',
+    'expect(app.shows(row)).toBe(false);',
+  ]);
+}, 60000);
+
 test('only a truly archived card restores; retry reads back without replaying PUT and preserves Search and page failure', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const script = [

@@ -17,6 +17,7 @@ import * as homeSummary from './projects-summary';
 import * as timeCore from '../ui/src/lib/time-format-core';
 import * as remoteSummaries from '../ui/src/lib/remote-projects/summaries';
 import * as worktreeNames from '../ui/src/lib/worktrees/worktreeNames';
+import * as worktreeSourcePreference from '../ui/src/lib/worktrees/worktreeSourceBranchPreference';
 import * as branchNameGenerator from '../ui/src/lib/git/branchNameGenerator';
 import * as sessionMenuModel from '../ui/src/mobile/sessionMenuModel';
 import * as sessionOwnership from '../ui/src/components/session/sidebar/sessionOwnership';
@@ -52,10 +53,10 @@ beforeEach(() => {
   attentionStore = attention.createProjectsAttention(); attentionStore.activate(JSON.stringify([generation, app.connection().id]));
   const exports = {};
   const imports: Record<string, unknown> = {
-    nsh: { signal, effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work, cleanup: (stop: () => void) => dispose.push(stop), host: { on: (_name: string, listener: (payload: unknown) => void) => { emit = listener; return () => {}; } }, lifecycle: () => 'active' },
+    nsh: { signal, batch: (work: () => unknown) => work(), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work, cleanup: (stop: () => void) => dispose.push(stop), host: { on: (_name: string, listener: (payload: unknown) => void) => { emit = listener; return () => {}; } }, lifecycle: () => 'active' },
     // This suite never mounts UI. Isolate only the native presentation leaves;
     // createProjectsController and the page-operation fencing remain production code.
-    'nsh/base': {}, 'nsh/mobile': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
+    'nsh/base': {}, 'nsh/mobile': {}, './navigation-page': {}, './error-notice': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     './runtime': { request, query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${encodeURIComponent(id)}/${suffix}` },
     './read-swr': readSWR,
     './runtime-scope': runtimeScope,
@@ -78,8 +79,7 @@ beforeEach(() => {
        '../ui/src/components/session/sidebar/sessionOwnership': sessionOwnership,
        '../ui/src/lib/workspacePaths': workspacePaths,
        '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata,
-       './projects-worktree-picker': {},
-       './projects-worktree-form': {},
+       './projects-worktree-fields': {},
        './appearance': {},
         './outer-header': { OuterHeader: () => null, createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {} }), OUTER_HEADER_MENU_HEIGHT: 62 },
         './projects-task-card': {},
@@ -94,7 +94,12 @@ beforeEach(() => {
   const operationSource = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'page-operations.ts'), 'utf8');
   vm.runInNewContext(ts.transpileModule(operationSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: operationExports, require: (id: string) => imports[id] });
   imports['./page-operations'] = operationExports;
-  vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, setTimeout, clearTimeout, console });
+  const worktreeFormExports = {};
+  const worktreeFormSource = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'projects-worktree-form.ts'), 'utf8');
+  imports['../ui/src/lib/worktrees/worktreeSourceBranchPreference'] = worktreeSourcePreference;
+  vm.runInNewContext(ts.transpileModule(worktreeFormSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: worktreeFormExports, require: (id: string) => imports[id] });
+  imports['./projects-worktree-form'] = worktreeFormExports;
+  vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, Date, setTimeout, clearTimeout, console });
   module = exports as typeof module;
 });
 afterEach(() => { dispose.forEach(stop => stop()); vi.useRealTimers(); });
@@ -510,6 +515,21 @@ describe('native projects authority', () => {
     handle = path => path === '/api/session/active' ? {} : path === '/api/session-folders/order' ? { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } : { available: true, directories: [] };
     await controller.refresh(); late.resolve({ session: { ...row('head'), time: { archived: 1 } } }); await archive;
     expect(controller.undoRows()).toEqual([]); expect(controller.pending()).toEqual([]);
+  });
+  it('expires archive Undo after five seconds without restoring archived rows', async () => {
+    const controller = module.createProjectsController(); await controller.refresh();
+    const root = controller.sessions()[0]!;
+    handle = (path, _method, body) => path.startsWith('/api/session?') ? { data: [], cursor: {} } : { session: { ...row(root.id), time: { archived: (body as { archivedAt: number }).archivedAt } } };
+    await controller.mutate(root, 'archive');
+    expect(controller.archiveUndoDeadline()).toBe(Date.now() + 5000);
+    const archived = request.mock.calls.length;
+    vi.advanceTimersByTime(4999);
+    expect(controller.undoRows()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    await controller.undoArchive();
+    expect(controller.undoRows()).toEqual([]);
+    expect(controller.sessions()).toEqual([]);
+    expect(request.mock.calls).toHaveLength(archived);
   });
   it('queues smart titles through the existing metadata merge patch without replacing other metadata', async () => {
     const controller = module.createProjectsController(); await controller.refresh(); const root = controller.sessions()[0]!;

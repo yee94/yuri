@@ -25,6 +25,21 @@ type Options = {
 type FieldErrors = { branch: string; folder: string; request: string };
 const emptyErrors = (): FieldErrors => ({ branch: '', folder: '', request: '' });
 
+export async function requestWorktree(operation: Pick<PageOperation, 'current' | 'request'>, directory: string, input: { branch: string; folder: string; mode: 'new' | 'existing'; startRef?: string }) {
+  const { mode, branch, folder, startRef } = input;
+  const body = { mode, ...(mode === 'new' ? { branchName: normalizeBranchName(branch) } : { existingBranch: normalizeBranchName(branch) }),
+    worktreeName: slugifyWorktreeName(folder), ...(mode === 'new' && startRef?.trim() ? { startRef: startRef.trim() } : {}) };
+  const validation = record(await operation.request(`/api/git/worktrees/validate?${query(directory)}`, 'POST', body));
+  if (!operation.current()) return;
+  if (validation.ok !== true) {
+    const errors = Array.isArray(validation.errors) ? validation.errors : [];
+    throw new Error(errors.map(row => text(record(row).message)).filter(Boolean).join('\n') || t('session.newWorktree.error.createWorktreeFailed'));
+  }
+  const path = text(record(await operation.request(`/api/git/worktrees?${query(directory)}`, 'POST', body)).path);
+  if (!path) throw new Error(t('session.newWorktree.error.createWorktreeFailed'));
+  return path;
+}
+
 /** One open form owns defaults, device preference and bounded, stale-fenced validation. */
 export function createWorktreeForm(options: Options) {
   const initial = generateBranchSlug(), branch = signal(initial), folder = signal(initial), source = signal('');

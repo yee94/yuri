@@ -11,6 +11,7 @@ export function createHost(player) {
   let settleWrites = 0, unsettleWrites = 0, settledTask = false, failSettleRead = false;
   let iconReads = 0;
   let pinnedSessionIds = [];
+  let archivedAt = 0;
   let returnRefresh, releaseReturnRefresh;
   let unindexedTasksStarted = false;
   let taskCompleted = false;
@@ -30,6 +31,12 @@ export function createHost(player) {
     if (name !== 'runtime.request') throw new Error('Unexpected native call');
     authority.accept(input);
     const path = input.path;
+    const archiveFixture = { id: 'fixture_extra_1', title: 'Extra fixture row 1', location: { directory: '/repo' }, time: { updated: 3, archived: archivedAt } };
+    if (path === '/api/yuri/sessions/fixture_extra_1/archive' && input.method === 'PUT') {
+      if (input.body?.directory !== '/repo' || !Number.isFinite(input.body?.archivedAt)) throw new Error('Invalid session archive request');
+      archivedAt = input.body.archivedAt;
+      return { status: 200, body: { session: { ...archiveFixture, time: { ...archiveFixture.time, archived: archivedAt } } } };
+    }
     if (path === '/api/yuri/session-unread') return { status: 404, body: {} };
     if (path === '/api/yuri/sessions/archived-head/archive' && input.method === 'PUT') {
       if (input.body?.archivedAt !== 0 || input.body?.directory !== '/repo') throw new Error('Invalid archive restore request');
@@ -103,7 +110,7 @@ export function createHost(player) {
     else if (path === '/api/yuri/session-index') {
       if (failSettleRead) { failSettleRead = false; return { status: 503, body: { error: 'fixture settle read-back failure' } }; }
       body = { available: true, pinnedSessionIds, directories: [{ directory: '/repo',
-        sessions: sessions.map(row => row.id === 'fixture_extra_3' || (row.id === 'fixture_extra_1' && settledTask)
+        sessions: sessions.filter(row => row.id !== archiveFixture.id || !archivedAt).map(row => row.id === 'fixture_extra_3' || (row.id === 'fixture_extra_1' && settledTask)
            ? { ...row, time: { ...row.time, settled: 200 } } : row), hasMore: false },
          { directory: linkedDirectory, sessions: [linked], hasMore: true }] };
       if (returnRefresh) {
@@ -136,6 +143,7 @@ export function createHost(player) {
     else if (path === '/api/session?parentID=null&limit=30&order=desc&search=restore%20fixture') {
       body = { data: [{ ...session, id: 'archive-search', title: 'Restore fixture search result' }], cursor: { next: null } };
     }
+    else if (path === '/api/session?parentID=fixture_extra_1&limit=50&order=desc') body = { data: [], cursor: { next: null } };
     else if (path.startsWith('/api/session?')) {
       directoryReads++;
       const directory = decodeURIComponent(path.match(/[?&]directory=([^&]*)/)?.[1] || '%2Frepo');

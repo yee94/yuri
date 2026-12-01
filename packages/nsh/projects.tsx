@@ -1,9 +1,10 @@
-import { cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
 import { Icon } from './Icon';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
 import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
@@ -22,15 +23,14 @@ import { formatRelativeShort as relative } from '../ui/src/lib/time-format-core'
 import { readRemoteTaskRunStartedAt } from '../ui/src/lib/remote-projects/summaries';
 import { createProjectsOrderGesture, type ProjectsOrderGeometry, type ProjectsOrderGesturePhase } from './projects-order-gesture';
 import { createProjectsSessionDrag, type ProjectsSessionGeometry, type ProjectsSessionDragProjection, type ProjectsOrderScroll } from './projects-order-touch';
-import { configuredProjectIcon, projectArchiveRailColors, projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry as geometry, projectHomeSurface, worktreeFormLayout } from './projects-presentation';
+import { configuredProjectIcon, projectArchiveRailColors, projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry as geometry, projectHomeSurface } from './projects-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { createOuterHeaderCollapse, OuterHeader, OuterHeaderMenu, OUTER_HEADER_MENU_HEIGHT } from './outer-header';
 import { nativeProjectHomeSummaries } from './projects-summary';
-import { WorktreeBranchPicker } from './projects-worktree-picker';
+import { NativeWorktreeFields } from './projects-worktree-fields';
 import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
-import { createWorktreeForm } from './projects-worktree-form';
-import { normalizeBranchName, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
+import { createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatWorktreeFooterLabel, readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
@@ -70,6 +70,7 @@ type Worktree = { path: string; name: string; branch: string };
 type WorktreeOrder = { projectDirectory: string; revision: number; orderedPaths: string[] };
 const treeOrderRoute = '/api/yuri/message-queue/worktrees/order';
 const worktreeArchiveJournals = new Map<string, Map<string, ProjectSession[]>>();
+const ARCHIVE_UNDO_MS = 5_000;
 const worktreeRemovalFlights = new Set<string>();
 let deletionJournal: { key: string; controller: ReturnType<typeof createProjectsDeletes<ProjectSession>> } | undefined;
 function projectsDeleteJournal() {
@@ -216,6 +217,12 @@ export function createProjectsController(active: () => boolean = () => true, tra
   const treeOrders = signal<Record<string, WorktreeOrder>>({}), dirty = signal<Record<string, boolean>>({});
   const remoteDeletes = signal<Array<{ project: Project; tree: Worktree }>>([]);
   const order = signal<OrderSnapshot | null>(null), undoRows = signal<ProjectSession[]>([]);
+  const archiveUndoDeadline = signal(0);
+  let archiveUndoTimer: ReturnType<typeof setTimeout> | undefined;
+  function dismissArchiveUndo() {
+    clearTimeout(archiveUndoTimer);
+    batch(() => { archiveUndoDeadline.set(0); undoRows.set([]); });
+  }
   const notice = signal('');
   const archiveFailures = signal<ProjectSession[]>([]);
   const archiveOperations = new Map<string, ProjectSession[]>();
@@ -248,6 +255,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
   const scope = () => { const lane = operations.capture(); return () => alive && lane.current(); };
   operations.onRetire(() => {
     searchRevision++; swr.suspend(); flights.clear(); treeOrderFlights.clear(); taskGitFlights.clear();
+    dismissArchiveUndo();
     loading.set(false); searching.set(false); pending.set([]);
   });
   const fail = (failure: unknown) => { if (current()) error.set(failure instanceof Error ? failure.message : String(failure)); };
@@ -443,7 +451,13 @@ export function createProjectsController(active: () => boolean = () => true, tra
       } catch (failure) { failures.push(failure); }
     }
     if (!valid()) return;
-    if (archived.length) undoRows.set(merge(undoRows(), archived));
+    if (archived.length) {
+      const now = Date.now();
+      const prior = archiveUndoDeadline() > now ? undoRows() : [];
+      clearTimeout(archiveUndoTimer);
+      batch(() => { undoRows.set(merge(prior, archived)); archiveUndoDeadline.set(now + ARCHIVE_UNDO_MS); });
+      archiveUndoTimer = setTimeout(dismissArchiveUndo, ARCHIVE_UNDO_MS);
+    }
     if (failures.length) fail(failures[0]);
     return failures.length === 0;
   }
@@ -463,17 +477,18 @@ export function createProjectsController(active: () => boolean = () => true, tra
     finally { if (valid()) pending.set(pending().filter(id => id !== root.id)); }
   }
   async function undoArchive() {
+    if (!current() || pending().includes('undo-archive') || Date.now() >= archiveUndoDeadline()) return;
     const request = operations.capture().request;
-    if (!current() || pending().includes('undo-archive')) return;
     const valid = scope(); error.set(''); pending.set([...pending(), 'undo-archive']);
+    const byID = new Map(undoRows().map(row => [row.id, row]));
+    const unresolved = new Set(byID.keys());
     try {
       // Parents first; each restored entity commits independently and failures remain retryable.
-      const byID = new Map(undoRows().map(row => [row.id, row]));
       const depth = (row: ProjectSession) => { let count = 0, parent = row.parentID; const seen = new Set<string>(); while (parent && byID.has(parent) && !seen.has(parent)) { seen.add(parent); count++; parent = byID.get(parent)?.parentID; } return count; };
       catalogRevision++;
-      for (const row of [...undoRows()].sort((a, b) => depth(a) - depth(b))) {
+      for (const row of [...byID.values()].sort((a, b) => depth(a) - depth(b))) {
         if (!valid()) return;
-        if (row.parentID && byID.has(row.parentID) && undoRows().some(parent => parent.id === row.parentID)) continue;
+        if (row.parentID && unresolved.has(row.parentID)) continue;
         try {
           const result = record(await request(`/api/yuri/sessions/${encodeURIComponent(row.id)}/archive`, 'PUT', { archivedAt: 0, directory: row.directory }));
           const restored = sessionFrom(result.session, row.directory);
@@ -482,13 +497,15 @@ export function createProjectsController(active: () => boolean = () => true, tra
           catalogRevision++;
           const old = buckets()[restored.directory];
           buckets.set({ ...buckets(), [restored.directory]: { ...old, sessions: merge(old?.sessions ?? [], [restored]), cursor: old?.cursor ?? null, loaded: old?.loaded ?? false, hasMore: old?.hasMore ?? true } });
+          unresolved.delete(row.id);
           undoRows.set(undoRows().filter(item => item.id !== row.id));
            const journal = archiveJournal();
            for (const [path, operation] of journal) journal.set(path, operation.map(item => item.id === restored.id ? restored : item));
            for (const [root, operation] of archiveOperations) archiveOperations.set(root, operation.map(item => item.id === restored.id ? restored : item));
            if (!restored.parentID) { archiveOperations.delete(restored.id); archiveFailures.set(archiveFailures().filter(root => root.id !== restored.id)); }
-        } catch (failure) { if (valid()) fail(failure); }
+        } catch { /* The failed entry remains available for an explicit retry. */ }
       }
+      return valid() ? unresolved.size === 0 : undefined;
     } finally { if (valid()) pending.set(pending().filter(id => id !== 'undo-archive')); }
   }
   async function snapshot() {
@@ -891,13 +908,8 @@ export function createProjectsController(active: () => boolean = () => true, tra
     pending.set([...pending(), 'worktree']);
     error.set('');
     try {
-      const body = { mode, ...(mode === 'new' ? { branchName: normalizeBranchName(branch) } : { existingBranch: normalizeBranchName(branch) }), worktreeName: slugifyWorktreeName(folder), ...(mode === 'new' && startRef.trim() ? { startRef: startRef.trim() } : {}) };
-      const validation = record(await request(`/api/git/worktrees/validate?${query(project.path)}`, 'POST', body));
-      if (!valid()) return;
-      if (validation.ok !== true) throw new Error(list(validation.errors).map(row => text(row.message)).join('\n') || t('session.newWorktree.error.createWorktreeFailed'));
-      const created = record(await request(`/api/git/worktrees?${query(project.path)}`, 'POST', body));
-      if (!text(created.path)) throw new Error('Invalid created worktree');
-      if (valid()) { treeCatalogRevisions.set(project.path, (treeCatalogRevisions.get(project.path) ?? 0) + 1); await loadWorktrees(project); if (valid()) return text(created.path); }
+      const path = await requestWorktree({ request, current: valid }, project.path, { mode, branch, folder, startRef });
+      if (path && valid()) { treeCatalogRevisions.set(project.path, (treeCatalogRevisions.get(project.path) ?? 0) + 1); await loadWorktrees(project); if (valid()) return path; }
     } catch (failure) { if (valid()) fail(failure); }
     finally { if (valid()) pending.set(pending().filter(id => id !== 'worktree')); }
   }
@@ -938,9 +950,9 @@ export function createProjectsController(active: () => boolean = () => true, tra
     if (!indexChanged || timer) return;
     timer = setTimeout(() => { timer = undefined; if (current()) void refresh(false); }, record(event.body.sync).active ? 1000 : 120);
   });
-  const dispose = () => { alive = false; swr.suspend(); searchRevision++; stop(); stopDeletes(); stopAttention?.(); if (timer) clearTimeout(timer); if (treeOrderTimer) clearTimeout(treeOrderTimer); };
+  const dispose = () => { alive = false; dismissArchiveUndo(); swr.suspend(); searchRevision++; stop(); stopDeletes(); stopAttention?.(); if (timer) clearTimeout(timer); if (treeOrderTimer) clearTimeout(treeOrderTimer); };
   cleanup(dispose);
-  return { buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, markUnread, notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
+  return { buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveUndoDeadline, dismissArchiveUndo, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, markUnread, notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
 }
 type Controller = ReturnType<typeof createProjectsController>;
 
@@ -1011,16 +1023,41 @@ function RemoteDeleteRetries(props: { controller: Controller }) {
   return <View><Each of={props.controller.remoteDeletes()}>{item => <Button class={action} disabled={props.controller.pending().includes(`remote:${item().tree.path}`)} onPress={() => { void props.controller.deleteRemote(item().project, item().tree); }}><Text class="text-destructive">{t('mobile.projectEdit.deleteRemoteBranch')} · {item().tree.branch}</Text></Button>}</Each></View>;
 }
 
-function ArchiveUndo(props: { controller: Controller; onOpenArchivedSessions?: () => void }) {
+function ProjectsMutationRecovery(props: { controller: Controller }) {
   return <View class="gap-2"><Each of={props.controller.deleteBatches()}>{batch => <View class="gap-1 rounded-2xl bg-secondary px-3 py-2">
     <Text class="text-sm text-foreground">{batch().phase === 'failed' ? t('sessions.sidebar.session.delete.error') : batch().rows.length === 1 ? t('sessions.sidebar.session.delete.success') : t('sessions.sidebar.bulkActions.deletedPlural', { count: batch().rows.length })}</Text>
     <If when={batch().phase === 'failed'}><Text class="text-sm text-destructive">{batch().error}</Text></If>
     <Button testID={`projects-delete-${batch().phase}-${batch().id}`} class={quiet} disabled={batch().phase === 'committing'} onPress={() => { if (batch().phase === 'undo') props.controller.undoDelete(batch().id); else if (batch().phase === 'failed') void props.controller.retryDelete(batch().id); }}><Text class="text-foreground">{t(batch().phase === 'undo' ? 'sessions.sidebar.undo' : batch().phase === 'failed' ? 'layout.browserProvider.retry' : 'common.loading')}</Text></Button>
-  </View>}</Each><Each of={props.controller.archiveFailures()}>{row => <Button class={action} disabled={props.controller.pending().includes(row().id)} onPress={() => { void props.controller.mutate(row(), 'archive'); }}><Text class="text-foreground">{t('sessions.sidebar.bulkActions.archive')} · {row().title} · {t('layout.browserProvider.retry')}</Text></Button>}</Each><If when={props.controller.undoRows().length > 0}><View class="flex-row items-center gap-2 bg-secondary rounded-2xl px-3 py-2">
-    <Text class="flex-1 text-sm text-foreground">{t('sessions.sidebar.session.archive.success')}</Text>
-    <Button class={quiet} disabled={props.controller.pending().includes('undo-archive')} onPress={() => { void props.controller.undoArchive(); }}><Text class="text-foreground">{t('sessions.sidebar.undo')}</Text></Button>
-    <If when={props.onOpenArchivedSessions}><Button class={quiet} onPress={() => props.onOpenArchivedSessions?.()}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.view')}</Text></Button></If>
-  </View></If></View>;
+  </View>}</Each><Each of={props.controller.archiveFailures()}>{row => <Button class={action} disabled={props.controller.pending().includes(row().id)} onPress={() => { void props.controller.mutate(row(), 'archive'); }}><Text class="text-foreground">{t('sessions.sidebar.bulkActions.archive')} · {row().title} · {t('layout.browserProvider.retry')}</Text></Button>}</Each></View>;
+}
+
+function ProjectsArchiveToast(props: { controller: Controller; active?: boolean; onOpenArchivedSessions?: () => void }) {
+  const controller = props.controller;
+  const feedback = signal<ToastMessage | null>(null);
+  effect(() => { if (controller.archiveUndoDeadline()) feedback.set(null); });
+  const message = computed(() => {
+    const deadline = controller.archiveUndoDeadline();
+    if (!deadline || !controller.undoRows().length || controller.pending().includes('undo-archive')) return null;
+    return {
+      title: t('sessions.sidebar.session.archive.success'),
+      deadline,
+      duration: ARCHIVE_UNDO_MS,
+      undo: { label: t('sessions.sidebar.undo'), onPress: () => {
+        if (controller.archiveUndoDeadline() !== deadline) return;
+        void controller.undoArchive().then(restored => {
+          const latest = controller.archiveUndoDeadline();
+          if (restored === false && (!latest || latest === deadline)) feedback.set({ kind: 'error', title: t('sessions.sidebar.session.archive.undoFailed') });
+        });
+      } },
+      secondary: props.onOpenArchivedSessions ? { label: t('settings.yuri.archivedSessions.actions.view'), onPress: () => {
+        if (!controller.current() || controller.archiveUndoDeadline() !== deadline || Date.now() >= deadline) return;
+        controller.dismissArchiveUndo();
+        props.onOpenArchivedSessions?.();
+      } } : undefined,
+    };
+  });
+  const active = () => props.active !== false && controller.current();
+  return <NativeToast testID={feedback() ? 'projects-archive-undo-error' : 'projects-archive-toast'} active={active()} message={feedback() ?? message()} />;
 }
 function createProjectsScroll() {
   const dragging = signal(false);
@@ -1895,7 +1932,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       <View style={{ maxWidth: homeWidth(), width: '100%', alignSelf: 'center' }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>
-       <If when={controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0 || controller.undoRows().length > 0}><ArchiveUndo controller={controller} onOpenArchivedSessions={props.onOpenArchivedSessions} /></If>
+       <If when={controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0}><ProjectsMutationRecovery controller={controller} /></If>
         <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
        <If when={tasksVisited()}><View class="flex-col self-stretch" style={{ display: homeView() === 'tasks' ? 'flex' : 'none' }}>
           <HomeTasks active={props.active !== false && homeView() === 'tasks' && !searching()} controller={controller} filter={taskFilter()} onFilter={filter => taskFilter.set(filter)}
@@ -1979,6 +2016,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
        </View>
       </View>
     </Scroll>
+    <ProjectsArchiveToast controller={controller} active={!searching()} onOpenArchivedSessions={props.onOpenArchivedSessions} />
     <If when={!!rowOptions()}>
       <ProjectsRowMenu kind={rowOptions()?.kind} open={optionsOpen()} title={rowOptions()?.title ?? ''} contentHeight={rowOptions()?.height ?? 0} items={rowOptions()?.items ?? []}
         onDismiss={dismissOptions} onClose={finishOptions} onPick={pickOption} />
@@ -1987,7 +2025,8 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       <View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><Input testID="projects-search" class={`flex-1 ${field}`} style={nativeDensity().settings.field} value={term()} placeholder={t('mobile.sessions.search.placeholder')} onChange={event => { term.set(event.value); if (debounce) clearTimeout(debounce); debounce = setTimeout(() => { if (searching()) void controller.search(term()); }, 250); }} /><Button testID="projects-search-close" class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={closeSearch}><Icon name="close" size={20} /></Button></View>
       <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground">{controller.notice()}</Text></If>
-      <ArchiveUndo controller={controller} />
+      <ProjectsMutationRecovery controller={controller} />
+      <ProjectsArchiveToast controller={controller} active={searching()} />
       <List class="flex-1" each={controller.searchResults()} keyExtractor={row => row.id} onLoadMore={() => { if (controller.searchMore() && !controller.searching()) void controller.search(term(), true); }}>
         {row => <SessionRow row={row()} controller={controller} onOpen={target => { closeSearch(); props.onOpenChat(target); }} subtitle={row().directory} />}
       </List>
@@ -2010,9 +2049,7 @@ export function ProjectDetail(props: ProjectDetailProps) {
   const controller = createProjectsController(() => props.active !== false), directory = signal(props.project.path), creating = signal(props.initialCreateWorktree === true);
   const connection = app.connection();
   const form = createWorktreeForm({ directory: props.project.path, hostKey: JSON.stringify([connection?.id, connection?.url, connection?.authorizationID]), active: () => creating() && props.active !== false, current: controller.current, capture: controller.captureWorktreeOperation, worktrees: () => controller.worktrees()[props.project.path] });
-  const { branch, folder, source, mode, selectedBranch, selectedFolder } = form;
   const worktreePending = () => controller.pending().includes('worktree') || form.submitting();
-  const worktreeEditingDisabled = () => worktreePending() || !!form.confirmedPath();
   const sessionPending = signal(false);
   effect(() => { props.onPendingChange?.(controller.pending().length > 0 || sessionPending() || form.submitting()); });
   effect(() => { if (controller.current()) untracked(() => { void controller.refresh(); void controller.loadWorktrees(props.project); void controller.loadDirectory(directory(), true); }); });
@@ -2029,40 +2066,15 @@ export function ProjectDetail(props: ProjectDetailProps) {
   function openCreation() {
     form.reset(); creating.set(true);
   }
-  function branchPicker(kind: 'source' | 'existing') {
-    return <WorktreeBranchPicker kind={kind} form={form} disabled={worktreeEditingDisabled()} fieldClass={field} quietClass={quiet} />;
-  }
-  const formLayout = () => worktreeFormLayout(nativeDensity().scale);
-  const labelStyle = () => { const style = nativeChatTextStyle('uiLabel'); return { ...style, lineHeight: (style.fontSize ?? 13) * 1.5 }; };
-  const hintStyle = () => { const style = nativeChatTextStyle('micro'); return { ...style, lineHeight: (style.fontSize ?? 12) * 1.5 }; };
-  const inputStyle = () => { const style = nativeChatTextStyle('markdown'); return { ...formLayout().input, ...style, lineHeight: (style.fontSize ?? 15) * 1.5 }; };
   function creationForm() {
-    return <View class="flex-1" style={{ minHeight: 0 }}>
-      <Scroll testID="projects-worktree-form-scroll" class="flex-1" style={{ minHeight: 0 }} contentStyle={formLayout().body}>
-        <If when={!props.sheet || !props.initialCreateWorktree}><Text class="font-semibold text-foreground" style={labelStyle()}>{t('session.newWorktree.title')}</Text></If>
-        <View class="flex-row rounded-lg bg-secondary" style={formLayout().modes}><Button testID="projects-worktree-mode-new" selected={mode() === 'new'} disabled={worktreeEditingDisabled()} class={`flex-1 flex-row items-center justify-center rounded-md ${quiet} selected:bg-accent`} style={formLayout().mode} onPress={() => mode.set('new')}><Icon name="git-branch" size={14} /><Text class="font-medium text-foreground" style={{ ...labelStyle(), fontSize: 14, lineHeight: 20 }}>{t('session.newWorktree.mode.newBranch')}</Text></Button><Button testID="projects-worktree-mode-existing" selected={mode() === 'existing'} disabled={worktreeEditingDisabled()} class={`flex-1 flex-row items-center justify-center rounded-md ${quiet} selected:bg-accent`} style={formLayout().mode} onPress={() => mode.set('existing')}><Icon name="git-repository" size={14} /><Text class="font-medium text-foreground" style={{ ...labelStyle(), fontSize: 14, lineHeight: 20 }}>{t('session.newWorktree.mode.existingBranch')}</Text></Button></View>
-        <View style={formLayout().fields}>
-          <If when={form.contextError()}><View style={formLayout().group}><Text testID="projects-worktree-context-error" class="text-destructive" style={labelStyle()}>{form.contextError()}</Text><Button testID="projects-worktree-context-retry" class={quiet} style={formLayout().control} disabled={worktreeEditingDisabled() || form.contextLoading()} onPress={() => { void form.prepare(); }}><Text class="text-foreground" style={labelStyle()}>{t('layout.browserProvider.retry')}</Text></Button></View></If>
-          <If when={mode() === 'new'} else={branchPicker('existing')}><View accessible={false} style={formLayout().group}><Text class="font-semibold text-foreground" style={labelStyle()}>{t('session.newWorktree.branchName')}</Text><Input testID="projects-worktree-branch" accessibilityLabel={t('session.newWorktree.branchName')} class="bg-card text-foreground" style={inputStyle()} hitSlop={formLayout().inputHitSlop} value={branch()} disabled={worktreeEditingDisabled()} onBlur={() => form.touched.set(true)} onChange={event => form.editBranch(event.value)} placeholder={t('session.newWorktree.branchNamePlaceholder')} autoCapitalize="none" autoCorrect={false} /><If when={form.errors().branch}><Text testID="projects-worktree-branch-error" class="text-destructive" style={labelStyle()}>{form.errors().branch}</Text></If></View></If>
-          <If when={mode() === 'existing' && !!form.errors().branch}><Text testID="projects-worktree-branch-error" class="text-destructive" style={labelStyle()}>{form.errors().branch}</Text></If>
-          <View accessible={false} style={formLayout().group}><View class="flex-row items-center" style={formLayout().inline}><Text class="flex-1 font-semibold text-foreground" style={labelStyle()}>{t('session.newWorktree.worktreeDirectory')}</Text><If when={mode() === 'new'}><Button testID="projects-worktree-reset-folder" class={`flex-row ${quiet}`} style={formLayout().reset} disabled={worktreeEditingDisabled() || !branch() || folder() === slugifyWorktreeName(branch())} accessibilityLabel={t('session.newWorktree.resetToMatchBranchName')} onPress={() => folder.set(slugifyWorktreeName(branch()))}><Icon name="refresh" size={12} /><Text class="text-muted-foreground" style={hintStyle()}>{t('session.newWorktree.actions.reset')}</Text></Button></If></View>
-            <Input testID="projects-worktree-folder" accessibilityLabel={t('session.newWorktree.worktreeDirectory')} class="bg-card text-foreground" style={inputStyle()} hitSlop={formLayout().inputHitSlop} value={selectedFolder()} disabled={worktreeEditingDisabled()} onBlur={() => form.touched.set(true)} onChange={event => form.editFolder(event.value)} placeholder={t('session.newWorktree.worktreeDirectoryPlaceholder')} autoCapitalize="none" autoCorrect={false} />
-            <If when={form.errors().folder}><Text testID="projects-worktree-folder-error" class="text-destructive" style={labelStyle()}>{form.errors().folder}</Text></If>
-          </View>
-          <If when={mode() === 'new'}><View style={formLayout().group}>{branchPicker('source')}<If when={!!source()}><Text testID="projects-worktree-source-hint" class="text-muted-foreground" style={hintStyle()}>{t('session.newWorktree.newBranchFromSource', { source: source() })}</Text></If></View></If>
-          <If when={form.errors().request}><Text testID="projects-worktree-validation-error" class="text-destructive" style={labelStyle()}>{form.errors().request}</Text></If>
-          <If when={form.errors().branch || form.errors().folder || form.errors().request}><Button testID="projects-worktree-validation-retry" class={quiet} style={formLayout().control} disabled={worktreePending()} onPress={form.retryValidation}><Text class="text-foreground" style={labelStyle()}>{t('layout.browserProvider.retry')}</Text></Button></If>
-          <If when={controller.error()}><Text class="text-destructive" style={labelStyle()}>{controller.error()}</Text></If>
-        </View>
-      </Scroll>
-      <View testID="projects-worktree-footer" class="border-t border-border/50" style={formLayout().footer}>
-        <If when={form.validating()}><Text testID="projects-worktree-validating" class="text-muted-foreground" style={{ ...labelStyle(), textAlign: 'center' }}>{t('common.loading')}</Text></If>
-        <View class="flex-row" style={formLayout().inline}>
-          <Button testID="projects-worktree-cancel" class={`flex-1 ${action}`} style={formLayout().control} disabled={worktreePending()} onPress={closeCreation}><Text class="font-medium text-foreground" style={labelStyle()}>{t('gitView.common.cancel')}</Text></Button>
-          <Button testID="projects-worktree-create" class={`flex-1 ${action}`} style={formLayout().control} disabled={!normalizeBranchName(selectedBranch()) || !slugifyWorktreeName(selectedFolder()) || worktreePending() || !form.ready() || form.validating() || !!form.errors().branch || !!form.errors().folder} onPress={() => { void (async () => { const path = await form.submit(() => controller.createWorktree(props.project, selectedBranch(), selectedFolder(), source(), mode())); if (path && controller.current()) { if (!props.sheet) creating.set(false); select(path); props.onWorktreeCreated?.(props.project, path); } })(); }}><Text class="font-medium text-foreground" style={labelStyle()}>{t(worktreePending() ? 'session.newWorktree.actions.creating' : form.confirmedPath() ? 'layout.browserProvider.retry' : 'session.newWorktree.actions.createWorktree')}</Text></Button>
-        </View>
-      </View>
-    </View>;
+    return <NativeWorktreeFields form={form} pending={worktreePending} error={controller.error} title={!props.sheet || !props.initialCreateWorktree}
+      fieldClass={field} quietClass={quiet} actionClass={action} onClose={closeCreation} onSubmit={() => {
+        void form.submit(() => controller.createWorktree(props.project, form.selectedBranch(), form.selectedFolder(), form.source(), form.mode())).then(path => {
+          if (!path || !controller.current()) return;
+          if (!props.sheet) creating.set(false);
+          select(path); props.onWorktreeCreated?.(props.project, path);
+        });
+      }} />;
   }
   return <NavPage title={props.project.name} popOnSwipe={!scroll.dragging()} headerVisible={!props.sheet} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={navigationIconActionClass()} accessibilityLabel={t('mobile.sessions.newSessionAria')} disabled={sessionPending()} onPress={() => { void create(); }}><Icon name="add" /></Button>}>
     <If when={!props.sheet || !creating()}>
@@ -2070,7 +2082,7 @@ export function ProjectDetail(props: ProjectDetailProps) {
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="p-4 gap-4" style={nativeDensity().pages.projectDetail}>
       <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
       <RemoteDeleteRetries controller={controller} />
-      <ArchiveUndo controller={controller} onOpenArchivedSessions={props.onOpenArchivedSessions} />
+      <ProjectsMutationRecovery controller={controller} />
       <View class="flex-row gap-2" style={nativeDensity().forms.inline}><Button class={`flex-1 ${action}`} style={nativeDensity().forms.quiet} onPress={() => props.onOpenFiles(directory(), props.project)}><Icon name="folder" size={17} /><Text class="text-foreground">{t('mobile.menu.files')}</Text></Button><Button class={`flex-1 ${action}`} style={nativeDensity().forms.quiet} onPress={() => props.onOpenChanges(directory(), props.project)}><Icon name="git-branch" size={17} /><Text class="text-foreground">{t('mobile.menu.changes')}</Text></Button><Button class={action} style={nativeDensity().forms.quiet} onPress={() => props.onEditProject(props.project)}><Icon name="edit" size={17} /></Button></View>
       <View class={shell} style={nativeDensity().forms.card}><Text class="text-sm font-semibold text-foreground">{t('mobile.projectEdit.worktreesTitle')}</Text>
         <Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => select(props.project.path)}><Text class="text-foreground">{t('mobile.sessions.mainWorkspace')}{directory() === props.project.path ? ' ✓' : ''}</Text><Text class="text-xs text-muted-foreground">{props.project.path}</Text></Button>
@@ -2081,6 +2093,7 @@ export function ProjectDetail(props: ProjectDetailProps) {
       </View>
     </Scroll>
     </If>
+    <ProjectsArchiveToast controller={controller} onOpenArchivedSessions={props.onOpenArchivedSessions} />
     <If when={props.sheet && creating()}>{creationForm()}</If>
     <If when={!props.sheet}><Sheet open={creating()} onOpenChange={event => { if (!controller.pending().includes('worktree')) creating.set(event.open); }} closeOnSwipe={!controller.pending().includes('worktree')} closeOnEscape={!controller.pending().includes('worktree')} closeOnBackdropPress={!controller.pending().includes('worktree')} popupClass="bg-background rounded-t-3xl p-5 gap-3">{creationForm()}</Sheet></If>
   </NavPage>;

@@ -49,7 +49,7 @@ The following functions are exported and used by the web server:
   permission, unavailable-directory and other failures still reject so Query
   refreshes retain their last valid data. Shared Web/Electron/mobile callers use
   this contract; VS Code owns the equivalent native/raw Git projection.
-- `createBranch(directory, branchName, options)`: Create and checkout a new branch.
+- `createBranch(directory, branchName, options)`: Create and check out a new branch by default. `POST /api/git/branches` accepts `checkout: false` to create the branch at `startPoint` and leave the current checkout in place for a later checkout or worktree action. `GET /api/git/branches` reports `supportsCreateWithoutCheckout: true` so clients can enable this workflow on compatible hosts.
 - `checkoutBranch(directory, branchName)`: Checkout an existing branch.
 - `deleteBranch(directory, branch, options)`: Delete a branch (supports force flag).
 - `renameBranch(directory, oldName, newName)`: Rename a branch and preserve upstream tracking.

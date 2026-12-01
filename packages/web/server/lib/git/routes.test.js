@@ -9,6 +9,8 @@ const gitLibraries = {
   isGitRepository: vi.fn(),
   resolvePrimaryWorktreeRoot: vi.fn(),
   getStatus: vi.fn(),
+  createBranch: vi.fn(),
+  getBranches: vi.fn(),
 };
 
 vi.mock('./index.js', () => ({
@@ -20,6 +22,8 @@ vi.mock('./index.js', () => ({
   isGitRepository: gitLibraries.isGitRepository,
   resolvePrimaryWorktreeRoot: gitLibraries.resolvePrimaryWorktreeRoot,
   getStatus: gitLibraries.getStatus,
+  createBranch: gitLibraries.createBranch,
+  getBranches: gitLibraries.getBranches,
 }));
 
 const { registerGitRoutes } = await import('./routes.js');
@@ -70,6 +74,27 @@ const createMockResponse = () => {
     },
   };
 };
+
+it.each([undefined, false])('forwards branch creation with checkout=%s', async checkout => {
+  const { app, getRoute } = createRouteRegistry();
+  registerGitRoutes(app);
+  gitLibraries.createBranch.mockResolvedValueOnce({ success: true, branch: 'feature/mobile' });
+  const response = createMockResponse();
+  await getRoute('POST', '/api/git/branches')({
+    query: { directory: '/repo' }, body: { name: 'feature/mobile', startPoint: 'main', ...(checkout === false ? { checkout } : {}) },
+  }, response);
+  expect(gitLibraries.createBranch).toHaveBeenLastCalledWith('/repo', 'feature/mobile', { startPoint: 'main', checkout });
+  expect(response.body).toEqual({ success: true, branch: 'feature/mobile' });
+});
+
+it('advertises creation without checkout alongside the branch catalog', async () => {
+  const { app, getRoute } = createRouteRegistry();
+  registerGitRoutes(app);
+  gitLibraries.getBranches.mockResolvedValueOnce({ all: ['main'], current: 'main', branches: {} });
+  const response = createMockResponse();
+  await getRoute('GET', '/api/git/branches')({ query: { directory: '/repo' } }, response);
+  expect(response.body).toEqual({ all: ['main'], current: 'main', branches: {}, supportsCreateWithoutCheckout: true });
+});
 
 describe('worktree eviction best effort', () => {
   it.each(['released', 'failed', 'timeout', 'unavailable'])('preserves successful deletion with release outcome %s', async (state) => {

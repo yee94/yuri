@@ -18,6 +18,7 @@ import type { GitRemote } from '@/lib/api/types';
 import { useI18n } from '@/lib/i18n';
 import { scoreByFuzzyQuery } from '@/lib/search/fuzzySearch';
 import { recordRecentBranchUsage, resolveBranchRecencyMap } from '@/lib/worktrees/branchRecency';
+import { sanitizeBranchNameInput } from '@/lib/worktrees/worktreeNames';
 import {
   DEFAULT_BRANCH_RENDER_LIMIT,
   rankBranchesForQuery,
@@ -96,19 +97,6 @@ interface BranchSelectorProps {
   open?: boolean;
   presentation?: 'dropdown' | 'mobile-sheet';
 }
-
-const sanitizeBranchNameInput = (value: string): string => {
-  return value
-    .trim()
-    .replace(/\s+/g, '-')
-    .replace(/[^A-Za-z0-9._/-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/\/{2,}/g, '/')
-    .replace(/\/-+/g, '/')
-    .replace(/-+\//g, '/')
-    .replace(/^[-/]+/, '')
-    .replace(/[-/]+$/, '');
-};
 
 const scrollRowIntoView = (container: HTMLElement | null, item: HTMLElement | null): void => {
   if (!container || !item) return;
