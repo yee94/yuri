@@ -1,13 +1,17 @@
-import { mount, signal, Text, View } from 'nsh';
+import { colorScheme, mount, setColorScheme, signal, Text, View } from 'nsh';
 import { Button, type TextViewRef } from 'nsh/base';
 import { NativeMessageText } from './message-text';
 import { nativeMessageReferenceContext } from './message-references';
+import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+
+const table = '| 状态 | 项目 | 总计 |\n| --- | :---: | ---: |\n| 已完成 | `Yuri NSH` | 123 |\n| 待处理 | WebView | 45 |';
+const wideTable = '| Alpha column | Beta column | Gamma column | Delta column | Epsilon column |\n| --- | --- | --- | --- | --- |\n| Left edge | 中间一列 | Middle column | Another column | Right edge |';
 
 /** Original Markdown, canonical references and replacement identity; no Host calls. */
 function Fixture() {
   const source = signal('使用 **[skill:review]** 看看 [photo.png]，保留 `literal [skill:code]`。'), opened = signal('');
   const selection = signal<{ view: TextViewRef; text: string } | null>(null), quote = signal('');
-  return <View style={{ width: 360 }}>
+  return <View class="flex-1 bg-background"><View style={{ width: 360, maxWidth: '100%' }}>
     <NativeMessageText testID="message-reference-body" markdown={source()} selectable referenceContext={nativeMessageReferenceContext([], source())} onOpenSkill={value => opened.set(value)} />
     <Text testID="opened-skill">{opened()}</Text>
     <Button testID="replace-reference-text" onPress={() => source.set('替换后 [skill:build]，原技能不再显示。')}><Text>Replace</Text></Button>
@@ -18,6 +22,10 @@ function Fixture() {
       view.node.clearSelection();
     }}><Text>{selected().text}</Text></Button>}</If>
     <Text testID="captured-message-quote">{quote()}</Text>
-  </View>;
+    <NativeMessageText testID="reply-table" markdown={table} selectable styles={nativeTranscriptMarkdownStyles('assistant')} />
+    <NativeMessageText testID="framed-table" markdown={table} selectable styles={nativeTranscriptMarkdownStyles('user')} />
+    <NativeMessageText testID="wide-table" markdown={wideTable} selectable styles={nativeTranscriptMarkdownStyles('user')} />
+    <Button testID="table-theme" onPress={() => setColorScheme(colorScheme() === 'dark' ? 'light' : 'dark')}><Text>{colorScheme()}</Text></Button>
+  </View></View>;
 }
 mount(Fixture);

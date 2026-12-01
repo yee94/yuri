@@ -206,7 +206,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
         <Each of={details().todos}>{todo => <Text class="text-sm text-foreground">{todo().status === 'completed' ? '✓ ' : todo().status === 'in_progress' ? '◉ ' : '○ '}{String(todo().content || '')}</Text>}</Each>
         <Each of={details().summary}>{entry => <View class="flex-row items-center gap-1.5"><Icon name={toolIconSpec(entry().tool || 'tool').name} size={14} color={palette()?.icon} /><Text class="text-muted-foreground" style={rowStyle()}>{toolDisplayName(entry().tool || 'tool')}</Text><Text class="text-muted-foreground flex-1" style={{ ...rowStyle(), numberOfLines: 1 }}>{entry().state?.title}</Text></View>}</Each>
          <If when={!!details().output && !question() && !details().todos.length}><If when={details().task} else={<RawToolText value={details().output} />}>
-           <TextView markdown={details().output} selectable links={props.target.remote ? 'report' : 'open'} options={props.target.remote ? nativeRemoteTranscriptMarkdownOptions : undefined} style={rowStyle()} styles={nativeTranscriptMarkdownStyles('assistant')}
+           <TextView markdown={details().output} selectable links={props.target.remote ? 'report' : 'open'} options={props.target.remote ? nativeRemoteTranscriptMarkdownOptions : undefined} style={rowStyle()} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')}
              renderImage={props.target.remote ? image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} /> : undefined} />
          </If></If>
         <If when={!details().slim && !details().output && details().status === 'completed'}><Text class="text-xs text-muted-foreground">{t('chat.toolPart.noOutputProduced')}</Text></If>
@@ -224,7 +224,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
       </View>
       <Scroll class="flex-1" contentClass="px-4" contentStyle={{ paddingBottom: 24 + safeArea().bottom }}>
         <TextView testID="tool-skill-markdown" markdown={skillPreview()?.markdown ?? ''} selectable links="report" options={nativeRemoteTranscriptMarkdownOptions}
-          class="text-foreground" styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />
+          class="text-foreground" styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} codeBlockActions={[{ id: 'copy' }]} />
       </Scroll>
     </NativeSheet></If>
   </View>;

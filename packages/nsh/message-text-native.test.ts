@@ -22,6 +22,28 @@ it('actual native Markdown paints inline chips, keeps code literal and routes th
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 65_000);
 
+it('native Markdown lays out both table styles at the message width and clips wide columns inside the table', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-text-fixture.tsx'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+    input: [
+      'const reply = app.layout("id:reply-table");',
+      'const framed = app.layout("id:framed-table");',
+      'const wide = app.layout("id:wide-table");',
+      'expect(reply.width).toBe(360);',
+      'expect(framed.width).toBe(reply.width);',
+      'expect(framed.height).toBeGreaterThan(reply.height);',
+      'expect(wide.width).toBe(reply.width);',
+      'expect(app.layout("text:Left edge").clipped).toBe(false);',
+      'expect(app.layout("text:Right edge").clipped).toBe(true);',
+      'await app.press("id:table-theme");',
+      'await app.waitFor("text:dark");',
+      'expect(app.layout("id:wide-table").height).toBe(wide.height);',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 65_000);
+
 it.skipIf(!process.env.NSH_MESSAGE_SELECTION_IOS_DEVICE)('UIKit selects message text and exports its Markdown before clearing the selection', () => {
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', '--target', 'ios', '--device', process.env.NSH_MESSAGE_SELECTION_IOS_DEVICE!, 'message-text-fixture.tsx'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 240_000,
