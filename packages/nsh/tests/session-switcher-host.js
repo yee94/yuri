@@ -11,6 +11,11 @@ export function createHost() {
   ];
   return { call(name, input) {
     try {
+      if (name === 'connection.list') {
+        if (input && Object.keys(input).length) throw new Error('Invalid connection list');
+        const id = 'session-switcher-fixture';
+        return { connections: [{ id, label: 'Synthetic Host', url: 'https://host.example', lastUsedAt: 0 }], selected: id };
+      }
       if (name === 'sessionSwitcher.fixture.audit') {
         if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) throw new Error('Invalid audit');
         return { requests: requests.map(row => ({ ...row })), rejected };
@@ -20,11 +25,13 @@ export function createHost() {
         mode = input.mode; return true;
       }
       if (name === 'runtime.stream') {
-        if (!input || input.key !== 'chat' || input.path !== '/api/event?directory=%2Fworkspace%2Fsecond' || Object.keys(input).length !== 2) throw new Error('Invalid stream scope');
+        if (!input || input.key !== 'chat' || input.path !== '/api/event?directory=%2Fworkspace%2Fsecond'
+          || typeof input.ownerID !== 'string' || !['auto', 'ws', 'sse'].includes(input.mode)
+          || Object.keys(input).sort().join(',') !== 'key,mode,ownerID,path') throw new Error('Invalid stream scope');
         return true;
       }
       if (name === 'runtime.stop') {
-        if (!input || input.key !== 'chat' || Object.keys(input).length !== 1) throw new Error('Invalid stream stop');
+        if (!input || input.key !== 'chat' || typeof input.ownerID !== 'string' || Object.keys(input).sort().join(',') !== 'key,ownerID') throw new Error('Invalid stream stop');
         return true;
       }
       if (name !== 'runtime.request' || !input || Object.keys(input).some(key => !['path', 'method'].includes(key))) throw new Error('Unexpected fixture call or body');
@@ -35,7 +42,7 @@ export function createHost() {
       if (path === '/api/yuri/session-index') {
         req.expect('GET', [], []);
         if (mode === 'fail-index') return { status: 503, body: { message: 'Synthetic index unavailable' } };
-        body = { available: true, pinnedSessionIds: [], directories: [{ directory, sessions, hasMore: false }, { directory: '/workspace/first', sessions: [], hasMore: false }] };
+        body = { available: true, pinnedSessionIds: ['ses_b'], directories: [{ directory, sessions, hasMore: false }, { directory: '/workspace/first', sessions: [], hasMore: false }] };
       } else if (path === '/api/session-folders/order') {
         req.expect('GET', [], []); body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
       } else if (path === '/api/session/active') {

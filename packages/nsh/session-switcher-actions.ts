@@ -4,6 +4,12 @@ import type { ProjectSearchCommand } from './projects-search-core';
 
 export type SessionSwitcherLocation = { messageID?: string };
 
+export function isSessionSwitcherTarget(previous: ChatTarget | undefined, target: ChatTarget): boolean {
+  return previous?.kind === target.kind && previous.id === target.id && previous.directory === target.directory
+    && previous.remote?.hubId === target.remote?.hubId && previous.remote?.hostId === target.remote?.hostId
+    && previous.remote?.instanceId === target.remote?.instanceId && previous.remote?.scopeGeneration === target.remote?.scopeGeneration;
+}
+
 /** Close only the picker. The retained Chat remains the sole owner of its draft. */
 export function createSessionSwitcherSelection(options: {
   currentTarget?: ChatTarget;
@@ -13,11 +19,8 @@ export function createSessionSwitcherSelection(options: {
 }) {
   return (target: ChatTarget, location?: SessionSwitcherLocation): void => {
     if (!options.current()) return;
-    const previous = options.currentTarget;
-    const sameRuntime = previous?.remote?.hubId === target.remote?.hubId
-      && previous?.remote?.hostId === target.remote?.hostId && previous?.remote?.instanceId === target.remote?.instanceId;
     options.close();
-    if (!location?.messageID && sameRuntime && previous?.kind === target.kind && previous.id === target.id && previous.directory === target.directory) return;
+    if (!location?.messageID && isSessionSwitcherTarget(options.currentTarget, target)) return;
     options.openChat(target, location);
   };
 }

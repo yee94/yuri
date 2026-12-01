@@ -3,68 +3,90 @@ import { NavPage } from './navigation-page';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import { t } from './i18n';
 import type { ChatTarget } from './model';
-import { ProjectsHome, type ProjectsNavigation } from './projects';
-import { createSessionSwitcherSelection } from './session-switcher-actions';
+import { SessionSwitcherList, type SessionSwitcherActions } from './session-switcher-list';
 
-export interface NativeSessionSwitcherProps {
-  navigation: ProjectsNavigation;
+interface NativeSessionSwitcherProps extends SessionSwitcherActions {
   currentTarget?: ChatTarget;
-  current: () => boolean;
+  active: boolean;
   /** Pop this route only, never popToRoot/replace the retained Chat. */
   onClose: () => void;
 }
 
-/** The mobile project/session catalog already exists; reuse all of its actions and recovery. */
 export function NativeSessionSwitcherPage(props: NativeSessionSwitcherProps) {
-  const select = createSessionSwitcherSelection({ currentTarget: props.currentTarget, current: props.current, close: props.onClose, openChat: props.navigation.onOpenChat });
-  return <NavPage title={t('commandPalette.item.showSessionSwitcher')} headerBackTitle="" hidesBottomBarWhenPushed class="flex-1 bg-background">
-    <ProjectsHome {...props.navigation} onOpenChat={select} />
+  return <NavPage title={t('mobile.sessions.sheet.title')} headerBackTitle="" hidesBottomBarWhenPushed class="flex-1 bg-background">
+    <SessionSwitcherList {...props} interactive={props.active} bottomInset={safeArea().bottom} />
   </NavPage>;
 }
 
 const collapsed = .72;
 const expanded = .98;
+const swipeIdleLimit = 1600;
+type SwitcherDetent = typeof collapsed | typeof expanded;
 
 export function createSessionSwitcherSheet(available: () => boolean, feedback?: (armed: boolean) => void) {
   const phase = signal<'closed' | 'preview' | 'opening' | 'open' | 'adjusting' | 'closing'>('closed');
-  const detent = signal(collapsed);
+  const detent = signal<SwitcherDetent>(collapsed);
   const height = createAnimatedValue(0);
   const visible = () => phase() !== 'closed';
+  // The transcript yields scrolling only while this responder owns the swipe.
+  const previewing = () => phase() === 'preview';
   const interactive = () => phase() === 'open';
   const catalogActive = () => interactive() || phase() === 'adjusting';
+  const modal = () => catalogActive() || phase() === 'opening';
+  const showCatalog = signal(false);
   let position = 0, revision = 0;
+  let recovery: ReturnType<typeof setTimeout> | undefined;
+  let lastSwipeMove = 0;
   let swipe: { finger: number; x: number; y: number; width: number; armed: boolean } | undefined;
 
   function move(next: number) {
+    if (next === position) return;
     position = next;
     height.set(next);
+  }
+
+  function clearRecovery() {
+    clearTimeout(recovery);
+    recovery = undefined;
   }
 
   function reset() {
     if (!swipe && phase() === 'closed') return;
     revision++;
+    clearRecovery();
     swipe = undefined;
-    move(0);
+    position = 0;
+    height.set(0);
     detent.set(collapsed);
     phase.set('closed');
+    showCatalog.set(false);
   }
 
-  async function settle(target: number) {
+  function settle(target: 0 | SwitcherDetent) {
     if (!target && (phase() === 'closed' || phase() === 'closing')) return;
+    if (!target && phase() === 'opening') { reset(); return; }
+    clearRecovery();
     const ticket = ++revision;
     phase.set(!target ? 'closing' : interactive() ? 'adjusting' : 'opening');
-    if (!reduceMotion() && target !== position) {
-      const result = await height.timing(target, {
-        duration: Math.max(80, 200 * Math.min(1, Math.abs(target - position) / collapsed)),
-        easing: [0.32, 0.72, 0, 1],
-      });
-      if (ticket !== revision || !result.finished) return;
+    if (target) showCatalog.set(true);
+    const complete = () => {
+      if (ticket !== revision) return;
+      revision++;
+      clearRecovery();
+      if (!target || !available()) { reset(); return; }
+      position = target;
+      height.set(target);
+      detent.set(target);
+      phase.set('open');
+    };
+    if (reduceMotion() || target === position) { complete(); return; }
+    const duration = Math.max(80, 200 * Math.min(1, Math.abs(target - position) / collapsed));
+    recovery = setTimeout(complete, duration + 250);
+    try {
+      void height.timing(target, { duration, easing: [0.32, 0.72, 0, 1] }).then(complete, complete);
+    } catch {
+      complete();
     }
-    if (ticket !== revision) return;
-    if (!target || !available()) { reset(); return; }
-    move(target);
-    detent.set(target);
-    phase.set('open');
   }
 
   function finish(event?: GestureResponderEvent) {
@@ -78,18 +100,25 @@ export function createSessionSwitcherSheet(available: () => boolean, feedback?: 
   function updateSwipe(event: GestureResponderEvent) {
     if (!swipe || event.identifier !== swipe.finger) return;
     const distance = Math.max(0, swipe.x - event.pageX);
-    const threshold = swipe.width * .35;
+    const threshold = Math.min(48, Math.max(32, swipe.width * .12));
     const armed = swipe.armed;
-    swipe.armed = swipe.armed ? distance >= swipe.width * .22
+    swipe.armed = swipe.armed ? distance >= threshold * .65
       : distance >= threshold && Math.abs(event.pageY - swipe.y) <= distance * .85;
     if (armed !== swipe.armed) feedback?.(swipe.armed);
-    if (!reduceMotion()) move(collapsed * Math.min(1, distance / threshold));
+    // A short swipe commits before the preview travels its full distance.
+    if (!reduceMotion()) move(collapsed * Math.min(1, distance / Math.max(threshold, swipe.width * .35)));
+  }
+
+  function recoverSwipe() {
+    const remaining = swipeIdleLimit - (performance.now() - lastSwipeMove);
+    if (remaining > 0) recovery = setTimeout(recoverSwipe, remaining);
+    else finish();
   }
 
   effect(() => { if (!available()) untracked(reset); });
-  cleanup(() => { revision++; swipe = undefined; });
+  cleanup(() => { revision++; clearRecovery(); swipe = undefined; });
 
-  return { height, detent, visible, interactive, catalogActive, reset, move, settle,
+  return { height, detent, visible, previewing, interactive, catalogActive, modal, showCatalog, reset, move, settle,
     transcript: {
       onTouchStart: (event: GestureResponderEvent) => {
         if (event.touches.length !== 1) { finish(); return; }
@@ -108,39 +137,43 @@ export function createSessionSwitcherSheet(available: () => boolean, feedback?: 
       onResponderGrant: (event: GestureResponderEvent) => {
         if (!swipe || !available() || visible() || event.identifier !== swipe.finger) return false;
         phase.set('preview');
+        lastSwipeMove = performance.now();
+        recovery = setTimeout(recoverSwipe, swipeIdleLimit);
         updateSwipe(event);
         return true;
       },
       onResponderMove: (event: GestureResponderEvent) => {
         if (!available() || event.touches.length !== 1) finish();
-        else if (phase() === 'preview') updateSwipe(event);
+        else if (phase() === 'preview') {
+          lastSwipeMove = performance.now();
+          updateSwipe(event);
+        }
       },
       onResponderRelease: finish,
       onResponderTerminate: () => finish(),
       onTouchCancel: () => finish(),
-      onTouchEnd: () => { if (phase() === 'closed') swipe = undefined; },
+      onTouchEnd: (event: GestureResponderEvent) => {
+        if (event.identifier !== swipe?.finger || event.touches.length !== 0) return;
+        finish(event);
+      },
     },
   };
 }
 
 type SwitcherSheet = ReturnType<typeof createSessionSwitcherSheet>;
 
-export function NativeSessionSwitcherSheet(props: {
+export function NativeSessionSwitcherSheet(props: SessionSwitcherActions & {
   sheet: SwitcherSheet;
-  navigation: ProjectsNavigation;
   currentTarget: ChatTarget;
 }) {
   const { sheet } = props;
   const offset = computed(() => sheet.height.interpolate({ inputRange: [0, expanded], outputRange: [windowSize().height * expanded, 0] }));
   const dim = sheet.height.interpolate({ inputRange: [0, collapsed], outputRange: [0, .45] });
-  const select = createSessionSwitcherSelection({ currentTarget: props.currentTarget, current: sheet.interactive, close: sheet.reset, openChat: props.navigation.onOpenChat });
   const dismiss = () => { if (sheet.interactive()) void sheet.settle(0); };
-  const afterClose = <Args extends unknown[]>(action: (...args: Args) => void) => (...args: Args) => {
-    if (!sheet.interactive()) return;
+  const openSearch = () => {
     sheet.reset();
-    action(...args);
+    props.onOpenSearch?.();
   };
-  const navigation = props.navigation;
   let handle: ViewRef | undefined;
   let focused = false;
   effect(() => {
@@ -150,9 +183,10 @@ export function NativeSessionSwitcherSheet(props: {
     queueMicrotask(() => { if (sheet.interactive() && handle) setAccessibilityFocus(handle); });
   });
 
-  let drag: { finger: number; y: number; viewport: number; start: number; samples: HeightSample[] } | undefined;
+  let drag: { finger: number; y: number; viewport: number; start: SwitcherDetent; samples: HeightSample[] } | undefined;
   function handleMove(event: GestureResponderEvent, released: boolean) {
     if (!drag || event.identifier !== drag.finger) return;
+    if (!sheet.interactive()) { drag = undefined; return; }
     const { y, viewport, start, samples } = drag;
     if (event.touches.length > 1) { cancelHandle(); return; }
     const travel = y - event.pageY;
@@ -162,7 +196,7 @@ export function NativeSessionSwitcherSheet(props: {
     drag = undefined;
     const velocity = releaseHeightVelocity(samples, event.timestamp);
     const target = start === collapsed && (travel < -viewport * collapsed * .3 || (travel < -8 && velocity <= -.8)) ? 0
-      : resolveHeightSnap([collapsed, expanded].map(id => ({ id, height: id * viewport })), start, height, velocity, travel);
+      : resolveHeightSnap(([collapsed, expanded] as const).map(id => ({ id, height: id * viewport })), start, height, velocity, travel);
     void sheet.settle(target);
   }
   function cancelHandle() {
@@ -173,8 +207,8 @@ export function NativeSessionSwitcherSheet(props: {
   }
 
   return <If when={sheet.visible()}>
-    <Overlay testID="session-switcher-overlay" margin={0} onCancel={() => { if (sheet.interactive()) dismiss(); else sheet.reset(); }} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
-      <View testID="session-switcher-backdrop" class="absolute inset-0" accessibilityElementsHidden style={{ backgroundColor: 'black', opacity: dim }} onPress={dismiss} />
+    <Overlay testID="session-switcher-overlay" margin={0} onCancel={sheet.modal() ? () => { if (sheet.interactive()) dismiss(); else sheet.reset(); } : undefined} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: sheet.modal() ? 'auto' : 'none' }}>
+      <View testID="session-switcher-backdrop" class="absolute inset-0" accessibilityElementsHidden style={{ backgroundColor: 'black', opacity: dim, pointerEvents: sheet.modal() ? 'auto' : 'none' }} onPress={dismiss} />
       <View testID="session-switcher-sheet" role="dialog" accessibilityLabel={t('mobile.sessions.sheet.title')}
         accessibilityElementsHidden={!sheet.interactive()} class="absolute bottom-0 inset-x-0 overflow-hidden rounded-t-2xl bg-background"
         style={{ height: windowSize().height * expanded, transform: [{ translateY: offset() }], pointerEvents: sheet.interactive() ? 'auto' : 'none' }}>
@@ -193,23 +227,15 @@ export function NativeSessionSwitcherSheet(props: {
             return true;
           }}
           onResponderMove={event => handleMove(event, false)} onResponderRelease={event => handleMove(event, true)}
+          onTouchEnd={event => { if (!event.touches.length) handleMove(event, true); }}
           onResponderTerminate={cancelHandle} onTouchCancel={cancelHandle}>
           <View class="w-10 h-1 rounded-full bg-muted-foreground/40" style={{ pointerEvents: 'none' }} />
         </View>
-        <ProjectsHome {...navigation} onCloseSessionPicker={dismiss} active={sheet.catalogActive()} onOpenChat={select}
-          bottomInset={safeArea().bottom + windowSize().height * (expanded - sheet.detent())}
-          onOpenRemoteSession={({ sessionId, title, directory, hubId, hostId, instanceId, scopeGeneration }) =>
-            select({ kind: 'session', id: sessionId, title, directory, remote: { hubId, hostId, instanceId, scopeGeneration } })}
-          onOpenProject={afterClose(navigation.onOpenProject)} onOpenFiles={afterClose(navigation.onOpenFiles)}
-          onOpenChanges={afterClose(navigation.onOpenChanges)} onAddProject={afterClose(navigation.onAddProject)}
-          onEditProject={afterClose(navigation.onEditProject)} onOpenSearch={navigation.onOpenSearch && afterClose(navigation.onOpenSearch)}
-          onNewSession={navigation.onNewSession && afterClose(navigation.onNewSession)}
-          onNewWorktree={navigation.onNewWorktree && afterClose(navigation.onNewWorktree)}
-          onWorktreeCreated={navigation.onWorktreeCreated && afterClose(navigation.onWorktreeCreated)}
-          onOpenArchivedSessions={navigation.onOpenArchivedSessions && afterClose(navigation.onOpenArchivedSessions)}
-          onRemoteDesktop={navigation.onRemoteDesktop && afterClose(navigation.onRemoteDesktop)}
-          onScanQr={navigation.onScanQr && afterClose(navigation.onScanQr)}
-          onSwitchInstance={navigation.onSwitchInstance && afterClose(navigation.onSwitchInstance)} />
+        <If when={sheet.showCatalog()}><View class="flex-1" style={{ marginBottom: windowSize().height * (expanded - sheet.detent()) }}>
+          <SessionSwitcherList currentTarget={props.currentTarget} active={sheet.catalogActive()} interactive={sheet.interactive()}
+            bottomInset={safeArea().bottom} onClose={sheet.reset} onDismiss={dismiss} onOpenChat={props.onOpenChat}
+            onOpenSearch={props.onOpenSearch && openSearch} onNewSession={props.onNewSession} />
+        </View></If>
       </View>
     </Overlay>
   </If>;

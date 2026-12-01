@@ -61,6 +61,12 @@ describe('thin session switcher navigation', () => {
     select({ ...target, directory: '/workspace/first' }); expect(opened).toHaveLength(1);
     select({ ...target, kind: 'session', remote: { hubId: 'hub', hostId: 'host', instanceId: 'instance' } });
     expect(opened).toHaveLength(2);
+    const remote = { ...target, kind: 'session', remote: { hubId: 'hub', hostId: 'host', instanceId: 'instance', scopeGeneration: 'old' } } as const;
+    const selectRemote = createSessionSwitcherSelection({ currentTarget: remote, current: () => true, close: () => {}, openChat: next => opened.push(next) });
+    selectRemote(remote);
+    expect(opened).toHaveLength(2);
+    selectRemote({ ...remote, remote: { ...remote.remote, scopeGeneration: 'new' } });
+    expect(opened).toHaveLength(3);
     createSessionSwitcherSelection({ currentTarget: target, current: () => false, close: () => { throw new Error('stale close'); }, openChat: () => { throw new Error('stale open'); } })(target);
   });
   it('adds only actual injected actions; context is explicit open, never a synthetic ring toggle', () => {
@@ -132,7 +138,7 @@ describe('bundled synthetic Host strict parser', () => {
     const fixture = fixtureHost();
     for (const [resource, method] of [['/api/session', 'POST'], ['/api/session/ses_a/prompt?directory=%2Fworkspace%2Fsecond', 'POST'], ['/api/config/settings', 'PUT']]) expect(() => fixture.send(resource, method)).toThrow();
     expect(() => fixture.send('/api/session/active', 'GET', {})).toThrow();
-    expect(() => fixture.host.call('connection.list', {})).toThrow();
+    expect(() => fixture.host.call('connection.select', {})).toThrow();
     expect(() => fixture.host.call('sessionSwitcher.fixture.audit', [])).toThrow();
     expect(fixture.audit()).toEqual({ requests: [], rejected: 6 });
   });
