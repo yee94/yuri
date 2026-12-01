@@ -2408,9 +2408,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       <If when={linkedImage()}>{image => <NativeImagePreview open items={[{ src: image().src }]} active={image().current()} current={image().current}
         onOpenChange={() => {}} onClosed={() => linkedImage.set(null)} />}</If>
       <If when={voiceOverlayVisible()}><NativeHoldToTalkOverlay owner={holdToTalk} /></If>
-      <NativeSessionSwitcherSheet sheet={sessionSheet} currentTarget={props.target} onOpenChat={openChat}
-        onOpenSearch={() => nav.push({ kind: 'project-search', directory: props.target.directory })}
-        onNewSession={(project, directory) => nav.push({ kind: 'new-session', project, directory })} />
+      <If when={!ios || (session && chat.active())}>
+        <NativeSessionSwitcherSheet sheet={sessionSheet} currentTarget={props.target} onOpenChat={openChat}
+          onOpenSearch={() => nav.push({ kind: 'project-search', directory: props.target.directory })}
+          onNewSession={(project, directory) => nav.push({ kind: 'new-session', project, directory })} />
+      </If>
     </NavPage>
   );
 }

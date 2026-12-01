@@ -12,13 +12,14 @@ vi.mock('nsh', () => ({
   signal: <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); },
   colorScheme: () => 'light', effect: boundary.effects,
   computed: <T>(read: () => T) => read,
+  token: () => '#808080',
 }));
 vi.mock('./state', () => ({ app: {}, captureHostRequest: boundary.request, epoch: () => 1 }));
 vi.mock('./runtime', () => ({ native: boundary.native }));
 vi.mock('./device-appearance', () => ({ deviceAppearance: () => null, loadDeviceAppearance: boundary.loadDevice }));
 vi.mock('./i18n', () => ({ t: (key: string) => key }));
 import { nativeAppearance, nativeCodeTextViewStyles, nativeChatTextStyle, nativeToolPaletteTokens } from './appearance';
-import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeMarkdownTableStyles, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 function productionSources(directory = root): string[] {
@@ -53,7 +54,7 @@ function textViews(file: string) {
     // event handlers and transport are never mounted or invoked by this harness.
     return (richMode = false, role: 'user' | 'assistant' = 'assistant') => new Script(code).runInNewContext({
       TextView: 'TextView', NativeMessageText: 'TextView', h: (_type: unknown, props: Record<string, unknown>) => props,
-       nativeCodeTextViewStyles, nativeChatTextStyle, nativeTranscriptMarkdownStyles, nativeToolPaletteTokens,
+       nativeCodeTextViewStyles, nativeChatTextStyle, nativeMarkdownTableStyles, nativeTranscriptMarkdownStyles, nativeToolPaletteTokens,
        token: (key: string) => nativeAppearance.current()?.cssVars.light[key],
       text: (value: unknown) => String(value ?? ''), record: (value: unknown) => value ?? {}, t: (key: string) => key,
       task: () => ({ execution: { prompt: 'task `inline`\n```ts\nconst task = 1\n```' } }),
@@ -115,7 +116,10 @@ it.each([50, 100, 200])('every actual code TextView uses %i%% code size while pr
   nativeAppearance.current.set({ ...nativeAppearance.current()!, codeFontSize: scale });
   for (const { file, render, before } of consumers) {
       const props = render(), styles = props.styles as ReturnType<typeof nativeCodeTextViewStyles>;
-      if (file !== 'transcript-body.tsx' && file !== 'transcript-tools.tsx') {
+      if (file === 'resources.tsx') {
+        expect(styles.tableScroll, file).toEqual(nativeMarkdownTableStyles().tableScroll);
+        expect(props.style, file).toBeUndefined();
+      } else if (file !== 'transcript-body.tsx' && file !== 'transcript-tools.tsx') {
         expect(Object.keys(styles).sort(), file).toEqual(['code', 'codeBlockCode']);
         expect(props.style, file).toBeUndefined();
       }
