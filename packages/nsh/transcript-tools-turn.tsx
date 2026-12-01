@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, effect, lifecycle, locale, reduceMotion, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, createMotion, effect, locale, reduceMotion, signal, Text, token, untracked, View } from 'nsh';
 import { record, list, text, type Message } from './model';
 import { query } from './runtime';
 import { createPageOperations } from './page-operations';
@@ -9,7 +9,6 @@ import { nativeChatTextStyle } from './appearance';
 import { nativeTurnErrorPresentation, nativeTurnModelName, type NativeReplyStatus } from './transcript-tools-turn-model';
 import type { NativeBodyRow } from './transcript-body-model';
 import { language, t } from './i18n';
-import { NativeShimmerText } from './text-motion';
 import { androidMotionInFlight } from './glass-surface';
 import { formatAssistantRetryLabel, STATUS_CLEAR_LINGER_MS, STATUS_DISPLAY_TIME_MS, STATUS_FADE_IN_MS, STATUS_FADE_OUT_MS } from '../ui/src/components/chat/lib/assistantStatusLabel';
 import { formatDuration } from '../ui/src/lib/formatDuration';
@@ -62,30 +61,18 @@ export function NativeTurnMetrics(props: { tps?: string; duration?: string }) {
   </View>;
 }
 
-// Mobile Web's MorphOrb scales its 28px stage to 12px and moves eight dots around a circle.
+// Keep the 12pt eight-dot geometry of the mobile Web status icon.
 const replyOrbSize = 12;
 const replyOrbDot = 3.5 * replyOrbSize / 28;
 const replyOrbRadius = 10.5 * replyOrbSize / 28;
 
-function NativeReplyOrb(props: { current: () => boolean }) {
+function NativeReplyOrb() {
   return <View testID="session-reply-orb" style={{ width: replyOrbSize, height: replyOrbSize }} accessible={false} accessibilityElementsHidden>
     <Each of={[0, 1, 2, 3, 4, 5, 6, 7]}>{index => {
-      const point = (quarter: number) => {
-        const angle = index() * Math.PI / 4 + (quarter - 1) * Math.PI / 2;
-        return { translateX: Math.cos(angle) * replyOrbRadius, translateY: Math.sin(angle) * replyOrbRadius };
-      };
-      const initial = point(0);
-      const motion = createMotion({ initial });
-      effect(() => {
-        if (!props.current() || lifecycle() !== 'active' || reduceMotion() || androidMotionInFlight()) { motion.reset(); return; }
-        void motion.play({ duration: 4800, iterations: 'infinite', easing: [.4, 0, .2, 1],
-          keyframes: [0, .05, .25, .30, .50, .55, .75, .80, 1].map((offset, step) => ({ offset, ...point(Math.floor(step / 2) % 4) })),
-        });
-        return motion.stop;
-      });
-      cleanup(motion.stop);
-      return <View style={{ position: 'absolute', left: (replyOrbSize - replyOrbDot) / 2, top: (replyOrbSize - replyOrbDot) / 2,
-        width: replyOrbDot, height: replyOrbDot, borderRadius: replyOrbDot / 2, backgroundColor: token('muted-foreground'), transform: motion.transform }} />;
+      const angle = index() * Math.PI / 4 - Math.PI / 2;
+      const center = (replyOrbSize - replyOrbDot) / 2;
+      return <View style={{ position: 'absolute', left: center + Math.cos(angle) * replyOrbRadius, top: center + Math.sin(angle) * replyOrbRadius,
+        width: replyOrbDot, height: replyOrbDot, borderRadius: replyOrbDot / 2, backgroundColor: token('muted-foreground') }} />;
     }}</Each>
   </View>;
 }
@@ -211,10 +198,10 @@ export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeo
   });
   return <View testID="session-reply-status" class="min-h-6 flex-row items-center gap-1.5" accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'}
     accessibilityLabel={retryLabel() || status()?.label} accessible>
-    <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb current={props.current} /></View>
+    <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb /></View>
     <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ opacity: props.presentation.opacity }}>
-      <NativeShimmerText active current={props.current} class="text-muted-foreground" testID="session-reply-status-label"
-        text={retryLabel() || props.presentation.paintedLabel()} style={{ ...nativeChatTextStyle('meta'), numberOfLines: retryLabel() ? undefined : 1 }} />
+      <Text class="shrink min-w-0 text-muted-foreground" testID="session-reply-status-label"
+        style={{ ...nativeChatTextStyle('meta'), numberOfLines: retryLabel() ? undefined : 1 }}>{retryLabel() || props.presentation.paintedLabel()}</Text>
       <If when={!!elapsed()}><Text testID="session-reply-status-elapsed" class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), opacity: .7, fontWeight: '300', fontVariant: ['tabular-nums'], flexShrink: 0 }}>{elapsed()}</Text></If>
     </View>
   </View>;

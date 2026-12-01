@@ -1300,7 +1300,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   });
   cleanup(() => { void admission?.close().catch(() => {}); });
   operations.onRetire(() => { if (admissionAttempted && admissionState() === 'sending') admissionState.set('unconfirmed'); });
-  const visibleMessages = computed(chat.visibleMessages);
+  const visibleMessages = computed(chat.presentedMessages);
   const optimisticMessage = computed(() => {
     const message = sendDispatch()?.message;
     return message && !visibleMessages().some(row => row.id === message.id) ? message : undefined;
@@ -1347,8 +1347,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   });
   const easeContactTail = () => contactFollowing() && current() && chat.active() && lifecycle() === 'active';
   const hasTranscript = () => props.target.kind === 'assistant' ? bodyRows().length > 0 : displayedMessages().length > 0 || !!replyStatusPresentation?.displayed();
+  // A cold open reveals the first page and its automatic older pages together instead of growing page by page.
+  const noBodyRows: readonly NativeBodyRow[] = [];
+  const coldOpeningRows = computed(() => props.target.kind === 'session' && !props.route.firstSend && !chat.historySeedShown() && chat.initialHistoryPending() ? noBodyRows : bodyRows());
   // NSH matches List items by ===; keyExtractor only labels viewability tokens.
-  const historyList = createNativeHistoryList(bodyRows);
+  const historyList = createNativeHistoryList(coldOpeningRows);
   const latestRowKey = computed(() => bodyRows()[0]?.key);
   const latestIsReply = computed(() => bodyRows()[0]?.head.role === 'assistant');
   const transcriptRef = signal<ListRef | null>(null);
