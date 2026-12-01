@@ -57,11 +57,17 @@ export function createHost(player) {
       throw Error('Unexpected synthetic resource route');
     }
     if (name === 'resources.read') {
-      if (!authorized(input) || !['/fixture/source.ts', '/fixture/note.md', '/fixture/page.html', '/other/fixture/nested/sibling.ts'].includes(input.path)) throw Error('Synthetic resource authority rejected');
+      if (!authorized(input)) throw Error('Synthetic resource authority rejected');
       if (input.path.endsWith('.md')) await new Promise(resolve => setTimeout(resolve, 300));
       readPaths.push(input.path);
+      const image = ['/fixture/docs/images/cover.png', '/fixture/assets/图 #1.png'].includes(input.path);
+      if (!image && !['/fixture/source.ts', '/fixture/note.md', '/fixture/page.html', '/fixture/docs/images.md', '/other/fixture/nested/sibling.ts'].includes(input.path)) throw Error('Unexpected synthetic resource path');
       const lease = 'route-source-' + (++reads); leases.add(lease);
       if (!input.path.endsWith('.ts')) sheetLeases.add(lease);
+      if (image) return { kind: 'image', lease, size: 68, width: 1, height: 1,
+        thumbnail: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=' };
+      if (input.path === '/fixture/docs/images.md') return { kind: 'text', lease, size: 98,
+        text: '# Markdown image fixture\n\n![Cover](./images/cover.png)\n\n![Diagram](../assets/图%20%231.png?v=1#light)\n\n![Outside](../../other/secret.png)' };
       const text = input.path.endsWith('.md') ? '---\nsecret: hidden-frontmatter\n---\n# Session Markdown\n\n```\n' + 'unspoken code\n'.repeat(90) + '```\n\n[Linked HTML](./page.html) &amp; details'
         : input.path.endsWith('.html') ? '<p>Session HTML</p>' : input.path.endsWith('sibling.ts') ? 'source-sibling-fixture' : 'source-parent-fixture';
       return { kind: 'text', lease, size: 21, text, stat: { size: 21, mtimeMs: 1, isBinary: false } };

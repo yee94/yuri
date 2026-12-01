@@ -505,18 +505,18 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     <NativeMessageText selectable links="report" current={active} styles={{ ...nativeCodeTextViewStyles(), ...nativeMarkdownTableStyles() }} markdown={markdownBody()}
       speech={speech} speechMessageID={viewerOwner} speechFollow={speechFollow}
       renderImage={image => {
-    const file = fs();
-    if (file && sheetClose) {
-      const resolved = resolveResourceLink(file.path, image.src, file.directory);
-      const url = resolved ? `file://${resolved.split('/').map(encodeURIComponent).join('/')}` : image.src;
-      if (resolved || /^(?:https?:|data:image\/)/i.test(url)) return <NativeAttachmentCard file={{ url, filename: image.alt, mime: 'image/*' }}
-        target={{ kind: 'session', directory: file.directory, id: file.sessionId ?? '', title: '' }} current={active} />;
-      return <Text>{t('mobile.files.error.readUnavailable')}</Text>;
-    }
-      if (file) return <ResourceInlineImage directory={file.directory} path={file.path} source={image.src} expectedHost={expectedHost} />;
-      if (!active() || contentSource !== sourceKey()) return <Text>{t('mobile.files.error.readUnavailable')}</Text>;
-      return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.src) ? <Image class="w-full h-64" src={image.src} /> : <Text>{t('mobile.files.error.readUnavailable')}</Text>;
-    }} onLinkPress={event => {
+        const file = fs();
+        if (file) {
+          const path = resolveResourceImagePath(file.path, image.src, file.directory);
+          if (!sheetClose && path) return <ResourcePreview directory={file.directory} path={path} expectedHost={expectedHost} guiPreview={false} />;
+          const url = path ? `file://${path.split('/').map(encodeURIComponent).join('/')}` : image.src.trim();
+          if (path || /^(?:https?:|data:image\/)/i.test(url)) return <NativeAttachmentCard file={{ url, filename: image.alt, mime: 'image/*' }}
+            target={{ kind: 'session', directory: file.directory, id: file.sessionId ?? '', title: '' }} current={active} />;
+          return <Text>{t('mobile.files.error.readUnavailable')}</Text>;
+        }
+        if (!active() || contentSource !== sourceKey()) return <Text>{t('mobile.files.error.readUnavailable')}</Text>;
+        return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.src) ? <Image class="w-full h-64" src={image.src} /> : <Text>{t('mobile.files.error.readUnavailable')}</Text>;
+      }} onLinkPress={event => {
       const file = fs();
       if (!file || !active()) return;
       const path = resolveResourceLink(file.path, event.url, file.directory);
@@ -582,7 +582,13 @@ export function resolveResourceLink(base: string, href: string, root: string): s
   if (!href || /^[a-z][a-z\d+.-]*:|^\/\/|^#/i.test(href)) return null;
   try { const path = resourcePath(href.startsWith('/') ? decodeURIComponent(href) : base.slice(0, base.lastIndexOf('/') + 1) + decodeURIComponent(href)); return resourceWithin(path, resourcePath(root)) ? path : null; } catch { return null; }
 }
-function ResourceInlineImage(props: { directory: string; path: string; source: string; expectedHost: RuntimeScope | null }) {
-  const path = resolveResourceLink(props.path, props.source, props.directory);
-  return path ? <ResourcePreview directory={props.directory} path={path} expectedHost={props.expectedHost} guiPreview={false} /> : <Text>{t('mobile.files.error.readUnavailable')}</Text>;
+function resolveResourceImagePath(base: string, source: string, root: string): string | null {
+  const href = source.trim().split(/[?#]/, 1)[0];
+  if (!href || /^[a-z][a-z\d+.-]*:|^[/\\]{2}/i.test(href)) return null;
+  let filename = href;
+  try { filename = decodeURIComponent(href); } catch { /* A literal percent can belong to the file name. */ }
+  try {
+    const path = resourcePath(/^[/\\]/.test(filename) ? filename : base.slice(0, base.lastIndexOf('/') + 1) + filename);
+    return resourceWithin(path, resourcePath(root)) ? path : null;
+  } catch { return null; }
 }

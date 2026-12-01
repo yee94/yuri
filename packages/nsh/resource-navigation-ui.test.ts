@@ -3,6 +3,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 
+for (const surface of ['sheet', 'page']) test(`Markdown images in the ${surface} use the document directory and keep the exact authenticated file name`, () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'resource-navigation-test-app.tsx', '--web-host', 'tests/resource-navigation-host.js'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 30_000,
+    input: [
+      `await app.press("id:route-open-image-${surface}");`,
+      'await app.waitFor("text:Markdown image fixture");',
+      'const audit = () => JSON.parse(app.texts().find(text => text.startsWith("{\\"synthetic\\":")) || "{}");',
+      'await app.waitUntil(async () => {',
+      '  await app.press("id:route-inspect");',
+      '  return audit().readPaths?.filter(path => !path.endsWith(".md")).length >= 2;',
+      '});',
+      'expect(audit().readPaths.filter(path => !path.endsWith(".md")).sort()).toEqual(["/fixture/assets/图 #1.png", "/fixture/docs/images/cover.png"]);',
+      `const image = "id:${surface === 'sheet' ? 'attachment-image' : 'resource-raster-thumbnail'} >> nth=1";`,
+      'await app.waitUntil(() => app.enabled(image));',
+      'await app.press(image); await app.waitFor("id:image-preview-close");',
+      'await app.press("id:image-preview-close"); await app.waitFor("id:image-preview-close", { state: "gone" });',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 40_000);
+
 for (const route of ['files', 'preview']) test(`real synthetic NSH ${route} Back keeps the parent page through failure/retry and delayed lease retirement`, () => {
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'resource-navigation-test-app.tsx', '--web-host', 'tests/resource-navigation-host.js'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
