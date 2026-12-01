@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, locale, platform, signal, Scroll, Text, token, untracked, View, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, locale, platform, safeArea, signal, Scroll, Text, token, untracked, View, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { chatPressFeedback } from './chat-haptics';
@@ -251,6 +251,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   else void load();
   const modelInset = tab === 'model' ? 'px-4' : 'px-2';
   const usesSystemGrabber = props.embedded && platform.os === 'ios';
+  const scrollBottomPadding = () => 24 + (props.embedded ? safeArea().bottom : 0);
   const hasRail = () => tab === 'model' && !variantTarget();
   const railButton = (providerID: string | null, label: string) => {
     const selected = () => !hasQuery() && activeProvider() === providerID;
@@ -276,11 +277,11 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
     <View class={`flex-1 flex-row gap-1 ${modelInset}`}>
-    <If when={hasRail()}><Scroll class="w-11 shrink-0" contentClass="gap-1 pb-6" scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={{ opacity: hasQuery() ? 0.4 : 1 }}>
+    <If when={hasRail()}><Scroll class="w-11 shrink-0" contentClass="gap-1" contentStyle={{ paddingBottom: scrollBottomPadding() }} scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={{ opacity: hasQuery() ? 0.4 : 1 }}>
       {railButton(null, t('chat.modelControls.modeValue.all'))}
       <Each of={groups()}>{group => railButton(group().providerID, text(group().provider.name) || group().providerID)}</Each>
     </Scroll></If>
-    <Scroll testID="model-results" ref={node => { modelScroll = node; }} class="flex-1" contentClass="pb-6 gap-2" keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined}
+    <Scroll testID="model-results" ref={node => { modelScroll = node; }} class="flex-1" contentClass="gap-2" contentStyle={{ paddingBottom: scrollBottomPadding() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined}
       onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
       <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id="model-variant-option" full onSelect={variant => selectModel(variantTarget()!, variant)} /></If>
       <If when={hasRail()}>

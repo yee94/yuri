@@ -11,8 +11,7 @@ import { androidChatHeaderLayout, chatHeaderLayout } from './chat-header-layout'
 
 const assistantAvatarSize = 56;
 const assistantIdentityGap = 8;
-const assistantNavigationInset = platform.os === 'android' ? 56 : 0;
-export const assistantTranscriptTopInset = (safeTop: number) => Math.max(10, safeTop) + assistantNavigationInset + 112;
+export const assistantTranscriptTopInset = (safeTop: number) => Math.max(10, safeTop) + 112;
 
 export const assistantPanelStyle = () => ({ backgroundColor: assistantPanelColor(String(token('background')), colorScheme() === 'dark') });
 export const assistantPanelShadow = () => colorScheme() === 'dark' ? 'none' : `0 4px 12px ${String(token('foreground')).slice(0, 7)}1f`;
@@ -70,15 +69,15 @@ export function AssistantProcessing(props: { bot: Row; active: boolean }) {
 
 export function AssistantConversationHeader(props: { bot: Row; active: boolean; onBack: () => void; onOpenSettings: () => void }) {
   const layout = platform.os === 'android' ? androidChatHeaderLayout : chatHeaderLayout;
-  const top = () => safeArea().top + assistantNavigationInset + assistantIdentityGap;
+  const top = () => safeArea().top + assistantIdentityGap;
   const side = () => Math.max(safeArea().left, safeArea().right) + layout.edge + layout.button + assistantIdentityGap;
   const scrimColor = () => String(token('background')).slice(0, 7);
-  const scrimHeight = () => safeArea().top + assistantNavigationInset + 160;
+  const scrimHeight = () => safeArea().top + 160;
   return <View testID="assistant-conversation-header" class="absolute top-0 left-0 right-0" style={{ zIndex: 2, paddingTop: top(), paddingHorizontal: side(), pointerEvents: 'box-none' }}>
     <View class="absolute top-0 left-0 right-0" accessible={false} accessibilityElementsHidden style={{ height: scrimHeight(), pointerEvents: 'none', ...(platform.os === 'android'
       ? { backgroundImage: `linear-gradient(to bottom, ${scrimColor()}f2, ${scrimColor()}cc 35%, ${scrimColor()}73 65%, ${scrimColor()}00)` }
       : { backgroundColor: String(token('background')), maskImage: 'linear-gradient(to bottom, #000000f2, #000000cc 35%, #00000073 65%, #00000000)' }) }} />
-    <If when={platform.os !== 'ios' && platform.os !== 'android'}><View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
+    <If when={platform.os !== 'ios'}><View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
       <ChatHeaderBack onPress={props.onBack} />
     </View></If>
     <AssistantIdentity bot={props.bot} active={props.active} onPress={props.onOpenSettings} />

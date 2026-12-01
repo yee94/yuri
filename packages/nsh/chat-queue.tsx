@@ -1,4 +1,4 @@
-import { colorScheme, computed, lifecycle, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, createMotion, lifecycle, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { nativeAppearance } from './appearance';
@@ -70,9 +70,16 @@ function QueuePreview(props: { id: string; payload: unknown; onSource: (view: Vi
 }
 
 /** The server inbox is separate from history; draft changes never enumerate it. */
-export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element; trailingVisible?: boolean; onFlightSource?: (id: string, view: ViewRef | null) => void; onSteer?: (item: Row) => void }) {
+export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void; takeEntrance?: (id: string) => boolean }) {
   const chat = props.chat;
-  const hasQueue = () => chat.inbox().length > 0 || !!chat.queueError();
+  let listView: ViewRef | null = null;
+  const viewport = () => listView;
+  const items = computed(() => {
+    const live = chat.inbox(), held = props.heldSource;
+    if (!held || live.some(item => item.id === held.item.id)) return live;
+    return [...live.slice(0, held.index), held.item, ...live.slice(held.index)];
+  });
+  const hasQueue = () => items().length > 0 || !!chat.queueError();
   const disabled = () => !chat.active() || !!chat.queueBusy() || chat.sending();
   return <If when={hasQueue() || props.trailingVisible}>
     <View testID="chat-queue-shell" class="relative overflow-hidden rounded-[20px] bg-background border border-border/50" style={{
@@ -84,20 +91,25 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
       <View class="px-1.5 py-1">
       <If when={hasQueue()}><View testID="chat-queue">
         <If when={!!chat.queueError()}><Text role="alert" class="px-1 text-xs text-destructive">{t('chat.chatInput.toast.queueOperationFailed')}</Text></If>
-        <Scroll testID="chat-queue-list" class="max-h-48">
-          <Each of={chat.inbox()} key={item => text(item.id)}>{item => {
+        <Scroll testID="chat-queue-list" ref={view => { listView = view; }} class="max-h-48" keyboardShouldPersistTaps="always">
+          <Each of={items()} key={item => text(item.id)}>{item => {
             const id = text(item().id);
+            const entering = props.takeEntrance?.(id) && chat.active() && lifecycle() === 'active' && !reduceMotion();
+            const motion = entering ? createMotion({ enter: { keyframes: [{ translateY: 6, opacity: 0 }, { translateY: 0, opacity: 1 }], duration: 180, easing: 'easeOut' } }) : undefined;
+            if (motion) cleanup(motion.stop);
             const waiting = () => chat.compactionBarrier();
             const steering = () => item().delivery === 'steer';
             const status = () => waiting() || steering();
-            return <View testID={`queue-row-${text(item().id)}`} class="flex-row min-w-0 items-center gap-1 py-0.5">
+            const held = () => props.heldSource?.item.id === id;
+            return <View testID={`queue-row-${text(item().id)}`} class="flex-row min-w-0 items-center gap-1 py-0.5" accessibilityElementsHidden={held()}
+              style={held() ? { ...motion?.style, pointerEvents: 'none' } : motion?.style}>
             <Button testID={`queue-reorder-disabled-${text(item().id)}`} disabled accessibilityLabel={t('chat.queuedMessage.reorderAria')} class="items-center justify-center" style={{ width: 12, height: 28, flexShrink: 0, opacity: .5 }}><Icon name="draggable" size={12} color={token('muted-foreground')} /></Button>
             <Button testID={`queue-remove-${text(item().id)}`} class="items-center justify-center disabled:opacity-50" style={{ width: 12, height: 28, flexShrink: 0 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.removeAria')} onPress={() => { void chat.cancelInbox(text(item().id)); }}><Icon name="delete-bin" size={12} color={token('muted-foreground')} /></Button>
-            <QueuePreview id={id} payload={item().payload} onSource={view => props.onFlightSource?.(id, view)} />
+            <QueuePreview id={id} payload={item().payload} onSource={view => props.onFlightSource?.(id, view, viewport)} />
             <If when={status()} else={
               <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
                 <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={() => { void chat.editInbox(text(item().id)); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.edit')}</Text></Button>
-                 <Button testID={`queue-steer-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.send')} onPress={() => { if (props.onSteer) props.onSteer(item()); else void chat.steerInbox(id); }}><Icon name="corner-down-left" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.send')}</Text></Button>
+                <Button testID={`queue-steer-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.send')} onPress={() => { void chat.steerInbox(id); }}><Icon name="corner-down-left" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.send')}</Text></Button>
               </View>
             }>
               <View testID={`queue-${waiting() ? 'compacting' : 'steering'}-${text(item().id)}`} class="flex-row items-center gap-1" style={{ height: 28, maxWidth: '60%', flexShrink: 0 }}

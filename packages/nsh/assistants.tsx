@@ -25,6 +25,7 @@ export type AssistantHomeProps = {
   onEdit: (bot: Row) => void;
   onOpenSettings?: () => void;
   active?: boolean;
+  topInset?: number;
   bottomInset?: number;
   wallpaper?: boolean;
 };
@@ -150,11 +151,12 @@ export function AssistantHome(props: AssistantHomeProps) {
     </AssistantSwipeRow>;
   }
   const headerCollapse = createOuterHeaderCollapse();
+  const headerHeight = () => OUTER_HEADER_EXPANDED + (props.topInset ?? 0);
   // Search, errors and the disabled guide sit in flow under the header; the list then stays below them, not under the header.
   const hasNotice = () => searching() || capability()?.supported === false || enabled() === false;
   return <View class="flex-1" testID="assistant-home">
     <If when={props.wallpaper !== false}><AssistantWallpaper /></If>
-    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} overlay={!hasNotice()} loading={!resolved() && loading()}>
+    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} topInset={props.topInset} overlay={!hasNotice()} loading={!resolved() && loading()}>
       <Button testID="assistant-toggle-search" class={small} accessibilityLabel={t('chat.timeline.searchPlaceholder')} onPress={() => searching.set(!searching())}><Icon name="search" /></Button>
       <If when={app.bots().some(bot => Number(bot.unreadCount) > 0)}><Button class={small} disabled={busy()} accessibilityLabel={t('assistants.unread.markAll')} onPress={() => { void perform(async fence => {
         const failed = await markAssistantCatalogRead(fence, app.bots());
@@ -166,9 +168,9 @@ export function AssistantHome(props: AssistantHomeProps) {
       }); }}><Icon name="check-double" /></Button></If>
       <Button class={small} disabled={capability()?.supported !== true || enabled() !== true} accessibilityLabel={t('assistants.settings.create')} onPress={props.onCreate}><Icon name="add" /></Button>
     </OuterHeader>
-    <If when={searching()}><Input ref={node => { searchInput = node; }} testID="assistant-search" class="mx-5 mb-4 p-3 bg-secondary rounded-xl text-foreground" value={search()} onChange={event => search.set(event.value)} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} /></If>
+    <If when={searching()}><Input ref={node => { searchInput = node; }} testID="assistant-search" class="mx-5 mb-4 p-3 bg-secondary rounded-xl text-foreground android:placeholder:text-foreground/70" value={search()} onChange={event => search.set(event.value)} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} /></If>
     <If when={capability()?.supported === false || enabled() === false}><View class="mx-5 p-5 rounded-3xl bg-card gap-3"><Icon name="ai-agent" size={32} /><Text class="text-xl text-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedTitle' : 'assistants.guide.disabledTitle')}</Text><Text class="text-muted-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedDescription' : 'assistants.guide.disabledDescription')}</Text><If when={capability()?.supported === true && !!props.onOpenSettings}><Button onPress={props.onOpenSettings}><Text class="text-foreground">{t('assistants.guide.enableAction')}</Text></Button></If></View></If>
-    <List testID="assistant-catalog" scrollsToTop={props.active !== false} class="flex-1" style={hasNotice() ? undefined : outerHeaderOverlap} onScroll={headerCollapse.onScroll} contentClass="px-5 gap-3 pb-8" contentStyle={{ ...nativeDensity().pages.assistantCatalog, gap: 10 * nativeDensity().scale, paddingTop: hasNotice() ? 0 : OUTER_HEADER_EXPANDED, paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={entries()} keyExtractor={entry => text(entry.bot.id)} refreshing={pullRefreshing()} onRefresh={() => { revealed.set(null); pullRefreshing.set(true); void load().finally(() => { if (alive) pullRefreshing.set(false); }); }} onViewableItemsChange={info => {
+    <List testID="assistant-catalog" scrollsToTop={props.active !== false} class="flex-1" style={hasNotice() ? undefined : outerHeaderOverlap(headerHeight())} onScroll={headerCollapse.onScroll} contentClass="px-5 gap-3 pb-8" contentStyle={{ ...nativeDensity().pages.assistantCatalog, gap: 10 * nativeDensity().scale, paddingTop: hasNotice() ? 0 : headerHeight(), paddingBottom: (props.bottomInset ?? 0) + 32 * nativeDensity().scale }} each={entries()} keyExtractor={entry => text(entry.bot.id)} refreshing={pullRefreshing()} onRefresh={() => { revealed.set(null); pullRefreshing.set(true); void load().finally(() => { if (alive) pullRefreshing.set(false); }); }} onViewableItemsChange={info => {
       const next = new Set(info.viewableItems.filter(item => item.isViewable).map(item => text(item.item.bot.id)));
       if (next.size !== visibleIDs().size || [...next].some(id => !visibleIDs().has(id))) visibleIDs.set(next);
     }} viewabilityConfig={{ itemVisibleThreshold: 0.01 }}

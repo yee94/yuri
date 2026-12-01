@@ -183,7 +183,7 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
                 <View class="pl-6 pr-1 pt-0.5">
                   <Input
                     testID="question-custom-input"
-                    class="min-h-16 px-2 py-1.5 rounded-lg border border-border/30 text-sm text-foreground"
+                    class="min-h-16 px-2 py-1.5 rounded-lg border border-border/30 text-sm text-foreground android:placeholder:text-foreground/70"
                     multiline
                     autoFocus
                     value={draft().customText[index()] ?? ''}

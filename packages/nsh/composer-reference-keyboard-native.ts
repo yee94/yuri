@@ -111,12 +111,12 @@ export function createNativeReferenceKeyboard(options: {
     input?.setSelection(position);
   }
   return {
-    trigger, state, commandTrigger, commandState, commandCore, selectedRange, core, refresh, dismiss,
+    trigger, state, commandTrigger, commandState, commandCore, selectedRange, core, refresh, dismiss, composing,
     selection: () => caret() ?? undefined, restoreSelection,
     focus: () => input?.focus(),
     ref: (node: InputRef) => { input = node; },
     onFocus: () => { focused.set(true); refresh(); },
-    onBlur: () => { focused.set(false); refresh(); },
+    onBlur: () => { focused.set(false); composing.set(false); refresh(); },
     onCompositionChange: (event: { composing: boolean }) => { composing.set(event.composing); refresh(); },
     onSelectionChange: (range: { start: number; end: number }) => { selectedRange.set(undefined); caret.set(range); refresh(); },
     beforeChange,

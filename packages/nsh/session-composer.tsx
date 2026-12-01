@@ -4,7 +4,6 @@ import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
-import { glassEdge } from './glass-surface';
 import { t } from './i18n';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
@@ -55,14 +54,14 @@ export function NativeSessionComposer(props: {
     </If>
     <View testID={glassID} ref={props.surfaceRef}
       class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'}
-      style={{ ...(platform.os === 'android' ? androidChatComposerSurface : glassReady() ? {} : nativeComposerSurface), ...glassEdge(), ...nativeDensity().chat.composerSurface }}>
+      style={{ ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface), ...nativeDensity().chat.composerSurface }}>
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />
       <NativeComposerSpellcheck ownerID={glassID} inputID={props.inputID} />
       <View testID={editorID} class={resizedClass()}>
         <NativeComposerInlineChips ownerID={editorID} inputID={props.inputID} textLength={props.value.length} text={props.decorationText} attachments={props.attachments} references={props.references} active={props.decorate} />
         <Input testID={props.inputID} accessibilityLabel={props.label} placeholder={props.placeholder}
-          class={props.resized ? 'text-foreground flex-1 min-h-0 py-[10px]' : 'text-foreground min-h-[52px] max-h-36 py-[10px]'}
+          class={`text-foreground android:placeholder:text-foreground/70 ${props.resized ? 'flex-1 min-h-0 py-[10px]' : 'min-h-[52px] max-h-36 py-[10px]'}`}
           style={{ ...nativeChatTextStyle('composer'), ...(props.resized ? {} : nativeDensity().chat.input), backgroundColor: 'transparent', borderWidth: 0 }}
           multiline readonly={props.readonly} value={props.value} ref={node => { props.editorRef?.(node); props.keyboard.ref(node); }}
           selectedRange={props.keyboard.selectedRange()} submitBehavior={props.keyboard.submitBehavior()} onSubmit={props.keyboard.onSubmit}

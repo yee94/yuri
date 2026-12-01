@@ -7,14 +7,16 @@ import { createHost } from './tests/queue-goal-recovery-host.js';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const session = '/api/session/ses_1', query = '?directory=%2Fworkspace%2Fproject';
-function run(steps: string[]) {
+function run(steps: string[], options?: { promoteSteer?: boolean; firstSend?: boolean }) {
   const driver = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/queue-goal-recovery-host.js', [
     'await app.waitFor("text:Native conversation");',
-    'await app.press("id:project-session-ses_1 >> nth=0");',
-    'await app.waitFor("id:queue-edit-q-recover");',
-    'await app.waitFor("id:chat-goal-row");',
+    ...(options?.firstSend ? [] : [
+      'await app.press("id:project-session-ses_1 >> nth=0");',
+      'await app.waitFor("id:queue-edit-q-recover");',
+      'await app.waitFor("id:chat-goal-row");',
+    ]),
     ...steps,
-  ]);
+  ], options);
   try {
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', driver.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 60_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
@@ -64,6 +66,51 @@ test('production App recovers cancelled queue input and files beside a live Goal
     'expect(app.shows("id:chat-goal-row")).toBe(true);',
     ...receipt('delete=1 remove=0 steer=0 prompt=1'),
   ]);
+}, 75_000);
+
+test('production App starts the steer flight on delayed delivery and keeps typing in the same editor', () => {
+  run([
+    'await app.type("id:composer", "Draft stays active");',
+    'await app.press("id:queue-steer-q-steer");',
+    'await app.waitFor("id:queue-steering-q-steer");',
+    'await app.waitFor("id:session-send-flight");',
+    'await app.waitFor("id:queue-row-q-steer", { state: "gone" });',
+    'await app.waitFor("id:session-send-flight", { state: "gone" });',
+    'await app.waitFor("text:Steer queued input");',
+    'expect(app.count("text:Steer queued input")).toBe(1);',
+    'await app.keyboard.press("x");',
+    'expect(app.value("id:composer")).toBe("Draft stays activex");',
+  ], { promoteSteer: true });
+}, 75_000);
+
+test('production App animates the first message across new-session navigation and transfers editor focus', () => {
+  run([
+    'await app.press("id:projects-menu-p1");',
+    'await app.press("id:projects-option-newSession");',
+    'await app.waitFor("id:new-session-composer");',
+    'await app.type("id:new-session-composer", "First prompt across navigation");',
+    'await app.press("id:send");',
+    'await app.waitFor("id:session-send-flight");',
+    'await app.waitFor("id:session-send-flight", { state: "gone" });',
+    'await app.waitUntil(() => app.texts().some(text => text.startsWith("First prompt across navigation")));',
+    'expect(app.texts().filter(text => text.startsWith("First prompt across navigation")).length).toBe(1);',
+    'await app.keyboard.press("x");',
+    'expect(app.value("id:composer")).toBe("x");',
+  ], { firstSend: true });
+}, 75_000);
+
+test('production App flies the selected starter into a new session without opening the keyboard', () => {
+  run([
+    'await app.press("id:projects-menu-p1");',
+    'await app.press("id:projects-option-newSession");',
+    'await app.waitFor("id:new-session-preset-explore");',
+    'await app.press("id:new-session-preset-explore");',
+    'await app.waitFor("id:session-send-flight");',
+    'await app.waitFor("id:session-send-flight", { state: "gone" });',
+    'await app.waitFor("id:transcript");',
+    'await app.keyboard.press("x");',
+    'expect(app.value("id:composer")).toBe("");',
+  ], { firstSend: true });
 }, 75_000);
 
 test('production App keeps three queue items and an unrelated draft isolated from Goal pause/resume/clear', () => {

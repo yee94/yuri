@@ -249,9 +249,10 @@ export function applySessionContent(previous: Message | undefined, event: Runtim
     const part = parts[index] ?? { type: kind, ordinal, text: '' };
     // Repeated starts do not erase materialized or already streamed content.
     if (event.type.endsWith('.started') && index >= 0) return message;
-    const value = event.type.endsWith('.delta') ? text(part.text) + text(body.delta) : event.type.endsWith('.ended') ? text(body.text) : text(part.text);
-    if (index >= 0 && value === part.text) return message;
-    next = { ...part, text: value };
+    const ended = event.type.endsWith('.ended');
+    const value = event.type.endsWith('.delta') ? text(part.text) + text(body.delta) : ended ? text(body.text) : text(part.text);
+    if (index >= 0 && value === part.text && (!ended || part.streamEnded === true)) return message;
+    next = { ...part, text: value, ...(ended ? { streamEnded: true } : {}) };
   } else {
     const toolID = text(body.id);
     if (!toolID) return previous;

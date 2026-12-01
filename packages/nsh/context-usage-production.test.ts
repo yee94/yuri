@@ -429,9 +429,9 @@ it.skipIf(process.env.NSH_CONTEXT_PRODUCTION_ENGINE !== '1').each(['search', 'se
   ];
   if (entrance === 'session-switcher') {
     const openIndex = steps.indexOf('await app.keyboard.press("mod+p");');
-    steps[openIndex] = 'await app.keyboard.press("mod+b"); await app.waitFor("id:projects-open-search"); await app.press("id:projects-open-search");';
+    steps[openIndex] = 'await app.keyboard.press("mod+b"); await app.waitFor("id:session-switcher-search"); await app.press("id:session-switcher-search");';
     const index = steps.indexOf('await app.back(); await app.waitFor("id:composer");');
-    steps[index] = 'await app.back(); await app.waitFor("id:projects-open-search"); await app.keyboard.press("mod+b"); await app.waitFor("id:composer");';
+    steps[index] = 'await app.back(); await app.waitFor("id:session-switcher-search"); await app.keyboard.press("mod+b"); await app.waitFor("id:composer");';
   }
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'fixture.tsx', '--web-host', host], { cwd: fixture, encoding: 'utf8', input: steps.join('\n'), timeout: 90_000 });
   expect(result.error, result.stdout + result.stderr).toBeUndefined(); expect(result.status, result.stdout + result.stderr).toBe(0);

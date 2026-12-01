@@ -1,4 +1,4 @@
-import { cleanup, effect, Image, lifecycle, locale, openUrl, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, effect, Image, lifecycle, locale, openUrl, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -216,7 +216,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
       <If when={!unavailable() && !weixin}><SettingsConfirmButton testID="assistant-channel-save" label={t('assistants.channels.actions.save')}
         disabled={busy() || discovering() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim()} onPress={() => { void save(); }} /></If>
     } />
-    <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
+    <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="handled">
     <If when={!!state()}><Text class="text-muted-foreground">{t(statusKey())}</Text></If>
     <If when={!!error() || !!state()?.error}><Text class="text-destructive">{t(errorKey(error() || text(state()?.error), weixin))}</Text></If>
     <If when={(!state() || !!error()) && !loading()}><Button testID="assistant-channel-refresh" class={action} disabled={busy() || discovering()} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></If>

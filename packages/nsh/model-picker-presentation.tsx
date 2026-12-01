@@ -1,4 +1,4 @@
-import { platform, safeArea, signal, Text, View, windowSize } from 'nsh';
+import { platform, safeArea, signal, Text, View, windowSize, type GestureResponderEvent } from 'nsh';
 import { Button } from 'nsh/base';
 import { modelPickerVariantOptions, modelVariants, pickerSheetHeight, variantLabel, type PickerModel } from './chat-models-helpers';
 import { t } from './i18n';
@@ -35,8 +35,23 @@ export type ModelPickerSheet = ReturnType<typeof createModelPickerSheet>;
 /** Only the grabber claims resize gestures; list scrolling stays with Sheet/Scroll. */
 export function NativeModelPickerHandle(props: { sheet?: ModelPickerSheet }) {
   if (platform.os === 'ios') return null;
-  let origin = 0;
-  return <View testID="model-picker-resize" accessibilityLabel={t('contextPanel.actions.resizePanel')} class="items-center justify-center" style={{ height: 26 }} onStartShouldSetResponder={() => !!props.sheet} onResponderGrant={event => { origin = event.pageY; props.sheet?.start(event.timestamp); return true; }} onResponderMove={event => props.sheet?.move(event.pageY - origin, false, event.timestamp)} onResponderRelease={event => props.sheet?.move(event.pageY - origin, true, event.timestamp)} onResponderTerminate={() => props.sheet?.cancel()} onResponderTerminationRequest={() => false}><View class="bg-muted-foreground/40 rounded-full" style={{ width: 46, height: 5 }} /></View>;
+  let drag: { finger: number; origin: number } | undefined;
+  function cancel() { drag = undefined; props.sheet?.cancel(); }
+  function move(event: GestureResponderEvent, released: boolean) {
+    if (!drag || drag.finger !== event.identifier) return;
+    if (event.touches.length > 1) { cancel(); return; }
+    const distance = event.pageY - drag.origin;
+    if (released) drag = undefined;
+    props.sheet?.move(distance, released, event.timestamp);
+  }
+  return <View testID="model-picker-resize" accessibilityLabel={t('contextPanel.actions.resizePanel')} class="items-center justify-center" style={{ height: 26 }}
+    onStartShouldSetResponder={event => !!props.sheet && event.touches.length === 1}
+    onResponderGrant={event => { drag = { finger: event.identifier, origin: event.pageY }; props.sheet?.start(event.timestamp); return true; }}
+    onResponderMove={event => move(event, false)} onResponderRelease={event => move(event, true)}
+    onTouchEnd={event => { if (!event.touches.length) move(event, true); }}
+    onResponderTerminate={cancel} onTouchCancel={cancel} onResponderTerminationRequest={() => false}>
+    <View class="bg-muted-foreground/40 rounded-full" style={{ width: 46, height: 5 }} />
+  </View>;
 }
 
 export function NativeModelVariants(props: { entry: PickerModel; selected?: string; disabled: boolean; id: string; full?: boolean; onSelect: (variant: string) => void; onMore?: () => void }) {

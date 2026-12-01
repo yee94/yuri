@@ -1,4 +1,4 @@
-import { cleanup, computed, locale, signal, Scroll, Text, View } from 'nsh';
+import { cleanup, computed, locale, safeArea, signal, Scroll, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeSheetSearch } from './sheet-search';
 import { Icon } from './Icon';
@@ -88,7 +88,7 @@ function PickerContent(props: Props & { close: () => void; picker: ReturnType<ty
       <If when={!props.botSettings || read().pending()}><Button testID="features-model-retry" class="min-h-11 px-3 bg-secondary" disabled={read().busy()} onPress={() => { if (!alive || !props.current() || props.disabled || read().busy()) return; if (props.error) props.reload(); void props.retry(); }}><Text class="text-foreground">{t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry')}</Text></Button></If>
     </If>
     <If when={props.loading || read().busy()}><Text class="px-3 text-muted-foreground">{t('common.loading')}</Text></If><If when={props.partial}><Text class="px-3 text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
-    <Scroll class="flex-1" contentClass="px-2 pb-6 gap-2" contentStyle={nativeDensity().pages.modelPicker}>
+    <Scroll class="flex-1" contentClass="px-2 pb-6 gap-2" contentStyle={{ ...nativeDensity().pages.modelPicker, paddingBottom: nativeDensity().pages.modelPicker.paddingBottom + safeArea().bottom }}>
       <If when={target()}><NativeModelVariants entry={target()!} selected={sameModel(target()!, props.selected) ? props.selected.variant : target()!.variant} full disabled={blocked()} id="features-variant-option" onSelect={value => choose(target()!, value)} /></If>
       <If when={!target()}><Button testID="features-model-default" class="min-h-11 px-3" disabled={blocked()} onPress={() => { if (!blocked()) props.clear(); }}><Text class="text-muted-foreground">{t('settings.agents.modelSelector.notSelected')}</Text></Button>
         <Each of={(['favorites', 'recents'] as const)}>{section => <If when={lists()[section()].filter(entry => modelMatches(entry, search())).length > 0}><View class="bg-card rounded-xl"><Text class="px-3 py-2 text-xs text-muted-foreground">{t(section() === 'favorites' ? 'chat.modelControls.favorites' : 'chat.modelControls.recent')}</Text><Each of={lists()[section()].filter(entry => modelMatches(entry, search()))}>{entry => row(entry(), section())}</Each></View></If>}</Each>

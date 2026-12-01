@@ -1,8 +1,20 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { nativeCommandRows, shouldSubmitCommandOnSelection } from './composer-commands-model';
 import { rankCommandsForQuery } from '../ui/src/lib/composer-autocomplete/slash-rank';
 import { buildSlashCommandRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { androidChatComposerSurface, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
+import { androidFloatingSurface, androidPickerSurface } from './glass-surface';
+
+const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', platform: { os: 'android', version: '35.0' } } }));
+const colors: Record<string, string> = { background: '#141414', foreground: '#dedede', card: '#232323', border: '#434343' };
+
+vi.mock('nsh', () => ({
+  colorScheme: () => appearance.scheme,
+  nativeComponent: () => () => null,
+  platform: appearance.platform,
+  token: (name: string) => colors[name],
+  signal: <T,>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); },
+}));
 
 const scope = { host: 'host', draft: 'draft', directory: '/workspace' };
 const t = (key: string) => key;
@@ -53,10 +65,32 @@ test('each surface owns native Liquid Glass with transparent content contract', 
   }
 });
 
-test('Android chat chrome keeps composer geometry with no live backdrop capture', () => {
-  expect(androidChatComposerSurface).toEqual({
-    ...nativeComposerSurface,
+test('Android composer keeps the mobile Web solid background and geometry in both themes', () => {
+  expect(androidChatComposerSurface()).toMatchObject({
+    borderRadius: nativeComposerSurface.borderRadius,
+    backgroundColor: 'color-mix(in srgb, #141414, #dedede 8%)',
+    borderColor: 'transparent',
     glassEffect: 'none',
     backdropFilter: 'none',
   });
+  appearance.scheme = 'light';
+  expect(androidChatComposerSurface()).toMatchObject({ backgroundColor: '#141414', backdropFilter: 'none' });
+  appearance.scheme = 'dark';
+});
+
+test('floating controls use a solid theme fill with an optional inverse fill on Android', () => {
+  expect(androidFloatingSurface()).toMatchObject({ backgroundColor: '#232323', backdropFilter: 'none', glassEffect: 'none' });
+  expect(androidFloatingSurface('#dedede')).toMatchObject({ backgroundColor: '#dedede', backdropFilter: 'none' });
+  expect(androidFloatingSurface()).not.toHaveProperty('backgroundImage');
+  appearance.platform.os = 'ios';
+  expect(androidFloatingSurface()).toEqual({});
+  appearance.platform.os = 'android';
+});
+
+test('Android picker frost uses a tinted blur on API 31+ and a solid fill on older devices', () => {
+  expect(androidPickerSurface()).toMatchObject({ backgroundColor: 'color-mix(in srgb, #232323 55%, transparent)', backdropFilter: 'blur(20px)', glassEffect: 'none' });
+  expect(androidPickerSurface('#141414').backgroundColor).toBe('color-mix(in srgb, #141414 55%, transparent)');
+  appearance.platform.version = '30.0';
+  expect(androidPickerSurface()).toEqual(androidFloatingSurface());
+  appearance.platform.version = '35.0';
 });

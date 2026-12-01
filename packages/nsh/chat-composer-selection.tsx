@@ -1,7 +1,8 @@
-import { cleanup, computed, effect, host, safeArea, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, host, platform, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
+import { androidPickerSurface } from './glass-surface';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { getAgentDisplayName, getCycledPrimaryAgentName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { LONG_PRESS_MOVE_PX, LONG_PRESS_MS } from '../ui/src/lib/touch-gestures/tap';
@@ -227,9 +228,9 @@ export function NativeComposerSelection(props: {
     agentDisabled={pending() || !!optimisticModel() || !ready() || !current()} onCycle={() => { void cycleAgent(); }} onOpen={open}
     model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
     modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
-    <Sheet detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: sheet.height() }} backdropClass="bg-background/50">
+    <Sheet detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: sheet.height(), ...(platform.os === 'android' ? androidPickerSurface(token('background')) : {}) }} backdropClass="bg-background/50">
       <If when={props.open !== null && props.active}>
-        <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}><ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} /></View>
+        <ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>
     </Sheet>
   </NativeComposerSelectionControls>;

@@ -1,4 +1,4 @@
-import { cleanup, effect, host, lifecycle, List, locale, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, effect, host, lifecycle, List, locale, safeArea, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { createScheduledHistory, scheduledRunTarget, type TaskIdentity } from './schedules-state';
 import { runtimeEventFrom, type ChatTarget } from './model';
@@ -34,7 +34,7 @@ export function FeaturesTaskHistory(props: { identity: TaskIdentity; active: boo
   });
   cleanup(stop);
   return <View class="flex-1 gap-2"><View class="min-h-11 px-3 flex-row items-center"><Text role="header" class="flex-1 text-foreground">{t('sessions.scheduledTasks.workspace.views.history')}</Text><Button testID="features-history-close" class="min-h-11 px-3" onPress={props.close}><Text class="text-foreground">{t('gitView.common.done')}</Text></Button></View>
-    <List testID="features-history" class="flex-1" contentClass="px-3 pb-6 gap-3" contentStyle={nativeDensity().pages.taskHistory} each={history.runs()} keyExtractor={run => run.id} refreshing={history.loading()} onRefresh={() => { void history.load(); }}
+    <List testID="features-history" class="flex-1" contentClass="px-3 pb-6 gap-3" contentStyle={nativeDensity().pages.taskHistory} contentInset={{ bottom: safeArea().bottom }} each={history.runs()} keyExtractor={run => run.id} refreshing={history.loading()} onRefresh={() => { void history.load(); }}
       header={() => <If when={!!history.error()}><Text testID="features-history-error" class="text-destructive">{history.error()}</Text><Button testID="features-history-retry" class="min-h-11 px-3 bg-secondary" disabled={history.loading()} onPress={() => { void history.retry(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button></If>}
       empty={() => <>
         <If when={!history.loaded() && history.loading()}><Text class="p-3 text-muted-foreground">{t('sessions.scheduledTasks.history.loading')}</Text></If>

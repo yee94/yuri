@@ -61,14 +61,14 @@ export function NativeGoalPanel(props: { owner: NativeGoalOwner; open: boolean; 
   const state = props.owner.state;
   const run = async (operation: () => Promise<string>) => { if (await operation() === 'acknowledged') props.onClose(); };
   return <Sheet open={props.open && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onClose(); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: Math.max(0, windowSize().height - safeArea().top - keyboardFrame().height - 12), marginBottom: keyboardFrame().height }} backdropClass="bg-background/50">
-    <If when={props.open && props.active}><View class="flex-1 px-5 pt-3 gap-4" style={{ paddingBottom: Math.max(20, safeArea().bottom) }}>
+    <If when={props.open && props.active}><View class="flex-1 px-5 pt-3 gap-4">
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-2xl font-semibold text-foreground">{t('chat.goal.dialog.titleManage')}</Text><Button testID="chat-goal-panel-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button></View>
       <If when={!!state().goal}>
         <Scroll testID="chat-goal-panel" class="flex-1" contentClass="gap-4 pb-2"><View selectable><Text class="text-foreground" style={{ fontSize: 17, lineHeight: 26 }}>{state().goal?.objective}</Text></View>
           <If when={!!state().goal?.reason}><View selectable><Text class="text-sm text-muted-foreground">{state().goal?.reason}</Text></View></If>
         </Scroll>
         <Text class="text-sm text-muted-foreground">{state().goal ? statusLabel(state().goal!.status) : ''} · {state().goal?.rounds}/{state().goal?.maxRounds}</Text>
-        <View class="flex-row justify-end gap-2">
+        <View class="flex-row justify-end gap-2" style={{ paddingBottom: keyboardFrame().height > 0 ? 20 : Math.max(20, safeArea().bottom) }}>
           <If when={state().goal?.status !== 'complete'}><Button testID="chat-goal-panel-toggle" class={action} style={{ minHeight: 48, paddingHorizontal: 16 }} disabled={state().busy} onPress={() => { void run(props.owner.controller.toggle); }}><Text class="text-foreground" style={{ fontSize: 17 }}>{t(state().goal?.status === 'active' ? 'chat.goal.action.pause' : 'chat.goal.action.resume')}</Text></Button></If>
           <Button testID="chat-goal-panel-clear" class="px-4 flex-row items-center justify-center rounded-xl bg-destructive/10 active:bg-destructive/20 disabled:opacity-40" style={{ minHeight: 48 }} disabled={state().busy} onPress={() => { void run(props.owner.controller.clear); }}><Text class="text-destructive" style={{ fontSize: 17 }}>{t('chat.goal.action.clear')}</Text></Button>
         </View>

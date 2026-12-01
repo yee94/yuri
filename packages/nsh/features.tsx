@@ -35,7 +35,7 @@ import { SettingsConfirmButton, SettingsField, SettingsGroup, SettingsRow, Setti
 
 const action =
   "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
-const field = "min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground";
+const field = "min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground android:placeholder:text-foreground/70";
 
 function Group(props: { title: string; children?: JSX.Element }) {
   return (

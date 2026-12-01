@@ -20,17 +20,19 @@ const checkHeader = (screenshot: string | undefined, target: string | undefined,
   'const identity = headerApp.layout("id:assistant-chat-identity");',
   'const content = headerApp.layout("id:workspace-header-content");',
   'expect(page.y).toBe(0);',
-  `expect(Math.abs(avatar.y - top - ${target === 'android' ? 64 : 8})).toBeLessThan(1);`,
+  'expect(Math.abs(avatar.y - top - 8)).toBeLessThan(1);',
   'expect(avatar.height).toBe(56);',
   'expect(Math.abs(avatar.x + avatar.width / 2 - (page.x + page.width / 2))).toBeLessThan(1);',
-  ...(target === 'ios' || target === 'android' ? [
+  ...(target === 'ios' ? [
     'expect(headerApp.count("id:assistant-conversation-header >> id:chat-header-back")).toBe(0);',
   ] : [
     'const back = headerApp.layout("id:chat-header-back");',
     'expect(Math.abs(back.x - page.x - left - 16)).toBeLessThan(1);',
+    'expect(Math.abs(back.y + back.height / 2 - avatar.y - avatar.height / 2)).toBeLessThan(1);',
     'expect(identity.x).toBeGreaterThan(back.x + back.width);',
   ]),
   'expect(identity.x + identity.width).toBeLessThan(page.x + page.width - right);',
+  'expect(Math.abs(content.y - Math.max(10, top) - 112)).toBeLessThan(1);',
   'expect(content.y).toBeGreaterThan(identity.y + identity.height);',
   ...(screenshot ? [screenshot] : []),
   'const inputHeight = headerApp.layout("id:composer").height;',
@@ -46,7 +48,7 @@ const checkHeader = (screenshot: string | undefined, target: string | undefined,
   'await headerApp.back();',
   'await headerApp.waitFor("id:assistant-header-avatar");',
   target === 'ios' ? 'await headerApp.drag("id:workspace-header-left-edge", { x: 315, y: 0 });'
-    : target === 'android' ? 'await headerApp.back();' : 'await headerApp.press("id:chat-header-back");',
+    : 'await headerApp.press("id:chat-header-back");',
   'await headerApp.waitFor("id:workspace-open-header");',
 ];
 
@@ -64,6 +66,39 @@ it('renders the Bot header and conversation using production components', async 
     const entry = JSON.stringify(`./${stage.entry}`);
     await writeFile(path.join(stage.cwd, script), [
         'import { expect, open, test } from "nsh/test";',
+        ...(ios ? ['session', 'bot'].map(kind => `test("Attachment flight ${kind}", async () => {
+          const app = await open(${entry});
+          await app.press("id:workspace-open-${kind}-media");
+          const caption = ${JSON.stringify(kind === 'session' ? '123456' : 'Attachment caption')};
+          await app.paste("id:composer", { text: caption });
+          await app.waitUntil(() => app.texts().some(text => /^Editor focused ${process.env.NSH_ASSISTANT_WORKSPACE_SOFT_KEYBOARD ? '[1-9]\\d{2}' : '\\d+'}$/.test(text)));
+          const keyboard = app.texts().find(text => text.startsWith("Editor focused "));
+          const editor = app.layout("id:composer");
+          const inset = app.layout("id:media-inset").height;
+          await app.press("id:send");
+          await app.waitFor("id:media-flight-started");
+          await app.waitFor("text:flight.pdf");
+          await app.wait(450);
+          expect(app.texts()).toContain(keyboard);
+          expect(app.value("id:composer")).toBe("");
+          expect(Math.abs(app.layout("id:composer").y - editor.y)).toBeLessThan(2);
+          expect(inset - app.layout("id:media-inset").height).toBeGreaterThan(60);
+          expect(app.count("text:flight.pdf")).toBe(1);
+          expect(app.texts().some(text => text.startsWith(caption))).toBe(true);
+          ${kind === 'session' ? 'expect(app.layout("id:attachment-image").height).toBe(96);' : ''}
+        });`) : []),
+        ...(ios ? [
+          'test("Attachment flight survives same-ID Host echo", async () => {',
+          `const app = await open(${entry});`,
+          'await app.press("id:workspace-open-session-media");',
+          'await app.press("id:media-replace-during-send");',
+          'await app.paste("id:composer", { text: "Attachment caption" });',
+          'await app.press("id:send");',
+          'await app.waitFor("id:media-echo-kept-flight");',
+          'await app.waitFor("text:Updated");',
+          'expect(app.count("text:Updated")).toBe(1);',
+          '});',
+        ] : []),
         'test("Bot header", async () => {',
         `const headerApp = await open(${entry}${target ? '' : ', { platform: "macos", width: 844, height: 390, safeArea: { top: 59, left: 53, right: 23, bottom: 21 } }'});`,
         ...checkHeader(target ? screenshot(`assistant-header-${target}${landscape ? '-landscape' : ''}`, 'headerApp') : undefined, target, landscape),
@@ -126,7 +161,7 @@ it('renders the Bot header and conversation using production components', async 
         'expect(status.y - bubble.y - bubble.height).toBeGreaterThanOrEqual(0);',
         'expect(status.y - bubble.y - bubble.height).toBeLessThan(30);',
         'await app.press("id:session-flight-first-packet");',
-        'await app.waitFor("text:正在工作");',
+        'await app.waitFor("text:正在撰写");',
         ...(ios ? [
           'await app.waitUntil(() => app.texts().some(text => text.startsWith("Reply offsets ")));',
           'const offsets = JSON.parse(app.texts().find(text => text.startsWith("Reply offsets ")).slice(14));',
@@ -142,10 +177,46 @@ it('renders the Bot header and conversation using production components', async 
         'const orb = app.layout("id:session-reply-orb");',
         'expect([orb.width, orb.height]).toEqual([12, 12]);',
         ...(ios ? [screenshot('session-reply-orb')] : []),
+        ...(target ? [
+          'const elapsed = () => app.texts().find(text => /^(?:[0-9]+m ?)?[0-9]+s$/.test(text));',
+          'await app.waitFor("id:session-reply-status-elapsed");',
+          'expect(app.texts()).toContain("正在撰写");',
+          'await app.press("id:session-flight-change-status");',
+          'await app.waitFor("text:正在读取文件");',
+          'await app.waitUntil(() => app.texts().some(text => text.startsWith("Status samples ")));',
+          'const { opacity, labels } = JSON.parse(app.texts().find(text => text.startsWith("Status samples ")).slice(15));',
+          'expect(labels).toEqual(["正在撰写", "正在读取文件"]);',
+          'expect(Math.min(...opacity)).toBeLessThan(12);',
+          'expect(new Set(opacity.filter(value => value > 12 && value < 88)).size).toBeGreaterThan(8);',
+          'expect(opacity.at(-1)).toBe(100);',
+          'const readingOrb = app.layout("id:session-reply-orb");',
+          'expect([readingOrb.x, readingOrb.width, readingOrb.height]).toEqual([orb.x, orb.width, orb.height]);',
+          'const previousElapsed = elapsed(); expect(!!previousElapsed).toBe(true);',
+          'await app.waitUntil(() => elapsed() !== previousElapsed);',
+          'expect(app.texts()).toContain("正在读取文件");',
+          'expect(app.count("id:session-reply-status")).toBe(1);',
+          screenshot(ios ? 'session-live-status-read' : 'session-live-status-read-android'),
+        ] : []),
         'await app.press("id:session-flight-final");',
         'await app.waitFor("id:session-reply-status", { state: "gone" });',
         'expect(app.count("text:已收到消息")).toBe(1);',
         '});',
+        ...(ios ? [
+          'test("Session reply overlaps send flight", async () => {',
+          `const app = await open(${entry});`,
+          'await app.press("id:workspace-open-session-flight");',
+          'await app.press("id:session-flight-reply-during-send");',
+          'await app.press("id:session-flight-send");',
+          'await app.waitFor("id:session-flight-started");',
+          'await app.waitUntil(() => app.texts().some(text => text.startsWith("Reply offsets ")));',
+          'const offsets = JSON.parse(app.texts().find(text => text.startsWith("Reply offsets ")).slice(14));',
+          'expect(new Set(offsets.filter(value => value > 5)).size).toBeGreaterThan(5);',
+          'expect(offsets.at(-1)).toBe(0);',
+          'await app.waitFor("id:session-send-flight", { state: "gone" });',
+          'expect(app.count("id:body-part-flight-user:text:0")).toBe(1);',
+          'expect(app.count("id:session-reply-status")).toBe(1);',
+          '});',
+        ] : []),
         'test("Bot conversation", async () => {',
         `const app = await open(${entry});`,
         'await app.waitFor("text:Magpie 助理");',

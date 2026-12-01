@@ -137,6 +137,7 @@ export function createHost(player) {
       }
       if (path === '/api/config/settings') { route.expect('GET'); return ok({ projects: [{ id: 'actual-project', name: 'Actual context project', path: directory }], showAssistantTps: true, sessionGoalEnabled: true }); }
       if (path === '/api/config/themes') { route.expect('GET'); return ok([]); }
+      if (path === '/api/hosts') { route.expect('GET'); return ok({ supported: false, hubId: 'context-production', hosts: [], projects: [] }); }
       if (path === '/api/yuri/session-index') { route.expect('GET'); return ok({ available: true, directories: [{ directory: decoy.location.directory, sessions: [decoy] }, { directory, sessions: [session] }] }); }
       if (path === '/api/yuri/assistants/snapshot') { route.expect('GET'); return ok({ assistants: [] }); }
       if (path === '/api/yuri/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [], failedProjectIds: [] }); }

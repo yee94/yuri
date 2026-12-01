@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, Scroll, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, colorScheme, effect, safeArea, Scroll, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeSwitch as Switch } from './native-switch';
 import { NativeSheet } from './native-sheet';
@@ -6,7 +6,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createPageOperations } from './page-operations';
 import { createChatMcpModel, type ChatMcpStatus } from './chat-mcp-model';
-import { nativeAppearance } from './appearance';
+import { nativeAppearance, nativeDensity } from './appearance';
 
 function statusLabel(value: ChatMcpStatus | undefined) {
   if (!value) return t('mcpDropdown.status.unknown');
@@ -39,7 +39,7 @@ export function NativeChatMcp(props: { directory: string; active: boolean; open:
     interactive.set(false);
     const create = createAfterClose(); createAfterClose.set(false);
     if (create && props.active && operations.displayCurrent()) props.onCreate();
-  }} popupClass="bg-background pb-4 gap-2">
+  }} popupClass="bg-background gap-2">
     <View class="flex-row items-center gap-2 px-4">
       <Text class="flex-1 text-base font-semibold text-foreground">{t('mcpDropdown.title')}</Text>
       <Button testID="chat-mcp-create" class="size-11 items-center justify-center" disabled={!operations.current()} accessibilityLabel={t('settings.mcp.sidebar.actions.addServerTitle')} onPress={() => { if (operations.current()) { createAfterClose.set(true); props.onOpenChange(false); } }}><Icon name="add" size={20} /></Button>
@@ -49,7 +49,7 @@ export function NativeChatMcp(props: { directory: string; active: boolean; open:
     <If when={state().loading}><Text class="text-sm text-muted-foreground px-4">{t('common.loading')}</Text></If>
     <Each of={state().errors}>{error => <Text role="alert" class="text-sm text-destructive px-4">{error()}</Text>}</Each>
     <If when={state().unconfirmed.length > 0}><Text testID="chat-mcp-unconfirmed" role="alert" class="text-sm text-muted-foreground px-4">{t('mcpDropdown.status.unconfirmed')}</Text></If>
-    <Scroll class="flex-1" contentClass="gap-1 py-3">
+    <Scroll class="flex-1" contentClass="gap-1 pt-3" contentStyle={{ paddingBottom: Math.max(safeArea().bottom, 12 + 16 * nativeDensity().scale) }}>
       <Each of={state().names}>{name => <View testID={`chat-mcp-row-${name()}`} class="flex-row items-center gap-2 px-4 py-3 rounded-lg">
         <View accessible accessibilityLabel={statusLabel(state().statuses[name()])} class="rounded-full" style={{ width: 10, height: 10, backgroundColor: tone(state().statuses[name()]) }} />
         <Text class="flex-1 min-w-0 text-foreground font-medium" style={{ fontSize: 17, lineHeight: 24, numberOfLines: 1 }}>{name()}</Text>

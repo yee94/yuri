@@ -23,7 +23,7 @@ function PickerFixture() {
       <If when={panel() === 'new-model' && !nativeModal()}><ChatModels draft={owner} initialTab="model" active={() => panel() === 'new-model'} sheet={sheet} onDone={() => panel.set('')} embedded /></If>
       <If when={panel() === 'agent'}><ChatModels target={{ kind: 'session', id: 'test-session', title: 'Picker fixture', directory: '/fixture/project' }} initialTab="agent" embedded onDone={() => panel.set('')} /></If>
     </Sheet>
-    <If when={nativeModal()}><NativeNewSessionModal value={panel() === 'new-model' ? 'model' : null} active={() => true} onClose={() => panel.set('')} height={sheet.height()}>{(_value, active, close, resize) => <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}><ChatModels draft={owner} initialTab="model" active={active} sheet={resize} onDone={close} embedded /></View>}</NativeNewSessionModal></If>
+    <If when={nativeModal()}><NativeNewSessionModal value={panel() === 'new-model' ? 'model' : null} active={() => true} onClose={() => panel.set('')} height={sheet.height()}>{(_value, active, close, resize) => <ChatModels draft={owner} initialTab="model" active={active} sheet={resize} onDone={close} embedded />}</NativeNewSessionModal></If>
   </View>;
 }
 mount(PickerFixture);

@@ -1,5 +1,5 @@
 /** Synthetic artwork/content carrier; mounts production NSH components without a Host. */
-import { AnimatedValue, batch, colorScheme, computed, effect, keyboardFrame, List, mount, platform, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef } from 'nsh';
+import { AnimatedValue, batch, colorScheme, computed, effect, keyboardFrame, List, mount, safeArea, Scroll, setColorScheme, signal, Text, View, type InputRef, type ViewRef } from 'nsh';
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { AssistantConversationHeader, AssistantWallpaper, AssistantIdentity, AssistantTranscriptRow, assistantTranscriptTopInset } from './assistants-workspace';
 import { AssistantComposerField } from './assistants-composer-field';
@@ -10,33 +10,103 @@ import { AssistantAvatar } from './assistants-avatar-live';
 import { NativeTranscriptBody } from './transcript-body';
 import { nativeBodyRows } from './transcript-body-model';
 import { messageFrom } from './model';
-import { language } from './i18n';
+import { language, t } from './i18n';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
 import { NativeSendFlight, NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
 import { AssistantTailHeight } from './assistants-tail-height';
-import { NativeSessionReplyStatus } from './transcript-tools-turn';
+import { createNativeReplyStatusPresentation, NativeSessionReplyStatus } from './transcript-tools-turn';
 import { nativeSessionReplyStatus } from './transcript-tools-turn-model';
 import { createNativeHistoryList } from './history-list';
 import { createSessionReplyMotion, SessionReplyMotionRow } from './session-reply-motion';
+import { NativeComposerSend } from './composer-send';
 
 language.set('zh-CN');
 const bot = { id: 'artwork-fixture', name: 'Magpie 助理', avatarSeed: 'yuri-avatar:v1:round:capsule:cyan:neutral:1:fixture' };
 const pinnedBot = { ...bot, id: 'pinned-artwork-fixture', name: '大小白' };
-const nav = createNavStack<'workspace' | 'header' | 'settings' | 'tail' | 'session-flight'>(['workspace']);
+const nav = createNavStack<'workspace' | 'header' | 'settings' | 'tail' | 'session-flight' | 'session-media' | 'bot-media'>(['workspace']);
+
+function MediaFlightFixture(props: { contact: boolean }) {
+  const target = { kind: props.contact ? 'assistant' as const : 'session' as const, id: props.contact ? bot.id : 'media-session', directory: '/workspace', title: 'Media flight' };
+  const draft = signal(''), sent = signal(false), started = signal(false), focused = signal(false), composerHeight = signal(0);
+  const flight = createNativeSendFlight(props.contact, composerHeight);
+  const file = props.contact
+    ? { type: 'file', filename: 'flight.pdf', attachmentID: 'flight', sha256: 'a'.repeat(64), size: 12, mime: 'application/pdf', generation: 1 }
+    : { type: 'file', filename: 'flight.pdf', uri: 'file:///workspace/flight.pdf', mime: 'application/pdf' };
+  const photo = { type: 'file', filename: 'flight.png', mime: 'image/png', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAA3UlEQVR4nO3QMQ0CAQBFsfOCDWzghRkvOGDBBjYwgQeW9y9pUgU9Lo/X6Xzf19M58jXRu/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7zo+t9vpXJ/30xEtWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl87Q8/tHfGiUSW6AgAAAAASUVORK5CYII=' };
+  const previous = messageFrom({ messageID: 'media-previous', role: 'user', text: 'Previous message', createdAt: 1700000000000 })!;
+  const outgoing = signal(previous);
+  const replaceDuringSend = signal(false), echoKeptFlight = signal(false);
+  const rows = computed(() => nativeBodyRows(sent() ? [previous, outgoing()] : [previous], [], props.contact ? bot.id : undefined).reverse());
+  const history = createNativeHistoryList(rows);
+  let editor: InputRef | null = null, strip: ViewRef | null = null;
+  const bind = (value: InputRef | null) => { editor = value; };
+  effect(() => {
+    if (!flight.moving()) return;
+    started.set(true);
+    if (!replaceDuringSend()) return;
+    const timer = setTimeout(() => {
+      const message = outgoing();
+      const body = [{ type: 'text', text: 'Updated' }];
+      outgoing.set({ ...message, text: 'Updated', content: body, contextContent: body, files: [] });
+      requestAnimationFrame(() => echoKeptFlight.set(flight.moving()));
+    }, 110);
+    return () => clearTimeout(timer);
+  });
+  async function send() {
+    if (!editor || sent()) return;
+    const body = draft();
+    const source = await (strip ?? editor).measure();
+    const message = messageFrom({ messageID: 'media-outgoing', role: 'user', createdAt: 1700000001000, parts: [{ type: 'text', text: body }, file, ...(!props.contact ? [photo] : [])] })!;
+    batch(() => { flight.begin(message.id, body, Promise.resolve(source), { reserveRow: true, media: true }); outgoing.set(message); draft.set(''); sent.set(true); });
+  }
+  const button = <NativeComposerSend disabled={sent()} inFlight={false} onPress={send} />;
+  return <NavPage headerVisible={false} class="flex-1 bg-background">
+    <Text style={{ position: 'absolute', top: 70, opacity: 0 }}>{`Editor ${focused() ? 'focused' : 'blurred'} ${Math.round(keyboardFrame().height)}`}</Text>
+    <Button testID="media-replace-during-send" onPress={() => replaceDuringSend.set(true)}><Text>Replace during send</Text></Button>
+    <List testID="media-transcript" inverted class="flex-1" each={history.keys()} keyExtractor={key => key}
+      header={() => <View testID="media-inset" style={{ height: flight.composerInset() + 16 }} />}>
+      {key => {
+        const observed = history.observe(key);
+        return <If when={observed()}>{row => <NativeSendFlightRow flight={flight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={measure =>
+          <View testID={`media-row-${row().head.id}`} style={{ flexShrink: 0, paddingHorizontal: 12, paddingVertical: 4 }} onLayout={event => measure(event.bounds.size.height)}>
+            <AssistantTranscriptRow enabled={props.contact} outgoing bot={bot} active={false}>
+              <NativeTranscriptBody row={row()} sendFlight={flight} target={target} contactBot={props.contact ? bot : undefined} current={() => true} renderCard={() => null} />
+            </AssistantTranscriptRow>
+          </View>} />}</If>;
+      }}
+    </List>
+    <View class="absolute inset-x-0 bottom-0 px-3" style={{ paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 8px)' : 'calc(env(safe-area-inset-bottom) + 8px)' }}
+      onLayout={event => composerHeight.set(event.bounds.size.height)}>
+      <If when={!sent()}><View ref={value => { strip = value; }} style={{ height: 72 }}><Text>Composer attachment</Text></View></If>
+      <If when={props.contact} else={<View class="flex-row items-center">
+        <Input testID="composer" class="flex-1 min-h-11" multiline value={draft()} ref={bind} onChange={event => draft.set(event.value)}
+          onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} />{button}
+      </View>}><AssistantComposerField value={draft()} placeholder="Message" editorRef={bind} onChange={value => draft.set(value)}
+        onFocusChange={value => focused.set(value)} attachment={() => null} onSubmit={send}>{button}</AssistantComposerField></If>
+    </View>
+    <If when={started()}><View testID="media-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
+    <If when={echoKeptFlight()}><View testID="media-echo-kept-flight" style={{ position: 'absolute', bottom: 0, left: 2, width: 1, height: 1 }} /></If>
+  </NavPage>;
+}
 
 function SessionFlightFixture() {
   const target = { kind: 'session' as const, id: 'flight-session', directory: '/workspace/project', title: 'Session flight' };
   const draft = signal('试一下普通会话消息。这是一条需要自动换行的长消息，用来比较飞行动画与落地后文字的布局。发送完成后，AI 会再回复一条多段消息。'), stage = signal(0), flew = signal(false), samples = signal(0);
   const flight = createNativeSendFlight(false);
-  const user = messageFrom({ id: 'flight-user', role: 'user', text: draft() })!;
+  const user = messageFrom({ id: 'flight-user', role: 'user', text: draft(), time: { created: Date.now() } })!;
   const prior = messageFrom({ id: 'prior-user', role: 'user', text: '上一条消息' })!;
   const longHistory = signal(false);
   const earlier = Array.from({ length: 60 }, (_, index) => messageFrom({ id: `earlier-${index}`, role: 'user', text: `更早的消息 ${index + 1}` })!);
-  const assistant = (finish?: string) => messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content: [{ type: 'text', text: finish ? '已收到消息' : '已收到消息。\n\n这是回复的第二段。\n\n这是回复的第三段。' }] })!;
+  const tool = signal('');
+  const assistant = (finish?: string) => messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content: [
+    { type: 'text', text: finish ? '已收到消息' : '已收到消息。\n\n这是回复的第二段。\n\n这是回复的第三段。' },
+    ...(!finish && tool() ? [{ type: 'tool', id: 'status-tool', tool: tool(), state: { status: 'running', input: {} } }] : []),
+  ] })!;
   const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]).reverse());
   const history = createNativeHistoryList(rows);
   const motion = createSessionReplyMotion(() => true, history.indexOf);
   const replySamples = signal('');
+  const replyDuringSend = signal(false);
   function firstPacket() {
     stage.set(2);
     const start = performance.now(), samples: number[] = [];
@@ -48,9 +118,28 @@ function SessionFlightFixture() {
     };
     requestAnimationFrame(() => { void sample(); });
   }
-  const status = computed(() => nativeSessionReplyStatus(rows()[0], { sending: false, pendingID: stage() ? user.id : undefined, live: stage() === 2 }));
+  const status = createNativeReplyStatusPresentation(() => nativeSessionReplyStatus(rows()[0], {
+    sending: false, pendingID: stage() ? user.id : undefined, live: stage() === 2, sessionID: target.id, translate: t,
+  }), () => true);
+  const statusSamples = signal('');
+  function sampleStatusChange() {
+    tool.set('bash');
+    const start = performance.now(), opacity: number[] = [], labels = new Set<string>();
+    const sample = async () => {
+      labels.add(status.paintedLabel());
+      opacity.push(Math.round((await status.opacity.getValue()) * 100));
+      if (performance.now() - start < 800) requestAnimationFrame(() => { void sample(); });
+      else statusSamples.set(`Status samples ${JSON.stringify({ opacity, labels: [...labels] })}`);
+    };
+    setTimeout(() => tool.set('read'), 80);
+    requestAnimationFrame(() => { void sample(); });
+  }
   let editor: InputRef | null = null;
-  effect(() => { if (flight.moving()) flew.set(true); });
+  effect(() => {
+    if (!flight.moving()) return;
+    flew.set(true);
+    if (replyDuringSend()) firstPacket();
+  });
   const heights = new Set<number>();
   effect(() => { const height = flight.rowHeight(user.id); if (height !== undefined && height > 1) { heights.add(height); samples.set(heights.size); } });
   return <NavPage headerVisible={false} class="flex-1 bg-background">
@@ -60,6 +149,9 @@ function SessionFlightFixture() {
       <Button testID="session-flight-final" onPress={() => stage.set(3)}><Text>Final reply</Text></Button>
       <Text>Send layout samples {samples()}</Text>
     </View>
+    <Button testID="session-flight-reply-during-send" onPress={() => replyDuringSend.set(true)}><Text>Reply during send</Text></Button>
+    <Button testID="session-flight-change-status" onPress={sampleStatusChange}><Text>Change status</Text></Button>
+    <If when={!!statusSamples()}><Text style={{ position: 'absolute', left: 0, top: 0, height: 1, opacity: 0 }}>{statusSamples()}</Text></If>
     <List inverted onLoadMoreAtStart={() => {}} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}>
       {key => {
         const observed = history.observe(key);
@@ -70,7 +162,7 @@ function SessionFlightFixture() {
                 <View style={{ backgroundColor: row().head.id === user.id ? '#ff00bb' : undefined }}>
                   <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} />
                 </View>
-                <If when={rows()[0]?.key === row().key ? status() : null}>{value => <NativeSessionReplyStatus status={value()} current={() => true} />}</If>
+                <If when={rows()[0]?.key === row().key && !!status.displayed()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
               </View>
             </SessionReplyMotionRow>} />
         }</Each>}</If>;
@@ -81,7 +173,7 @@ function SessionFlightFixture() {
       <Button testID="session-flight-send" onPress={() => {
         if (!editor) return;
         const source = editor.measure();
-        batch(() => { draft.set(''); flight.begin(user.id, user.text, source, 0, true); stage.set(1); });
+        batch(() => { draft.set(''); flight.begin(user.id, user.text, source, { reserveRow: true }); stage.set(1); });
       }}><Text>Send</Text></Button>
     </View>
     <If when={flew()}><View testID="session-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
@@ -157,6 +249,8 @@ function Fixture() {
       <Button testID="workspace-open-header" class="min-h-11 justify-center" onPress={() => nav.push('header')}><Text>Header preview</Text></Button>
       <Button testID="workspace-open-tail" class="min-h-11 justify-center" onPress={() => nav.push('tail')}><Text>Reply growth preview</Text></Button>
       <Button testID="workspace-open-session-flight" class="min-h-11 justify-center" onPress={() => nav.push('session-flight')}><Text>Session send preview</Text></Button>
+      <Button testID="workspace-open-session-media" onPress={() => nav.push('session-media')}><Text>Session media</Text></Button>
+      <Button testID="workspace-open-bot-media" onPress={() => nav.push('bot-media')}><Text>Bot media</Text></Button>
       <Text class="text-3xl font-bold text-foreground">Bots</Text>
       <AssistantSwipeRow binding={pinnedBot} generation={0} id={pinnedBot.id} name={pinnedBot.name} pinned disabled={false} revealed={null} onReveal={() => {}} onOpen={() => chat.set(true)} onEdit={() => edited.set(true)} onDelete={() => {}} onMenu={() => edited.set(true)}>
         <AssistantAvatar bot={pinnedBot} size={64} active={false} /><View style={{ width: 96, minWidth: 0, maxWidth: 96 }}><Text class="text-foreground text-center" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{pinnedBot.name}</Text></View>
@@ -174,7 +268,7 @@ function Fixture() {
       </AssistantTranscriptRow></View>} />}</If>;
       }}</List>
       <View class="flex-row px-6 pb-6 items-center gap-2"><Input testID="workspace-draft" ref={value => { editor = value; }} class="flex-1" value={draft()} onChange={event => draft.set(event.value)} />
-        <Button testID="workspace-send" onPress={() => { if (!editor) return; const source = editor.measure(); batch(() => { flight.begin('sent', draft(), source, 0, true); draft.set(''); sent.set(true); }); }}><Text>Send</Text></Button>
+        <Button testID="workspace-send" onPress={() => { if (!editor) return; const source = editor.measure(); batch(() => { flight.begin('sent', draft(), source, { reserveRow: true }); draft.set(''); sent.set(true); }); }}><Text>Send</Text></Button>
       </View>
       <If when={flew()}><View testID="workspace-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
       <NativeSendFlight flight={flight} seed={bot.avatarSeed} />
@@ -190,11 +284,11 @@ mount(() => <NavStack state={nav} class="flex-1">{route => {
   if (route === 'workspace') return <NavPage headerVisible={false} class="flex-1"><Fixture /></NavPage>;
   if (route === 'tail') return <TailFixture />;
   if (route === 'session-flight') return <SessionFlightFixture />;
+  if (route === 'session-media' || route === 'bot-media') return <MediaFlightFixture contact={route === 'bot-media'} />;
   if (route === 'settings') return <NavPage testID="workspace-header-settings" title="Settings" class="flex-1" />;
-  const android = platform.os === 'android';
   const draft = signal('');
   const sent = signal('');
-  return <NavPage testID="workspace-header-page" headerVisible={android} headerBackVisible={android} headerTransparent class="flex-1 bg-background">
+  return <NavPage testID="workspace-header-page" headerVisible={false} class="flex-1 bg-background">
     <AssistantWallpaper />
     <View testID="workspace-header-left-edge" class="absolute left-0" style={{ top: 240, width: 6, height: 40 }} />
     <View testID="workspace-header-content" style={{ marginTop: assistantTranscriptTopInset(safeArea().top) }}><Text>{`Insets ${safeArea().top}/${safeArea().left}/${safeArea().right}`}</Text></View>
