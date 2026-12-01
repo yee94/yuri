@@ -15,6 +15,7 @@ import { NativeSpeechAction, type NativeSpeech } from './speech';
 import { nativeAppearance } from './appearance';
 import { nativeAssistantTps } from './chat-preferences-core';
 import { inNativeSessionActionStorageLane } from './transcript-actions-storage';
+import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 
 export type NativeMessageActionOptions = {
   send: typeof request;
@@ -52,6 +53,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   });
   const options = () => binding().options;
   const message = () => props.message();
+  const canCopyReply = () => hasVisibleText(message().text);
   const pending = signal(false), error = signal(''), copied = signal(false);
   const footerColor = () => token('muted-foreground');
   let alive = true;
@@ -77,7 +79,11 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
     <View testID={`history-actions-${message().id}-${message().role}`} class={message().role === 'user' ? 'flex-row justify-end gap-2' : 'flex-row items-center gap-2'}>
       <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
       <If when={message().role !== 'user' && !!(message().text || message().error)}>
-         <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={footerColor()} /></Button>
+         <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled() || !canCopyReply()} onPress={() => {
+           const reply = message().text;
+           if (!hasVisibleText(reply)) return;
+           void perform(async captured => { await Clipboard.writeText(reply); if (captured.scope.current()) copied.set(true); });
+         }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={footerColor()} /></Button>
       </If>
       <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
       <If when={options().target.kind === 'session'}>
@@ -122,7 +128,7 @@ type HistoryChat = {
 };
 
 /** Page-owned recovery survives row removal/virtualization, never owns server history. */
-export function createNativeTranscriptHistory(input: { chat: HistoryChat; target: ChatTarget; current: () => boolean; key: string; storageKey: string; onOpenChat: (target: ChatTarget) => void; operation?: () => PageOperation | null }) {
+export function createNativeTranscriptHistory(input: { chat: HistoryChat; target: ChatTarget; current: () => boolean; key: string; storageKey: string; onOpenChat: (target: ChatTarget) => void; onForkStage?: (stage: 'preparing' | 'copying' | 'opening' | null) => void; operation?: () => PageOperation | null }) {
   const initialRequest = captureHostRequest();
   const { chat, target } = input;
   const revert = chat.revert ?? signal<NativeRevert | null>(null);
@@ -225,6 +231,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
         await chat.flushDraft();
       },
       onOpenChat: (target: ChatTarget) => { if (current()) input.onOpenChat(target); },
+      onForkStage: (stage: 'preparing' | 'copying' | 'opening' | null) => { if (stage === null || current()) input.onForkStage?.(stage); },
       onRevert: (value: NativeRevert | null) => { if (current()) revert.set(value); }, onChanged, onPending, onUncertain,
       onError: (failure: unknown) => { if (current()) error.set(failure instanceof Error ? failure.message : t('miniChat.actions.failed')); },
     };

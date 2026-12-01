@@ -39,7 +39,15 @@ test('settled turn Changes keeps its preview on failure, then opens historical d
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
     'await app.waitFor("text:Response interrupted");',
+    'const interruptedFooter = "id:history-actions-interrupted-step-assistant";',
+    'await app.waitFor(interruptedFooter);',
+    'expect(app.layout("text:Response interrupted").y).toBeLessThan(app.layout(interruptedFooter).y);',
+    'expect(app.shows("id:history-copy-interrupted-step")).toBe(true);',
+    'expect(app.enabled("id:history-copy-interrupted-step")).toBe(false);',
+    'expect(app.enabled("id:history-fork-interrupted-step")).toBe(true);',
+    'expect(app.shows("text:8.2s")).toBe(true);',
     'expect(app.shows("text:aborted")).toBe(false);',
+    'expect(app.enabled("id:history-copy-turn-final")).toBe(true);',
     'await app.waitFor("id:turn-change-file-src/alpha.ts");',
     'await app.wait(250);',
     'expect(app.shows("id:turn-changes-retry")).toBe(false);',
@@ -159,6 +167,10 @@ test('returning to previously visited tabs preserves local UI and loaded content
     'await app.press("label:Bots");',
     'expect(app.value("id:assistant-search")).toBe("Native Bot");',
     'expect(app.texts()).toContain(botTitle);',
+    'await app.press("id:assistants-open-menu");',
+    'await app.waitFor("id:assistants-option-create");',
+    'await app.press("id:assistants-option-create");',
+    'await app.waitFor("id:features-bot-name");',
   ], { countAssistantSnapshots: true });
   try {
     const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });

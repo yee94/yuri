@@ -9,13 +9,13 @@ let snapshot: NativeSessionHistorySnapshot, receipt: NativeSessionHistoryReceipt
 beforeEach(() => { snapshot = { messages: [user('z-first'), user('a-second'), user('m-third')], revert: null, ready: true, more: false, cursor: null, revision: 0 }; receipt = null; current = true; });
 function fixture(extra: { older?: () => Promise<void>; send?: (path: string, method?: string, body?: unknown) => Promise<unknown> } = {}) {
   const send = vi.fn(extra.send ?? (async (_path, method, body) => method === 'POST' ? { messageID: (body as { messageID: string }).messageID } : {}));
-  const onRevert = vi.fn(), onOpenChat = vi.fn(), onChanged = vi.fn();
+  const onRevert = vi.fn(), onOpenChat = vi.fn(), onChanged = vi.fn(), onForkStage = vi.fn();
   const actions = createTranscriptActions({ target: { kind: 'session', id: 's', directory: '/repo', title: 'Fixture' }, send,
-    scope: { key: 'session-fixture', current: () => current, busy: () => false, message: () => undefined }, onRevert, onOpenChat, onChanged,
+    scope: { key: 'session-fixture', current: () => current, busy: () => false, message: () => undefined }, onRevert, onOpenChat, onChanged, onForkStage,
     sessionHistory: { snapshot: () => snapshot, refresh: async () => {}, loadOlder: extra.older ?? (async () => {}), receipt: () => receipt, setReceipt: next => { receipt = next; } } });
   // idle authority is deliberately distinct from the mutation endpoint.
   send.mockImplementation(async (path, method = 'GET', body) => path === '/api/session/active' ? {} : extra.send ? extra.send(path, method, body) : method === 'POST' ? { messageID: (body as { messageID: string }).messageID } : {});
-  return { actions, send, onRevert, onOpenChat, onChanged };
+  return { actions, send, onRevert, onOpenChat, onChanged, onForkStage };
 }
 it('undo uses the real latest user and the prior turn before a marker, independent of ID ordering/visible tail', async () => {
   const f = fixture(); await f.actions.undoTurn(); expect(f.onRevert).toHaveBeenLastCalledWith({ messageID: 'm-third' });
@@ -59,6 +59,15 @@ it('whole-session fork has no selected-message request or last-message boundary'
   await f.actions.forkSession();
   expect(f.send.mock.calls.find(([, method]) => method === 'POST')).toEqual(['/api/session/s/fork?directory=%2Frepo', 'POST', {}]);
   expect(f.onOpenChat).toHaveBeenCalledWith({ kind: 'session', id: 'forked', directory: '/repo', title: 'Fixture' });
+});
+it('fork reports preparing, copying and opening in order and clears the stage when the write fails', async () => {
+  const ok = fixture({ send: async () => ({ data: { id: 'forked', directory: '/repo' } }) });
+  await ok.actions.forkSession();
+  expect(ok.onForkStage.mock.calls.map(([stage]) => stage)).toEqual(['preparing', 'copying', 'opening']);
+  receipt = null;
+  const failed = fixture({ send: async () => { throw new Error('lost ACK'); } });
+  await expect(failed.actions.forkSession()).rejects.toThrow('lost ACK');
+  expect(failed.onForkStage.mock.calls.map(([stage]) => stage)).toEqual(['preparing', 'copying', null]);
 });
 it('lost ACK preserves prior state and blocks repeated writes, including non-idempotent fork', async () => {
   const f = fixture({ send: async () => { throw new Error('lost ACK'); } });

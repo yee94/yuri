@@ -52,6 +52,8 @@ export type TranscriptActionOptions = {
   onPending?: (pending: boolean) => void;
   onUncertain?: () => void;
   onOpenChat?: (target: ChatTarget) => void;
+  /** Fork progress before the new session exists; `null` once the fork failed. The loading step belongs to the opened page. */
+  onForkStage?: (stage: 'preparing' | 'copying' | 'opening' | null) => void;
   onRevert?: (revert: NativeRevert | null) => void;
   /** Refresh authority, never optimistically remove history on a failed request. */
   onChanged?: () => void | Promise<void>;
@@ -131,10 +133,16 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
       return value;
     } catch (failure) { await reconcileFailure(); throw failure; }
   }
+  const forkStage = (stage: 'preparing' | 'copying' | 'opening' | null) => { if (stage === null || current()) options.onForkStage?.(stage); };
+  async function forking(work: () => Promise<void>) {
+    forkStage('preparing');
+    try { await work(); } catch (failure) { forkStage(null); throw failure; }
+  }
   async function sessionAction(action: 'undo' | 'redo' | 'fork') {
     const history = options.sessionHistory;
     if (!history) throw new Error('Session history adapter unavailable');
-    await mutation(async () => {
+    const run = (work: () => Promise<void>) => action === 'fork' ? forking(work) : work();
+    await run(() => mutation(async () => {
       if (history.receipt()) throw new Error('Session history result is pending or unknown; do not replay');
       await idle();
       await history.refresh(); assertCurrent();
@@ -161,11 +169,13 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
       try {
         if (action === 'fork') {
           // No boundary means the entire current session, including its real tail.
+          forkStage('copying');
           const value = record(await request(path('fork'), 'POST', {}));
           stable();
           const forked = record(value.data ?? value);
           if (!text(forked.id)) throw new Error('Invalid fork acknowledgement');
           acknowledged = true; await history.setReceipt(null); stable();
+          forkStage('opening');
           options.onOpenChat?.({ kind: 'session', id: text(forked.id), directory: text(forked.directory) || target.directory, title: text(forked.title) || target.title });
         } else {
           const value = step.kind === 'stage'
@@ -182,7 +192,7 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
         if (current()) options.onUncertain?.();
         throw failure;
       }
-    });
+    }));
   }
   return {
     current,
@@ -237,7 +247,7 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
       assertCurrent();
       const message = scope.message();
       if (!message?.id) throw new Error('Selected message is unavailable');
-      await mutation(async () => {
+      await forking(() => mutation(async () => {
         let rows: Array<{ id: string; type: string; finish?: string; status?: string }> = [];
         let cursor = '', found = false;
         const seen = new Set<string>();
@@ -257,12 +267,14 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
         if (!found || scope.message()?.id !== message.id) throw new Error('Fork target is unavailable');
         const before = resolveNativeForkBoundary(rows, message.id, scope.busy());
         assertCurrent();
+        forkStage('copying');
         const value = record(await request(path('fork'), 'POST', before ? { before } : {}));
         assertCurrent();
         const forked = record(value.data ?? value);
         if (!text(forked.id)) throw new Error('Invalid fork acknowledgement');
+        forkStage('opening');
         options.onOpenChat?.({ kind: 'session', id: text(forked.id), directory: text(forked.directory) || target.directory, title: text(forked.title) || target.title });
-      });
+      }));
     },
   };
 }

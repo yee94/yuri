@@ -12,8 +12,8 @@ export function createHost() {
       const { path, method } = input;
       const ok = body => ({ status: 200, body });
       if (path.startsWith('/api/session/ses_1/message?')) return ok({ data: [
-        { id: 'interrupted-step', type: 'assistant', parentID: 'interrupted-opener', error: { type: 'aborted', message: 'Step interrupted' } },
-        { id: 'interrupted-opener', type: 'user', text: 'Follow-up' },
+        { id: 'interrupted-step', type: 'assistant', parentID: 'interrupted-opener', time: { created: 31000, completed: 39200 }, error: { type: 'aborted', message: 'Step interrupted' } },
+        { id: 'interrupted-opener', type: 'user', text: 'Follow-up', time: { created: 31000 } },
         { id: 'turn-idle', type: 'idle', outcome: 'succeeded' },
         { id: 'turn-final', type: 'assistant', parentID: opener.id, finish: 'stop', snapshot: { start: 'before', end: 'after', files }, content: [{ type: 'text', text: 'Four files updated.' }] },
         opener,
