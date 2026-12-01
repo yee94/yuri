@@ -115,6 +115,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
   }
   modules['./resource-html-viewer'] = evaluate('resource-html-viewer.tsx');
   modules['./file-preview-unavailable'] = evaluate('file-preview-unavailable.tsx');
+  modules['./transcript-body-markdown'] = evaluate('transcript-body-markdown.ts');
   const owner = evaluate<typeof import('./resources') & { owner: (props: Record<string, unknown>) => Node }>('resources.tsx', '\nexport const owner = ResourcePreviewOwner;');
   modules['./resources'] = owner;
   const navigation = evaluate<typeof import('./resource-navigation')>('resource-navigation.tsx');

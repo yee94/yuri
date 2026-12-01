@@ -3,6 +3,7 @@ import { Button, Editor, Input } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
 import { NativeMessageText } from './message-text';
+import { nativeMarkdownTableStyles } from './transcript-body-markdown';
 import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction, NativeSpeechFollowButton, type NativeSpeech } from './speech';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { NativeAttachmentCard } from './attachment-card';
@@ -501,7 +502,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       accessibilityLabel={name()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4" contentStyle={sheetClose ? { paddingBottom: 16 + safeArea().bottom } : undefined}
     ref={speechFollow ? value => speechScroll.set(value) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause}
     onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
-    <NativeMessageText selectable links="report" current={active} styles={nativeCodeTextViewStyles()} markdown={markdownBody()}
+    <NativeMessageText selectable links="report" current={active} styles={{ ...nativeCodeTextViewStyles(), ...nativeMarkdownTableStyles() }} markdown={markdownBody()}
       speech={speech} speechMessageID={viewerOwner} speechFollow={speechFollow}
       renderImage={image => {
     const file = fs();
