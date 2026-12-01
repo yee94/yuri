@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, platform, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
+import { cleanup, Clipboard, computed, effect, keyboardFrame, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { NativeSheet } from './native-sheet';
 import { nativeChatTextStyle, nativeDensity, nativeToolPaletteTokens } from './appearance';
@@ -9,7 +9,6 @@ import { createBtwPresentation } from './chat-btw-presentation';
 import { Icon } from './Icon';
 import { NativeComposerSend } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
-import { glassEdge } from './glass-surface';
 import { NativeConversationMessageText, NativeMessageText } from './message-text';
 import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './assistants-send-flight';
@@ -67,7 +66,7 @@ export function NativeBtwSheet(props: BtwContext & { owner: BtwOwner; state: () 
     };
     return <NativeSheet testID="chat-btw-sheet" open={surface()?.id === id() && ticket.open} detents={[.98]}
       diagnostic={diagnostic()}
-      onOpenChange={event => { sync(); presentation.change(ticket, event); }} onClose={() => { sync(); presentation.closed(ticket); }} popupClass="bg-background pb-3">
+      onOpenChange={event => { sync(); presentation.change(ticket, event); }} onClose={() => { sync(); presentation.closed(ticket); }} popupClass="bg-background">
       <NativeBtwContent owner={ticket.owner} state={state} active={active()} model={props.model} speech={props.speech} onOpenLink={props.onOpenLink} target={props.target} />
     </NativeSheet>;
   }}</Each>;
@@ -99,9 +98,9 @@ function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => Re
           speech={props.speech} onOpenLink={props.onOpenLink} target={props.target} retry={turn().id === latest()?.id && !pending() ? press('retry') : undefined} />}</Each>
       </View>
     </Scroll>
-    <View class="px-3"><View class="px-3 pt-1 pb-1" style={{ ...(platform.os === 'android' ? androidChatComposerSurface : nativeComposerSurface), ...glassEdge(), ...nativeDensity().chat.composerSurface }}>
+    <View class="px-3" style={{ paddingBottom: keyboardFrame().height > 0 ? 12 : Math.max(12, safeArea().bottom) }}><View class="px-3 pt-1 pb-1" style={{ ...(platform.os === 'android' ? androidChatComposerSurface() : nativeComposerSurface), ...nativeDensity().chat.composerSurface }}>
       <NativeConversationQuoteChips quotes={state().quotes} onRemove={index => { if (props.active) props.owner.removeQuote(index); }} />
-      <Input testID="chat-btw-input" multiline autoFocus={props.active} readonly={!props.active} value={state().draft} placeholder={t('chat.btw.placeholder')} onChange={edit()} class="text-foreground min-h-[52px] max-h-36 py-[10px]" style={{ ...nativeChatTextStyle('composer'), ...nativeDensity().chat.input, backgroundColor: 'transparent', borderWidth: 0 }} />
+      <Input testID="chat-btw-input" multiline autoFocus={props.active} readonly={!props.active} value={state().draft} placeholder={t('chat.btw.placeholder')} onChange={edit()} class="text-foreground android:placeholder:text-foreground/70 min-h-[52px] max-h-36 py-[10px]" style={{ ...nativeChatTextStyle('composer'), ...nativeDensity().chat.input, backgroundColor: 'transparent', borderWidth: 0 }} />
       <View class="min-h-10 flex-row items-center gap-2" style={nativeDensity().chat.actions}>
         <View class="flex-1 min-w-0"><If when={props.model}>{model => <View class="flex-row items-center gap-1.5">
           <NativeModelLogo providerID={model().providerID} modelID={model().modelID} size={16} />

@@ -122,6 +122,7 @@ try {
   run(nsh, ['build', sourceStage.entry, '--release', '--out', bundle], { cwd: sourceStage.cwd });
   const assets = path.join(work, 'assets');
   await cp(bundle, path.join(assets, 'nsh'), { recursive: true });
+  await cp(path.join(packageRoot, 'RuntimeRecovery.json'), path.join(assets, 'RuntimeRecovery.json'));
   await writeShellOtaConfig(release, dist, 'android', assets);
   await stageTerminalOfflineResources(assets, workspaceRoot);
   run(process.execPath, [path.join(packageRoot, 'scripts/build-gui-plugin-preview.mjs'),

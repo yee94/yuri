@@ -55,10 +55,14 @@ public final class NativeHandlers {
     private Object runtime;
     private NotificationBridge notifications;
     private SpeechPlaybackBridge speech;
+    private VoiceRecognitionBridge voice;
+    private ResourceBridge resources;
+    private ResourceWebPreviewBridge webPreview;
     private GuiPluginPreviewBridge guiPreview;
     private boolean installed;
     private AttachmentBridge attachments;
     private boolean invalidated;
+    private boolean shuttingDown;
     private boolean foreground = true;
 
     public NativeHandlers(Activity activity, NshView view) {
@@ -94,6 +98,7 @@ public final class NativeHandlers {
         add(new NativeInputMetadataBridge(activity, leases, view));
         add(new NativeComposerSpellcheckBridge(activity, leases, view));
         add(new ComposerInlineChipBridge(activity, leases, view));
+        SendRowSnapshotBridge.install(view);
         attachments = new AttachmentBridge(activity, leases, view);
         add(attachments);
         add(reflective(new TerminalBridge(activity, leases, view)));
@@ -106,9 +111,9 @@ public final class NativeHandlers {
         }
         speech = new SpeechPlaybackBridge(activity, leases, view);
         add(reflective(speech));
-        VoiceRecognitionBridge voice = new VoiceRecognitionBridge(activity, leases, view);
+        voice = new VoiceRecognitionBridge(activity, leases, view);
         voice.setBeforeCapture(speech::invalidate);
-        add(reflective(voice));
+        voice.install();
         wireResources();
         for (Bridge bridge : bridges) bridge.install();
         if (runtime != null) setForeground(foreground);
@@ -121,16 +126,14 @@ public final class NativeHandlers {
      * merged.
      */
     private void wireResources() {
-        ResourceBridge resources = new ResourceBridge(activity, leases, view);
-        add(reflective(resources));
-        ResourceWebPreviewBridge web = new ResourceWebPreviewBridge(activity, leases, view);
-        web.setInitialFile((lease, path, expectedHost) -> {
+        resources = new ResourceBridge(activity, leases, view);
+        webPreview = new ResourceWebPreviewBridge(activity, leases, view);
+        webPreview.setInitialFile((lease, path, expectedHost) -> {
             Map<String, Object> original = resources.htmlInitial(lease, path, expectedHost);
             return new ResourceWebPreviewScope.ResourceWebPreviewResponse(200,
                 (String) original.get("mime"), (byte[]) original.get("data"), null);
         });
-        add(reflective(web));
-        ResourceHTMLComponents.installView(view, web);
+        ResourceHTMLComponents.installView(view, webPreview);
         ResourceHTMLComponents.installPresentationAnchor(view, resources);
         ResourceSVGImageComponent.install(view, resources.svgResolver());
         ResourceRasterImageComponent.install(view, resources.rasterResolver());
@@ -160,7 +163,9 @@ public final class NativeHandlers {
         } catch (Exception error) {
             Log.w(TAG, "GUI plugin preview bundle unavailable", error);
         }
-        add(reflective(guiPreview));
+        resources.install();
+        webPreview.install();
+        guiPreview.install();
     }
 
     /** Extracts `assets/<name>` into `files/<name>` once; the bundle is trusted APK content. */
@@ -205,7 +210,12 @@ public final class NativeHandlers {
 
     /** Shutdown: retire every bridge, then release the speech owner's audio resources. */
     public void shutdown() {
+        shuttingDown = true;
+        if (voice != null) voice.shutdown();
         invalidate();
+        if (resources != null) resources.shutdown();
+        if (webPreview != null) webPreview.shutdown();
+        if (guiPreview != null) guiPreview.shutdown();
         if (attachments != null) attachments.shutdown();
         if (speech != null) {
             try {
@@ -217,7 +227,11 @@ public final class NativeHandlers {
     }
 
     public void invalidate() {
+        if (voice != null) voice.retireStaleCapture();
         if (attachments != null) attachments.invalidate();
+        if (resources != null) resources.invalidate();
+        if (webPreview != null) webPreview.invalidate();
+        if (guiPreview != null) guiPreview.invalidate();
         if (invalidated) return;
         invalidated = true;
         for (Bridge bridge : bridges) {
@@ -231,6 +245,9 @@ public final class NativeHandlers {
 
     public void setForeground(boolean value) {
         foreground = value;
+        if (voice != null) voice.setForeground(value);
+        if (webPreview != null) webPreview.setForeground(value);
+        if (guiPreview != null) guiPreview.setForeground(value);
         for (Bridge bridge : bridges) {
             if (bridge instanceof Foreground) {
                 try {
@@ -266,7 +283,9 @@ public final class NativeHandlers {
     }
 
     private void attachInvalidation(Object target) {
-        Runnable cleanup = this::invalidate;
+        Runnable cleanup = () -> post(() -> {
+            if (!activity.isDestroyed() && !shuttingDown) invalidate();
+        });
         for (String name : new String[] { "setOnInvalidate", "setInvalidateListener" }) {
             if (call(target, name, new Class<?>[] { Runnable.class }, cleanup)) return;
         }

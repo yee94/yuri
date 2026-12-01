@@ -7,15 +7,22 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.FrameLayout;
-import android.widget.TextView;
+import android.view.ViewTreeObserver;
 
 import com.longbridge.nsh.NshView;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The Android shell: one NshView, the runtime, and every Host bridge
@@ -28,8 +35,15 @@ public final class MainActivity extends Activity {
     private NshView nsh;
     private RuntimeBridge runtime;
     private NativeHandlers handlers;
+    private AlertDialog runtimeFailure;
     private String pendingLink;
     private boolean visible;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private static final long SCROLL_SETTLE_MS = 120;
+    private long lastScroll;
+    private boolean scrolling;
+    private final ViewTreeObserver.OnScrollChangedListener scrollListener = this::onGlassScroll;
+    private final Runnable settleGlass = this::settleGlass;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -37,26 +51,34 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         nsh = new NshView(this);
+        retainPickerPresentation();
         applyTextDensity(getResources().getConfiguration());
-        nsh.setErrorListener(this::showFailure);
+        nsh.setErrorListener(message -> showFailure());
         setContentView(nsh);
+        nsh.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         DraftStorage.install(nsh, getNoBackupFilesDir());
         handlers = new NativeHandlers(this, nsh);
         try {
             runtime = new RuntimeBridge(this, new ConnectionStore(this));
             runtime.install(nsh);
             runtime.setForeground(true);
-            runtime.setOnInvalidate(() -> {
-                if (handlers != null) handlers.invalidate();
-            });
             handlers.install(runtime, runtime);
         } catch (Exception error) {
             Log.w(TAG, "runtime unavailable", error);
             handlers.install(null, null);
-            showFailure("无法启动原生运行时");
+            showFailure();
         }
-        if (!loadApplicationBundle()) showFailure("未找到原生应用资源");
+        if (!loadApplicationBundle()) showFailure();
         receive(getIntent());
+    }
+
+    private void retainPickerPresentation() {
+        try {
+            NshView.class.getMethod("setHostPresentation", java.util.function.BooleanSupplier.class)
+                    .invoke(nsh, (java.util.function.BooleanSupplier) ForegroundHold::held);
+        } catch (ReflectiveOperationException error) {
+            Log.w(TAG, "System picker lifecycle requires the Yuri Android SDK", error);
+        }
     }
 
     private boolean loadApplicationBundle() {
@@ -101,6 +123,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (runtimeFailure != null) return;
         visible = true;
         if (handlers != null) handlers.setForeground(true);
         if (runtime != null) {
@@ -113,11 +136,19 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         visible = false;
+        main.removeCallbacks(settleGlass);
+        publishGlassScroll(false);
         if (!ForegroundHold.held()) {
             if (handlers != null) handlers.setForeground(false);
             if (runtime != null) runtime.setForeground(false);
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        QrScanner.cancel(this);
+        super.onStop();
     }
 
     @Override
@@ -129,25 +160,73 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (runtimeFailure != null) runtimeFailure.dismiss();
+        if (nsh != null) nsh.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
         if (handlers != null) handlers.shutdown();
         if (runtime != null) runtime.stop();
         if (nsh != null) nsh.destroy();
         super.onDestroy();
     }
 
-    private void showFailure(String message) {
-        View existing = findViewById(android.R.id.content);
-        if (!(existing instanceof ViewGroup)) return;
-        ViewGroup root = (ViewGroup) existing;
-        TextView text = new TextView(this);
-        text.setText(message == null ? "" : message);
-        text.setTextColor(0xFFB3261E);
-        text.setBackgroundColor(0xFFFAFAFA);
-        int padding = NativeHandlers.dp(nsh, 24);
-        text.setPadding(padding, padding, padding, padding);
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        root.addView(text, params);
+    private void onGlassScroll() {
+        if (!visible) return;
+        lastScroll = SystemClock.uptimeMillis();
+        if (scrolling) return;
+        publishGlassScroll(true);
+        main.postDelayed(settleGlass, SCROLL_SETTLE_MS);
+    }
+
+    private void settleGlass() {
+        long remaining = lastScroll + SCROLL_SETTLE_MS - SystemClock.uptimeMillis();
+        if (remaining > 0) main.postDelayed(settleGlass, remaining);
+        else publishGlassScroll(false);
+    }
+
+    private void publishGlassScroll(boolean value) {
+        if (scrolling == value || nsh == null) return;
+        scrolling = value;
+        nsh.send("appearance.glassScroll", value);
+    }
+
+    private void showFailure() {
+        main.post(() -> {
+            if (runtimeFailure != null || isFinishing() || isDestroyed()) return;
+            visible = false;
+            main.removeCallbacks(settleGlass);
+            if (handlers != null) handlers.setForeground(false);
+            if (runtime != null) runtime.setForeground(false);
+            String[] copy = runtimeFailureLabels();
+            runtimeFailure = new AlertDialog.Builder(this)
+                .setTitle(copy[0])
+                .setCancelable(false)
+                .setPositiveButton(copy[1], (dialog, which) -> {
+                    // A handled launch URL must not be delivered again on Activity recreation.
+                    if (pendingLink == null && getIntent() != null) setIntent(new Intent(getIntent()).setData(null));
+                    recreate();
+                })
+                .show();
+        });
+    }
+
+    private String[] runtimeFailureLabels() {
+        Locale locale = getResources().getConfiguration().getLocales().get(0);
+        String language = locale.getLanguage();
+        if ("zh".equals(language)) {
+            language = "Hant".equals(locale.getScript()) || Set.of("TW", "HK", "MO").contains(locale.getCountry()) ? "zh-Hant" : "zh-Hans";
+        } else if ("pt".equals(language)) {
+            language = "pt-BR";
+        }
+        try (InputStream bytes = getAssets().open("RuntimeRecovery.json")) {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[1024];
+            for (int count; (count = bytes.read(chunk)) != -1; ) buffer.write(chunk, 0, count);
+            JSONObject copy = new JSONObject(new String(buffer.toByteArray(), StandardCharsets.UTF_8));
+            JSONArray labels = copy.optJSONArray(language);
+            if (labels == null) labels = copy.getJSONArray("en");
+            return new String[] { labels.getString(0), labels.getString(1) };
+        } catch (Exception missingCopy) {
+            return new String[] { "Yuri encountered an error", "Reload Yuri" };
+        }
     }
 
     /** yuri://connect — buffered until visible, then confirmed before redemption. */

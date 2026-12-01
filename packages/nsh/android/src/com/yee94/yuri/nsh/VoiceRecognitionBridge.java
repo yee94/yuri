@@ -115,12 +115,20 @@ public final class VoiceRecognitionBridge {
 
     /** onResume/onPause; leaving the foreground retires the exact lease. */
     public void setForeground(boolean active) {
+        if (destroyed) return;
         core.setForeground(active);
         if (!active) core.invalidate();
     }
 
-    public void invalidate() {
+    /** Runtime retirement can arrive after a new Host has already been admitted. */
+    void retireStaleCapture() {
+        core.invalidateStale();
+    }
+
+    public void shutdown() {
+        if (destroyed) return;
         destroyed = true;
+        core.setForeground(false);
         core.invalidate();
         BroadcastReceiver receiver = noisy;
         noisy = null;

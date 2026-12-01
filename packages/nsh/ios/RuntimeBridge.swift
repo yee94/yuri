@@ -330,6 +330,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if connection.relay != nil, method == "GET", decoded.range(of: #"^/api/session/[^/]+/message$"#, options: .regularExpression) != nil {
+            request.setValue("compact-tool-output-v1", forHTTPHeaderField: "X-Yuri-Message-Projection")
+        }
         guard connection.token.utf8.count <= 8192, connection.token.utf8.allSatisfy({ $0 > 32 && $0 < 127 }) else { throw NativeFailure.message("无效的设备访问凭据") }
         if !connection.token.isEmpty { request.setValue("Bearer \(connection.token)", forHTTPHeaderField: "Authorization") }
         if let body { request.httpBody = try JSONSerialization.data(withJSONObject: body); request.setValue("application/json", forHTTPHeaderField: "Content-Type") }

@@ -129,6 +129,7 @@ try {
   await rm(swiftStage, { recursive: true, force: true });
 }
 const photoUsage = JSON.parse(await readFile(path.join(packageRoot, 'ios/PhotoLibraryUsage.json'), 'utf8'));
+await cp(path.join(packageRoot, 'RuntimeRecovery.json'), path.join(staging, 'RuntimeRecovery.json'));
 const photoLocales = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];
 if (Object.keys(photoUsage).length !== photoLocales.length || photoLocales.some(locale => typeof photoUsage[locale] !== 'string' || !photoUsage[locale].trim())) throw new Error('Missing localized photo library usage description');
 for (const locale of photoLocales) {

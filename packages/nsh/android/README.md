@@ -25,7 +25,10 @@ bun run --cwd packages/nsh android:build
 产物：`packages/nsh/.nsh/out/YuriNative.apk`（debug keystore 自动生成于
 `~/.android/debug.keystore`）。构建证据：`.nsh/out/android-evidence.json`。
 脚本直接调用 SDK 工具，无 Gradle、无 Kotlin。
-二维码解码是唯一经明确授权引入的第三方库：`libs/zxing-core-3.5.3.jar`，构建脚本离线校验固定 SHA-256 后参与 javac/d8；不在构建时下载。Camera2 提供帧，`QrZxingDecoder` 只识别 QR，不将二维码内容写入日志。
+使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.7.2 SDK 包含原生导航优化。系统返回手势拖动或两页 slide 合成期间，`Backdrop` 暂停采样导航硬件图层中的背景，恢复普通绘制后重新采样。
+半浮层的单色遮罩由 HWUI 直接应用淡入淡出的透明度，省去全屏离屏缓冲。带模糊、描边、阴影、前景或子内容的视图仍走原合成路径。
+同一 SDK 提供系统文件选择器的生命周期接线。`MainActivity` 将原生 `ForegroundHold` 同步传递给 `NshView`，选择器覆盖主 Activity 时保留原草稿和选择操作，退出选择器后沿用正常前后台管理。验证系统选择器时使用含此接线的 SDK 构建 APK。
+二维码解码使用已有的 `libs/zxing-core-3.5.3.jar`，构建脚本离线校验固定 SHA-256 后参与 javac/d8。Camera2 分别选择 `SurfaceHolder` 预览流和 YUV 解码流，预览固定相机缓冲区尺寸，按传感器和屏幕方向等比居中裁切。`QrZxingDecoder` 在设备端读取最新亮度帧，只识别 QR，不将二维码内容写入日志。
 
 APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 `lib/<abi>/libnsh.so`（来自 `jni/`，store 不压缩）、`assets/nsh`（TSX bundle）、
@@ -55,7 +58,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `schedule.dateContext` | IANA 时区偏移与 DST transition，`java.time` |
 | `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS |
 | `runtime.uploadStagedAttachment` / `previewStagedAttachment` / `discardStagedAttachment` | 普通会话只在提交时上传本机草稿附件，沿用 25 MiB 校验、SHA-256 和目标 Host 授权。图片预览读取本机缩略图，草稿移除后释放设备副本 |
-| `camera.scan` | 由 `QrScanner`（Agent 1）提供；本目录不重复注册 |
+| `camera.scan` | `QrScanner` 提供 Camera2 预览、取景框和左上角圆形返回。`backLabel` 从客户端字典传入。取消、权限和扫码结果仍交给原连接流程 |
 
 注册的 NSH 原生组件：
 
@@ -76,6 +79,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 `NativeTerminalPreview`（不另建）。听写前先停止朗读
 （`VoiceRecognitionBridge.setBeforeCapture(speech::invalidate)`），退出时
 `SpeechPlaybackBridge.release()`。
+Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。
 
 `onRequestPermissionsResult` 合并转发给 `VoiceRecognitionPermissions.dispatch`
 与 `NotificationBridge`；`onNewIntent` 的通知回执转交 `NotificationBridge.receiveTap`。
@@ -96,7 +100,9 @@ Passkey 的 RP 校验读取 manifest meta-data
 
 附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。系统文件选择器的结果与启动失败释放 presentation hold，取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
 
-会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。会话顶栏按钮、底部 Tab 和两档输入卡使用 `../glass-surface.ts` 的深浅色填充、描边与阴影，省去实时背景采样。Android 35 模拟器已验证浅／深色、两类弹层、滚动收起与返回按钮；真机帧耗时仍待验证。
+会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮与独立搜索框使用当前主题纯色。Android 12 起，展开的 Select、输入候选和选择器半浮层使用半透明主题底和普通背景模糊。旧版 Android 使用主题实底。
+
+资源读取与 Web／GUI 预览的线程池随 Activity 释放。Host 授权换代、进入后台及恢复只撤销原读取和呈现，新的有效租约可继续读取。系统文件保存选择器在返回结果前保留当前租约。
 
 | 能力 | 原因 |
 | --- | --- |

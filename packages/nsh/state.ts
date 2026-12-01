@@ -501,8 +501,8 @@ export function runtimeLifecycle() {
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };
 export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot; quotes?: readonly string[];
-  onContactDispatch?: (messageID: string, text: string, draftRevision: number) => void;
-  onPromptDispatch?: (input: { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number }) => void };
+  onContactDispatch?: (messageID: string, text: string, draftRevision: number, files: ReturnType<typeof contactSendParts>) => void;
+  onPromptDispatch?: (input: { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number; delivery: 'queue' | 'steer' }) => void };
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage);
 export const clearHistoryCache = (): Promise<void> => historyCache.clear();
@@ -766,12 +766,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   let streamDisconnected = false;
   let nativeStreamReady = false;
   let warmOpening = false;
+  let startRelayOpening: (() => void) | undefined;
   const seenEvents = new Set<string>();
   let latestStatusClock = -1;
   const inboxTerminals = new Map<string, 'delivered' | 'cancelled'>();
   let queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
   const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && runtimeReady() && !switching && lane.generation === generation && sameRuntimeScope(lane.scope, app.runtimeScope());
   const current = () => laneCurrent(operationLane);
+  const localRelaySession = () => target.kind === 'session' && !remote && app.connection()?.transport === 'relay';
   const subagentPromptAdmission = () => {
     if (!parentAuthority().parentID) return 'allowed';
     const preference = dependencies.deviceChatPreferences?.();
@@ -1183,7 +1185,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   function prepareMessages(next: Message[], streamAtStart: number) {
     for (const message of next) {
       const overlay = streaming.get(message.id);
-      if (!overlay || overlay.revision > streamAtStart) continue;
+      if (!overlay || overlay.revision > streamAtStart && overlay.message.role !== 'user') continue;
       const incoming = checkpointPart(message);
       const live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
       // A running history snapshot may not contain the already streamed summary or terminal event.
@@ -1317,6 +1319,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         }
       }) : Promise.resolve();
     const messageRead = readsMessages ? applyMessageRead(async () => {
+          const path = target.kind === 'assistant'
+            ? `${assistantPath(target.id, 'contact/messages')}?limit=30${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ''}`
+            : `${scoped('message')}&limit=20${older && cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=desc'}`;
+          const initialGeneration = historyGeneration();
+          // Make the Relay round trips concurrent. Publish only after the metadata fence, and
+          // refetch if its revert boundary changed while this first page was in flight.
+          const initialPage = !older && !messagesLoaded && localRelaySession()
+            ? request(path).then(value => ({ ok: true as const, value }), failure => ({ ok: false as const, failure })) : undefined;
           await historyRead;
           if (reuseHistory) await sessionStatusRead;
           if (!valid()) return;
@@ -1333,10 +1343,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
           if (!older && cacheKey && target.kind === 'session') invalidateHistoryValidation();
           const validationAtStart = historyValidationRevision;
           const historyAtStart = historyRevision;
-          const path = target.kind === 'assistant'
-            ? `${assistantPath(target.id, 'contact/messages')}?limit=30${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ''}`
-            : `${scoped('message')}&limit=20${older && cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=desc'}`;
-           let page = messagesFrom(await request(path), target.kind === 'assistant');
+          const prefetched = initialPage && initialGeneration === historyGeneration() ? await initialPage : undefined;
+          if (prefetched && !prefetched.ok) throw prefetched.failure;
+           let page = messagesFrom(prefetched ? prefetched.value : await request(path), target.kind === 'assistant');
            if (!valid()) return;
           if (historyAtStart !== historyRevision) { queued = true; pendingRefresh.add('messages'); return; }
           if (page.generation !== undefined && contactGeneration !== undefined && page.generation < contactGeneration) return;
@@ -1408,6 +1417,12 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
               if (historyPresentationListener) presentHistory(historyReadFailed ? 'failure' : 'successful-history', { rows, more: ownsCursor ? !page.complete : more(), hasGap: reset || page.complete || !older ? false : hasGap(),
                 repairPending: replacing ? false : historyRepairPending(), resolved: true, readError: '', historyError: older ? '' : historyError(), historyGeneration: historyGeneration() + (reset ? 1 : 0) });
               if (reset) { resetHistoryAuthority(); streaming.clear(); }
+              if (!older && !reset && !replacing && dependencies.beforeInboxDelivery && inbox().length) {
+                const queuedIDs = new Set(inbox().map(item => text(item.id)));
+                for (const message of page.messages) {
+                  if (message.role === 'user' && queuedIDs.has(message.id) && !authorityMessageIDs.has(message.id)) terminalInbox(message.id, 'delivered');
+                }
+              }
               if (rows !== previous) messages.set(rows);
               if (replacing) { historyNeedsReset = false; historyRepairPending.set(false); }
              if (reset) olderCursors.clear();
@@ -1504,14 +1519,13 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   }
   function terminalInbox(inboxID: string, reason: 'delivered' | 'cancelled') {
     if (inboxTerminals.get(inboxID) === 'delivered') return;
-    if (reason === 'delivered' && dependencies.beforeInboxDelivery && foreground()) {
-      const item = inbox().find(row => row.id === inboxID);
-      if (item) { try { dependencies.beforeInboxDelivery(item); } catch { /* Presentation does not own inbox reconciliation. */ } }
-    }
+    const item = reason === 'delivered' && foreground() ? inbox().find(row => row.id === inboxID) : undefined;
+    if (item) { try { dependencies.beforeInboxDelivery?.(item); } catch { /* Presentation does not own inbox reconciliation. */ } }
     inboxTerminals.set(inboxID, reason);
     if (inboxTerminals.size > 4096) inboxTerminals.delete(inboxTerminals.keys().next().value!);
     blockingRevision++;
     inbox.set(inbox().filter(item => item.id !== inboxID));
+    return item;
   }
   async function queuedAuthority(inboxID: string, lane: OperationLane) {
     const request = lane.request, current = () => laneCurrent(lane);
@@ -1584,7 +1598,8 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const request = lane.request, current = () => laneCurrent(lane);
     if (!await queuedAuthority(inboxID, lane) || subagentPromptReadOnly()) return false;
     await request(scoped(`inbox/${encodeURIComponent(inboxID)}`), 'PATCH', { delivery: 'steer' });
-    if (!current() || inboxTerminals.has(inboxID)) return false;
+    if (!current()) return false;
+    if (inboxTerminals.has(inboxID)) return inboxTerminals.get(inboxID) === 'delivered';
     blockingRevision++;
     inbox.set(inbox().map(item => item.id === inboxID ? { ...item, delivery: 'steer' } : item));
     schedule(['inbox', 'status']);
@@ -1873,16 +1888,16 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       } else if (target.kind === 'assistant') {
         await writeAhead();
         const parts = contactSendParts(sendFiles, { hostID: durable.scope.host, target });
-        if (newInput && !parts.length && foreground()) {
-          try { options.onContactDispatch?.(submission.id, sendText, draftAtStart); } catch { /* Presentation cannot prevent a durably prepared send. */ }
+        if (newInput && foreground()) {
+          try { options.onContactDispatch?.(submission.id, sendText, draftAtStart, parts); } catch { /* Presentation cannot prevent a durably prepared send. */ }
         }
         const result = record(await request(assistantPath(target.id, 'messages'), 'POST', { messageID: submission.id, parts: [{ type: 'text', text: sendText }, ...parts], language: 'zh-CN' }));
         if (result.admitted !== true || result.messageID !== submission.id) throw new Error('Invalid assistant admission');
       } else {
         await writeAhead();
         const files = sessionFiles(sendFiles);
-        if (newInput && submission.delivery === 'steer') {
-          try { options.onPromptDispatch?.({ id: submission.id, text: sendText, files, draftRevision: draftAtStart }); } catch { /* Presentation cannot prevent a durably prepared send. */ }
+        if (newInput || retryPending && !submission.uncertain) {
+          try { options.onPromptDispatch?.({ id: submission.id, text: sendText, files, draftRevision: draftAtStart, delivery: submission.delivery }); } catch { /* Presentation cannot prevent a durably prepared send. */ }
         }
         const result = inboxFrom([unwrap(await request(scoped('prompt'), 'POST', {
           id: submission.id, text: sendText, delivery: submission.delivery,
@@ -2011,9 +2026,11 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       if (target.kind === 'session' && event.key === 'global') invalidateHistoryMetadata();
       if (event.key === (target.kind === 'session' ? 'chat' : 'global')) {
         const opening = warmOpening && !nativeStreamReady && !streamDisconnected;
+        const startOpening = startRelayOpening;
         warmOpening = false;
         publishStream(); nativeStreamReady = true; streamDisconnected = false; streamState.set('live');
-        if (!opening) schedule();
+        startOpening?.();
+        if (!opening && !startOpening) schedule();
         else if (pendingRefresh.size) schedule([]);
       }
       if (target.kind === 'session' && goalObservers) { goalCore.invalidateRead(); schedule(['goal']); }
@@ -2046,12 +2063,31 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       adoptTitle(titleUpdate.title, titleUpdate.timestamp, true);
       return;
     }
+    if (target.kind === 'session' && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
     if (event.type === 'session.inbox.delivered' || event.type === 'session.inbox.cancelled') {
       const inboxID = text(event.body.inboxID);
-      if (inboxID) terminalInbox(inboxID, event.type.endsWith('.delivered') ? 'delivered' : 'cancelled');
+      if (inboxID && event.type.endsWith('.delivered') && localRelaySession()) {
+        let displayed = false;
+        batch(() => {
+          const item = terminalInbox(inboxID, 'delivered');
+          if (!messagesLoaded || hasGap() || historyRepairPending() || revert() || committedHiddenIDs.has(inboxID)) return;
+          if (authorityMessageIDs.has(inboxID) || streaming.has(inboxID)) { displayed = true; return; }
+          const payload = record(item?.payload);
+          const files = list(payload.files);
+          if (!item || (payload.files !== undefined && !Array.isArray(payload.files)) || (!text(payload.text) && !files.length)
+            || files.some(file => !text(file.uri) && !text(record(file.source).uri))) return;
+          const message = messageFrom({ id: inboxID, type: 'user', sessionID: target.id, text: payload.text, files,
+            metadata: payload.metadata, time: { created: event.created ?? item.timeCreated } });
+          if (!message) return;
+          invalidateHistoryValidation();
+          bufferStream(message);
+          publishStream();
+          displayed = true;
+        });
+        if (displayed) { schedule(['inbox']); return; }
+      } else if (inboxID) terminalInbox(inboxID, event.type.endsWith('.delivered') ? 'delivered' : 'cancelled');
       if (event.type.endsWith('.cancelled') && pendingSend()?.id === inboxID) pendingSend.set(null);
     }
-    if (target.kind === 'session' && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
     if (target.kind === 'session' && event.type.startsWith('session.compaction.')) {
       projectCompactionEvent(event);
       if (event.type !== 'session.compaction.delta') schedule(['messages']);
@@ -2236,7 +2272,17 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (!remote && target.kind === 'session' && mode !== null) streamOwnerID = ownerID;
     if (target.kind === 'session') streamDisconnected = !!remote || mode === null;
     streamState.set(!remote && target.kind === 'session' && mode === null ? 'inactive' : 'connecting');
-    untracked(() => { void loadSnapshot(false, allChatDomains, lane, warmOpening); if (goalObservers) void goalCore.refresh(); });
+    let relayOpeningTimer: ReturnType<typeof setTimeout> | undefined;
+    const loadOpening = () => {
+      clearTimeout(relayOpeningTimer);
+      if (startRelayOpening === loadOpening) startRelayOpening = undefined;
+      if (laneForeground(lane)) untracked(() => { void loadSnapshot(false, allChatDomains, lane, warmOpening); if (goalObservers) void goalCore.refresh(); });
+    };
+    if (connection.transport === 'relay' && !remote && target.kind === 'session' && mode !== null && !messagesLoaded) {
+      // A snapshot dispatched after the first ready needs no second fetch for an initial gap.
+      startRelayOpening = loadOpening;
+      relayOpeningTimer = setTimeout(loadOpening, 100);
+    } else loadOpening();
     const remoteLease = remote ? createRemoteChatStream(target, lane.releaseRequest, {
       current: () => laneForeground(lane), receive: receiveEvent, failed: failure => {
         fail(failure);
@@ -2262,6 +2308,8 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       void loadSnapshot(false, streaming ? liveChatDomains : allChatDomains, lane, !!cacheKey && target.kind === 'session');
     }, 4000);
     return () => {
+      clearTimeout(relayOpeningTimer);
+      if (startRelayOpening === loadOpening) startRelayOpening = undefined;
       remoteLease?.close();
       stopRemoteObservation?.();
       if (streamOwnerID === ownerID) streamOwnerID = undefined;

@@ -18,7 +18,8 @@ export function instrumentHome(original) {
   if (start < 0 || end < 0) throw new Error('Home boundary missing');
   let home = original.slice(start, end);
   const replace = (before, after) => { if (home.split(before).length !== 2) throw new Error('Expected exactly one Home seam: ' + before); home = home.replace(before, after); };
-  replace('<View class="flex-1" style={{ paddingTop: safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>', '<View testID="home-safe-area" ref={layoutRef("home-safe-area")} onLayout={event => layoutEvent("home-safe-area", event)} class="flex-1" style={{ paddingTop: safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}><LayoutProbe name="home-safe-area" />');
+  const container = '<View class="flex-1" style={{ paddingTop: platform.os === \'ios\' ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>';
+  replace(container, container.replace('<View ', '<View testID="home-safe-area" ref={layoutRef("home-safe-area")} onLayout={event => layoutEvent("home-safe-area", event)} ') + '<LayoutProbe name="home-safe-area" />');
   const projects = '<View class="flex-1 flex-col" style={{ display: shown(0) ? \'flex\' : \'none\' }} accessibilityElementsHidden={!shown(0)}>';
   replace(projects, projects.replace('<View ', '<View testID="home-projects-tab" ref={layoutRef("home-projects-tab")} onLayout={event => layoutEvent("home-projects-tab", event)} ') + '<LayoutProbe name="home-projects-tab" />');
   return "import { LayoutProbe, layoutRef, layoutEvent } from './tests/projects-insets-uikit/probe';\n" + original.slice(0, start) + home + original.slice(end);

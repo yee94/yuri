@@ -71,13 +71,14 @@ import NativeShell
     private(set) var iosPush: NativeIOSPush?
     private var passkeys: PasskeyBridge?
     private var shutdownTask: Task<Void, Never>?
+    private weak var failureView: UIView?
     private var authorizationCacheCleanup: AuthorizationCacheCleanupBridge?
     private var pendingLink: URL?
     private var visible = false
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        surface.onError = { [weak self] message in self?.showFailure(message) }
+        surface.onError = { [weak self] _ in self?.showFailure() }
         DraftStorage.install(on: surface)
         NativeSheetPresentation.install(on: surface)
         NativeDatePicker.install(on: surface)
@@ -301,6 +302,7 @@ import NativeShell
             NativeAssistantComposerGlass.install(on: surface)
             NativeSessionComposerGlass.install(on: surface)
             NativeComposerInlineChips.install(on: surface)
+            NativeSendRowSnapshot.install(on: surface)
             #if YURI_NSH_DEV
             // Hot-reload build only (scripts/dev-ios.mjs): JS and assets come from `nsh dev --server-only`.
             if let value = ProcessInfo.processInfo.environment["YURI_NSH_DEV_SERVER"], let server = URL(string: value) {
@@ -311,14 +313,34 @@ import NativeShell
             guard let bundle = Bundle.main.url(forResource: "bundle", withExtension: "nshc", subdirectory: "nsh") else { throw NativeFailure.message("未找到原生应用资源") }
             try surface.loadBundle(at: bundle)
         } catch {
-            showFailure(error.localizedDescription)
+            showFailure()
         }
     }
-    private func showFailure(_ value: String) {
-        let message = UILabel(); message.numberOfLines = 0; message.text = value
-        message.textColor = .label; message.backgroundColor = .systemBackground
-        message.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(message)
-        NSLayoutConstraint.activate([message.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24), message.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24), message.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+    private func showFailure() {
+        // Unwind the native-to-JS call before retiring its Host bridges or replacing the surface.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, failureView == nil, shutdownTask == nil else { return }
+            bridge?.setForeground(false)
+            shutdown()
+            surface.accessibilityElementsHidden = true
+            failureView = RuntimeFailureView.show(in: view.window ?? view) { [weak self] overlay in self?.reloadRuntime(overlay) }
+        }
+    }
+    private func reloadRuntime(_ overlay: UIView) {
+        guard let window = view.window, window.rootViewController === self else { return }
+        let link = pendingLink
+        let shutdown = shutdownTask
+        Task { @MainActor [weak self, weak window] in
+            await shutdown?.value
+            guard let window, let self, window.rootViewController === self else { return }
+            window.rootViewController = nil
+            DispatchQueue.main.async {
+                let replacement = YuriController()
+                window.rootViewController = replacement
+                if let link { replacement.receive(link) }
+                overlay.removeFromSuperview()
+            }
+        }
     }
     @discardableResult func receive(_ url: URL) -> Bool {
         if url.scheme == "yuri-nsh" { loadViewIfNeeded(); return iosPush?.receiveActivity(url) == true }
@@ -333,6 +355,7 @@ import NativeShell
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); visible = false }
     func suspendResourcePreview() { systemSpeech?.invalidate(); terminal?.setForeground(false); bridge?.setForeground(false); resourceWebPreview?.invalidate(); guiPluginPreview?.invalidate() }
     func resumeRuntime() {
+        guard shutdownTask == nil else { return }
         bridge?.setForeground(true); terminal?.setForeground(true)
         authorizationCacheCleanup?.requestSweep()
         Task { [weak bridge] in await bridge?.retryAuthorizationRetirements() }
@@ -360,7 +383,7 @@ import NativeShell
         }
     }
     private func confirmLinkIfReady() {
-        guard visible, presentedViewController == nil, let link = pendingLink else { return }
+        guard visible, shutdownTask == nil, presentedViewController == nil, let link = pendingLink else { return }
         pendingLink = nil
         let alert = UIAlertController(title: "导入配对链接？", message: "请确认链接来自你的 Yuri Host。导入后仍需在连接页点击连接，才会兑换授权。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in self?.confirmNextLink() })

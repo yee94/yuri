@@ -357,7 +357,7 @@ describe('application stable display and replaceable operation owners (no engine
     const nav = { routes: h.signal([route]), push: vi.fn() };
     const make = production('application.tsx', 'Chat', { ...h, createChat, createSessionOwnershipIndex, getWorkspacePaths,
       createNativeSendFlight: () => ({ begin: () => {}, cancel: () => {}, hidden: () => false, pending: () => false }), createContactCardBranches: () => ({}),
-      nativeSessionReplyStatus: () => null,
+      nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),
       createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, state: () => ({}) }), mountedChats: new WeakMap(), nav, retainedChatRoute: () => route,
       nativeAppearance: { current: () => null }, deviceChatPreferences: () => null, createNativeHistoryFooterController, createChatChromeState, createNativeChatChrome: chromeFactory,

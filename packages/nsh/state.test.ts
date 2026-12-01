@@ -33,8 +33,10 @@ const target = { kind: 'session' as const, id: 's', title: 'Session', directory:
 const fixtureScope = { hostID: 'one', lease: 'one-lease' };
 const bindGlobalFixture = (expectedHost = fixtureScope) => captureIssuedStream(harness.call, { key: 'global', expectedHost });
 let handle: (path: string, method: string, body: unknown) => unknown;
+let transport: 'relay' | undefined;
 beforeEach(() => {
   vi.resetModules(); vi.useFakeTimers(); harness.lifecycle = 'active'; harness.locale = 'en-US';
+  transport = undefined;
   resetIssuedStreams(harness.call);
   harness.listeners.clear(); harness.cleanups = []; harness.effects = []; harness.disposers = [];
   harness.storage.clear();
@@ -53,13 +55,63 @@ beforeEach(() => {
   };
   harness.call.mockReset().mockImplementation(async (name, input) => {
     if (name === 'runtime.stream') captureIssuedStream(harness.call, input);
-    if (name === 'connection.list') return { connections: [{ id: 'one', url: 'https://host.example', label: 'Host', lastUsedAt: 0 }], selected: 'one', runtimeScope: fixtureScope };
+    if (name === 'connection.list') return { connections: [{ id: 'one', url: 'https://host.example', label: 'Host', lastUsedAt: 0, ...(transport ? { transport } : {}) }], selected: 'one', runtimeScope: fixtureScope };
     if (name === 'runtime.request') return { status: 200, body: await handle(input.path, input.method, input.body) };
     return true;
   });
 });
 afterEach(() => { harness.disposers.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); vi.useRealTimers(); });
 const requests = () => harness.call.mock.calls.filter(([name]) => name === 'runtime.request').map(([, input]) => input);
+
+describe('Relay chat startup', () => {
+  it('loads metadata and history together after first ready with one history request', async () => {
+    transport = 'relay';
+    const state = await import('./state'); await state.loadConnections();
+    const meta = deferred<unknown>(), page = deferred<unknown>(), normal = handle;
+    handle = (path, method, body) => path.includes('/message?') ? page.promise : /^\/api\/session\/s\?/.test(path) ? meta.promise : normal(path, method, body);
+    const chat = state.createChat(target); await flush();
+    emit('server.connected', {}); await flush();
+    const pageReads = () => requests().filter(input => input.path.includes('/message?'));
+    expect(pageReads()).toHaveLength(1);
+    expect(requests().some(input => /^\/api\/session\/s\?/.test(input.path))).toBe(true);
+    expect(chat.messagesResolved()).toBe(false);
+    page.resolve({ data: [{ id: 'history', type: 'user', text: 'initial' }] }); await flush();
+    expect(chat.messagesResolved()).toBe(false);
+    meta.resolve({ id: 's' }); await flush(); await vi.advanceTimersByTimeAsync(250);
+    expect(chat.messages()[0]?.text).toBe('initial');
+    expect(pageReads()).toHaveLength(1);
+  });
+
+  it('falls back to HTTP when first ready is late and still reconciles the gap', async () => {
+    transport = 'relay';
+    const state = await import('./state'); await state.loadConnections();
+    const chat = state.createChat(target); await vi.advanceTimersByTimeAsync(150);
+    const pageReads = () => requests().filter(input => input.path.includes('/message?'));
+    expect(chat.messagesResolved()).toBe(true);
+    expect(pageReads()).toHaveLength(1);
+    emit('server.connected', {}); await vi.advanceTimersByTimeAsync(120);
+    expect(pageReads()).toHaveLength(2);
+  });
+
+  it('shows a known delivered user message before history returns and reconciles the same id', async () => {
+    transport = 'relay';
+    const state = await import('./state'); await state.loadConnections();
+    const normal = handle;
+    handle = (path, method, body) => path.includes('/inbox?') ? [{ id: 'delivered', sessionID: 's', type: 'user', payload: { text: 'From another client', files: [{ uri: 'file:///repo/image.png', name: 'image.png' }] } }] : normal(path, method, body);
+    const beforeInboxDelivery = vi.fn();
+    const chat = state.createChat(target, { beforeInboxDelivery });
+    emit('server.connected', {}); await flush();
+    const page = deferred<unknown>();
+    handle = (path, method, body) => path.includes('/message?') ? page.promise : normal(path, method, body);
+    const read = chat.load(false, ['messages']); await flush();
+    emit('session.inbox.delivered', { sessionID: 's', inboxID: 'delivered' });
+    expect(beforeInboxDelivery).toHaveBeenCalledTimes(1);
+    expect(chat.inbox()).toEqual([]);
+    expect(chat.messages().at(-1)).toMatchObject({ id: 'delivered', text: 'From another client', files: [{ uri: 'file:///repo/image.png', name: 'image.png' }] });
+    page.resolve({ data: [{ id: 'delivered', type: 'user', text: 'Authoritative text' }, { id: 'history', type: 'assistant' }] }); await read;
+    expect(chat.messages().filter(row => row.id === 'delivered').map(row => row.text)).toEqual(['Authoritative text']);
+  });
+});
 
 describe('production root error ownership', () => {
   it('renders only localized safe summaries and never grants retry to an unknown mutation outcome', async () => {
@@ -201,7 +253,7 @@ describe('production contact attachment pipeline', () => {
     };
     expect(await chat.send({ onContactDispatch })).toBe(true);
     const [{ body }] = requests().filter(input => input.method === 'POST');
-    expect(received).toEqual({ callback: [[body.messageID, 'hello', revision]], receipt: body });
+    expect(received).toEqual({ callback: [[body.messageID, 'hello', revision, []]], receipt: body });
     expect(chat.draft()).toBe('');
   });
   it.each([['image/png', 'photo.png'], ['application/pdf', 'report.pdf']])('adopts %s picker descriptor, persists/remounts, sends exact parts and reads contact preview', async (mime, filename) => {
@@ -221,10 +273,13 @@ describe('production contact attachment pipeline', () => {
     const normal = handle;
     handle = (path, method, body) => path.endsWith('/bot/messages') && method === 'POST' ? { admitted: true, messageID: (body as { messageID: string }).messageID } : normal(path, method, body);
     const { compileNativePrompt } = await import('./composer');
-    const sent = await chat.send({ prepare: input => compileNativePrompt(input, async () => { throw new Error('unexpected compiler GET'); }) });
+    const onContactDispatch = vi.fn();
+    const revision = chat.draftRevision();
+    const sent = await chat.send({ onContactDispatch, prepare: input => compileNativePrompt(input, async () => { throw new Error('unexpected compiler GET'); }) });
     expect(sent, chat.error()).toBe(true);
     const posts = requests().filter(input => input.method === 'POST');
     expect(posts).toHaveLength(1); expect(posts[0].body.parts).toEqual([{ type: 'text', text: 'inspect' }, picked]);
+    expect(onContactDispatch).toHaveBeenCalledExactlyOnceWith(posts[0].body.messageID, 'inspect', revision, [picked]);
     expect(JSON.stringify(posts[0].body)).not.toMatch(/file:\/\/|hostID|attachment_upload|"uri"/);
     expect(chat.attachments()).toEqual([]);
   });

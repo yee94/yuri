@@ -613,7 +613,7 @@ public final class VoiceRecognitionCore {
             synchronized (lock) {
                 owned = lease == value && !value.cancelled && value.recording;
             }
-            if (owned) invalidate();
+            if (owned) invalidate(value);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         }
@@ -637,7 +637,7 @@ public final class VoiceRecognitionCore {
                     expired = value.recordingDeadline != null && instant >= value.recordingDeadline && value.recording;
                 }
                 if (!current(value) || expired) {
-                    invalidate();
+                    invalidate(value);
                     return;
                 }
             }
@@ -851,12 +851,17 @@ public final class VoiceRecognitionCore {
             value = lease;
             if (value == null || !value.owner.equals(owner) || value.revision != revision) return;
         }
-        value.cancelled = true;
-        value.recording = false;
+        cancel(value);
+    }
+
+    private void cancel(Lease value) throws VoiceRecognitionFailure {
         RecognitionStream stream;
         Thread pump;
         CompletableFuture<String> processing;
         synchronized (lock) {
+            if (lease != value) return;
+            value.cancelled = true;
+            value.recording = false;
             stream = value.stream;
             value.stream = null;
             pump = value.pump;
@@ -882,8 +887,20 @@ public final class VoiceRecognitionCore {
             value = lease;
         }
         if (value == null) return;
+        invalidate(value);
+    }
+
+    void invalidateStale() {
+        Lease value;
+        synchronized (lock) {
+            value = lease;
+        }
+        if (value != null && !current(value)) invalidate(value);
+    }
+
+    private void invalidate(Lease value) {
         try {
-            cancel(value.owner, value.revision);
+            cancel(value);
         } catch (VoiceRecognitionFailure ignored) {
             // The cancelled lease stays so UI cleanup can retry it.
         }

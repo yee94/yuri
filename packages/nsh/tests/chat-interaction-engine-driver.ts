@@ -7,7 +7,7 @@ export function prepareInteractionEngineDriver(packageDirectory: string, entry: 
   const directory = mkdtempSync(path.join(packageDirectory, 'tests', '.interaction-engine-'));
   const testFile = path.join(directory, 'interaction-engine.test.tsx');
   const hostEntry = path.join(directory, 'host-entry.js'), hostFile = path.join(directory, 'host.js');
-  writeFileSync(hostEntry, `import { createHost as fixture } from ${JSON.stringify(path.resolve(packageDirectory, host))};\nexport const createHost = () => fixture(${JSON.stringify(options)});\n`);
+  writeFileSync(hostEntry, `import { createHost as fixture } from ${JSON.stringify(path.resolve(packageDirectory, host))};\nexport const createHost = player => fixture(${JSON.stringify(options)}, player);\n`);
   writeFileSync(testFile, [
     'import { expect, open, test } from "nsh/test";',
     `test(${JSON.stringify(entry)}, async () => {`,

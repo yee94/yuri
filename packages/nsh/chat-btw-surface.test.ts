@@ -51,7 +51,7 @@ function fixture(immediate = false) {
   const font = signal({ fontStatus: 'loading', unsupportedFonts: [] as string[] });
   const modules: Record<string, unknown> = {
     nsh: { signal, effect, computed: (read: () => unknown) => read, untracked, cleanup() {}, Scroll: 'Scroll', Text: 'Text', View: 'View',
-      platform: { os: 'ios' }, keymap: { bind: () => () => {} }, nativeComponent: () => 'Presentation', token: () => '', windowSize: () => ({ width: 390 }) },
+      platform: { os: 'ios' }, keymap: { bind: () => () => {} }, nativeComponent: () => 'Presentation', token: () => '', windowSize: () => ({ width: 390 }), keyboardFrame: () => ({ height: 0 }), safeArea: () => ({ bottom: 34 }) },
     'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView', Dialog: 'Dialog', Sheet: 'FallbackSheet' },
     './appearance': { nativeChatTextStyle: () => { font(); return {}; }, nativeToolPaletteTokens: () => undefined, nativeDensity: () => { font(); return { chat: {}, sheetSpacing: {} }; },
       nativeAppearance: { current: font, error: () => '', saving: () => false }, refreshNativeAppearance: async () => {}, retryNativeAppearanceFonts: async () => {} },
@@ -59,7 +59,7 @@ function fixture(immediate = false) {
     './i18n': { t: (key: string) => key }, './runtime': { bindRequest: () => { throw new Error('No Host access'); } },
     './chat-btw-model': btw, './chat-btw-presentation': presentation,
     './Icon': { Icon: 'Icon' }, './composer-send': { NativeComposerSend: 'NativeComposerSend' }, './composer-surface': {},
-    './glass-surface': { glassEdge: () => ({}) }, './message-text': { NativeMessageText: 'NativeMessageText', NativeConversationMessageText: 'NativeConversationMessageText' },
+    './glass-surface': { androidFloatingSurface: () => ({}) }, './message-text': { NativeMessageText: 'NativeMessageText', NativeConversationMessageText: 'NativeConversationMessageText' },
     './transcript-body-markdown': { nativeTranscriptMarkdownStyles: () => ({}) }, './assistants-send-flight': { nativeSessionUserBubbleStyle: () => ({}) },
     './speech': { NativeSpeechAction: 'NativeSpeechAction' }, './chat-identity': { NativeModelLogo: 'NativeModelLogo' }, './transcript-tools-turn': { NativeTurnMetrics: 'NativeTurnMetrics' },
     './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },

@@ -5,6 +5,7 @@ export function assertFixtureRequestScope(input, runtimeScope) {
 }
 export function createHost({ countAssistantSnapshots = false } = {}) {
   let sent = false;
+  let sentContact;
   let assistantSnapshots = 0;
   let attachmentPicks = 0;
   let selectedModel = { id: 'Native test model', providerID: 'fixture' };
@@ -91,7 +92,11 @@ export function createHost({ countAssistantSnapshots = false } = {}) {
             },
           ],
         };
-      else if (path === '/api/yuri/assistants/bot_1/contact/messages?limit=30') body = { messages: [], nextCursor: null, complete: true, generation: 1, revision: 1 };
+      else if (path === '/api/yuri/assistants/bot_1/contact/messages?limit=30') body = { messages: sentContact ? [sentContact] : [], nextCursor: null, complete: true, generation: 1, revision: sentContact ? 2 : 1 };
+      else if (path === '/api/yuri/assistants/bot_1/messages' && input.method === 'POST') {
+        sentContact = { ...input.body, role: 'user', createdAt: 1700000001000, sequence: 1 };
+        body = { admitted: true, messageID: sentContact.messageID };
+      }
       else if (path.startsWith('/api/config/catalog/providers')) body = { schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture provider', models: {
         'Native test model': { id: 'Native test model', name: 'Native test model', variants: { low: {}, high: {} } },
         'second-model': { id: 'second-model', name: 'Second native model', variants: { low: {}, high: {} } },

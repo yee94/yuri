@@ -80,6 +80,45 @@ if (platform === 'ios') {
   run('cargo', ['xtask', 'ios-embed', '--no-catalyst', '--no-dev'], source);
 } else {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', '    boolean loadAssetBundle(String dir, boolean packages)', '    public boolean loadAssetBundle(String dir, boolean packages)');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', `    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
+    private void activityState(Activity activity, int state) {
+        if (activity != activity(getContext()) || state == lifecycle) return;`, `    private java.util.function.BooleanSupplier hostPresentation;
+
+    /** Keep the current JS operation while a system document picker covers this activity. UI thread. */
+    public void setHostPresentation(java.util.function.BooleanSupplier presenting) {
+        hostPresentation = presenting;
+    }
+
+    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
+    private void activityState(Activity activity, int state) {
+        if (activity != activity(getContext()) || state == lifecycle) return;
+        if (state != 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
+  // StackBox promotes both screens to hardware layers during slides and predictive back.
+  // A backdrop in either screen would invalidate those layers and replay the moving pages on every frame.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Backdrop.java', `        for (View v = view; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+            chain.add(0, v);`, `        for (View v = view; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+            if (v instanceof StackBox.ScreenBox && v.getLayerType() == View.LAYER_TYPE_HARDWARE) {
+                if (node.hasDisplayList()) {
+                    node.discardDisplayList();
+                    view.invalidate();
+                }
+                releaseWebViews();
+                return true;
+            }
+            chain.add(0, v);`);
+  // A sheet scrim is a single fill. HWUI can apply its animated alpha directly
+  // instead of allocating and blending an additional screen-sized layer.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', '    /** Distance shadow casters are moved away to draw only their shadows. */', `    /** Whether this decoration draws at most a single fill. */
+    boolean onlyFill() {
+        return backdrop == null && gradients.length == 0 && !hasBorder()
+                && (outlineWidth <= 0 || Color.alpha(outlineColor) == 0)
+                && boxShadowColors.length == 0 && masks.length == 0;
+    }
+
+    /** Distance shadow casters are moved away to draw only their shadows. */`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', '        return !decor.hasOuterShadows();', `        if (getClass() == Box.class && !isFocusable() && getChildCount() == 0 && getForeground() == null
+                && getBackground() == decor && !shader && fromBitmap == null && decor.onlyFill()) return false;
+        return !decor.hasOuterShadows();`);
   run('cargo', ['xtask', 'android-embed', '--no-dev', ...abis.flatMap(abi => ['--abi', abi])], source);
 }
 

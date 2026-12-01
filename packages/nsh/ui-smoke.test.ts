@@ -191,12 +191,36 @@ test('Bot chat keeps a single-line composer alongside its attachment menu', () =
     'await app.press("id:composer-attach-files");',
     'await app.waitFor("label:Remove bot-note.txt");',
     'expect(app.value("id:composer")).toBe(draft);',
+    'await app.compose("id:composer", "ni");',
+    'expect(app.enabled("id:send")).toBe(false);',
+    'await app.compose("id:composer", "");',
+    'await app.press("id:send");',
+    'await app.waitFor("label:Remove bot-note.txt", { state: "gone" });',
+    'await app.waitFor("text:bot-note.txt");',
+    'await app.waitUntil(() => app.value("id:composer") === "");',
+    'await app.keyboard.press("x");',
+    'expect(app.value("id:composer")).toBe("x");',
   ]);
   try {
     const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally { fixture.dispose(); }
+}, 60_000);
+
+test('a chat draft accepts typing before session metadata and during compaction', () => {
+  runWithHost('tests/composer-session-authority-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:composer");',
+    'await app.type("id:composer", "a");',
+    'expect(app.value("id:composer")).toBe("a");',
+    'expect(app.enabled("id:send")).toBe(false);',
+    'await app.waitFor("text:Hello from the native engine");',
+    'await app.waitFor("text:Compacting");',
+    'await app.keyboard.press("b");',
+    'expect(app.value("id:composer")).toBe("ab");',
+  ]);
 }, 60_000);
 
 test('chat attachment popover adopts photos and files without losing the draft', () => {
@@ -235,6 +259,12 @@ test('chat attachment popover adopts photos and files without losing the draft',
     'expect(app.value("id:composer").trim()).toBe("[\u2003batch-photo.png] x y");',
     'await app.drag("id:composer-resize-handle", { y: restingHandle.y - app.layout("id:composer-resize-handle").y });',
     'expect(app.layout("id:composer-resize-handle").y).toBeGreaterThan(restingHandle.y - 50);',
+    'await app.press("id:send");',
+    'await app.waitFor("text:Message accepted by native transport");',
+    'await app.waitFor("id:user-attachment-grid");',
+    'await app.waitUntil(() => app.value("id:composer") === "");',
+    'await app.keyboard.press("z");',
+    'expect(app.value("id:composer")).toBe("z");',
   ];
   const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/host.js', steps);
   try {
@@ -266,9 +296,14 @@ test("native engine opens a real TSX chat and sends through the native boundary"
     'expect(app.shows("id:send-arrow")).toBe(true);',
     'expect(app.texts()).not.toContain("Yuri");',
     'await app.type("id:composer", "Hello native Yuri with fifty characters of input now");',
+    'await app.compose("id:composer", "ni");',
+    'expect(app.enabled("id:send")).toBe(false);',
+    'await app.compose("id:composer", "");',
     'await app.press("id:send");',
     'await app.waitFor("text:Message accepted by native transport");',
     'expect(app.value("id:composer")).toBe("");',
+    'await app.keyboard.press("x");',
+    'expect(app.value("id:composer")).toBe("x");',
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected request|Invalid active membership/);',
   ]);
 }, 60_000);
