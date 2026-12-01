@@ -5,7 +5,7 @@ import { nativeAppearance, nativeAgentPaletteTokens, nativeChatTextStyle, native
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
-import { NativeToolChevron, NativeToolOrb, NativeToolRow, type NativeToolRowProps } from './transcript-tools';
+import { NativeToolChevron, NativeToolOrb, NativeToolRow, nativeToolLabelStyle, type NativeToolRowProps } from './transcript-tools';
 import type { NativeToolFile } from './transcript-tools-model';
 import { NativeAutoReadBody, type NativeAutoRead } from './native-auto-read';
 import { contactParts, nativeBodyPlan, nativeMessageEntry, nativeMessageRole, type NativeBodyNode, type NativeBodyPart, type NativeBodyRow } from './transcript-body-model';
@@ -52,6 +52,8 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff'> & {
   streaming?: boolean;
   row: NativeBodyRow;
   live?: boolean;
+  hasTurnHeader?: boolean;
+  trailingReplyChrome?: boolean;
   collapsibleUserMessages?: boolean | null;
   activityChoice?: boolean;
   activityMaterialization?: ActivityMaterialization;
@@ -114,19 +116,19 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
     }) : joinedVisible;
   };
   const diffs = () => props.node.kind === 'process' ? props.node.diffs : undefined;
-  return <View class="gap-2">
+  return <View>
     <Button testID={`body-${props.node.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(skill() ? expanded() ? 'chat.skillGroup.collapseAria' : 'chat.skillGroup.expandAria' : expanded() ? 'chat.usedGroup.collapseAria' : 'chat.usedGroup.expandAria')}
       onPress={() => { if (props.body.current()) { chatPressFeedback(); expanded.set(!expanded()); } }}>
       <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={props.node.active} else={<Icon name={skill() ? 'book' : 'search'} size={13} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
       <NativeShimmerText testID={`body-${props.node.key}-${props.node.active ? 'active' : 'settled'}`} class="text-muted-foreground font-medium" active={props.node.active}
-        text={t(skill() ? 'chat.tools.display.skill' : props.node.active ? 'chat.usedGroup.running' : 'chat.usedGroup.used')} style={{ ...nativeChatTextStyle('meta'), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
+        text={t(skill() ? 'chat.tools.display.skill' : props.node.active ? 'chat.usedGroup.running' : 'chat.usedGroup.used')} style={{ ...nativeToolLabelStyle(), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
       <NativeFlipUpText class="flex-1 min-w-0" active={props.node.active} text={description()} current={props.body.current}
-        style={{ ...nativeChatTextStyle('meta'), color: palette()?.description ?? token('muted-foreground'), numberOfLines: 1 }} />
+        style={{ ...nativeToolLabelStyle(), color: palette()?.description ?? token('muted-foreground'), numberOfLines: 1 }} />
       <DiffTotals added={diffs()?.added ?? 0} removed={diffs()?.removed ?? 0} />
       <NativeToolChevron expanded={expanded()} />
     </Button>
-    <If when={expanded()}><View class="ml-2 pl-3 border-l gap-2" style={nativeToolRailStyle()}>
+    <If when={expanded()}><View class="ml-2 pl-3 pt-2 border-l gap-2" style={nativeToolRailStyle()}>
       <Each of={props.node.parts} key={part => part.key}>{part => <Tool part={part()} body={props.body} />}</Each>
     </View></If>
   </View>;
@@ -164,13 +166,13 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
   const body = () => <NativeMessageText testID={`body-part-${props.part.key}`} markdown={content()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)}
     current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />}
     class="text-muted-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={[{ id: 'copy' }]} />;
-  return <If when={!!content()}><View class="gap-1">
-    <Button testID={`body-reasoning-${props.part.key}`} class="min-h-0 h-5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
+  return <If when={!!content()}><View class="py-1">
+    <Button testID={`body-reasoning-${props.part.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(expanded() ? 'chat.reasoningTrace.collapseAria' : 'chat.reasoningTrace.expandAria')}
       onPress={() => { if (props.body.current()) { chatPressFeedback(); choice.set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); } }}>
       <Icon name={expanded() ? 'arrow-down-s' : 'brain-ai-3'} size={14} color={palette()?.icon ?? token('muted-foreground')} />
-      <NativeShimmerText class="text-muted-foreground font-medium" active={streaming()} text={t(streaming() || expanded() ? 'chat.reasoningTrace.thinking' : 'chat.reasoningTrace.thought')} style={{ ...nativeChatTextStyle('meta'), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
-      <If when={!streaming() && !expanded()}><Text class="text-muted-foreground flex-1" style={{ ...nativeChatTextStyle('meta'), color: palette()?.description, opacity: 0.8, minWidth: 0, numberOfLines: 1 }}>{preview()}</Text></If>
+      <NativeShimmerText class="text-muted-foreground font-medium" active={streaming()} text={t(streaming() || expanded() ? 'chat.reasoningTrace.thinking' : 'chat.reasoningTrace.thought')} style={{ ...nativeToolLabelStyle(), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
+      <If when={!streaming() && !expanded()}><Text class="text-muted-foreground flex-1" style={{ ...nativeToolLabelStyle(), color: palette()?.description, opacity: 0.8, minWidth: 0, numberOfLines: 1 }}>{preview()}</Text></If>
     </Button>
     <If when={expanded()}><View class="ml-2 pl-3 border-l pt-0.5 pb-1" style={nativeToolRailStyle()}>
       <If when={streaming()} else={<Scroll style={{ maxHeight: 320 }}>{body()}</Scroll>}>{body()}</If>
@@ -370,7 +372,8 @@ function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: b
     const isText = (node?: NativeBodyNode) => node?.kind === 'part' && node.part.source.type === 'text';
     return new Map(props.nodes.map((node, index) => [node.key, { before: isText(props.nodes[index - 1]), after: isText(props.nodes[index + 1]) }]));
   });
-  return <Each of={props.nodes} key={node => node.key}>{node => <View>
+  const block = (node: NativeBodyNode) => node.kind !== 'part' || node.part.source.type === 'tool' || props.inActivity && node.part.source.type === 'text';
+  return <Each of={props.nodes} key={node => node.key}>{node => <View class={block(node()) ? 'py-1' : ''}>
     <If when={props.replyNodes?.has(node().key) === true}>
       <Text testID={`assistant-reply-origin-${node().key}`} class="self-start px-1 text-muted-foreground"
         accessibilityLabel={`${t('chat.message.conversationQuotesLabel')}: ${props.replyNodes?.get(node().key) || t('chat.fileAttachment.fileFallback')}`}
@@ -475,16 +478,33 @@ function SessionBody(props: BodyProps) {
     plan().materializationMessageIDs;
     if (shouldFill) untracked(() => requestOutput(true));
   });
-  return <View testID={`turn-body-${props.row.key}`} class="gap-2">
-    <If when={isRestartNotice(nativeMessageEntry(props.row.head).info)}><View class="flex-row items-center gap-2"><Icon name="restart" size={14} /><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.response.continuingAfterRestart')}</Text></View></If>
+  const restart = () => isRestartNotice(nativeMessageEntry(props.row.head).info);
+  const activityHeader = () => plan().hasActivity && (!plan().locked || plan().compaction);
+  const activityNodes = () => plan().hasActivity && expanded() ? plan().activity : [];
+  const inlineVisible = () => !plan().foldInline || expanded();
+  const fillVisible = () => plan().hasActivity && expanded() && (fill()?.loading || fill()?.failed || fill()?.empty);
+  const isMarkdown = (node: NativeBodyNode | undefined) => node?.kind === 'part' && (
+    node.part.source.type === 'text' || node.part.source.type === 'reasoning' && nativeAppearance.current()?.collapsibleThinkingBlocks === false
+  );
+  const firstMarkdown = () => props.hasTurnHeader && !restart() && !activityHeader() && activityNodes().length === 0 && !fillVisible()
+    && inlineVisible() && isMarkdown(plan().inline[0]);
+  const replyChromeInset = () => {
+    if (!props.trailingReplyChrome) return 0;
+    const inline = inlineVisible() ? plan().inline.at(-1) : undefined;
+    if (inline) return isMarkdown(inline) ? 4 : 0;
+    return fillVisible() || activityNodes().length > 0 || activityHeader() ? 0 : 4;
+  };
+  return <View testID={`turn-body-${props.row.key}`} class={props.row.head.role === 'assistant' ? '' : 'gap-2'}
+    style={{ paddingTop: firstMarkdown() ? 6 : 0, paddingBottom: replyChromeInset() }}>
+    <If when={restart()}><View class={`flex-row items-center gap-2${props.row.head.role === 'assistant' ? ' mb-2' : ''}`}><Icon name="restart" size={14} /><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.response.continuingAfterRestart')}</Text></View></If>
     <If when={plan().hasActivity}>
-      <If when={!plan().locked || plan().compaction}>
-      <Button testID={`body-activity-${props.row.key}`} class="min-h-0 h-6 -mx-2 px-2 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
+      <If when={activityHeader()}><View class="py-1">
+      <Button testID={`body-activity-${props.row.key}`} class="min-h-6 py-0.5 -mx-2 px-2 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
         accessibilityLabel={t(expanded() ? 'chat.activity.collapseAria' : 'chat.activity.expandAria')}
         disabled={plan().locked} onPress={() => { if (!props.current() || plan().locked) return; if (!expanded()) requestOutput(); if (props.onToggleActivity) props.onToggleActivity(turnID(), !expanded()); else choice.set({ key: turnID(), expanded: !expanded() }); }}>
         <If when={plan().compaction}><Icon name="fold-vertical" size={14} color={nativeToolPaletteTokens()?.icon ?? token('muted-foreground')} /></If>
         <NativeShimmerText class="text-muted-foreground" active={plan().active} text={plan().compaction ? t(plan().active ? 'chat.activity.compacting' : 'chat.activity.compactionCompleted') : plan().durationMs !== undefined ? t('chat.activity.completed', { duration: formatActivityDuration(plan().durationMs!) }) : t('chat.activity.completedStatus')}
-          style={{ ...nativeChatTextStyle('meta'), color: plan().compaction ? (plan().active ? nativeAgentPaletteTokens()['--status-info'] : token('foreground')) : (nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground')), opacity: plan().compaction && !plan().active ? 0.85 : undefined, flexShrink: 1, minWidth: 0, numberOfLines: 1 }} current={props.current} />
+          style={{ ...nativeToolLabelStyle(), color: plan().compaction ? (plan().active ? nativeAgentPaletteTokens()['--status-info'] : token('foreground')) : (nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground')), opacity: plan().compaction && !plan().active ? 0.85 : undefined, flexShrink: 1, minWidth: 0, numberOfLines: 1 }} current={props.current} />
         <If when={!plan().locked && !plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} /></If>
         <If when={plan().compaction && !plan().active && plan().durationMs !== undefined}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{formatActivityDuration(plan().durationMs!)}</Text></If>
         <View class="flex-1" />
@@ -495,16 +515,16 @@ function SessionBody(props: BodyProps) {
         <DiffTotals added={plan().header.diffs.added} removed={plan().header.diffs.removed} />
         <If when={!plan().locked && plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} size={12} /></If>
       </Button>
-      </If>
-      <If when={expanded() && plan().activity.length > 0}><View class="gap-2"><Nodes nodes={plan().activity} body={props} inActivity replyNodes={replyNodes()} /></View></If>
-      <If when={expanded() && (fill()?.loading || fill()?.failed || fill()?.empty)}><View testID={`activity-fill-${props.row.key}`} role={fill()?.failed ? 'alert' : undefined} class="min-h-9 ml-5 flex-row items-center gap-2">
+      </View></If>
+      <If when={activityNodes().length > 0}><View><Nodes nodes={activityNodes()} body={props} inActivity replyNodes={replyNodes()} /></View></If>
+      <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} role={fill()?.failed ? 'alert' : undefined} class="min-h-9 ml-5 flex-row items-center gap-2">
         <If when={fill()?.loading} else={<If when={fill()?.failed} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}>
           <Text class="text-destructive flex-1" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoadFailed')}</Text>
           <Button testID={`activity-fill-retry-${props.row.key}`} class="min-h-9 px-2 rounded-lg active:bg-accent" onPress={() => requestOutput(false, true)}><Text class="text-foreground" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputRetry')}</Text></Button>
         </If>}><NativeToolOrb current={props.current} /><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoading')}</Text></If>
       </View></If>
     </If>
-    <If when={!plan().foldInline || expanded()}>
+    <If when={inlineVisible()}>
       <If when={userAttachments()} else={<Nodes nodes={plan().inline} body={props} filesHidden={filesHidden()} onClamp={setUserClamp} replyNodes={replyNodes()} />}>
         {group => <>
           <SessionUserAttachmentsBubble body={props} texts={group().texts} files={group().files} filesHidden={filesHidden()} onClamp={setUserClamp} />

@@ -6,6 +6,8 @@ export const nativeRemoteTranscriptMarkdownOptions = { links: false, html: false
 
 type TableVariant = 'reply' | 'framed';
 
+const scaled = (size: number | undefined, factor: number) => size === undefined ? undefined : size * factor;
+
 export function nativeMarkdownTableStyles(body = nativeChatTextStyle('markdown'), variant: TableVariant = 'framed'): TextViewStyles {
   const border = token('border');
   const foreground = token('foreground');
@@ -38,7 +40,11 @@ export function nativeMarkdownTableStyles(body = nativeChatTextStyle('markdown')
   };
 }
 
-/** Match Web's list/row indent; intrinsic marker width keeps 10. from being ellipsized. */
+/**
+ * Match Web's list/row indent; intrinsic marker width keeps 10. from being ellipsized.
+ * TextView's built-in item row uses logical `paddingStart` (1.4em) and the marker `paddingEnd` (6pt); a physical
+ * `paddingLeft`/`paddingRight` loses to them, which stacked 18/19pt on top of the 21pt default.
+ */
 export function nativeTranscriptMarkdownStyles(role: 'user' | 'assistant', compact = false, color?: string, tableVariant: TableVariant = role === 'assistant' ? 'reply' : 'framed'): TextViewStyles {
   const body = nativeChatTextStyle(role);
   const root = color === undefined ? body : { ...body, color };
@@ -46,10 +52,15 @@ export function nativeTranscriptMarkdownStyles(role: 'user' | 'assistant', compa
     root,
     ...nativeCodeTextViewStyles(),
     ...nativeMarkdownTableStyles(root, tableVariant),
-    orderedList: { paddingLeft: 19 },
-    unorderedList: { paddingLeft: 18 },
-    listItem: { paddingLeft: 1 },
-    listMarker: { width: 'max-content', paddingRight: 0, marginRight: 6, textAlign: 'right', flexShrink: 0, fontSize: body.fontSize === undefined ? undefined : body.fontSize * .72, lineHeight: body.lineHeight },
+    // Markers inherit the list's font size and the item content restores the body's, so bullets and numbers can
+    // match Chrome's `.72em` disc (≈3.3pt) and decimal (≈7.7pt wide); SF's `•` glyph is much smaller than the disc.
+    orderedList: { paddingLeft: 19, fontSize: scaled(body.fontSize, .8) },
+    unorderedList: { paddingLeft: 18, fontSize: scaled(body.fontSize, 1.3) },
+    listItem: { paddingStart: 1 },
+    listItemContent: { fontSize: body.fontSize, lineHeight: body.lineHeight },
+    listMarker: { width: 'max-content', paddingEnd: 0, marginRight: 6, textAlign: 'right', flexShrink: 0, lineHeight: body.lineHeight },
+    // A task box is an empty view after `listMarker`; restore TextView's 15pt box and its row gap.
+    taskMarker: { width: 15, marginRight: 0 },
     ...(compact ? { paragraph: { marginTop: 0, marginBottom: 0 } } : {}),
   };
 }

@@ -165,7 +165,10 @@ it('Chat shares the same code parts while retaining role-specific body font, lea
       expect(styles.root).toEqual(nativeChatTextStyle(role));
       expect(styles.root).toMatchObject({ fontSize: 11.25, lineHeight: 18.28125, fontFamily: role === 'user' ? 'Body Fixture' : 'Assistant Fixture' });
       expect(styles.paragraph).toEqual({ marginTop: 0, marginBottom: 0 });
-      expect(styles.listMarker).toMatchObject({ fontSize: 11.25 * .72, lineHeight: 18.28125, width: 'max-content' });
+      expect(styles.listMarker).toMatchObject({ lineHeight: 18.28125, width: 'max-content' });
+      expect(styles.unorderedList).toMatchObject({ fontSize: 11.25 * 1.3 });
+      expect(styles.orderedList).toMatchObject({ fontSize: 11.25 * .8 });
+      expect(styles.listItemContent).toEqual({ fontSize: 11.25, lineHeight: 18.28125 });
     }
   }
 });

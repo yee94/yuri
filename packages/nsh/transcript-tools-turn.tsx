@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, effect, locale, reduceMotion, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, createMotion, effect, locale, reduceMotion, signal, Text, token, untracked, View, type JSX } from 'nsh';
 import { record, list, text, type Message } from './model';
 import { query } from './runtime';
 import { createPageOperations } from './page-operations';
@@ -42,7 +42,7 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
   });
   const variant = () => props.message.variant && props.message.variant.trim().toLowerCase() !== 'default' ? formatEffortLabel(props.message.variant) : '';
   const modelStyle = () => { const style = nativeChatTextStyle('uiHeader'); return { ...style, lineHeight: Number(style.fontSize) * 1.25, letterSpacing: -0.3 }; };
-  return <View testID={`turn-header-${props.message.id}`} class="flex-row items-center gap-2 pb-1">
+  return <View testID={`turn-header-${props.message.id}`} class="flex-row items-center gap-2">
     <NativeModelLogo modelID={identity().modelID} providerID={identity().providerID} size={16} />
     <Text class="font-semibold text-foreground" style={{ ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || t('commandPalette.message.assistant')}</Text>
     <If when={!!variant()}><Text class="text-xs text-muted-foreground">{variant()}</Text></If>
@@ -196,7 +196,8 @@ export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeo
     const seconds = retry.next === undefined ? 0 : Math.max(0, Math.ceil((retry.next - now()) / 1000));
     return formatAssistantRetryLabel(retry, seconds, language() === 'system' ? locale() : language(), t);
   });
-  return <View testID="session-reply-status" class="min-h-6 flex-row items-center gap-1.5" accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'}
+  // With the preceding block's 4pt, the 20pt status and 24pt footer both occupy 38pt.
+  return <View class="pt-0.5 pb-3"><View testID="session-reply-status" class="min-h-5 flex-row items-center gap-1.5" accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'}
     accessibilityLabel={retryLabel() || status()?.label} accessible>
     <View class="w-4 items-center justify-center" accessibilityElementsHidden><NativeReplyOrb /></View>
     <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ opacity: props.presentation.opacity }}>
@@ -204,13 +205,19 @@ export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeo
         style={{ ...nativeChatTextStyle('meta'), numberOfLines: retryLabel() ? undefined : 1 }}>{retryLabel() || props.presentation.paintedLabel()}</Text>
       <If when={!!elapsed()}><Text testID="session-reply-status-elapsed" class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), opacity: .7, fontWeight: '300', fontVariant: ['tabular-nums'], flexShrink: 0 }}>{elapsed()}</Text></If>
     </View>
+  </View></View>;
+}
+
+export function NativeSessionReplyFooter(props: { followsChanges?: boolean; children?: JSX.Element }) {
+  return <View class={`${props.followsChanges ? 'pt-1.5' : 'pt-0.5'} pb-2`}>
+    <View class="min-h-6 justify-center">{props.children}</View>
   </View>;
 }
 
 export function NativeTurnError(props: { row: NativeBodyRow; executionError?: string }) {
   const presentation = computed(() => nativeTurnErrorPresentation(props.row, key => t(key), props.executionError));
   const showDiagnostics = () => presentation()?.variant !== 'muted';
-  return <If when={!!presentation()}><View class="gap-1">
+  return <If when={!!presentation()}><View class={`gap-1${props.row.head.role === 'assistant' ? ' mt-2' : ''}`}>
     <View class="flex-row items-center gap-2"><Icon name={presentation()!.icon} size={14} /><Text class={`shrink min-w-0 ${presentation()!.variant === 'error' ? 'text-destructive' : 'text-muted-foreground'}`} style={{ ...nativeChatTextStyle('meta'), numberOfLines: showDiagnostics() ? undefined : 1 }}>{presentation()!.text}</Text></View>
     <If when={showDiagnostics() && !!presentation()?.detail}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.detail}</Text></If>
     <If when={showDiagnostics() && !!presentation()?.rawMessage}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{presentation()!.rawMessage}</Text></If>

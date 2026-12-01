@@ -46,7 +46,8 @@ export function NativeMessageText(props: TextViewProps & { referenceContext?: Me
   const styles = computed(() => {
     const scheme = colorScheme();
     const { markdown, primary } = (nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark')).colors;
-    return { link: { color: markdown?.link || primary.base }, ...props.styles };
+    // WebView paints `li::marker` in solid `primary.base`, ignoring the theme's translucent `listMarker`.
+    return { link: { color: markdown?.link || primary.base }, ...props.styles, listMarker: [{ color: primary.base }, props.styles?.listMarker] };
   });
   const extensions = computed(() => props.extensions ? [...props.extensions, mermaidExtension] : mermaidExtensions);
   const document = computed(() => {

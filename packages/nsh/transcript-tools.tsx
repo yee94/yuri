@@ -57,6 +57,11 @@ export function NativeToolOrb(props: { current: () => boolean; color?: string })
   }}</Each></View>;
 }
 
+export function nativeToolLabelStyle() {
+  const style = nativeChatTextStyle('meta');
+  return { ...style, lineHeight: Math.max(20, style.fontSize) };
+}
+
 export function NativeToolRow(props: NativeToolRowProps) {
   const request = props.target.remote ? undefined : captureHostRequest();
   const expanded = signal(false), failure = signal(''), pendingOpen = signal(false);
@@ -71,7 +76,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const active = () => details().active;
   const shell = () => ['bash', 'shell', 'cmd', 'terminal'].includes(details().name);
   const shellStyle = () => ({ ...nativeChatTextStyle('code'), lineHeight: 20 * (nativeChatTextStyle('code').fontSize ?? 13) / 13 });
-  const rowStyle = () => ({ ...nativeChatTextStyle('meta'), lineHeight: 20 });
+  const rowStyle = nativeToolLabelStyle;
   const palette = nativeToolPaletteTokens;
   const failed = () => ['error', 'failed'].includes(details().status);
   const taskBusy = () => {
