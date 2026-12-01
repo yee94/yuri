@@ -2,12 +2,13 @@ import { signal } from 'nsh';
 import type { VoiceTestAsrSession } from './settings-voice-test-core';
 
 type Intent = 'send' | 'cancel' | 'edit';
+type Completion = Exclude<Intent, 'cancel'> | 'dictate';
 type Point = { identifier: number; pageX: number; pageY: number };
 type Targets = { middle: number; top: number; bottom: number };
 type Capture = {
   cleanup?: () => Promise<void>;
   session?: VoiceTestAsrSession;
-  release?: 'send' | 'edit';
+  release?: Completion;
 };
 
 export function createChatHoldToTalk(input: {
@@ -16,7 +17,7 @@ export function createChatHoldToTalk(input: {
   active: (active: boolean, held: boolean) => void;
   haptic: (style: 'light' | 'medium') => void;
   focus: () => void;
-  complete: (intent: 'send' | 'edit', text: string) => void;
+  complete: (intent: Completion, text: string) => void;
   failed: () => void;
 }) {
   const phase = signal<'idle' | 'starting' | 'recording' | 'processing'>('idle');
@@ -82,7 +83,7 @@ export function createChatHoldToTalk(input: {
     const current = () => capture === value;
     void input.start({ current, onCancel: cleanup => { value.cleanup = cleanup; },
       partial: text => { if (current() && !value.release && caption() !== text) caption.set(text); },
-      level: next => { if (current() && !value.release && level() !== next) level.set(next); },
+      level: next => { if (hold && current() && !value.release && level() !== next) level.set(next); },
       invalidated: () => fail(value),
     }).then(session => {
       if (!current()) return;
@@ -92,7 +93,7 @@ export function createChatHoldToTalk(input: {
     }, () => fail(value));
     return true;
   }
-  function release(selection: Intent) {
+  function release(selection: Completion | 'cancel') {
     const value = capture;
     if (!value || value.release) return;
     if (selection === 'cancel') { cancel(); return; }
@@ -136,7 +137,7 @@ export function createChatHoldToTalk(input: {
     interrupt(point: Point) { if (gesture?.identifier === point.identifier) cancel(); },
     toggle() {
       if (gesture || phase() === 'processing') return;
-      if (capture) release('edit');
+      if (capture) release('dictate');
       else if (begin(false)) input.haptic('light');
     },
   };

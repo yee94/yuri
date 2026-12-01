@@ -120,14 +120,15 @@ test('executes the production Android plan without an Android runtime', () => {
 }, 60_000);
 
 test('wires the decoration bridge to both composers and both native hosts', () => {
-  for (const [file, ownerID, inputID, references] of [
-    ['application.tsx', 'composer-editor', 'composer', 'chat.references()'],
-    ['new-session-page.tsx', 'new-session-composer-glass', 'new-session-composer', 'owner.durable.references()'],
+  for (const [file, inputID, references] of [
+    ['application.tsx', 'composer', 'chat.references()'],
+    ['new-session-page.tsx', 'new-session-composer', 'owner.durable.references()'],
   ]) {
     const source = readFileSync(path.join(root, file), 'utf8');
-    expect(source).toContain(`<NativeComposerInlineChips ownerID="${ownerID}" inputID="${inputID}"`);
-    expect(source).toContain(references);
+    expect(source).toContain(`<NativeSessionComposer inputID="${inputID}"`);
+    expect(source).toContain(`references={${references}}`);
   }
+  expect(readFileSync(path.join(root, 'session-composer.tsx'), 'utf8')).toContain('<NativeComposerInlineChips ownerID={editorID} inputID={props.inputID}');
   expect(readFileSync(path.join(root, 'ios/main.swift'), 'utf8')).toContain('NativeComposerInlineChips.install(on: surface)');
   expect(readFileSync(path.join(root, 'android/src/com/yee94/yuri/nsh/NativeHandlers.java'), 'utf8')).toContain('new ComposerInlineChipBridge(activity, leases, view)');
   expect(readFileSync(path.join(root, 'android/src/com/yee94/yuri/nsh/ComposerInlineChipBridge.java'), 'utf8')).toContain('view.registerComponent("yuri.composer.inlineChips"');

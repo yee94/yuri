@@ -7,7 +7,6 @@ import { expect, test, vi } from 'vitest';
 import { createChatComposerCommands } from './chat-composer-commands';
 import { isNativeBtwCommand } from './composer-command-router';
 import { createBtwGenerate, createBtwOwner } from './chat-btw-model';
-import { createBtwPresentation } from './chat-btw-presentation';
 import { editNativeReferences, insertNativeReference, type ScopedReferenceDocument } from './composer-references';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { createNativeBtwOwner } from './chat-btw';
@@ -59,16 +58,11 @@ function fixture() {
   const effect = (work: () => void) => { const entry: Effect = { work, children: [], stops: [] }; if (currentEffect) currentEffect.children.push(entry); else effects.push(entry); run(entry); };
   const cleanup = (stop: () => void) => (currentEffect?.stops ?? globals).push(stop);
   const h = (type: string, props: Record<string, unknown>) => ({ type, props });
-  const nativeExports: { createNativeBtwOwner?: typeof createNativeBtwOwner } = {};
-  const imports: Record<string, unknown> = {
-    nsh: { signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), Scroll: 'Scroll', Text: 'Text', View: 'View' },
-    'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView' }, './native-sheet': { NativeSheet: 'NativeSheet' },
-    './appearance': { nativeDensity: () => ({}), nativeChatTextStyle: () => ({}) }, './i18n': { t: (key: string) => key },
-    './runtime': { bindRequest: nativeRequest }, './chat-btw-model': { createBtwGenerate, createBtwOwner },
-    './chat-btw-presentation': { createBtwPresentation },
-  };
-  vm.runInNewContext(transpile(readFileSync(path.join(root, 'chat-btw.tsx'), 'utf8')), { exports: nativeExports, require: (name: string) => { if (!(name in imports)) throw new Error(`Unexpected BTW import ${name}`); return imports[name]; }, h });
-  const createNativeOwner = vi.fn(nativeExports.createNativeBtwOwner!);
+  const btwSource = ts.createSourceFile('chat-btw.tsx', readFileSync(path.join(root, 'chat-btw.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
+  const btwOwner = btwSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createNativeBtwOwner')!;
+  const createNativeOwner = vi.fn(vm.runInNewContext(transpile(`(${btwOwner.getText(btwSource).replace(/^export /, '')})`), {
+    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), bindRequest: nativeRequest, createBtwGenerate, createBtwOwner,
+  }) as typeof createNativeBtwOwner);
   let keyboard: Parameters<typeof createNativeReferenceKeyboard>[0] | undefined;
   const scroll = vi.fn(), expand = vi.fn(), modelDismiss = vi.fn(), openChat = vi.fn(), focus = vi.fn(), historyProps = vi.fn();
   const sessionActions = { undo: vi.fn(async () => {}), redo: vi.fn(async () => {}), fork: vi.fn(async () => {}) };
@@ -84,12 +78,14 @@ function fixture() {
     compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false),
     resourceWithin: (directory: string, project: string) => directory.startsWith(project),
     headerSelection: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '', report: vi.fn(),
-    chrome: { expand }, transcriptRef: () => ({ scrollToIndex: scroll }),
+    chrome: { expand, atLatest: () => true }, transcriptRef: () => ({ scrollToIndex: scroll }),
     remote: undefined, sessionProject: () => undefined, showChatError: (key: string) => error.set(key), contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
+    selectionBar: () => false, conversationQuotes: () => [], EMPTY_COMPOSER_QUOTES: [], sessionFollowing: signal(false),
     focusState: () => null, messageFocus: { focus }, history: { props: historyProps, sessionActions, sessionReceipt: signal<unknown>(null) },
     NativeChatTimeline: 'NativeChatTimeline', NativeBtwSheet: 'NativeBtwSheet', h, openChat,
+    messageSpeech: undefined, btwModel: () => undefined, openSessionFileLink: vi.fn(),
   };
-  const names = ['modelPicker', 'timelineOpen', 'btw', 'btwOperation', 'commandContext', 'commandRouter', 'referenceKeyboard', 'btwDraft'];
+  const names = ['modelPicker', 'timelineOpen', 'btw', 'btwOperation', 'commandContext', 'commandRouter', 'referenceKeyboard', 'hasComposerContent', 'btwDraft'];
   const functions = ['openSelection', 'openNewSessionDraft', 'sendDraft', 'sendDisabled', 'resumeLatest', 'runLocalCommand'];
   const statements = chatNode.body!.statements;
   const selected = statements.filter((node, index) => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && names.includes(declaration.name.text))
@@ -229,7 +225,14 @@ test('Host identity and Goal remain on their original route, and both real send 
   x.api.sendDraft(); expect(x.chat.send).toHaveBeenCalledTimes(1); expect(x.api.modelPicker()).toBeNull();
   x.setText('/goal pause'); x.api.sendDraft(); expect(x.chat.send).toHaveBeenCalledTimes(2); expect(x.requests).toEqual([]);
   x.chat.sending.set(true); x.setText('/btw');
-  const sends = x.elements.filter(node => node.tagName.getText(source) === 'NativeComposerSend'); expect(sends).toHaveLength(2);
+  const sends = x.elements.filter(node => {
+    if (node.tagName.getText(source) !== 'NativeComposerSend') return false;
+    for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+      if (ts.isJsxElement(parent) && parent.openingElement.tagName.getText(source) === 'AssistantComposerField') return false;
+    }
+    return true;
+  });
+  expect(sends).toHaveLength(2);
   for (const element of sends) {
     const attribute = element.attributes.properties.find((node): node is ts.JsxAttribute => ts.isJsxAttribute(node) && node.name.getText(source) === 'inFlight')!;
     const expression = (attribute.initializer as ts.JsxExpression).expression!;

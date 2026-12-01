@@ -1,3 +1,4 @@
+import { isLikelyFileReferencePath, parseFileReference } from '../ui/src/components/chat/fileReferenceParser';
 import { contactDescriptorFrom, localAttachmentURI } from './attachments';
 import { record, text, type Attachment, type ChatTarget, type Row } from './model';
 import { resourcePath } from './resources-model';
@@ -55,3 +56,24 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
 
 export const nativeAttachmentName = (file: Row): string => text(file.name) || text(file.filename) || text(record(file.source).path).split('/').pop() || '';
 export const nativeAttachmentImage = (file: Row): boolean => text(file.mime).startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i.test(nativeAttachmentName(file));
+
+export function nativeMarkdownLink(value: string, target: ChatTarget, hostID: string, origin?: string):
+  { kind: 'file'; path: string; line?: number } | { kind: 'image'; src: string } | { kind: 'external'; href: string } | null {
+  const href = value.trim();
+  if (target.remote || !href || /^[#?]/.test(href)) return null;
+  if (/^mailto:/i.test(href)) return { kind: 'external', href };
+  const http = /^https?:/i.test(href);
+  const fileURL = /^file:/i.test(href);
+  const reference = http ? null : parseFileReference(href);
+  const line = reference?.line;
+  const localLocation = !http && !fileURL && line !== undefined && reference &&
+    (reference.path.startsWith('/') || isLikelyFileReferencePath(reference.path));
+  const url = localLocation ? reference.path : fileURL && line !== undefined ? href.replace(/#.*$|:\d+(?:-\d+|:\d+)?$/, '') : href;
+  const source = nativeAttachmentSource({ url }, target, hostID, origin);
+  if (source.kind === 'file') {
+    return { kind: 'file', path: source.path, ...(line !== undefined && line > 0 ? { line } : {}) };
+  }
+  if (source.kind !== 'direct') return null;
+  if (!http || nativeAttachmentImage({ filename: new URL(source.src).pathname })) return { kind: 'image', src: source.src };
+  return { kind: 'external', href: source.src };
+}

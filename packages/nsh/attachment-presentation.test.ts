@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { nativeAttachmentSource } from './attachment-presentation';
+import { nativeAttachmentSource, nativeMarkdownLink } from './attachment-presentation';
 import { scheduleResourceRead } from './resources-request';
 
 const session = { kind: 'session' as const, id: 'session', title: '', directory: '/work' };
@@ -26,6 +26,22 @@ it('resolves Markdown image paths with escaped names and discards stale Host URL
   expect(nativeAttachmentSource({ url: '/work/my%20image.png' }, bot, 'host')).toEqual({ kind: 'file', path: '/work/my image.png' });
   expect(nativeAttachmentSource({ url: '/work/100%.png' }, bot, 'host')).toEqual({ kind: 'file', path: '/work/100%.png' });
   expect(nativeAttachmentSource({ url: 'https://host.example/api/fs/serve/work/my%20image.png?yuri_url_token=expired' }, bot, 'host', 'https://host.example')).toEqual({ kind: 'file', path: '/work/my image.png' });
+});
+it('resolves Markdown links to Host files, source lines, and native image previews', () => {
+  const resolve = (href: string) => nativeMarkdownLink(href, session, 'host', 'https://host.example');
+  expect(resolve('/work/project.tsx:34')).toEqual({ kind: 'file', path: '/work/project.tsx', line: 34 });
+  expect(resolve('README.md:12-18')).toEqual({ kind: 'file', path: '/work/README.md', line: 12 });
+  expect(resolve('file:///work/a%20b.ts#L23C2')).toEqual({ kind: 'file', path: '/work/a b.ts', line: 23 });
+  expect(resolve('file:///work/a%23b.ts:23')).toEqual({ kind: 'file', path: '/work/a#b.ts', line: 23 });
+  expect(resolve('file:///work/my%20image.png')).toEqual({ kind: 'file', path: '/work/my image.png' });
+  expect(resolve('https://host.example/api/fs/serve/work/photo.png')).toEqual({ kind: 'file', path: '/work/photo.png' });
+  expect(resolve('https://example.com/photo.png?size=small')).toEqual({ kind: 'image', src: 'https://example.com/photo.png?size=small' });
+  expect(resolve('https://example.com/docs')).toEqual({ kind: 'external', href: 'https://example.com/docs' });
+  expect(resolve('mailto:hello@example.com')).toEqual({ kind: 'external', href: 'mailto:hello@example.com' });
+  for (const href of ['#heading', 'javascript:123', 'file://other/work/notes.md#L2', 'https://host.example/private.png', 'https://example.com/a.png?token=private']) {
+    expect(resolve(href), href).toBeNull();
+  }
+  expect(nativeMarkdownLink('file:///work/notes.md', remote, 'host')).toBeNull();
 });
 it('admits only embedded raster media for remote attachments and Markdown images', () => {
   for (const url of [

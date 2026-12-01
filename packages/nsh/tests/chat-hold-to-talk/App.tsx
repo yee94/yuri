@@ -1,12 +1,13 @@
-import { mount, setColorScheme, signal, Text, View } from 'nsh';
+import { mount, Scroll, setColorScheme, signal, Text, View } from 'nsh';
 import { Button, createNavStack, NavPage, NavStack } from 'nsh/base';
 import { createChatHoldToTalk } from '../../chat-hold-to-talk';
 import { NativeHoldToTalkOverlay, NativeHoldToTalkTouch } from '../../chat-hold-to-talk-view';
 
 function App() {
   const result = signal(''), focus = signal(0), cancelled = signal(0), feedback = signal('');
+  const tapRecording = signal(false), scrolled = signal(false);
   const owner = createChatHoldToTalk({
-    canStart: () => true, active: () => {},
+    canStart: () => true, active: (active, held) => tapRecording.set(active && !held),
     haptic: style => feedback.set(style),
     focus: () => focus.set(focus() + 1),
     failed: () => result.set('failed'),
@@ -18,19 +19,27 @@ function App() {
       return { provider: 'local', finish: async () => ({ text: '先总结今天的改动。' }), cancel };
     },
   });
-  const recording = () => owner.phase() !== 'idle';
-  return <NavPage title="Voice fixture" headerVisible={!recording()} headerTransparent popOnBack={!recording()} popOnSwipe={!recording()} class="flex-1 bg-background">
-    <If when={!recording()}><View testID="fixture-chat-header" class="absolute top-0 left-4"><Text>Chat controls</Text></View></If>
+  const overlayVisible = () => owner.phase() !== 'idle' && !tapRecording();
+  return <NavPage title="Voice fixture" headerVisible={!overlayVisible()} headerTransparent popOnBack={!overlayVisible()} popOnSwipe={!overlayVisible()} class="flex-1 bg-background">
+    <If when={!overlayVisible()}><View testID="fixture-chat-header" class="absolute top-0 left-4"><Text>Chat controls</Text></View></If>
     <View class="absolute left-4 right-4" style={{ top: 65 }}>
       <Text class="text-foreground">按住说话 · NSH</Text>
       <Text class="text-foreground">{`focus:${focus()} cancel:${cancelled()} impact:${feedback()}`}</Text>
       <Text class="text-foreground">{result()}</Text>
     </View>
-    <View class="absolute left-3 right-3 rounded-2xl bg-card justify-center" style={{ bottom: 46, height: 52 }}>
-      <Button><Text class="text-foreground">输入消息，按住转文字</Text></Button>
-      <NativeHoldToTalkTouch owner={owner} testID="fixture-voice-hold" />
+    <Scroll testID="fixture-voice-history" class="absolute left-4 right-4" style={{ top: 160, bottom: 110 }}
+      onScroll={event => scrolled.set(event.offset.y > 60)}>
+      {Array.from({ length: 20 }, (_, index) => <Text class="text-foreground" style={{ height: 60 }}>{`Message ${index + 1}`}</Text>)}
+    </Scroll>
+    <View class="absolute left-3 right-3 rounded-2xl bg-card flex-row items-center" style={{ bottom: 46, height: 52 }}>
+      <View class="flex-1 justify-center h-full">
+        <Text class="text-foreground">{tapRecording() ? owner.caption() : '输入消息，按住转文字'}</Text>
+        <NativeHoldToTalkTouch owner={owner} testID="fixture-voice-hold" />
+      </View>
+      <Button testID="fixture-voice-mic" onPress={owner.toggle}><Text>{tapRecording() ? 'Stop' : 'Mic'}</Text></Button>
     </View>
-    <If when={recording()}><NativeHoldToTalkOverlay owner={owner} /></If>
+    <If when={tapRecording() && scrolled()}><Text class="absolute left-4" style={{ top: 135 }}>Recording after scroll</Text></If>
+    <If when={overlayVisible()}><NativeHoldToTalkOverlay owner={owner} /></If>
   </NavPage>;
 }
 

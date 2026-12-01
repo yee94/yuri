@@ -54,7 +54,7 @@ test('the production composer keeps Changes/Tasks above the shared queue/Goal sh
   let editor = -1;
   const visit = (node: ts.Node) => {
     if (ts.isJsxSelfClosingElement(node) && ['NativeComposerChanges', 'NativeComposerTasks', 'NativeChatQueue'].includes(node.tagName.getText(source))) elements.push(node);
-    if (ts.isJsxOpeningElement(node) && node.tagName.getText(source) === 'View' && node.attributes.properties.some(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'testID' && prop.initializer && ts.isStringLiteral(prop.initializer) && prop.initializer.text === 'composer-glass')) editor = node.pos;
+    if (ts.isJsxOpeningElement(node) && node.tagName.getText(source) === 'NativeSessionComposer') editor = node.pos;
     ts.forEachChild(node, visit);
   };
   visit(source);

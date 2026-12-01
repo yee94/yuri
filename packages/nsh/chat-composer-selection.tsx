@@ -19,6 +19,43 @@ import { createNewSessionCatalog } from './new-session-selection';
 import { openModelVariantMemory } from './model-variant-memory';
 import { Icon } from './Icon';
 import { nativeDensity } from './appearance';
+import { createAgentPress } from './new-session-ui-helpers';
+import type { JSX } from 'nsh';
+
+export function NativeComposerSelectionControls(props: {
+  agentID: string; modelID: string; labelID?: string;
+  agent: string; agentLabel: string; agentAccessibilityLabel: string; agentLabelVisible: boolean; agentDisabled: boolean;
+  model: ModelRef; modelLabel: string; modelLoading: boolean; modelUnavailable: boolean; modelDisabled: boolean; error?: string;
+  onCycle: () => void; onOpen: (mode: 'model' | 'agent') => void; children?: JSX.Element;
+}) {
+  const effort = computed(() => compactVariantLabel(props.model.variant));
+  const press = createAgentPress({ enabled: () => !props.agentDisabled, cycle: () => props.onCycle(), open: () => props.onOpen('agent'),
+    schedule: work => setTimeout(work, LONG_PRESS_MS), cancelTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>) });
+  let origin: { x: number; y: number } | undefined;
+  effect(() => { if (props.agentDisabled) press.cancel(); });
+  cleanup(press.cancel);
+  return <View class="flex-row items-center" style={{ flexShrink: 1, minWidth: 0, gap: nativeDensity().chat.actions.gap }}>
+    <View focusable={false} onTouchStartCapture={event => { origin = { x: event.pageX, y: event.pageY }; }}
+      onTouchMoveCapture={event => { if (event.touches.length > 1 || origin && Math.hypot(event.pageX - origin.x, event.pageY - origin.y) > LONG_PRESS_MOVE_PX) press.cancel(); }} onTouchCancel={press.cancel} onMouseLeave={press.cancel}>
+      <Button testID={props.agentID} class="h-11 flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" hitSlop={{ left: 9, right: 3 }}
+        disabled={props.agentDisabled} accessibilityLabel={props.agentAccessibilityLabel} onPressDown={press.down} onPressUp={press.up} onPress={press.press}>
+        <View class="items-center justify-center" style={{ width: 32, height: 44 }}><If when={props.agent} else={<Icon name="user" size={18} />}><NativeAgentAvatar name={props.agent} size={18} /></If></View>
+        <View testID={props.agentLabelVisible ? props.labelID : undefined} accessibilityElementsHidden={!props.agentLabelVisible}
+          style={{ maxWidth: props.agentLabelVisible ? 160 : 0, opacity: props.agentLabelVisible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}>
+          <Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.agentLabel}</Text>
+        </View>
+      </Button>
+    </View>
+    <Button testID={props.modelID} class="h-11 max-w-36 flex-row items-center gap-1 rounded-lg" style={{ flexShrink: 1, minWidth: 0 }} hitSlop={{ left: 3, right: 3 }} disabled={props.modelDisabled}
+      accessibilityLabel={props.modelLoading || props.modelUnavailable ? t(props.modelLoading ? 'common.loading' : 'common.unavailable') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
+      <If when={props.modelLoading}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
+      <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={18} /></If>
+      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLoading ? t('common.loading') : props.error || (props.modelUnavailable ? t('common.unavailable') : props.modelLabel)}</Text>
+      <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effort()}</Text></If>
+    </Button>
+    {props.children}
+  </View>;
+}
 
 export function NativeComposerSelection(props: {
   target: ChatTarget;
@@ -39,13 +76,10 @@ export function NativeComposerSelection(props: {
   let modelWrites = Promise.resolve(true), preferencesWrites = Promise.resolve(), latestModelWrite = 0;
   const sheet = createModelPickerSheet(() => props.onOpenChange(null));
   effect(() => { if (props.open === null) sheet.reset(); });
-  let alive = true, serial = 0, page = 0, mutation = 0, suppressPress = false, hydrated = false;
-  let timer: ReturnType<typeof setTimeout> | undefined, labelTimer: ReturnType<typeof setTimeout> | undefined, holdTimer: ReturnType<typeof setTimeout> | undefined;
-  let touchOrigin: { x: number; y: number } | undefined;
+  let alive = true, serial = 0, page = 0, mutation = 0, hydrated = false;
+  let timer: ReturnType<typeof setTimeout> | undefined, labelTimer: ReturnType<typeof setTimeout> | undefined;
   const current = (ticket = page) => alive && operations.current() && ticket === page && props.target.kind === scope.kind && props.target.id === scope.id && props.target.directory === scope.directory;
   const clearLabel = () => { if (labelTimer) clearTimeout(labelTimer); labelTimer = undefined; labelVisible.set(false); };
-  const clearHold = () => { if (holdTimer) clearTimeout(holdTimer); holdTimer = undefined; };
-  const cancelHold = () => { suppressPress = true; clearHold(); };
   function applyAuthority(authority: Row) {
     const previous = text(selected().agent), next = text(authority.agent);
     selected.set(authority);
@@ -85,7 +119,7 @@ export function NativeComposerSelection(props: {
   effect(() => {
     const active = props.active && operations.current();
     untracked(() => {
-      page++; serial++; mutation++; hydrated = false; cancelHold(); pending.set(false); clearLabel();
+      page++; serial++; mutation++; hydrated = false; pending.set(false); clearLabel();
       if (timer) clearTimeout(timer); timer = undefined;
       catalog()?.dispose();
       if (!active) { props.onOpenChange(null); return; }
@@ -121,7 +155,7 @@ export function NativeComposerSelection(props: {
       void load();
     }, 120);
   });
-  cleanup(() => { alive = false; page++; serial++; mutation++; unsubscribe(); catalog()?.dispose(); clearHold(); if (timer) clearTimeout(timer); if (labelTimer) clearTimeout(labelTimer); });
+  cleanup(() => { alive = false; page++; serial++; mutation++; unsubscribe(); catalog()?.dispose(); if (timer) clearTimeout(timer); if (labelTimer) clearTimeout(labelTimer); });
   const visibleSelection = () => optimisticModel() ? { ...selected(), model: optimisticModel() } : selected();
   const model = () => record(visibleSelection().model);
   const agent = () => text(selected().agent);
@@ -130,7 +164,6 @@ export function NativeComposerSelection(props: {
   const modelID = () => text(model().id);
   const providerID = () => text(model().providerID);
   const displayName = () => getProviderModelDisplayName(catalog()?.providers().find(provider => provider.id === providerID()), modelID());
-  const effortLabel = computed(() => compactVariantLabel(text(model().variant)));
   const modelLoading = () => selectionLoading() || catalog()?.busy() !== false;
   const modelUnavailable = () => !ready() || !catalog()?.providersReady() || !catalog()?.preferencesReady();
   function open(mode: 'model' | 'agent') {
@@ -189,24 +222,15 @@ export function NativeComposerSelection(props: {
       }
     } finally { if (current(ticket) && operation === mutation) pending.set(false); }
   }
-  return <View class="flex-row items-center" style={{ flexShrink: 1, minWidth: 0, gap: nativeDensity().chat.actions.gap }}>
-    <View focusable={false} onTouchStartCapture={event => { touchOrigin = { x: event.pageX, y: event.pageY }; }} onTouchMoveCapture={event => { if (event.touches.length > 1 || touchOrigin && Math.hypot(event.pageX - touchOrigin.x, event.pageY - touchOrigin.y) > LONG_PRESS_MOVE_PX) cancelHold(); }} onTouchCancel={cancelHold} onMouseLeave={cancelHold}>
-    <Button testID="chat-agent-selection" class="h-11 flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" hitSlop={{ left: 9, right: 3 }} disabled={pending() || !!optimisticModel() || !ready() || !props.active} accessibilityLabel={agent() || t('sessions.scheduledTasks.editor.agent.label')}
-      onPressDown={() => { clearHold(); suppressPress = false; const ticket = page; holdTimer = setTimeout(() => { holdTimer = undefined; suppressPress = true; if (current(ticket) && !pending()) open('agent'); }, LONG_PRESS_MS); }} onPressUp={clearHold} onPress={() => { if (!suppressPress) void cycleAgent(); }}>
-      <View class="items-center justify-center" style={{ width: 32, height: 44 }}><NativeAgentAvatar name={agent()} size={18} /></View>
-      <View testID={labelVisible() ? 'chat-agent-cycle-label' : undefined} accessibilityElementsHidden={!labelVisible()} style={{ maxWidth: labelVisible() ? 160 : 0, opacity: labelVisible() ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}><Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(agent()), numberOfLines: 1 }}>{agentLabel()}</Text></View>
-    </Button>
-    </View>
-    <Button testID="chat-selection" class="h-11 max-w-36 flex-row items-center gap-1 rounded-lg" style={{ flexShrink: 1, minWidth: 0 }} hitSlop={{ left: 3, right: 3 }} disabled={modelLoading()} accessibilityLabel={modelLoading() || modelUnavailable() ? t(modelLoading() ? 'common.loading' : 'common.unavailable') : `${displayName() || t('chat.modelControls.selectModel')}${effortLabel() ? ` ${effortLabel()}` : ''}`} onPress={() => open('model')}>
-      <If when={modelLoading()}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
-      <If when={!modelLoading()}><NativeModelLogo modelID={modelID()} providerID={providerID()} size={18} /></If>
-      <Text class={modelLoading() ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{modelLoading() ? t('common.loading') : error() || (modelUnavailable() ? t('common.unavailable') : displayName() || t('sessions.scheduledTasks.editor.model.label'))}</Text>
-      <If when={!!effortLabel() && !modelLoading()}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effortLabel()}</Text></If>
-    </Button>
+  return <NativeComposerSelectionControls agentID="chat-agent-selection" modelID="chat-selection" labelID="chat-agent-cycle-label"
+    agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agent() || t('sessions.scheduledTasks.editor.agent.label')} agentLabelVisible={labelVisible()}
+    agentDisabled={pending() || !!optimisticModel() || !ready() || !current()} onCycle={() => { void cycleAgent(); }} onOpen={open}
+    model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
+    modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
     <Sheet detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: sheet.height() }} backdropClass="bg-background/50">
       <If when={props.open !== null && props.active}>
         <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}><ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} /></View>
       </If>
     </Sheet>
-  </View>;
+  </NativeComposerSelectionControls>;
 }

@@ -287,7 +287,9 @@ Because every group is expanded, the panel bounds row work explicitly:
   handlers, so rail highlight, scroll sync, and another row's expansion never
   re-render them;
 - display names and thinking variants come from a per-catalog index instead of
-  per-row provider scans;
+  per-row provider scans. The mobile WebView and NSH share `modelVariantOrder.ts`
+  for both inline and overflow options: Default first, known efforts in ascending
+  order, then custom variants in catalog order;
 - the first commit mounts about 40 rows and the rest follow in a transition (a
   rail tap before then mounts them synchronously with `flushSync`);
 - provider groups use `content-visibility: auto` with intrinsic sizes from the

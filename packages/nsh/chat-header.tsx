@@ -49,7 +49,7 @@ export function ChatHeaderTitle(props: { title: string }) {
 
 export type HeaderAutoRead = { preferred: boolean; available: boolean; onToggle: () => void };
 /** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
-export function NativeChatHeader(props: { target: ChatTarget; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; history?: HeaderHistory; autoRead?: HeaderAutoRead; subtitle?: string; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function NativeChatHeader(props: { target: ChatTarget; title?: string; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; history?: HeaderHistory; autoRead?: HeaderAutoRead; subtitle?: string; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
   const android = platform.os === 'android';
   const layout = android ? androidChatHeaderLayout : chatHeaderLayout;
   const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
@@ -72,7 +72,7 @@ export function NativeChatHeader(props: { target: ChatTarget; active: boolean; b
     <View testID="chat-header-row" class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap }}>
       <View class="items-start justify-center" style={{ width: layout.leadingColumn }}><ChatHeaderBack onPress={props.onBack} /></View>
       <View class="flex-1 min-w-0 items-center justify-center" style={{ paddingHorizontal: layout.titleInset }}>
-        <ChatHeaderTitle title={props.target.title} />
+        <ChatHeaderTitle title={props.title ?? props.target.title} />
         <If when={!!props.subtitle}><Text class="text-xs text-muted-foreground text-center" style={{ numberOfLines: 1 }}>{props.subtitle}</Text></If>
       </View>
       <ChatHeaderActions target={props.target} active={props.active} busy={props.busy} current={props.current} operation={props.operation} history={props.history} autoRead={props.autoRead} onOptions={props.onOptions} />

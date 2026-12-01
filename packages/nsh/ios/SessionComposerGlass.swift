@@ -45,7 +45,9 @@ import NativeShell
     private func installCard() {
         scheduled = false
         guard card == nil, let window, let wrapper = superview?.superview,
-              let content = wrapper.subviews.first(where: { $0.accessibilityIdentifier == "composer-glass" }),
+              let content = wrapper.subviews.first(where: {
+                  $0.accessibilityIdentifier == "composer-glass" || $0.accessibilityIdentifier == "new-session-composer-glass"
+              }),
               content.window === window else { return }
         // Move only the stable layout root. NSH still mounts and updates its dynamic children in place.
         contentView.addSubview(content)
