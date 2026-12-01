@@ -4,6 +4,7 @@ import {
   emitComposerAutocompleteRows,
   rankCommandsForQuery,
   resetComposerAutocompleteRows,
+  resolveSlashCommandIconColor,
   resolveSlashCommandIconName,
   type ComposerAutocompleteVisibleRows,
 } from '@/lib/composer-autocomplete';
@@ -400,34 +401,9 @@ export const CommandAutocomplete = React.forwardRef<CommandAutocompleteHandle, C
 
   const getCommandIcon = (command: CommandInfo) => {
     const iconName = resolveSlashCommandIconName(command);
-    switch (command.name) {
-      case 'new':
-        return <Icon name={iconName} className="h-3.5 w-3.5" />;
-      case 'init':
-        return <Icon name={iconName} className="h-3.5 w-3.5 text-green-500" />;
-      case 'undo':
-        return <Icon name={iconName} className="h-3.5 w-3.5 text-orange-500" />;
-      case 'redo':
-        return <Icon name={iconName} className="h-3.5 w-3.5 text-orange-500" />;
-      case 'timeline':
-      case 'reload':
-        return <Icon name={iconName} className="h-3.5 w-3.5" />;
-      case 'compact':
-        return <Icon name={iconName} className="h-3.5 w-3.5 text-purple-500" />;
-      case 'goal':
-        return <Icon name={iconName} className="h-3.5 w-3.5" />;
-      case 'review':
-        return <Icon name={iconName} className="h-3.5 w-3.5 text-blue-500" />;
-      case 'test':
-      case 'build':
-      case 'run':
-        return <Icon name={iconName} className="h-3.5 w-3.5 text-cyan-500" />;
-      default:
-        if (command.isBuiltIn) {
-          return <Icon name={iconName} className="h-3.5 w-3.5 text-yellow-500" />;
-        }
-        return <Icon name={iconName} className="h-3.5 w-3.5 text-muted-foreground" />;
-    }
+    const color = resolveSlashCommandIconColor(command);
+    return <Icon name={iconName} className="h-3.5 w-3.5"
+      style={color ? { color: color === 'muted-foreground' ? 'var(--muted-foreground)' : color } : undefined} />;
   };
 
   return (

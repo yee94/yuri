@@ -8,8 +8,7 @@ import { nativeCommandRows, type NativeCommandContext } from './composer-command
 import { nativeAutocompleteSurface } from './composer-surface';
 import { androidPickerSurface } from './glass-surface';
 import { referenceDescriptionStyle, referencePanelMetrics, referenceRowClass, referenceRowDensity, referenceTitleStyle } from './composer-references-presentation';
-import { NativeAutocompleteRowText } from './composer-references-controls';
-import { Icon } from './Icon';
+import { NativeAutocompleteRowIcon, NativeAutocompleteRowText } from './composer-references-controls';
 
 /** Presence-owned slash list; the input adapter owns trigger, scope, keys, focus and IME. */
 export function NativeCommandSuggestions(props: {
@@ -50,7 +49,7 @@ export function NativeCommandSuggestions(props: {
         class={referenceRowClass(selected())} style={{ minHeight: referenceRowDensity.minHeight, marginHorizontal: 6, paddingHorizontal: 12, paddingVertical: 6 }}
         onPress={() => props.keyboard.chooseCommand(row().presentation.id)}>
         <View class="flex-row items-center gap-2">
-          <View class="items-center justify-center" style={{ width: 20, height: 20 }}><Icon name={row().presentation.iconName} size={14} /></View>
+          <NativeAutocompleteRowIcon row={row().presentation} />
           <View class="flex-1">
             <View class="flex-row items-center gap-2"><NativeAutocompleteRowText value={row().presentation.title} query={query()} /><Text class="text-muted-foreground" style={{ ...referenceDescriptionStyle, numberOfLines: 1 }}>{row().presentation.badge}</Text></View>
             <If when={!!row().presentation.subtitle}><NativeAutocompleteRowText description value={row().presentation.subtitle!} query={query()} /></If>

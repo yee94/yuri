@@ -2,15 +2,16 @@ import { Image, token } from 'nsh';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 
 /** Native SVG image, using the same source paths and foreground token as Yuri UI. */
-export function Icon(props: { name: keyof typeof iconSpriteData | 'mcp'; size?: number; tone?: 'foreground' | 'background'; color?: string }) {
+export function Icon(props: { name: keyof typeof iconSpriteData | 'mcp'; size?: number; tone?: 'foreground' | 'background'; color?: string; opacity?: number; strokeWidth?: number; tintColor?: string }) {
   const source = () => {
     const color = props.color ?? token(props.tone ?? 'foreground');
     const name = props.name;
     if (name === 'mcp') return mcpSource(String(color), props.size ?? 20);
     const paths = iconSpriteData[name].replace(/currentColor/g, String(color));
-    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`);
+    const artwork = props.opacity === undefined ? paths : `<g opacity="${props.opacity}">${paths}</g>`;
+    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${props.strokeWidth ?? 1.8}" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`);
   };
-  return <Image src={source()} accessible={props.name === 'mcp' ? false : undefined} style={{ width: props.size ?? 20, height: props.size ?? 20 }} />;
+  return <Image src={source()} accessible={props.name === 'mcp' ? false : undefined} style={{ width: props.size ?? 20, height: props.size ?? 20, tintColor: props.tintColor }} />;
 }
 
 /** Original artwork from shared components/icons/McpIcon.tsx, not a plug substitute. */

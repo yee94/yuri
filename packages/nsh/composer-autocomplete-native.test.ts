@@ -26,7 +26,7 @@ test('production slash adapter handles Tab, tap, soft Enter, no-match Enter, tai
   'await app.press("id:model");', 'await app.waitFor("id:command-model");', 'await app.press("id:command-model");',
   'expect(app.value("id:autocomplete-input")).toBe("");',
 ]), 100_000);
-test('both candidate lists tell the native renderer to deliver taps without dismissing the focused editor', () => {
+test('candidate lists paint distinct Agent avatars and command tints while preserving focused-editor taps', () => {
   const trace = run([
     'await app.press("id:mention-empty");',
     'await app.waitFor("id:reference-result-agent-reviewer");',
@@ -44,6 +44,10 @@ test('both candidate lists tell the native renderer to deliver taps without dism
     expect(id, `Missing native list ${testID}`).toBeDefined();
     expect(new RegExp(`ScrollBehavior \\{ id: ${id},[^\\n]*keyboard_taps: Always`).test(trace), `${testID} must preserve keyboard taps`).toBe(true);
   }
+  const images = [...trace.matchAll(/Image \{ id: (\d+), source: Some\(ImageSource \{ uri: "data:image\/svg\+xml;nsh-key=([^"]+)"/g)];
+  const avatarSources = images.filter(([, id]) => new RegExp(`Frame \\{ id: ${id},[^\\n]*w: 20, h: 20 \\}`).test(trace));
+  expect(new Set(avatarSources.map(([, , source]) => source)).size).toBe(2);
+  expect(images.some(([, id]) => new RegExp(`ViewStyle \\{ id: ${id},[^\\n]*tint_color: Some\\(Color\\(`).test(trace))).toBe(true);
 }, 100_000);
 test('closed/open/closed 300-entry catalog has zero enumeration on 50 ordinary edits and retry is explicit', () => run([
   'await app.type("id:autocomplete-input", "ordinary");',

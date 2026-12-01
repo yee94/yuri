@@ -87,6 +87,7 @@ describe('composer autocomplete icons and rows', () => {
       subtitle: 'restore',
       badge: 'System',
       iconName: 'arrow-go-back',
+      iconColor: 'oklch(70.5% 0.213 47.604)',
     }]);
 
     expect(buildSkillRows([

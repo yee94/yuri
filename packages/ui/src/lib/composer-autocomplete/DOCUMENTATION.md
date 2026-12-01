@@ -14,8 +14,8 @@ Assistant contacts also consume `resolveComposerAutocompleteTrigger` through `co
 | Accept replace range (open trigger token, then live caret) | `trigger.ts` (`resolveComposerAutocompleteReplaceRange`) |
 | Slash-command fuzzy rank | `slash-rank.ts` |
 | Joint `@` Agent / skill / session title rank | `rows.ts` (`buildMentionRows`), `mention-rank.ts` |
-| Sprite icon names | `icons.ts` |
-| Flat suggestion rows (titles, badges, icon names) | `rows.ts` |
+| Sprite icon names and slash command colors | `icons.ts` |
+| Flat suggestion rows (titles, badges, icons) | `rows.ts` |
 | Equal-row commit / emit for native and LS consumers | `visible-rows.ts` |
 | WebView PNG raster of a sprite icon | `rasterize-icon.ts` |
 | Catalog fetch, Query, and insert/submit | Existing `CommandAutocomplete` / `FileMentionAutocomplete` (skills live in the `@` list) |
@@ -59,6 +59,9 @@ Rows carry optional `agentName`; web uses `AgentAvatar`, native rasterizes the
 same generated identity/palette artwork. Skills, sessions, files and directories
 retain their own sprite icons. Native PNG reuse is bounded to 128 entries / 1 MiB,
 keyed by identity and theme colors; row equality includes the avatar identity.
+NSH uses the same Agent artwork through `NativeAgentAvatar`. Its `/` and `@`
+pickers render the shared sprite names, and `/` rows take their icon color from
+the same palette as the Web picker.
 
 ## Trigger priority
 

@@ -14,6 +14,7 @@ export const composerAutocompleteRowsEqual = (
       && (row.subtitle ?? '') === (other.subtitle ?? '')
       && (row.badge ?? '') === (other.badge ?? '')
       && row.iconName === other.iconName
+      && row.iconColor === other.iconColor
       && row.agentName === other.agentName;
   });
 };

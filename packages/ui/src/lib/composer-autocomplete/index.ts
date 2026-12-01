@@ -3,6 +3,7 @@ export {
   resolveFileMentionIconName,
   resolveSessionMentionIconName,
   resolveSkillIconName,
+  resolveSlashCommandIconColor,
   resolveSlashCommandIconName,
 } from './icons';
 export { rasterizeSpriteIconPngBase64, spriteIconSvgMarkup } from './rasterize-icon';
