@@ -171,7 +171,7 @@ import { AssistantContactCard, createContactCardBranches } from './assistants-co
 import { NativeSendFlight, NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
 import { sameAttachment } from './drafts';
 import { AssistantTailHeight } from './assistants-tail-height';
-import { createSessionReplyMotion, SessionReplyMotionRow } from './session-reply-motion';
+import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { SETTINGS_ENTRIES, SettingsHome, SettingsPage, type SettingsRoute, type SettingsCallbacks } from './settings';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
@@ -1220,7 +1220,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const projectHistoryRows = createNativeHistoryRows(props.target.kind === 'assistant' ? props.target.id : undefined, props.target.kind === 'session' ? props.target.directory : undefined);
   const contactBranches = props.target.kind === 'assistant' ? createContactCardBranches(operations.operation) : undefined;
   const composerHeight = signal(160);
-  const sendFlight = createNativeSendFlight(props.target.kind === 'assistant', composerHeight);
+  // Session rows hand later layout changes to the reply motion created with the history list below.
+  const sendFlight = createNativeSendFlight(props.target.kind === 'assistant', composerHeight, props.target.kind === 'assistant' ? undefined : {
+    offset: id => replyMotion.offset(id), observe: (id, listener) => replyMotion.observe(id, listener) });
   const contactFlight = props.target.kind === 'assistant' ? sendFlight : undefined;
   const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[] } | null>(null);
   const queueFlightSources = new Map<string, { view: ViewRef; list: () => ViewRef | null }>();
@@ -1354,6 +1356,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const historyList = createNativeHistoryList(coldOpeningRows);
   const latestRowKey = computed(() => bodyRows()[0]?.key);
   const latestIsReply = computed(() => bodyRows()[0]?.head.role === 'assistant');
+  const statusBelowRows = () => !!latestRowKey() && !!replyStatusPresentation?.displayed();
   const transcriptRef = signal<ListRef | null>(null);
   const searchOpen = signal(false), searchQuery = signal(''), searchIndex = signal(0);
   const replyMotion = createSessionReplyMotion(() => !contactFlight && sessionFollowing() && !searchOpen() && operations.current() && chat.active() && lifecycle() === 'active', historyList.indexOf);
@@ -2143,8 +2146,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           paddingLeft: nativeDensity().chat.transcript.paddingHorizontal + safeArea().left,
           paddingRight: nativeDensity().chat.transcript.paddingHorizontal + safeArea().right,
         }}
-        header={() => <View><BlockingRequests chat={chat} />
-          <If when={!!replyStatusPresentation?.displayed() && !latestRowKey()}><NativeSessionReplyStatus presentation={replyStatusPresentation!} current={statusCurrent} /></If>
+        header={() => <View>
+          {/* The reply status sits below every row, so rows move around it instead of carrying it along. */}
+          <SessionReplyMotionTail motion={replyMotion} enabled={session} gap={statusBelowRows() ? nativeDensity().chat.transcript.gap : 0}>
+            <If when={!!replyStatusPresentation?.displayed()}><NativeSessionReplyStatus presentation={replyStatusPresentation!} current={statusCurrent} /></If>
+          </SessionReplyMotionTail>
+          <BlockingRequests chat={chat} />
           <If when={!session}><AssistantTailHeight enabled={easeContactTail()} paused={!!contactFlight?.pending()}>
             <If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} /></If>
           </AssistantTailHeight></If>
@@ -2164,9 +2171,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           <Each of={[footerState().naturalGeneration]} key={generation => String(generation)}>{() => {
             const natural = footer.captureNatural();
             return <View class="gap-2" ref={value => { if (natural.ref(value) && value) void natural.confirm(); }} onLayout={natural.onLayout}>
-           <If when={keepSessionHistorySlot() || chat.more() || chat.olderLoading()}><View ref={value => { historyOlderEdge = value ?? undefined; }} class="min-h-7 items-center justify-center">
-             <If when={!openingHistory() && chat.olderLoading() && chat.active() && lifecycle() === 'active'}><NativeHistoryLoading /></If>
-           </View></If>
+           <If when={keepSessionHistorySlot() || chat.more() || chat.olderLoading()}><View ref={value => { historyOlderEdge = value ?? undefined; }} class="min-h-7" /></If>
             </View>;
           }}</Each>
         </View>}
@@ -2182,6 +2187,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           const streaming = computed(() => chat.streamingMessageIDs().has(item().id));
           const working = () => row().isLastTurn && chat.busy();
           const presentation = computed(() => session ? nativeRowTurnPresentation(row(), working()) : undefined);
+          const provisionalActions = () => item().role === 'user' && (sendFlight.hidden(item().id) || optimisticMessage()?.id === item().id);
           const cardTurn = () => session && !remote && nativeAppearance.current()?.showTurnChangedFiles !== false && presentation()?.changes ? row().turn : undefined;
           const searchFocused = () => searchOpen() && activeSearchHit()?.rowKey === row().key;
           const sender = () => {
@@ -2221,25 +2227,26 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
                   return !!visible && visible.turnId === turn().turnId && turnChangesSignature(visible) === signature;
                 })} revertDisabled={chat.busy() || chat.sending() || chat.historyBusy()} />;
             }}</Each>
-            <If when={session && !remote && ((nativeUserActionsVisible(row()) && optimisticMessage()?.id !== item().id) || !!presentation()?.footer)}>
-              <View accessibilityElementsHidden={item().role === 'user' && sendFlight.hidden(item().id)} style={{ opacity: item().role === 'user' && sendFlight.hidden(item().id) ? 0 : undefined }}>
+            <If when={session && !remote && (nativeUserActionsVisible(row()) || !!presentation()?.footer)}>
+              {/* A sent message holds its footer's footprint from the start; the actions stay inert until the Host echo. */}
+              <View accessibilityElementsHidden={provisionalActions()} style={{ opacity: provisionalActions() ? 0 : undefined, pointerEvents: provisionalActions() ? 'none' : undefined }}>
                 <NativeMessageActions history={history} message={item} speech={messageSpeech} tps={presentation()?.tps} duration={presentation()?.duration} />
               </View>
             </If>
             <If when={session && pendingHeaders().has(row().head.id)}><View class="mt-2"><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
             <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
-            <If when={session && latestRowKey() === row().key && !!replyStatusPresentation?.displayed()}><NativeSessionReplyStatus presentation={replyStatusPresentation!} current={statusCurrent} /></If>
           </View>
           );
           const renderFlightRow = (render: typeof renderContent) => <NativeSendFlightRow flight={sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={render} />;
           if (session) {
-            const gap = () => nativeDensity().chat.transcript.gap;
+            // Above the reply status the newest row keeps the spacing the status had inside it; the status carries the row gap.
+            const gap = () => statusBelowRows() && latestRowKey() === row().key ? item().role === 'user' ? 0 : 8 : nativeDensity().chat.transcript.gap;
             const track = (id: string) => latestRowKey() === id || historyList.indexOf(id) === 1 && latestIsReply();
             return <Each of={[key()]} key={value => value}>{rowID => {
               const id = rowID();
               const entering = enteringSessionReply === id;
               if (entering) enteringSessionReply = undefined;
-              return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id} track={track(id)} entering={entering} gap={gap()}>
+              return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id} track={track(id) && !sendFlight.locksRow(id)} entering={entering} gap={gap()}>
                 {renderContent(height => measure(height + gap()))}
               </SessionReplyMotionRow>);
             }}</Each>;
@@ -2255,6 +2262,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       </If>
       </View>
       <If when={openingHistory()}><View testID="history-initial-loading" class="absolute inset-x-0 items-center" style={{ top: headerBottom() + 8, zIndex: 2, pointerEvents: 'none' }}><NativeHistoryLoading /></View></If>
+      <If when={!openingHistory() && chat.olderLoading() && statusCurrent() && !resizedComposer() && !sessionSheet.modal() && !voiceOverlayVisible()}>
+        <NativeHistoryLoading topInset={headerBottom()} />
+      </If>
       <If when={!!focusState() && !['idle', 'revealed', 'cancelled'].includes(focusState()!.status)}><View class="px-3 py-2 gap-2">
         <Text testID="history-focus-status" class="text-sm text-muted-foreground">{t(focusState()?.status === 'not-found' ? 'chat.history.focusMissing' : focusState()?.status === 'hidden' ? 'chat.history.focusHidden' : focusState()?.status === 'loading' ? 'mobile.chat.syncingMessages' : 'commandPalette.error.messages')}</Text>
         <If when={focusState()?.status === 'error'}><Button testID="history-focus-retry" class={quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>

@@ -11,6 +11,7 @@
     "picker": true,
     "share": true,
     "openUrl": { "schemes": ["https", "http", "mailto"] },
+    "network": { "http": [{ "host": "*", "schemes": ["https"], "methods": ["GET"] }] },
     "host": [
       "connection.list",
       "connection.editor",
