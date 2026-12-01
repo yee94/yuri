@@ -67,6 +67,10 @@ it('previews the session sheet during a transcript swipe and keeps vertical scro
       'const transcript = "id:session-switcher-list", sheet = "id:session-switcher-sheet";',
       'const offset = () => Number(app.accessibility("id:session-switcher-scroll-offset").label);',
       'await app.waitFor(transcript);',
+      ...(ios ? [
+        'expect(app.layout("id:session-switcher-overlay")).not.toBe(null);',
+        'expect(app.layout("id:session-switcher-content")).toBe(null);',
+      ] : []),
       ...(ios || android ? [
         drag('"id:session-switcher-horizontal"', -167, 0),
         'await app.waitUntil(() => Number(app.accessibility("id:session-switcher-horizontal-offset").label) > 0);',
@@ -82,6 +86,7 @@ it('previews the session sheet during a transcript swipe and keeps vertical scro
         'await app.drop();',
       ]),
       'await app.waitUntil(() => app.layout(sheet) === null);',
+      ...(ios ? ['expect(app.layout("id:session-switcher-overlay")).not.toBe(null);'] : []),
       drag('transcript', -92, 25),
       'const grabber = "id:session-switcher-grabber";',
       'await app.waitFor(grabber);',

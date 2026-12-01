@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, effect, Overlay, reduceMotion, safeArea, setAccessibilityFocus, signal, untracked, View, windowSize, type GestureResponderEvent, type ViewRef } from 'nsh';
+import { cleanup, computed, createAnimatedValue, effect, Overlay, platform, reduceMotion, safeArea, setAccessibilityFocus, signal, untracked, View, windowSize, type GestureResponderEvent, type ViewRef } from 'nsh';
 import { NavPage } from './navigation-page';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import { t } from './i18n';
@@ -206,10 +206,11 @@ export function NativeSessionSwitcherSheet(props: SessionSwitcherActions & {
     if (sheet.interactive()) void sheet.settle(start);
   }
 
-  return <If when={sheet.visible()}>
+  // The UIKit overlay must already exist when the transcript receives the first touch.
+  return <If when={platform.os === 'ios' || sheet.visible()}>
     <Overlay testID="session-switcher-overlay" margin={0} onCancel={sheet.modal() ? () => { if (sheet.interactive()) dismiss(); else sheet.reset(); } : undefined} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: sheet.modal() ? 'auto' : 'none' }}>
       <View testID="session-switcher-backdrop" class="absolute inset-0" accessibilityElementsHidden style={{ backgroundColor: 'black', opacity: dim, pointerEvents: sheet.modal() ? 'auto' : 'none' }} onPress={dismiss} />
-      <View testID="session-switcher-sheet" role="dialog" accessibilityLabel={t('mobile.sessions.sheet.title')}
+      <View testID={sheet.visible() ? 'session-switcher-sheet' : undefined} role="dialog" accessibilityLabel={t('mobile.sessions.sheet.title')}
         accessibilityElementsHidden={!sheet.interactive()} class="absolute bottom-0 inset-x-0 overflow-hidden rounded-t-2xl bg-background"
         style={{ height: windowSize().height * expanded, transform: [{ translateY: offset() }], pointerEvents: sheet.interactive() ? 'auto' : 'none' }}>
         <View testID="session-switcher-grabber" class="h-6 items-center justify-center" ref={view => { handle = view; }}
