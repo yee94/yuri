@@ -18,6 +18,17 @@ describe('send flight placement', () => {
     expect(plan.measure(source, sample)).toEqual({ kind: 'wait' });
   });
 
+  it('keeps a multi-line bubble on the input last line and grows it from the input visible box', () => {
+    const plan = createSendFlightPlan({ ...config, lineHeight: 22 });
+    plan.measure(source, sample);
+    // Text bottoms: input 640 + 8 + 22 = 670, bubble 501 + 124 - 6 = 619. Hidden above the input box: 124 - 22 - 12.
+    expect(plan.measure(source, sample)).toMatchObject({ kind: 'animate', landing: { dy: 51, reveal: 90 } });
+    const single = createSendFlightPlan({ ...config, lineHeight: 22 });
+    const line = { ...sample, target: { ...target, height: 34 } };
+    single.measure(source, line);
+    expect(single.measure(source, line)).toMatchObject({ kind: 'animate', landing: { dy: 141, reveal: 0 } });
+  });
+
   it('uses the new position after keyboard or scroll movement during a one-time snapshot', () => {
     const plan = createSendFlightPlan({ ...config, capture: true });
     expect(plan.measure(source, sample).kind).toBe('wait');
