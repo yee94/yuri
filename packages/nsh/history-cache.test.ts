@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createNativeHistoryCache, nativeHistoryCacheKey, settledHistoryPrefix } from './history-cache';
+import { createNativeHistoryCache, nativeHistoryCacheKey } from './history-cache';
 import { messageFrom } from './model';
 import { createAuthorizationCacheCleanup } from './authorization-cache-cleanup';
 const message = (id: string, role = 'assistant', completed: number | undefined = 2) => messageFrom({ id, type: role, time: { created: 1, completed }, text: id })!;
@@ -21,7 +21,7 @@ it('publishes validation in memory only and does not revive it after an in-fligh
   expect((await cold.read(key))?.messages[0].id).toBe('settled');
   expect(cold.validation(key)).toBeUndefined();
   await cache.write(key, { ...snapshot('settled'), complete: true, messages: [{ ...message('live'), contextLive: true }] }, () => true, validation);
-  expect(cache.peek(key)).toMatchObject({ messages: [], complete: false });
+  expect(cache.peek(key)?.messages.map(row => [row.id, row.contextLive])).toEqual([['live', undefined]]);
   expect(cache.validation(key)).toBeUndefined();
 });
 it('rejects a completed disk seed at the final consumer when clear runs between Promise delivery callbacks', async () => {
@@ -331,12 +331,18 @@ it('restores a settled contiguous snapshot across cache instances, including opa
   expect(restored?.messages[0].contextContent).toBe(restored?.messages[0].content);
   expect(await cold.read('other')).toBeUndefined();
 });
-it('never persists unfinished rows or following rows that would make a hole in the prefix', async () => {
-  const done = message('done'), live = message('live'); live.time = { created: 2 }; const following = message('later', 'user');
-  expect(settledHistoryPrefix([done, live, following])).toEqual([done]);
+it('keeps a running tail and its provisional rows for display, but never validates that window', async () => {
+  const compaction = messageFrom({ id: 'compaction', type: 'compaction' })!, done = message('done'), live = { ...message('live'), contextLive: true }; live.time = { created: 2 };
+  const sent = message('sent', 'user'), validation = { generation: 1, at: 100 };
   const storage = storageFixture(), cache = createNativeHistoryCache(storage);
-  await cache.write('scope', { ...snapshot('unused'), messages: [done, live, following] }, () => true);
-  expect((await createNativeHistoryCache(storage).read('scope'))?.messages).toEqual([done]);
+  await cache.write('scope', { ...snapshot('unused'), messages: [compaction, done, live, sent], provisional: ['live', 'sent', 'gone'] }, () => true, validation);
+  expect(cache.validation('scope')).toBeUndefined();
+  const restored = await createNativeHistoryCache(storage).read('scope');
+  expect(restored?.messages.map(row => row.id)).toEqual(['compaction', 'done', 'live', 'sent']);
+  expect(restored?.messages[2].contextLive).toBeUndefined();
+  expect(restored?.provisional).toEqual(['live', 'sent']);
+  await cache.write('scope', { ...snapshot('unused'), messages: [compaction, done] }, () => true, validation);
+  expect(cache.validation('scope')).toEqual(validation);
 });
 it('keeps the old durable snapshot after failed slot/index commit and recovers the journal on next read', async () => {
   for (const failAt of [2, 3]) {
@@ -421,4 +427,79 @@ it('rejects malformed or cross-scope records without fabricating authoritative e
   storage.values.set(slot, JSON.stringify({ version: 1, key: 'other', snapshot: snapshot('row') }));
   expect(await createNativeHistoryCache(storage).read('scope')).toBeUndefined();
   storage.values.set(slot, '{'); await expect(createNativeHistoryCache(storage).read('scope')).rejects.toThrow();
+});
+it('makes room inside the shared Storage quota before writing, instead of failing after the fact', async () => {
+  const quota = 6000, storage = storageFixture(), original = storage.setItem.getMockImplementation()!;
+  const used = (values: Map<string, string>) => [...values].reduce((sum, [key, value]) => sum + Buffer.byteLength(key) + Buffer.byteLength(value), 0);
+  storage.setItem.mockImplementation(async (key: string, value: string) => {
+    const next = new Map(storage.values); next.set(key, value);
+    if (used(next) > quota) throw Object.assign(Error('storage is full'), { code: 'ERR_NSH_QUOTA_EXCEEDED' });
+    return original(key, value);
+  });
+  const limits = { sessions: 12, bytes: 1_000_000, durableSessions: 150, durableBytes: 3600 };
+  const cache = createNativeHistoryCache(storage, limits);
+  const sized = (id: string) => { const value = snapshot(id); value.messages[0].text = '界'.repeat(300); return value; };
+  for (const id of ['a', 'b', 'c', 'd', 'e']) await cache.write(id, sized(id), () => true);
+  expect(used(storage.values)).toBeLessThanOrEqual(quota);
+  const cold = createNativeHistoryCache(storage, limits);
+  expect((await cold.read('e'))?.messages[0].id).toBe('e');
+  expect(await cold.read('a')).toBeUndefined();
+});
+it('persists the newest part of an oversized window with an unknown cursor while memory keeps all of it', async () => {
+  const storage = storageFixture(), limits = { sessions: 12, bytes: 1_000_000, durableSessions: 150, durableBytes: 4000 };
+  const cache = createNativeHistoryCache(storage, limits);
+  const messages = Array.from({ length: 12 }, (_, index) => { const row = message(`m-${index}`); row.text = 'x'.repeat(300); return row; });
+  await cache.write('scope', { messages, cursor: 'opaque:older', complete: false, revert: null, provisional: ['m-0', 'm-11'] }, () => true);
+  expect(cache.peek('scope')?.messages).toHaveLength(12);
+  const restored = await createNativeHistoryCache(storage, limits).read('scope');
+  expect(restored?.partial).toBe(true); expect(restored?.cursor).toBeNull(); expect(restored?.complete).toBe(false);
+  expect(restored?.messages.at(-1)?.id).toBe('m-11');
+  expect(restored!.messages.length).toBeLessThan(12);
+  expect(restored?.provisional).toEqual(['m-11']);
+});
+it('stores settled bulky tool output as the Host slim part on disk only, and writes shared contextContent once', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage);
+  const image = { type: 'image', data: 'A'.repeat(40_000) };
+  const raw = { id: 'tooling', type: 'assistant', time: { created: 1, completed: 2 }, parts: [
+    { id: 'big', type: 'tool', tool: 'read', state: { status: 'completed', title: 'shot.png', input: { filePath: 'shot.png' }, content: [image] } },
+    { id: 'small', type: 'tool', tool: 'read', state: { status: 'completed', title: 'a.ts', input: { filePath: 'a.ts' }, output: 'short' } },
+    { id: 'edit', type: 'tool', tool: 'edit', state: { status: 'completed', title: 'b.ts', output: 'x'.repeat(40_000) } },
+  ] };
+  const tooling = messageFrom(raw)!, running = messageFrom({ ...raw, id: 'running', time: { created: 3 } })!;
+  await cache.write('scope', { messages: [message('user', 'user'), tooling, running], cursor: null, complete: true, revert: null }, () => true);
+  expect(cache.peek('scope')?.messages[1]).toBe(tooling);
+  const slot = [...storage.values.keys()].find(name => name.includes(':record:'))!;
+  // Only the running message keeps the image: content, tools and contextRaw, without a contextContent copy.
+  expect(storage.values.get(slot)!.split(image.data).length - 1).toBe(3);
+  const restored = (await createNativeHistoryCache(storage).read('scope'))!;
+  const [, cold, live] = restored.messages;
+  const big = cold.content!.find(part => part.id === 'big')!;
+  expect(big.slim).toBe(true); expect(big.state).toEqual({ status: 'completed', title: 'shot.png', input: { filePath: 'shot.png' } });
+  expect(cold.tools.find(part => part.id === 'big')?.slim).toBe(true);
+  expect((cold.contextRaw!.parts as Array<Record<string, unknown>>).find(part => part.id === 'big')?.slim).toBe(true);
+  expect(cold.content!.find(part => part.id === 'small')?.slim).toBeUndefined();
+  expect(cold.content!.find(part => part.id === 'edit')?.slim).toBeUndefined();
+  expect(cold.contextContent).toBe(cold.content);
+  // A message still running keeps its whole output.
+  expect(live.content!.find(part => part.id === 'big')?.slim).toBeUndefined();
+});
+it('keeps the latest loaded window whole in memory and evicts older sessions first', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage, { sessions: 4, bytes: 60_000, durableSessions: 4 });
+  const rows = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => { const row = message(`${prefix}${index}`); row.text = 'x'.repeat(1000); return row; });
+  // Each window fits the budget alone; together they do not.
+  await cache.write('a', { messages: rows('a', 12), cursor: 'opaque:a', complete: false, revert: null }, () => true);
+  await cache.write('b', { messages: rows('b', 16), cursor: 'opaque:b', complete: false, revert: null }, () => true);
+  expect(cache.peek('a')).toBeUndefined();
+  const kept = cache.peek('b');
+  expect(kept?.messages).toHaveLength(16); expect(kept?.cursor).toBe('opaque:b'); expect(kept?.partial).toBeUndefined();
+});
+it('keeps only the newest rows of a window beyond the whole memory budget, as a partial seed', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage, { sessions: 4, bytes: 8000, durableSessions: 4 });
+  const rows = Array.from({ length: 10 }, (_, index) => { const row = message(`w${index}`); row.text = 'x'.repeat(1000); return row; });
+  await cache.write('b', { messages: rows, cursor: 'opaque:older', complete: false, revert: null }, () => true, { generation: 1, at: 1 });
+  const kept = cache.peek('b')!;
+  expect(kept.messages.length).toBeGreaterThan(0); expect(kept.messages.length).toBeLessThan(10);
+  expect(kept.messages).toEqual(rows.slice(-kept.messages.length));
+  expect(kept).toMatchObject({ cursor: null, complete: false, partial: true });
+  expect(cache.validation('b')).toBeUndefined();
 });

@@ -468,3 +468,162 @@ it('a staged revert invalidates the persisted window before a new Chat can seed 
   read = () => new Promise(() => {}); const reopened = state.createChat(target); await flush();
   expect(reopened.messages()).toEqual([]);
 });
+
+const step = (id: string, completed = true) => ({ id, type: 'assistant', text: `Step ${id}`, time: { created: 1, ...(completed ? { completed: 2 } : {}) } });
+const runningPage = (steps: string[], live: string) => ({ data: [...rows(0, 1), ...steps.map(id => step(id)), step(live, false)].reverse(), cursor: { next: null } });
+async function leave(work: () => unknown) { const start = h.cleanups.length; const value = work(); await flush(); return { value, close: () => h.cleanups.splice(start).forEach(stop => stop()) }; }
+
+it('reopens a running session with the live tail it left, then merges the newer Host page in one commit', async () => {
+  h.authorizationID = 'fixture-authorization'; h.busy = true;
+  read = () => runningPage(['a-0', 'a-1'], 'live');
+  const state = await import('./state'); await state.loadConnections();
+  const first = await leave(() => state.createChat(target, { loadLatestUser: true }));
+  const chat = first.value;
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  dispatchStream('session.step.started', { assistantMessageID: 'live-2', agent: 'build' });
+  dispatchStream('session.text.delta', { assistantMessageID: 'live-2', ordinal: 0, delta: 'Next' });
+  await vi.advanceTimersByTimeAsync(40);
+  const shown = chat.messages().map(row => row.id);
+  expect(shown).toEqual(['row-0', 'a-0', 'a-1', 'live', 'live-2']);
+  first.close();
+
+  vi.setSystemTime(Date.now() + 12_000);
+  const gate = deferred<unknown>(); read = () => gate.promise;
+  const reopened = state.createChat(target, { loadLatestUser: true });
+  expect(reopened.messages().map(row => row.id)).toEqual(shown);
+  expect(reopened.loading()).toBe(false);
+  expect(reopened.messagesResolved()).toBe(false);
+  expect(reopened.streamingMessageIDs().size).toBe(0);
+  const retained = reopened.messages()[1];
+  await flush(); gate.resolve(runningPage(['a-0', 'a-1', 'live', 'live-2'], 'live-3')); await flush();
+  expect(reopened.messages().map(row => row.id)).toEqual(['row-0', 'a-0', 'a-1', 'live', 'live-2', 'live-3']);
+  expect(reopened.messages()[1]).toBe(retained);
+  expect(reopened.messagesResolved()).toBe(true);
+});
+
+it('drops a seeded live row the Host never confirmed and keeps the older loaded window', async () => {
+  h.authorizationID = 'fixture-authorization';
+  const state = await import('./state'); await state.loadConnections();
+  const first = await leave(() => state.createChat(target));
+  await first.value.loadOlder(); await flush();
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120);
+  dispatchStream('session.text.delta', { assistantMessageID: 'ghost', ordinal: 0, delta: 'never persisted' });
+  await vi.advanceTimersByTimeAsync(40);
+  expect(first.value.messages()).toHaveLength(41);
+  first.close();
+
+  vi.setSystemTime(Date.now() + 12_000);
+  const gate = deferred<unknown>(); read = () => gate.promise;
+  const reopened = state.createChat(target);
+  expect(reopened.messages()).toHaveLength(41);
+  await flush(); gate.resolve(page(20)); await flush();
+  expect(reopened.messages().map(row => row.id)).toEqual(rows(0, 40).map(row => row.id));
+});
+
+it('a partial cold seed lets the first newest Host page own the older cursor', async () => {
+  h.authorizationID = 'fixture-authorization';
+  const { chat } = await open(); await chat.loadOlder(); await flush();
+  const key = [...h.storage.keys()].find(name => name.startsWith('nsh:history-cache:v1:record:'))!;
+  const stored = JSON.parse(h.storage.get(key)!);
+  stored.snapshot = { ...stored.snapshot, messages: stored.snapshot.messages.slice(-30), cursor: null, complete: false, partial: true };
+  h.storage.set(key, JSON.stringify(stored));
+  h.disposers.splice(0).forEach(stop => stop()); h.cleanups.splice(0).forEach(stop => stop()); h.listeners.clear();
+  vi.resetModules(); const gate = deferred<unknown>(); read = () => gate.promise;
+  const state = await import('./state'); await state.loadConnections(); const cold = state.createChat(target); await flush();
+  expect(cold.messages().map(row => row.id)).toEqual(rows(10, 30).map(row => row.id));
+  expect(cold.more()).toBe(true);
+  read = url => url.searchParams.has('cursor') ? page(0, null) : page(20);
+  gate.resolve(page(20)); await flush();
+  expect(cold.messages()).toHaveLength(30);
+  await cold.loadOlder(); await flush();
+  expect(cold.messages().map(row => row.id)).toEqual(rows(0, 40).map(row => row.id));
+  expect(cold.more()).toBe(false);
+});
+
+it('a cold seed without the latest authored user waits for the opening fill instead of growing on screen', async () => {
+  h.authorizationID = 'fixture-authorization'; h.busy = true;
+  const steps = Array.from({ length: 6 }, (_, index) => `s-${index}`);
+  read = () => runningPage(steps, 'live');
+  const state = await import('./state'); await state.loadConnections();
+  const first = await leave(() => state.createChat(target, { loadLatestUser: true }));
+  dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120); await flush();
+  first.close();
+  const key = [...h.storage.keys()].find(name => name.startsWith('nsh:history-cache:v1:record:'))!;
+  const stored = JSON.parse(h.storage.get(key)!);
+  stored.snapshot = { ...stored.snapshot, messages: stored.snapshot.messages.slice(-3), cursor: null, complete: false, partial: true };
+  h.storage.set(key, JSON.stringify(stored));
+  h.disposers.splice(0).forEach(stop => stop()); h.cleanups.splice(0).forEach(stop => stop()); h.listeners.clear();
+  vi.resetModules(); let fail!: (error: Error) => void; const pending = new Promise<unknown>((_, reject) => { fail = reject; }); read = () => pending;
+  const cold = await import('./state'); await cold.loadConnections();
+  const chat = cold.createChat(target, { loadLatestUser: true }); await flush();
+  // Kept for the failure fallback, but not presented as a finished opening.
+  expect(chat.messages().map(row => row.id)).toEqual(['s-4', 's-5', 'live']);
+  expect(chat.historySeedShown()).toBe(false);
+  expect(chat.initialHistoryPending()).toBe(true);
+  fail(new Error('history unavailable')); await flush();
+  expect(chat.messageReadError()).toBe('history unavailable');
+  expect(chat.initialHistoryPending()).toBe(false);
+});
+
+it('presents whole turns: one older load pages through a tool-heavy turn until the next authored user', async () => {
+  // Chronological: U0 x0..x18 | U1 y0..y58 | U2 z0..z9, paged newest-first by 20.
+  const seq = [['U0'], Array.from({ length: 19 }, (_, i) => `x${i}`), ['U1'], Array.from({ length: 59 }, (_, i) => `y${i}`), ['U2'], Array.from({ length: 10 }, (_, i) => `z${i}`)].flat();
+  const row = (id: string) => id.startsWith('U') ? { id, type: 'user', text: id } : step(id);
+  read = url => {
+    const cursor = url.searchParams.get('cursor'), k = cursor ? Number(cursor.slice(1)) : 0;
+    const end = seq.length - 20 * k, begin = Math.max(0, end - 20);
+    return { data: seq.slice(begin, end).map(row).reverse(), cursor: { next: begin > 0 ? `c${k + 1}` : null } };
+  };
+  const { chat } = await open();
+  // The partial turn above the newest authored user stays loaded but is not presented.
+  expect(chat.messages()[0]?.id).toBe('y50');
+  expect(chat.presentedMessages().map(item => item.id)).toEqual(['U2', ...Array.from({ length: 10 }, (_, i) => `z${i}`)]);
+  await chat.loadOlder(); await flush();
+  expect(requests().map(url => url.searchParams.get('cursor')).filter(Boolean)).toEqual(['c1', 'c2', 'c3']);
+  expect(chat.presentedMessages()[0]?.id).toBe('U1');
+  expect(chat.messages()[0]?.id).toBe('x10');
+  await chat.loadOlder(); await flush();
+  expect(chat.more()).toBe(false);
+  expect(chat.presentedMessages().map(item => item.id)).toEqual(seq);
+});
+
+it('opens a session the live root stream reports running in its running presentation before any status read', async () => {
+  const gate = deferred<unknown>(); read = () => gate.promise;
+  const state = await import('./state'); await state.loadConnections();
+  const { emptySessionWork } = await import('./session-work');
+  state.sessionWork.set({ ...emptySessionWork, authoritative: true, running: new Set([target.id]) });
+  const chat = state.createChat(target, { loadLatestUser: true });
+  expect(chat.busy()).toBe(true);
+  const remote = state.createChat({ ...target, remote: { hubId: 'hub', hostId: 'remote', instanceId: 'instance' } });
+  expect(remote.busy()).toBe(false);
+  state.sessionWork.set({ ...emptySessionWork, authoritative: false, running: new Set([target.id]) });
+  expect(state.createChat({ ...target, id: 'other' }).busy()).toBe(false);
+});
+
+it('re-entering a running tool-heavy session keeps the older turns loaded before leaving', async () => {
+  h.authorizationID = 'fixture-authorization'; h.busy = true;
+  // Chronological: U0 x0..x18 | U1 y0..y58 | U2 z0..z9 (z9 running), paged newest-first by 20.
+  let seq = [['U0'], Array.from({ length: 19 }, (_, i) => `x${i}`), ['U1'], Array.from({ length: 59 }, (_, i) => `y${i}`), ['U2'], Array.from({ length: 10 }, (_, i) => `z${i}`)].flat();
+  const row = (id: string) => id.startsWith('U') ? { id, type: 'user', text: id } : step(id, id !== seq.at(-1));
+  read = url => {
+    const cursor = url.searchParams.get('cursor'), k = cursor ? Number(cursor.slice(1)) : 0;
+    const end = seq.length - 20 * k, begin = Math.max(0, end - 20);
+    return { data: seq.slice(begin, end).map(row).reverse(), cursor: { next: begin > 0 ? `c${k + 1}` : null } };
+  };
+  const state = await import('./state'); await state.loadConnections();
+  const first = await leave(() => state.createChat(target, { loadLatestUser: true }));
+  await first.value.loadOlder(); await flush();
+  expect(first.value.presentedMessages()[0]?.id).toBe('U1');
+  const shown = first.value.messages().map(item => item.id);
+  first.close();
+  // Two more steps ran while away.
+  vi.setSystemTime(Date.now() + 5_000); seq = [...seq, 'z10', 'z11'];
+  const before = requests().length;
+  const reopened = state.createChat(target, { loadLatestUser: true });
+  expect(reopened.messages().map(item => item.id)).toEqual(shown);
+  await flush(); await vi.advanceTimersByTimeAsync(200); await flush();
+  expect(reopened.messages()[0]?.id).toBe(shown[0]);
+  expect(reopened.presentedMessages()[0]?.id).toBe('U1');
+  expect(reopened.messages().at(-1)?.id).toBe('z11');
+  expect(requests().slice(before).map(url => url.searchParams.get('cursor'))).toEqual([null]);
+});

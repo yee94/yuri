@@ -657,7 +657,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     cancelActivityFill?.(true);
     batch(() => { resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection(); historyGeneration.set(historyGeneration() + 1); });
   }
-  const loading = signal(false), sending = signal(false), busy = signal(false), more = signal(false), hasGap = signal(false);
+  // A seeded running turn opens in its running presentation; the live root stream already knows it runs.
+  const knownRunning = untracked(() => target.kind === 'session' && !remote && sessionWork().authoritative && sessionWork().running.has(target.id));
+  const loading = signal(false), sending = signal(false), busy = signal(knownRunning), more = signal(false), hasGap = signal(false);
   const olderLoading = signal(false), historyError = signal('');
   const authoredHistoryGeneration = signal(-1);
   const durable = openDraft(draftHost, target, {
@@ -732,21 +734,26 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   let messagesLoaded = false;
   const historySeedShown = signal(false);
   let authorityMessageIDs = new Set<string>();
+  /** Seeded display rows that the next newest Host page must confirm or drop. */
+  let seedProvisionalIDs = new Set<string>();
+  /** A partial durable seed keeps only the newest rows, so the next newest page owns the older cursor. */
+  let seedCursorUnknown = false;
   function rememberHistory(validatedAt?: number) {
     if (!cacheKey || !cacheCurrent() || !messagesLoaded || !resolvedAuthority() || hasGap() || historyRepairPending() || historyNeedsReset) return;
     const rows = messages();
     const writeGeneration = operationLane.generation;
     const unchanged = rows === rememberedRows && cursor === rememberedCursor && revertSource() === rememberedRevert;
     if (unchanged && validatedAt === undefined) return;
-    const pending = rows.findIndex(message => !authorityMessageIDs.has(message.id) || streaming.has(message.id));
-    const snapshot = { messages: pending < 0 ? rows : rows.slice(0, pending), cursor, complete: pending < 0 && !more(),
+    // Live and locally sent rows are kept for display only; they never anchor a merge or skip validation.
+    const provisional = rows.filter(message => !authorityMessageIDs.has(message.id) || streaming.has(message.id)).map(message => message.id);
+    const snapshot = { messages: rows, cursor, complete: !more(), ...(provisional.length ? { provisional } : {}),
       ...(contactGeneration === undefined ? {} : { generation: contactGeneration }), ...(contactRevision < 0 ? {} : { revision: contactRevision }), revert: revertSource() };
-    if (validatedAt !== undefined && target.kind === 'session' && pending < 0 && idleConfirmed && !busy() && (snapshot.complete || cursor) && !historyBoundaryMissing()
+    if (validatedAt !== undefined && target.kind === 'session' && !provisional.length && idleConfirmed && !busy() && (snapshot.complete || cursor) && !historyBoundaryMissing()
       && rows.every(isSettledHistoryMessage)) {
       historyValidatedAt = validatedAt;
       historySWR.markFresh(historyValidatedAt);
     }
-    const validation = pending < 0 && historyValidatedAt !== undefined ? { generation: writeGeneration, at: historyValidatedAt } : undefined;
+    const validation = !provisional.length && historyValidatedAt !== undefined ? { generation: writeGeneration, at: historyValidatedAt } : undefined;
     if (unchanged) { historyCache.markValidated(cacheKey, snapshot, validation); return; }
     rememberedRows = rows; rememberedCursor = cursor; rememberedRevert = revertSource();
     void historyCache.write(cacheKey, snapshot, () => cacheCurrent() && generation === writeGeneration, validation).catch(() => {});
@@ -1100,7 +1107,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     batch(() => {
       if (historyPresentationListener) presentHistory('successful-history', { rows, hasGap: false, more: !page.complete, repairPending: false, resolved: true, readError: '' });
       streaming.clear(); catchup = undefined; olderCursors.clear(); hasGap.set(false); messages.set(rows); cursor = page.cursor; more.set(!page.complete); messagesLoaded = true;
-      authorityMessageIDs = new Set(page.messages.map(message => message.id));
+      authorityMessageIDs = new Set(page.messages.map(message => message.id)); seedProvisionalIDs.clear(); seedCursorUnknown = false;
       historyNeedsReset = false; historyRepairPending.set(false);
       resolvedAuthority.set(true);
       updateTasks();
@@ -1214,6 +1221,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   const isAuthoredUser = (row: Message) => row.role === 'user' && row.projectionInfo?.nativeType === 'user'
     && !row.content?.some(part => part.type === 'subtask' || part.type === 'compaction')
     && (!row.content?.length || !row.content.every(part => part.synthetic === true));
+  /** While older history remains, display starts at an authored user. An older page then adds whole turns above
+   *  instead of growing the top turn's row from its top, which the native List shows as a jump. */
+  const presentedMessages = () => {
+    const rows = visibleMessages();
+    if (target.kind !== 'session' || !more()) return rows;
+    const start = rows.findIndex(isAuthoredUser);
+    return start > 0 ? rows.slice(start) : rows;
+  };
   const initialHistoryPending = () => !!dependencies.loadLatestUser && target.kind === 'session' && current()
     && !messageReadError() && !historyError() && (!messagesResolved() || more() && authoredHistoryGeneration() !== historyGeneration());
   async function loadLatestUser(lane: OperationLane) {
@@ -1246,7 +1261,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const work = Promise.resolve().then(async () => {
       // Serialize history writes without putting a cursor read behind forms, inbox or permissions.
       if (snapshotHistoryFlight) await snapshotHistoryFlight;
-      if (valid() && cursor) await loadSnapshot(true, ['messages'], lane);
+      // A page inside a hidden partial turn reveals nothing, so keep paging until a whole turn appears above.
+      const head = () => presentedMessages()[0]?.id, before = head();
+      const partialTurnHidden = () => visibleMessages().findIndex(isAuthoredUser) > 0;
+      for (let pages = 0; pages < 50 && valid() && cursor; pages++) {
+        const at = cursor;
+        await loadSnapshot(true, ['messages'], lane);
+        if (!valid() || cursor === at || !more() || head() !== before || !partialTurnHidden()) break;
+      }
     });
     olderFlight = work;
     try { await work; }
@@ -1408,12 +1430,14 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
                   && ((message.ordinal ?? 0) < (first.ordinal ?? 0) || message.ordinal === first.ordinal && message.id < first.id));
                 rows = prepareMessages([...olderHistory, ...page.messages], streamAtStart);
               } else if (!older) {
-                const known = new Set(previous.map(message => message.id));
+                const pageIDs = new Set(page.messages.map(message => message.id));
+                const base = seedProvisionalIDs.size ? previous.filter(message => !seedProvisionalIDs.has(message.id) || pageIDs.has(message.id)) : previous;
+                const known = new Set(base.map(message => message.id));
                 const first = page.messages.find(message => known.has(message.id));
-                const boundary = first ? previous.findIndex(message => message.id === first.id) : -1;
-                rows = prepareMessages(boundary >= 0 ? [...previous.slice(0, boundary), ...page.messages] : mergeMessages(previous, page.messages), streamAtStart);
+                const boundary = first ? base.findIndex(message => message.id === first.id) : -1;
+                rows = prepareMessages(boundary >= 0 ? [...base.slice(0, boundary), ...page.messages] : mergeMessages(base, page.messages), streamAtStart);
               } else rows = prepareMessages(mergeHistoryMessages(previous, page.messages, true), streamAtStart);
-              const ownsCursor = older || !messagesLoaded || !previous.length || reset || page.complete;
+              const ownsCursor = older || !messagesLoaded || !previous.length || reset || page.complete || seedCursorUnknown;
               if (historyPresentationListener) presentHistory(historyReadFailed ? 'failure' : 'successful-history', { rows, more: ownsCursor ? !page.complete : more(), hasGap: reset || page.complete || !older ? false : hasGap(),
                 repairPending: replacing ? false : historyRepairPending(), resolved: true, readError: '', historyError: older ? '' : historyError(), historyGeneration: historyGeneration() + (reset ? 1 : 0) });
               if (reset) { resetHistoryAuthority(); streaming.clear(); }
@@ -1428,8 +1452,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
              if (reset) olderCursors.clear();
              else if (older && cursor) olderCursors.add(cursor);
              else if (!messagesLoaded || !previous.length || page.complete) olderCursors.clear();
-             if (older || !messagesLoaded || !previous.length || reset || page.complete) { cursor = page.cursor; more.set(!page.complete); }
+             if (ownsCursor) { cursor = page.cursor; more.set(!page.complete); }
              messagesLoaded = true;
+             if (!older) { seedProvisionalIDs.clear(); seedCursorUnknown = false; }
               authorityMessageIDs = new Set(messages().filter(message => coverage.has(message.id)).map(message => message.id));
               const userSearch = latestUserSearch;
               const generation = historyGeneration();
@@ -2230,8 +2255,11 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (!historySeedCurrent()) return false;
     batch(() => {
       messages.set(snapshot.messages); cursor = snapshot.cursor; more.set(!snapshot.complete); messagesLoaded = true;
-      if (target.kind === 'session') historySeedShown.set(true);
-      authorityMessageIDs = new Set(snapshot.messages.map(message => message.id));
+      // A seed without the latest authored user makes the opening fill grow the newest turn row from its top,
+      // which the native List shows as jumps. Such a seed waits for the fill and appears once.
+      if (target.kind === 'session' && (!dependencies.loadLatestUser || snapshot.complete || snapshot.messages.some(isAuthoredUser))) historySeedShown.set(true);
+      seedProvisionalIDs = new Set(snapshot.provisional); seedCursorUnknown = snapshot.partial === true;
+      authorityMessageIDs = new Set(snapshot.messages.filter(message => !seedProvisionalIDs.has(message.id)).map(message => message.id));
       contactGeneration = snapshot.generation; contactRevision = snapshot.revision ?? -1;
       if (!historyRevision) revertSource.set(snapshot.revert);
     });
@@ -2261,7 +2289,8 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const visible = runtimeReady() && syncDemand() && lifecycle() === 'active' && chatOwners().at(-1) === owner;
     const connection = app.connection();
     const mode = messageStreamMode();
-    if (!visible || !connection || !current()) { clearStreamingSelection(); goalCore.cancel(); activityFill.cancel(); void durable.flush().catch(() => {}); return; }
+    // Leaving keeps the latest displayed window, including rows that arrived over the live stream.
+    if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); goalCore.cancel(); activityFill.cancel(); void durable.flush().catch(() => {}); return; }
     activation++;
     const lane = operationLane;
     const ownerID = `chat-${owner}-${activation}`;
@@ -2336,6 +2365,6 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (queueEdit()) await recoverQueueEdit(initialOperationLane);
     if (laneCurrent(initialOperationLane) && pendingSend()) await recoverPendingSend();
   }).catch(fail);
-  cleanup(() => { historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
-  return { title, captureOperation, initialHistoryPending, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
+  cleanup(() => { rememberHistory(); historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
+  return { title, captureOperation, initialHistoryPending, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
 }

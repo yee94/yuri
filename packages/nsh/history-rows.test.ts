@@ -156,7 +156,8 @@ it('keeps the List item identity while eight older pages enrich one assistant gr
 
 it('production List matches primitive identities, not replacement grouped row objects', () => {
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'application.tsx'), 'utf8');
-  expect(source).toContain('const historyList = createNativeHistoryList(bodyRows);');
+  expect(source).toContain('const historyList = createNativeHistoryList(coldOpeningRows);');
+  expect(source).toContain("chat.initialHistoryPending() ? noBodyRows : bodyRows()");
   expect(source).toContain('each={historyList.keys()}');
   expect(source).toContain('keyExtractor={key => key}');
   expect(source).toContain('const observedRow = historyList.observe(key);');

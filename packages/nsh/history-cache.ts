@@ -1,8 +1,9 @@
-import { record, type ChatTarget, type Connection, type Message, type MessagePage } from './model';
+import { record, type ChatTarget, type Connection, type Message, type MessagePage, type Row } from './model';
 import type { NativeRevert } from './transcript-actions-core';
 import type { HistoricalChange } from './chat-changes-model';
 
-type Snapshot = MessagePage & { revert: NativeRevert | null };
+/** `provisional` rows were displayed from the live stream or a local send and have no Host page authority yet. */
+type Snapshot = MessagePage & { revert: NativeRevert | null; provisional?: string[]; partial?: boolean };
 type TurnChanges = Map<string, readonly HistoricalChange[]>;
 const turnChangeStatuses = new Set(['added', 'deleted', 'modified', 'renamed']);
 /** Disk keeps the card summary only. File bodies are read lazily when the sheet opens. */
@@ -37,18 +38,99 @@ export function nativeHistoryCacheKey(connection: Connection | null, target: Cha
   return connection?.authorizationID ? JSON.stringify([connection.id, connection.authorizationID, target.kind, target.directory, target.id]) : null;
 }
 
-/** A cached prefix must stay contiguous and must never restore an unfinished reply as live. */
+/** Only a fully settled window may skip the Host read; unsettled rows are still displayed. */
 export function isSettledHistoryMessage(message: Message): boolean {
-  return message.contextLive !== true && (message.role === 'user' || Number.isFinite(message.time?.completed));
+  return message.contextLive !== true && (message.role === 'user' || message.role === 'compaction' || Number.isFinite(message.time?.completed));
 }
 
-export function settledHistoryPrefix(messages: readonly Message[]): Message[] {
-  const end = messages.findIndex(message => !isSettledHistoryMessage(message));
-  return messages.slice(0, end < 0 ? undefined : end);
+export const isSettledHistorySnapshot = (snapshot: Pick<Snapshot, 'messages' | 'provisional'>): boolean =>
+  !snapshot.provisional?.length && snapshot.messages.every(isSettledHistoryMessage);
+
+/** Native Storage accounts its shared quota in UTF-8 bytes of keys and values. */
+function utf8Bytes(text: string): number {
+  let bytes = text.length;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code > 0x7f) bytes += code > 0x7ff && (code < 0xd800 || code > 0xdfff) ? 2 : 1;
+  }
+  return bytes;
+}
+
+/** A seed is never live: the reopened Chat restores no stream overlay from it. */
+function presentationRow(message: Message): Message {
+  if (message.contextLive !== true) return message;
+  const { contextLive: _live, ...row } = message;
+  return row;
+}
+
+// Same tools and threshold as the Host's deferred tool output (session-turn-pages native-payload).
+const deferredOutputTools = new Set(['read', 'grep', 'glob', 'list', 'webfetch']);
+const largeToolOutput = 16 * 1024;
+/** Disk only: settled bulky output (images included) is stored as the Host's slim part and materializes on demand. */
+function deferredToolPart(part: Row): Row {
+  if (part.type !== 'tool' || part.slim === true || !deferredOutputTools.has(String(part.name ?? part.tool))) return part;
+  const state = record(part.state);
+  if (state.status !== 'completed') return part;
+  const { output, content, ...rest } = state;
+  if ((JSON.stringify(output) ?? '').length + (JSON.stringify(content) ?? '').length < largeToolOutput) return part;
+  return { ...part, slim: true, state: rest };
+}
+function durableMessage(message: Message): Message {
+  if (message.role !== 'assistant' || !(Number(message.time?.completed) > 0) || !message.content?.some(part => deferredToolPart(part) !== part)) return message;
+  const deferred = new Map<Row, Row>();
+  const parts = <T,>(items: T): T => Array.isArray(items) ? items.map(item => {
+    if (!item || typeof item !== 'object') return item;
+    let next = deferred.get(item as Row);
+    if (!next) { next = deferredToolPart(item as Row); deferred.set(item as Row, next); }
+    return next;
+  }) as T : items;
+  const raw = message.contextRaw && typeof message.contextRaw === 'object' ? record(message.contextRaw) : undefined;
+  const content = parts(message.content);
+  return { ...message, content, tools: parts(message.tools), files: parts(message.files),
+    contextContent: message.contextContent === message.content ? content : parts(message.contextContent),
+    ...(raw ? { contextRaw: { ...raw, ...(Array.isArray(raw.parts) ? { parts: parts(raw.parts) } : {}), ...(Array.isArray(raw.content) ? { content: parts(raw.content) } : {}) } } : {}) };
+}
+
+/** The record form writes contextContent that is the content array itself once. */
+const recordRow = (message: Message): Message => message.contextContent && message.contextContent === message.content ? { ...message, contextContent: undefined } : message;
+// Unchanged rows keep their identity, so each row is measured and slimmed once instead of serializing the window per commit.
+const memoryRowSizes = new WeakMap<Message, number>(), durableRows = new WeakMap<Message, Message>(), durableRowSizes = new WeakMap<Message, number>();
+/** Approximate heap bytes. `tools`, `content`, `contextContent` and `contextRaw.parts` share part objects, so each object counts once. */
+function heapSize(value: unknown, seen: Set<object>): number {
+  if (typeof value === 'string') return value.length * 2 + 16;
+  if (!value || typeof value !== 'object') return 8;
+  if (seen.has(value)) return 8;
+  seen.add(value);
+  let size = 32;
+  if (Array.isArray(value)) for (const item of value) size += heapSize(item, seen);
+  else for (const [key, item] of Object.entries(value)) size += key.length * 2 + 8 + heapSize(item, seen);
+  return size;
+}
+function memoryRowSize(message: Message): number {
+  let bytes = memoryRowSizes.get(message);
+  if (bytes === undefined) { bytes = heapSize(message, new Set()); memoryRowSizes.set(message, bytes); }
+  return bytes;
+}
+function durableRow(message: Message): Message {
+  let row = durableRows.get(message);
+  if (!row) { row = durableMessage(message); durableRows.set(message, row); }
+  return row;
+}
+/** UTF-8 bytes a durable row adds to its record, including its originalContentIDs entry. */
+function durableRowSize(message: Message): number {
+  let bytes = durableRowSizes.get(message);
+  if (bytes === undefined) {
+    bytes = utf8Bytes(JSON.stringify(recordRow(message)) ?? '') + 1 + (message.contextContent && message.contextContent === message.content ? utf8Bytes(JSON.stringify(message.id)) + 1 : 0);
+    durableRowSizes.set(message, bytes);
+  }
+  return bytes;
 }
 
 /** Presentation seeds only. createChat remains the sole message/stream/cursor authority. */
-export function createNativeHistoryCache(storage: Storage, limits = { sessions: 12, bytes: 32 * 1024 * 1024, durableSessions: 150 }) {
+// NSH Storage refuses writes past 5 MiB for the whole app; history leaves room for drafts and settings.
+const durableHistoryBytes = 3 * 1024 * 1024;
+export function createNativeHistoryCache(storage: Storage, limits: { sessions: number; bytes: number; durableSessions: number; durableBytes?: number } = { sessions: 12, bytes: 64 * 1024 * 1024, durableSessions: 150 }) {
+  const durableBytes = limits.durableBytes ?? Math.min(limits.bytes, durableHistoryBytes), durableEntryBytes = Math.floor(durableBytes / 2);
   const memory = new Map<string, { snapshot: Snapshot; bytes: number; validation?: Validation }>();
   // Settled turn diffs are immutable for a turn-changes signature. They live beside the snapshot
   // so a cached transcript and its Changes cards present together.
@@ -104,9 +186,24 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
   function garbageOwners(index: Index, entries: Entry[]): Record<string, string | null> {
     return { ...index.owners, ...Object.fromEntries(entries.map(entry => [entry.slot, authorizationOf(entry.key) ?? null])) };
   }
+  /** The newest rows within `bytes`; a cut window has no known older cursor, like a partial durable record. */
+  function newestWithin(snapshot: Snapshot, bytes: number): { snapshot: Snapshot; bytes: number } {
+    let total = 256, start = snapshot.messages.length;
+    while (start > 0 && total + memoryRowSize(snapshot.messages[start - 1]) <= bytes) total += memoryRowSize(snapshot.messages[--start]);
+    if (start === 0) return { snapshot, bytes: total };
+    const messages = snapshot.messages.slice(start), kept = new Set(messages.map(message => message.id));
+    const provisional = snapshot.provisional?.filter(id => kept.has(id));
+    return { snapshot: { ...snapshot, messages, cursor: null, complete: false, partial: true, provisional: provisional?.length ? provisional : undefined }, bytes: total };
+  }
   function retain(key: string, snapshot: Snapshot, bytes: number, validation?: Validation) {
     memory.delete(key);
-    if (bytes <= limits.bytes) memory.set(key, { snapshot, bytes, validation });
+    // Re-entering must not page a loaded window in again, so the latest entry stays whole and older sessions are
+    // evicted first. Only a window past the whole budget keeps its newest rows.
+    if (bytes > limits.bytes) {
+      ({ snapshot, bytes } = newestWithin(snapshot, limits.bytes)); validation = undefined;
+      if (!snapshot.messages.length) return;
+    }
+    memory.set(key, { snapshot, bytes, validation });
     let total = [...memory.values()].reduce((sum, entry) => sum + entry.bytes, 0);
     for (const [old, entry] of memory) {
       if (memory.size <= limits.sessions && total <= limits.bytes) break;
@@ -136,6 +233,25 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
   function persistedTurnChanges(key: string) {
     const entry = turnChanges.get(key);
     return entry?.size ? Object.fromEntries([...entry].map(([turn, files]) => [turn, files.map(turnChangeSummary)])) : undefined;
+  }
+  /** The durable record within its per-session share; an oversized window keeps its newest messages. */
+  function durableRecord(data: Snapshot, serializeRecord: (value: Snapshot) => string): { raw: string; bytes: number } | undefined {
+    const slotBytes = 64, rows = data.messages.map(durableRow);
+    // Measure from the newest row and serialize only what is kept; the whole window is never serialized to be cut.
+    let budget = durableEntryBytes - slotBytes - 64 - utf8Bytes(serializeRecord({ ...data, messages: [], provisional: undefined })) - utf8Bytes(JSON.stringify(data.provisional ?? []));
+    let start = rows.length;
+    while (start > 0) {
+      const size = durableRowSize(rows[start - 1]);
+      if (size > budget) break;
+      budget -= size; start--;
+    }
+    if (start === rows.length) return;
+    const messages = rows.slice(start), kept = new Set(messages.map(message => message.id));
+    const provisional = data.provisional?.filter(id => kept.has(id));
+    // A suffix has no known older cursor; the next newest Host page supplies one.
+    const value = start === 0 ? { ...data, messages } : { ...data, messages, cursor: null, complete: false, partial: true, provisional: provisional?.length ? provisional : undefined };
+    const raw = serializeRecord(value);
+    return { raw, bytes: utf8Bytes(raw) + slotBytes };
   }
   const api = {
     /** Capture before peek/read; recheck synchronously at the consumer's seed write. */
@@ -175,8 +291,9 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
         const objectRows = (items: unknown) => Array.isArray(items) && items.every(item => item !== null && typeof item === 'object' && !Array.isArray(item));
         const validMessage = (item: unknown) => { const m = record(item); return typeof m.id === 'string' && !!m.id && ['user', 'assistant', 'compaction'].includes(String(m.role)) && typeof m.text === 'string' && typeof m.reasoning === 'string' && typeof m.error === 'string' && ['tools', 'cards', 'files'].every(field => objectRows(m[field])) && (m.content === undefined || objectRows(m.content)); };
         if (value.version !== 1 || value.key !== key || !Array.isArray(snapshot.messages) || !snapshot.messages.every(validMessage) || new Set(snapshot.messages.map(item => record(item).id)).size !== snapshot.messages.length || !(snapshot.cursor === null || typeof snapshot.cursor === 'string') || typeof snapshot.complete !== 'boolean' || snapshot.revert !== null && typeof record(snapshot.revert).messageID !== 'string') return;
+        if (snapshot.provisional !== undefined && (!Array.isArray(snapshot.provisional) || snapshot.provisional.some(id => typeof id !== 'string'))) return;
+        if (snapshot.partial !== undefined && snapshot.partial !== true) return;
         const result = snapshot as Snapshot;
-        if (settledHistoryPrefix(result.messages).length !== result.messages.length) return;
         const originalContent = new Set(Array.isArray(value.originalContentIDs) ? value.originalContentIDs : []);
         for (const message of result.messages) if (originalContent.has(message.id)) message.contextContent = message.content;
         index.entries = [...index.entries.filter(e => e !== entry), entry]; await storage.setItem(indexKey, JSON.stringify(index));
@@ -195,31 +312,54 @@ export function createNativeHistoryCache(storage: Storage, limits = { sessions: 
       if (!key || isRetired(key) || !current()) return Promise.resolve();
       const revision = ++nextRevision, version = clearVersion; revisions.set(key, revision);
       // Serialization happens only after successful history/exact-fill commits, never per token/input.
-      const messages = settledHistoryPrefix(snapshot.messages);
-      const data: Snapshot = { ...snapshot, messages, complete: snapshot.complete && messages.length === snapshot.messages.length };
-      const originalContentIDs = data.messages.filter(message => message.contextContent && message.contextContent === message.content).map(message => message.id);
-      const raw = JSON.stringify({ version: 1, key, snapshot: data, originalContentIDs, turnChanges: persistedTurnChanges(key) }), bytes = raw.length * 2;
-      if (bytes <= limits.bytes) retain(key, data, bytes, data.messages.length === snapshot.messages.length ? validation : undefined);
-      else memory.delete(key);
+      // Keep the whole displayed window, including a running tail, so a reopen shows what was left.
+      const messages = snapshot.messages.map(presentationRow);
+      const known = new Set(messages.map(message => message.id));
+      const provisional = snapshot.provisional?.filter(id => known.has(id));
+      const { provisional: _provisional, ...rest } = snapshot;
+      const data: Snapshot = { ...rest, messages, ...(provisional?.length ? { provisional } : {}) };
+      const turns = persistedTurnChanges(key);
+      // contextContent that is the content array itself is written once and restored on read.
+      const serializeRecord = (value: Snapshot) => JSON.stringify({ version: 1, key,
+        snapshot: { ...value, messages: value.messages.map(recordRow) },
+        originalContentIDs: value.messages.filter(message => message.contextContent && message.contextContent === message.content).map(message => message.id), turnChanges: turns });
+      const bytes = messages.reduce((sum, message) => sum + memoryRowSize(message), 256);
+      retain(key, data, bytes, isSettledHistorySnapshot(snapshot) ? validation : undefined);
       const work = serialize(async () => {
-        if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision || bytes > limits.bytes) return;
+        if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) return;
+        // Only the newest queued revision serializes; a burst of page commits writes once.
+        const durable = durableRecord(data, serializeRecord);
+        if (!durable) return;
         const index = await readIndex(); await clean(index);
         if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) return;
         const reserved = new Set([...index.entries.map(entry => entry.slot), ...index.garbage, ...(index.pending ? [index.pending] : [])]);
         let slot: string;
         do { slot = `${prefix}${Date.now().toString(36)}-${++nextSlot}-${Math.random().toString(36).slice(2)}`; } while (reserved.has(slot));
-        // Journal the candidate before writing it. A crash/failed commit keeps the old index authoritative.
-        const candidate: Index = { ...index, pending: slot, owners: { ...index.owners, [slot]: authorizationOf(key) ?? null } };
+        // The shared Storage quota rejects a write before anything is evicted, so make room first.
+        // The previous record of this session stays readable until the new one commits, unless only it can make room.
+        const kept = index.entries.filter(entry => entry.key !== key), evicted: Entry[] = [];
+        let previous = index.entries.filter(entry => entry.key === key);
+        let total = [...kept, ...previous].reduce((sum, entry) => sum + entry.bytes, durable.bytes);
+        while (kept.length && (kept.length + 1 > limits.durableSessions || total > durableBytes)) { const entry = kept.shift()!; total -= entry.bytes; evicted.push(entry); }
+        if (total > durableBytes) { evicted.push(...previous); previous = []; }
+        // Journal the candidate before writing it. A crash or failed commit leaves only garbage to clean.
+        const candidate: Index = { ...index, entries: [...kept, ...previous], pending: slot, garbage: [...new Set([...index.garbage, ...evicted.map(entry => entry.slot)])],
+          owners: { ...garbageOwners(index, evicted), [slot]: authorizationOf(key) ?? null } };
         await storage.setItem(indexKey, JSON.stringify(candidate));
-        await storage.setItem(slot, raw);
-        if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) { await clean(candidate); return; }
-        const replaced = index.entries.filter(entry => entry.key === key);
-        const entries = [...index.entries.filter(entry => entry.key !== key), { key, slot, bytes }];
-        let total = entries.reduce((sum, entry) => sum + entry.bytes, 0);
-        while (entries.length > limits.durableSessions || total > limits.bytes) { const entry = entries.shift()!; total -= entry.bytes; replaced.push(entry); }
-        const next: Index = { ...index, entries, garbage: [...new Set([...index.garbage, ...replaced.map(entry => entry.slot)])], owners: garbageOwners(index, replaced) };
+        let journal = candidate;
+        if (evicted.length) {
+          const failed: string[] = [];
+          for (const entry of evicted) { try { await storage.removeItem(entry.slot); } catch { failed.push(entry.slot); } }
+          journal = { ...candidate, garbage: [...new Set([...index.garbage, ...failed])] };
+          await storage.setItem(indexKey, JSON.stringify(journal));
+        }
+        await storage.setItem(slot, durable.raw);
+        if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) { await clean(journal); return; }
+        const { pending: _pending, ...committed } = journal;
+        const next: Index = { ...committed, entries: [...kept, { key, slot, bytes: durable.bytes }],
+          garbage: [...new Set([...committed.garbage, ...previous.map(entry => entry.slot)])], owners: { ...committed.owners, ...garbageOwners(index, previous) } };
         await storage.setItem(indexKey, JSON.stringify(next));
-        await clean(next);
+        if (next.garbage.length) await clean(next);
       });
       return work.finally(() => { if (revisions.get(key) === revision) revisions.delete(key); });
     },
