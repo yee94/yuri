@@ -1,5 +1,5 @@
-import { platform, safeArea, signal, Text, View, windowSize, type GestureResponderEvent } from 'nsh';
-import { Button } from 'nsh/base';
+import { keyboardFrame, platform, safeArea, signal, Text, View, windowSize, type GestureResponderEvent } from 'nsh';
+import { Button, type SheetProps } from 'nsh/base';
 import { modelPickerVariantOptions, modelVariants, pickerSheetHeight, variantLabel, type PickerModel } from './chat-models-helpers';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -7,16 +7,36 @@ import { NativeModelLogo } from './chat-identity';
 import { modelLabel } from './chat-models-helpers';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 
-export function createModelPickerSheet(onClose: () => void) {
+export function createModelPickerSheet(onClose: () => void, native = false) {
   const expanded = signal(false), dragging = signal<number | null>(null);
+  const resultsScrolling = signal(false), providersScrolling = signal(false);
   const collapsed = () => pickerSheetHeight(windowSize().height, safeArea());
   const maximum = () => pickerSheetHeight(windowSize().height, safeArea(), true);
   const height = () => dragging() ?? (expanded() ? maximum() : collapsed());
+  const lower = .72, upper = .98;
   let start = 0;
   const samples: HeightSample[] = [];
   return {
+    native,
     height,
-    reset() { expanded.set(false); dragging.set(null); },
+    scrolling: () => resultsScrolling() || providersScrolling(),
+    setResultsScrolling: resultsScrolling.set,
+    setProvidersScrolling: providersScrolling.set,
+    nativeProps(): Pick<SheetProps, 'detent' | 'onDetentChange' | 'grabber' | 'grabberClass' | 'grabberStyle' | 'grabberAccessibilityLabel'> {
+      return {
+        detent: { fraction: expanded() ? upper : lower },
+        onDetentChange: ({ detent }) => {
+          if (typeof detent === 'object' && 'fraction' in detent) expanded.set(detent.fraction > (lower + upper) / 2);
+        },
+        grabber: true,
+        grabberClass: 'self-center rounded-full bg-muted-foreground/40',
+        grabberStyle: { width: 46, height: 5, marginVertical: 10.5 },
+        grabberAccessibilityLabel: t('contextPanel.actions.resizePanel'),
+      };
+    },
+    // NSH lays out the largest panel and translates it down at the lower detent.
+    clippedBottom() { return native && !expanded() && keyboardFrame().height <= 0 ? Math.max(0, windowSize().height - safeArea().top) * (upper - lower) : 0; },
+    reset() { expanded.set(false); dragging.set(null); resultsScrolling.set(false); providersScrolling.set(false); },
     start(time = Date.now()) { start = height(); samples.length = 0; sampleHeight(samples, start, time); },
     move(dy: number, end = false, time = Date.now()) {
       const next = Math.max(0, Math.min(maximum(), start - dy));
@@ -32,9 +52,9 @@ export function createModelPickerSheet(onClose: () => void) {
 }
 export type ModelPickerSheet = ReturnType<typeof createModelPickerSheet>;
 
-/** Only the grabber claims resize gestures; list scrolling stays with Sheet/Scroll. */
+/** Only the fallback grabber claims resize gestures; list scrolling stays with Sheet/Scroll. */
 export function NativeModelPickerHandle(props: { sheet?: ModelPickerSheet }) {
-  if (platform.os === 'ios') return null;
+  if (platform.os === 'ios' || props.sheet?.native) return null;
   let drag: { finger: number; origin: number } | undefined;
   function cancel() { drag = undefined; props.sheet?.cancel(); }
   function move(event: GestureResponderEvent, released: boolean) {

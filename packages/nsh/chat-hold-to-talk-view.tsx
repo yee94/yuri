@@ -1,4 +1,4 @@
-import { Animated, AnimatedValue, Canvas, cleanup, effect, Overlay, Path2D, reduceMotion, safeArea, Text, View, windowSize, type ViewRef } from 'nsh';
+import { Animated, AnimatedValue, Canvas, cleanup, effect, Overlay, Path2D, reduceMotion, safeArea, Text, token, View, windowSize, type ViewRef } from 'nsh';
 import voiceTheme from '../ui/src/lib/theme/themes/carbonfox-light.json';
 import { t } from './i18n';
 import type { createChatHoldToTalk } from './chat-hold-to-talk';
@@ -42,7 +42,7 @@ function VoiceLoading(props: { label: string }) {
     <View accessible={false} class="absolute inset-0" style={{ transform: [{ rotate }] }}>
       {[0, 1, 2].map(index => {
         const angle = index * Math.PI * 2 / 3;
-        return <View style={{ position: 'absolute', left: 27 + 17 * Math.sin(angle), top: 27 + 17 * Math.cos(angle), width: 18, height: 18, borderRadius: 9, backgroundColor: light, opacity: [1, .55, .28][index] }} />;
+        return <View style={{ position: 'absolute', left: 27 + 17 * Math.sin(angle), top: 27 + 17 * Math.cos(angle), width: 18, height: 18, borderRadius: 9, backgroundColor: token('voice-active-fill'), opacity: [1, .55, .28][index] }} />;
       })}
     </View>
   </View>;

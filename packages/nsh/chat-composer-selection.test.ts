@@ -25,7 +25,7 @@ function run(steps: string[], failFirst = false, deferWrite = false, closedOnly 
         if (${modelMode === 'cold'}) return new Promise(resolve => { release = () => resolve(result); });
         return result;
       }
-      if (pathname === '/api/agent') return { status: 200, body: [{ name: 'build', mode: 'primary', description: 'Default agent with full tool access.' }, { name: 'hidden', mode: 'primary', hidden: true }, { name: 'child', mode: 'subagent' }, { name: 'plan', mode: 'primary', description: 'Read-only exploration before implementation.' }] };
+      if (pathname === '/api/agent') return { status: 200, body: [{ id: 'build', name: 'Build', mode: 'primary', description: 'Default agent with full tool access.' }, { id: 'hidden', name: 'Hidden', mode: 'primary', hidden: true }, { id: 'child', name: 'Child', mode: 'subagent' }, { id: 'plan', name: 'Plan', mode: 'primary', description: 'Read-only exploration before implementation.' }] };
       if (pathname === '/api/config/settings') return { status: 200, body: {} };
       if (pathname === '/api/session/selection-session/agent') {
         writes++;

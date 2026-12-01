@@ -234,7 +234,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
           </View>
         </Button>
         <If when={modelVariants(entry).length > 0}><Button testID={`model-variant-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 px-1 flex-row items-center gap-1" accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : key)}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5, fontWeight: '500' }}>{variantLabel(displayVariant(entry, showProvider))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
-        <Button testID={`model-favorite-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry); }}><View style={{ opacity: favorite(entry) ? 1 : 0.6 }}><Icon name={favorite(entry) ? 'star-fill' : 'star'} size={16} /></View></Button>
+        <Button testID={`model-favorite-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry); }}><Icon name={favorite(entry) ? 'star-fill' : 'star'} size={16} opacity={favorite(entry) ? undefined : 0.6} /></Button>
       </View>
       <If when={expanded() && modelVariants(entry).length > 0}><NativeModelVariants entry={entry} selected={displayVariant(entry, showProvider)} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry.providerID}-${entry.modelID}`} onSelect={variant => selectModel(entry, variant)} onMore={() => variantTarget.set({ ...entry, variant: displayVariant(entry, showProvider) })} /></If>
     </View>;
@@ -251,7 +251,9 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   else void load();
   const modelInset = tab === 'model' ? 'px-4' : 'px-2';
   const usesSystemGrabber = props.embedded && platform.os === 'ios';
-  const scrollBottomPadding = () => 24 + (props.embedded ? safeArea().bottom : 0);
+  const scrollBottomPadding = () => 24 + (props.embedded ? safeArea().bottom : 0) + (props.sheet?.clippedBottom() ?? 0);
+  const nativeSheet = props.sheet?.native ? props.sheet : undefined;
+  cleanup(() => { nativeSheet?.setResultsScrolling(false); nativeSheet?.setProvidersScrolling(false); });
   const hasRail = () => tab === 'model' && !variantTarget();
   const railButton = (providerID: string | null, label: string) => {
     const selected = () => !hasQuery() && activeProvider() === providerID;
@@ -262,7 +264,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
       {providerID === null ? <Icon name="list-unordered" size={16} /> : <NativeProviderLogo providerID={providerID} size={16} />}
     </Button>;
   };
-  const content = <View class={tab === 'model' ? 'flex-1 gap-3' : 'flex-1 gap-2'}>
+  const content = <View class={tab === 'model' ? 'flex-1 gap-3' : 'flex-1 gap-2'} style={props.sheet?.native ? { paddingTop: tab === 'model' ? 12 : 8 } : undefined}>
     <If when={props.embedded}><NativeModelPickerHandle sheet={props.sheet} /></If>
     <If when={variantTarget()}><NativeModelVariantHeader entry={variantTarget()!} onBack={() => variantTarget.set(null)} onClose={props.onDone} /></If>
     <If when={!variantTarget() || loadError() || loading()}><View class={`${modelInset} gap-2${usesSystemGrabber && !variantTarget() ? ' pt-3' : ''}`}>
@@ -277,12 +279,15 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
     <View class={`flex-1 flex-row gap-1 ${modelInset}`}>
-    <If when={hasRail()}><Scroll class="w-11 shrink-0" contentClass="gap-1" contentStyle={{ paddingBottom: scrollBottomPadding() }} scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={{ opacity: hasQuery() ? 0.4 : 1 }}>
+    <If when={hasRail()}><Scroll class="w-11 shrink-0" contentClass="gap-1" contentStyle={{ paddingBottom: scrollBottomPadding() }} scrollbar={false} accessibilityLabel={t('chat.modelControls.provider')} style={{ opacity: hasQuery() ? 0.4 : 1 }}
+      ref={nativeSheet ? node => { if (!node) nativeSheet.setProvidersScrolling(false); } : undefined}
+      onScrollDragStart={nativeSheet ? () => nativeSheet.setProvidersScrolling(true) : undefined} onScrollEnd={nativeSheet ? () => nativeSheet.setProvidersScrolling(false) : undefined}>
       {railButton(null, t('chat.modelControls.modeValue.all'))}
       <Each of={groups()}>{group => railButton(group().providerID, text(group().provider.name) || group().providerID)}</Each>
     </Scroll></If>
     <Scroll testID="model-results" ref={node => { modelScroll = node; }} class="flex-1" contentClass="gap-2" contentStyle={{ paddingBottom: scrollBottomPadding() }} keyboardShouldPersistTaps="handled" onScroll={tab === 'model' ? onModelScroll : undefined}
-      onScrollDragStart={tab === 'model' ? () => { railPin = undefined; } : undefined}>
+      onScrollDragStart={tab === 'model' || nativeSheet ? () => { railPin = undefined; nativeSheet?.setResultsScrolling(true); } : undefined}
+      onScrollEnd={nativeSheet ? () => nativeSheet.setResultsScrolling(false) : undefined}>
       <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id="model-variant-option" full onSelect={variant => selectModel(variantTarget()!, variant)} /></If>
       <If when={hasRail()}>
         <If when={hasQuery()} else={<If when={groups().length > 0}><View class="bg-card rounded-2xl overflow-hidden">

@@ -1,4 +1,4 @@
-import { cleanup, computed, locale, safeArea, signal, Scroll, Text, View } from 'nsh';
+import { cleanup, computed, locale, platform, safeArea, signal, Scroll, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeSheetSearch } from './sheet-search';
 import { Icon } from './Icon';
@@ -21,7 +21,7 @@ type Props = {
 
 export function FeaturesModelPicker(props: Props) {
   const open = signal(false), mounted = signal(false), ready = signal(false), revision = signal(0);
-  const close = () => open.set(false), sheet = createModelPickerSheet(close);
+  const close = () => open.set(false), sheet = createModelPickerSheet(close, platform.os === 'android');
   let alive = true, presentation = 0, actionPresentation = 0;
   cleanup(() => { alive = false; });
   // The editor supplies its captured Host/generation fence. Presentation state
@@ -44,7 +44,7 @@ export function FeaturesModelPicker(props: Props) {
       <Text class="flex-1 text-foreground">{props.selected.modelID ? `${props.selected.providerID}/${props.selected.modelID}` : t('settings.agents.modelSelector.notSelected')}</Text>
       <Text class="text-muted-foreground">{variantLabel(props.selected.variant, t('chat.modelControls.default'))}</Text>
     </Button>
-    <NativeSheet testID="features-model-sheet" open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupClass="bg-background" popupStyle={{ height: sheet.height() }} onOpen={() => ready.set(true)} onOpenChange={event => open.set(event.open)} onClose={() => { ready.set(false); if (!open()) mounted.set(false); }}>
+    <NativeSheet {...(sheet.native ? sheet.nativeProps() : {})} testID="features-model-sheet" open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupClass="bg-background" popupStyle={sheet.native ? undefined : { height: sheet.height() }} onOpen={() => ready.set(true)} onOpenChange={event => open.set(event.open)} onClose={() => { ready.set(false); if (!open()) mounted.set(false); }}>
       <If when={mounted()}><PickerContent {...props} picker={picker} revision={revision} choose={choose} retry={retry} clear={clear} current={() => open() && ready() && current()} close={close} sheet={sheet} /></If>
     </NativeSheet>
   </View>;
@@ -80,7 +80,7 @@ function PickerContent(props: Props & { close: () => void; picker: ReturnType<ty
       <If when={effort() === key}><NativeModelVariants entry={entry} selected={selectedVariant()} disabled={blocked()} id={`features-variant-${section}-${entry.providerID}-${entry.modelID}`} onSelect={value => choose(entry, value)} onMore={() => target.set({ ...entry, variant: selectedVariant() })} /></If>
     </View>;
   };
-  return <View class="flex-1 gap-2"><NativeModelPickerHandle sheet={props.sheet} />
+  return <View class="flex-1 gap-2" style={props.sheet.native ? { paddingTop: 8 } : undefined}><NativeModelPickerHandle sheet={props.sheet} />
     <If when={target()}><NativeModelVariantHeader entry={target()!} onBack={() => target.set(null)} onClose={props.close} /></If>
     <If when={!target()}><View class="px-3 gap-2 flex-row items-center"><View class="flex-1"><NativeSheetSearch testID="features-model-search" value={search()} placeholder={t('chat.modelControls.searchProvidersOrModels')} accessibilityLabel={t('chat.modelControls.searchProvidersOrModels')} onChange={event => { search.set(event.value); effort.set(''); }} clearTestID="features-model-search-clear" onClear={() => { search.set(''); effort.set(''); }} /></View><Button testID="features-model-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.close}><Icon name="close" size={18} /></Button></View></If>
     <If when={props.error || read().error()}>
@@ -88,7 +88,7 @@ function PickerContent(props: Props & { close: () => void; picker: ReturnType<ty
       <If when={!props.botSettings || read().pending()}><Button testID="features-model-retry" class="min-h-11 px-3 bg-secondary" disabled={read().busy()} onPress={() => { if (!alive || !props.current() || props.disabled || read().busy()) return; if (props.error) props.reload(); void props.retry(); }}><Text class="text-foreground">{t(props.botSettings ? 'chat.questionDelegate.refreshStatus' : 'chat.questionDelegate.retry')}</Text></Button></If>
     </If>
     <If when={props.loading || read().busy()}><Text class="px-3 text-muted-foreground">{t('common.loading')}</Text></If><If when={props.partial}><Text class="px-3 text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
-    <Scroll class="flex-1" contentClass="px-2 pb-6 gap-2" contentStyle={{ ...nativeDensity().pages.modelPicker, paddingBottom: nativeDensity().pages.modelPicker.paddingBottom + safeArea().bottom }}>
+    <Scroll class="flex-1" contentClass="px-2 pb-6 gap-2" contentStyle={{ ...nativeDensity().pages.modelPicker, paddingBottom: nativeDensity().pages.modelPicker.paddingBottom + safeArea().bottom + props.sheet.clippedBottom() }}>
       <If when={target()}><NativeModelVariants entry={target()!} selected={sameModel(target()!, props.selected) ? props.selected.variant : target()!.variant} full disabled={blocked()} id="features-variant-option" onSelect={value => choose(target()!, value)} /></If>
       <If when={!target()}><Button testID="features-model-default" class="min-h-11 px-3" disabled={blocked()} onPress={() => { if (!blocked()) props.clear(); }}><Text class="text-muted-foreground">{t('settings.agents.modelSelector.notSelected')}</Text></Button>
         <Each of={(['favorites', 'recents'] as const)}>{section => <If when={lists()[section()].filter(entry => modelMatches(entry, search())).length > 0}><View class="bg-card rounded-xl"><Text class="px-3 py-2 text-xs text-muted-foreground">{t(section() === 'favorites' ? 'chat.modelControls.favorites' : 'chat.modelControls.recent')}</Text><Each of={lists()[section()].filter(entry => modelMatches(entry, search()))}>{entry => row(entry(), section())}</Each></View></If>}</Each>

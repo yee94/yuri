@@ -20,7 +20,7 @@ import { createNewSessionCatalog } from './new-session-selection';
 import { openModelVariantMemory } from './model-variant-memory';
 import { Icon } from './Icon';
 import { nativeDensity } from './appearance';
-import { createAgentPress } from './new-session-ui-helpers';
+import { createAgentPress, projectDraftAgent } from './new-session-ui-helpers';
 import type { JSX } from 'nsh';
 
 export function NativeComposerSelectionControls(props: {
@@ -75,8 +75,8 @@ export function NativeComposerSelection(props: {
   const scope = { ...props.target };
   let catalogScope: string | undefined, selectionKey: string | undefined;
   let modelWrites = Promise.resolve(true), preferencesWrites = Promise.resolve(), latestModelWrite = 0;
-  const sheet = createModelPickerSheet(() => props.onOpenChange(null));
-  effect(() => { if (props.open === null) sheet.reset(); });
+  const sheet = createModelPickerSheet(() => props.onOpenChange(null), platform.os === 'android');
+  effect(() => { if (!sheet.native && props.open === null) sheet.reset(); });
   let alive = true, serial = 0, page = 0, mutation = 0, hydrated = false;
   let timer: ReturnType<typeof setTimeout> | undefined, labelTimer: ReturnType<typeof setTimeout> | undefined;
   const current = (ticket = page) => alive && operations.current() && ticket === page && props.target.kind === scope.kind && props.target.id === scope.id && props.target.directory === scope.directory;
@@ -141,7 +141,7 @@ export function NativeComposerSelection(props: {
       void modelCatalog.load('model');
       void lane.request(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(scope.directory)}`).then(value => {
         if (!lane.current() || !Array.isArray(unwrap(value))) return;
-        agents.set(list(unwrap(value)).filter(agent => agent.hidden !== true && isPrimaryMode(typeof agent.mode === 'string' ? agent.mode : undefined) && text(agent.name)));
+        agents.set(list(unwrap(value)).filter(agent => agent.hidden !== true && isPrimaryMode(typeof agent.mode === 'string' ? agent.mode : undefined) && text(agent.name)).map(projectDraftAgent));
       }).catch(() => {});
       void load();
     });
@@ -169,6 +169,7 @@ export function NativeComposerSelection(props: {
   const modelUnavailable = () => !ready() || !catalog()?.providersReady() || !catalog()?.preferencesReady();
   function open(mode: 'model' | 'agent') {
     if (!current()) return;
+    if (sheet.native) sheet.reset();
     chatPressFeedback();
     if (!ready() && !selectionLoading()) void load();
     props.onOpenChange(mode);
@@ -228,7 +229,8 @@ export function NativeComposerSelection(props: {
     agentDisabled={pending() || !!optimisticModel() || !ready() || !current()} onCycle={() => { void cycleAgent(); }} onOpen={open}
     model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
     modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
-    <Sheet detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: sheet.height(), ...(platform.os === 'android' ? androidPickerSurface(token('background')) : {}) }} backdropClass="bg-background/50">
+    <Sheet {...(sheet.native ? sheet.nativeProps() : {})} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }}
+      onClose={() => { if (sheet.native && props.open === null) sheet.reset(); }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidPickerSurface(token('background'), sheet.scrolling()) : { height: sheet.height() }} backdropClass="bg-background/50">
       <If when={props.open !== null && props.active}>
         <ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>

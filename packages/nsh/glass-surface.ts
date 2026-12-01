@@ -36,13 +36,13 @@ export function androidFloatingSurface(fill?: string): ViewStyle {
   };
 }
 
-export function androidPickerSurface(fill?: string): ViewStyle {
+export function androidPickerSurface(fill?: string, scrolling = false): ViewStyle {
   if (platform.os !== 'android') return {};
   const surface = androidFloatingSurface(fill);
   if (!(Number.parseInt(platform.version, 10) >= 31)) return surface;
   return {
     ...surface,
-    backgroundColor: `color-mix(in srgb, ${surface.backgroundColor} 55%, transparent)`,
-    backdropFilter: 'blur(20px)',
+    backgroundColor: `color-mix(in srgb, ${surface.backgroundColor} ${scrolling ? 88 : 55}%, transparent)`,
+    backdropFilter: scrolling ? 'none' : 'blur(20px)',
   };
 }
