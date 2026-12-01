@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import zlib
 
 private final class RelayRedirectPolicy: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
@@ -148,19 +149,22 @@ actor RelayTunnel {
         let onResponse: OnResponse?
         let onData: OnData?
         let requestHead: Data
+        let acceptsGzip: Bool
         var requestBody: Data?
         var streamID: UInt32?
         var head: (Int, [String: String])?
         var body = Data()
+        var gzip = false
         var timer: Task<Void, Never>?
         var upload: Task<Void, Never>?
 
-        init(token: UUID, requestHead: Data, requestBody: Data?, continuation: CheckedContinuation<Response, Error>,
+        init(token: UUID, requestHead: Data, requestBody: Data?, acceptsGzip: Bool, continuation: CheckedContinuation<Response, Error>,
              onResponse: OnResponse?, onData: OnData?) {
             self.token = token
             self.inputBytes = requestBody?.count ?? 0
             self.requestHead = requestHead
             self.requestBody = requestBody
+            self.acceptsGzip = acceptsGzip
             self.continuation = continuation
             self.onResponse = onResponse
             self.onData = onData
@@ -426,15 +430,18 @@ actor RelayTunnel {
         }
         guard pending.count + webSockets.count < Self.maxStreams, (body?.count ?? 0) <= Self.maxBody,
               inputBytes + (body?.count ?? 0) <= Self.totalBodyBudget else { throw Failure.limit }
-        let head = try JSONSerialization.data(withJSONObject: ["method": method,
-            "path": components.percentEncodedPath, "query": components.percentEncodedQuery ?? "", "headers": headers])
+        let acceptsGzip = method == "GET" && onData == nil
+        var request: [String: Any] = ["method": method, "path": components.percentEncodedPath,
+            "query": components.percentEncodedQuery ?? "", "headers": headers]
+        if acceptsGzip { request["acceptEncoding"] = "gzip" }
+        let head = try JSONSerialization.data(withJSONObject: request)
         // Request/response heads are single frames in the normative protocol.
         guard head.count <= Self.maxPayload else { throw Failure.limit }
         let token = UUID()
         return try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                let item = Pending(token: token, requestHead: head, requestBody: body,
+                let item = Pending(token: token, requestHead: head, requestBody: body, acceptsGzip: acceptsGzip,
                                    continuation: continuation, onResponse: onResponse, onData: onData)
                 pending[token] = item
                 inputBytes += item.inputBytes
@@ -629,8 +636,15 @@ actor RelayTunnel {
                       let number = head["status"] as? NSNumber,
                       CFGetTypeID(number) != CFBooleanGetTypeID(),
                       number.doubleValue == Double(number.intValue), (200...599).contains(number.intValue),
-                      let headers = head["headers"] as? [String: String], head["encoding"] == nil else {
+                      let headers = head["headers"] as? [String: String] else {
                     throw Failure.invalidFrame
+                }
+                if let encoding = head["encoding"] {
+                    let mime = headers.first { $0.key.lowercased() == "content-type" }?.value
+                        .split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+                    guard item.acceptsGzip, encoding as? String == "gzip", ![204, 205, 304].contains(number.intValue),
+                          mime == "application/json" || (mime.hasPrefix("application/") && mime.hasSuffix("+json")) else { throw Failure.invalidFrame }
+                    item.gzip = true
                 }
                 item.head = (number.intValue, headers)
                 try await item.onResponse?(number.intValue, headers)
@@ -646,7 +660,8 @@ actor RelayTunnel {
                 }
             case 4:
                 guard let head = item.head, payload.isEmpty else { throw Failure.invalidFrame }
-                finish(token, result: .success((head.0, head.1, item.body)))
+                let body = item.gzip ? try Self.gunzip(item.body, limit: min(Self.maxBody, Self.totalBodyBudget - responseBytes)) : item.body
+                finish(token, result: .success((head.0, head.1, body)))
             case 5:
                 // Do not surface untrusted Host text or credentials through error logs.
                 throw Failure.hostAborted
@@ -656,6 +671,32 @@ actor RelayTunnel {
             // Consumer rejection and malformed response fail only their owning stream.
             guard current == generation else { return }
             cancelRequest(token, error: error)
+        }
+    }
+
+    private static func gunzip(_ compressed: Data, limit: Int) throws -> Data {
+        var stream = z_stream()
+        guard inflateInit2_(&stream, 31, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw Failure.invalidFrame }
+        defer { inflateEnd(&stream) }
+        var output = Data(), chunk = [UInt8](repeating: 0, count: 32 * 1024)
+        return try compressed.withUnsafeBytes { input in
+            stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: UInt8.self).baseAddress)
+            stream.avail_in = UInt32(input.count)
+            while true {
+                let status = chunk.withUnsafeMutableBufferPointer { buffer in
+                    stream.next_out = buffer.baseAddress
+                    stream.avail_out = UInt32(buffer.count)
+                    return inflate(&stream, Z_NO_FLUSH)
+                }
+                let count = chunk.count - Int(stream.avail_out)
+                guard count <= limit - output.count else { throw Failure.limit }
+                output.append(contentsOf: chunk.prefix(count))
+                if status == Z_STREAM_END {
+                    guard stream.avail_in == 0 else { throw Failure.invalidFrame }
+                    return output
+                }
+                guard status == Z_OK else { throw Failure.invalidFrame }
+            }
         }
     }
 

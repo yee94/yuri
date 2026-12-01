@@ -6,6 +6,8 @@ import android.content.pm.PackageManager;
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
 
+import java.util.Map;
+
 /**
  * {@code camera.scan}: resolves a scanned pairing link, or rejects when the user cancels or
  * denies the camera. One scan at a time; the caller owns the camera dialog's lifetime.
@@ -25,7 +27,11 @@ public final class QrScannerBridge {
         if (target == null) return;
         target.handle("camera.canScan", (data, reply) ->
             reply.resolve(activity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)));
-        target.handle("camera.scan", (data, reply) -> scan(reply));
+        target.handle("camera.scan", (data, reply) -> {
+            Map<String, Object> args = ResourceJson.object(data);
+            String label = args == null ? null : ResourceJson.text(args.get("backLabel"));
+            scan(label == null || label.isBlank() ? activity.getString(android.R.string.cancel) : label, reply);
+        });
     }
 
     /** Drops the pending call; the camera dialog still ends through its own cancel. */
@@ -36,9 +42,10 @@ public final class QrScannerBridge {
             pending = null;
         }
         if (target != null) target.reject("请求已取消");
+        QrScanner.cancel(activity);
     }
 
-    private void scan(NshHostReply reply) {
+    private void scan(String backLabel, NshHostReply reply) {
         synchronized (this) {
             if (view == null) {
                 reply.reject(RuntimeHostScopeFailure.BACKGROUND);
@@ -50,15 +57,13 @@ public final class QrScannerBridge {
             }
             pending = reply;
         }
-        QrScanner.scan(activity, (value, failure) -> {
-            NshHostReply target;
+        QrScanner.scan(activity, backLabel, (value, failure) -> {
             synchronized (this) {
-                target = pending;
+                if (pending != reply) return;
                 pending = null;
             }
-            if (target == null) return;
-            if (failure != null) target.reject(failure);
-            else target.resolve(value);
+            if (failure != null) reply.reject(failure);
+            else reply.resolve(value);
         });
     }
 }

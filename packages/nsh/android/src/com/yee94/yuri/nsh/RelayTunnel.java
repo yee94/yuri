@@ -1,6 +1,8 @@
 package com.yee94.yuri.nsh;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -8,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Native relay-v1 HTTP/SSE/WebSocket multiplexer. One instance owns one carrier
@@ -224,19 +227,22 @@ public final class RelayTunnel {
     private static final class Pending {
         final UUID token;
         final byte[] requestBody;
+        final boolean acceptsGzip;
         Integer streamID;
         int headStatus = -1;
         Map<String, String> headHeaders;
         final ByteArrayOutputStream responseBody = new ByteArrayOutputStream();
+        boolean gzip;
         boolean done;
         RelayTunnelFailure failure;
         Response response;
         OnData onData;
         OnResponse onResponse;
 
-        Pending(UUID token, byte[] requestBody) {
+        Pending(UUID token, byte[] requestBody, boolean acceptsGzip) {
             this.token = token;
             this.requestBody = requestBody;
+            this.acceptsGzip = acceptsGzip;
         }
     }
 
@@ -426,6 +432,8 @@ public final class RelayTunnel {
         head.put("path", parts.path);
         head.put("query", parts.query == null ? "" : parts.query);
         head.put("headers", headers == null ? new LinkedHashMap<String, Object>() : new LinkedHashMap<String, Object>(headers));
+        boolean acceptsGzip = "GET".equals(method) && onData == null;
+        if (acceptsGzip) head.put("acceptEncoding", "gzip");
         byte[] headBytes;
         try {
             headBytes = RuntimeBridgeJson.stringify(head).getBytes(StandardCharsets.UTF_8);
@@ -436,7 +444,7 @@ public final class RelayTunnel {
 
         ensureConnection(timeoutSeconds * 1000);
 
-        Pending item = new Pending(UUID.randomUUID(), body);
+        Pending item = new Pending(UUID.randomUUID(), body, acceptsGzip);
         item.onResponse = onResponse;
         item.onData = onData;
         synchronized (lock) {
@@ -743,13 +751,27 @@ public final class RelayTunnel {
                 if (head == null || item.headStatus >= 0) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
                 Integer status = RuntimeBridgeJson.integer(head.get("status"));
                 Map<String, Object> rawHeaders = RuntimeBridgeJson.object(head.get("headers"));
-                if (status == null || status < 200 || status > 599 || rawHeaders == null || head.containsKey("encoding")) {
+                if (status == null || status < 200 || status > 599 || rawHeaders == null) {
                     throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
                 }
                 Map<String, String> headerValues = new LinkedHashMap<>();
                 for (Map.Entry<String, Object> entry : rawHeaders.entrySet()) {
                     if (!(entry.getValue() instanceof String)) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
                     headerValues.put(entry.getKey(), (String) entry.getValue());
+                }
+                if (head.containsKey("encoding")) {
+                    String mime = "";
+                    for (var entry : headerValues.entrySet()) {
+                        if (entry.getKey().equalsIgnoreCase("content-type")) {
+                            mime = entry.getValue().split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+                            break;
+                        }
+                    }
+                    boolean json = mime.equals("application/json") || (mime.startsWith("application/") && mime.endsWith("+json"));
+                    if (!item.acceptsGzip || !"gzip".equals(head.get("encoding")) || !json || status == 204 || status == 205 || status == 304) {
+                        throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
+                    }
+                    item.gzip = true;
                 }
                 item.headStatus = status;
                 item.headHeaders = headerValues;
@@ -760,6 +782,7 @@ public final class RelayTunnel {
                     item.onData.onData(payload);
                 } else {
                     synchronized (lock) {
+                        if (pending.get(item.token) != item) return;
                         if (item.responseBody.size() + payload.length > MAX_BODY
                                 || responseBytes + payload.length > TOTAL_BODY_BUDGET) {
                             throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
@@ -770,7 +793,13 @@ public final class RelayTunnel {
                 }
             } else if (type == 4) {
                 if (item.headStatus < 0 || payload.length != 0) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
-                finish(item.token, new Response(item.headStatus, item.headHeaders, item.responseBody.toByteArray()), null);
+                byte[] body = item.responseBody.toByteArray();
+                if (item.gzip) {
+                    int limit;
+                    synchronized (lock) { limit = (int) Math.min(MAX_BODY, TOTAL_BODY_BUDGET - responseBytes); }
+                    body = gunzip(body, limit);
+                }
+                finish(item.token, new Response(item.headStatus, item.headHeaders, body), null);
             } else if (type == 5) {
                 throw new RelayTunnelFailure(RelayTunnelFailure.Kind.HOST_ABORTED);
             } else {
@@ -785,6 +814,20 @@ public final class RelayTunnel {
         } catch (Exception failure) {
             if (!stillCurrent(atGeneration)) return;
             cancelRequest(item.token, new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME));
+        }
+    }
+
+    private static byte[] gunzip(byte[] compressed, int limit) throws RelayTunnelFailure {
+        byte[] chunk = new byte[32 * 1024];
+        try (var input = new GZIPInputStream(new ByteArrayInputStream(compressed), chunk.length)) {
+            var output = new ByteArrayOutputStream();
+            for (int count; (count = input.read(chunk)) != -1;) {
+                if (count > limit - output.size()) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
+                output.write(chunk, 0, count);
+            }
+            return output.toByteArray();
+        } catch (IOException error) {
+            throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
         }
     }
 

@@ -1,5 +1,6 @@
 // Test-only Host: real repository handshake/crypto/codec, local fixture HTTP semantics.
 import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
 import {
   createHostHandshake,
   exportPublicKeyJwk,
@@ -19,6 +20,7 @@ const keyPair = await generateEcdhKeyPair();
 const publicKey = await exportPublicKeyJwk(keyPair.publicKey);
 const credential = 'Bearer native-relay-test-only';
 const encoder = new TextEncoder();
+const compressed = gzipSync(JSON.stringify({ text: '历史内容 '.repeat(40_000) }));
 let connectionID = 0;
 
 function send(ws, type, id, payload = new Uint8Array()) {
@@ -83,7 +85,8 @@ async function receive(ws, message) {
     assert.ok(id > state.lastStreamID, 'request IDs must increase without reuse');
     state.lastStreamID = id;
     const head = JSON.parse(new TextDecoder().decode(payload));
-    assert.equal(head.acceptEncoding, undefined, 'native client does not negotiate gzip');
+    assert.ok(head.acceptEncoding === undefined || head.acceptEncoding === 'gzip');
+    if (head.path === '/api/sse' || head.path === '/api/live' || head.method !== 'GET') assert.equal(head.acceptEncoding, undefined);
     state.streams.set(id, { head, chunks: [], size: 0, ended: false });
     assert.ok(state.streams.size <= 32);
     state.maxActive = Math.max(state.maxActive, state.streams.size);
@@ -123,6 +126,21 @@ async function receive(ws, message) {
       maxActive: state.maxActive, bodyFrames: state.bodyFrames,
       liveStreams: [...state.streams.values()].filter(value => value.head.path === '/api/live').length,
     }));
+    await send(ws, Type.StreamEnd, id);
+    state.streams.delete(id);
+    return;
+  }
+  if (route.startsWith('/api/gzip')) {
+    assert.equal(item.head.acceptEncoding, 'gzip', 'buffered GET must opt into gzip');
+    let body = compressed;
+    if (route === '/api/gzip-truncated') body = body.subarray(0, -4);
+    if (route === '/api/gzip-limit') body = gzipSync(Buffer.alloc(32 * 1024 * 1024 + 1));
+    const encoding = route === '/api/gzip-unknown' ? 'br' : 'gzip';
+    await send(ws, Type.HttpResponse, id, encodeJsonPayload({ status: 200, headers: { 'content-type': 'application/json' }, encoding }));
+    await send(ws, Type.HttpBody, id, body.subarray(0, 13));
+    for (let offset = 13; offset < body.length; offset += MAX_TUNNEL_PAYLOAD_BYTES) {
+      await send(ws, Type.HttpBody, id, body.subarray(offset, offset + MAX_TUNNEL_PAYLOAD_BYTES));
+    }
     await send(ws, Type.StreamEnd, id);
     state.streams.delete(id);
     return;

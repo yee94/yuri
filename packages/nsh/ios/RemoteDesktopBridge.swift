@@ -329,6 +329,7 @@ struct RemoteDesktopBridgeFailure: Error { let code: String }
                 try await syncZoom(value, token)
                 try await requestFallback(value, token)
             } else if type == "offer" || type == "rtc-failed" { try await requestFallback(value, token) }
+            else if type == "transport", object["transport"] as? String == "tunnel" { return }
             else if type != "ice" && type != "pong" { throw RemoteDesktopBridgeFailure(code: "invalid_message") }
         case .binary(let data):
             guard value.fallback, value.pendingFrame == nil, !data.isEmpty, data.count <= 512 * 1024 else { throw RemoteDesktopBridgeFailure(code: "invalid_message") }

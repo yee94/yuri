@@ -594,20 +594,23 @@ public final class RemoteDesktopBridge {
         }
         Object parsed = TerminalJson.parse(text);
         if (!(parsed instanceof Map)) throw RemoteDesktopFailure.of("invalid_message");
-        Object type = ((Map<?, ?>) parsed).get("type");
+        Map<?, ?> signal = (Map<?, ?>) parsed;
+        Object type = signal.get("type");
         if (!(type instanceof String)) throw RemoteDesktopFailure.of("invalid_message");
         if (type.equals("error")) {
-            Object code = ((Map<?, ?>) parsed).get("code");
+            Object code = signal.get("code");
             throw RemoteDesktopFailure.of(code instanceof String ? (String) code : "connection_failed");
         }
         if (type.equals("ready")) {
             synchronized (lock) {
-                value.zoomSupported = Boolean.TRUE.equals(booleanValue(((Map<?, ?>) parsed).get("zoomQuality")));
+                value.zoomSupported = Boolean.TRUE.equals(booleanValue(signal.get("zoomQuality")));
             }
             syncZoom(value, attempt);
             requestFallback(value, attempt);
         } else if (type.equals("offer") || type.equals("rtc-failed")) {
             requestFallback(value, attempt);
+        } else if (type.equals("transport") && "tunnel".equals(signal.get("transport"))) {
+            return;
         } else if (!type.equals("ice") && !type.equals("pong")) {
             throw RemoteDesktopFailure.of("invalid_message");
         }

@@ -23,7 +23,7 @@ const action =
 const selectedAction =
   "min-h-11 px-4 py-3 rounded-xl bg-accent active:bg-accent disabled:opacity-40 items-center justify-center";
 const input =
-  "min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground disabled:opacity-40";
+  "min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground android:placeholder:text-foreground/70 disabled:opacity-40";
 const types = new Set([
   "string",
   "number",

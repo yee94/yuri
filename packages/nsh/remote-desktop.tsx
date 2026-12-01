@@ -64,6 +64,7 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
   const live = () => state().phase === 'live' && !measurementFailed();
   const logical = () => remoteDesktopPageSize(size().width, size().height, rotation());
   const inset = () => remoteDesktopSafeArea(safeArea(), rotation());
+  const alignNativeHeader = () => props.nativeBack && !rotation();
   const buttonClass = (selected = false) => `rounded-full items-center justify-center active:bg-accent ${selected ? 'bg-primary text-primary-foreground' : 'bg-secondary text-foreground'}`;
   const point = (touch: TouchPoint) => remoteDesktopLocalPoint({ x: touch.pageX, y: touch.pageY }, { ...pageOrigin, ...size() }, rotation());
   function measurePage() {
@@ -127,9 +128,14 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
           <Text class="text-sm text-muted-foreground text-center">{t(remoteDesktopMessageKey(state().code ?? (measurementFailed() ? 'geometry_failed' : undefined)))}</Text>
           <If when={measurementFailed() || !!state().code && !['unsupported', 'runtime_changed'].includes(state().code!)}><Button testID="remote-desktop-retry" class="rounded-xl bg-secondary px-4 py-3" onPress={() => { measurePage(); if (state().phase !== 'live') session.retry(); }}><Text class="text-foreground">{t('remoteDesktop.retry')}</Text></Button></If>
         </View></If>
-        <View class={props.nativeBack ? 'absolute left-0 right-0 flex-row justify-end' : 'absolute left-0 right-0 flex-row justify-between'} style={{ pointerEvents: 'box-none', top: Math.max(12, inset().top) + (props.nativeBack && !rotation() ? 56 : 0), paddingLeft: Math.max(12, inset().left), paddingRight: Math.max(12, inset().right) }}>
+        <View class={props.nativeBack ? 'absolute left-0 right-0 flex-row justify-end' : 'absolute left-0 right-0 flex-row justify-between'} style={{
+          pointerEvents: 'box-none', top: alignNativeHeader() ? inset().top : Math.max(12, inset().top),
+          paddingLeft: Math.max(12, inset().left), paddingRight: alignNativeHeader() ? inset().right + 16 : Math.max(12, inset().right),
+        }}>
           <If when={!props.nativeBack}><Button testID="remote-desktop-back" class={buttonClass()} style={circleStyle} accessibilityLabel={t('header.actions.backAria')} onPress={close}><Icon name="arrow-left" /></Button></If>
-          <Button testID="remote-desktop-rotate" class={buttonClass()} style={circleStyle} accessibilityLabel={t('remoteDesktop.rotate')} onPress={() => { pointers.clear(); gestures.reset(); keyboard.set(false); rotation.set(rotation() ? 0 : initialPortrait === false ? -90 : 90); }}><Icon name="smartphone" /></Button>
+          <Button testID="remote-desktop-rotate" class={buttonClass()} style={circleStyle} accessibilityLabel={t('remoteDesktop.rotate')} onPress={() => { pointers.clear(); gestures.reset(); keyboard.set(false); rotation.set(rotation() ? 0 : initialPortrait === false ? -90 : 90); }}>
+            <View style={{ pointerEvents: 'none', transform: [{ rotate: '45deg' }] }}><Icon name="smartphone" /></View>
+          </Button>
         </View>
         <View testID={live() ? 'remote-desktop-controls-live' : 'remote-desktop-controls-pending'} class="absolute left-0 right-0 flex-row items-end justify-between" style={{ pointerEvents: 'box-none', bottom: Math.max(12, inset().bottom), paddingLeft: Math.max(12, inset().left), paddingRight: Math.max(12, inset().right) }}>
           <View class="flex-row gap-3">
@@ -141,7 +147,7 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
       </View>
       <If when={keyboard()}><View testID="remote-desktop-keyboard-footer" class="shrink-0 bg-card gap-2 pt-3" style={{ paddingLeft: Math.max(12, inset().left), paddingRight: Math.max(12, inset().right), paddingBottom: Math.max(12, inset().bottom) }}>
         <View class="flex-row gap-2 items-center">
-          <Input testID="remote-desktop-text" class="flex-1 rounded-xl bg-secondary px-3" value={text()} maxLength={1024} disabled={!live() || sending()} autoCorrect={false} autoComplete="off" placeholder={t('remoteDesktop.text')} accessibilityLabel={t('remoteDesktop.text')} onChange={event => text.set(event.value)} onSubmit={() => { void sendText(); }} />
+          <Input testID="remote-desktop-text" class="flex-1 rounded-xl bg-secondary px-3 android:placeholder:text-foreground/70" value={text()} maxLength={1024} disabled={!live() || sending()} autoCorrect={false} autoComplete="off" placeholder={t('remoteDesktop.text')} accessibilityLabel={t('remoteDesktop.text')} onChange={event => text.set(event.value)} onSubmit={() => { void sendText(); }} />
           <Button testID="remote-desktop-send" class="rounded-xl bg-secondary items-center justify-center" style={{ width: 44, height: 44 }} disabled={!live() || sending() || !text()} accessibilityLabel={t('remoteDesktop.send')} onPress={() => { void sendText(); }}><Icon name="send-plane-2" /></Button>
         </View>
         <View class="flex-row flex-wrap gap-1"><Each of={navigationKeys}>{entry => <Button testID={`remote-desktop-key-${entry().key}`} class="rounded-xl items-center justify-center active:bg-accent" style={{ width: Math.max(36, (logical().width - Math.max(12, inset().left) - Math.max(12, inset().right) - 28) / (logical().width >= 360 ? 8 : 4)), height: 44 }} disabled={!live()} accessibilityLabel={t('remoteDesktop.pressKey', { key: entry().key })} onPress={() => { void session.send({ type: 'key', key: entry().key }); }}><Icon name={entry().icon} /></Button>}</Each></View>

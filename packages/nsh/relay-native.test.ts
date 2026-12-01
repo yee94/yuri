@@ -116,6 +116,7 @@ describe.skipIf(Boolean(unavailable))(`native Relay ↔ repository JS Host${unav
   const scenarios = [
     ['multiplex', 'interleaves eight 300 KB request/response bodies on one authenticated channel'],
     ['sse', 'preserves SSE byte order across UTF-8 boundaries and delivers response head first'],
+    ['gzip', 'decodes negotiated gzip and isolates malformed or oversized responses'],
     ['cancel', 'sends StreamAbort on SSE cancellation without resetting another request'],
     ['replay', 'rejects a replayed encrypted frame and establishes a fresh session afterward'],
     ['tamper', 'rejects a fresh-counter frame with a corrupted GCM tag'],
@@ -128,4 +129,13 @@ describe.skipIf(Boolean(unavailable))(`native Relay ↔ repository JS Host${unav
       expect(output.trim()).toBe(`PASS ${scenario}`);
     }, 12_000);
   }
+
+  const javac = spawnSync('javac', ['--version'], { encoding: 'utf8', timeout: 5_000 });
+  test.skipIf(javac.error || javac.status !== 0)('Android Relay decodes gzip and keeps SSE uncompressed', async () => {
+    const classes = path.join(directory, 'android/src/com/yee94/yuri/nsh');
+    const names = ['RelayTunnel', 'RelayTunnelFrame', 'RelayTunnelCrypto', 'RelayTunnelFailure', 'RuntimeBridgeWebSocket', 'RuntimeHostUri', 'RuntimeHostText', 'RuntimeBridgeJson', 'RuntimeBridgeFailure', 'ConnectionEditorRelay', 'ConnectionEditorFailure', 'SessionMessageStream'];
+    await run('javac', ['--release', '17', '-d', temporary!, ...names.map(name => path.join(classes, `${name}.java`)), path.join(fixtures, 'AndroidRunner.java')], 10_000);
+    const output = await run('java', ['-cp', temporary!, 'com.yee94.yuri.nsh.AndroidRunner', configURL], 10_000);
+    expect(output.trim()).toBe('PASS gzip');
+  }, 22_000);
 });

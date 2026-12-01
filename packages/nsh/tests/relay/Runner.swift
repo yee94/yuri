@@ -60,6 +60,7 @@ private actor SSECollector {
             switch scenario {
             case "multiplex": try await multiplex(tunnel)
             case "sse": try await sse(tunnel)
+            case "gzip": try await gzip(tunnel)
             case "cancel": try await cancel(tunnel)
             case "replay", "tamper": try await rejectAttack(tunnel, scenario: scenario)
             case "authentication":
@@ -119,6 +120,22 @@ private actor SSECollector {
             onData: { try await collector.append($0) })
         try check(result.status == 200 && result.body.isEmpty, "SSE was buffered instead of streamed")
         try await collector.verify()
+    }
+
+    private static func gzip(_ tunnel: RelayTunnel) async throws {
+        let result = try await tunnel.request(path: "/api/gzip", headers: headers, timeout: 5)
+        let json = try JSONSerialization.jsonObject(with: result.body) as? [String: String]
+        try check(result.status == 200 && json?["text"] == String(repeating: "历史内容 ", count: 40_000), "gzip response did not recover original JSON")
+        let before = try await stats(tunnel)
+        for route in ["gzip-truncated", "gzip-unknown", "gzip-limit"] {
+            do {
+                _ = try await tunnel.request(path: "/api/\(route)", headers: headers, timeout: 5)
+                throw CheckFailure.assertion("accepted invalid gzip response")
+            } catch RelayTunnel.Failure.invalidFrame { try check(route != "gzip-limit", "wrong error for expanded size") }
+              catch RelayTunnel.Failure.limit { try check(route == "gzip-limit", "wrong error for malformed encoding") }
+        }
+        let after = try await stats(tunnel)
+        try check(after["connectionID"] == before["connectionID"], "invalid gzip response reset the tunnel")
     }
 
     private static func cancel(_ tunnel: RelayTunnel) async throws {
