@@ -28,10 +28,20 @@ public final class AndroidRunner {
             tunnel.stream("/api/sse", "GET", HEADERS, null, 5, (status, headers) -> require(status == 200, "SSE response failed"),
                 chunk -> bytes.write(chunk));
             require(bytes.toString(StandardCharsets.UTF_8).equals("data: 你好\n\ndata: second\n\n"), "SSE bytes changed");
+            bytes.reset();
+            var rangedHeaders = new LinkedHashMap<>(HEADERS);
+            rangedHeaders.put("Range", "bytes=1048576-2097151");
+            rangedHeaders.put("Accept", "*/*");
+            tunnel.stream("/api/fs/raw?path=%2Ffixture%2Fclip%20%2B%20test.mp4", "GET", rangedHeaders, null, 5,
+                (status, headers) -> require(status == 206 && "bytes 1048576-2097151/31457280".equals(headers.get("content-range"))
+                        && "fixture".equals(headers.get("etag")), "media range metadata missing"), bytes::write);
+            byte[] expected = new byte[1024 * 1024];
+            java.util.Arrays.fill(expected, (byte) 7);
+            require(java.util.Arrays.equals(bytes.toByteArray(), expected), "media range bytes corrupted");
         } finally {
             tunnel.close();
         }
-        System.out.println("PASS gzip");
+        System.out.println("PASS gzip and media");
     }
 
     private static Map<String, Object> json(byte[] bytes) throws RuntimeBridgeFailure {

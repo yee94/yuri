@@ -1,4 +1,5 @@
 import { isLikelyFileReferencePath, parseFileReference } from '../ui/src/components/chat/fileReferenceParser';
+import { isMediaSource } from '../ui/src/components/chat/video';
 import { contactDescriptorFrom, localAttachmentURI } from './attachments';
 import { record, text, type Attachment, type ChatTarget, type Row } from './model';
 import { resourcePath } from './resources-model';
@@ -11,6 +12,12 @@ const rasterMime = /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif)$/i;
 const rasterDataURL = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif);base64,[A-Za-z0-9+/]+={0,2}$/i;
 function decodeImagePath(path: string): string {
   try { return decodeURIComponent(path); } catch { return path; }
+}
+
+function hostMediaPath(pathname: string, query: URLSearchParams, mime: string): string | undefined {
+  if (pathname !== '/api/fs/raw') return;
+  const [path, ...duplicates] = query.getAll('path');
+  if (path?.startsWith('/') && !duplicates.length && isMediaSource(path, mime)) return resourcePath(path);
 }
 
 /** Display admission does not convert an opaque contact ID into a filesystem path. */
@@ -36,12 +43,19 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
       return { kind: 'file', path: resourcePath(decodeImagePath(url.pathname)) };
     }
     if (source.startsWith(`${servePrefix}/`)) return { kind: 'file', path: resourcePath(decodeImagePath(source.slice(servePrefix.length).split(/[?#]/, 1)[0]!)) };
+    if (/^\/api\/fs\/raw(?:[?#]|$)/.test(source)) {
+      const route = new URL(source, 'https://resource.invalid');
+      const path = hostMediaPath(route.pathname, route.searchParams, bytesMime);
+      return path ? { kind: 'file', path } : { kind: 'unavailable' };
+    }
     if (source.startsWith('/') && !source.startsWith('//')) return { kind: 'file', path: resourcePath(decodeImagePath(source.split(/[?#]/, 1)[0]!)) };
     if (/^https?:/i.test(source)) {
       const url = new URL(source);
       if (url.username || url.password) return { kind: 'unavailable' };
       if (origin && url.origin === new URL(origin).origin) {
         if (url.pathname.startsWith(`${servePrefix}/`)) return { kind: 'file', path: resourcePath(decodeImagePath(url.pathname.slice(servePrefix.length))) };
+        const path = hostMediaPath(url.pathname, url.searchParams, bytesMime);
+        if (path) return { kind: 'file', path };
         return { kind: 'unavailable' };
       }
       if (['token', 'oc_client_token', 'yuri_url_token'].some(key => url.searchParams.has(key))) return { kind: 'unavailable' };

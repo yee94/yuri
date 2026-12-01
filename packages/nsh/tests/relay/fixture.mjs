@@ -130,6 +130,21 @@ async function receive(ws, message) {
     state.streams.delete(id);
     return;
   }
+  if (route === '/api/fs/raw') {
+    assert.equal(new URLSearchParams(item.head.query).get('path'), '/fixture/clip + test.mp4');
+    const range = item.head.headers.Range ?? item.head.headers.range;
+    assert.equal(range, 'bytes=1048576-2097151');
+    const body = new Uint8Array(1024 * 1024).fill(7);
+    await send(ws, Type.HttpResponse, id, encodeJsonPayload({ status: 206, headers: {
+      'content-type': 'video/mp4', 'content-range': 'bytes 1048576-2097151/31457280', etag: 'fixture',
+    } }));
+    for (let offset = 0; offset < body.length; offset += MAX_TUNNEL_PAYLOAD_BYTES) {
+      await send(ws, Type.HttpBody, id, body.subarray(offset, offset + MAX_TUNNEL_PAYLOAD_BYTES));
+    }
+    await send(ws, Type.StreamEnd, id);
+    state.streams.delete(id);
+    return;
+  }
   if (route.startsWith('/api/gzip')) {
     assert.equal(item.head.acceptEncoding, 'gzip', 'buffered GET must opt into gzip');
     let body = compressed;

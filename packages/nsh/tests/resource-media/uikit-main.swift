@@ -17,7 +17,7 @@ import NativeShell
     var invalidateBridge: (() -> Void)?
     var inspectPlayer: (() -> [String: Any])?
     private var timer: Task<Void, Never>?
-    private var generation = 0, captures = 0, statReads = 0, serveReads = 0, pending = 0
+    private var generation = 0, captures = 0, statReads = 0, serveReads = 0, rangeReads = 0, pending = 0
     private var cancelled = 0, currentInvalidations = 0, rejected = 0, readFailures = 0
     private var failNextServe = false
     private var playerSample: [String: Any] = [:]
@@ -35,7 +35,14 @@ import NativeShell
               let mp4 = Bundle.main.url(forResource: "neutral", withExtension: "mp4", subdirectory: "media") else { throw Self.failure("Missing generated neutral media") }
         let audio = try Data(contentsOf: wav), video = try Data(contentsOf: mp4)
         guard audio.count <= 1_000_000, video.count <= 1_000_000 else { throw Self.failure("Synthetic fixture assets exceed 1 MB") }
+        // A legal trailing MP4 free atom exceeds the old 25 MiB limit without encoding minutes of fixture frames.
+        let freeSize = 27 * 1024 * 1024
+        var padded = video
+        withUnsafeBytes(of: UInt32(freeSize).bigEndian) { padded.append(contentsOf: $0) }
+        padded.append(contentsOf: "free".utf8)
+        padded.append(Data(count: freeSize - 8))
         files = ["/fixture/media/silent.wav": ("audio/wav", audio), "/fixture/media/neutral.mp4": ("video/mp4", video),
+                 "/fixture/media/range.mp4": ("video/mp4", padded),
                  "/fixture/media/slow.mp4": ("video/mp4", video), "/fixture/media/unsupported.mp4": ("video/mp4", Data("Neutral invalid container; never decoded".utf8))]
         initialTemporaryResourceFiles = Self.temporaryResourceFiles
         surface.handle("fixture.media.control") { [weak self] input async throws -> Any? in
@@ -58,6 +65,16 @@ import NativeShell
             default: throw Self.failure("Unknown fixture control")
             }
             self.publish(); return self.counters
+        }
+    }
+    func captureMedia(_ expected: RuntimeHostScope) throws -> ResourceMediaSource.Read {
+        guard expected == expectedHost else { throw CancellationError() }
+        return { [weak self] path, start, end in
+            try Task.checkCancellation()
+            guard let self, expected == self.expectedHost, let file = self.files[path],
+                  start >= 0, end >= start, end < file.data.count, end - start < ResourceMediaSource.chunkSize else { throw CancellationError() }
+            self.rangeReads += 1; self.publish()
+            return (206, file.mime, "bytes \(start)-\(end)/\(file.data.count)", "fixture", file.data.subdata(in: Int(start)..<Int(end + 1)))
         }
     }
     @available(iOS 16.0, *)
@@ -135,7 +152,7 @@ import NativeShell
         }
     }
     var counters: [String: Any] {
-        ["synthetic": true, "generation": generation, "captures": captures, "statReads": statReads, "serveReads": serveReads,
+        ["synthetic": true, "generation": generation, "captures": captures, "statReads": statReads, "serveReads": serveReads, "rangeReads": rangeReads,
          "pending": pending, "cancelled": cancelled, "currentInvalidations": currentInvalidations, "rejected": rejected,
          "readFailures": readFailures, "failNextServe": failNextServe, "temporaryResourceFiles": Self.temporaryResourceFiles,
          "initialTemporaryResourceFiles": initialTemporaryResourceFiles,
@@ -161,11 +178,15 @@ import NativeShell
             let synthetic = try SyntheticMediaTransport(surface: surface)
             let bridge = try ResourceBridge(controller: self, capture: { [weak synthetic] expectedHost in
                 guard let synthetic else { throw CancellationError() }; return try synthetic.capture(expectedHost)
+            }, captureMedia: { [weak synthetic] expectedHost in
+                guard let synthetic else { throw CancellationError() }; return try synthetic.captureMedia(expectedHost)
             })
             self.synthetic = synthetic; self.bridge = bridge
             synthetic.invalidateBridge = { [weak bridge] in bridge?.invalidate() }
             synthetic.inspectPlayer = { [weak self] in self?.playerSnapshot ?? [:] }
             bridge.install(on: surface)
+            bridge.installPresentationAnchor(on: surface)
+            NativeSheetPresentation.install(on: surface)
             surface.params = ["resourceMediaUIKitFixture": true]
             guard let bundle = Bundle.main.url(forResource: "bundle", withExtension: "nshc", subdirectory: "nsh") else { throw NSError(domain: "SyntheticMediaFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing fixture bundle"]) }
             try surface.loadBundle(at: bundle)

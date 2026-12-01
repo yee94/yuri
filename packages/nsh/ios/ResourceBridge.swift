@@ -134,7 +134,7 @@ struct ResourceReadRequest {
     }
 }
 
-/// Admission only; actual media codec support is probed on the protected local AVURLAsset.
+/// Admission only; AVFoundation probes decoder support against the local or ranged asset.
 enum ResourceMediaPolicy {
     static let binaryLimit = 25 * 1024 * 1024
     static let textLimit = 1_000_000
@@ -153,19 +153,58 @@ enum ResourceMediaPolicy {
     }
 }
 
+@MainActor struct ResourceMediaSource {
+    static let chunkSize = 1024 * 1024
+    typealias Response = (status: Int, mime: String, range: String?, etag: String?, data: Data)
+    typealias Read = @MainActor (String, Int64, Int64) async throws -> Response
+    let path: String
+    let size: Int64
+    let mime: String
+    let etag: String?
+    let read: Read
+
+    static func open(path: String, size: Int64, read: @escaping Read) async throws -> Self {
+        guard size > 0 else { throw RuntimeHostScopeFailure.invalid }
+        let head = try await read(path, 0, 0)
+        let source = Self(path: path, size: size, mime: head.mime, etag: head.etag, read: read)
+        _ = try source.validate(head, start: 0, end: 0)
+        guard ["video", "audio"].contains(ResourceMediaPolicy.kind(path: path, mime: head.mime)),
+              !head.mime.lowercased().hasPrefix("text/html") else { throw RuntimeHostScopeFailure.invalid }
+        return source
+    }
+
+    func bytes(at start: Int64) async throws -> Data {
+        try Task.checkCancellation()
+        guard start >= 0, start < size else { throw RuntimeHostScopeFailure.invalid }
+        let end = start + min(Int64(Self.chunkSize), size - start) - 1
+        let response = try await read(path, start, end)
+        try Task.checkCancellation()
+        return try validate(response, start: start, end: end)
+    }
+
+    private func validate(_ response: Response, start: Int64, end: Int64) throws -> Data {
+        guard response.status == 206, response.range == "bytes \(start)-\(end)/\(size)",
+              response.data.count == end - start + 1, response.mime == mime, response.etag == etag else {
+            throw RuntimeHostScopeFailure.invalid
+        }
+        return response.data
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import QuickLook
 import ImageIO
 import AVKit
 import AVFoundation
+import UniformTypeIdentifiers
 import NativeShell
 
 /// RuntimeBridge supplies a captured, generation-fenced transport. It must reject redirects,
 /// inject Authorization itself, use its existing direct/Relay owner, and enforce limit while
 /// receiving (including unknown Content-Length). Never return a fully buffered unbounded body.
 @MainActor final class ResourceBridge: NSObject, QLPreviewControllerDataSource, @preconcurrency QLPreviewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-    private struct Lease { let url: URL; let current: () -> Bool; let expectedHost: RuntimeHostScope; let kind: String; let preview: String; let asset: AVURLAsset?; let sourcePath: String?; let mime: String; let contact: ContactAttachmentResource?; let transport: ResourceTransport? }
+    private struct Lease { let url: URL; let current: () -> Bool; let expectedHost: RuntimeHostScope; let kind: String; let preview: String; let asset: AVURLAsset?; let sourcePath: String?; let mime: String; let contact: ContactAttachmentResource?; let transport: ResourceTransport?; var media: ResourceMediaSource? = nil }
     private final class Presenter {
         weak var controller: UIViewController?
         let registration: UUID, expectedHost: RuntimeHostScope
@@ -179,6 +218,7 @@ import NativeShell
     private var presentationWaiters: [CheckedContinuation<Void, Never>] = []
     private weak var controller: UIViewController?
     private let capture: (RuntimeHostScope) throws -> ResourceTransport
+    private let captureMedia: ((RuntimeHostScope) throws -> ResourceMediaSource.Read)?
     private var leases: [String: Lease] = [:]
     private var presented: String?
     private var completion: CheckedContinuation<Any?, Error>?
@@ -188,14 +228,17 @@ import NativeShell
     private var presentationID: UUID?
     private weak var sheet: UIViewController?
     private var player: AVPlayer?
+    private var mediaLoader: ResourceMediaLoader?
+    private var exports: [String: Task<Void, Error>] = [:]
     private var playerStatus: NSKeyValueObservation?
     private var playbackFailureObserver: NSObjectProtocol?
     private var pendingRelease = Set<String>()
     private var leaseObservers: [String: [UUID: () -> Void]] = [:]
     var makeSVGPreview: ((String, RuntimeHostScope) throws -> UIViewController)?
     private let folder: URL
-    init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> ResourceTransport) throws {
-        self.controller = controller; self.capture = capture
+    init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> ResourceTransport,
+         captureMedia: ((RuntimeHostScope) throws -> ResourceMediaSource.Read)? = nil) throws {
+        self.controller = controller; self.capture = capture; self.captureMedia = captureMedia
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("resources-" + UUID().uuidString, isDirectory: true)
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)
@@ -235,6 +278,7 @@ import NativeShell
     @objc private func suspend() {
         generation += 1
         for task in reads.values { task.cancel() }
+        for task in exports.values { task.cancel() }
         for key in Array(leaseObservers.keys) { retireLeaseObservers(key) }
         closePresentation(.failure(CancellationError()))
     }
@@ -304,10 +348,12 @@ import NativeShell
         return result
     }
     func close(_ key: String) {
+        exports[key]?.cancel()
         retireLeaseObservers(key)
         if key == presented { closePresentation(.failure(CancellationError())) }
     }
     func release(_ key: String) {
+        exports[key]?.cancel()
         retireLeaseObservers(key)
         if key == presented { pendingRelease.insert(key); return }
         guard let lease = leases.removeValue(forKey: key) else { return }
@@ -338,7 +384,30 @@ import NativeShell
                   let fields = try JSONSerialization.jsonObject(with: stat.data) as? [String: Any], fields["isFile"] as? Bool == true else { throw failure("无法读取文件属性，请检查文件权限与 Host 连接后重试") }
             metadata = fields
         }
-        let initialKind = ResourceMediaPolicy.kind(path: path, binary: metadata["isBinary"] as? Bool == true)
+        let initialKind = ResourceMediaPolicy.kind(path: path, mime: request.contact?.mime ?? metadata["mimeType"] as? String ?? "", binary: metadata["isBinary"] as? Bool == true)
+        if request.contact == nil, ["video", "audio"].contains(initialKind),
+           let size = metadata["size"] as? Int64, size > ResourceMediaPolicy.binaryLimit, let captureMedia {
+            let source = try await ResourceMediaSource.open(path: path, size: size, read: captureMedia(request.expectedHost))
+            let loader = ResourceMediaLoader(source)
+            let asset = loader.asset()
+            defer { loader.cancel(); asset.cancelLoading() }
+            let playable = (try? await withTaskCancellationHandler(operation: { try await asset.load(.isPlayable) }, onCancel: { asset.cancelLoading() })) == true
+            try Task.checkCancellation()
+            if let error = loader.failure { throw error }
+            guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+            guard leases.count < 32 else { throw failure("打开文件过多，请关闭部分预览后重试") }
+            let key = UUID().uuidString
+            let url = folder.appendingPathComponent(key, isDirectory: true).appendingPathComponent((path as NSString).lastPathComponent)
+            let kind = ResourceMediaPolicy.kind(path: path, mime: source.mime)
+            let preview = playable ? "avkit" : "unsupported"
+            leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: preview,
+                                asset: nil, sourcePath: path, mime: source.mime, contact: nil, transport: nil, media: source)
+            var result: [String: Any] = ["kind": kind, "lease": key, "size": size, "preview": preview]
+            if let mtime = metadata["mtimeMs"] as? NSNumber, let binary = metadata["isBinary"] as? Bool {
+                result["stat"] = ["size": size, "mtimeMs": mtime, "isBinary": binary]
+            }
+            return result
+        }
         let limit = ["text", "svg"].contains(initialKind) ? ResourceMediaPolicy.textLimit : ResourceMediaPolicy.binaryLimit
         if let size = metadata["size"] as? Int, size > limit { throw failure("文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件") }
         let route = request.contact?.route ?? "/api/fs/serve" + path.split(separator: "/", omittingEmptySubsequences: false).map { String($0).addingPercentEncoding(withAllowedCharacters: allowed)! }.joined(separator: "/")
@@ -417,6 +486,10 @@ import NativeShell
         let args = input as? [String: Any] ?? [:]
         guard let key = args["lease"] as? String, let lease = leases[key], lease.current() else { throw failure("Host 已切换或文件已关闭，请重新加载") }
         guard let action = args["action"] as? String, ["preview", "save", "share"].contains(action) else { throw failure("无效的文件操作") }
+        if action != "preview", let source = lease.media {
+            try await materialize(source, key: key, lease: lease)
+            guard leases[key]?.url == lease.url, lease.current() else { throw CancellationError() }
+        }
         if let contact = lease.contact {
             guard let transport = lease.transport else { throw RuntimeHostScopeFailure.invalid }
             // A new presentation is a new admission, not an already-owned turn's
@@ -468,7 +541,10 @@ import NativeShell
                     svg.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(closeMedia))
                     sheet = UINavigationController(rootViewController: svg)
                 } catch { self.finish(.failure(error)); return }
-            } else if lease.preview == "avkit", let asset = lease.asset {
+            } else if lease.preview == "avkit" {
+                let loader = lease.media.map(ResourceMediaLoader.init)
+                guard let asset = loader?.asset() ?? lease.asset else { self.finish(.failure(RuntimeHostScopeFailure.invalid)); return }
+                self.mediaLoader = loader
                 let item = AVPlayerItem(asset: asset), player = AVPlayer()
                 player.allowsExternalPlayback = false
                 let media = ResourceMediaViewController()
@@ -518,6 +594,7 @@ import NativeShell
         if let playbackFailureObserver { NotificationCenter.default.removeObserver(playbackFailureObserver) }
         playbackFailureObserver = nil
         player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
+        mediaLoader?.cancel(); mediaLoader = nil
         let continuation = completion, key = presented
         completion = nil; presented = nil; presentationID = nil; sheet = nil; presentedOwner = nil; presentationClosing = false
         if let key, pendingRelease.remove(key) != nil { release(key) }
@@ -534,6 +611,101 @@ import NativeShell
         return lease.url as NSURL
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "Yuri.Resources", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+
+    private func materialize(_ source: ResourceMediaSource, key: String, lease: Lease) async throws {
+        guard exports[key] == nil else { throw RuntimeHostScopeFailure.invalid }
+        if FileManager.default.fileExists(atPath: lease.url.path) { return }
+        let task = Task {
+            let directory = lease.url.deletingLastPathComponent()
+            let partial = directory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: partial) }
+            try Data().write(to: partial, options: .completeFileProtection)
+            let file = try FileHandle(forWritingTo: partial)
+            defer { try? file.close() }
+            var offset: Int64 = 0
+            while offset < source.size {
+                let data = try await source.bytes(at: offset)
+                try Task.checkCancellation()
+                guard lease.current() else { throw CancellationError() }
+                try file.write(contentsOf: data)
+                offset += Int64(data.count)
+            }
+            try file.close()
+            try FileManager.default.moveItem(at: partial, to: lease.url)
+        }
+        exports[key] = task
+        defer { exports.removeValue(forKey: key) }
+        try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+    }
+}
+
+@MainActor private final class ResourceMediaLoader: NSObject, @preconcurrency AVAssetResourceLoaderDelegate {
+    private let source: ResourceMediaSource
+    private let url: URL
+    private var requests: [ObjectIdentifier: (AVAssetResourceLoadingRequest, Task<Void, Never>)] = [:]
+    private var chunk: (offset: Int64, data: Data)?
+    private(set) var failure: Error?
+    init(_ source: ResourceMediaSource) {
+        self.source = source
+        var address = URLComponents()
+        address.scheme = "yuri-media"; address.host = "resource"; address.path = "/" + (source.path as NSString).lastPathComponent
+        self.url = address.url!
+    }
+
+    func asset() -> AVURLAsset {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)])
+        asset.resourceLoader.setDelegate(self, queue: .main)
+        return asset
+    }
+
+    func resourceLoader(_ loader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        guard request.request.url == url, requests.count < 8 else { return false }
+        let key = ObjectIdentifier(request)
+        requests[key] = (request, Task { [weak self] in
+            guard let self else { return }
+            do {
+                if let info = request.contentInformationRequest {
+                    info.contentLength = source.size; info.isByteRangeAccessSupported = true
+                    let ext = (source.path as NSString).pathExtension
+                    info.contentType = (UTType(mimeType: source.mime) ?? UTType(filenameExtension: ext))?.identifier
+                }
+                if let data = request.dataRequest {
+                    var position = max(data.currentOffset, data.requestedOffset)
+                    guard data.requestedOffset >= 0, position >= 0, position <= source.size else { throw RuntimeHostScopeFailure.invalid }
+                    let end = data.requestedOffset + min(Int64(data.requestedLength), source.size - data.requestedOffset)
+                    while position < end {
+                        let start = position - position % Int64(ResourceMediaSource.chunkSize)
+                        if chunk?.offset != start {
+                            let bytes = try await source.bytes(at: start)
+                            try Task.checkCancellation()
+                            chunk = (start, bytes)
+                        }
+                        try Task.checkCancellation()
+                        guard let chunk, chunk.offset == start else { throw RuntimeHostScopeFailure.invalid }
+                        let offset = Int(position - start), length = min(Int(end - position), chunk.data.count - offset)
+                        data.respond(with: chunk.data.subdata(in: offset..<(offset + length)))
+                        position += Int64(length)
+                        await Task.yield()
+                        try Task.checkCancellation()
+                    }
+                }
+                if requests.removeValue(forKey: key) != nil { request.finishLoading() }
+            } catch {
+                if requests.removeValue(forKey: key) != nil { failure = error; request.finishLoading(with: error) }
+            }
+        })
+        return true
+    }
+
+    func resourceLoader(_ loader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
+        requests.removeValue(forKey: ObjectIdentifier(request))?.1.cancel()
+    }
+
+    func cancel() {
+        let pending = requests; requests.removeAll(); chunk = nil
+        for (request, task) in pending.values { task.cancel(); request.finishLoading(with: CancellationError()) }
+    }
 }
 
 /// AVPlayerViewController is embedded, never subclassed; system controls own play/pause/seek.

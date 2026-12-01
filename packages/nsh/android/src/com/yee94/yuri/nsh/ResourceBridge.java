@@ -14,6 +14,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.view.Gravity;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -21,7 +23,6 @@ import android.widget.ImageView;
 import android.widget.MediaController;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.VideoView;
 
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
@@ -51,9 +52,8 @@ import java.util.concurrent.Executors;
  *
  * Android differences, each an explicit failure instead of a silent success:
  * QuickLook/AVKit do not exist, so an image/PDF lease previews in a local
- * `Dialog` (PdfRenderer) and video/audio in a `VideoView`/`MediaPlayer`; format
- * support is probed on the private local copy exactly like the iOS playability
- * probe. System *share* needs a `FileProvider` declared by the app manifest
+ * `Dialog` (PdfRenderer) and video/audio via `MediaPlayer`, using a private
+ * local copy or a bounded Host-backed data source. System *share* needs a `FileProvider` declared by the app manifest
  * (`com.yee94.yuri.nsh.files`); without it the action fails instead of handing
  * out a `file://` URI that Android forbids.
  */
@@ -69,6 +69,9 @@ public final class ResourceBridge {
         String mime;
         ContactAttachment contact;
         RuntimeHostScope expectedHost;
+        ResourceMediaSource media;
+        ResourceMediaSource.Reader export;
+        long presentationRevision;
         boolean current() { return transport != null && transport.isCurrent(); }
     }
 
@@ -285,6 +288,8 @@ public final class ResourceBridge {
     private CompletableFuture<Object> completion;
     private Dialog dialog;
     private MediaPlayer player;
+    private ResourceMediaSource.Reader playerSource;
+    private MediaController mediaControls;
     private String presentedOwner;
     private ForegroundHold.Token saveHold;
 
@@ -325,6 +330,7 @@ public final class ResourceBridge {
                 return;
             }
             // close() retires this exact presentation; image lease observers retire by release.
+            cancelExport(key);
             if (key.equals(presented) && completion != null) closePresentation();
             reply.resolve(true);
         });
@@ -348,6 +354,9 @@ public final class ResourceBridge {
     private void suspend() {
         generation += 1;
         for (CompletableFuture<?> read : new ArrayList<>(reads.values())) read.cancel(true);
+        synchronized (this) {
+            for (Lease lease : held.values()) if (lease.export != null) lease.export.close();
+        }
         for (String key : new ArrayList<>(leaseObservers.keySet())) retireLeaseObservers(key);
         closePresentation();
     }
@@ -387,18 +396,26 @@ public final class ResourceBridge {
         }
         String ticket = UUID.randomUUID().toString();
         int scope = generation;
-        CompletableFuture<Object> task = CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<Object> task = new CompletableFuture<>();
+        java.util.concurrent.Future<?> worker = executor.submit(() -> {
             try {
-                return (Object) read(request, scope, transport);
+                Object value = read(request, scope, transport);
+                if (!task.complete(value)) {
+                    Map<String, Object> result = ResourceJson.object(value);
+                    String key = result == null ? null : ResourceJson.text(result.get("lease"));
+                    if (key != null) main.post(() -> release(key));
+                }
             } catch (Exception failure) {
-                throw ResourceWebPreviewScope.unchecked(failure);
+                task.completeExceptionally(failure);
             }
-        }, executor);
+        });
         synchronized (this) {
             reads.put(ticket, task);
             if (request.requestID != null) requests.put(request.requestID, ticket);
         }
-        task.whenComplete((result, error) -> main.post(() -> {
+        task.whenComplete((result, error) -> {
+            if (task.isCancelled()) worker.cancel(true);
+            main.post(() -> {
             synchronized (this) {
                 reads.remove(ticket);
                 if (request.requestID != null) requests.remove(request.requestID);
@@ -415,7 +432,8 @@ public final class ResourceBridge {
                 return;
             }
             reply.resolve(result);
-        }));
+            });
+        });
     }
 
     private void handlePresent(Object data, NshHostReply reply) {
@@ -435,8 +453,12 @@ public final class ResourceBridge {
             return;
         }
         Lease captured = lease;
+        int scope = generation;
+        long revision;
+        synchronized (this) { revision = captured.presentationRevision; }
         CompletableFuture.runAsync(() -> {
             try {
+                if (!"preview".equals(action) && captured.media != null) materialize(key, captured, scope, revision);
                 if (captured.contact != null) {
                     if (captured.transport == null) throw ResourceFailure.invalid();
                     captured.contact.readVerified((int) captured.contact.size, captured.transport);
@@ -448,11 +470,60 @@ public final class ResourceBridge {
                 request.put("lease", key);
                 request.put("action", action);
                 if (presenter != null) request.put("presentationOwner", presenter);
-                main.post(() -> showPresentation(request, captured, reply));
+                main.post(() -> {
+                    if (!presentationCurrent(captured, scope, revision)) reply.reject("cancelled");
+                    else showPresentation(request, captured, reply);
+                });
             } catch (Exception failure) {
                 reply.reject(messageOf(failure));
             }
         }, executor);
+    }
+
+    private synchronized boolean presentationCurrent(Lease lease, int scope, long revision) {
+        return scope == generation && revision == lease.presentationRevision && lease.current();
+    }
+
+    private synchronized void cancelExport(String key) {
+        Lease lease = held.get(key);
+        if (lease == null) return;
+        lease.presentationRevision++;
+        if (lease.export != null) lease.export.close();
+    }
+
+    private void materialize(String key, Lease lease, int scope, long revision) throws Exception {
+        ResourceMediaSource.Reader reader = lease.media.reader();
+        synchronized (this) {
+            if (held.get(key) != lease || !presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
+            if (lease.file.isFile()) return;
+            if (lease.export != null) throw new ResourceFailure("busy");
+            lease.export = reader;
+        }
+        File directory = lease.file.getParentFile();
+        File partial = new File(directory, UUID.randomUUID().toString());
+        try (ResourceMediaSource.Reader source = reader) {
+            if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("Resource directory unavailable");
+            try (FileOutputStream output = new FileOutputStream(partial)) {
+                byte[] buffer = new byte[64 * 1024];
+                long position = 0;
+                while (position < lease.media.size) {
+                    if (!presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
+                    int count = source.readAt(position, buffer, 0, buffer.length);
+                    output.write(buffer, 0, count);
+                    position += count;
+                }
+            }
+            synchronized (this) {
+                if (held.get(key) != lease || !presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
+                java.nio.file.Files.move(partial.toPath(), lease.file.toPath());
+            }
+        } finally {
+            partial.delete();
+            synchronized (this) {
+                lease.export = null;
+                if (held.get(key) != lease) deleteTree(directory);
+            }
+        }
     }
 
     private void showPresentation(Map<String, Object> args, Lease lease, NshHostReply reply) {
@@ -552,7 +623,8 @@ public final class ResourceBridge {
         Dialog sheet = new Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen);
         FrameLayout root = new FrameLayout(activity);
         root.setBackgroundColor(0xff000000);
-        View content = buildPreview(lease);
+        boolean media = "video".equals(lease.kind) || "audio".equals(lease.kind);
+        View content = media ? mediaView(sheet, lease, pending) : buildPreview(lease);
         root.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         TextView done = new TextView(activity);
@@ -619,27 +691,77 @@ public final class ResourceBridge {
             }
             return view;
         }
-        if ("video".equals(lease.kind) || "audio".equals(lease.kind)) {
-            if ("audio".equals(lease.kind)) {
-                try {
-                    if (player != null) player.release();
-                    player = new MediaPlayer();
-                    player.setDataSource(lease.file.getAbsolutePath());
-                    player.prepare();
-                    player.setLooping(false);
-                    player.start();
-                } catch (IOException unplayable) {
-                    return message("此媒体编码或容器无法由系统原生播放；可保存或分享原文件");
-                }
-                return message(lease.file.getName());
-            }
-            VideoView video = new VideoView(activity);
-            video.setMediaController(new MediaController(activity));
-            video.setVideoPath(lease.file.getAbsolutePath());
-            video.start();
-            return video;
-        }
         return message("此格式没有可用的原生预览；可保存或分享原文件");
+    }
+
+    private View mediaView(Dialog sheet, Lease lease, CompletableFuture<Object> pending) {
+        FrameLayout content = new FrameLayout(sheet.getContext());
+        SurfaceView video = "video".equals(lease.kind) ? new SurfaceView(sheet.getContext()) : null;
+        if (video != null) {
+            content.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            video.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override public void surfaceCreated(SurfaceHolder holder) { if (completion == pending && player != null) player.setDisplay(holder); }
+                @Override public void surfaceDestroyed(SurfaceHolder holder) { if (completion == pending && player != null) player.setDisplay(null); }
+                @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+            });
+        } else {
+            content.addView(message(lease.file.getName()));
+        }
+        ResourceMediaSource.Reader reader = lease.media == null ? null : lease.media.reader();
+        playerSource = reader;
+        executor.execute(() -> {
+            MediaPlayer candidate = new MediaPlayer();
+            try {
+                if (reader == null) candidate.setDataSource(lease.file.getAbsolutePath());
+                else candidate.setDataSource(reader);
+                main.post(() -> {
+                    if (completion != pending || !lease.current()) { candidate.release(); return; }
+                    player = candidate;
+                    if (video != null && video.getHolder().getSurface().isValid()) candidate.setDisplay(video.getHolder());
+                    candidate.setOnErrorListener((ignored, what, extra) -> { mediaFailed(pending); return true; });
+                    candidate.setOnVideoSizeChangedListener((ignored, width, height) -> {
+                        if (video == null || width <= 0 || height <= 0) return;
+                        float scale = Math.min((float) content.getWidth() / width, (float) content.getHeight() / height);
+                        if (scale > 0) video.setLayoutParams(new FrameLayout.LayoutParams(Math.round(width * scale), Math.round(height * scale), Gravity.CENTER));
+                    });
+                    candidate.setOnPreparedListener(ready -> {
+                        if (completion != pending) return;
+                        MediaController controls = new MediaController(sheet.getContext());
+                        mediaControls = controls;
+                        controls.setAnchorView(content);
+                        controls.setMediaPlayer(new MediaController.MediaPlayerControl() {
+                            @Override public void start() { ready.start(); }
+                            @Override public void pause() { ready.pause(); }
+                            @Override public int getDuration() { return ready.getDuration(); }
+                            @Override public int getCurrentPosition() { return ready.getCurrentPosition(); }
+                            @Override public void seekTo(int position) { ready.seekTo(position); }
+                            @Override public boolean isPlaying() { return ready.isPlaying(); }
+                            @Override public int getBufferPercentage() { return 0; }
+                            @Override public boolean canPause() { return true; }
+                            @Override public boolean canSeekBackward() { return true; }
+                            @Override public boolean canSeekForward() { return true; }
+                            @Override public int getAudioSessionId() { return ready.getAudioSessionId(); }
+                        });
+                        controls.setEnabled(true);
+                        controls.show(0);
+                        View.OnClickListener show = ignored -> controls.show(0);
+                        content.setOnClickListener(show);
+                        if (video != null) video.setOnClickListener(show);
+                        ready.setOnCompletionListener(ignored -> controls.show(0));
+                    });
+                    try { candidate.prepareAsync(); }
+                    catch (IllegalStateException failure) { mediaFailed(pending); }
+                });
+            } catch (IOException | RuntimeException failure) {
+                candidate.release();
+                main.post(() -> mediaFailed(pending));
+            }
+        });
+        return content;
+    }
+
+    private void mediaFailed(CompletableFuture<Object> pending) {
+        if (completion == pending) finishPresentation(new ResourceFailure("response", "媒体播放失败；原文件保留，可重试、保存或分享"));
     }
 
     private TextView message(String text) {
@@ -675,6 +797,8 @@ public final class ResourceBridge {
         String key = presented;
         presented = null;
         presentedOwner = null;
+        if (mediaControls != null) { mediaControls.hide(); mediaControls = null; }
+        if (playerSource != null) { playerSource.close(); playerSource = null; }
         if (player != null) {
             try {
                 player.stop();
@@ -709,6 +833,7 @@ public final class ResourceBridge {
     // ------------------------------------------------------------- lease surface
 
     void release(String key) {
+        cancelExport(key);
         retireLeaseObservers(key);
         if (key.equals(presented)) {
             pendingRelease.add(key);
@@ -874,10 +999,16 @@ public final class ResourceBridge {
             metadata = fields;
         }
         boolean binary = Boolean.TRUE.equals(metadata.get("isBinary"));
-        String initialKind = ResourceMediaPolicy.kind(path, "", binary, false);
+        String mime = request.contact == null ? ResourceJson.text(metadata.get("mimeType")) : request.contact.mime;
+        String initialKind = ResourceMediaPolicy.kind(path, mime, binary, false);
         int limit = initialKind.equals("text") || initialKind.equals("svg")
                 ? ResourceMediaPolicy.TEXT_LIMIT : ResourceMediaPolicy.BINARY_LIMIT;
         Double declaredSize = ResourceJson.number(metadata.get("size"));
+        if (request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
+                && declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT
+                && declaredSize == Math.floor(declaredSize) && declaredSize <= 9007199254740991d) {
+            return readMediaRange(path, declaredSize.longValue(), metadata, request.expectedHost, scope, transport);
+        }
         if (declaredSize != null && declaredSize > limit) {
             throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件");
         }
@@ -975,6 +1106,52 @@ public final class ResourceBridge {
             deleteTree(directory);
             throw failure;
         }
+    }
+
+    private Map<String, Object> readMediaRange(String path, long size, Map<String, Object> metadata,
+                                                RuntimeHostScope expectedHost, int scope, HostLease transport) throws Exception {
+        ResourceMediaSource media = ResourceMediaSource.open(transport, path, size);
+        String preview;
+        try (ResourceMediaSource.Reader reader = media.reader()) {
+            MediaExtractor extractor = new MediaExtractor();
+            try {
+                extractor.setDataSource(reader);
+                preview = extractor.getTrackCount() > 0 ? "avkit" : "unsupported";
+            } catch (IOException unreadable) {
+                preview = "unsupported";
+            } finally {
+                extractor.release();
+            }
+            if (reader.failure != null) throw reader.failure;
+        }
+        String key = UUID.randomUUID().toString();
+        Lease lease = new Lease();
+        lease.file = new File(new File(folder, key), path.substring(path.lastIndexOf('/') + 1));
+        lease.sourcePath = path;
+        lease.kind = ResourceMediaPolicy.kind(path, media.mime, true, false);
+        lease.preview = preview;
+        lease.mime = media.mime;
+        lease.transport = transport;
+        lease.expectedHost = expectedHost;
+        lease.media = media;
+        synchronized (this) {
+            if (scope != generation || !transport.isCurrent() || Thread.currentThread().isInterrupted()) throw ResourceFailure.stale();
+            if (held.size() >= 32) throw new ResourceFailure("busy", "打开文件过多，请关闭部分预览后重试");
+            held.put(key, lease);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("kind", lease.kind);
+        result.put("lease", key);
+        result.put("size", size);
+        result.put("preview", preview);
+        if (metadata.get("mtimeMs") != null && metadata.get("isBinary") != null) {
+            Map<String, Object> stat = new LinkedHashMap<>();
+            stat.put("size", size);
+            stat.put("mtimeMs", metadata.get("mtimeMs"));
+            stat.put("isBinary", metadata.get("isBinary"));
+            result.put("stat", stat);
+        }
+        return result;
     }
 
     private static String encodePathSegments(String path) {

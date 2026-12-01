@@ -30,7 +30,7 @@ import { createResourceGuiFile, type ResourceGuiState } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import type { ResourceRetirementOwner } from './resource-retirement';
 import { id, type ContactAttachment } from './model';
-import { resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, resourceName, resourceParent, resourcePath, resourceSearchEntries, resourceWatchable, resourceWithin, type ResourceContent, type ResourceEntry } from './resources-model';
+import { resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, resourceKind, resourceName, resourceParent, resourcePath, resourceSearchEntries, resourceWatchable, resourceWithin, type ResourceContent, type ResourceEntry } from './resources-model';
 
 const browserIconAction = 'size-10 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
 const browserTitleStyle = () => ({ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1, textOverflow: 'ellipsis' as const });
@@ -280,6 +280,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const webPreview = fs() ? bindResourceWebPreview(expectedHost, native, id) : undefined;
   const name = () => props.kind === 'contact' ? props.file.name : resourceName(props.path);
   const sheetClose = fs()?.sheetClose;
+  const sheetPresenter = sheetClose && platform.os === 'ios' ? id() : undefined;
+  const sheetPresenterReady = signal(false);
   const sourceKey = () => props.kind === 'contact' ? JSON.stringify(['contact', props.file]) : JSON.stringify(['file', resourcePath(props.path), props.sessionId, props.targetLine, props.guiPreview]);
   const targetLine = () => fs()?.targetLine;
   const generation = epoch();
@@ -326,7 +328,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const connection = app.connection();
   const appearanceScope = connection ? Object.freeze({ hostID: connection.id, generation, url: connection.url }) : null;
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
-  const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown() && targetLine() === undefined;
+  const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown() && targetLine() === undefined
+    && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()));
   const gui = fs() ? createResourceGuiFile({ expectedHost, active, changed: value => {
     if (disposed) return;
     guiState.set(value);
@@ -417,12 +420,18 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   });
   async function perform(action: string, owner?: ResourceHtmlDialog) {
     if (!active() || busy() || !content() || contentSource !== sourceKey()) return;
-    const presenter = presentationKey(owner);
+    const presenter = owner ? presentationKey(owner) : playback() ? sheetPresenter : undefined;
     if (owner && (presenterReady() !== presenter || htmlController?.state().dialog?.generation !== owner.generation || !htmlController.state().dialog?.open)) return;
+    if (!owner && presenter && !sheetPresenterReady()) return;
     const valid = fence.begin(); busy.set(true); error.set('');
     void htmlController?.setPresentationPending(true);
     try { await native('resources.present', { lease: content()?.lease, action, ...(presenter ? { presentationOwner: presenter } : {}) }); }
-    catch (cause) { if (valid()) error.set(String(cause)); }
+    catch (cause) {
+      if (valid() && active()) {
+        if (playback()) speechNotice.set({ kind: 'error', title: t('mobile.files.error.readUnavailable') });
+        else error.set(String(cause));
+      }
+    }
     finally { void htmlController?.setPresentationPending(false); if (valid()) busy.set(false); }
   }
   async function previewHTML(href?: string) {
@@ -461,7 +470,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     {closePreviewSheet()}
   </View>;
   const canSystemPreview = () => { const value = content(); return !!value && resourceCanPreview(value); };
-  const mediaPreview = () => { const kind = content()?.kind; return kind === 'pdf' || kind === 'video' || kind === 'audio'; };
+  const playback = () => content()?.kind === 'video' || content()?.kind === 'audio';
+  const mediaActionsDisabled = () => busy() || (playback() && !!sheetPresenter && !sheetPresenterReady());
   const showGuiAction = () => usesGuiPreview() && (guiState().matched || (sheetClose ? guiState().failed && !html() : guiState().preparing || guiState().failed));
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center">
     <Button testID="resource-html-save" class={navigationIconActionClass('group')} disabled={busy() || !content() || presenterReady() !== presentationKey(owner)} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => { void perform('save', owner); }}><Icon name="download" size={18} /></Button>
@@ -472,7 +482,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       <If when={showGuiAction()}><Button testID="resource-gui-preview" class={iconAction} disabled={busy()} accessibilityLabel={t(guiState().preparing ? 'filesView.editor.switchToEditMode' : 'filesView.editor.switchToPreviewMode')} onPress={() => { void chooseGUI(); }}><Icon name={guiState().preparing ? 'file-code' : 'eye'} size={18} /></Button></If>
       <If when={!sheetClose && content()?.kind === 'text' && targetLine() === undefined && markdown()}><Button class={iconAction} accessibilityLabel={t(source() ? 'mobile.files.html.viewPreviewAria' : 'mobile.files.html.viewSourceAria')} onPress={() => source.set(!source())}><Icon name={source() ? 'eye' : 'file-code'} size={18} /></Button></If>
       <If when={canSystemPreview() && content()?.kind === 'svg'}><Button testID="resource-svg-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.fullscreenAria')} onPress={() => void perform('preview')}><Icon name="fullscreen" size={18} /></Button></If>
-      <If when={canSystemPreview() && mediaPreview()}><Button testID="resource-media-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.viewPreviewAria')} onPress={() => void perform('preview')}><Icon name="eye" size={18} /></Button></If>
+      <If when={canSystemPreview() && content()?.kind === 'pdf'}><Button testID="resource-media-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.viewPreviewAria')} onPress={() => void perform('preview')}><Icon name="eye" size={18} /></Button></If>
       <If when={content()?.kind === 'text' && !html()}>
         <Button class={iconAction} accessibilityLabel={t('mobile.files.copyContentAria')} onPress={copyContent}><Icon name="file-copy" size={18} /></Button>
       </If>
@@ -480,8 +490,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         <Button class={iconAction} accessibilityLabel={t('mobile.files.copyPathAria')} onPress={copyPath}><Icon name="clipboard" size={18} /></Button>
       </If>
       <If when={!!content() && (!sheetClose || content()?.kind !== 'text')}>
-        <Button class={iconAction} disabled={busy()} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => void perform('save')}><Icon name="download" size={18} /></Button>
-        <Button class={iconAction} disabled={busy()} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => void perform('share')}><Icon name="share-2" size={18} /></Button>
+        <Button class={iconAction} disabled={mediaActionsDisabled()} accessibilityLabel={t('sessions.scheduledTasks.editor.actions.save')} onPress={() => void perform('save')}><Icon name="download" size={18} /></Button>
+        <Button class={iconAction} disabled={mediaActionsDisabled()} accessibilityLabel={t('sessions.sidebar.session.menu.share')} onPress={() => void perform('share')}><Icon name="share-2" size={18} /></Button>
       </If>
     </View>;
   const blockingReadError = () => !!error() && !busy() && !content();
@@ -552,6 +562,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   };
   return <View class="flex-1">
     <NativeToast testID="resource-speech-toast" active={active()} message={speechNotice()} />
+    <If when={!!sheetPresenter && playback()}>{() => {
+      sheetPresenterReady.set(false);
+      return <ResourceHTMLPresentationAnchor config={{ owner: sheetPresenter!, expectedHost }} closing={false} closeAttempt={0}
+        style={{ position: 'absolute', width: 0, height: 0 }} accessible={false} onReady={event => { if (event.owner === sheetPresenter) sheetPresenterReady.set(true); }} />;
+    }}</If>
     <If when={!html()}>{previewHeader(actions())}{status()}{renderSource()}</If>
       <ResourceHtmlViewer inlineVisible={html()} input={htmlInput()} title={name()} identifyMount={id} onBack={() => { void back(); }} controllerReady={value => { htmlController = value; }} renderInlineHeader={previewHeader}
          closePreview={async owner => {
@@ -572,6 +587,10 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         }} />
     {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>{renderRaster()}</Scroll> : renderRaster() : null}
     {content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
+    <If when={playback() && canSystemPreview()}><View class="flex-1 items-center justify-center">
+      <Button testID="resource-media-preview" class="size-14 rounded-full items-center justify-center bg-secondary active:bg-accent disabled:opacity-40"
+        accessibilityLabel={t('mobile.files.html.viewPreviewAria')} disabled={mediaActionsDisabled()} onPress={() => void perform('preview')}><Icon name="play" size={26} /></Button>
+    </View></If>
     <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error"
       message={sheetClose ? t('mobile.files.error.readUnavailable') : error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>
     {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}><Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text></View> : null}

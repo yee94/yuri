@@ -1,6 +1,7 @@
 import { cleanup, host, mount, safeArea, signal, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { ResourcePreview } from '../../resources';
+import { SessionResourceSheet } from '../../resource-navigation';
 import { native } from '../../runtime';
 import { app } from '../../state';
 import { language } from '../../i18n';
@@ -10,6 +11,7 @@ language.set('en');
 function ResourceMediaFixture() {
   const uikit = host.params.resourceMediaUIKitFixture === true;
   const path = signal(''), active = signal(true), local = signal(''), nativeSnapshot = signal(''), sequenceSnapshot = signal(''), fixtureError = signal('');
+  const sheet = signal(false);
   const scope = signal(0);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reads = 0, successes = 0, failures = 0, previewCalls = 0, cancelCalls = 0, closeCalls = 0, releaseCalls = 0;
@@ -76,6 +78,8 @@ function ResourceMediaFixture() {
     <View class="flex-row flex-wrap gap-2">
       <Button testID="media-open-audio" onPress={() => open('silent.wav')}><Text>WAV</Text></Button>
       <Button testID="media-open-video" onPress={() => open('neutral.mp4')}><Text>MP4</Text></Button>
+      <If when={uikit}><Button testID="media-open-range" onPress={() => open('range.mp4')}><Text>Range MP4</Text></Button></If>
+      <If when={uikit}><Button testID="media-open-sheet" onPress={() => sheet.set(true)}><Text>Media in sheet</Text></Button></If>
       <Button testID="media-open-unsupported" onPress={() => open('unsupported.mp4')}><Text>Unsupported</Text></Button>
       <Button testID="media-open-slow" onPress={() => open('slow.mp4')}><Text>Slow</Text></Button>
     </View>
@@ -98,8 +102,10 @@ function ResourceMediaFixture() {
     <Text testID="media-source-state" accessibilityLabel={`source path=${path()} active=${active()} scope=${scope()}`} class="text-muted-foreground" style={{ fontSize: 10 }}>{`source path=${path()} active=${active()} scope=${scope()}`}</Text>
     <If when={Boolean(fixtureError())}><Text testID="media-fixture-error" class="text-destructive">{fixtureError()}</Text></If>
     <If when={Boolean(path())} else={<Text testID="media-source-closed">Synthetic source closed</Text>}>
-      <ResourcePreview directory="/fixture/media" path={path()} active={active()} onClose={() => path.set('')} />
+      <ResourcePreview directory="/fixture/media" path={path()} active={active()} guiPreview={false} onClose={() => path.set('')} />
     </If>
+    <If when={sheet()}><SessionResourceSheet directory="/fixture/media" path="/fixture/media/range.mp4" expectedHost={app.runtimeScope()}
+      onClose={() => sheet.set(false)} /></If>
   </View>;
 }
 mount(ResourceMediaFixture);

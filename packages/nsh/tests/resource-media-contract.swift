@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct ResourceMediaContract {
-    static func main() {
+    @MainActor static func main() async throws {
         func require(_ value: Bool, _ label: String) { precondition(value, label) }
         for ext in ["mp4", "m4v", "webm", "mov", "ogv", "ogg"] {
             require(ResourceMediaPolicy.kind(path: "/fixture/CLIP.\(ext.uppercased())", mime: "application/octet-stream", binary: true, containsNull: true) == "video", "Web video: \(ext)")
@@ -41,6 +41,21 @@ import Foundation
         require((try? ProjectIconResource.imageSource(status: 200, mime: "text/html", data: data)) == nil, "project icon HTML response")
         require((try? ProjectIconResource.imageSource(status: 302, mime: "image/png", data: data)) == nil, "project icon redirect response")
         require((try? ProjectIconResource.imageSource(status: 200, mime: "image/png", data: Data(count: ProjectIconResource.limit + 1))) == nil, "project icon byte cap")
+        let size: Int64 = 27 * 1024 * 1024 + 19
+        var reads: [String] = []
+        var changed = false
+        let media = try await ResourceMediaSource.open(path: "/fixture/clip.mp4", size: size) { path, start, end in
+            require(path == "/fixture/clip.mp4", "preserves the original media path")
+            reads.append("\(start)-\(end)")
+            return (206, "video/mp4", "bytes \(start)-\(end)/\(size)", changed ? "second" : "first", Data(repeating: 3, count: Int(end - start + 1)))
+        }
+        let tail = try await media.bytes(at: size - 19)
+        require(reads == ["0-0", "\(size - 19)-\(size - 1)"] && tail.count == 19, "one-byte probe and bounded seek at EOF")
+        changed = true
+        do {
+            _ = try await media.bytes(at: 0)
+            fatalError("a replacement file must not be mixed into the original media")
+        } catch RuntimeHostScopeFailure.invalid {}
         print("Resource media Foundation contract passed")
     }
 }

@@ -62,6 +62,14 @@ private actor SSECollector {
             case "sse": try await sse(tunnel)
             case "gzip": try await gzip(tunnel)
             case "cancel": try await cancel(tunnel)
+            case "media":
+                let bytes = AsyncMediaBytes()
+                let result = try await tunnel.stream(path: "/api/fs/raw?path=%2Ffixture%2Fclip%20%2B%20test.mp4",
+                    headers: headers.merging(["Range": "bytes=1048576-2097151", "Accept": "*/*"]) { first, _ in first }, timeout: 5,
+                    onData: { await bytes.append($0) })
+                try check(result.status == 206 && result.headers["content-range"] == "bytes 1048576-2097151/31457280" && result.headers["etag"] == "fixture", "range metadata missing")
+                let data = await bytes.data
+                try check(data == Data(repeating: 7, count: 1024 * 1024), "media range bytes corrupted")
             case "replay", "tamper": try await rejectAttack(tunnel, scenario: scenario)
             case "authentication":
                 let result = try await tunnel.request(path: "/api/stats", timeout: 5)
@@ -176,4 +184,9 @@ private actor SSECollector {
         let after = try await stats(tunnel)
         try check(after["connectionID"] != before["connectionID"], "invalid encrypted session was reused")
     }
+}
+
+private actor AsyncMediaBytes {
+    private(set) var data = Data()
+    func append(_ chunk: Data) { data.append(chunk) }
 }

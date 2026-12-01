@@ -82,6 +82,13 @@ public interface HostLease {
     /** Authenticated byte read bounded by `limit` bytes (fails past the limit). */
     CompletableFuture<RawResponse> read(String path, int limit);
 
+    /** One bounded range of an admitted Host filesystem media asset. */
+    default CompletableFuture<RawResponse> readMediaRange(String path, long start, long end) {
+        CompletableFuture<RawResponse> result = new CompletableFuture<>();
+        result.completeExceptionally(new UnsupportedOperationException());
+        return result;
+    }
+
     /** Authenticated WebSocket to an exact Host path, Relay-multiplexed when paired over Relay. */
     CompletableFuture<Socket> openWebSocket(String path, SocketListener listener);
 }

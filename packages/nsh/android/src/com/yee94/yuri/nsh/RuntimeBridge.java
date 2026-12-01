@@ -751,6 +751,40 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
 
         private RawResponse readBlocking(String path, int limit) throws Exception {
+            return readBlocking(path, limit, null, null);
+        }
+
+        @Override public CompletableFuture<RawResponse> readMediaRange(String path, long start, long end) {
+            CompletableFuture<RawResponse> result = new CompletableFuture<>();
+            if (start < 0 || end < start || end - start >= 1024 * 1024 || !path.startsWith("/")) {
+                result.completeExceptionally(RuntimeHostScopeFailure.stale());
+                return result;
+            }
+            java.util.concurrent.atomic.AtomicReference<java.net.Socket> socket = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.Future<?> task = worker.submit(() -> {
+                try {
+                    String route = "/api/fs/raw?path=" + ResourceWebPreviewScope.percentEncode(path);
+                    result.complete(readBlocking(route, (int) (end - start + 1), "bytes=" + start + "-" + end, opened -> {
+                        socket.set(opened);
+                        if (result.isCancelled()) closeMediaSocket(opened);
+                    }));
+                } catch (Exception failure) {
+                    result.completeExceptionally(failure);
+                } finally {
+                    socket.set(null);
+                }
+            });
+            result.whenComplete((value, failure) -> {
+                if (result.isCancelled()) { task.cancel(true); closeMediaSocket(socket.getAndSet(null)); }
+            });
+            return result;
+        }
+
+        private void closeMediaSocket(java.net.Socket socket) {
+            if (socket != null) try { socket.close(); } catch (java.io.IOException ignored) { /* already closed */ }
+        }
+
+        private RawResponse readBlocking(String path, int limit, String range, java.util.function.Consumer<java.net.Socket> onSocket) throws Exception {
             if (!alive()) throw RuntimeHostScopeFailure.stale();
             if (limit <= 0 || limit > 25 * 1024 * 1024) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             RuntimeHostUri.Parts parts = RuntimeHostUri.parse(path);
@@ -764,16 +798,19 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             // exact iOS allowlist and the contact-attachment route stays query-free.
             boolean allowed = icon || "/api/fs/stat".equals(route) || "/api/fs/read".equals(route)
                 || route.startsWith("/api/fs/serve/")
+                || range != null && "/api/fs/raw".equals(route)
                 || (parts.query == null && route.matches("/api/yuri/assistants/[^/]+/contact/attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,127}"));
             if (!allowed) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             Request request = makeRequest(path, connection, "GET", null, false);
             request.headers.put("Accept", icon ? "image/*" : "*/*");
-            request.timeoutMs = 60000;
+            if (range != null) request.headers.put("Range", range);
+            request.timeoutMs = range == null ? 60000 : 30000;
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
             if (connection.relay != null) {
                 final java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
                 RelayTunnel.Response response = tunnelFor(connection.relay).stream(route(request), request.method,
-                    request.headers, null, 60, (status, headers) -> {
+                    request.headers, null, request.timeoutMs / 1000, (status, headers) -> {
+                        if (range != null && status != 206) throw RuntimeHostScopeFailure.stale();
                         String declared = header(headers, "content-length");
                         if (declared != null) {
                             try {
@@ -797,7 +834,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                     normalizeHeaders(response.headers));
             }
             RuntimeBridgeHttp.Response response = RuntimeBridgeHttp.read(request.url, request.method, request.headers,
-                null, limit, CONNECT_TIMEOUT, (int) request.timeoutMs);
+                null, limit, CONNECT_TIMEOUT, (int) request.timeoutMs, onSocket);
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
             String mime = response.header("content-type");
             return new RawResponse(response.status, mime == null ? "application/octet-stream" : mime, response.data,

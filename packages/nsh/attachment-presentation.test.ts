@@ -35,6 +35,9 @@ it('resolves Markdown links to Host files, source lines, and native image previe
   expect(resolve('file:///work/a%23b.ts:23')).toEqual({ kind: 'file', path: '/work/a#b.ts', line: 23 });
   expect(resolve('file:///work/my%20image.png')).toEqual({ kind: 'file', path: '/work/my image.png' });
   expect(resolve('https://host.example/api/fs/serve/work/photo.png')).toEqual({ kind: 'file', path: '/work/photo.png' });
+  expect(resolve('/api/fs/raw?path=%2Fwork%2Fclip%20one.mp4')).toEqual({ kind: 'file', path: '/work/clip one.mp4' });
+  expect(resolve('https://host.example/api/fs/raw?path=%2Fwork%2Ftrack.mp3&yuri_url_token=expired')).toEqual({ kind: 'file', path: '/work/track.mp3' });
+  expect(resolve('/api/fs/raw?path=%2Fwork%2Ftrack.mp3&path=%2Fwork%2Falternate.mp3')).toBeNull();
   expect(resolve('https://example.com/photo.png?size=small')).toEqual({ kind: 'image', src: 'https://example.com/photo.png?size=small' });
   expect(resolve('https://example.com/docs')).toEqual({ kind: 'external', href: 'https://example.com/docs' });
   expect(resolve('mailto:hello@example.com')).toEqual({ kind: 'external', href: 'mailto:hello@example.com' });

@@ -82,6 +82,11 @@ public final class RuntimeBridgeHttp {
 
     public static Stream open(String url, String method, Map<String, String> headers, byte[] body,
                               int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        return open(url, method, headers, body, connectTimeoutMs, readTimeoutMs, null);
+    }
+
+    private static Stream open(String url, String method, Map<String, String> headers, byte[] body,
+                               int connectTimeoutMs, int readTimeoutMs, java.util.function.Consumer<Socket> onSocket) throws IOException {
         RuntimeHostUri.Parts parts = RuntimeHostUri.parse(url);
         if (parts == null || parts.scheme == null || parts.host == null || !parts.authority) {
             throw new IOException("invalid request url");
@@ -94,6 +99,7 @@ public final class RuntimeBridgeHttp {
         Socket socket = secure ? SSLSocketFactory.getDefault().createSocket() : new Socket();
         boolean complete = false;
         try {
+            if (onSocket != null) onSocket.accept(socket);
             socket.connect(new InetSocketAddress(parts.host, port), Math.max(1, connectTimeoutMs));
             socket.setSoTimeout(Math.max(1, readTimeoutMs));
             if (secure) {
@@ -174,7 +180,12 @@ public final class RuntimeBridgeHttp {
     /** Reads the whole bounded body; exceeding {@code limit} fails instead of truncating. */
     public static Response read(String url, String method, Map<String, String> headers, byte[] body,
                                 int limit, int connectTimeoutMs, int readTimeoutMs) throws IOException {
-        Stream stream = open(url, method, headers, body, connectTimeoutMs, readTimeoutMs);
+        return read(url, method, headers, body, limit, connectTimeoutMs, readTimeoutMs, null);
+    }
+
+    static Response read(String url, String method, Map<String, String> headers, byte[] body,
+                         int limit, int connectTimeoutMs, int readTimeoutMs, java.util.function.Consumer<Socket> onSocket) throws IOException {
+        Stream stream = open(url, method, headers, body, connectTimeoutMs, readTimeoutMs, onSocket);
         try {
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             byte[] chunk = new byte[8192];

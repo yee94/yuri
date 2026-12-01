@@ -37,7 +37,7 @@ it('typechecks the complete UIKit/AVKit bridge against the real iOS SDK without 
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temp, 'NativeShell.swiftmodule')]);
     const transport = path.join(temp, 'ResourceTransport.swift');
     const runtime = readFileSync(path.join(root, 'ios/RuntimeBridge.swift'), 'utf8');
-    writeFileSync(transport, 'import Foundation\n' + runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('private actor ResourceBytesBuffer')));
+    writeFileSync(transport, 'import Foundation\n' + runtime.slice(runtime.indexOf('struct SpeechResourceResponse'), runtime.indexOf('@MainActor struct NativeIOSPushTransport')));
     run(['swiftc', ...flags, '-I', temp, '-typecheck', path.join(root, 'ios/RuntimeHostScope.swift'), path.join(root, 'ios/ResourceBridge.swift'), transport]);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }, 150_000);

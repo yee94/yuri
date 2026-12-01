@@ -1423,6 +1423,40 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         return transport
     }
+    func resourceMediaTransport(expectedHost: RuntimeHostScope) throws -> @MainActor (String, Int64, Int64) async throws
+        -> (status: Int, mime: String, range: String?, etag: String?, data: Data) {
+        let admission = try admit(expectedHost, required: true)
+        let connection = admission.connection
+        return { [weak self] path, start, end in
+            guard let self, start >= 0, end >= start, end - start < 1024 * 1024 else { throw RuntimeHostScopeFailure.invalid }
+            try self.checkHost(connection, generation: admission.generation, expected: admission.expectedHost)
+            try Task.checkCancellation()
+            var route = URLComponents()
+            route.path = "/api/fs/raw"; route.queryItems = [URLQueryItem(name: "path", value: path)]
+            // Express decodes a literal plus in a query as space.
+            route.percentEncodedQuery = route.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            var request = try self.makeRequest(route.string!, connection: connection)
+            request.setValue("*/*", forHTTPHeaderField: "Accept")
+            request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+            let limit = Int(end - start + 1)
+            let result: (Int, String, String?, String?, Data)
+            if let relay = connection.relay {
+                let buffer = ResourceBytesBuffer(limit: limit)
+                let response = try await self.tunnel(for: relay).stream(path: self.route(request), headers: request.allHTTPHeaderFields ?? [:], timeout: 30,
+                    onResponse: { status, _ in guard status == 206 else { throw RuntimeHostScopeFailure.invalid } },
+                    onData: { data in try await buffer.receive(data) })
+                let headers = Dictionary(response.headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+                result = (response.status, headers["content-type"] ?? "application/octet-stream", headers["content-range"], headers["etag"], await buffer.value())
+            } else {
+                let (response, data) = try await Self.boundedBytes(request, session: self.session, limit: limit)
+                result = (response.statusCode, response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream",
+                          response.value(forHTTPHeaderField: "Content-Range"), response.value(forHTTPHeaderField: "ETag"), data)
+            }
+            try Task.checkCancellation()
+            try self.checkHost(connection, generation: admission.generation, expected: admission.expectedHost)
+            return result
+        }
+    }
     nonisolated private static func resourceBytes(_ request: URLRequest, session: URLSession, limit: Int) async throws -> (status: Int, mime: String, data: Data) {
         let (response, data) = try await boundedBytes(request, session: session, limit: limit)
         return (response.statusCode, response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream", data)
