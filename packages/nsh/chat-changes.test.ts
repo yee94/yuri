@@ -5,8 +5,8 @@ import { expect, test } from 'vitest';
 import { prepareChangesEngineDriver } from './tests/chat-changes-engine-driver';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-function run(entry: string, host: string, steps: string[]) {
-  const driver = prepareChangesEngineDriver(directory, entry, steps);
+function run(entry: string, host: string, steps: string[], options?: Parameters<typeof prepareChangesEngineDriver>[3]) {
+  const driver = prepareChangesEngineDriver(directory, entry, steps, options);
   try {
     const fixture = driver.bundleHost(host);
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 60_000 });
@@ -14,6 +14,24 @@ function run(entry: string, host: string, steps: string[]) {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally { driver.dispose(); }
 }
+
+test('iOS navigation keeps the Changes sheet mounted after opening a file from a settled turn', () => {
+  run('App.tsx', 'tests/turn-changes-ready-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitUntil(() => app.enabled("id:turn-change-file-src/alpha.ts"));',
+    'await app.press("id:turn-change-file-src/alpha.ts");',
+    'await app.waitFor("text:HISTORICAL_CHANGE");',
+    'await app.press("id:changes-back");',
+    'await app.waitFor("id:changes-history-file-src/beta.ts");',
+    'await app.press("id:changes-history-file-src/beta.ts");',
+    'await app.waitFor("text:HISTORICAL_CHANGE");',
+    'await app.press("id:changes-close");',
+    'await app.waitUntil(() => !app.shows("id:native-changes-sheet"));',
+    'await app.press("id:turn-change-file-src/alpha.ts");',
+    'await app.waitFor("text:HISTORICAL_CHANGE");',
+  ], { fixedNavigationBack: true });
+}, 75_000);
 
 test('Changes expansion and failed refresh leave the native transcript viewport unchanged', () => {
   run('changes-layout-fixture.tsx', 'tests/chat-changes-host.js', [
