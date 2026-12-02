@@ -156,6 +156,40 @@ it('renders remote body and task media with a live synthetic Hub scope and zero 
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
+it('keeps the image frame during pending, retry and successful decode', () => {
+  const target = process.env.NSH_IMAGE_LOADING_TARGET;
+  const device = target ? process.env.NSH_IMAGE_LOADING_DEVICE : undefined;
+  const screenshotDir = process.env.NSH_IMAGE_LOADING_SCREENSHOTS;
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const screenshot = (name: string) => target && screenshotDir
+    ? `await app.screenshot(${JSON.stringify(path.join(screenshotDir, `${target}-${name}.png`))});` : '';
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', '--release', ...(target ? ['--target', target] : []), ...(device ? ['--device', device] : [])], {
+    cwd: directory, encoding: 'utf8', timeout: 80_000,
+    input: [
+      'await app.press("id:media-hold-image");',
+      'const image = "id:attachment-image >> nth=0";',
+      'const placeholder = image + " >> id:image-loading-placeholder";',
+      'await app.waitFor("text:file-reads:1");',
+      'await app.waitFor(placeholder);',
+      'const frame = app.layout(image);',
+      'expect(frame.height).toBe(160);',
+      ...(target && screenshotDir ? ['await app.wait(400);', screenshot('pending'), 'await app.wait(700);', screenshot('drift')] : []),
+      'await app.press("id:media-fail-image");',
+      'await app.waitFor(placeholder, { state: "gone" });',
+      'await app.press("id:attachment-preview-retry");',
+      'await app.waitFor("text:file-reads:2");',
+      'await app.waitFor(placeholder);',
+      'await app.press("id:media-complete-image");',
+      // The headless NSH host lays out Image but does not perform native bitmap decode.
+      ...(target ? ['await app.waitFor(placeholder, { state: "gone" });'] : []),
+      'expect(app.layout(image)).toEqual(frame);',
+      screenshot('loaded'),
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 90_000);
+
 it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens source, media and photo previews from Markdown chat links', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', '--target', 'ios', '--device', process.env.NSH_MESSAGE_MEDIA_DEVICE!], {

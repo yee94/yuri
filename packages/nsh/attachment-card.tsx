@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Image, lifecycle, platform, signal, Text, View, untracked, windowSize } from 'nsh';
+import { cleanup, computed, effect, lifecycle, platform, signal, Text, View, untracked, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
@@ -40,6 +40,11 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const contact = () => props.target.kind === 'assistant' && !props.compact;
   const name = () => nativeAttachmentName(props.file) || t(contact() ? image() ? 'assistants.contact.attachment.image' : 'assistants.contact.attachment.file' : 'chat.chatInput.fileFallback');
   const content = signal<ResourceContent | null>(null), error = signal(false), loading = signal(false);
+  const showLoadingPlaceholder = () => {
+    if (props.compact || error()) return false;
+    const kind = source().kind;
+    return kind === 'direct' || (!props.target.remote && (kind === 'file' || kind === 'contact'));
+  };
   const localPreview = signal('');
   let revision = 0, alive = true, requestID: string | undefined, held: string | undefined;
   const active = () => alive && props.current() && lifecycle() === 'active'
@@ -109,10 +114,9 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     const value = content();
     if (props.target.remote || !value || !scope || (value.kind !== 'svg' && (value.kind !== 'image' || !value.thumbnail))) return undefined;
     const valid = () => active() && content()?.lease === value.lease;
-    return (fullscreen: boolean) => value.kind === 'svg'
+    return () => value.kind === 'svg'
       ? <ResourceSVGImage class="w-full h-full" config={{ lease: value.lease, expectedHost: scope, active: valid() }} />
-      : fullscreen ? <ResourceRasterPresentation thumbnail={value.thumbnail} config={{ lease: value.lease, expectedHost: scope, active: valid() }} />
-      : <Image src={value.thumbnail ?? ''} fadeDuration={0} class="w-full h-full" style={{ objectFit: cropped() ? 'cover' : 'contain', objectPosition: cropped() ? 'center' : 'left center' }} />;
+      : <ResourceRasterPresentation thumbnail={value.thumbnail} config={{ lease: value.lease, expectedHost: scope, active: valid() }} />;
   });
   return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
     <If when={image() && !(props.target.remote && source().kind === 'unavailable')} else={<Button testID="attachment-file-open" class={props.messageThumbnail ? 'min-h-0 flex-row items-center gap-1 px-2 py-0.5 rounded-lg border border-border/30 bg-muted/30' : 'flex-row items-center gap-2 px-3 py-2 rounded-xl bg-secondary'} style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined} disabled={!canOpen()} onPress={() => { if (canOpen()) props.onOpen?.(); }}>
@@ -127,7 +131,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
         width={content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)}
         height={content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)}
         frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : windowSize().width} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160}
-        renderImage={renderImage()} />
+        showLoadingPlaceholder={showLoadingPlaceholder()} renderImageInThumbnail={content()?.kind === 'svg'} renderImage={renderImage()} />
       <If when={props.compact && loading()}><View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'none' }}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></View></If>
       <If when={error()}><View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{props.compact ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View></If>
       </View>

@@ -20,6 +20,7 @@ import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import {
   NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS,
   NATIVE_IMAGE_PREVIEW_OPEN_DURATION_MS,
@@ -116,8 +117,12 @@ export type NativeContentImageProps = {
   compact?: boolean;
   /** Extra caller identity in the source snapshot (lease generation, attachment id). */
   identity?: string;
-  /** Draws the bitmap instead of `src`/`fullSrc`; fills its parent in both states. */
+  /** Draws the image instead of `src`/`fullSrc`; fills its parent. */
   renderImage?: (fullscreen: boolean) => JSX.Element;
+  /** False uses the built-in Image for the thumbnail while keeping the native original in the viewer. */
+  renderImageInThumbnail?: boolean;
+  /** The caller is awaiting a usable source. With a URL, keep the dots until Image reports a decode. */
+  showLoadingPlaceholder?: boolean;
   /** Metadata size (`resources.read` width/height), when not passed as `width`/`height`. */
   intrinsicSize?: NativeImagePreviewSize;
   /** Additional images to browse; when given it replaces the single-image list. */
@@ -754,6 +759,8 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const imageLabel = (): string => props.label || t('filesView.editor.imageAltFallback');
   const renderable = (): boolean => Boolean(props.src) || Boolean(props.renderImage);
   const stillActive = (): boolean => props.active !== false && (props.current?.() ?? true);
+  const customThumbnail = () => !!props.renderImage && props.renderImageInThumbnail !== false;
+  const showLoading = () => props.showLoadingPlaceholder === true && stillActive() && !customThumbnail() && !failed() && !loadedSize();
 
   const ownItem = (): NativeImagePreviewItem => ({
     src: props.src,
@@ -897,10 +904,10 @@ export function NativeContentImage(props: NativeContentImageProps) {
     activeStyle={{ opacity: 0.88 }}
     class={`overflow-hidden ${props.frameClass ?? 'bg-secondary'}`}
     style={{ width: frameWidth(), height: frameHeight(), maxWidth: '100%', borderRadius: props.radius ?? (compact() ? 8 : 16) }}>
-    <If when={!!props.renderImage}>
+    <If when={customThumbnail()}>
       <View style={{ width: '100%', height: '100%' }}>{props.renderImage ? props.renderImage(false) : null}</View>
     </If>
-    <If when={!props.renderImage && !!props.src && !failed()}>
+    <If when={!customThumbnail() && !!props.src && !failed()}>
       <Image
         src={props.src}
         style={{ width: '100%', height: '100%', objectFit: compact() ? 'cover' : 'contain', objectPosition: props.thumbnailPosition === 'left' ? 'left center' : 'center' }}
@@ -910,11 +917,12 @@ export function NativeContentImage(props: NativeContentImageProps) {
         }}
         onError={() => failed.set(true)} />
     </If>
-    <If when={!props.renderImage && (failed() || (!props.src && !props.hidePendingIcon))}>
+    <If when={!customThumbnail() && (failed() || (!props.src && !props.hidePendingIcon && !showLoading()))}>
       <View class="flex-1 items-center justify-center">
         <Icon name="file-image" size={compact() ? 20 : 28} />
       </View>
     </If>
+    <If when={showLoading()}><NativeImageLoadingPlaceholder /></If>
     <If when={viewer()}>
       <NativeImagePreview
         open={!closeRequested()}

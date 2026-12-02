@@ -82,6 +82,8 @@ function Fixture() {
   const imageLeases = new Set<string>();
   let issuedImageLeases = 0;
   const fileReads = signal(0);
+  const holdImage = signal(false);
+  let finishImageRead: ((result: 'loaded' | 'failed') => void) | undefined;
   const originalCall = host.call, originalAvailable = host.available;
   host.available = () => true;
   host.call = async function <T>(name: string, data?: unknown, options?: { timeout?: number }): Promise<T> {
@@ -109,6 +111,7 @@ function Fixture() {
       }
       if (request.path !== '/work/my image.png' || request.expectedHost?.lease !== 'renewed-authority') throw new Error('Unexpected fixture read');
       fileReads.set(fileReads() + 1);
+      if (holdImage() && await new Promise<'loaded' | 'failed'>(resolve => { finishImageRead = resolve; }) === 'failed') throw new Error('Fixture image read failed');
       return { kind: 'image', lease: 'fixture-image', thumbnail: pixel, width: 120, height: 80 } as T;
     }
     if (name === 'resources.present') {
@@ -140,6 +143,12 @@ function Fixture() {
   return <View class="flex-1 bg-background p-4" style={{ paddingTop: 64 }}>
     <Button testID="media-dark" onPress={() => setColorScheme('dark')}><Text class="text-foreground">Dark</Text></Button>
     <Button testID="media-contact" onPress={() => { setColorScheme('dark'); contact.set(true); }}><Text class="text-foreground">Contact</Text></Button>
+    <If when={contact()} else={<Button testID="media-hold-image" onPress={() => { app.runtimeScope.set(linkScope); holdImage.set(true); contact.set(true); }}><Text>Hold contact image</Text></Button>}>
+      <If when={holdImage()}><View class="flex-row gap-2">
+        <Button testID="media-complete-image" onPress={() => finishImageRead?.('loaded')}><Text>Complete image read</Text></Button>
+        <Button testID="media-fail-image" onPress={() => finishImageRead?.('failed')}><Text>Fail image read</Text></Button>
+      </View></If>
+    </If>
     <Button testID="media-remote" onPress={() => { app.runtimeScope.set({ hostID: 'synthetic-media', lease: 'renewed-authority' }); remote.set(true); }}><Text>Remote</Text></Button>
     <Button testID="media-links" onPress={() => { app.runtimeScope.set(linkScope); links.set(true); }}><Text class="text-foreground">Links</Text></Button>
     <Button testID="media-markdown-file" onPress={() => { app.runtimeScope.set(linkScope); markdownFile.set(true); }}><Text class="text-foreground">Markdown file</Text></Button>

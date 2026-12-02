@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, Text, View, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, Text, token, View, type ViewRef } from 'nsh';
 import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
@@ -76,11 +76,29 @@ export function NativeMessageText(props: TextViewProps & { referenceContext?: Me
     }} />;
 }
 
+export function nativeQuoteBorderColor(): string {
+  const scheme = colorScheme();
+  const colors = (nativeAppearance.current()?.webTheme?.[scheme] ?? getDefaultTheme(scheme === 'dark')).colors;
+  const candidate = colors.markdown?.blockquoteBorder || colors.interactive.border;
+  if (candidate && /^#(?:[\da-f]{4}|[\da-f]{8})$/i.test(candidate)) {
+    const alpha = candidate.length === 5
+      ? parseInt(candidate[4] + candidate[4], 16) / 255
+      : parseInt(candidate.slice(7, 9), 16) / 255;
+    if (alpha < 0.35) {
+      const hex = candidate.length === 5
+        ? candidate[1] + candidate[1] + candidate[2] + candidate[2] + candidate[3] + candidate[3]
+        : candidate.slice(1, 7);
+      return `#${hex}73`;
+    }
+  }
+  return candidate || String(token('border'));
+}
+
 export function NativeConversationMessageText(props: Parameters<typeof NativeMessageText>[0]) {
   const quoted = computed(() => splitQuotedConversationMessage(props.markdown ?? ''));
   return <If when={quoted()} else={<NativeMessageText {...props} />}>{value => <View onLayout={props.onLayout}>
     <View testID="conversation-quotes" class={value().body.trim() ? 'mb-2 gap-1' : 'gap-1'} accessibilityLabel={t('chat.message.conversationQuotesLabel')}>
-      <Each of={value().quotes}>{(quote, index) => <View testID={`conversation-quote-${index()}`} class="border-l-2 border-border pl-3"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{quote()}</Text></View>}</Each>
+      <Each of={value().quotes}>{(quote, index) => <View testID={`conversation-quote-${index()}`} class="border-l-2 border-border pl-3" style={{ borderLeftColor: nativeQuoteBorderColor() }}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{quote()}</Text></View>}</Each>
     </View>
     <If when={!!value().body.trim()}><NativeMessageText {...props} markdown={value().body} onLayout={undefined} /></If>
   </View>}</If>;

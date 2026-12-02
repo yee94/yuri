@@ -104,10 +104,12 @@ function SessionFlightFixture() {
   const longHistory = signal(false);
   const earlier = Array.from({ length: 60 }, (_, index) => messageFrom({ id: `earlier-${index}`, role: 'user', text: `更早的消息 ${index + 1}` })!);
   const tool = signal('');
-  const measureSpacing = signal(false), growReply = signal(false), toolPhase = signal<'running' | 'completed' | undefined>(undefined);
+  const measureSpacing = signal(false), growReply = signal(false), toolPhase = signal<'running' | 'completed' | undefined>(undefined), toolFirst = signal(false);
   const assistant = (finish?: string) => {
     const spacing = measureSpacing();
-    const content: unknown[] = [{ type: 'text', text: spacing || finish ? '已收到消息' : '已收到消息。\n\n这是回复的第二段。\n\n这是回复的第三段。' }];
+    const content: unknown[] = spacing && toolFirst()
+      ? [{ type: 'tool', id: 'spacing-lead-tool', tool: 'question', state: { status: 'completed', input: {} } }]
+      : [{ type: 'text', text: spacing || finish ? '已收到消息' : '已收到消息。\n\n这是回复的第二段。\n\n这是回复的第三段。' }];
     if (spacing && toolPhase()) content.push({ type: 'tool', id: 'spacing-tool', tool: 'question', state: { status: toolPhase(), input: {} } });
     if (spacing && growReply()) content.push({ type: 'text', id: 'spacing-text', text: '这是回复的第二段。\n\n第三段。' });
     if (!finish && tool()) content.push({ type: 'tool', id: 'status-tool', tool: tool(), state: { status: 'running', input: {} } });
@@ -135,7 +137,10 @@ function SessionFlightFixture() {
   const statusSamples = signal('');
   const pendingHeader = () => measureSpacing() && stage() === 1;
   const headerStatus = () => !!status.displayed() && stage() === 1;
-  const gap = (row: ReturnType<typeof rows>[number]) => headerStatus() && rows().at(-1)?.key === row.key && !pendingHeader() ? 0 : 20;
+  const gap = (row: ReturnType<typeof rows>[number]) => {
+    if (headerStatus() && rows().at(-1)?.key === row.key && !pendingHeader()) return 0;
+    return row.head.role === 'user' ? 28 : 32;
+  };
   function sampleStatusChange() {
     tool.set('bash');
     const start = performance.now(), opacity: number[] = [], labels = new Set<string>();
@@ -167,6 +172,7 @@ function SessionFlightFixture() {
     <Button testID="session-flight-change-status" onPress={sampleStatusChange}><Text>Change status</Text></Button>
     <Button testID="session-flight-measure-spacing" onPress={() => measureSpacing.set(true)}><Text>Measure spacing</Text></Button>
     <If when={measureSpacing()}><View class="flex-row gap-3">
+      <Button testID="session-flight-tool-first" onPress={() => toolFirst.set(!toolFirst())}><Text>Tool first</Text></Button>
       <Button testID="session-flight-tool" onPress={() => toolPhase.set(toolPhase() === 'completed' ? undefined : toolPhase() ? 'completed' : 'running')}><Text>Update tool</Text></Button>
       <Button testID="session-flight-grow-reply" onPress={() => growReply.set(true)}><Text>Grow reply</Text></Button>
     </View></If>
@@ -174,8 +180,8 @@ function SessionFlightFixture() {
     <List initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}
       onLayout={event => { if (event.bounds.size.height > 0) viewportHeight = event.bounds.size.height; }}
       onScroll={event => { if (event.contentSize.height > 0 && event.size.height > 0) listMetrics = { contentHeight: event.contentSize.height, viewportHeight: event.size.height }; }}
-      footer={() => <SessionReplyMotionTail motion={motion} enabled gap={headerStatus() ? 20 : 0}>
-        <If when={pendingHeader()}><View class="pb-1"><NativeTurnHeader message={nativeTurnHeaderMessage(rows().at(-1)!)} modelName="Fixture" /></View></If>
+      footer={() => <SessionReplyMotionTail motion={motion} enabled gap={headerStatus() ? 32 : 0}>
+        <If when={pendingHeader()}><NativeTurnHeader message={nativeTurnHeaderMessage(rows().at(-1)!)} modelName="Fixture" /></If>
         <If when={headerStatus()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
       </SessionReplyMotionTail>}>
       {key => {
@@ -189,6 +195,7 @@ function SessionFlightFixture() {
                   <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} live={stage() === 2}
                     hasTurnHeader={row().head.role === 'assistant'} trailingReplyChrome={row().head.role === 'assistant' && (!!status.displayed() || stage() === 3)} />
                 </View>
+                <If when={measureSpacing() && row().head.role === 'user'}><View testID={`session-flight-user-actions-${row().head.id}`} class="h-6 justify-center"><Text>User actions</Text></View></If>
                 <If when={row().head.role === 'assistant' && !!status.displayed()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
                 <If when={row().head.role === 'assistant' && stage() === 3}><NativeSessionReplyFooter>
                   <View testID="session-flight-footer" class="h-6 justify-center"><Text>Reply actions</Text></View>
