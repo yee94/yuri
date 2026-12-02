@@ -18,9 +18,9 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `projects-worktree-form.ts` | 单个打开表单的独立草稿、Host 隔离的成功源分支偏好、默认值/名称碰撞与有界字段预校验；创建仍归 Projects controller |
 | `projects-worktree-picker.tsx` / `projects-worktree-branches.ts` | 源/现有分支共用 picker，适配 Web 模糊相关度与匹配/其他分组，呈现读取状态与显式重读；不持有网络或草稿 |
 | `projects-home-sheet.tsx` / `projects-presentation.ts` | 项目首页选项的系统 Sheet 生命周期、复用编辑/目录/工作树 owner，以及 Web 手机项目卡片、工作树表单的有限几何映射 |
-| `gui-apps.ts` / `gui-apps-sheet.tsx` / `gui-apps-native.ts` | Projects 的应用入口读取已启用 GUI 插件数，打开系统 Sheet 后加载实际注册页面。卡片选择等 Sheet 关闭后交给 GUI owner 呈现，原 owner 退休完成后才能再开；隐藏、后台与 Host 失效取消旧请求并退休其页面。 |
+| `gui-apps.ts` / `gui-apps-sheet.tsx` / `gui-apps-native.ts` | iOS 与 Android 的 Projects 应用入口读取已启用 GUI 插件数，打开 Sheet 后加载实际注册页面。卡片选择等 Sheet 关闭后交给 GUI owner 呈现，原 owner 退休完成后才能再开。隐藏、后台与 Host 失效取消旧请求并退休其页面。 |
 | `projects-task-card.tsx` / `projects-task-presentation.tsx` | 原生任务行、侧滑与空态，以及首页任务、项目和会话共用的更多菜单呈现；操作和归属仍由 Projects controller 管理 |
-| `session-switcher.tsx` / `session-switcher-list.tsx` | 会话切换器的手势与停靠，以及横滑、`mod+b` 和命令入口共用的标签和任务列表。沿用现有项目会话索引与远端目录授权 |
+| `session-switcher.tsx` | 聊天左滑打开全局 `NativeSheet`，与 `mod+b`、命令入口和首页共用任务列表。顶栏提供原生新增按钮 |
 | `projects-icon.tsx` | 文件树和任务卡共用项目图片、按原生授权与图标版本隔离的有界内存缓存、读取合并和内置图标回退 |
 | `projects-summary.ts` | 复用共享 session ownership 的项目头会话总数、最大更新时间与目录分页 partial 标记；不拥有数据读取 |
 | `session-catalog.ts` | 根 session-index 的逐目录展示采用、失败/待处理保留和完整性判定；不拥有 transport 或通知授权 |
@@ -34,7 +34,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `settings-sessions*.ts*` / `settings-preferences-device*.ts` / `settings-voice-catalog*.ts*` | Sessions 的 CLI/browser/passkey 独立区块、设备内 Chat 偏好和真实 say/原生声音目录；root、Chat 与 Swift 已接线，系统认证与设备验收边界见 `tests/settings-sessions-preferences-voice-contract.md` |
 | `settings-github*.ts*` / `settings-git-credentials*.ts*` | GitHub 多账户、Host 设备授权/取消、exact OAuth 删除与 discovered 身份 metadata 导入；状态机及验证边界见 `tests/settings-github/README.md` |
 | `settings-about*.ts*` / `ios/DiagnosticsBridge.swift` | 三版本、Host 更新确认/执行/进度/恢复、默认关闭的有界安全 runtime 事件日志与分享 |
-| `settings-client-update.tsx` / `scripts/build-ota-sdk.mjs` | 客户端检查、Beta 偏好、安装包链接及签名包下载。iOS／Android 共用 NSH 0.7.2 的验签、冷启动试运行和回退，兼容性按原生壳代际隔离。配置与分发见 [README](README.md#生产-ota) |
+| `settings-client-update.tsx` / `scripts/build-ota-sdk.mjs` | 客户端检查、Beta 偏好、安装包链接及签名包下载。iOS／Android 共用 NSH 0.8.0 的验签、冷启动试运行和回退，兼容性按原生壳代际隔离。配置与分发见 [README](README.md#生产-ota) |
 | `connection-editor*.ts*` / `ios/connection-editor.swift` | 已保存连接提供一个编辑入口，同页显示名称和地址，使用导航栏保存和脏稿离页保护。改名仅写元数据，替换地址沿用原生重新授权和版本检查 |
 | `blocking.tsx` | 原生权限确认、条件表单、输入校验和答案提交 |
 | `Icon.tsx` | 将现有 Yuri 图标路径绘制为 NSH 原生 SVG 图片 |
@@ -58,6 +58,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `model-picker-presentation.tsx` / `provider-logo.tsx` / `model-variant-memory.ts` | Chat/新会话共用的 variant 选项与二级页、非 iOS 高度手势 fallback、Provider 原始 artwork、设备内按 Host/目录/会话/Agent/model 隔离的 variant 偏好 |
 | `native-sheet.tsx` / `sheet-presentation.ts` / `ios/SheetPresentation.swift` | iOS 系统 pageSheet、detents、关闭保护与真实 completion；非 iOS 使用 NSH Sheet |
 | `native-select.tsx` / `select-keyboard.ts` / `native-date-picker.tsx` / `ios/DatePicker.swift` | 系统 Sheet 承载的搜索选择器、键盘导航与系统单日期控件。`NativeSelect` 选中即收起，取消交给 Sheet 的下滑或返回交互 |
+| `native-switch.tsx` / `ios/NativeSwitch.swift` / `android/NativeSwitch.java` | iOS 和 Android 宿主注册系统开关，TSX 持有权威 checked 值，未接受的翻转恢复原值。没有注册该组件的宿主使用 `nsh/base` 的开关。 |
 | `chat-chrome*.ts*` / `ios/ChatHeaderCollapse.swift` | 复用 Web 纯规则的 Header/Composer 滚动缩小与恢复，仅拥有 transform/opacity |
 | `chat-header*.ts*` | 聊天标题、返回、workspace 菜单与有界上下文 metadata。iOS 与 Android 顶栏共同消费 `state.ts` 的会话标题。冷会话等待历史时显示 WebView 的同步副标题，已有历史的会话保持当前内容和布局 |
 | `chat-mcp*.ts*` | 会话 workspace 的 MCP 状态系统 Sheet、双域读取、连接核验与关闭后新增导航；不是 MCP 设置页的替代实现 |
@@ -137,17 +138,19 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 
 - 与现有 `packages/ui/src/mobile/mobileTabs.ts` 一致：项目 → 助理 → 计划 → 设置。
 - 聊天由原生 `NavStack` / `NavPage` 管理，UIKit 处理返回手势和右侧操作 slot。`NativeChatHeader` 用于 Android 会话覆盖层及 desktop/headless fallback。UIKit slot 有独立坐标根，`navigation.anchor` 提供真实 surface bounds，浮层不使用局部槽位坐标。原生 `List` 启用 `inverted`：只将分组完成的 body rows 复制后反序供布局消费，authoritative messages、各 turn 的 head/tail 与内部 content 顺序不变。屏幕上旧消息仍在上、新消息在下，初始停在最新端，短对话也贴底。移除正序 `maintainVisibleContentPosition`，由倒序 List 唯一拥有滚动；必须保留 `onLoadMoreAtStart`，在返回最新端时刷新 messages 域并启用原生离底阅读锚点。聊天正文向旧消息端滚动时自动分页，加载状态显示在列表内。列表没有位移时，向旧端下拉会核对分页占位是否可见；每手势最多一页，失败后冷却 1.5 秒并可由下一次手势直接重试。
-- 普通会话正文从右往左拖动时，`session-switcher.tsx` 在当前 Chat 上方预览会话列表。横向位移驱动浮层的纵向位移和遮罩。打开阈值为屏宽 12%，限制在 32–48pt，达到后松手由原生动画吸附到完整浮层。越过阈值后回撤到打开距离的 65% 以下会取消。浮层默认 72% 高，手柄可拉到 98% 或向下关闭。预览和退场的遮罩让点击穿过。手势失去结束事件时按最后一次移动时间取消，原生动画结束回调丢失时按目标位置收尾。提交打开时才挂载切换列表，浮层打开后启用目录刷新。滚动视口采用已停靠的高度，底部安全区留白放在滚动内容内。关闭只移除浮层，正文倒序 List 保持自己的滚动位置。手势通过正文的冒泡 responder 识别，内层仍能处理横向滚动。横滑预览期间暂停正文 List 的触摸滚动，避免斜向位移让原生滚动接管触点。松手或取消预览后，List 恢复滚动。iOS 左缘返回由 `NavStack` 处理，键盘、正文选区和已有业务面板打开时暂停会话列表手势。
-- 会话切换器用横向的全部、置顶和项目标签筛选，复用任务行的会话标题、项目、分支和状态显示。优先展示待处理会话，再展示运行中或未读会话，组内按最近活动倒序排列，每次展示 30 条。实际归档会话走设置入口。远端项目标签复用 Hub 目录及授权校验，使用会话自己的 Host、实例和目录打开。选中当前会话只关闭切换器。切换到其他会话保留原 Chat 的草稿。新建进入已有草稿页，搜索进入现有全局搜索。
-- iOS 在普通会话成为前台时挂载会话切换浮层的原生外壳。关闭时外壳保持离屏，让触摸穿过，并从无障碍树隐藏。在横滑授予 responder 后才挂载原生浮层，会使完整 App 的 UIKit 触摸序列丢失后续移动和抬手。任务列表仍在手势提交后挂载，页面离开前台时卸载外壳。
+- 普通会话正文左滑达到屏宽 12%（32–48pt）后松手，打开全局 `NativeSheet` 的 72% 档位。越过阈值后回撤到打开距离的 65% 以下会取消。手势只在取得 responder 后暂时接管正文触摸，结束或取消后恢复正文滚动；缺失结束事件按最后一次移动时间取消。键盘、正文选区和其他业务面板打开时暂停会话切换手势。列表的滚动与下拉关闭交给共享 Sheet。
+- 会话切换器复用首页的活跃任务列表、行操作、顺序、分支与状态展示。顶部仅有新增按钮，iOS 26 使用液态玻璃。选中当前会话只关闭浮层，切换会话或新建在关闭完成后导航，原会话和草稿保留。两处列表每次展开 30 条，滚动到末尾自动继续，归档分页沿用当前游标和请求保护。半浮层重新打开可复用同一 Chat 内保留的任务读取快照。
 - 四 Tab 使用 `nsh/mobile` 的系统 `TabBar`。iOS 26 起，普通会话编辑卡通过 `SessionComposerGlass.swift` 挂到交互式 `UIGlassEffect` 的 `contentView`，系统负责按压光晕和缩放。原有编辑器、语音手势和工具栏随卡片保留，iOS 旧版及 Android 沿用各自的材质降级。
+- Android 会话回合操作使用 24dp 按钮和 14dp 图标。展开的输入工具栏沿用移动 WebView 尺寸：附件和听写 24×36dp、Agent 和模型高 26dp、发送和停止为 32dp 按钮内的 24dp 圆盘。Agent、模型及发送区在按钮上下留出额外点击范围。
+- Android 收起的输入条使用 24dp 操作列。发送不可用且无需显示停止或提交进度时，草稿预览占用释放的空间。发送和停止的圆盘与展开态同为 24dp。
+- Android 历史 Changes 卡片使用 28dp 操作行和 32dp 文件行。标题和操作组在横向空间不足时可分两行，增删数字等宽显示。
 - Android 输入框对齐移动 WebView 的纯色材质。浅色使用主题背景，深色将主题前景色按 8% 混入主题背景。展开、收起、普通会话、新会话、Bot 和问一嘴复用该材质。浮动 Tab、项目卡片、顶栏按钮与菜单使用主题实底。展开的 Select、输入候选和模型／Agent／项目／分支选择面板参照移动 WebView，由容器绘制半透明主题底和 20pt 背景模糊，列表透明。Android 12 以下沿用主题实底。Android Host 根据原生滚动开始及最后一次滚动后 120 ms 发布状态变化，用于在滚动和页面切换时暂停循环状态动画。会话正文的 Android 闪光文字使用原生透明度脉冲。Android SDK 在预测性返回和滑动转场期间暂停背景采样。顶栏弹层复用 NSH Popover 的坐标与触摸遮罩，UIKit slot 使用 `navigation.anchor` 和原生触摸去重。
 - Android 会话页隐藏系统 Toolbar，由 `NativeChatHeader` 按 Web `MobileDetailNavigation` 布局绘制一层顶栏：16dp 边距、56dp 内容行、40dp 按钮、15dp 居中单行标题及单层渐隐。渐隐跟随已有会话滚动进度与顶栏一起收起，收起时释放触摸与无障碍焦点；返回仍走 `NavStack`。390dp 的 Android 35 模拟器已核对移动 Web 标题区域和按钮位置、深浅主题、菜单、上下文及返回。真实设备的帧时间、系统字体与 Web 字形的差异仍需设备侧核验。
-- 工具组、reasoning 和 shell 输出的缩进竖线与 Web 同源，由 `nativeToolThemeTokens` 将 `tools.border`（缺省为 `interactive.border` 30%）再乘 40% 不透明度，Host 快照到达前回退为普通 `border` token。Activity 外层展开后直接排列正文和工具组。普通会话的 assistant 正文使用 90% 前景色，reasoning 正文使用次要文字色。工具组标题、摘要和图标消费现有的 Web 主题色投影，耗时栏和工具展开箭头使用次要文字色，展开箭头叠加 70% 不透明度。Activity 与工具组按下时使用 Web 悬停同款的 6% 前景色底。
+- 工具组、reasoning 和 shell 输出的缩进竖线与 Web 同源，由 `nativeToolThemeTokens` 将 `tools.border`（缺省为 `interactive.border` 30%）再乘 40% 不透明度，Host 快照到达前回退为普通 `border` token。Activity 外层展开后直接排列正文和工具组。普通会话的 assistant 正文使用主题 `chat.assistantMessage`，缺省时使用 `surface.foreground`。reasoning 正文使用次要文字色。工具组标题、摘要和图标消费当前主题的工具色投影，耗时栏和工具展开箭头使用次要文字色，展开箭头叠加 70% 不透明度。Activity 与工具组按下时使用 Web 悬停同款的 6% 前景色底。
 - 顶部遮挡按 Web `--yuri-mobile-header-fade`：页面背景 85% 不透明，保持到 safe-area-top + 35%，再渐隐到透明；没有实色背景和底边框。四个一级页在首次 48pt 滚动内让标题与按钮沿同一条曲线缩放，渐隐层随进度从 0 到 1。`outerHeaderHeight` 和 `outerHeaderContentTop` 只取决于安全区及共享几何，一次手势期间不改布局高度。会话页 iOS 由 `ios/ChatHeaderEdge.swift` 关闭系统 scroll-edge 玻璃后绘制渐隐，Assistant 对话（`fade={false}`）不画 UIKit 渐隐；Android 用 `chat-header-fade`。NSH 的 `maskImage` 只在 iOS/web 生效，Android 会忽略（退化成不透明色块），因此共用的 `outer-header.tsx#headerFadeStyle` 在 Android 改用 `backgroundImage` 的 RGBA 渐变（`headerFadeGradient`，终点同色 alpha 0），助手对话的 `AssistantHeaderScrim` 同理。壁纸的两层 `maskImage` 在 Android 仍被忽略（仅影响 6% 透明度的线稿着色）。
 - 一级页加载态不用占竖向空间的原生刷新菊花：`OuterHeader` 的 `loading` 在标题行中央叠加一行小号 `common.loading` 文案（绝对定位、不增高、不拦触摸）。Projects 首页与助理目录的 `refreshing` 只由用户真实下拉驱动（各自 `pullRefreshing`），后台/定时刷新不再触发原生 RefreshControl 撑开内容；下拉松手后的原生菊花仍保留，刷新结束（或页面退役）即复位。
 - 四个首页 Tab 首次访问时挂载，随后切换只隐藏容器并隔离无障碍树。项目/工作树展开状态、目录显示条数、助理与设置搜索、计划筛选与当前历史分页随页面保留。`active` 由所选 Tab 和导航顶层共同控制，隐藏会退役 page-operation。连接 ID、URL 或授权身份变化时重建四个页面。
-- 任务视图消费同一连接的 session-index、置顶顺序、live running/待处理请求和未读状态；仅首页 controller 跟踪索引头成员与可选 `time.settled`，普通项目目录分页不会把尾部旧会话变成活跃任务。任务按当前展示页的项目按需查轻量 Git 状态，保留已确认的分支直到新的权威结果；Worktree 行优先使用自己的分支元数据。未置顶任务优先显示待处理请求，其余按活动时间倒序，未读只影响标记和筛选。每次最多展示当前页，关闭任务视图不再派生卡片。
+- 首页和会话切换器的任务列表消费同一连接的 session-index、置顶顺序、live running/待处理请求和未读状态，并跟踪索引头成员与可选 `time.settled`。普通项目目录分页不会把尾部旧会话变成活跃任务。任务按当前展示页的项目按需查轻量 Git 状态，保留已确认的分支直到新的权威结果；Worktree 行优先使用自己的分支元数据。未置顶任务优先显示待处理请求，其余按活动时间倒序，未读只影响标记和筛选。滚动进入视口的列表末尾自动展开下一页，关闭任务视图不再派生卡片。
 - 任务卡的运行状态由实时会话、后代和 Shell 决定。会话自身优先使用 Host 的 `session.execution.started` 事件时间，其次复用 WebView 远程任务的会话索引时间。只有后代或 Shell 在运行时，使用当前活跃工作中最早的可用 Host 时间。Host 没有起点时，显示客户端首次确认持续运行后的时长下限（`≥`），实时状态结束后清除该下限。会话覆盖任务页时保留运行状态。定时器仅在任务页可交互且应用在前台时运行，到达下一秒或分钟时更新同一个文本节点。
 - 项目首页「置顶」仅展示手动置顶的会话，列表为空时隐藏。运行中和未读状态在会话行显示，置顶区的计数和拖排范围按置顶成员计算。
 - 已归档筛选合并现有 `archived=true` 分页与 Host 索引明确提供的 settled 记录，以已加载记录的归档/settle 时间排序。仅筛选可见时读取；搜索覆盖或切换筛选保留已加载页、游标和失败状态。真实归档卡片复用 `createSettingsArchiveRestore`，按会话自身目录恢复；回读失败保留卡片并在原行显式重试，确认后只移除该卡片，不重置列表游标。
@@ -164,6 +167,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - Home 的 Projects Tab 明确使用纵向 flex，保活的 `ProjectsHomeSurface` 与独立历史导入任务入口上下排列。`8d93dfb3` 的真实原生对象/core 报告已定位：Tab 宽402，ProjectsHome 根宽362，旁边是 x362/w40 且没有子视图的历史入口 `px-5 pb-2` 外壳；appearance/theme 操作前后相同。任务 monitor 已存在而任务列表为空时，未明确纵向布局的父容器将外壳 padding 横排并分走40pt。`projects-insets-native.test.ts` 直接抽取原 Home Tab JSX 与 ProjectsHomeSurface Fragment 复现引擎362pt红例；父容器补 `flex-col` 后 Scroll402/card366，另覆盖入口有任务、无 monitor 的结构。未改变 monitor、Sheet 生命周期、保活、safe-area 或原 Scroll/拖排合同；修复后的完整 UIKit 同探针复验仍独立于这些 headless 结果。
 - Chat 与新会话的编辑器、`@`/`/` 候选各有一个材质 owner。编辑器和 List 透明，由外层提供平台材质。两种候选都位于输入框上方的 Overlay，不参与 transcript 布局。触发、模糊排序、图标和候选文本复用 Web 纯逻辑；`composer-reference-keyboard` 共用范围/Host CAS 与单一键盘 admission，Tab 仅插入、Enter/点击仅执行已接线的本地动作，IME/选区/失焦/后台释放候选与快捷键。
 - `@` 与 `/` 候选 List 显式设置 `keyboardShouldPersistTaps="always"`，使 iOS/Android 在编辑器聚焦时直接向候选行交付点击；`keyboardDismissMode="none"` 仅控制拖动，不能替代点击策略。否则默认点击收起键盘会触发失焦并退役候选。`composer-autocomplete-native.test.ts` 同时检查真实引擎 mount 中的 `ScrollBehavior.keyboard_taps: Always` 和选择回填；headless 点击本身不覆盖系统键盘拦截，UIKit 自动化也不替代真实软键盘/Android 设备验收。
+- NSH 0.8.0 在桌面指针点出输入框时结束编辑。发送与停止按钮的容器、展开手柄和可移除的草稿附件显式保留输入焦点，容器的标记不改变按钮的焦点属性。
 - 会话、新会话和计划任务提示词的候选行共用图标渲染。`@` Agent 复用同名 Agent 的主题头像，技能、会话、文件和目录使用 Web 候选行的 sprite。`/` 图标的形状和颜色由共享候选模型提供。
 - slash 目录只在浮层挂载时派生，不截取前八条；读取失败保留现有候选且仅显式重试。本地目录包含七个 magic prompts、`/model` 与 `/new /undo /redo /fork /timeline /compact /btw`；`/init` 仅已有空会话提供目录入口，执行仍归真实 Host command。summary 限已有会话，其余六个 magic 允许已有会话或未发送草稿；Host metadata 的保留名称（含当前上下文不可用项）不重新作为本地能力出现，skill-source 不进入 slash。`/reload` 不作为手机本地动作，Goal 继续归原生命令 owner。
 - 候选点击/Enter 只即时执行已装配的 new/undo/redo/fork/compact/model/btw，Tab 只插入；timeline、init 与 magic 选择仅插入。两种提交入口共用 `composer-command-router`，精确匹配 leading token 和可选 icon slot。按 Web `handleCommandSelect`，非 BTW 本地候选以带 icon slot 的命令整体替换正文并清其中 inline references；BTW 只替换 token。外置附件、inline-comment drafts 和 queue 不归该正文操作所有。即时选择先完成插入，再以裸命令 preset 提交；BTW Enter 因此只打开侧聊，尾随问题只有 Tab 后手动提交才发送。立即动作按 Web `consumeImmediateCommandText` 清整个正文；手动 `/model` 与 `/timeline` 提交则保留完整正文。新会话 `/new` 幂等保留当前未发送页面及同一 durable owner；Chat `/new` 走与 header 相同的未发送草稿导航，不创建远端会话。
@@ -171,7 +175,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - 首次 admission 的 source journal 区分 `preparing`、`unknown` 与 `acknowledged`。metadata/编译未派发失败后，只有同 receipt/inputID 的 destination pending 明确 `uncertain:false`、草稿存储 ready 且 source 准备写入已确认，显式 Retry 才能继续准备及首次发送；派发结果未知、旧 unknown、存储结果未知或缺失 pending 仍仅核对，不重放。原 `chat-send-retry → admission.run` 入口不变；源清理只在真实 ACK 后执行，不能靠清 unknown 解锁。合同及实际 Retry 回调回归见 `tests/composer-local-commands-contract.md`。
 - Chat 的 undo/redo/整会话 fork 直接调用 `history.sessionActions`，compact 后台交 `chat.compact` 的 receipt/admission/barrier，不保持 composer submit flight；历史 unknown/idle 与 compact queue/steer 约束仍由原 owner 执行。BTW 在主发送前由独立 captured-lease owner 接纳，成功后仅按真实 `draftRevision()` CAS 清正文；引用拒绝保留完整原稿，附件/队列不转移。BTW 的 Sheet 稳定挂载，owner 退役不提前销毁关闭中的 presentation；Timeline 复用原 history props、messageFocus 与 compact-latest 的同一 List writer。聚焦生产回调证据与 UIKit 待验路线见 `tests/composer-local-commands-contract.md`。
 - 普通会话正文有原生字符选区时，底部操作条覆盖输入区，清除选区后恢复同一编辑器。选区引用只加入所选的主输入框或 BTW 输入框，支持移除。主会话引用在发送时进入持久化的待确认快照，重试沿用原引用与消息 ID；斜杠命令保留暂存引用。BTW 复用会话原生消息渲染、发送／停止按钮和朗读，侧聊的引用随当前问题发送并保留在重试中。
-- 原生主题读取当前 Host 的 canonical appearance，复用 Yuri 主题与基础文字亮度规则，映射 surface、interactive 和 status 色。旧本地 Storage `appearance` 不覆盖 Host；设置颜色模式写入 Host 后回读。失败保留有效快照并提供本地化重试；Host 切换清除旧覆盖。主动作保持中性实体按钮。
+- 原生主题读取当前 Host 的 canonical appearance，使用 Yuri 主题原始色值和透明度映射 surface、interactive、status 和 chat 色。旧本地 Storage `appearance` 不覆盖 Host；设置颜色模式写入 Host 后回读。失败保留有效快照并提供本地化重试；Host 切换清除旧覆盖。主动作保持中性实体按钮。
 - `i18n.ts` 复用 Yuri 已有的十种语言字典；系统语言由 NSH `locale()` 提供，选择字典时接受大小写、连字符及下划线变体。与当前 Web 文案存在差异的简繁中文 Skill 溢出摘要在原生字典入口覆写，按总数显示。普通偏好使用 NSH Storage，连接凭据留在 Keychain。
 - GUI 初始主题上下文复用共享 CSS 生成器与显式 runtime 的存储键编码。共享生成器只读取轻量 runtime registry，不导入 desktop transport；GUI 偏好键通过 `instanceScopedStorageKey.ts` 生成，不初始化浏览器存储、品牌迁移或连接状态。原有浏览器存储键与 VS Code typography 选择保持不变；依赖图回归拒绝这些浏览器模块及未解析 alias 进入原生上下文。
 - Bot 静态头像调用现有纯 `assistantAvatarSvg` 导出，保留已保存 recipe 的造型与颜色。TS 配置包含 DOM 类型以检查该共享模块的其他函数签名；客户端不调用它的浏览器渲染器。
@@ -194,7 +198,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - 置顶 Bot caption 使用112pt tile 内96pt的明确文本区（对应 Web 两侧各8px inset），名称单行、居中、尾部省略，不以缩字号或截取字符串适配。normal 行仍使用剩余宽度的 flex 文本。联系人主体由同一个原生 View 同时拥有 Press/LongPress，不能将 long-press 放在拥有独立 press recognizer 的 Button 外层；SDK Button 不公开 LongPress。侧滑 edit/delete 仍用 Button，AX actions 不变。独立 Row、真实 AssistantHome/List 通路及完整7f4fc51e应用普通Bot即时rail已有真实UIKit证据；AX仅暴露父row不能推断rail不可见。实际点击、无Host写入、refresh close与AX custom actions仍未完整签收，逐项合同见 `tests/assistants-pointer/ACCEPTANCE.md`，fixture与SDK路由依据见 `tests/assistants-pointer/README.md`。
 - Bot 目录的 `List.children` 只创建一次可复用 cell；卡片必须持续读取 entry accessor，正文、头像可见性与动作共享当前条目。改绑、快照替换、generation 或禁用变化取消未完成触摸并关闭 rail，迟到回调不能操作替换条目；release/terminate 明确结束活动触摸，press 回调 token 随新触摸和绑定退休失效，完成 swipe 后的刷新不阻断当前无触摸动作。联系人菜单沿 Web 长按入口打开既有原生 ActionSheet，普通行保留侧滑编辑/删除，不另放 more 按钮。原 row View 以公开 `accessibilityActions/onAccessibilityAction` 提供 activate 与菜单动作；其明确 AX 来源不借用触摸 suppression，旧绑定的 AX 回调仍失效。会话 header 的独立设置入口不变。Node/VM 回归见 `assistants-cell-reuse.test.ts`，不替代 UIKit 实际行 frame、长按/侧滑和 VoiceOver 操作验证。
 - Bot 目录的最新消息摘要复用 Web 的 `getAssistantMessagePreview`。图片和链接显示描述文字，附件名称及卡片标题保留原样。
-- 普通会话与助手的展开和折叠输入栏共用 `chat-hold-to-talk`。Host 开启语音输入后，空且未聚焦的输入区短点打开键盘，长按 300ms 开始识别。触发前移动超过 12pt 放弃，录音中按下方弧面左右半区或相对起点 ±64pt 选择取消／编辑，回到中间恢复发送。仅切换意图时震动，松手才提交。麦克风点按提供转写到草稿的入口。新会话编辑页继续使用系统听写。
+- 普通会话与助手的展开和折叠输入栏共用 `chat-hold-to-talk`。消息占位文案固定为「输入消息」。Host 开启语音输入后，草稿为空、无输入法组合文本且原生软键盘已收起时，短点打开键盘，长按 300ms 开始识别。收起键盘后即使输入框仍有焦点也可长按。触发前移动超过 12pt 放弃，录音中按下方弧面左右半区或相对起点 ±64pt 选择取消／编辑，回到中间恢复发送。仅切换意图时震动，松手才提交。麦克风点按提供转写到草稿的入口。新会话编辑页继续使用系统听写。
 - 长按语音遮罩挂在当前页面的根浮层。聊天页内容在 `Chat` 生命周期内创建一次，`NavPage` 更新顶栏和返回手势时保留输入区的触摸响应器。长按的准备、录音和转写期间隐藏顶栏及返回按钮，暂停返回手势。原触点继续控制滑动和松手，识别结束后恢复导航。点按麦克风时，当前页面可照常上下滚动，转写预览在输入框内显示。再次点按麦克风结束并把最终文字追加到草稿，不发送消息或主动弹出键盘。
 - 输入框聚焦或草稿含任意字符时，语音触摸层卸载，原生编辑器继续处理选择、复制和粘贴。聊天录音复用 Settings 的 `voiceRecognition` 原生传输与当前 Host 的 ASR 配置。手势、实时字幕与音量限制在本页，松开发送复用原有草稿和消息提交。离开页面、切 Host、禁用语音或系统中止触摸时撤销当前录音。原生桥每 200ms 从已有 PCM 样本计算音量，流式识别供应商提供实时字幕，批量识别供应商在松手后返回最终文本。
 - iOS 录音开始和停止时会切换音频类别。正常的类别变化和新增音频设备保留本轮识别，音频设备断开、系统录音中断和媒体服务重置会取消本轮。
@@ -281,6 +285,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - 普通会话的 Changes 卡片复用 Web 的 turn 投影和 `showTurnChangedFiles` 偏好。NSH 历史页保留 assistant 快照，以及附在消息上的 idle／跨页边界。卡片只在该轮结算后由最后一条 assistant 消息渲染，默认显示三个文件。纯前插旧历史时，旧页的 idle 标记不会清除内容未变的已结算回合快照卡片。主目录读取该轮历史快照，关联目录使用同一轮的工具快照；打开单文件或全部变更走 `NativeChangesSheet`，撤销由既有历史动作确认并提交到执行周期的起始用户消息。卡片展开和摘要补齐沿用原生 transcript List 的布局与滚动所有权。
 - 会话内 Changes 卡片读取历史 diff 失败时保留已有文件预览，不显示重试行。回复中断等静默状态在正文末尾显示单行本地化提示，位于 Changes 卡片和操作栏上方。已结算的中断回复保留 Fork 和已有耗时，正文为空时禁用复制。常规错误仍可显示诊断信息。
 - 会话的文件菜单、消息里的项目文件链接和附件、工具打开入口及 Changes 文件预览，使用同一个高位原生半浮层，下拉可直接关闭。从文件列表打开时可返回列表。文件名和预览操作在同一行。HTML 默认内联显示，可切换源码或全屏；GUI 预览失败时，等它完成关闭再使用内置 HTML 渲染。Markdown 直接使用原生文件读取和正文渲染，跳过 GUI 插件发现。预览隐藏 frontmatter，项目内相对图片以 Markdown 文件所在目录为基准，先去掉 URL 查询串和锚点，再解码文件名。配置朗读时显示朗读入口，朗读按渲染后的实体字符匹配段落，并滚动自己的文件视口。
+- 点击「读取文件」图片行优先用工具结果中的内嵌图片打开全屏预览，精简历史按所属消息补读。当前 Host 的会话只有路径时，项目内图片沿用会话文件预览，项目外图片用该文件所在目录打开预览，继续经过 Host 授权和资源 lease。经 Hub 打开的远程会话从其工具结果显示内嵌图片。
 - 文件浏览器沿用移动 Web 的目录标题、关闭／返回／刷新图标、搜索框和带分隔线的单行文件卡片。目录显示箭头，文件显示共享格式的大小，搜索结果显示项目相对路径。原生 List 继续管理可见行与回收。
 - 会话文件浮层、项目文件页和联系人附件共用单行预览操作栏，文件名和带本地化无障碍标签的图标按钮同行。普通文本提供复制内容，HTML 和非文本文件提供复制路径，适用格式在栏内提供源码、全屏或系统预览。
 - 整份源码使用 NSH 只读 Editor，贴边显示行号和语法高亮，长行自动折行。指定行跳转继续使用带高亮的源码行 List，富文本 Markdown 保留自己的阅读布局。
@@ -371,6 +376,7 @@ Apps 的 TS owner 位于 `gui-plugin-native-context-factory.ts`。iOS 库存探�
 ### 音视频资源
 
 - 项目文件、会话文件链接和附件复用 `ResourcePreview` 与原生播放器。图片与 PDF 继续使用各自的预览。聊天文件半浮层在 iOS 通过自身的原生呈现锚点打开播放器、保存或分享窗口。
+- 聊天 Markdown 正文中的 MP4、MP3 等文件链接可打开媒体预览。独立 Markdown 文件里的相对媒体链接以该文件所在目录为基准，公开 HTTP(S) 媒体与 Base64 内嵌媒体也复用原生播放器。
 - 大于 25 MiB 的 Host 音视频从已有 `/api/fs/raw` 路由分段读取。Swift `RuntimeBridge` 和 Android `HostLease` 注入当前授权，直连和 Relay 共用同一个请求入口。每段最多 1 MiB，校验 206、偏移、总长、实际字节数和 ETag。换 Host、关闭预览或进后台会停止相关读取和播放。
 - 聊天中可预览公开 HTTP(S) 媒体和解码后最多 4 MiB 的 Base64 内嵌音视频。公开地址由设备播放器加载，播放及导出均独立于 Yuri Host 的授权通道。远程会话里的项目内音视频经 Hub 的远程文件代理读取，按目标实例和作用域代际校验每段字节，需要支持该校验的 Hub 版本。远程会话继续限制外部链接和项目外文件 URL。
 - 媒体呈现等待播放器或系统窗口实际结束。读取仍受单次请求时限约束，预览页关闭、切换 Host 或进入后台会取消进行中的传输。

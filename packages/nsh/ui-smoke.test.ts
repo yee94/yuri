@@ -326,6 +326,59 @@ test("native engine opens a real TSX chat and sends through the native boundary"
   ]);
 }, 60_000);
 
+test('Android session composer matches the mobile WebView toolbar geometry', () => {
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/composer-spacing-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:composer-dictation");',
+    'await app.waitFor("text:Native test model");',
+    'const size = id => { const { width, height } = app.layout(`id:${id}`); return [Math.round(width), Math.round(height)]; };',
+    'expect(size("composer-attach")).toEqual([24, 36]);',
+    'expect(size("composer-dictation")).toEqual([24, 36]);',
+    'const attach = app.layout("id:composer-attach"), mic = app.layout("id:composer-dictation");',
+    'expect(Math.round(mic.x - attach.x - attach.width)).toBe(8);',
+    'expect(size("chat-agent-selection")).toEqual([24, 26]);',
+    'expect(size("chat-selection")[1]).toBe(26);',
+    'expect(size("send")).toEqual([32, 32]);',
+    'expect(size("send-disc")).toEqual([24, 24]);',
+    'await app.press("id:composer-attach");',
+    'await app.waitFor("id:composer-attach-options");',
+    'await app.back();',
+    'await app.waitFor("id:composer-attach-options", { state: "gone" });',
+    'await app.type("id:composer", "Android draft");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:Message accepted by native transport");',
+  ], {}, { platform: 'android', width: 320, height: 720 });
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
+}, 60_000);
+
+test('Android Changes card keeps action and file rows compact on a narrow viewport', () => {
+  const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/turn-changes-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("text:Edited 4 files");',
+    'const card = app.layout("id:turn-changes-turn-opener");',
+    'for (const [id, height] of [["turn-changes-undo", 28], ["turn-changes-open", 28], ["turn-change-file-src/alpha.ts", 32]]) {',
+    '  const row = app.layout(`id:${id}`);',
+    '  expect(Math.round(row.height)).toBe(height);',
+    '  expect(row.x >= card.x && row.x + row.width <= card.x + card.width).toBe(true);',
+    '}',
+    'await app.press("id:turn-changes-expand");',
+    'await app.waitFor("id:turn-change-file-src/gamma.ts");',
+    'await app.press("id:turn-changes-expand");',
+    'expect(app.shows("id:turn-change-file-src/gamma.ts")).toBe(false);',
+  ], {}, { platform: 'android', width: 320, height: 720 });
+  try {
+    const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { fixture.dispose(); }
+}, 60_000);
+
 test('session composer snaps below the header and preserves the draft across drags', () => {
   runWithHost('tests/host.js', [
     'await app.waitFor("text:Native conversation");',

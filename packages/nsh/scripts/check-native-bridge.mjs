@@ -111,6 +111,11 @@ const server = createServer(async (req, res) => {
     if (url.searchParams.has('oversized')) { res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': String(32 * 1024 * 1024 + 1) }); return res.end(); }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('native fixture 文本');
   }
+  const readImagePath = '/private/var/folders/fixture/read screenshot.png';
+  if (url.pathname === '/api/fs/stat' && url.searchParams.get('path') === readImagePath) {
+    if (req.headers.authorization !== `Bearer ${credential}`) return json({ error: 'unauthorized' }, 401);
+    return json({ isFile: true, isBinary: true, size: 68, mimeType: 'image/png' });
+  }
   const remoteMedia = url.pathname === '/api/hosts/fixture-host/api/fs/raw' || url.pathname === '/api/hosts/fixture-host/api/fs/stat';
   if (remoteMedia) {
     if (req.headers.authorization !== `Bearer ${credential}` || req.headers['x-yuri-target-instance'] !== 'fixture-instance'
@@ -129,6 +134,10 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/api/fs/serve/')) {
     if (req.headers.authorization !== `Bearer ${credential}`) return json({ error: 'unauthorized' }, 401);
+    if (decodeURIComponent(url.pathname.slice('/api/fs/serve'.length)) === readImagePath) {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZxkAAAAASUVORK5CYII=', 'base64'));
+    }
     if (url.pathname.endsWith('/redirect')) { res.writeHead(302, { Location: '/api/config/settings' }); return res.end(); }
     if (url.pathname.endsWith('/declared-large')) { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '4096' }); return res.end(); }
     if (url.pathname.endsWith('/chunked-large')) { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); res.write(Buffer.alloc(600)); return res.end(Buffer.alloc(600)); }
@@ -425,6 +434,11 @@ final class ProbeProtocol: URLProtocol {
             try require(stat.status == 200 && remoteMedia.status == 206 && remoteMedia.data == media.data && remoteMedia.etag == media.etag, "remote media range failed: \\(label)")
             let value = try await transport.read("/api/fs/serve/fixture/neutral.txt", 1024)
             try require(value.status == 200 && String(decoding: value.data, as: UTF8.self) == "neutral resource 文本", "resource bearer/body failed: \\(label)")
+            let imageStat = try await transport.read("/api/fs/stat?path=%2Fprivate%2Fvar%2Ffolders%2Ffixture%2Fread%20screenshot.png", 1024)
+            let image = try await transport.read("/api/fs/serve/private/var/folders/fixture/read%20screenshot.png", 1024)
+            let imageMetadata = try JSONSerialization.jsonObject(with: imageStat.data) as? [String: Any]
+            try require(imageStat.status == 200 && imageMetadata?["size"] as? Int == image.data.count && image.status == 200
+                && image.mime == "image/png" && image.data.starts(with: [137, 80, 78, 71]), "outside-project read image failed: \\(label)")
             let redirect = try await transport.read("/api/fs/serve/fixture/redirect", 1024)
             try require(redirect.status == 302, "resource followed redirect: \\(label)")
             let icon = try await transport.read("/api/projects/synthetic%20project/icon?v=123", 1024)
