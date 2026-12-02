@@ -1,6 +1,6 @@
 # Native iOS Host
 
-This UIKit host embeds the static NSH 0.7.2 `NativeShell.xcframework` and loads
+This UIKit host embeds the static NSH 0.8.0 `NativeShell.xcframework` and loads
 `nsh/bundle.nshc`. It is separate from the Capacitor app: its bundle identifier is
 `com.yee94.yuri.nsh` and its product is `.nsh/out/YuriNative.app`.
 

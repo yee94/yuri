@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { nshVersion } from './nsh-toolchain.mjs';
 
 export async function readOtaConfig(env = process.env) {
   const app = JSON.parse(await readFile(new URL('../nsh.json', import.meta.url), 'utf8'));
@@ -29,7 +30,7 @@ export async function writeShellOtaConfig(config, dist, platform, resources, fee
     if (error.code === 'ENOENT') return '';
     throw error;
   });
-  if (marker.trim() !== '0.7.2') {
+  if (marker.trim() !== nshVersion) {
     throw new Error(`Build the OTA-enabled NSH SDK for ${platform} first`);
   }
   const assets = path.join(resources, 'nsh/assets');

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from 'vitest';
 import { readOtaConfig, writeShellOtaConfig } from './scripts/ota-config.mjs';
+import { nshVersion } from './scripts/nsh-toolchain.mjs';
 
 const publicKey = Buffer.alloc(32, 1).toString('base64');
 const options = {
@@ -20,8 +21,10 @@ test('configured shells share channel and package trust configuration', async ()
     await expect(readOtaConfig({ ...options, YURI_NSH_OTA_BASE: 'http://updates.example.com/nsh-ota/2' })).rejects.toThrow('trusted HTTPS');
     await expect(readOtaConfig({ ...options, YURI_NSH_OTA_MANIFEST_KEY: '' })).rejects.toThrow('both public keys');
     await expect(writeShellOtaConfig(config, root, 'ios', root)).rejects.toThrow('OTA-enabled NSH SDK');
+    await writeFile(path.join(root, 'yuri-ota-sdk-ios'), '0.7.2\n');
+    await expect(writeShellOtaConfig(config, root, 'ios', root)).rejects.toThrow('OTA-enabled NSH SDK');
     for (const platform of ['ios', 'android']) {
-      await writeFile(path.join(root, `yuri-ota-sdk-${platform}`), '0.7.2\n');
+      await writeFile(path.join(root, `yuri-ota-sdk-${platform}`), `${nshVersion}\n`);
       await writeShellOtaConfig(config, root, platform, path.join(root, platform), platform === 'ios');
       const file = JSON.parse(await readFile(path.join(root, platform, 'nsh/assets/nsh-updater.json'), 'utf8'));
       expect(file).toMatchObject({ id: 'com.yee94.yuri.nsh', version: '1.2.0-beta.3', build: 432,

@@ -60,9 +60,10 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Install pinned NSH publisher
         run: |
+          nsh_version=$(node --input-type=module -e 'import { nshVersion } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshVersion)')
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 https://github.com/longbridge/nsh/releases/download/v0.7.2/nsh-macos-arm64.tar.gz -o nsh-macos-arm64.tar.gz
-          printf '%s\n' 'cac434767b137f0ba98e4bf609bcffa3daaa87f858c0036235a4be4a36986a42  nsh-macos-arm64.tar.gz' | shasum -a 256 -c
+          curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${nsh_version}/nsh-macos-arm64.tar.gz" -o nsh-macos-arm64.tar.gz
+          printf '%s\n' 'b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9  nsh-macos-arm64.tar.gz' | shasum -a 256 -c
           tar -xzf nsh-macos-arm64.tar.gz
           printf 'NSH_BIN=%s/nsh/bin/nsh\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Build signed package and manifest

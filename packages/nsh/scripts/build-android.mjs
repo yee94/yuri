@@ -19,6 +19,7 @@ if (args.includes('--help')) {
 
 NSH_BIN: nsh executable (default: PATH nsh)
 NSH_DIST: distribution root containing embed/android/nsh.aar
+NSH_ANDROID_BUILD_OUTPUT: override the build output directory
 ANDROID_HOME / ANDROID_SDK_ROOT: SDK (default: ~/Library/Android/sdk or the Homebrew command-line tools)
 YURI_WEBCREDENTIALS_DOMAINS: optional comma-separated RP hosts for passkey associatedDomains
 Output: packages/nsh/.nsh/out/YuriNative.apk`);
@@ -109,7 +110,7 @@ const zxing = path.join(packageRoot, 'android/libs/zxing-core-3.5.3.jar');
 const zxingSha256 = '8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82';
 if (createHash('sha256').update(await readFile(zxing)).digest('hex') !== zxingSha256) throw new Error('zxing-core-3.5.3.jar does not match its pinned sha256');
 
-const out = path.join(packageRoot, '.nsh/out');
+const out = process.env.NSH_ANDROID_BUILD_OUTPUT ? path.resolve(process.env.NSH_ANDROID_BUILD_OUTPUT) : path.join(packageRoot, '.nsh/out');
 const work = path.join(out, `android-${randomUUID()}`);
 const apk = path.join(out, 'YuriNative.apk');
 await mkdir(work, { recursive: true });

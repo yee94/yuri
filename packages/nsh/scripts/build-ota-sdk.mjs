@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nshVersion as version } from './nsh-toolchain.mjs';
 
-const version = '0.7.2';
 const [platform, ...abis] = process.argv.slice(2);
 if (!['ios', 'android'].includes(platform) || (platform === 'ios' && abis.length)) throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...]');
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
@@ -14,7 +14,7 @@ const archive = path.join(work, 'source.tar.gz');
 const source = path.join(work, `nsh-${version}`);
 const run = (command, args, cwd = work) => execFileSync(command, args, { cwd, stdio: 'inherit' });
 run('curl', ['--fail', '--silent', '--show-error', '--location', `https://codeload.github.com/longbridge/nsh/tar.gz/refs/tags/v${version}`, '--output', archive]);
-if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== '946ac400b7fa90415940b2adeeb2b9f810bc70307c20370eacafab47246eee2e') {
+if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== '2b9569b4771336c3cfefc8eb9c5b3ae8984c2e2ef0a10d26e8ef2efde8d2aca1') {
   throw new Error(`Unexpected NSH ${version} source archive`);
 }
 run('tar', ['-xzf', archive]);
@@ -31,31 +31,35 @@ function edit(file, before, after) {
 }
 
 edit('crates/nsh-core/src/runtime/updater.rs', 'struct PackageCheckOptions {', 'struct PackageCheckOptions {\n    /// A signed manifest channel declared by the installed app.\n    pub(crate) channel: Option<String>,');
-edit('crates/nsh-core/src/runtime/updater.rs', 'let locale = options.and_then(|options| options.locale);\n        Later::new(native::check_package(sys, locale))', 'let options = options.unwrap_or_default();\n        Later::new(native::check_package_channel(sys, options.channel, options.locale))');
+edit('crates/nsh-core/src/runtime/updater.rs', 'Later::new(native::check_package(sys, options.locale, options.url))', 'Later::new(native::check_package_channel(sys, options.locale, options.url, options.channel))');
 edit('crates/nsh-core/src/runtime/updater.rs', `    pub(super) async fn check_package(
         sys: System,
         locale: Option<String>,
+        url: Option<String>,
     ) -> Result<Option<PackageUpdate>, JsError> {`, `    #[cfg(test)]
-    pub(super) async fn check_package(sys: System, locale: Option<String>) -> Result<Option<PackageUpdate>, JsError> {
-        check_package_channel(sys, None, locale).await
+    pub(super) async fn check_package(sys: System, locale: Option<String>, url: Option<String>) -> Result<Option<PackageUpdate>, JsError> {
+        check_package_channel(sys, locale, url, None).await
     }
 
     pub(super) async fn check_package_channel(
         sys: System,
-        channel: Option<String>,
         locale: Option<String>,
+        url: Option<String>,
+        channel: Option<String>,
     ) -> Result<Option<PackageUpdate>, JsError> {`);
 edit('crates/nsh-core/src/runtime/updater.rs', 'let config = Config::parse(&bytes).map_err(|e| e.to_string())?;\n            if config.package_roots()', 'let config = Config::parse(&bytes).map_err(|e| e.to_string())?;\n            let config = match channel {\n                Some(name) => config.channel(&name).map_err(|e| e.to_string())?,\n                None => config,\n            };\n            if config.package_roots()');
 edit('crates/nsh-core/src/runtime/updater.rs', `    pub(super) async fn check_package(
         sys: System,
         _: Option<String>,
+        _: Option<String>,
     ) -> Result<Option<PackageUpdate>, JsError> {`, `    #[cfg(test)]
-    pub(super) async fn check_package(sys: System, locale: Option<String>) -> Result<Option<PackageUpdate>, JsError> {
-        check_package_channel(sys, None, locale).await
+    pub(super) async fn check_package(sys: System, locale: Option<String>, url: Option<String>) -> Result<Option<PackageUpdate>, JsError> {
+        check_package_channel(sys, locale, url, None).await
     }
 
     pub(super) async fn check_package_channel(
         sys: System,
+        _: Option<String>,
         _: Option<String>,
         _: Option<String>,
     ) -> Result<Option<PackageUpdate>, JsError> {`);
@@ -106,19 +110,6 @@ if (platform === 'ios') {
                 return true;
             }
             chain.add(0, v);`);
-  // A sheet scrim is a single fill. HWUI can apply its animated alpha directly
-  // instead of allocating and blending an additional screen-sized layer.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', '    /** Distance shadow casters are moved away to draw only their shadows. */', `    /** Whether this decoration draws at most a single fill. */
-    boolean onlyFill() {
-        return backdrop == null && gradients.length == 0 && !hasBorder()
-                && (outlineWidth <= 0 || Color.alpha(outlineColor) == 0)
-                && boxShadowColors.length == 0 && masks.length == 0;
-    }
-
-    /** Distance shadow casters are moved away to draw only their shadows. */`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', '        return !decor.hasOuterShadows();', `        if (getClass() == Box.class && !isFocusable() && getChildCount() == 0 && getForeground() == null
-                && getBackground() == decor && !shader && fromBitmap == null && decor.onlyFill()) return false;
-        return !decor.hasOuterShadows();`);
   run('cargo', ['xtask', 'android-embed', '--no-dev', ...abis.flatMap(abi => ['--abi', abi])], source);
 }
 

@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { readOtaConfig } from './ota-config.mjs';
-import { resolveNshExecutable } from './nsh-toolchain.mjs';
+import { nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { otaShellFingerprint } from './ota-shell-fingerprint.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
 
@@ -21,7 +21,8 @@ if ((!manifestOnly && (await otaShellFingerprint()) !== process.env.YURI_NSH_OTA
   throw new Error('NSH OTA requires a compatible released shell and a stable version on the stable channel');
 }
 const nsh = await resolveNshExecutable();
-if (!/^nsh 0\.7\.2\b/.test(execFileSync(nsh, ['--version'], { encoding: 'utf8' }))) throw new Error('NSH OTA uses the 0.7.2 publisher');
+const [publisher, publisherVersion] = execFileSync(nsh, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/);
+if (publisher !== 'nsh' || publisherVersion !== nshVersion) throw new Error(`NSH OTA uses the ${nshVersion} publisher`);
 const work = await mkdtemp(path.join(os.tmpdir(), 'yuri-nsh-ota-'));
 try {
   await mkdir(path.join(output, 'manifest'), { recursive: true });
@@ -40,7 +41,7 @@ try {
       const scopedConfig = JSON.parse(await readFile(path.join(stage.cwd, 'nsh.json'), 'utf8'));
       await writeFile(path.join(stage.cwd, 'nsh.json'), JSON.stringify({ ...scopedConfig, version: release.version, build: release.build }));
       execFileSync(nsh, ['publish', stage.entry, '--key', path.resolve(process.env.YURI_NSH_OTA_RELEASE_SECRET_FILE), '--cert',
-        path.resolve(process.env.YURI_NSH_OTA_RELEASE_CERT_FILE), '--min-runtime', '0.7.2', '--source-map', 'none', '--out', artifact], { cwd: stage.cwd, stdio: 'inherit' });
+        path.resolve(process.env.YURI_NSH_OTA_RELEASE_CERT_FILE), '--min-runtime', nshVersion, '--source-map', 'none', '--out', artifact], { cwd: stage.cwd, stdio: 'inherit' });
     }
     manifestArgs.push('--package', artifact);
   }

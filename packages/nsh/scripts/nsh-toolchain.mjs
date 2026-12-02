@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const defaultBundledNshBin = path.join(packageRoot, '.nsh/toolchain/v0.7.2/bin/nsh');
+export const nshVersion = '0.8.0';
+export const defaultBundledNshBin = path.join(packageRoot, `.nsh/toolchain/v${nshVersion}/bin/nsh`);
 
 export function resolveNshBinSync() {
   if (process.env.NSH_BIN) return process.env.NSH_BIN;
