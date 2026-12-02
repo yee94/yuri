@@ -42,7 +42,6 @@ function realSearch(props: Record<string, unknown>, os = 'ios') {
 describe('new-session real Input AX registration call sites (static, not UIKit)', () => {
   it.each([
     ['chat-models.tsx', 'new-session-selection-search', 'selection'],
-    ['new-session-page.tsx', 'new-session-presets-search', 'presets'],
     ['new-session-page.tsx', 'new-session-directory', 'directory'],
     ['new-session-page.tsx', 'new-session-project-search', 'project'],
     ['new-session-branches.tsx', 'new-session-branch-search', 'branch'],
@@ -84,7 +83,6 @@ describe('new-session real Input AX registration call sites (static, not UIKit)'
   it('keeps search/directory editor contracts and the Web mobile effort reset, with no native editor replacement', () => {
     for (const [file, id, className, value, onChange] of [
       ['chat-models.tsx', 'new-session-selection-search', undefined, '{search()}', '{event => { if (current()) updateSearch(event.value); }}'],
-      ['new-session-page.tsx', 'new-session-presets-search', 'min-h-9 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70', '{search()}', '{event => { if (active()) search.set(event.value); }}'],
       ['new-session-page.tsx', 'new-session-directory', 'flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70', '{directory()}', '{event => directory.set(event.value)}'],
     ]) {
       const node = editor(file!, id!), source = node.getSourceFile();

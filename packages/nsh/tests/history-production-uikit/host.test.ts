@@ -18,7 +18,7 @@ import { runtimeScopeFrom, sameRuntimeScope } from '../../runtime-scope';
 import { createLocalCompatibilityPreferences } from '../../local-compatibility-preferences-core';
 import { nativeLayoutDensity } from '../../native-density';
 import { projectHomeDensityGeometry } from '../../projects-presentation';
-import { DEFAULT_GLOBAL_STARTERS, globalStarterRefs, projectStarterLocation, projectStarterConfig, resolveStarters, starterOptions } from '../../new-session-ui-helpers';
+import { DEFAULT_GLOBAL_STARTERS, globalStarterRefs, projectStarterLocation, projectStarterConfig, resolveStarters } from '../../new-session-ui-helpers';
 import { nativeCommandRows } from '../../composer-commands-model';
 import { parseMagicOverrides } from '../../settings-magic-state';
 import { acceptBtwIntent, createBtwGenerate, createBtwOwner } from '../../chat-btw-model';
@@ -92,7 +92,7 @@ function run(calls: unknown[], scenario = 'terminal', layout?: string, appearanc
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout);
 }
-it('loads preset commands and skills through the actual dialog loadCatalog and production bindRequest adapter', async () => {
+it('loads saved starter commands and skills through production loadCatalog and bindRequest', async () => {
   const calls: Array<{ name: string; input: object }> = [], audits: ReturnType<typeof run>[] = [];
   const runtime: Partial<typeof import('../../runtime')> = {};
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, '../../runtime.ts'), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS } }).outputText, {
@@ -116,12 +116,12 @@ it('loads preset commands and skills through the actual dialog loadCatalog and p
     return fn.getText(source);
   }).join('\n');
   const signal = <T,>(initial: T) => { let value = initial; return Object.assign(() => value, { set(next: T) { value = next; } }); };
-  const commands = signal<ReturnType<typeof record>[]>([]), skills = signal<ReturnType<typeof record>[]>([]), error = signal(''), catalogBusy = signal(false);
+  const commands = signal<ReturnType<typeof record>[]>([]), skills = signal<ReturnType<typeof record>[]>([]), catalogBusy = signal(false);
   const load = vm.runInNewContext(ts.transpileModule(functions + '\nloadCatalog;', { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText, {
-    props: { owner: { directory: '/fixture/history' } }, request: runtime.bindRequest!(expectedHost), current: () => true, alive: true, commands, skills, error, catalogBusy, record, t: (key: string) => key,
+    props: { owner: { directory: '/fixture/history' } }, request: runtime.bindRequest!(expectedHost), current: () => true, alive: true, commands, skills, catalogBusy, record,
   }) as () => Promise<void>;
   await load();
-  expect(error()).toBe(''); expect(catalogBusy()).toBe(false);
+  expect(catalogBusy()).toBe(false);
   expect(calls).toEqual([
     { name: 'runtime.request', input: { expectedHost, path: presetMetadataPath, method: 'POST', body: { catalog: true } } },
     { name: 'runtime.request', input: { expectedHost, path: presetSkillsPath, method: 'GET' } },
@@ -131,11 +131,8 @@ it('loads preset commands and skills through the actual dialog loadCatalog and p
   expect(commands()[0]).toMatchObject({ isBuiltIn: false, scope: 'user', source: 'command', agent: null, model: null });
   expect(commands()[1]).toMatchObject({ isBuiltIn: false, scope: 'project', reference: '/fixture/history/.opencode/commands/fixture-project-command.md' });
   expect(skills()).toEqual([{ name: 'fixture-review', path: '/fixture/history/.agents/skills/fixture-review/SKILL.md', scope: 'project', source: 'agents', description: 'Synthetic project review skill; catalog only.' }]);
-  const options = starterOptions([...DEFAULT_GLOBAL_STARTERS], [], commands(), skills(), key => key);
-  expect(options.map(item => [item.ref.name, item.group, item.section])).toEqual([
-    ['craft-goal', 'global', 'built-in'], ['fixture-command', 'global', 'command'], ['fixture-project-command', 'project', 'command'], ['fixture-review', 'project', 'skill'],
-  ]);
-  expect(options.filter(item => `${item.label} ${item.ref.name}`.toLowerCase().includes('review')).map(item => item.ref.name)).toEqual(['fixture-review']);
+  const saved = resolveStarters([{ type: 'command', name: 'fixture-project-command' }, { type: 'skill', name: 'fixture-review' }], 'project', commands(), skills(), key => key);
+  expect(saved.map(item => item.submitText)).toEqual(['/fixture-project-command', '@fixture-review']);
   for (const audit of audits) {
     expect(audit.snapshot).toMatchObject({ rejected: 0, syntheticBtwGenerateCount: 0, mutations: 0, network: false });
     const events = audit.snapshot.journal.filter((row: { phase: string }) => row.phase === 'synthetic-preset-catalog-read');

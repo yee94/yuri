@@ -20,7 +20,6 @@ Foundation-only 测试已观察 connection.list 在修复前红灯，修复后 2
 | --- | --- | --- | --- |
 | 普通短按 | 根页 `new-session-uikit-open-fixture-project` → `new-session-preset-explore` | 对照绿：一次 onSubmit、零 preset 写 | 由于禁止 session，短按应被合成 Host 拒绝一次，不能调用模型；此场景用独立新包/清洁草稿与拖拽审计分开 |
 | 折叠单行向下拖 | 不点 `new-session-presets-expand`，在 Explore 真长按后向下跨行/向右上 `new-session-presets-trash` 移动 | 拖动项祖先仍 `maxHeight:28/overflow:hidden` | 保存轨迹录像，观察 chip 是否被裁切及是否保持宽度；preset 写仅 release 时允许一次 |
-| plus Sheet 与 hold | `new-session-presets-add` 开 Sheet 前后验证旧 chip 触摸取消、关闭后再次拖动 | plus Sheet 打开仍留 hold/drag gate | 系统 Sheet 应隔离背景；尝试多指/保留触点交错，记录 NavPage 返回手势恢复；不能用假按钮调用 controller |
 | 多指取消 | Explore 上第二触点加入，然后释放 | 取消可被后续 native pressDown 清掉，onPress 进入 submit | 真实双触点序列；期望 settingsWrites/configWrites/deniedSessionWrites 均无增量 |
 | 宽度/行数变化 | hold 后旋转或改变窗口使 chips 换行 | geometry 未退休，仍可按旧 target 写入 | 记录 reflow 前后 AX/画面及审计，期望旧 gesture 不 commit，下一次新手势使用新几何 |
 
@@ -49,13 +48,13 @@ NSH_BIN=/path/to/nsh/bin/nsh node packages/nsh/scripts/build-new-session-uikit.m
 
 `3f51bbee` 的真实 Agent 初开已隔离应用背景且 Build／Plan ID 可达，但其真实 TextField 没有 testID／label；选择 Build 后再点 Model 也未展开。两项均未通过，不能用初开成功覆盖。系统返回 Terminal breadcrumb 不处理。
 
-fixture 和 production native main 均注册 `ios/NewSessionPickerOwners.swift` 与 `ios/SheetPresentation.swift`：前者给模型／Agent、预设、目录、项目及分支的实际 UITextField 写 testID／本地化 label，后者配置确切系统 Sheet。没有替代输入或假 AX 控件。关闭后通过真实 UIKit completion 释放 root，再 keyed 构造新 generation，**不依赖 public Dialog.onClose 必定送达，不设 delay**。完整接线见 `PICKER-NATIVE-OWNERS.md`，当前验收边界见 `../../SYSTEM-SHEETS-VALIDATION.md`。
+fixture 和 production native main 均注册 `ios/NewSessionPickerOwners.swift` 与 `ios/SheetPresentation.swift`：前者给模型／Agent、目录、项目及分支的实际 UITextField 写 testID／本地化 label，后者配置确切系统 Sheet。没有替代输入或假 AX 控件。关闭后通过真实 UIKit completion 释放 root，再 keyed 构造新 generation，**不依赖 public Dialog.onClose 必定送达，不设 delay**。完整接线见 `PICKER-NATIVE-OWNERS.md`，当前验收边界见 `../../SYSTEM-SHEETS-VALIDATION.md`。
 
 新包优先验收：
 
 1. Agent 长按后，按 `new-session-selection-search` 找到实际 TextField（不是 Group／marker），localized label=Search agents。真实 focus、输入 Build／清空、中文输入、键盘收起；不能猜旧 frame 坐标。
 2. 点真正 `model-agent-build`，等待真实 Sheet 退出和 native completion；再点 `new-session-model`，必须出现 model Sheet 和同 ID 的真实 TextField，label=Search providers or models。循环 Agent→Model→Agent，不只首次展开。
-3. 预设 `new-session-presets-search` 和项目目录 `new-session-directory` 同样须为实际 TextField、带相应本地化 label，可聚焦／编辑；Input 原视觉、value／onChange／输入法行为不变。
+3. 项目目录 `new-session-directory` 同样须为实际 TextField、带相应本地化 label，可聚焦／编辑；Input 原视觉、value／onChange／输入法行为不变。
 4. 同时核对 single scrim／panel 几何、背景 AX、选择／收藏与关闭恢复。native 日志仅含 `[new-session-presentation] <generation> ready/dismiss-requested/dismissed`、固定 input ID 或 failure code，不含输入内容；有 failure 即停。记录每代真实 completion，拒绝用等待数秒当修复。
 5. 任何 native owner 未注册、ID／label 仍缺失、键盘不可达、第二次打不开均保留红灯。下面的其它手势／审计仍全部保留，不缩减验收范围。
 
@@ -134,19 +133,18 @@ main 用新 manifest 对应 App，重新执行完整“排序→Back→audit→�
 
 背景 AX 模态隔离仍是上节明确列出的待验收项，手势门控本身不证明隔离成功。
 
-1. 点 `new-session-uikit-open-fixture-project`；等待 `new-session-composer` 与可用的 `new-session-presets-add`。如折叠，点 `new-session-presets-expand`，确认长标签跨行且拖动不拉伸。
+1. 点 `new-session-uikit-open-fixture-project`；等待 `new-session-composer` 与可用的 `new-session-preset-explore`。如折叠，点 `new-session-presets-expand`，确认长标签跨行且拖动不拉伸。
 2. 对 `new-session-preset-explore` 实际按住约 300ms，然后拖到 `new-session-preset-weigh` 中心并释放。仅 `global` 同组排序；指下元素平移，其他元素让位。不能点击预设（点击会提交并被 Host 拒绝）。
 3. 系统 Back 回根页 → `new-session-uikit-open-audit`：`settingsWrites` 应比此前增加 1；settings.draftStarters 开头由 `explore,catch-up,weigh` 变为 `catch-up,weigh,explore`，其余原序，无关字段保留。
-4. 返回根页、重开并展开。按住 `new-session-preset-review-accessibility-and-keyboard-navigation`，拖到按住后出现的 `new-session-presets-trash`（原 `＋` 的真实位置）中心并释放。
+4. 返回根页、重开并展开。按住 `new-session-preset-review-accessibility-and-keyboard-navigation`，拖到提示词行右上方出现的 `new-session-presets-trash` 中心并释放。
 5. 审计确认再增加 1 次 settings 写，仅该固定项消失；不是删除 command catalog。跨组拖到项目项不得写入/换组。
 6. 项目项 `new-session-preset-inspect-project-specific-release-readiness` 与 `new-session-preset-skill-review-variable-width-wrapping-and-touch-targets` 同组拖换；审计应只增加 configWrites（mkdirCalls 可增加），settingsWrites 不变，配置的 `fixtureRetain.version=7` 保留。
 7. 单独验证短划/不足 200ms、取消、多指、松手后重按不误触提交；失败/误触必须体现在 rejected/deniedSessionWrites，而不能被吞掉。真实手势抢占、落点、过渡是否等同 Web 必须由画面/录像判断。
 
-### 2. ＋ Sheet 与持久化
+### 2. 已保存的快捷提示词
 
-1. 真实点 `new-session-presets-add`；等待 `new-session-presets-search`。查找长命令及技能，确认 loading/error/空搜索结果区分正常。
-2. 点 `new-session-pin-skill-fixture-review`：项目配置写 1 次，Sheet 关闭。Back/重开后该项固定，`＋` 搜索中不再提供。
-3. 全局可选 `new-session-pin-command-craft-goal`，只增加 settingsWrites；切第二项目不应继承第一个项目的固定项，但应共享全局固定项。
+1. 展开提示词，确认已保存的全局和项目命令及技能仍显示，欢迎区无新增入口。
+2. 切到第二项目，确认全局提示词仍在，第一个项目的提示词只在原项目显示。
 
 ### 3. 500ms Agent 长按、释放及取消
 

@@ -36,7 +36,7 @@ Context7 配额已耗尽，以下依据当前生成类型、本机 NativeShell S
 
 在原 Input 后、**同一个既有布局 parent** 内放一个绝对定位零尺寸 registration leaf；不新包容器、不插入 flex gap，不改变 Input 原 class／value／onChange／focus／selection 语义。marker 没有 testID，不能被拿来作为搜索目标。
 
-- scope 白名单为 selection／presets／directory／project／branch／branch-name；Swift 分别映射为 `new-session-selection-search`／`new-session-presets-search`／`new-session-directory`／`new-session-project-search`／`new-session-branch-search`／`new-session-branch-name`。
+- scope 白名单为 selection／directory／project／branch／branch-name；Swift 分别映射为 `new-session-selection-search`／`new-session-directory`／`new-session-project-search`／`new-session-branch-search`／`new-session-branch-name`。
 - 从自身 nativeComponent host 的已知直接 parent 出发，只看该 parent 的直接子容器的直接 UITextField；必须**恰好一个**、同 window、层级吻合、无冲突身份，否则 fail closed 并输出固定失败 code。不是全局或递归找 view。
 - 只写这个真实 UITextField 的 accessibilityIdentifier／accessibilityLabel；label 与实际 Input 的现有本地化 placeholder／label 表达式一致。不会改 text、delegate、focus、enabled、AX role、frame 或其它背景属性。
 - localized label 更新在原目标上更新。卸载时按原值及最后写入值做 CAS 恢复，不覆盖其它 owner 的新写入。没有用户输入值出现在日志中。

@@ -169,6 +169,24 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
 }
 
 describe('new-session production page callback boundary', () => {
+  it('keeps available starters and the composer visible without an inline error or Retry when project presets fail to load', async () => {
+    const page = await pageFixture(path => {
+      if (path === '/api/config/settings') return { draftStarters: [{ type: 'command', name: 'explore' }] };
+      if (path === '/api/fs/home') return { home: '/fixture/home' };
+      if (path.startsWith('/api/fs/read?')) throw new Error('project presets unavailable');
+      return [];
+    });
+    try {
+      expect(page.find('new-session-preset-explore')).toBeDefined();
+      expect(page.find('new-session-composer')).toBeDefined();
+      const rendered = page.render();
+      expect(rendered.some(node => ['new-session-presets-add', 'new-session-presets-retry'].includes(String(node.props.testID)))).toBe(false);
+      expect(rendered.some(node => node.type === 'Text' && node.children.includes('common.unavailable'))).toBe(false);
+      expect(page.uiRequest.mock.calls.filter(([path]) => path.startsWith('/api/fs/read?'))).toHaveLength(1);
+      expect(page.uiRequest.mock.calls.some(([path]) => path.startsWith('/api/config/skills?'))).toBe(false);
+    } finally { page.unmount(); }
+  });
+
   it('forwards current reference sidecars and adopts the atomic text returned by the input adapter', async () => {
     const page = await pageFixture();
     const owner = page.owners[0].owner;
@@ -340,7 +358,8 @@ describe('new-session production page callback boundary', () => {
     await vi.advanceTimersByTimeAsync(300); expect(harness.set).toHaveBeenCalledTimes(1); expect(requests()).toEqual([]); expect(page.uiRequest).not.toHaveBeenCalled(); page.unmount();
   });
   it('page send callback transfers its real owner, surviving unmount through actual Chat admission', async () => {
-    const page = await pageFixture(), input = page.find('new-session-composer').props;
+    const call = vi.fn(async () => 42);
+    const page = await pageFixture(undefined, { call }), input = page.find('new-session-composer').props;
     const geometry = { pagePosition: { x: 26, y: 455 }, bounds: { origin: { x: 12, y: 0 }, size: { width: 320, height: 52 } } };
     const measure = vi.fn(async () => geometry);
     (input.ref as (ref: unknown) => void)({ measure });
@@ -350,11 +369,22 @@ describe('new-session production page callback boundary', () => {
     (page.find('send').props.onPress as () => void)(); await flush(); expect(receipt).toBeDefined();
     expect(measure).toHaveBeenCalledTimes(1);
     expect(page.keyboardDismiss).not.toHaveBeenCalled();
-    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, sourceInset: 10 }));
+    expect(call).toHaveBeenCalledExactlyOnceWith('navigation.keyboard-handoff', {}, { timeout: 250 });
+    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, keyboardHandoff: 42, sourceInset: 10 }));
     await expect(page.firstSend.mock.calls[0]![0].source).resolves.toEqual(geometry);
     expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1); page.unmount(); expect(receipt!.released()).toBe(false);
     const state = await import('./state'), api = await import('./new-session'), chat = state.createChat(receipt!.receipt.target); await chat.draftReady; await flush();
     expect(await api.sendNewSessionHandoff(chat, receipt!.receipt)).toBe(true); await receipt!.owner.complete(receipt!.receipt); expect(receipt!.owner.durable.draft()).toBe('');
+  });
+  it('keeps a dismissed soft keyboard closed when the draft editor still reports focus', async () => {
+    const call = vi.fn(async () => 42);
+    const page = await pageFixture(undefined, { call }), input = page.find('new-session-composer').props;
+    (input.onFocus as () => void)();
+    (input.onChange as (event: { value: string }) => void)({ value: 'keyboard dismissed' });
+    (page.find('send').props.onPress as () => void)(); await flush();
+    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: false }));
+    expect(call).not.toHaveBeenCalled();
+    page.unmount(); await receipt!.release();
   });
   it('native header owns Back and inactive page callbacks cannot edit or create', async () => {
     const page = await pageFixture(); expect(page.root.type).toBe('NavPage'); expect(page.root.props.headerLeft).toBeUndefined(); expect(page.root.props.popOnBack).toBeUndefined();
@@ -559,30 +589,6 @@ describe('production page → system sheet native leaf callback boundary (not UI
     page.runEffects(); dismissed(page, native); await flush();
     expect(page.owners).toHaveLength(1);
     page.unmount();
-  });
-  it('presets uses the same lifecycle and a retained add callback cannot write settings after cancellation', async () => {
-    let blockRead = false, release!: (value: unknown) => void;
-    const page = await pageFixture((path) => {
-      if (path === '/api/config/settings') return blockRead ? new Promise(resolve => { release = resolve; }) : { draftStarters: [] };
-      if (path === '/api/fs/home') return { home: '/fixture/home' };
-      if (path.startsWith('/api/fs/read?')) return JSON.stringify({ draftStarters: [] });
-      if (path.startsWith('/api/config/commands/metadata?')) return { commands: [] };
-      if (path.startsWith('/api/config/skills?')) return { skills: [] };
-      if (path.startsWith('/api/agent?')) return [];
-      if (path.startsWith('/api/config/catalog/providers?')) return { schemaVersion: 1, providers: [] };
-      throw new Error(`Unexpected modal route ${path}`);
-    });
-    call(page.find('new-session-presets-add'), 'onPress'); page.runEffects();
-    const dialog = modalNode(page, 'Dialog'), native = nativeNode(page); opened(page, native); const sheet = modalNode(page, 'NativeSheet'); await flush();
-    const search = page.find('new-session-presets-search'); call(search, 'onChange', { value: 'weigh' });
-    const pin = page.find('new-session-pin-command-weigh'); blockRead = true; call(pin, 'onPress'); await flush();
-    call(sheet, 'onOpenChange', { open: false }); page.runEffects();
-    expect(page.find('new-session-presets-search')).toBe(search);
-    call(search, 'onChange', { value: 'stale edit' }); release({ draftStarters: [] }); await flush();
-    expect(page.uiRequest.mock.calls.some(([, method]) => method === 'PUT')).toBe(false);
-    call(pin, 'onPress'); await flush(); expect(page.uiRequest.mock.calls.some(([, method]) => method === 'PUT')).toBe(false);
-    expect(dialog.props.open).toBe(true); dismissed(page, native); expect(page.render().some(node => node.type === 'Dialog')).toBe(false);
-    expect(requests()).toEqual([]); page.unmount();
   });
 });
 

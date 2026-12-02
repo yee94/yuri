@@ -30,6 +30,7 @@ import type { Connection } from './model';
 import { parseDirectOrPairingScan, type HomeSurfacePhase } from './mobile-init-model';
 import { MobileWelcomeArt, welcomePalette } from './mobile-welcome-art';
 import { NativeInputMetadata } from './native-input-metadata';
+import { NativeSheet } from './native-sheet';
 import { hasUIKitNavigation, SubviewNavigation } from './subview-navigation';
 
 export type WelcomePanel = 'more' | 'rename' | 'remove' | null;
@@ -263,6 +264,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
   onClose: () => void;
 }) {
   const c = props.controller;
+  const android = platform.os === 'android';
   const p = computed(colors);
   const sheetOpen = computed(() => props.active() && (c.panel() !== null || props.pendingConnection() !== null));
   const disabled = computed(() => !sheetOpen() || props.isBusy() || c.isScanning());
@@ -276,6 +278,9 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
   const previewHeight = signal<number | null>(null);
   const available = () => Math.max(0, windowSize().height - Math.max(12, safeArea().top) - keyboardFrame().height);
   const expandedHeight = () => Math.min(windowSize().height * 0.98, available());
+  const androidDetents = [.66, .98];
+  const androidClippedBottom = () => android && !expanded() && keyboardFrame().height <= 0
+    ? Math.max(0, windowSize().height - safeArea().top) * (androidDetents[1] - androidDetents[0]) : 0;
   const fittedHeight = () => Math.min(available(), contentHeight() + optionsHandleHeight + optionsHeaderHeight);
   const bottomPadding = () => Math.max(16, safeArea().bottom);
   const sideMargin = () => Math.max(0, (windowSize().width - optionsMaxWidth) / 2);
@@ -339,6 +344,13 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
     const current = open ? { pending: props.pendingConnection(), panel: c.panel() } : null;
     const immediate = reduceMotion() || lifecycle() !== 'active';
     untracked(() => {
+      if (android) {
+        if (current) {
+          if (!displayed()) props.onPresenceChange(true);
+          displayed.set(current);
+        }
+        return;
+      }
       if (!active) {
         if (displayed()) { input?.blur(); hide(false); }
       } else if (current) {
@@ -433,7 +445,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
     onTouchStart: (event: GestureResponderEvent) => { event.stopPropagation(); startDrag(event, 'body'); },
     onMoveShouldSetResponderCapture: (event: GestureResponderEvent) => gesture?.source === 'body' && dragIntent(event),
   };
-  const bodyPan = () => !disabled() && atScrollTop() ? { direction: 'down' as const, activeOffsetY: 8 } : undefined;
+  const bodyPan = () => !android && !disabled() && atScrollTop() ? { direction: 'down' as const, activeOffsetY: 8 } : undefined;
 
   function dragIntent(event: GestureResponderEvent) {
     if (!gesture || disabled() || event.touches.length !== 1 || gesture.id !== event.identifier) return false;
@@ -556,50 +568,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
   };
 
   const title = computed(() => sheetTitleText(pending(), panel()));
-
-  return (
-    <If when={!!displayed()}>
-      <Overlay margin={0} onCancel={closeSheet}
-        style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
-        <View testID="welcome-sheet-backdrop" onPress={closeSheet} accessible={false} focusable={false}
-          accessibilityElementsHidden style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.45)', opacity: progress }} />
-        <View testID="welcome-sheet-viewport" class="flex-1 justify-end items-center"
-          style={{ pointerEvents: 'box-none', paddingTop: Math.max(12, safeArea().top), paddingBottom: 'env(keyboard-inset-height)' }}>
-        <View
-          ref={ref => { surface = ref; }}
-          testID="welcome-options-sheet"
-          role="dialog"
-          accessibilityLabel={title()}
-          accessibilityElementsHidden={!sheetOpen()}
-          onLayout={event => height.set(event.bounds.size.height)}
-          style={{
-            width: '100%', maxWidth: optionsMaxWidth, flexShrink: 1, minHeight: 0,
-            height: previewHeight() ?? (expanded() ? expandedHeight() : contentHeight() ? fittedHeight() : undefined),
-            borderTopLeftRadius: 16, borderTopRightRadius: 16, overflow: 'hidden',
-            backgroundColor: p().background,
-            opacity: progress, transform: [{ translateY: translate() }],
-            pointerEvents: sheetOpen() ? 'auto' : 'none',
-          }}
-          onTouchStart={event => startDrag(event, 'surface')}
-          onMoveShouldSetResponderCapture={event => gesture?.source === 'surface' && dragIntent(event)}
-          {...responder}
-        >
-          <View testID="welcome-sheet-handle" role="button"
-            accessibilityLabel={t('mobile.connect.options.resize')}
-            accessibilityState={{ expanded: expanded(), disabled: disabled() }}
-            onPress={() => { if (!disabled()) commitHeight(!expanded()); }}
-            onKeyDown={event => {
-              if (disabled()) return;
-              if (event.key === 'ArrowUp' || event.key === 'Home') commitHeight(true);
-              if (event.key === 'ArrowDown' || event.key === 'End') commitHeight(false);
-            }}
-            style={{ height: optionsHandleHeight, flexShrink: 0, alignItems: 'center', paddingTop: 12 }}
-            panActivation={disabled() ? undefined : { activeOffsetY: 8, failOffsetX: 8 }}
-            onTouchStart={event => { event.stopPropagation(); startDrag(event, 'handle'); }}
-            onMoveShouldSetResponderCapture={event => gesture?.source === 'handle' && dragIntent(event)}
-            {...responder}>
-            <View style={{ width: 50, height: 8, borderRadius: 4, backgroundColor: p().foreground, opacity: 0.06 }} />
-          </View>
+  const content = () => <>
           <View
             testID="welcome-sheet-header"
             style={{
@@ -637,7 +606,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
 
           <Scroll
             testID="welcome-sheet-scroll"
-            style={{ flexShrink: 1, minHeight: 0, flexGrow: expanded() || previewHeight() !== null ? 1 : 0 }}
+            style={{ flexShrink: 1, minHeight: 0, flexGrow: android || expanded() || previewHeight() !== null ? 1 : 0 }}
             onLayout={event => {
               const next = event.bounds.size.height;
               if (inputFocused() && next < scrollHeight && keyboardFrame().height > 0) input?.reveal({ vertical: 'nearest', animated: false });
@@ -649,7 +618,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
             keyboardShouldPersistTaps="always"
           >
             <View onLayout={event => contentHeight.set(event.bounds.size.height)}
-              style={{ paddingLeft: Math.max(25, insetLeft()), paddingRight: Math.max(25, insetRight()), paddingTop: 22, paddingBottom: 22 + bottomPadding() }}>
+              style={{ paddingLeft: Math.max(25, insetLeft()), paddingRight: Math.max(25, insetRight()), paddingTop: 22, paddingBottom: 22 + bottomPadding() + androidClippedBottom() }}>
             <If when={pending()?.reason === 'pairing'}>
               <View class="gap-4">
                 <View class="flex-row items-center gap-3">
@@ -1022,6 +991,63 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
             </If>
             </View>
           </Scroll>
+  </>;
+
+  if (android) {
+    const canDismiss = () => !props.isBusy() && !c.isScanning();
+    return <NativeSheet open={sheetOpen() && !!displayed()} testID="welcome-options-sheet" accessibilityLabel={title()}
+      popupClass="bg-background overflow-hidden" detents={androidDetents} grabberAccessibilityLabel={t('mobile.connect.options.resize')}
+      onDetentChange={({ detent }) => { if (typeof detent === 'object' && 'fraction' in detent) expanded.set(detent.fraction > .8); }}
+      closeOnSwipe={canDismiss()} closeOnBackdropPress={canDismiss()} closeOnEscape={canDismiss()}
+      onOpenChange={event => { if (!event.open) closeSheet(); }} onClose={() => { if (!sheetOpen()) hide(props.active()); }}>
+      {content()}
+    </NativeSheet>;
+  }
+
+  return (
+    <If when={!!displayed()}>
+      <Overlay margin={0} onCancel={closeSheet}
+        style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
+        <View testID="welcome-sheet-backdrop" onPress={closeSheet} accessible={false} focusable={false}
+          accessibilityElementsHidden style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.45)', opacity: progress }} />
+        <View testID="welcome-sheet-viewport" class="flex-1 justify-end items-center"
+          style={{ pointerEvents: 'box-none', paddingTop: Math.max(12, safeArea().top), paddingBottom: 'env(keyboard-inset-height)' }}>
+        <View
+          ref={ref => { surface = ref; }}
+          testID="welcome-options-sheet"
+          role="dialog"
+          accessibilityLabel={title()}
+          accessibilityElementsHidden={!sheetOpen()}
+          onLayout={event => height.set(event.bounds.size.height)}
+          style={{
+            width: '100%', maxWidth: optionsMaxWidth, flexShrink: 1, minHeight: 0,
+            height: previewHeight() ?? (expanded() ? expandedHeight() : contentHeight() ? fittedHeight() : undefined),
+            borderTopLeftRadius: 16, borderTopRightRadius: 16, overflow: 'hidden',
+            backgroundColor: p().background,
+            opacity: progress, transform: [{ translateY: translate() }],
+            pointerEvents: sheetOpen() ? 'auto' : 'none',
+          }}
+          onTouchStart={event => startDrag(event, 'surface')}
+          onMoveShouldSetResponderCapture={event => gesture?.source === 'surface' && dragIntent(event)}
+          {...responder}
+        >
+          <View testID="welcome-sheet-handle" role="button"
+            accessibilityLabel={t('mobile.connect.options.resize')}
+            accessibilityState={{ expanded: expanded(), disabled: disabled() }}
+            onPress={() => { if (!disabled()) commitHeight(!expanded()); }}
+            onKeyDown={event => {
+              if (disabled()) return;
+              if (event.key === 'ArrowUp' || event.key === 'Home') commitHeight(true);
+              if (event.key === 'ArrowDown' || event.key === 'End') commitHeight(false);
+            }}
+            style={{ height: optionsHandleHeight, flexShrink: 0, alignItems: 'center', paddingTop: 12 }}
+            panActivation={disabled() ? undefined : { activeOffsetY: 8, failOffsetX: 8 }}
+            onTouchStart={event => { event.stopPropagation(); startDrag(event, 'handle'); }}
+            onMoveShouldSetResponderCapture={event => gesture?.source === 'handle' && dragIntent(event)}
+            {...responder}>
+            <View style={{ width: 50, height: 8, borderRadius: 4, backgroundColor: p().foreground, opacity: 0.06 }} />
+          </View>
+          {content()}
         </View>
         </View>
       </Overlay>

@@ -1,6 +1,6 @@
 import { nativeComponent } from 'nsh';
 
-type NewSessionInputField = 'selection' | 'presets' | 'directory' | 'project' | 'branch' | 'branch-name';
+type NewSessionInputField = 'selection' | 'directory' | 'project' | 'branch' | 'branch-name';
 
 const InputAX = nativeComponent<{ field: NewSessionInputField; label: string }, {
   failure: { code: string };

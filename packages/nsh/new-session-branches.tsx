@@ -228,7 +228,6 @@ export function NewSessionBranches(props: {
         registration={<NativeNewSessionInputAX field="branch" label={t('chat.chatInput.draftPicker.searchBranches')} />}
         onChange={event => { if (props.active()) search.set(event.value); }} onClear={() => search.set('')} />
       <If when={loading() && !catalog.rootBranches()}><View class="px-3 flex-row items-center gap-2"><View class="animate-spin"><Icon name="loader-4" size={16} /></View><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></View></If>
-      <If when={failed()}><Button testID="new-session-branch-retry" class={row} disabled={unavailable() || loading()} onPress={() => { void load(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-2">
         <If when={ranked().matching.length || ranked().otherLocal.length || ranked().otherRemote.length || visibleTargets().length}><View class={card}>
           <If when={search().trim()} else={<>

@@ -48,7 +48,7 @@ function starters() {
     if (parsed.pathname === '/api/config/skills') return { skills: [{ name: 'plan', scope: 'project' }] };
     throw new Error('unexpected fixture request');
   });
-  const factory = componentClosures('new-session-page.tsx', 'NativeNewSessionStarters', 'load, loadCatalog, persist, startDrag, moveDrag, finishDrag, cancelDrag, layoutChip, global, project, items, options, refs, drag, error, loading, catalogBusy, saving', { ...basePorts, captureHostRequest: () => request });
+  const factory = componentClosures('new-session-page.tsx', 'NativeNewSessionStarters', 'load, persist, startDrag, moveDrag, finishDrag, cancelDrag, layoutChip, global, project, items, refs, drag, notice, loading, saving', { ...basePorts, captureHostRequest: () => request, newSessionText: (key: string) => key });
   const api = factory({ owner: { project: { id: 'root', path: '/workspace/root' }, directory: '/workspace/root/worktree', current: () => sameHost }, active: () => active, visible: () => true, onSubmit: vi.fn() });
   return { api, request, files, location, settings: () => settings, setActive: (next: boolean) => { active = next; }, switchHost: () => { sameHost = false; }, handle: (next: typeof handler) => { handler = next; } };
 }
@@ -184,12 +184,6 @@ describe('production starter persistence closures (no native engine)', () => {
     expect(fixture.request.mock.calls.some(([url]) => url === '/api/config/skills?summary=true&directory=%2Fworkspace%2Froot%2Fworktree')).toBe(true);
     expect(fixture.request.mock.calls.some(([url, method]) => method === 'PUT' || url === '/api/fs/write')).toBe(false);
   });
-  it('plus catalog offers scoped existing commands/skills, not synthetic presets', async () => {
-    const fixture = starters(); await fixture.api.load(); await fixture.api.loadCatalog();
-    expect(fixture.api.options().map((item: helpers.StarterOption) => [item.ref.name, item.group])).toContainEqual(['plan', 'project']);
-    expect(fixture.api.options().map((item: helpers.StarterOption) => [item.ref.name, item.group])).toContainEqual(['craft-goal', 'global']);
-    expect(fixture.api.options().some((item: helpers.StarterOption) => item.ref.name === 'explore')).toBe(false);
-  });
   it('adds user pins by a narrow settings patch, preserving unrelated preferences', async () => {
     const fixture = starters(); await fixture.api.load();
     await fixture.api.persist('global', (refs: helpers.DraftStarterRef[]) => [...refs, { type: 'command', name: 'craft-goal' }]);
@@ -215,12 +209,12 @@ describe('production starter persistence closures (no native engine)', () => {
   it('does not replace a valid pin snapshot with authoritative empty on refresh failure', async () => {
     const fixture = starters(); await fixture.api.load(); const previous = fixture.api.global();
     fixture.handle(() => { throw new Error('offline'); }); await fixture.api.load();
-    expect(fixture.api.global()).toBe(previous); expect(fixture.api.error()).toBeTruthy(); expect(fixture.api.loading()).toBe(false);
+    expect(fixture.api.global()).toBe(previous); expect(fixture.api.notice()).toBeNull(); expect(fixture.api.loading()).toBe(false);
   });
   it('keeps the previous snapshot after failed writes, and never overwrites malformed project content', async () => {
     const fixture = starters(); await fixture.api.load(); const previous = fixture.api.global();
     fixture.handle((_url, method) => method === 'GET' ? fixture.settings() : Promise.reject(new Error('write-failed')));
-    await fixture.api.persist('global', () => []); expect(fixture.api.global()).toBe(previous); expect(fixture.api.error()).toBeTruthy();
+    await fixture.api.persist('global', () => []); expect(fixture.api.global()).toBe(previous); expect(fixture.api.notice()).toEqual({ kind: 'error', title: 'operationFailed' });
     fixture.handle(undefined); fixture.files.set(fixture.location.path, '{malformed');
     const writes = fixture.request.mock.calls.filter(([url]) => url === '/api/fs/write').length;
     await fixture.api.persist('project', () => []);

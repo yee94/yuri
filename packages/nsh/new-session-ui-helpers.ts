@@ -11,7 +11,6 @@ export type { DraftStarterRef };
 
 export type StarterGroup = 'global' | 'project';
 export type StarterItem = { ref: DraftStarterRef; group: StarterGroup; id: string; label: string; icon: typeof BUILTIN_STARTERS[number]['icon'] | 'terminal-box' | 'book-open'; submitText: string };
-export type StarterOption = { ref: DraftStarterRef; group: StarterGroup; label: string; section: 'built-in' | 'command' | 'skill' };
 export const starterID = (group: StarterGroup, ref: DraftStarterRef) => `${group}:${starterKey(ref)}`;
 export function globalStarterRefs(settings: Row): DraftStarterRef[] {
   return sanitizeStarterRefs(Array.isArray(settings.draftStarters) ? settings.draftStarters : DEFAULT_GLOBAL_STARTERS);
@@ -22,20 +21,6 @@ export function resolveStarters(refs: DraftStarterRef[], group: StarterGroup, co
     if (!builtin && !(ref.type === 'command' ? commands : skills).some(row => row.name === ref.name)) return [];
     return [{ ref, group, id: starterID(group, ref), label: builtin ? label(builtin.labelKey) : normalizeStarterLabel(ref.name), icon: builtin?.icon ?? (ref.type === 'command' ? 'terminal-box' : 'book-open'), submitText: builtin?.command ?? `${ref.type === 'command' ? '/' : '@'}${ref.name}` }];
   });
-}
-export function starterOptions(global: DraftStarterRef[], project: DraftStarterRef[], commands: Row[], skills: Row[], label: (key: typeof BUILTIN_STARTERS[number]['labelKey']) => string): StarterOption[] {
-  const pinned = new Set([...global, ...project].map(starterKey));
-  const options: StarterOption[] = BUILTIN_STARTERS.map(item => ({ ref: { type: 'command', name: item.name }, group: 'global', label: label(item.labelKey), section: 'built-in' }));
-  for (const command of commands) {
-    const name = text(command.name);
-    if (!name || command.isBuiltIn || command.source === 'skill' || getBuiltInStarter(name)) continue;
-    options.push({ ref: { type: 'command', name }, group: command.scope === 'project' ? 'project' : 'global', label: normalizeStarterLabel(name), section: 'command' });
-  }
-  for (const skill of skills) {
-    const name = text(skill.name);
-    if (name) options.push({ ref: { type: 'skill', name }, group: skill.scope === 'project' ? 'project' : 'global', label: normalizeStarterLabel(name), section: 'skill' });
-  }
-  return options.filter(item => !pinned.has(starterKey(item.ref)));
 }
 export function moveStarter(refs: DraftStarterRef[], group: StarterGroup, fromID: string, toID: string): DraftStarterRef[] {
   const from = refs.findIndex(ref => starterID(group, ref) === fromID), to = refs.findIndex(ref => starterID(group, ref) === toID);
@@ -48,6 +33,10 @@ export function closestStarter(rects: StarterRect[], active: StarterRect, dx: nu
   const x = active.x + active.width / 2 + dx, y = active.y + active.height / 2 + dy;
   let nearest: string | null = null, distance = Infinity;
   for (const rect of rects) {
+    if (rect.id === STARTER_TRASH) {
+      if (x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height) return rect.id;
+      continue;
+    }
     const next = Math.hypot(x - rect.x - rect.width / 2, y - rect.y - rect.height / 2);
     if (next < distance) { nearest = rect.id; distance = next; }
   }

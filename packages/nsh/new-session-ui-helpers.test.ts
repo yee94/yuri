@@ -39,14 +39,6 @@ describe('Web starter contract', () => {
     ]);
     expect(native.resolveStarters([command('review')], 'project', [], [], label)[0].id).toBe('project:command:review');
   });
-  it('offers unpinned built-ins and actual commands/skills with Web scope, excluding skill-source commands', () => {
-    const options = native.starterOptions([command('explore')], [{ type: 'skill', name: 'already' }], [
-      { name: 'explore' }, { name: 'hidden', isBuiltIn: true }, { name: 'skill-command', source: 'skill' }, { name: 'team-command', scope: 'project' }, { name: 'user-command', scope: 'user' },
-    ], [{ name: 'team-skill', scope: 'project' }, { name: 'already' }], label);
-    expect(options.some(item => item.ref.name === 'craft-goal' && item.section === 'built-in')).toBe(true);
-    expect(options.filter(item => item.section !== 'built-in').map(item => [item.ref.name, item.group])).toEqual([['team-command', 'project'], ['user-command', 'global'], ['team-skill', 'project']]);
-    expect(options.some(item => ['explore', 'already', 'hidden', 'skill-command'].includes(item.ref.name))).toBe(false);
-  });
   it('uses the same canonical project path ID as Web, including worktree-independent root and Unicode', () => {
     const location = native.projectStarterLocation('/home/user/', '/workspace/项目/');
     expect(location.path).toBe(`/home/user/.config/yuri/projects/${createProjectIdFromPath('/workspace/项目')}.json`);
@@ -85,9 +77,10 @@ describe('native wrapping drag contract', () => {
     { id: 'project:skill:local', x: 102, y: 30, width: 50, height: 28 },
     { id: native.STARTER_TRASH, x: 250, y: 0, width: 24, height: 24 },
   ];
-  it('uses 2D center collisions across rows and reaches the same plus-slot trash target', () => {
+  it('uses 2D center collisions across rows and requires a drop within the trash target', () => {
     expect(native.closestStarter(rects, rects[0], 10, 30)).toBe('global:command:m');
     expect(native.closestStarter(rects, rects[0], 222, -2)).toBe(native.STARTER_TRASH);
+    expect(native.closestStarter(rects, rects[0], 222, 11)).toBe('global:command:a');
   });
   it('previews only translation without stretching, committing a stable-ID reorder only at drop', () => {
     const refs = [command('z'), command('a'), command('m')];

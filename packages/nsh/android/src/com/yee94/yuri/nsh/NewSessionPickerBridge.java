@@ -24,7 +24,7 @@ import java.util.Set;
  * of writing a label to a guessed field.
  */
 public final class NewSessionPickerBridge implements NativeHandlers.Bridge {
-    private static final Set<String> FIELDS = Set.of("selection", "presets", "directory", "project", "branch", "branch-name");
+    private static final Set<String> FIELDS = Set.of("selection", "directory", "project", "branch", "branch-name");
 
     private final Activity activity;
     private final HostLeaseProvider leases;

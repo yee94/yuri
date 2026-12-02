@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Speech, type SpeechSession } from './system-speech';
 import { Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
@@ -32,14 +32,14 @@ import { createAttachmentPick } from './attachment-pick';
 import { NativeAttachmentCard } from './attachment-card';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
 import { createNewSessionCatalog } from './new-session-selection';
-import { agentDraftSelection, closestStarter, defaultDraftSelection, findDraftAgent, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterOptions, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
+import { agentDraftSelection, closestStarter, defaultDraftSelection, findDraftAgent, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
 import { getWorkspacePaths, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, normalizeWorkspacePath } from '../ui/src/lib/workspacePaths';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 
 type Ownership = ReturnType<typeof createNativeNewSessionOwnership>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 
-export type NativeFirstSendPresentation = { source?: NativeSendFlightSource; sourceInset: number; viewport: { width: number; height: number }; focus: boolean };
+export type NativeFirstSendPresentation = { source?: NativeSendFlightSource; sourceInset: number; viewport: { width: number; height: number }; focus: boolean; keyboardHandoff?: number };
 
 export interface NativeNewSessionPageProps {
   deviceChatPreferences?: Parameters<typeof createNativeNewSessionOwnership>[0]['deviceChatPreferences'];
@@ -58,7 +58,7 @@ export interface NativeNewSessionPageProps {
 export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   let alive = true;
   const current = () => alive && props.active && lifecycle() === 'active';
-  const ownership = signal<Ownership | null>(null), switching = signal(false), error = signal(''), starterGesture = signal(false);
+  const ownership = signal<Ownership | null>(null), switching = signal(false), notice = signal<ToastMessage | null>(null), starterGesture = signal(false);
   const branchNotice = signal<ToastMessage | null>(null);
   function open(project?: Project, directory?: string) {
     try {
@@ -69,14 +69,14 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
       // A receipt left in `installed` by an interrupted handoff would freeze Agent/Model forever.
       void next.owner.ready.then(() => next.owner.phase() === 'installed' && !next.transferred() ? next.owner.discardStale() : false).catch(() => {});
     }
-    catch { error.set(t('common.unavailable')); }
+    catch { notice.set({ kind: 'error', title: t('common.unavailable') }); }
   }
   open(props.project, props.directory);
   async function changeProject(project: Project | undefined, directory: string) {
     const previous = ownership();
     if (!current() || switching() || !previous || previous.owner.phase() !== 'draft' || previous.owner.submitting()) return;
     const operation = previous.owner.operation()!;
-    switching.set(true); error.set('');
+    switching.set(true); notice.set(null);
     try {
       // Flush before retiring the current partition. Failed persistence keeps the
       // existing page/input instead of silently opening an empty new partition.
@@ -98,7 +98,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   cleanup(() => { alive = false; void ownership()?.disposePage().catch(() => {}); });
   return <NavPage testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" class="flex-1 bg-background" popOnSwipe={!current() || !starterGesture()} onDismiss={() => { starterGesture.set(false); void ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
     <NativeToast testID="new-session-branch-complete" message={branchNotice()} active={current()} />
-    <If when={!!error()}><View class="p-4 gap-2"><Text role="alert" class="text-sm text-destructive">{error()}</Text><If when={!ownership()}><Button class={action} onPress={() => { error.set(''); open(props.project, props.directory); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If></View></If>
+     <NativeToast testID="new-session-open-notice" message={notice()} active={current()} />
     <Each of={ownership() ? [ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onSelection={props.onSelection} onStarterGestureChange={active => starterGesture.set(active)} onBranchNotice={branchNotice.set} />}</Each>
   </NavPage>;
 }
@@ -108,15 +108,16 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const ownership = props.ownership, owner = ownership.owner;
   const panel = signal<'model' | 'agent' | 'project' | 'branch' | null>(null), mode = signal<'normal' | 'shell'>('normal');
   const branchBusy = signal(false);
-  const error = signal(''), pending = signal(false), attaching = signal(false), recording = signal(false), commands = signal<Row[]>([]);
+  const notice = signal<ToastMessage | null>(null), pending = signal(false), attaching = signal(false), recording = signal(false), commands = signal<Row[]>([]);
   const anchor = signal<ViewRef | null>(null);
   let editor: ViewRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false;
   let alive = true, speech: SpeechSession | undefined, speechOperation = 0;
   let pendingProject: { project: Project | undefined; directory: string } | undefined;
   const current = () => alive && props.active() && owner.current() && !props.switching();
+  const showError = (title: string) => notice.set({ kind: 'error', title });
   const attachmentPicker = createAttachmentPick({ target: { kind: 'session', id: 'new-session-draft' }, current, call: native,
     busy: value => attaching.set(value), receive: attachment => owner.setAttachments([...owner.durable.attachments(), attachment]),
-    failed: (phase, failure, retirement) => { if (alive) error.set(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
+    failed: (phase, failure, retirement) => { if (current()) showError(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
   const selectionEnabled = () => current() && owner.phase() === 'draft' && !owner.submitting();
   const branchRoot = isBlankWorkspace(owner.project) || isMultiPathWorkspace(owner.project) ? '' : getWorkspacePrimaryPath(owner.project);
   const branches = createDraftBranchCatalog(owner, branchRoot, current);
@@ -150,7 +151,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       // must not replace its durable owner, selection, references or attachments.
       new: () => { Keyboard.dismiss(); panel.set(null); },
     },
-    notify: notice => error.set(t(notice === 'session-required' ? 'chat.btw.sessionRequired' : notice === 'plain-text-required' ? 'chat.btw.plainTextRequired' : 'common.unavailable')),
+    notify: notice => showError(t(notice === 'session-required' ? 'chat.btw.sessionRequired' : notice === 'plain-text-required' ? 'chat.btw.plainTextRequired' : 'common.unavailable')),
     submitPass: presetText => { void submit(presetText); },
   });
   const keyboard = createNativeReferenceKeyboard({ active: () => current() && !panel() && mode() === 'normal' && !recording(), scope: () => owner.durable.scope, text: owner.durable.draft, references: owner.durable.references, insert: owner.insertReference,
@@ -178,10 +179,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   });
   async function perform(work: () => Promise<unknown>) {
     if (!current() || pending()) return;
-    pending.set(true); error.set('');
+    pending.set(true); notice.set(null);
     try { await work(); }
     catch (failure) {
-      if (alive && props.active()) error.set(failure instanceof Error && failure.message === 'new-session-recovery-not-empty' ? newSessionText('recoveryNotEmpty') : failure instanceof Error && failure.message === 'new-session-recovery-directory-mismatch' ? newSessionText('recoveryMismatch') : newSessionText('operationFailed'));
+      if (current() && !storageFailed()) showError(failure instanceof Error && failure.message === 'new-session-recovery-not-empty' ? newSessionText('recoveryNotEmpty') : failure instanceof Error && failure.message === 'new-session-recovery-directory-mismatch' ? newSessionText('recoveryMismatch') : newSessionText('operationFailed'));
     } finally { if (alive) pending.set(false); }
   }
   async function submit(presetText?: string, starter?: ViewRef | null) {
@@ -198,12 +199,27 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       const viewport = (useStarter ? starterViewport : undefined) ?? windowSize();
       const measurement = await (useStarter ? starterSource : source?.measure().catch(() => null));
       if (!current()) return;
+      const mobile = platform.os === 'ios' || platform.os === 'android';
+      const focus = editorFocused && (!mobile || keyboardFrame().height > 0);
+      const keyboardHandoff = mobile && focus
+        ? await native<number | null>('navigation.keyboard-handoff', {}, { timeout: 250 }).catch(() => null) : null;
+      const cancelKeyboardHandoff = () => {
+        if (keyboardHandoff != null) void native('navigation.keyboard-handoff', { cancel: keyboardHandoff }).catch(() => {});
+      };
+      if (!current()) { cancelKeyboardHandoff(); return; }
       const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0,
-        viewport, focus: editorFocused };
+        viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined };
       panel.set(null); stopSpeech();
-      const handoff = ownership.transfer(receipt);
-      try { props.onOpenChat(receipt.target, handoff, presentation); }
-      catch (failure) { ownership.reclaim(handoff); throw failure; }
+      let handoff: NativeNewSessionPageHandoff | undefined;
+      try {
+        handoff = ownership.transfer(receipt);
+        props.onOpenChat(receipt.target, handoff, presentation);
+      } catch (failure) {
+        if (handoff) ownership.reclaim(handoff);
+        if (keyboardHandoff != null && current()) keyboard.focus();
+        cancelKeyboardHandoff();
+        throw failure;
+      }
     });
   }
   async function attach(kind: 'images' | 'files') {
@@ -222,8 +238,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       if (!current() || !captured.current() || operation !== speechOperation) return;
       const initial = owner.durable.draft(); speech = Speech.start({ interim: true }); recording.set(true);
       speech.on('result', result => { if (current() && captured.current() && operation === speechOperation) owner.setDraftText(initial + (initial ? '\n' : '') + result.text); });
-      speech.on('end', result => { if (operation === speechOperation) { speech = undefined; recording.set(false); if (result.error && current()) error.set(t('chat.dictation.failed')); } });
-    } catch { if (current() && operation === speechOperation) error.set(t('chat.dictation.failed')); }
+      speech.on('end', result => { if (operation === speechOperation) { speech = undefined; recording.set(false); if (result.error && current()) showError(t('chat.dictation.failed')); } });
+    } catch { if (current() && operation === speechOperation) showError(t('chat.dictation.failed')); }
   }
   async function loadCommands() {
     if (!current() || !owner.directory) return;
@@ -235,6 +251,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const welcomeTitle = () => owner.project.name ? t('chat.emptyState.draftTitleWithProject', { project: owner.project.name }) : t('chat.emptyState.draftTitle');
   const projectTitleIndex = () => owner.project.name ? welcomeTitle().indexOf(owner.project.name) : -1;
   return <View class="flex-1">
+    <NativeToast testID="new-session-action-notice" message={notice()} active={current()} />
     <If when={ownership.transferred()} else={<>
       <Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={nativeDensity().chat.welcome}>
         <View class="items-center">
@@ -252,7 +269,6 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
         <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
         <If when={owner.status() === 'loading' || owner.durable.status() === 'loading'}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If>
-        <If when={!storageFailed() && (owner.status() === 'error' || !!error())}><View testID="new-session-error" class="gap-2"><Text role="alert" class="text-sm text-destructive">{error() || (owner.creationUnknown() ? newSessionText('unknownTitle') : newSessionText('operationFailed'))}</Text><Button testID="new-session-storage-retry" class={action} disabled={!current() || pending() || owner.submitting()} onPress={() => { void perform(owner.retryStorage); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></View></If>
       </Scroll>
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
@@ -279,7 +295,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           voiceVisible recording={recording()} voiceDisabled={!current() || owner.submitting()} onDictation={() => { void dictate(); }}
           modeControl={<If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
           accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={owner.durable.attachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={{ kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory }} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
-          <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={value => { Keyboard.dismiss(); panel.set(value); }} onError={() => error.set(newSessionText('operationFailed'))} />
+           <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={value => { Keyboard.dismiss(); panel.set(value); }} onError={() => showError(newSessionText('operationFailed'))} />
           <NativeComposerSend filledWhenDisabled hasContent={hasContent()} inFlight={owner.submitting()} disabled={!current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || keyboard.composing() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown()} onPress={() => { void submit(); }} />
         </NativeSessionComposer>
         <If when={!!keyboard.commandTrigger() && !!anchor() && !panel()}><Overlay testID="new-session-command-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
@@ -353,8 +369,9 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
 function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: () => boolean; visible: () => boolean; onSubmit: (item: StarterItem, source?: ViewRef | null) => void; onGestureActiveChange?: (active: boolean) => void }) {
   const request = captureHostRequest();
   const global = signal<DraftStarterRef[]>([]), project = signal<DraftStarterRef[]>([]), commands = signal<Row[]>([]), skills = signal<Row[]>([]);
-  const globalReady = signal(false), projectReady = signal(false), loading = signal(false), catalogBusy = signal(false), saving = signal(false), error = signal('');
-  const open = signal(false), search = signal(''), expanded = signal(false), overflow = signal(false);
+  const globalReady = signal(false), projectReady = signal(false), loading = signal(false), catalogBusy = signal(false), saving = signal(false);
+  const notice = signal<ToastMessage | null>(null);
+  const expanded = signal(false), overflow = signal(false);
   const drag = signal<{ id: string; dx: number; dy: number; over: string | null; rects: StarterRect[]; hidden: Set<string>; shifts: Map<string, { x: number; y: number }> } | null>(null);
   const refs = new Map<string, ViewRef>();
   const chipRects = signal(new Map<string, StarterRect>());
@@ -362,11 +379,11 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
   let layout: { width: number; height: number } | undefined;
   let touchActive = false, pressedID: string | undefined, measuredItems: StarterItem[] | undefined;
   const current = () => alive && props.active() && props.owner.current();
-  const chipsActive = () => current() && props.visible() && !open();
+  const chipsActive = () => current() && props.visible();
   const chipVisible = (id: string) => { const rect = chipRects().get(id); return expanded() || !!rect && rect.y >= 0 && rect.y + rect.height <= 28; };
   const hasProject = !!props.owner.project.id && !!props.owner.project.path;
+  const canWrite = (group: StarterGroup) => group === 'global' ? globalReady() : projectReady();
   const items = computed(() => [...resolveStarters(global(), 'global', commands(), skills(), t), ...resolveStarters(project(), 'project', commands(), skills(), t)]);
-  const options = computed(() => starterOptions(global(), project(), commands(), skills(), t).filter(item => (item.group !== 'project' || hasProject) && `${item.label} ${item.ref.name}`.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase())));
   async function send(path: string, method?: string, body?: unknown) {
     if (!current()) throw new Error('new-session-stale-starters');
     const result = await request(path, method, body);
@@ -387,31 +404,27 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
     const directory = encodeURIComponent(props.owner.directory);
     const results = await Promise.allSettled([send(`/api/config/commands/metadata?directory=${directory}`, 'POST', { catalog: true }), send(`/api/config/skills?summary=true&directory=${directory}`)]);
     if (!current()) { if (alive) catalogBusy.set(false); return; }
-    for (let index = 0; index < results.length; index++) {
-      const result = results[index];
-      if (result.status === 'rejected') { error.set(t('common.unavailable')); continue; }
-      const rows = record(result.value)[index === 0 ? 'commands' : 'skills'];
-      if (!Array.isArray(rows)) { error.set(t('common.unavailable')); continue; }
-      (index === 0 ? commands : skills).set(rows.map(record));
-    }
+    const [commandResult, skillResult] = results;
+    const commandRows = commandResult.status === 'fulfilled' ? record(commandResult.value).commands : undefined;
+    const skillRows = skillResult.status === 'fulfilled' ? record(skillResult.value).skills : undefined;
+    if (Array.isArray(commandRows)) commands.set(commandRows.map(record));
+    if (Array.isArray(skillRows)) skills.set(skillRows.map(record));
     catalogBusy.set(false);
   }
   async function load() {
     if (!current() || loading()) return;
-    loading.set(true); error.set('');
-    const results = await Promise.allSettled([send('/api/config/settings'), hasProject ? projectConfig() : Promise.resolve(null)]);
+    loading.set(true);
+    const results = await Promise.allSettled([send('/api/config/settings'), hasProject ? projectConfig() : null]);
     if (!current()) { if (alive) loading.set(false); return; }
     const shared = results[0], scoped = results[1];
     if (shared.status === 'fulfilled' && pickerPreferences(shared.value)) { global.set(globalStarterRefs(record(shared.value))); globalReady.set(true); }
-    else error.set(t('common.unavailable'));
     if (scoped.status === 'fulfilled') { project.set(scoped.value ? sanitizeStarterRefs(scoped.value.config.draftStarters) : []); projectReady.set(true); }
-    else error.set(t('common.unavailable'));
     loading.set(false);
     if ([...global(), ...project()].some(ref => ref.type === 'skill' || !getBuiltInStarter(ref.name))) await loadCatalog();
   }
   async function persist(group: StarterGroup, update: (previous: DraftStarterRef[]) => DraftStarterRef[], active: () => boolean = current) {
-    if (!current() || !active() || saving() || !(group === 'global' ? globalReady() : projectReady())) return;
-    saving.set(true); error.set('');
+    if (!current() || !active() || saving() || !canWrite(group)) return;
+    saving.set(true); notice.set(null);
     try {
       if (group === 'global') {
         const settings = pickerPreferences(await send('/api/config/settings'));
@@ -432,8 +445,7 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
         if (result.success !== true) throw new Error('save-failed');
         project.set(next);
       }
-      if (current() && active()) open.set(false);
-    } catch { if (current() && active()) error.set(t('common.unavailable')); }
+    } catch { if (current() && active()) notice.set({ kind: 'error', title: newSessionText('operationFailed') }); }
     finally { if (alive) saving.set(false); }
   }
   function cancelDrag() { const held = !!origin; gesture++; if (timer) clearTimeout(timer); timer = undefined; origin = undefined; drag.set(null); if (held) props.onGestureActiveChange?.(false); }
@@ -503,7 +515,7 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
   });
   effect(() => {
     const active = props.active(), enabled = chipsActive();
-    untracked(() => { if (!active) { wasActive = false; open.set(false); } else if (!wasActive) { wasActive = true; void load(); } if (!enabled) { suppressed = true; cancelDrag(); } });
+    untracked(() => { if (!active) wasActive = false; else if (!wasActive) { wasActive = true; void load(); } if (!enabled) { suppressed = true; cancelDrag(); } });
   });
   cleanup(() => { alive = false; suppressed = true; cancelDrag(); refs.clear(); });
   return <>
@@ -513,15 +525,11 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
           <Button testID={`new-session-preset-${item().submitText.startsWith('/') ? item().submitText.slice(1) : `skill-${item().ref.name}`}`} class="h-7 px-2 flex-row items-center gap-1 rounded-md active:bg-accent disabled:opacity-40" disabled={!chipsActive() || !chipVisible(item().id) || saving()} onPressDown={() => { if (!touchActive && chipsActive() && chipVisible(item().id) && !saving()) { pressedID = item().id; suppressed = false; } }} onPress={() => pressStarter(item())}><View style={{ opacity: 0.6 }}><Icon name={item().icon} size={12} color={token('muted-foreground')} /></View><Text class="text-xs text-muted-foreground">{item().label}</Text></Button>
         </View>}</Each></View></View>
         <If when={overflow() || expanded()}><Button testID="new-session-presets-expand" class="size-6 rounded-md items-center justify-center active:bg-accent" hitSlop={6} accessibilityLabel={t(expanded() ? 'chat.draftStarters.collapse' : 'chat.draftStarters.expand')} onPress={() => { if (!chipsActive() || saving()) return; if (touchActive) suppressed = true; cancelDrag(); expanded.set(!expanded()); }}><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
-        <View ref={ref => refs.set(STARTER_TRASH, ref)}><If when={!!drag()} else={<Button testID="new-session-presets-add" class="size-6 rounded-md items-center justify-center active:bg-accent disabled:opacity-40" hitSlop={6} disabled={!props.active() || loading() || saving() || !globalReady() || !projectReady()} accessibilityLabel={t('chat.draftStarters.add')} onPress={() => { if (!chipsActive() || loading() || saving() || !globalReady() || !projectReady()) return; suppressed = true; cancelDrag(); Keyboard.dismiss(); search.set(''); open.set(true); error.set(''); void loadCatalog(); }}><Icon name="add" size={14} color={token('muted-foreground')} /></Button>}><View testID="new-session-presets-trash" accessibilityLabel={t('chat.draftStarters.remove')} class="size-6 items-center justify-center rounded-md"><Icon name="delete-bin" size={14} color={token(drag()?.over === STARTER_TRASH ? 'destructive' : 'muted-foreground')} /></View></If></View>
+        <View ref={ref => refs.set(STARTER_TRASH, ref)} class="absolute -top-8 right-0 h-8 w-9" style={{ pointerEvents: 'none' }}><If when={!!drag()}><View testID="new-session-presets-trash" accessibilityLabel={t('chat.draftStarters.remove')} class="flex-1 items-center justify-center rounded-md"><Icon name="delete-bin" size={14} color={token(drag()?.over === STARTER_TRASH ? 'destructive' : 'muted-foreground')} /></View></If></View>
       </View>
       <If when={loading()}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></If>
-      <If when={!!error() && !open()}><Text role="alert" class="text-xs text-destructive">{error()}</Text><Button testID="new-session-presets-retry" class={action} disabled={loading() || saving()} onPress={() => { void load(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
-    </View></If>
-    <NativeNewSessionModal value={open() ? 'presets' : null} active={current} onClose={() => open.set(false)} height={pickerSheetHeight(windowSize().height, safeArea())}>{(_value, active) => <View class="flex-1 px-4 pt-4 gap-2"><Text class="text-base text-foreground font-semibold">{t('chat.draftStarters.add')}</Text><Input testID="new-session-presets-search" class="min-h-9 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70" value={search()} readonly={!active()} onChange={event => { if (active()) search.set(event.value); }} placeholder={t('chat.draftStarters.searchPlaceholder')} accessibilityLabel={t('chat.draftStarters.searchPlaceholder')} /><NativeNewSessionInputAX field="presets" label={t('chat.draftStarters.searchPlaceholder')} />
-      <If when={catalogBusy()}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If><If when={!!error()}><Text role="alert" class="text-sm text-destructive">{error()}</Text><Button testID="new-session-presets-catalog-retry" class={action} disabled={!active() || catalogBusy() || saving()} onPress={() => { if (active()) { error.set(''); void loadCatalog(); } }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
-      <Scroll class="flex-1" contentClass="gap-2" contentStyle={{ paddingBottom: safeArea().bottom }}><Each of={['built-in', 'command', 'skill'] as const}>{section => <If when={options().some(item => item.section === section())}><View class="gap-1"><Text class="text-xs text-muted-foreground">{t(section() === 'built-in' ? 'chat.draftStarters.sectionBuiltIn' : section() === 'command' ? 'chat.draftStarters.sectionCommands' : 'chat.draftStarters.sectionSkills')}</Text><Each of={options().filter(item => item.section === section())}>{item => <Button testID={`new-session-pin-${item().ref.type}-${item().ref.name}`} class="min-h-11 px-2 rounded-lg active:bg-accent disabled:opacity-40" disabled={!active() || saving()} onPress={() => { const selected = item(); void persist(selected.group, refs => refs.some(ref => starterKey(ref) === starterKey(selected.ref)) ? refs : [...refs, selected.ref], active); }}><Text class="text-sm text-foreground">{item().label}</Text></Button>}</Each></View></If>}</Each><If when={!catalogBusy() && !error() && !options().length}><Text class="text-sm text-muted-foreground">{t('chat.draftStarters.empty')}</Text></If></Scroll>
-    </View>}</NativeNewSessionModal>
+     </View></If>
+     <NativeToast testID="new-session-presets-write-notice" message={notice()} active={props.active()} />
   </>;
 }
 

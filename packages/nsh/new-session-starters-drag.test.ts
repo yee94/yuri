@@ -48,8 +48,8 @@ async function fixture(options: { global?: helpers.DraftStarterRef[]; project?: 
     return ts.visitNode(syntax, visit) as ts.SourceFile;
   };
   const ports = { ...helpers, ...picker, ...model, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work),
-    captureHostRequest: () => request, t: (key: string) => key, token: (key: string) => key, h, Fragment: 'Fragment', If: 'If', Each: 'Each', View: 'View', Text: 'Text', Input: 'Input', Scroll: 'Scroll', Button: 'Button', Icon: 'Icon',
-    NativeNewSessionInputAX: 'InputAX', NativeNewSessionModal: 'ModalBoundary', Keyboard: { dismiss: vi.fn() }, windowSize: () => ({ width: 390, height: 844 }), safeArea: () => ({ top: 0, bottom: 0 }), action: '',
+    captureHostRequest: () => request, t: (key: string) => key, token: (key: string) => key, h, Fragment: 'Fragment', If: 'If', Each: 'Each', View: 'View', Text: 'Text', Button: 'Button', Icon: 'Icon',
+    NativeToast: 'Toast', newSessionText: (key: string) => key,
   };
   const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' }, transformers: { before: [observe] } }).outputText;
   const create = new Function(...Object.keys(ports), `${js}; return NativeNewSessionStarters;`)(...Object.values(ports));
@@ -79,7 +79,7 @@ async function fixture(options: { global?: helpers.DraftStarterRef[]; project?: 
     call(wrapper(name), 'onLayout', { bounds: { origin: { x: x - 20, y: y - 425 }, size: { width, height: 28 } } }); return measure;
   };
   for (const [name, x, y, width] of [['explore', 20, 425, 90], ['weigh', 120, 425, 130], ['review-accessibility-and-keyboard-navigation', 30, 475, 290]] as const) if (all().some(node => node.props.testID === `new-session-preset-${name}`)) geometry(name, x, y, width);
-  const trash = all().find(node => node.props.ref && !node.props.onTouchStartCapture && contains(node, 'new-session-presets-add'))!;
+  const trash = all().find(node => node.props.ref && !node.props.onTouchStartCapture)!;
   call(trash, 'ref', { measure: async () => ({ pagePosition: { x: 354, y: 382 }, bounds: { size: { width: 24, height: 28 } } }) });
   const layout = all().find(node => node.props.onLayout)!;
   call(layout, 'onLayout', { bounds: { size: { width: 350, height: 84 } } });
@@ -120,10 +120,10 @@ describe('homepage chips drag regression (actual production callbacks; synthetic
     expect(hidden.props.onMoveShouldSetResponderCapture()).toBe(true); call(hidden, 'onTouchCancel'); f.dispose();
   });
 
-  it('cancels a held gesture when the plus sheet opens, and rejects retained chip callbacks beneath it', async () => {
-    const f = await fixture(), source = f.wrapper('explore'), chip = f.chip('explore'), add = f.find('new-session-presets-add');
+  it('cancels a held gesture when the chips become hidden, and rejects retained chip callbacks', async () => {
+    const f = await fixture(), source = f.wrapper('explore'), chip = f.chip('explore');
     call(source, 'onTouchStartCapture', event(65, 439)); call(chip, 'onPressDown');
-    call(add, 'onPress'); f.effects(); await vi.advanceTimersByTimeAsync(250);
+    f.visible.set(false); f.effects(); await vi.advanceTimersByTimeAsync(250);
     expect(f.gesture.mock.calls.at(-1)).toEqual([false]);
     expect(f.all().some(node => node.props.testID === 'new-session-presets-trash')).toBe(false);
     call(source, 'onTouchEndCapture', event(65, 439, 0)); call(chip, 'onPress'); expect(f.submit).not.toHaveBeenCalled(); f.dispose();

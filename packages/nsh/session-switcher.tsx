@@ -142,7 +142,7 @@ function SessionSwitcherPresentation(props: Parameters<typeof NativeSessionSwitc
   const { sheet } = props;
   const controller = createProjectsController(sheet.open, true);
   effect(() => { if (controller.current()) untracked(() => { void controller.refresh(false); }); });
-  return <NativeSheet testID="session-switcher-sheet" open={sheet.open()} detents={[.72]} viewportDetents closeOnSwipe grabber
+  return <NativeSheet testID="session-switcher-sheet" open={sheet.open()} detents={[.72]} viewportDetents closeOnSwipe
     accessibilityLabel={t('mobile.sessions.sheet.title')} popupClass="bg-background rounded-t-3xl"
     onOpenChange={event => { if (!event.open) sheet.close(); }} onClose={sheet.closed}>
     <SessionSwitcherTasks {...props} controller={controller} active={sheet.open()} close={sheet.close} sheet />
