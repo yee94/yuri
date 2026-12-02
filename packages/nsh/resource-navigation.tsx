@@ -1,7 +1,9 @@
 import { cleanup, effect, Keyboard, safeArea, signal, untracked, View, Text, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
-import { ResourcePreview, ResourcesBrowser, type ResourcesBrowserProps } from './resources';
+import { LinkedMediaPreview, ResourcePreview, ResourcesBrowser, type ResourcesBrowserProps } from './resources';
+import type { NativeMediaSource } from './attachment-presentation';
+import type { RuntimeScope } from './runtime-scope';
 import { createResourceRouteExit, type ResourceRetirementOwner, type ResourceConnectionExit } from './resource-retirement';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
@@ -17,7 +19,11 @@ export function ResourcePreviewPage(props: ResourceRouteProps & { path: string; 
   return <ResourceRoutePage {...props}>{attach => <ResourcePreview {...props} retirementOwner={attach} onClose={undefined} />}</ResourceRoutePage>;
 }
 
-export function SessionResourceSheet(props: Omit<ResourceRouteProps, 'title'> & { targetLine?: number }) {
+type SessionResourceSheetProps = Omit<ResourceRouteProps, 'title'> & { targetLine?: number } & (
+  { media?: undefined } | { media: NativeMediaSource; expectedHost: RuntimeScope }
+);
+
+export function SessionResourceSheet(props: SessionResourceSheetProps) {
   const open = signal(true), retryOnly = signal(false), state = signal({ pending: false, error: '' });
   let dismissed = false, retired = false, finished = false;
   let nextPath: string | undefined;
@@ -47,7 +53,9 @@ export function SessionResourceSheet(props: Omit<ResourceRouteProps, 'title'> & 
   return <NativeSheet testID="session-resource-sheet" open={open()} detents={[.98]} viewportDetents closeOnSwipe
     popupClass="bg-background rounded-t-3xl" popupStyle={{ height: windowSize().height * .98, paddingLeft: safeArea().left, paddingRight: safeArea().right }} backdropClass="bg-background/50"
     onOpenChange={event => { if (!event.open) back(); }} onClose={() => { dismissed = true; open.set(false); back(); finish(); }}>
-    <If when={!retryOnly()}>{props.path
+    <If when={!retryOnly()}>{props.media
+      ? <LinkedMediaPreview media={props.media} expectedHost={props.expectedHost} active={props.active} sheetClose={back} retirementOwner={exit.attach} />
+      : props.path
       ? <ResourcePreview {...props} path={props.path} sheetClose={back} retirementOwner={exit.attach} onClose={undefined}
         onOpen={path => { if (!state().pending && path !== props.path) { nextPath = path; back(); } }} />
       : <ResourcesBrowser {...props} sheetClose={back} retirementOwner={exit.attach} onClose={undefined} onOpen={undefined} />}</If>

@@ -755,6 +755,30 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
 
         @Override public CompletableFuture<RawResponse> readMediaRange(String path, long start, long end) {
+            return readMediaRange(path, start, end, null, null);
+        }
+
+        @Override public RemoteMedia remoteMedia(Object input, String directory) throws Exception {
+            RemoteTarget target = new RemoteTarget(input);
+            HostAdmission admission = new HostAdmission(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
+            Request discovery = makeRequest("/api/hosts", connection, "GET", null, false);
+            JsonResponse catalog = executeScopedJSON(discovery, admission);
+            if (catalog.status != 200 || target.scopeGeneration == null) throw RuntimeHostScopeFailure.stale();
+            target.confirm(catalog.body);
+            String directoryQuery = "&directory=" + ResourceWebPreviewScope.percentEncode(directory);
+            return new RemoteMedia() {
+                @Override public RawResponse stat(String path) throws Exception {
+                    return readBlocking("/api/fs/stat?path=" + ResourceWebPreviewScope.percentEncode(path) + directoryQuery,
+                        64 * 1024, null, null, target);
+                }
+
+                @Override public CompletableFuture<RawResponse> range(String path, long start, long end) {
+                    return readMediaRange(path, start, end, target, directoryQuery);
+                }
+            };
+        }
+
+        private CompletableFuture<RawResponse> readMediaRange(String path, long start, long end, RemoteTarget target, String directoryQuery) {
             CompletableFuture<RawResponse> result = new CompletableFuture<>();
             if (start < 0 || end < start || end - start >= 1024 * 1024 || !path.startsWith("/")) {
                 result.completeExceptionally(RuntimeHostScopeFailure.stale());
@@ -763,11 +787,11 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             java.util.concurrent.atomic.AtomicReference<java.net.Socket> socket = new java.util.concurrent.atomic.AtomicReference<>();
             java.util.concurrent.Future<?> task = worker.submit(() -> {
                 try {
-                    String route = "/api/fs/raw?path=" + ResourceWebPreviewScope.percentEncode(path);
+                    String route = "/api/fs/raw?path=" + ResourceWebPreviewScope.percentEncode(path) + (directoryQuery == null ? "" : directoryQuery);
                     result.complete(readBlocking(route, (int) (end - start + 1), "bytes=" + start + "-" + end, opened -> {
                         socket.set(opened);
                         if (result.isCancelled()) closeMediaSocket(opened);
-                    }));
+                    }, target));
                 } catch (Exception failure) {
                     result.completeExceptionally(failure);
                 } finally {
@@ -785,6 +809,10 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
 
         private RawResponse readBlocking(String path, int limit, String range, java.util.function.Consumer<java.net.Socket> onSocket) throws Exception {
+            return readBlocking(path, limit, range, onSocket, null);
+        }
+
+        private RawResponse readBlocking(String path, int limit, String range, java.util.function.Consumer<java.net.Socket> onSocket, RemoteTarget target) throws Exception {
             if (!alive()) throw RuntimeHostScopeFailure.stale();
             if (limit <= 0 || limit > 25 * 1024 * 1024) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             RuntimeHostUri.Parts parts = RuntimeHostUri.parse(path);
@@ -801,7 +829,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 || range != null && "/api/fs/raw".equals(route)
                 || (parts.query == null && route.matches("/api/yuri/assistants/[^/]+/contact/attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,127}"));
             if (!allowed) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
-            Request request = makeRequest(path, connection, "GET", null, false);
+            Request request = target == null ? makeRequest(path, connection, "GET", null, false) : remoteWire(target, path, "GET", connection, null);
             request.headers.put("Accept", icon ? "image/*" : "*/*");
             if (range != null) request.headers.put("Range", range);
             request.timeoutMs = range == null ? 60000 : 30000;
@@ -811,6 +839,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 RelayTunnel.Response response = tunnelFor(connection.relay).stream(route(request), request.method,
                     request.headers, null, request.timeoutMs / 1000, (status, headers) -> {
                         if (range != null && status != 206) throw RuntimeHostScopeFailure.stale();
+                        if (target != null && !target.scopeGeneration.equals(header(headers, "x-yuri-target-scope-generation"))) throw RuntimeHostScopeFailure.stale();
                         String declared = header(headers, "content-length");
                         if (declared != null) {
                             try {
@@ -836,6 +865,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             RuntimeBridgeHttp.Response response = RuntimeBridgeHttp.read(request.url, request.method, request.headers,
                 null, limit, CONNECT_TIMEOUT, (int) request.timeoutMs, onSocket);
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
+            if (target != null && !target.scopeGeneration.equals(response.header("x-yuri-target-scope-generation"))) throw RuntimeHostScopeFailure.stale();
             String mime = response.header("content-type");
             return new RawResponse(response.status, mime == null ? "application/octet-stream" : mime, response.data,
                 normalizeHeaders(response.headers));

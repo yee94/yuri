@@ -1423,39 +1423,80 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         return transport
     }
-    func resourceMediaTransport(expectedHost: RuntimeHostScope) throws -> @MainActor (String, Int64, Int64) async throws
+    func resourceMediaTransport(expectedHost: RuntimeHostScope, remote input: [String: Any]? = nil, directory: String? = nil) throws -> @MainActor (String, Int64, Int64) async throws
         -> (status: Int, mime: String, range: String?, etag: String?, data: Data) {
         let admission = try admit(expectedHost, required: true)
         let connection = admission.connection
+        let target = try input.map(RemoteTarget.init)
         return { [weak self] path, start, end in
             guard let self, start >= 0, end >= start, end - start < 1024 * 1024 else { throw RuntimeHostScopeFailure.invalid }
             try self.checkHost(connection, generation: admission.generation, expected: admission.expectedHost)
             try Task.checkCancellation()
             var route = URLComponents()
             route.path = "/api/fs/raw"; route.queryItems = [URLQueryItem(name: "path", value: path)]
+            if let directory { route.queryItems?.append(URLQueryItem(name: "directory", value: directory)) }
             // Express decodes a literal plus in a query as space.
             route.percentEncodedQuery = route.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-            var request = try self.makeRequest(route.string!, connection: connection)
+            var request = try target.map { try self.remoteWire($0, path: route.string!, method: "GET", connection: connection) }
+                ?? self.makeRequest(route.string!, connection: connection)
             request.setValue("*/*", forHTTPHeaderField: "Accept")
             request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
-            let limit = Int(end - start + 1)
-            let result: (Int, String, String?, String?, Data)
-            if let relay = connection.relay {
-                let buffer = ResourceBytesBuffer(limit: limit)
-                let response = try await self.tunnel(for: relay).stream(path: self.route(request), headers: request.allHTTPHeaderFields ?? [:], timeout: 30,
-                    onResponse: { status, _ in guard status == 206 else { throw RuntimeHostScopeFailure.invalid } },
-                    onData: { data in try await buffer.receive(data) })
-                let headers = Dictionary(response.headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
-                result = (response.status, headers["content-type"] ?? "application/octet-stream", headers["content-range"], headers["etag"], await buffer.value())
-            } else {
-                let (response, data) = try await Self.boundedBytes(request, session: self.session, limit: limit)
-                result = (response.statusCode, response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream",
-                          response.value(forHTTPHeaderField: "Content-Range"), response.value(forHTTPHeaderField: "ETag"), data)
-            }
+            let (status, headers, data) = try await self.resourceMediaBytes(request, connection: connection, limit: Int(end - start + 1),
+                status: 206, scope: target?.scopeGeneration)
             try Task.checkCancellation()
             try self.checkHost(connection, generation: admission.generation, expected: admission.expectedHost)
-            return result
+            return (status, headers["content-type"] ?? "application/octet-stream", headers["content-range"], headers["etag"], data)
         }
+    }
+
+    private func resourceMediaBytes(_ wire: URLRequest, connection: SavedConnection, limit: Int, status expectedStatus: Int, scope: String?) async throws
+        -> (Int, [String: String], Data) {
+        var request = wire
+        request.timeoutInterval = 30
+        @Sendable func check(_ status: Int, _ headers: [String: String]) throws {
+            if let scope, headers["x-yuri-target-scope-generation"] != scope { throw RuntimeHostScopeFailure.stale }
+            guard status == expectedStatus else { throw RuntimeHostScopeFailure.invalid }
+        }
+        @Sendable func lowered(_ headers: [String: String]) -> [String: String] {
+            Dictionary(headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        }
+        if let relay = connection.relay {
+            let buffer = ResourceBytesBuffer(limit: limit)
+            let response = try await tunnel(for: relay).stream(path: route(request), headers: request.allHTTPHeaderFields ?? [:], timeout: 30,
+                onResponse: { status, headers in try check(status, lowered(headers)) },
+                onData: { try await buffer.receive($0) })
+            return (response.status, lowered(response.headers), await buffer.value())
+        }
+        let (response, data) = try await Self.boundedBytes(request, session: session, limit: limit)
+        let headers = lowered(response.allHeaderFields.reduce(into: [String: String]()) { result, field in
+            if let key = field.key as? String { result[key] = String(describing: field.value) }
+        })
+        try check(response.statusCode, headers)
+        return (response.statusCode, headers, data)
+    }
+
+    func remoteResourceMediaTransport(expectedHost: RuntimeHostScope, input: [String: Any], directory: String) async throws
+        -> (ResourceTransport, @MainActor (String, Int64, Int64) async throws -> (status: Int, mime: String, range: String?, etag: String?, data: Data)) {
+        let admission = try admit(expectedHost, required: true), connection = admission.connection
+        let target = try RemoteTarget(input)
+        let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
+            scope: admission.generation, expectedHost: expectedHost)
+        guard status == 200, let scope = target.scopeGeneration else { throw RuntimeHostScopeFailure.invalid }
+        try target.confirm(catalog)
+        let transport = ResourceTransport(read: { [weak self] path, limit in
+            guard let self, var stat = URLComponents(string: path), stat.path == "/api/fs/stat", limit == 64 * 1024 else { throw RuntimeHostScopeFailure.invalid }
+            let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+            stat.percentEncodedQuery = [stat.percentEncodedQuery ?? "", "directory=" + directory.addingPercentEncoding(withAllowedCharacters: allowed)!].joined(separator: "&")
+            let wire = try self.remoteWire(target, path: stat.string!, method: "GET", connection: connection)
+            try self.checkHost(connection, generation: admission.generation, expected: expectedHost)
+            let (status, headers, data) = try await self.resourceMediaBytes(wire, connection: connection, limit: limit, status: 200, scope: scope)
+            try self.checkHost(connection, generation: admission.generation, expected: expectedHost)
+            return (status, headers["content-type"] ?? "", data)
+        }, isCurrent: { [weak self] in
+            guard let self else { return false }
+            return (try? self.checkHost(connection, generation: admission.generation, expected: expectedHost)) != nil
+        })
+        return (transport, try resourceMediaTransport(expectedHost: expectedHost, remote: input, directory: directory))
     }
     nonisolated private static func resourceBytes(_ request: URLRequest, session: URLSession, limit: Int) async throws -> (status: Int, mime: String, data: Data) {
         let (response, data) = try await boundedBytes(request, session: session, limit: limit)

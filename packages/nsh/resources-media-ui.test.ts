@@ -88,6 +88,7 @@ test.skipIf(!enabled)('production media button requires native decoder capabilit
     'const videoLease = js().lease;',
     'await app.press("id:resource-media-preview");',
     'await app.waitUntil(() => js().previewCalls === 1);',
+    'expect(js().presentationTimeout).toBe(0);',
     'expect(js().lastPreviewLease).toBe(videoLease);',
     'await app.press("id:media-open-unsupported");',
     'await app.waitFor("id:resource-preview-unavailable");',

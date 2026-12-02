@@ -29,7 +29,7 @@ export function NativeAttachmentCard(props: AttachmentCardProps) {
 /** One mounted source owns its exact read and lease. No file bytes or credentials enter URLs. */
 function AttachmentCardOwner(props: AttachmentCardProps) {
   const scope = runtimeScopeFrom(app.runtimeScope());
-  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', props.target.remote ? undefined : app.connection()?.url, !!props.compact));
+  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', app.connection()?.url, !!props.compact));
   const sourceKey = () => {
     const input = source();
     if (input.kind === 'contact') return JSON.stringify([input.kind, input.file.attachmentID, input.file.sha256, input.file.generation]);
@@ -44,7 +44,10 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   let revision = 0, alive = true, requestID: string | undefined, held: string | undefined;
   const active = () => alive && props.current() && lifecycle() === 'active'
     && (!!props.target.remote || sameRuntimeScope(scope, app.runtimeScope()));
-  const canOpen = () => active() && !props.target.remote && source().kind !== 'local' && !!props.onOpen;
+  const canOpen = () => {
+    const kind = source().kind;
+    return active() && !!props.onOpen && (props.target.remote ? kind === 'remoteMedia' || kind === 'inlineMedia' : kind !== 'local');
+  };
   function release(lease: string) { void native('resources.close', { lease }).catch(() => {}).then(() => native('resources.release', { lease })).catch(() => {}); }
   function clear() {
     revision++;
@@ -58,6 +61,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
     const input = source();
     if (input.kind === 'direct') return;
     if (input.kind === 'unavailable') { error.set(true); return; }
+    if (input.kind === 'publicMedia' || input.kind === 'inlineMedia' || input.kind === 'remoteMedia') return;
     if (input.kind !== 'local' && props.target.remote) return;
     const ticket = ++revision, requestId = id();
     const current = () => active() && ticket === revision;

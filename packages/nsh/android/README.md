@@ -85,7 +85,7 @@ Host 换代仅停止失效的语音录音，退后台停止当前录音。语音
 与 `NotificationBridge`；`onNewIntent` 的通知回执转交 `NotificationBridge.receiveTap`。
 
 资源预览注册 `yuri.resource.html` / `yuri.resource.presentation` /
-`yuri.resource.svgImage`，并转发 `ResourceBridge.SaveRequest` 与
+`yuri.resource.svgImage`，并转发 `ResourceBridge.SaveRequest`、`ResourceBridge.ShareRequest` 与
 `GuiPluginDeviceBridge.DocumentTarget` 的活动结果。GUI 浏览器 bundle 由构建脚本
 staging 到 APK `assets/gui-plugin-preview`，首次使用复制到 `files/gui-plugin-preview`。
 `HostLease` 尚无 GUI read lane，因此 GUI capture 的 `readGui` 为 `null`，

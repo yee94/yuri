@@ -17,6 +17,7 @@ Vitest compiles the production `ios/RelayTunnel.swift` with `Runner.swift` in Sw
 - Eight simultaneous 300 KB requests share one channel, cross the 64 KiB frame
   budget, and receive interleaved byte-identical responses with distinct bodies.
 - SSE headers precede data; chunks split inside UTF-8 and retain exact bytes.
+- A 1 MiB media range retains its byte offsets, total size, ETag, and bytes through the native Swift and Android transports.
 - Cancelling a live SSE delivers `StreamAbort`; another request and the shared
   connection survive. Synchronization waits for actual data, not a startup sleep.
 - Replayed ciphertext and a corrupted GCM tag on a **fresh** counter both fail

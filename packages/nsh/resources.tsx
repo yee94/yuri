@@ -11,6 +11,7 @@ import { bindRequest, native } from './runtime';
 import { app, epoch } from './state';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { bindContactAttachmentRead, bindResourceRead, bindResourceStat } from './resources-request';
+import type { NativeMediaSource } from './attachment-presentation';
 import { createResourceWatcher } from './resources-watcher';
 import { ResourceSVGImage } from './resource-svg';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
@@ -269,8 +270,16 @@ export function ContactAttachmentPreview(props: ContactAttachmentPreviewProps) {
   return <ResourceScopeBoundary expectedHost={runtimeScopeFrom(props.expectedHost)} retirementOwner={props.retirementOwner} unavailable={() => <View class="flex-1 gap-3"><Text class="text-sm text-muted-foreground">{t('mobile.files.error.previewExpired')}</Text><If when={!!props.onClose}><Button class={browserIconAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onClose?.()}><Icon name="close" /></Button></If></View>}>{(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="contact" expectedHost={scope} />}</ResourceScopeBoundary>;
 }
 
+type LinkedMediaPreviewProps = { media: NativeMediaSource; expectedHost: RuntimeScope; active?: boolean; sheetClose: () => void; retirementOwner: (owner: ResourceRetirementOwner) => void; onClose?: never };
+
+export function LinkedMediaPreview(props: LinkedMediaPreviewProps) {
+  return <ResourceScopeBoundary {...props} unavailable={() => <UnavailableResourceSheet close={props.sheetClose} />}>
+    {(scope, attach) => <ResourcePreviewOwner {...props} retirementOwner={attach} kind="media" expectedHost={scope} />}
+  </ResourceScopeBoundary>;
+}
+
 type ResourcePreviewOwnerProps = (ResourcePreviewProps & { kind: 'file' })
-  | (ContactAttachmentPreviewProps & { kind: 'contact' });
+  | (ContactAttachmentPreviewProps & { kind: 'contact' }) | (LinkedMediaPreviewProps & { kind: 'media' });
 
 function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const expectedHost = runtimeScopeFrom(props.expectedHost === undefined ? app.runtimeScope() : props.expectedHost);
@@ -278,11 +287,12 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const readFile = bindResourceRead(expectedHost, native), readContact = bindContactAttachmentRead(expectedHost, native);
   const statFile = bindResourceStat(expectedHost, bindRequest(expectedHost));
   const webPreview = fs() ? bindResourceWebPreview(expectedHost, native, id) : undefined;
-  const name = () => props.kind === 'contact' ? props.file.name : resourceName(props.path);
-  const sheetClose = fs()?.sheetClose;
+  const name = () => props.kind === 'contact' ? props.file.name : props.kind === 'media' ? props.media.name : resourceName(props.path);
+  const sheetClose = props.kind === 'contact' ? undefined : props.sheetClose;
   const sheetPresenter = sheetClose && platform.os === 'ios' ? id() : undefined;
   const sheetPresenterReady = signal(false);
-  const sourceKey = () => props.kind === 'contact' ? JSON.stringify(['contact', props.file]) : JSON.stringify(['file', resourcePath(props.path), props.sessionId, props.targetLine, props.guiPreview]);
+  const sourceKey = () => props.kind === 'contact' ? JSON.stringify(['contact', props.file]) : props.kind === 'media' ? 'linked-media'
+    : JSON.stringify(['file', resourcePath(props.path), props.sessionId, props.targetLine, props.guiPreview]);
   const targetLine = () => fs()?.targetLine;
   const generation = epoch();
   const content = signal<ResourceContent | null>(null), busy = signal(false), error = signal(''), source = signal(false);
@@ -306,7 +316,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   let disposed = false, readAuthority = true, retirement: Promise<void> | undefined, retired = false;
   const mediaActive = signal(true);
   const active = () => !disposed && readAuthority && mediaActive() && generation === epoch() && sameRuntimeScope(expectedHost, app.runtimeScope()) && (props.kind === 'contact' ? props.active === true : props.active !== false) && lifecycle() === 'active';
-  const markdown = () => /\.(md|mdx|markdown)$/i.test(name()) || props.kind === 'contact' && props.file.mime.split(';')[0].trim().toLowerCase() === 'text/markdown';
+  const markdown = () => props.kind !== 'media' && (/\.(md|mdx|markdown)$/i.test(name()) || props.kind === 'contact' && props.file.mime.split(';')[0].trim().toLowerCase() === 'text/markdown');
   const rich = () => markdown() && !source() && targetLine() === undefined;
   const markdownBody = computed(() => markdown() && content()?.kind === 'text' ? stripLeadingFrontmatter(content()?.text ?? '') : '');
   const canReadAloud = () => active() && contentSource === sourceKey() && rich() && !!markdownBody().trim();
@@ -374,12 +384,17 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     const requestId = id(); readID = requestId;
     const valid = fence.begin(), readingSource = sourceKey(); busy.set(true); error.set('');
     try {
-      const next = await (props.kind === 'contact' ? readContact(props.file, requestId) : readFile(props.path, requestId)) as ResourceContent;
+      const next = await (props.kind === 'contact' ? readContact(props.file, requestId) : props.kind === 'media'
+        ? native<ResourceContent>('resources.read', { source: props.media, requestId, expectedHost }) : readFile(props.path, requestId)) as ResourceContent;
       if (!valid() || !active() || readingSource !== sourceKey()) { void native('resources.release', { lease: next.lease }).catch(() => {}); return; }
       const previous = content(); contentSource = readingSource; cleanupLease = next.lease; content.set(next);
       if (previous) closeLease(previous.lease, true);
       return next.stat;
-    } catch (cause) { if (valid() && active() && readingSource === sourceKey()) error.set(String(cause)); throw cause; }
+    } catch (cause) {
+      if (readID === requestId) cancelRead();
+      if (valid() && active() && readingSource === sourceKey()) error.set(String(cause));
+      throw cause;
+    }
     finally { if (readID === requestId) readID = undefined; if (valid()) busy.set(false); }
   }
   const load = () => watcher ? watcher.refresh() : readContent().catch(() => {});
@@ -425,7 +440,12 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (!owner && presenter && !sheetPresenterReady()) return;
     const valid = fence.begin(); busy.set(true); error.set('');
     void htmlController?.setPresentationPending(true);
-    try { await native('resources.present', { lease: content()?.lease, action, ...(presenter ? { presentationOwner: presenter } : {}) }); }
+    // Native completes when the player or system export window closes.
+    try {
+      const args = { lease: content()?.lease, action, ...(presenter ? { presentationOwner: presenter } : {}) };
+      if (playback()) await native('resources.present', args, { timeout: 0 });
+      else await native('resources.present', args);
+    }
     catch (cause) {
       if (valid() && active()) {
         if (playback()) speechNotice.set({ kind: 'error', title: t('mobile.files.error.readUnavailable') });
@@ -589,7 +609,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     {content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
     <If when={playback() && canSystemPreview()}><View class="flex-1 items-center justify-center">
       <Button testID="resource-media-preview" class="size-14 rounded-full items-center justify-center bg-secondary active:bg-accent disabled:opacity-40"
-        accessibilityLabel={t('mobile.files.html.viewPreviewAria')} disabled={mediaActionsDisabled()} onPress={() => void perform('preview')}><Icon name="play" size={26} /></Button>
+        accessibilityLabel={t('mobile.files.media.playAria')} disabled={mediaActionsDisabled()} onPress={() => void perform('preview')}><Icon name="play" size={26} /></Button>
     </View></If>
     <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error"
       message={sheetClose ? t('mobile.files.error.readUnavailable') : error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>

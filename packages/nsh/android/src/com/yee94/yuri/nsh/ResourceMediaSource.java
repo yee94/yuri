@@ -8,18 +8,21 @@ import java.util.concurrent.ExecutionException;
 
 /** The player sees only bounded bytes from the captured Host lease. */
 final class ResourceMediaSource {
+    interface Read { CompletableFuture<HostLease.RawResponse> range(String path, long start, long end); }
     static final int CHUNK_SIZE = 1024 * 1024;
     final HostLease transport;
     final String path;
     final long size;
     final String mime;
+    private final Read read;
     private final String etag;
 
-    private ResourceMediaSource(HostLease transport, String path, long size, HostLease.RawResponse head) throws IOException {
+    private ResourceMediaSource(HostLease transport, String path, long size, HostLease.RawResponse head, Read read) throws IOException {
         this.transport = transport;
         this.path = path;
         this.size = size;
         this.mime = head.mime;
+        this.read = read;
         this.etag = head.header("etag");
         validate(head, 0, 0);
         String kind = ResourceMediaPolicy.kind(path, mime, false, false);
@@ -29,8 +32,12 @@ final class ResourceMediaSource {
     }
 
     static ResourceMediaSource open(HostLease transport, String path, long size) throws IOException {
+        return open(transport, path, size, transport::readMediaRange);
+    }
+
+    static ResourceMediaSource open(HostLease transport, String path, long size, Read read) throws IOException {
         if (size <= 0 || !transport.isCurrent()) throw new IOException("Invalid media source");
-        return new ResourceMediaSource(transport, path, size, await(transport.readMediaRange(path, 0, 0)));
+        return new ResourceMediaSource(transport, path, size, await(read.range(path, 0, 0)), read);
     }
 
     private byte[] validate(HostLease.RawResponse response, long start, long end) throws IOException {
@@ -65,6 +72,8 @@ final class ResourceMediaSource {
 
         @Override public long getSize() { return size; }
 
+        void revalidate() throws IOException { bytes(0, 0); }
+
         @Override public synchronized int readAt(long position, byte[] buffer, int offset, int count) throws IOException {
             if (closed || !transport.isCurrent() || position < 0) throw new IOException("Media source closed");
             if (count == 0) return 0;
@@ -72,17 +81,12 @@ final class ResourceMediaSource {
             long start = position - position % CHUNK_SIZE;
             if (start != chunkStart) {
                 long end = start + Math.min(CHUNK_SIZE, size - start) - 1;
-                CompletableFuture<HostLease.RawResponse> request = transport.readMediaRange(path, start, end);
-                pending = request;
                 try {
-                    if (closed) request.cancel(true);
-                    chunk = validate(await(request), start, end);
+                    chunk = bytes(start, end);
                     chunkStart = start;
                 } catch (IOException error) {
                     failure = error;
                     throw error;
-                } finally {
-                    pending = null;
                 }
             }
             if (closed || !transport.isCurrent()) throw new IOException("Media source closed");
@@ -90,6 +94,18 @@ final class ResourceMediaSource {
             int length = Math.min(count, chunk.length - within);
             System.arraycopy(chunk, within, buffer, offset, length);
             return length;
+        }
+
+        private byte[] bytes(long start, long end) throws IOException {
+            if (closed || !transport.isCurrent()) throw new IOException("Media source closed");
+            CompletableFuture<HostLease.RawResponse> request = read.range(path, start, end);
+            pending = request;
+            try {
+                if (closed) request.cancel(true);
+                return validate(await(request), start, end);
+            } finally {
+                pending = null;
+            }
         }
 
         @Override public void close() {

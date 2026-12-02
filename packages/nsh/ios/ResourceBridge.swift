@@ -110,14 +110,16 @@ struct ResourceReadRequest {
     let expectedHost: RuntimeHostScope
     let contact: ContactAttachmentResource?
     let projectIcon: ProjectIconResource?
+    let linkedMedia: LinkedMedia?
     init(_ input: Any?) throws {
         guard let value = input as? [String: Any], Set(value.keys).isSubset(of: ["path", "source", "requestId", "expectedHost"]),
               value["source"] == nil || value["path"] == nil else { throw RuntimeHostScopeFailure.invalid }
         let source = value["source"] as? [String: Any]
         projectIcon = try source.flatMap { $0["kind"] as? String == "projectIcon" ? try ProjectIconResource($0) : nil }
-        contact = projectIcon == nil ? try value["source"].map { try ContactAttachmentResource($0) } : nil
+        linkedMedia = try source.flatMap { try LinkedMedia($0) }
+        contact = projectIcon == nil && linkedMedia == nil ? try value["source"].map { try ContactAttachmentResource($0) } : nil
         if projectIcon == nil {
-            guard let filePath = contact.map({ "/" + $0.name }) ?? value["path"] as? String, filePath.hasPrefix("/"), !filePath.contains("\\"),
+            guard let filePath = linkedMedia?.path ?? contact.map({ "/" + $0.name }) ?? value["path"] as? String, filePath.hasPrefix("/"), !filePath.contains("\\"),
                   !filePath.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
                   !filePath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw RuntimeHostScopeFailure.invalid }
             path = filePath
@@ -131,6 +133,46 @@ struct ResourceReadRequest {
     @MainActor static func admit<Transport>(_ input: Any?, capture: (RuntimeHostScope) throws -> Transport) throws -> (request: Self, transport: Transport) {
         let request = try Self(input)
         return (request, try capture(request.expectedHost))
+    }
+}
+
+struct LinkedMedia {
+    let path: String
+    let mime: String
+    let data: String?
+    let url: URL?
+    let remote: (directory: String, target: [String: Any])?
+
+    init?(_ source: [String: Any]) throws {
+        guard let kind = source["kind"] as? String, ["remoteMedia", "inlineMedia", "publicMedia"].contains(kind) else { return nil }
+        guard let name = source["name"] as? String, !name.isEmpty, name.utf8.count <= 480, !name.contains("/"), !name.contains("\\"),
+              name != ".", name != "..", !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw RuntimeHostScopeFailure.invalid }
+        if kind == "remoteMedia" {
+            guard Set(source.keys) == ["kind", "name", "path", "directory", "target"],
+                  let path = source["path"] as? String, let directory = source["directory"] as? String,
+                  directory.hasPrefix("/"), !directory.contains("\\"), !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  !directory.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+                  path.hasPrefix(directory == "/" ? "/" : directory + "/"), let target = source["target"] as? [String: Any] else { throw RuntimeHostScopeFailure.invalid }
+            self.path = path; remote = (directory, target); mime = ""; data = nil; url = nil
+            return
+        }
+        guard let mime = source["mime"] as? String, mime.utf8.count <= 128,
+              mime.isEmpty || mime.range(of: #"\A(?:audio|video)/[a-z0-9][a-z0-9.+-]*\z"#, options: .regularExpression) != nil else { throw RuntimeHostScopeFailure.invalid }
+        self.mime = mime; remote = nil
+        if kind == "inlineMedia" {
+            guard Set(source.keys) == ["kind", "name", "mime", "data"], !mime.isEmpty,
+                  let encoded = source["data"] as? String, !encoded.isEmpty, encoded.utf8.count <= 5_592_408,
+                  ["audio", "video"].contains(ResourceMediaPolicy.kind(path: name, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
+            data = encoded; url = nil; path = "/" + name
+        } else {
+            guard Set(source.keys) == ["kind", "name", "mime", "url"], let value = source["url"] as? String, value.utf8.count <= 8192,
+                  let parts = URLComponents(string: value), let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
+                  !(parts.queryItems ?? []).contains(where: { ["token", "oc_client_token", "yuri_url_token"].contains($0.name.lowercased()) }),
+                  let url = parts.url,
+                  ["audio", "video"].contains(ResourceMediaPolicy.kind(path: url.path, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
+            self.url = url; data = nil; path = "/" + name
+        }
     }
 }
 
@@ -182,6 +224,10 @@ enum ResourceMediaPolicy {
         return try validate(response, start: start, end: end)
     }
 
+    func revalidate() async throws {
+        _ = try await validate(read(path, 0, 0), start: 0, end: 0)
+    }
+
     private func validate(_ response: Response, start: Int64, end: Int64) throws -> Data {
         guard response.status == 206, response.range == "bytes \(start)-\(end)/\(size)",
               response.data.count == end - start + 1, response.mime == mime, response.etag == etag else {
@@ -204,7 +250,7 @@ import NativeShell
 /// inject Authorization itself, use its existing direct/Relay owner, and enforce limit while
 /// receiving (including unknown Content-Length). Never return a fully buffered unbounded body.
 @MainActor final class ResourceBridge: NSObject, QLPreviewControllerDataSource, @preconcurrency QLPreviewControllerDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-    private struct Lease { let url: URL; let current: () -> Bool; let expectedHost: RuntimeHostScope; let kind: String; let preview: String; let asset: AVURLAsset?; let sourcePath: String?; let mime: String; let contact: ContactAttachmentResource?; let transport: ResourceTransport?; var media: ResourceMediaSource? = nil; var presentationRevision = 0 }
+    private struct Lease { let url: URL; let current: () -> Bool; let expectedHost: RuntimeHostScope; let kind: String; let preview: String; let asset: AVURLAsset?; let sourcePath: String?; let mime: String; let contact: ContactAttachmentResource?; let transport: ResourceTransport?; var media: ResourceMediaSource? = nil; var publicURL: URL? = nil; var remoteMedia = false; var presentationRevision = 0 }
     private final class Presenter {
         weak var controller: UIViewController?
         let registration: UUID, expectedHost: RuntimeHostScope
@@ -219,6 +265,7 @@ import NativeShell
     private weak var controller: UIViewController?
     private let capture: (RuntimeHostScope) throws -> ResourceTransport
     private let captureMedia: ((RuntimeHostScope) throws -> ResourceMediaSource.Read)?
+    private let captureRemoteMedia: ((RuntimeHostScope, [String: Any], String) async throws -> (ResourceTransport, ResourceMediaSource.Read))?
     private var leases: [String: Lease] = [:]
     private var presented: String?
     private var completion: CheckedContinuation<Any?, Error>?
@@ -237,8 +284,10 @@ import NativeShell
     var makeSVGPreview: ((String, RuntimeHostScope) throws -> UIViewController)?
     private let folder: URL
     init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> ResourceTransport,
-         captureMedia: ((RuntimeHostScope) throws -> ResourceMediaSource.Read)? = nil) throws {
+         captureMedia: ((RuntimeHostScope) throws -> ResourceMediaSource.Read)? = nil,
+         captureRemoteMedia: ((RuntimeHostScope, [String: Any], String) async throws -> (ResourceTransport, ResourceMediaSource.Read))? = nil) throws {
         self.controller = controller; self.capture = capture; self.captureMedia = captureMedia
+        self.captureRemoteMedia = captureRemoteMedia
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("resources-" + UUID().uuidString, isDirectory: true)
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)
@@ -362,9 +411,16 @@ import NativeShell
         lease.asset?.cancelLoading()
         try? FileManager.default.removeItem(at: lease.url.deletingLastPathComponent())
     }
-    private func read(_ request: ResourceReadRequest, generation scope: Int, transport: ResourceTransport) async throws -> Any {
+    private func read(_ request: ResourceReadRequest, generation scope: Int, transport local: ResourceTransport) async throws -> Any {
         try Task.checkCancellation()
-        guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+        guard scope == generation, local.isCurrent() else { throw CancellationError() }
+        var transport = local
+        var remoteRead: ResourceMediaSource.Read?
+        if let remote = request.linkedMedia?.remote {
+            guard let captureRemoteMedia else { throw RuntimeHostScopeFailure.invalid }
+            (transport, remoteRead) = try await captureRemoteMedia(request.expectedHost, remote.target, remote.directory)
+            try Task.checkCancellation()
+        }
         if let icon = request.projectIcon {
             let reply = try await transport.read(icon.route, ProjectIconResource.limit)
             try Task.checkCancellation()
@@ -375,9 +431,18 @@ import NativeShell
         guard leases.count < 32 else { throw failure("打开文件过多，请关闭部分预览后重试") }
         let ext = (path as NSString).pathExtension.lowercased()
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+        if let media = request.linkedMedia, let publicURL = media.url {
+            let key = UUID().uuidString, kind = ResourceMediaPolicy.kind(path: publicURL.path, mime: media.mime)
+            let url = folder.appendingPathComponent(key, isDirectory: true).appendingPathComponent((path as NSString).lastPathComponent)
+            leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: "avkit",
+                asset: nil, sourcePath: nil, mime: media.mime, contact: nil, transport: nil, publicURL: publicURL)
+            return ["kind": kind, "lease": key, "preview": "avkit", "size": 0]
+        }
         let metadata: [String: Any]
         if let contact = request.contact {
             metadata = ["isFile": true, "size": contact.size, "isBinary": !contact.mime.hasPrefix("text/") && contact.mime != "application/json"]
+        } else if let linked = request.linkedMedia, linked.data != nil {
+            metadata = ["isFile": true, "isBinary": true, "mimeType": linked.mime]
         } else {
             let stat = try await transport.read("/api/fs/stat?path=" + path.addingPercentEncoding(withAllowedCharacters: allowed)!, 64 * 1024)
             try Task.checkCancellation()
@@ -387,9 +452,9 @@ import NativeShell
             metadata = fields
         }
         let initialKind = ResourceMediaPolicy.kind(path: path, mime: request.contact?.mime ?? metadata["mimeType"] as? String ?? "", binary: metadata["isBinary"] as? Bool == true)
-        if request.contact == nil, ["video", "audio"].contains(initialKind),
-           let size = metadata["size"] as? Int64, size > ResourceMediaPolicy.binaryLimit, let captureMedia {
-            let source = try await ResourceMediaSource.open(path: path, size: size, read: captureMedia(request.expectedHost))
+        if request.contact == nil, remoteRead != nil || ["video", "audio"].contains(initialKind) && (metadata["size"] as? Int64 ?? 0) > ResourceMediaPolicy.binaryLimit {
+            guard let size = metadata["size"] as? Int64, let rangeRead = try remoteRead ?? captureMedia?(request.expectedHost) else { throw RuntimeHostScopeFailure.invalid }
+            let source = try await ResourceMediaSource.open(path: path, size: size, read: rangeRead)
             let loader = ResourceMediaLoader(source)
             let asset = loader.asset()
             defer { loader.cancel(); asset.cancelLoading() }
@@ -403,7 +468,7 @@ import NativeShell
             let kind = ResourceMediaPolicy.kind(path: path, mime: source.mime)
             let preview = playable ? "avkit" : "unsupported"
             leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: preview,
-                                asset: nil, sourcePath: path, mime: source.mime, contact: nil, transport: nil, media: source)
+                                asset: nil, sourcePath: path, mime: source.mime, contact: nil, transport: nil, media: source, remoteMedia: remoteRead != nil)
             var result: [String: Any] = ["kind": kind, "lease": key, "size": size, "preview": preview]
             if let mtime = metadata["mtimeMs"] as? NSNumber, let binary = metadata["isBinary"] as? Bool {
                 result["stat"] = ["size": size, "mtimeMs": mtime, "isBinary": binary]
@@ -415,6 +480,10 @@ import NativeShell
         let route = request.contact?.route ?? "/api/fs/serve" + path.split(separator: "/", omittingEmptySubsequences: false).map { String($0).addingPercentEncoding(withAllowedCharacters: allowed)! }.joined(separator: "/")
         let response: (status: Int, mime: String, data: Data)
         if let contact = request.contact { response = try await contact.readVerified(limit: limit, current: transport.isCurrent, read: transport.read) }
+        else if let media = request.linkedMedia, let encoded = media.data {
+            guard let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= 4 * 1024 * 1024 else { throw RuntimeHostScopeFailure.invalid }
+            response = (200, media.mime, data)
+        }
         else { response = try await transport.read(route, limit) }
         try Task.checkCancellation()
         guard scope == generation, transport.isCurrent() else { throw CancellationError() }
@@ -489,8 +558,8 @@ import NativeShell
         guard let key = args["lease"] as? String, let lease = leases[key], lease.current() else { throw failure("Host 已切换或文件已关闭，请重新加载") }
         guard let action = args["action"] as? String, ["preview", "save", "share"].contains(action) else { throw failure("无效的文件操作") }
         let scope = generation
-        if action != "preview", let source = lease.media {
-            try await materialize(source, key: key, lease: lease)
+        if action != "preview", lease.media != nil || lease.publicURL != nil {
+            try await materialize(key: key, lease: lease)
         }
         if let contact = lease.contact {
             guard let transport = lease.transport else { throw RuntimeHostScopeFailure.invalid }
@@ -545,7 +614,10 @@ import NativeShell
                 } catch { self.finish(.failure(error)); return }
             } else if lease.preview == "avkit" {
                 let loader = lease.media.map(ResourceMediaLoader.init)
-                guard let asset = loader?.asset() ?? lease.asset else { self.finish(.failure(RuntimeHostScopeFailure.invalid)); return }
+                let publicAsset = lease.publicURL.map { AVURLAsset(url: $0, options: [
+                    AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue), AVURLAssetHTTPCookiesKey: [HTTPCookie]()
+                ]) }
+                guard let asset = loader?.asset() ?? lease.asset ?? publicAsset else { self.finish(.failure(RuntimeHostScopeFailure.invalid)); return }
                 self.mediaLoader = loader
                 let item = AVPlayerItem(asset: asset), player = AVPlayer()
                 player.allowsExternalPlayback = false
@@ -615,14 +687,33 @@ import NativeShell
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "Yuri.Resources", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
 
-    private func materialize(_ source: ResourceMediaSource, key: String, lease: Lease) async throws {
+    private func materialize(key: String, lease: Lease) async throws {
         guard exports[key] == nil else { throw RuntimeHostScopeFailure.invalid }
-        if FileManager.default.fileExists(atPath: lease.url.path) { return }
         let task = Task {
+            if FileManager.default.fileExists(atPath: lease.url.path) {
+                if lease.remoteMedia { try await lease.media?.revalidate() }
+                return
+            }
             let directory = lease.url.deletingLastPathComponent()
             let partial = directory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: partial) }
+            if let url = lease.publicURL {
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpCookieStorage = nil
+                configuration.urlCredentialStorage = nil
+                let session = URLSession(configuration: configuration)
+                defer { session.invalidateAndCancel() }
+                let (download, response) = try await session.download(for: URLRequest(url: url))
+                defer { try? FileManager.default.removeItem(at: download) }
+                try Task.checkCancellation()
+                guard lease.current(), let response = response as? HTTPURLResponse, response.statusCode == 200,
+                      !(response.mimeType ?? "").hasPrefix("text/html") else { throw RuntimeHostScopeFailure.invalid }
+                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: download.path)
+                try FileManager.default.moveItem(at: download, to: lease.url)
+                return
+            }
+            guard let source = lease.media else { throw RuntimeHostScopeFailure.invalid }
             try Data().write(to: partial, options: .completeFileProtection)
             let file = try FileHandle(forWritingTo: partial)
             defer { try? file.close() }
@@ -671,12 +762,18 @@ import NativeShell
                 if let info = request.contentInformationRequest {
                     info.contentLength = source.size; info.isByteRangeAccessSupported = true
                     let ext = (source.path as NSString).pathExtension
-                    info.contentType = (UTType(mimeType: source.mime) ?? UTType(filenameExtension: ext))?.identifier
+                    let mime = source.mime.split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
+                    let type = (mime == "application/octet-stream" ? nil : UTType(mimeType: mime)) ?? UTType(filenameExtension: ext)
+                    info.contentType = type?.identifier
+                    if let allowed = info.allowedContentTypes, !allowed.isEmpty, !allowed.contains(info.contentType ?? "") {
+                        throw RuntimeHostScopeFailure.invalid
+                    }
                 }
                 if let data = request.dataRequest {
                     var position = max(data.currentOffset, data.requestedOffset)
                     guard data.requestedOffset >= 0, position >= 0, position <= source.size else { throw RuntimeHostScopeFailure.invalid }
-                    let end = data.requestedOffset + min(Int64(data.requestedLength), source.size - data.requestedOffset)
+                    let end = data.requestsAllDataToEndOfResource ? source.size
+                        : data.requestedOffset + min(Int64(data.requestedLength), source.size - data.requestedOffset)
                     while position < end {
                         let start = position - position % Int64(ResourceMediaSource.chunkSize)
                         if chunk?.offset != start {

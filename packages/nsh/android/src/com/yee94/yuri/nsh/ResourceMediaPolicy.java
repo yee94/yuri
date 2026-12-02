@@ -7,7 +7,7 @@ import java.util.Set;
 
 /**
  * Port of iOS `ResourceMediaPolicy`. Format admission only; native playback is
- * still probed on the protected local file.
+ * probed by the system against the protected local file or Host-backed source.
  */
 final class ResourceMediaPolicy {
     static final int BINARY_LIMIT = 25 * 1024 * 1024;

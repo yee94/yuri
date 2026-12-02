@@ -59,6 +59,21 @@ it('admits only embedded raster media for remote attachments and Markdown images
   expect(nativeAttachmentSource({ source: { uri: pixel } }, remote, 'host')).toEqual({ kind: 'direct', src: pixel });
   expect(nativeAttachmentSource({ mime: 'image/png', data: 'aW1hZ2U=', url: 'file:///work/photo.png' }, remote, 'host')).toEqual({ kind: 'direct', src: pixel });
 });
+it('opens public and embedded audio/video and keeps remote paths attached to their project Host', () => {
+  const resolve = (href: string, target = session as typeof session | typeof remote) => nativeMarkdownLink(href, target, 'host', 'https://host.example');
+  expect(resolve('https://cdn.example/clip%20one.mp4?version=2')).toEqual({ kind: 'publicMedia', name: 'clip one.mp4', mime: '', url: 'https://cdn.example/clip%20one.mp4?version=2' });
+  expect(resolve('https://cdn.example/clip.mp4?YURI_URL_TOKEN=expired')).toBeNull();
+  expect(resolve('data:audio/mpeg;base64,YQ==')).toEqual({ kind: 'inlineMedia', name: 'media.mp3', mime: 'audio/mpeg', data: 'YQ==' });
+  expect(resolve('data:video/mp4;base64,invalid!')).toBeNull();
+  expect(resolve('data:audio/x-mpegurl;base64,YQ==')).toBeNull();
+  const song = { kind: 'remoteMedia', name: 'song.mp3', path: '/work/song.mp3', directory: '/work', target: remote.remote };
+  expect(resolve('song.mp3', remote)).toEqual(song);
+  expect(resolve('/api/hosts/remote/api/fs/raw?path=%2Fwork%2Fsong.mp3', remote)).toEqual(song);
+  expect(resolve('/api/hosts/other/api/fs/raw?path=%2Fwork%2Fsong.mp3', remote)).toBeNull();
+  expect(resolve('file:///work/../other/song.mp3', remote)).toBeNull();
+  expect(resolve('https://cdn.example/clip.mp4', remote)).toBeNull();
+  expect(resolve('/work/README.md', remote)).toBeNull();
+});
 it('bounds native reads and drops a retired queued source before dispatch', async () => {
   let finish!: () => void, current = true;
   const first = scheduleResourceRead(() => true, () => new Promise<void>(resolve => { finish = resolve; }));

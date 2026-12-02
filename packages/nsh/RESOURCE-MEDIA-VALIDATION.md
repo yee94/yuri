@@ -1,5 +1,7 @@
 # R05/R10：原生资源媒体预览
 
+2026-12-02 更新：iOS 和 Android 模拟器使用原生播放器验证了超过 25 MiB 的 MP4、MP3 和跳转进度。iOS 的 MP3 播放超过 30 秒后正常关闭，模拟 Host 切换时释放播放器。两端通过系统保存窗口导出的 MP3 与原文件 SHA-256 一致，系统分享窗口可打开。真机生产 Relay 播放仍待验证。当前契约见 [音视频资源](./DOCUMENTATION.md#音视频资源)。以下为 2026-11-07 的阶段记录。
+
 日期：2026-11-07。本分工只修改 `ios/ResourceBridge.swift`、`resources-model.ts` 及纯测试，新增本记录。**媒体 bridge 已实现，生产媒体 UI 接线仍归 main；未运行 NSH engine、设备、真实 Host 或网络 fixture。大文件流式媒体仍是完整交付缺口，不是删除验收项。**
 
 ## 当前 Web 源码与 Apple API

@@ -1,9 +1,9 @@
 import { host } from 'nsh';
 import { record, type Connection } from './model';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-export async function native<T>(name: string, body: Record<string, unknown> = {}): Promise<T> {
+export async function native<T>(name: string, body: Record<string, unknown> = {}, options?: { timeout: number }): Promise<T> {
   if (!host.available()) throw new Error('This build requires the Yuri native host');
-  return await host.call(name, body) as T;
+  return await (options ? host.call(name, body, options) : host.call(name, body)) as T;
 }
 /**
  * SDK gap: NSH cannot bundle the OpenCode SDK. This narrow native boundary keeps

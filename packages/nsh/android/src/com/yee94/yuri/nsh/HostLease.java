@@ -89,6 +89,15 @@ public interface HostLease {
         return result;
     }
 
+    interface RemoteMedia {
+        RawResponse stat(String path) throws Exception;
+        CompletableFuture<RawResponse> range(String path, long start, long end);
+    }
+
+    default RemoteMedia remoteMedia(Object target, String directory) throws Exception {
+        throw new UnsupportedOperationException();
+    }
+
     /** Authenticated WebSocket to an exact Host path, Relay-multiplexed when paired over Relay. */
     CompletableFuture<Socket> openWebSocket(String path, SocketListener listener);
 }

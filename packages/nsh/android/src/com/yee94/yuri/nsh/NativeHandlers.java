@@ -271,6 +271,7 @@ public final class NativeHandlers {
     public boolean onActivityResult(int requestCode, int resultCode, Intent data) {
         android.net.Uri uri = data == null ? null : data.getData();
         if (ResourceBridge.SaveRequest.deliver(requestCode, uri)) return true;
+        if (ResourceBridge.ShareRequest.deliver(requestCode, resultCode)) return true;
         if (GuiPluginDeviceBridge.DocumentTarget.deliver(requestCode, uri)) return true;
         for (ActivityResultSink sink : sinks) {
             try {

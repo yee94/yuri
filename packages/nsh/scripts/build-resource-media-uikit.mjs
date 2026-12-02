@@ -33,7 +33,7 @@ async function executable(value) {
   throw new Error('Cannot find NSH compiler; set NSH_BIN');
 }
 const nsh = await executable(process.env.NSH_BIN || 'nsh');
-const capabilities = ['resources.read', 'resources.present', 'resources.cancel', 'resources.close', 'resources.release', 'fixture.media.control'];
+const capabilities = ['resources.read', 'resources.present', 'resources.cancel', 'resources.close', 'resources.release', 'runtime.request', 'fixture.media.control'];
 await writeFile(path.join(project, 'nsh.json'), JSON.stringify({
   name, id: bundleID, version: '0.1.0', build: 1, appearance: 'system',
   theme: path.relative(project, path.join(root, 'theme.json')), capabilities: { clipboard: true, host: capabilities },
@@ -53,6 +53,7 @@ if (Number(run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version'], true
 const staging = path.join(output, `${name}.staging.app`), app = path.join(output, `${name}.app`);
 await mkdir(staging); await cp(bundle, path.join(staging, 'nsh'), { recursive: true });
 const media = path.join(staging, 'media'); await mkdir(media);
+if (process.env.NSH_MEDIA_FIXTURE_MP3) await cp(path.resolve(process.env.NSH_MEDIA_FIXTURE_MP3), path.join(media, 'recording.mp3'));
 // Eight seconds of actual PCM16 silence. No microphone, service, user audio or dependency.
 const samples = 16_000 * 8, wav = Buffer.alloc(44 + samples * 2);
 wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
@@ -113,9 +114,9 @@ const generatorBinary = path.join(output, 'generate-media');
 run('xcrun', ['--sdk', 'macosx', 'swiftc', '-swift-version', '5', '-parse-as-library', generator, '-o', generatorBinary]);
 run(generatorBinary, [path.join(media, 'neutral.mp4')]);
 const assets = {};
-for (const file of ['silent.wav', 'neutral.mp4']) {
+for (const file of ['silent.wav', 'neutral.mp4', ...(process.env.NSH_MEDIA_FIXTURE_MP3 ? ['recording.mp3'] : [])]) {
   const bytes = await readFile(path.join(media, file));
-  if (!bytes.length || bytes.length > 1_000_000) throw new Error('Generated fixture media must be nonempty and <=1 MB');
+  if (!bytes.length || bytes.length > (file === 'recording.mp3' ? 64 * 1024 * 1024 : 1_000_000)) throw new Error('Fixture media is outside its expected byte bound');
   assets[file] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 const frameworks = ['UIKit', 'Foundation', 'Security', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];

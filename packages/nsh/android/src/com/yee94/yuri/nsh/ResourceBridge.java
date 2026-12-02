@@ -32,6 +32,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -71,6 +75,10 @@ public final class ResourceBridge {
         RuntimeHostScope expectedHost;
         ResourceMediaSource media;
         ResourceMediaSource.Reader export;
+        URI publicMedia;
+        HttpURLConnection download;
+        boolean exporting;
+        boolean remoteMedia;
         long presentationRevision;
         boolean current() { return transport != null && transport.isCurrent(); }
     }
@@ -231,13 +239,15 @@ public final class ResourceBridge {
         final RuntimeHostScope expectedHost;
         final ContactAttachment contact;
         final ProjectIcon projectIcon;
+        final LinkedMedia media;
 
-        private ReadRequest(String path, String requestID, RuntimeHostScope expectedHost, ContactAttachment contact, ProjectIcon projectIcon) {
+        private ReadRequest(String path, String requestID, RuntimeHostScope expectedHost, ContactAttachment contact, ProjectIcon projectIcon, LinkedMedia media) {
             this.path = path;
             this.requestID = requestID;
             this.expectedHost = expectedHost;
             this.contact = contact;
             this.projectIcon = projectIcon;
+            this.media = media;
         }
 
         static ReadRequest parse(Object input) throws ResourceFailure {
@@ -249,10 +259,11 @@ public final class ResourceBridge {
             Object rawSource = value.get("source");
             Map<String, Object> source = ResourceJson.object(rawSource);
             ProjectIcon projectIcon = source != null && "projectIcon".equals(source.get("kind")) ? ProjectIcon.parse(source) : null;
-            ContactAttachment contact = rawSource == null || projectIcon != null ? null : ContactAttachment.parse(rawSource);
+            LinkedMedia media = LinkedMedia.parse(source);
+            ContactAttachment contact = rawSource == null || projectIcon != null || media != null ? null : ContactAttachment.parse(rawSource);
             String path = null;
             if (projectIcon == null) {
-                path = contact != null ? "/" + contact.name : ResourceJson.text(value.get("path"));
+                path = media != null ? media.path : contact != null ? "/" + contact.name : ResourceJson.text(value.get("path"));
                 if (path == null || !path.startsWith("/") || path.contains("\\") || RuntimeHostText.hasControl(path)) {
                     throw ResourceFailure.invalid();
                 }
@@ -264,7 +275,62 @@ public final class ResourceBridge {
             if (requestID != null && (requestID.isEmpty() || ResourceWebPreviewScope.utf8Length(requestID) > 128)) {
                 throw ResourceFailure.invalid();
             }
-            return new ReadRequest(path, requestID, scope(value.get("expectedHost")), contact, projectIcon);
+            return new ReadRequest(path, requestID, scope(value.get("expectedHost")), contact, projectIcon, media);
+        }
+    }
+
+    private static final class LinkedMedia {
+        final String path, mime, data, directory;
+        final URI url;
+        final Object target;
+
+        private LinkedMedia(String path, String mime, String data, URI url, String directory, Object target) {
+            this.path = path; this.mime = mime; this.data = data; this.url = url; this.directory = directory; this.target = target;
+        }
+
+        static LinkedMedia parse(Map<String, Object> source) throws ResourceFailure {
+            String kind = source == null ? null : ResourceJson.text(source.get("kind"));
+            if (kind == null || !Set.of("remoteMedia", "inlineMedia", "publicMedia").contains(kind)) return null;
+            String name = ResourceJson.text(source.get("name"));
+            if (name == null || name.isEmpty() || ResourceWebPreviewScope.utf8Length(name) > 480 || name.contains("/")
+                    || name.contains("\\") || name.equals(".") || name.equals("..") || RuntimeHostText.hasControl(name)) throw ResourceFailure.invalid();
+            if (kind.equals("remoteMedia")) {
+                String path = ResourceJson.text(source.get("path")), directory = ResourceJson.text(source.get("directory"));
+                Object target = source.get("target");
+                if (!source.keySet().equals(Set.of("kind", "name", "path", "directory", "target")) || path == null || directory == null
+                        || !directory.startsWith("/") || directory.contains("\\") || RuntimeHostText.hasControl(directory)
+                        || java.util.Arrays.stream(directory.split("/", -1)).anyMatch(part -> part.equals(".") || part.equals(".."))
+                        || !path.startsWith(directory.equals("/") ? "/" : directory + "/") || ResourceJson.object(target) == null) throw ResourceFailure.invalid();
+                return new LinkedMedia(path, "", null, null, directory, target);
+            }
+            String mime = ResourceJson.text(source.get("mime"));
+            if (mime == null || mime.length() > 128 || !mime.isEmpty() && !mime.matches("(?:video|audio)/[a-z0-9][a-z0-9.+-]*")) throw ResourceFailure.invalid();
+            if (kind.equals("inlineMedia")) {
+                String data = ResourceJson.text(source.get("data"));
+                if (!source.keySet().equals(Set.of("kind", "name", "mime", "data")) || mime.isEmpty() || data == null || data.isEmpty()
+                        || data.length() > 5_592_408 || !isMedia(name, mime)) throw ResourceFailure.invalid();
+                return new LinkedMedia("/" + name, mime, data, null, null, null);
+            }
+            String rawURL = ResourceJson.text(source.get("url"));
+            if (!source.keySet().equals(Set.of("kind", "name", "mime", "url")) || rawURL == null || ResourceWebPreviewScope.utf8Length(rawURL) > 8192) throw ResourceFailure.invalid();
+            try {
+                URI url = new URI(rawURL);
+                if (!("http".equalsIgnoreCase(url.getScheme()) || "https".equalsIgnoreCase(url.getScheme()))
+                        || url.getHost() == null || url.getRawUserInfo() != null || !isMedia(url.getPath(), mime)) throw ResourceFailure.invalid();
+                String query = url.getRawQuery();
+                if (query != null) for (String item : query.split("&")) {
+                    String key = java.net.URLDecoder.decode(item.split("=", 2)[0], StandardCharsets.UTF_8.name()).toLowerCase(java.util.Locale.ROOT);
+                    if (Set.of("token", "oc_client_token", "yuri_url_token").contains(key)) throw ResourceFailure.invalid();
+                }
+                return new LinkedMedia("/" + name, mime, null, url, null, null);
+            } catch (IOException | URISyntaxException | IllegalArgumentException invalid) {
+                throw ResourceFailure.invalid();
+            }
+        }
+
+        static boolean isMedia(String path, String mime) {
+            String kind = ResourceMediaPolicy.kind(path, mime, false, false);
+            return kind.equals("audio") || kind.equals("video");
         }
     }
 
@@ -291,7 +357,7 @@ public final class ResourceBridge {
     private ResourceMediaSource.Reader playerSource;
     private MediaController mediaControls;
     private String presentedOwner;
-    private ForegroundHold.Token saveHold;
+    private ForegroundHold.Token documentHold;
 
     public ResourceBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -355,7 +421,7 @@ public final class ResourceBridge {
         generation += 1;
         for (CompletableFuture<?> read : new ArrayList<>(reads.values())) read.cancel(true);
         synchronized (this) {
-            for (Lease lease : held.values()) if (lease.export != null) lease.export.close();
+            for (Lease lease : held.values()) cancelTransfer(lease);
         }
         for (String key : new ArrayList<>(leaseObservers.keySet())) retireLeaseObservers(key);
         closePresentation();
@@ -399,7 +465,7 @@ public final class ResourceBridge {
         CompletableFuture<Object> task = new CompletableFuture<>();
         java.util.concurrent.Future<?> worker = executor.submit(() -> {
             try {
-                Object value = read(request, scope, transport);
+                Object value = read(request, scope, transport, task);
                 if (!task.complete(value)) {
                     Map<String, Object> result = ResourceJson.object(value);
                     String key = result == null ? null : ResourceJson.text(result.get("lease"));
@@ -416,22 +482,22 @@ public final class ResourceBridge {
         task.whenComplete((result, error) -> {
             if (task.isCancelled()) worker.cancel(true);
             main.post(() -> {
-            synchronized (this) {
-                reads.remove(ticket);
-                if (request.requestID != null) requests.remove(request.requestID);
-            }
-            if (error != null) {
-                reply.reject(messageOf(error));
-                return;
-            }
-            if (task.isCancelled() || scope != generation || !transport.isCurrent()) {
-                Map<String, Object> value = ResourceJson.object(result);
-                String key = value == null ? null : ResourceJson.text(value.get("lease"));
-                if (key != null) release(key);
-                reply.reject("cancelled");
-                return;
-            }
-            reply.resolve(result);
+                synchronized (this) {
+                    reads.remove(ticket);
+                    if (request.requestID != null) requests.remove(request.requestID);
+                }
+                if (error != null) {
+                    reply.reject(messageOf(error));
+                    return;
+                }
+                if (scope != generation || !transport.isCurrent()) {
+                    Map<String, Object> value = ResourceJson.object(result);
+                    String key = value == null ? null : ResourceJson.text(value.get("lease"));
+                    if (key != null) release(key);
+                    reply.reject("cancelled");
+                    return;
+                }
+                reply.resolve(result);
             });
         });
     }
@@ -458,7 +524,7 @@ public final class ResourceBridge {
         synchronized (this) { revision = captured.presentationRevision; }
         CompletableFuture.runAsync(() -> {
             try {
-                if (!"preview".equals(action) && captured.media != null) materialize(key, captured, scope, revision);
+                if (!"preview".equals(action) && (captured.media != null || captured.publicMedia != null)) materialize(key, captured, scope, revision);
                 if (captured.contact != null) {
                     if (captured.transport == null) throw ResourceFailure.invalid();
                     captured.contact.readVerified((int) captured.contact.size, captured.transport);
@@ -488,29 +554,43 @@ public final class ResourceBridge {
         Lease lease = held.get(key);
         if (lease == null) return;
         lease.presentationRevision++;
+        cancelTransfer(lease);
+    }
+
+    private void cancelTransfer(Lease lease) {
         if (lease.export != null) lease.export.close();
+        if (lease.download != null) lease.download.disconnect();
     }
 
     private void materialize(String key, Lease lease, int scope, long revision) throws Exception {
-        ResourceMediaSource.Reader reader = lease.media.reader();
+        ResourceMediaSource.Reader reader = lease.media == null ? null : lease.media.reader();
+        boolean exported;
         synchronized (this) {
             if (held.get(key) != lease || !presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
-            if (lease.file.isFile()) return;
-            if (lease.export != null) throw new ResourceFailure("busy");
+            exported = lease.file.isFile();
+            if (lease.exporting) throw new ResourceFailure("busy");
+            lease.exporting = true;
             lease.export = reader;
         }
         File directory = lease.file.getParentFile();
         File partial = new File(directory, UUID.randomUUID().toString());
         try (ResourceMediaSource.Reader source = reader) {
+            if (exported) {
+                if (lease.remoteMedia && source != null) source.revalidate();
+                return;
+            }
             if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("Resource directory unavailable");
             try (FileOutputStream output = new FileOutputStream(partial)) {
-                byte[] buffer = new byte[64 * 1024];
-                long position = 0;
-                while (position < lease.media.size) {
-                    if (!presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
-                    int count = source.readAt(position, buffer, 0, buffer.length);
-                    output.write(buffer, 0, count);
-                    position += count;
+                if (source == null) downloadMedia(lease, scope, revision, output);
+                else {
+                    byte[] buffer = new byte[64 * 1024];
+                    long position = 0;
+                    while (position < lease.media.size) {
+                        if (!presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
+                        int count = source.readAt(position, buffer, 0, buffer.length);
+                        output.write(buffer, 0, count);
+                        position += count;
+                    }
                 }
             }
             synchronized (this) {
@@ -521,8 +601,32 @@ public final class ResourceBridge {
             partial.delete();
             synchronized (this) {
                 lease.export = null;
+                lease.exporting = false;
                 if (held.get(key) != lease) deleteTree(directory);
             }
+        }
+    }
+
+    private void downloadMedia(Lease lease, int scope, long revision, FileOutputStream output) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) lease.publicMedia.toURL().openConnection();
+        connection.setConnectTimeout(30_000);
+        connection.setReadTimeout(30_000);
+        synchronized (this) {
+            if (!presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
+            lease.download = connection;
+        }
+        try {
+            if (connection.getResponseCode() != 200 || String.valueOf(connection.getContentType()).startsWith("text/html")) throw ResourceFailure.invalid();
+            try (InputStream input = connection.getInputStream()) {
+                byte[] buffer = new byte[64 * 1024];
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    if (!presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
+                    output.write(buffer, 0, count);
+                }
+            }
+        } finally {
+            synchronized (this) { lease.download = null; }
+            connection.disconnect();
         }
     }
 
@@ -574,7 +678,7 @@ public final class ResourceBridge {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(lease.mime == null || lease.mime.isEmpty() ? "application/octet-stream" : lease.mime);
         intent.putExtra(Intent.EXTRA_TITLE, lease.file.getName());
-        saveHold = new ForegroundHold.Token();
+        documentHold = new ForegroundHold.Token();
         activity.startActivityForResult(intent, SaveRequest.REQUEST_CODE);
         SaveRequest.pending = uri -> {
             if (completion != pending || !lease.current() || executor.isShutdown()) return;
@@ -614,9 +718,13 @@ public final class ResourceBridge {
         Intent intent = new Intent(Intent.ACTION_SEND);
         intent.setType(lease.mime == null || lease.mime.isEmpty() ? "*/*" : lease.mime);
         intent.putExtra(Intent.EXTRA_STREAM, uri);
+        intent.setClipData(android.content.ClipData.newRawUri(lease.file.getName(), uri));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        activity.startActivity(Intent.createChooser(intent, null));
-        finishPresentation(null, completed(true));
+        documentHold = new ForegroundHold.Token();
+        ShareRequest.pending = result -> {
+            if (completion == pending) finishPresentation(null, completed(result == Activity.RESULT_OK));
+        };
+        activity.startActivityForResult(Intent.createChooser(intent, null), ShareRequest.REQUEST_CODE);
     }
 
     private void showPreviewDialog(String key, Lease lease, CompletableFuture<Object> pending) {
@@ -632,13 +740,13 @@ public final class ResourceBridge {
         done.setTextSize(22f);
         done.setTextColor(0xffffffff);
         done.setPadding(dp(16), dp(12), dp(16), dp(12));
-        done.setOnClickListener(ignored -> closePresentation());
+        done.setOnClickListener(ignored -> finishPresentation(null, completed(false)));
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.gravity = Gravity.TOP | Gravity.END;
         root.addView(done, params);
         sheet.setContentView(root);
-        sheet.setOnCancelListener(ignored -> closePresentation());
+        sheet.setOnCancelListener(ignored -> finishPresentation(null, completed(false)));
         dialog = sheet;
         sheet.show();
     }
@@ -712,8 +820,9 @@ public final class ResourceBridge {
         executor.execute(() -> {
             MediaPlayer candidate = new MediaPlayer();
             try {
-                if (reader == null) candidate.setDataSource(lease.file.getAbsolutePath());
-                else candidate.setDataSource(reader);
+                if (reader != null) candidate.setDataSource(reader);
+                else if (lease.publicMedia != null) candidate.setDataSource(lease.publicMedia.toString());
+                else candidate.setDataSource(lease.file.getAbsolutePath());
                 main.post(() -> {
                     if (completion != pending || !lease.current()) { candidate.release(); return; }
                     player = candidate;
@@ -789,10 +898,11 @@ public final class ResourceBridge {
     private void finishPresentation(Throwable failure, Object value) {
         CompletableFuture<Object> pending = completion;
         completion = null;
-        if (saveHold != null) {
-            saveHold.release();
-            saveHold = null;
+        if (documentHold != null) {
+            documentHold.release();
+            documentHold = null;
             SaveRequest.pending = null;
+            ShareRequest.pending = null;
         }
         String key = presented;
         presented = null;
@@ -968,7 +1078,7 @@ public final class ResourceBridge {
 
     // -------------------------------------------------------------- read pipeline
 
-    private Object read(ReadRequest request, int scope, HostLease transport) throws Exception {
+    private Object read(ReadRequest request, int scope, HostLease transport, CompletableFuture<?> task) throws Exception {
         if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
         if (request.projectIcon != null) {
             HostLease.RawResponse response = transport.read(request.projectIcon.route, ProjectIcon.LIMIT).get();
@@ -979,6 +1089,21 @@ public final class ResourceBridge {
         int count;
         synchronized (this) { count = held.size(); }
         if (count >= 32) throw new ResourceFailure("busy", "打开文件过多，请关闭部分预览后重试");
+        LinkedMedia linked = request.media;
+        if (linked != null && linked.url != null) {
+            String key = UUID.randomUUID().toString();
+            Lease lease = new Lease();
+            lease.file = new File(new File(folder, key), path.substring(1));
+            lease.kind = ResourceMediaPolicy.kind(linked.url.getPath(), linked.mime, false, false);
+            lease.preview = "avkit";
+            lease.mime = linked.mime.isEmpty() ? "application/octet-stream" : linked.mime;
+            lease.transport = transport;
+            lease.expectedHost = request.expectedHost;
+            lease.publicMedia = linked.url;
+            holdMedia(key, lease, scope);
+            return Map.of("kind", lease.kind, "lease", key, "size", 0, "preview", lease.preview);
+        }
+        HostLease.RemoteMedia remote = linked != null && linked.target != null ? transport.remoteMedia(linked.target, linked.directory) : null;
         String encodedPath = ResourceWebPreviewScope.percentEncode(path);
         Map<String, Object> metadata;
         if (request.contact != null) {
@@ -986,8 +1111,11 @@ public final class ResourceBridge {
             metadata.put("isFile", true);
             metadata.put("size", request.contact.size);
             metadata.put("isBinary", !request.contact.mime.startsWith("text/") && !request.contact.mime.equals("application/json"));
+        } else if (linked != null && linked.data != null) {
+            metadata = Map.of("isFile", true, "isBinary", true, "mimeType", linked.mime);
         } else {
-            HostLease.RawResponse stat = transport.read("/api/fs/stat?path=" + encodedPath, ResourceMediaPolicy.STAT_LIMIT).get();
+            HostLease.RawResponse stat = remote != null ? remote.stat(path)
+                : transport.read("/api/fs/stat?path=" + encodedPath, ResourceMediaPolicy.STAT_LIMIT).get();
             if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
             if (stat.status < 200 || stat.status >= 300 || stat.data.length > ResourceMediaPolicy.STAT_LIMIT) {
                 throw new ResourceFailure("response", "无法读取文件属性，请检查文件权限与 Host 连接后重试");
@@ -1004,10 +1132,11 @@ public final class ResourceBridge {
         int limit = initialKind.equals("text") || initialKind.equals("svg")
                 ? ResourceMediaPolicy.TEXT_LIMIT : ResourceMediaPolicy.BINARY_LIMIT;
         Double declaredSize = ResourceJson.number(metadata.get("size"));
-        if (request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
-                && declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT
-                && declaredSize == Math.floor(declaredSize) && declaredSize <= 9007199254740991d) {
-            return readMediaRange(path, declaredSize.longValue(), metadata, request.expectedHost, scope, transport);
+        if (remote != null || request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
+                && declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT) {
+            if (declaredSize == null || declaredSize <= 0 || declaredSize != Math.floor(declaredSize) || declaredSize > 9007199254740991d) throw ResourceFailure.invalid();
+            return readMediaRange(path, declaredSize.longValue(), metadata, request.expectedHost, scope, transport, task,
+                remote != null ? remote::range : transport::readMediaRange, remote != null);
         }
         if (declaredSize != null && declaredSize > limit) {
             throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件");
@@ -1021,6 +1150,12 @@ public final class ResourceBridge {
             } catch (ResourceFailure failure) {
                 throw failure;
             }
+        } else if (linked != null && linked.data != null) {
+            byte[] decoded;
+            try { decoded = java.util.Base64.getDecoder().decode(linked.data); }
+            catch (IllegalArgumentException invalid) { throw ResourceFailure.invalid(); }
+            if (decoded.length == 0 || decoded.length > 4 * 1024 * 1024) throw ResourceFailure.invalid();
+            response = new HostLease.RawResponse(200, linked.mime, decoded);
         } else {
             response = transport.read(route, limit).get();
         }
@@ -1109,10 +1244,13 @@ public final class ResourceBridge {
     }
 
     private Map<String, Object> readMediaRange(String path, long size, Map<String, Object> metadata,
-                                                RuntimeHostScope expectedHost, int scope, HostLease transport) throws Exception {
-        ResourceMediaSource media = ResourceMediaSource.open(transport, path, size);
+                                                RuntimeHostScope expectedHost, int scope, HostLease transport, CompletableFuture<?> task,
+                                                ResourceMediaSource.Read read, boolean remote) throws Exception {
+        ResourceMediaSource media = ResourceMediaSource.open(transport, path, size, read);
         String preview;
         try (ResourceMediaSource.Reader reader = media.reader()) {
+            task.whenComplete((value, failure) -> { if (task.isCancelled()) reader.close(); });
+            if (task.isCancelled()) throw ResourceFailure.stale();
             MediaExtractor extractor = new MediaExtractor();
             try {
                 extractor.setDataSource(reader);
@@ -1134,11 +1272,8 @@ public final class ResourceBridge {
         lease.transport = transport;
         lease.expectedHost = expectedHost;
         lease.media = media;
-        synchronized (this) {
-            if (scope != generation || !transport.isCurrent() || Thread.currentThread().isInterrupted()) throw ResourceFailure.stale();
-            if (held.size() >= 32) throw new ResourceFailure("busy", "打开文件过多，请关闭部分预览后重试");
-            held.put(key, lease);
-        }
+        lease.remoteMedia = remote;
+        holdMedia(key, lease, scope);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("kind", lease.kind);
         result.put("lease", key);
@@ -1152,6 +1287,12 @@ public final class ResourceBridge {
             result.put("stat", stat);
         }
         return result;
+    }
+
+    private synchronized void holdMedia(String key, Lease lease, int scope) throws ResourceFailure {
+        if (scope != generation || !lease.current() || Thread.currentThread().isInterrupted()) throw ResourceFailure.stale();
+        if (held.size() >= 32) throw new ResourceFailure("busy", "打开文件过多，请关闭部分预览后重试");
+        held.put(key, lease);
     }
 
     private static String encodePathSegments(String path) {
@@ -1286,6 +1427,19 @@ public final class ResourceBridge {
             java.util.function.Consumer<Uri> callback = pending;
             pending = null;
             if (callback != null) callback.accept(uri);
+            return true;
+        }
+    }
+
+    static final class ShareRequest {
+        static final int REQUEST_CODE = 0x5953;
+        static java.util.function.IntConsumer pending;
+
+        static boolean deliver(int requestCode, int resultCode) {
+            if (requestCode != REQUEST_CODE) return false;
+            java.util.function.IntConsumer callback = pending;
+            pending = null;
+            if (callback != null) callback.accept(resultCode);
             return true;
         }
     }

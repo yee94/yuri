@@ -41,10 +41,19 @@ import NativeShell
         withUnsafeBytes(of: UInt32(freeSize).bigEndian) { padded.append(contentsOf: $0) }
         padded.append(contentsOf: "free".utf8)
         padded.append(Data(count: freeSize - 8))
-        files = ["/fixture/media/silent.wav": ("audio/wav", audio), "/fixture/media/neutral.mp4": ("video/mp4", video),
-                 "/fixture/media/range.mp4": ("video/mp4", padded),
-                 "/fixture/media/slow.mp4": ("video/mp4", video), "/fixture/media/unsupported.mp4": ("video/mp4", Data("Neutral invalid container; never decoded".utf8))]
+        var assets = ["/fixture/media/silent.wav": ("audio/wav", audio), "/fixture/media/neutral.mp4": ("video/mp4", video),
+                      "/fixture/media/range.mp4": ("video/mp4", padded),
+                      "/fixture/media/slow.mp4": ("video/mp4", video), "/fixture/media/unsupported.mp4": ("video/mp4", Data("Neutral invalid container; never decoded".utf8))]
+        if let mp3 = Bundle.main.url(forResource: "recording", withExtension: "mp3", subdirectory: "media") {
+            assets["/fixture/media/recording.mp3"] = ("audio/mpeg", try Data(contentsOf: mp3, options: .mappedIfSafe))
+        }
+        files = assets
         initialTemporaryResourceFiles = Self.temporaryResourceFiles
+        surface.handle("runtime.request") { [weak self] input async throws -> Any? in
+            guard let self, let args = input as? [String: Any], let route = args["path"] as? String, let file = self.statFile(route),
+                  let scope = try? RuntimeHostScope(args["expectedHost"]), scope == self.expectedHost else { throw CancellationError() }
+            return ["status": 200, "body": self.stat(file)]
+        }
         surface.handle("fixture.media.control") { [weak self] input async throws -> Any? in
             guard let self, let action = (input as? [String: Any])?["action"] as? String else { throw Self.failure("Invalid fixture control") }
             switch action {
@@ -66,6 +75,15 @@ import NativeShell
             }
             self.publish(); return self.counters
         }
+    }
+    var hasMP3: Bool { files["/fixture/media/recording.mp3"] != nil }
+    private func statFile(_ route: String) -> (mime: String, data: Data)? {
+        guard let parts = URLComponents(string: route), parts.path == "/api/fs/stat",
+              parts.queryItems?.count == 1, parts.queryItems?.first?.name == "path", let path = parts.queryItems?.first?.value else { return nil }
+        return files[path]
+    }
+    private func stat(_ file: (mime: String, data: Data)) -> [String: Any] {
+        ["isFile": true, "isBinary": true, "size": file.data.count, "mtimeMs": 1, "mimeType": file.mime]
     }
     func captureMedia(_ expected: RuntimeHostScope) throws -> ResourceMediaSource.Read {
         guard expected == expectedHost else { throw CancellationError() }
@@ -115,11 +133,9 @@ import NativeShell
         pending += 1; publish(); defer { pending -= 1; publish() }
         do {
             let response: (status: Int, mime: String, data: Data)
-            if let parts = URLComponents(string: route), parts.path == "/api/fs/stat",
-               parts.queryItems?.count == 1, parts.queryItems?.first?.name == "path",
-               let path = parts.queryItems?.first?.value, let file = files[path] {
+            if let file = statFile(route) {
                 statReads += 1
-                response = (200, "application/json", try JSONSerialization.data(withJSONObject: ["isFile": true, "isBinary": true, "size": file.data.count]))
+                response = (200, "application/json", try JSONSerialization.data(withJSONObject: stat(file)))
             } else if let file = files.first(where: { "/api/fs/serve" + $0.key == route }) {
                 serveReads += 1
                 if failNextServe { failNextServe = false; readFailures += 1; throw Self.failure("Neutral media refresh failed; previous lease retained") }
@@ -187,7 +203,7 @@ import NativeShell
             bridge.install(on: surface)
             bridge.installPresentationAnchor(on: surface)
             NativeSheetPresentation.install(on: surface)
-            surface.params = ["resourceMediaUIKitFixture": true]
+            surface.params = ["resourceMediaUIKitFixture": true, "resourceMediaMP3Fixture": synthetic.hasMP3]
             guard let bundle = Bundle.main.url(forResource: "bundle", withExtension: "nshc", subdirectory: "nsh") else { throw NSError(domain: "SyntheticMediaFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing fixture bundle"]) }
             try surface.loadBundle(at: bundle)
         } catch { showError(error.localizedDescription) }

@@ -76,10 +76,10 @@ function markdownLinks(body: BodyProps) {
   return body.target.remote || body.onOpenLink ? 'report' : 'open';
 }
 function markdownOptions(body: BodyProps, streaming = true) {
-  return body.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, streaming } : { streaming };
+  return body.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, links: !!body.onOpenLink, streaming } : { streaming };
 }
 function openMarkdownLink(body: BodyProps, href: string) {
-  if (!body.target.remote) body.onOpenLink?.(href);
+  body.onOpenLink?.(href);
 }
 function summary(node: ProcessNode) {
   return PROCESS_TOOL_COUNT_ORDER.filter(key => node.counts[key] > 0).map(key => {
@@ -136,6 +136,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
 function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
   return <NativeToolRow tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
+    onOpenLink={props.body.onOpenLink}
     onOpenDiff={(path, target, files) => props.body.onOpenDiff?.(path, target, props.part.messageID, files)} />;
 }
 function Reasoning(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolean }) {

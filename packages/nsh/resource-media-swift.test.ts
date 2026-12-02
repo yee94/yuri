@@ -44,7 +44,8 @@ it('typechecks the complete UIKit/AVKit bridge against the real iOS SDK without 
 
 it('guards native-only local media, bounded captured transport and lifecycle wiring at the source boundary', () => {
   const source = readFileSync(path.join(root, 'ios/ResourceBridge.swift'), 'utf8');
-  expect(source).not.toMatch(/WKWebView\s*\(|URLSession\s*\(|URLSession\.shared|RelayTunnel\s*\(|AVPlayer\(url:/);
+  expect(source).not.toMatch(/WKWebView\s*\(|URLSession\.shared|RelayTunnel\s*\(|AVPlayer\(url:/);
+  expect(source).toMatch(/if let url = lease\.publicURL \{\s*let configuration = URLSessionConfiguration\.ephemeral\s*configuration\.httpCookieStorage = nil\s*configuration\.urlCredentialStorage = nil/);
   expect(source).toContain('AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue)');
   expect(source).toContain('QLPreviewController.canPreview(url as NSURL)');
   expect(source).toContain('reads.count < 2');

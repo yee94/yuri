@@ -15,10 +15,11 @@ function ResourceMediaFixture() {
   const scope = signal(0);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reads = 0, successes = 0, failures = 0, previewCalls = 0, cancelCalls = 0, closeCalls = 0, releaseCalls = 0;
-  let lease = '', lastPreviewLease = '', kind = '', preview = '';
+  let lease = '', lastPreviewLease = '', kind = '', preview = '', presentation = '';
+  let presentationTimeout: number | undefined;
   const released = new Set<string>();
   const publish = () => local.set(JSON.stringify({ reads, successes, failures, previewCalls, cancelCalls, closeCalls, releaseCalls,
-    lease, lastPreviewLease, kind, preview, currentLeaseReleased: released.has(lease), scope: scope() }));
+    lease, lastPreviewLease, kind, preview, presentation, presentationTimeout, currentLeaseReleased: released.has(lease), scope: scope() }));
   // Transparent call observer only: forwards identical arguments and results to
   // the installed production Swift handlers. It never creates a preview result.
   const forward = host.call.bind(host);
@@ -30,16 +31,19 @@ function ResourceMediaFixture() {
       if (name === 'resources.close') closeCalls++;
       if (name === 'resources.release') { releaseCalls++; if (typeof args.lease === 'string') released.add(args.lease); }
       if (name === 'resources.present' && args.action === 'preview') { previewCalls++; lastPreviewLease = String(args.lease); }
+      if (name === 'resources.present') { presentation = 'pending'; presentationTimeout = options?.timeout; }
       publish();
     });
     try {
       const result = await forward<T>(name, data, options);
+      if (name === 'resources.present') untracked(() => { presentation = 'closed'; publish(); });
       if (name === 'resources.read' && result && typeof result === 'object') {
         const value = result as Record<string, unknown>;
         untracked(() => { successes++; lease = String(value.lease); kind = String(value.kind); preview = String(value.preview ?? 'missing'); publish(); });
       }
       return result;
     } catch (error) {
+      if (name === 'resources.present') untracked(() => { presentation = String(error); publish(); });
       if (name === 'resources.read') untracked(() => { failures++; publish(); });
       throw error;
     }
@@ -79,6 +83,7 @@ function ResourceMediaFixture() {
       <Button testID="media-open-audio" onPress={() => open('silent.wav')}><Text>WAV</Text></Button>
       <Button testID="media-open-video" onPress={() => open('neutral.mp4')}><Text>MP4</Text></Button>
       <If when={uikit}><Button testID="media-open-range" onPress={() => open('range.mp4')}><Text>Range MP4</Text></Button></If>
+      <If when={host.params.resourceMediaMP3Fixture === true}><Button testID="media-open-mp3" onPress={() => open('recording.mp3')}><Text>MP3</Text></Button></If>
       <If when={uikit}><Button testID="media-open-sheet" onPress={() => sheet.set(true)}><Text>Media in sheet</Text></Button></If>
       <Button testID="media-open-unsupported" onPress={() => open('unsupported.mp4')}><Text>Unsupported</Text></Button>
       <Button testID="media-open-slow" onPress={() => open('slow.mp4')}><Text>Slow</Text></Button>
