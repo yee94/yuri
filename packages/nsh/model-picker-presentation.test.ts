@@ -47,7 +47,7 @@ test('short flicks use the same Web snap projection and downward collapsed flick
 test('Android uses the native detent and reserves clipped space only at the resting lower detent', () => {
   const { sheet, keyboard, rotate } = controller(true);
   const view = sheet.nativeProps();
-  expect(view).toMatchObject({ detent: { fraction: .72 }, grabber: true });
+  expect(view).toMatchObject({ detent: { fraction: .72 } });
   expect(sheet.clippedBottom()).toBeCloseTo(211.12);
   keyboard(260); expect(sheet.clippedBottom()).toBe(0);
   keyboard(0); expect(sheet.clippedBottom()).toBeCloseTo(211.12);

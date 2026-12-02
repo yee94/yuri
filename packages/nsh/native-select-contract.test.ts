@@ -49,7 +49,7 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
   };
   const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-select.tsx');
   const source = ts.transpileModule(readFileSync(filename, 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
-  Object.assign(modules.nsh as object, { platform: { os }, safeArea: () => ({ bottom: 0 }) });
+  Object.assign(modules.nsh as object, { platform: { os }, safeArea: () => ({ bottom: 0 }), windowSize: () => ({ height: 844 }) });
   const exports: { NativeSelect?: (props: NativeSelectProps) => Node } = {};
   vm.runInNewContext(source, { exports, jsx, If: 'If', require: (key: string) => { if (!(key in modules)) throw new Error('Unexpected dependency ' + key); return modules[key]; } });
   let tree: Node;
@@ -81,11 +81,11 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
 
 describe('NativeSelect production callbacks without engine', () => {
   it('puts the Android material on the popup and leaves its list transparent', () => {
-    const picker = mount({ listClass: 'bg-card' }, 100, 'android').find('Select');
-    expect(picker.props.popupStyle).toContainEqual({ backdropFilter: 'blur(20px)' });
-    expect(picker.props.listStyle).toContainEqual({ backgroundColor: 'transparent' });
+    const picker = mount({ listClass: 'bg-card' }, 100, 'android');
+    expect(picker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backdropFilter: 'blur(20px)' }));
+    expect(picker.find('List').props.style).toContainEqual({ backgroundColor: 'transparent' });
     const sheetPicker = mount({ listHeader: 'header' }, 100, 'android');
-    expect(sheetPicker.find('Sheet').props.popupStyle).toContainEqual({ backdropFilter: 'blur(20px)' });
+    expect(sheetPicker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backdropFilter: 'blur(20px)' }));
     expect(sheetPicker.find('List').props.style).toContainEqual({ backgroundColor: 'transparent' });
   });
   it('production worktree picker distinguishes load/failure/empty and retains nonmatching rows with explicit retry', () => {
@@ -113,17 +113,26 @@ describe('NativeSelect production callbacks without engine', () => {
     const option = page.nodes().find(node => node.props.role === 'option' && node.props.accessibilityLabel === 'origin/release')!;
     (option.props.onPress as () => void)(); expect(selectExisting).toHaveBeenCalledWith('remotes/origin/release');
   });
-  for (const os of ['ios', 'android']) it(`preserves custom rank order, resets query and skips closed ranking (${os})`, () => {
+  for (const os of ['ios', 'android']) it(`renders custom results during the transition and skips ranking after dismissal (${os})`, () => {
     let open = false;
+    const onChange = vi.fn();
     const searchResults = vi.fn((query: string, items: NonNullable<SelectProps['items']>) => ({ items: [...items].reverse(), notice: undefined }));
-    const page = mount({ get open() { return open; }, onOpenChange: event => { open = event.open; }, searchable: true, items: [{ value: 'a', title: 'Alpha' }, { value: 'b', title: 'Beta' }], searchResults }, 100, os);
+    const page = mount({ get open() { return open; }, onOpenChange: event => { open = event.open; }, onChange, searchable: true, items: [{ value: 'a', title: 'Alpha' }, { value: 'b', title: 'Beta' }], searchResults }, 100, os);
     page.nodes(); expect(searchResults).not.toHaveBeenCalled();
     (page.nodes().find(node => node.props.role === 'combobox')!.props.onPress as () => void)();
-    (page.find('Sheet').props.onOpen as () => void)();
+    const sheet = page.find('Sheet');
+    const values = () => (page.find('List').props.each as Array<{ value: string }>).map(item => item.value);
+    expect(values()).toEqual(['b', 'a']);
+    const option = page.nodes().find(node => node.props.role === 'option')!;
+    expect(option.props.disabled).toBe(true);
+    (option.props.onPress as () => void)(); expect(onChange).not.toHaveBeenCalled();
+    (sheet.props.onOpen as () => void)();
     (page.find('Input').props.onChange as (event: { value: string }) => void)({ value: 'no substring' });
-    expect((page.find('List').props.each as Array<{ value: string }>).map(item => item.value)).toEqual(['b', 'a']);
+    expect(values()).toEqual(['b', 'a']);
     expect(searchResults).toHaveBeenLastCalledWith('no substring', expect.any(Array));
-    open = false; page.effects(); searchResults.mockClear(); page.nodes(); expect(searchResults).not.toHaveBeenCalled();
+    open = false; page.effects(); expect(values()).toEqual(['b', 'a']);
+    (sheet.props.onClose as () => void)();
+    page.effects(); searchResults.mockClear(); page.nodes(); expect(searchResults).not.toHaveBeenCalled();
     open = true; page.effects(); page.nodes(); expect(searchResults).toHaveBeenLastCalledWith('', expect.any(Array));
   });
   it.each([50, 100, 105, 200])('consumes %s%% without replacing its List/ref, keys, selected authority or retained callback fences', padding => {

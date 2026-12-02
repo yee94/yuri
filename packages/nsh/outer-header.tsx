@@ -1,7 +1,7 @@
 import { colorScheme, computed, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, MenuButton, Popover, type ButtonProps } from 'nsh/base';
 import { Icon } from './Icon';
-import { androidFloatingSurface } from './glass-surface';
+import { androidFloatingSurface, androidMenuSurface } from './glass-surface';
 import { t } from './i18n';
 import { projectHomeControl } from './projects-presentation';
 import type { IconName } from '../ui/src/components/icon/icons';
@@ -92,9 +92,9 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
     }
   }
   return <Popover open={open() && props.menu.active} placement="bottom" align={props.align ?? 'start'} offset={4} margin={8}
-    class="self-start max-w-full" popupClass="min-w-44 gap-1 rounded-xl bg-card/50 p-1"
+    class="self-start max-w-full" popupClass={platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
     popupStyle={{
-      ...(platform.os === 'android' ? androidFloatingSurface() : {
+      ...(platform.os === 'android' ? androidMenuSurface() : {
         backdropFilter: 'blur(20px)',
         boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${popupEdge()}`,
       }),

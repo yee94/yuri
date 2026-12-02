@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, keymap, List, platform, safeArea, signal, Text, token, untracked, View, type ListRef } from 'nsh';
+import { cleanup, computed, effect, keymap, List, platform, safeArea, signal, Text, token, untracked, View, windowSize, type ListRef } from 'nsh';
 import { Button, Select, type OpenChangeReason, type SelectProps } from 'nsh/base';
 import { NativeSheetSearch } from './sheet-search';
 import { NativeSheet } from './native-sheet';
@@ -14,18 +14,24 @@ export type NativeSelectProps = SelectProps & {
   listHeader?: SelectProps['empty'];
 };
 
-/** Searchable choices keep their content, but UIKit owns the presented container. */
+/** Mobile choices use the shared sheet; desktop choices stay anchored to their trigger. */
 export function NativeSelect(props: NativeSelectProps) {
   const android = platform.os === 'android';
-  const listMaterial = android ? { backgroundColor: 'transparent' } : undefined;
-  if (platform.os !== 'ios' && !props.searchResults && !props.listHeader) return <Select {...props}
-    popupStyle={[...nativeSheetSpacing(props.popupClass, nativeDensity()), androidPickerSurface(), props.popupStyle]}
-    listStyle={[listMaterial, props.listStyle]}
+  if (!android && platform.os !== 'ios' && !props.searchResults && !props.listHeader) return <Select {...props}
+    popupStyle={[...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle]}
     groupStyle={[...nativeSheetSpacing(props.groupClass, nativeDensity()), props.groupStyle]}
     itemStyle={[...nativeSheetSpacing(props.itemClass, nativeDensity()), props.itemStyle]} />;
   const localOpen = signal(props.defaultOpen ?? false), localValue = signal(props.defaultValue ?? null), ready = signal(false), focused = signal(false);
   const value = () => props.value === undefined ? localValue() : props.value;
   const opened = () => props.open ?? localOpen();
+  const requested = () => opened() && !props.disabled;
+  const androidHeight = () => {
+    const density = nativeDensity().select;
+    const rows = Math.max(1, props.items?.length ?? 0);
+    const groups = new Set(props.items?.flatMap(item => item.group ? [item.group] : [])).size;
+    const chrome = 90 + (props.searchable ? 56 : 0);
+    return Math.min(windowSize().height * .72, chrome + rows * density.item.minHeight + groups * 32 + safeArea().bottom);
+  };
   function changeOpen(open: boolean, reason: OpenChangeReason) { localOpen.set(open); props.onOpenChange?.({ open, reason }); }
   function select(next: string | null) {
     if (props.disabled || (next !== null && !props.items?.some(item => item.value === next && !item.disabled))) return;
@@ -40,26 +46,31 @@ export function NativeSelect(props: NativeSelectProps) {
     }
   });
   return <View class={props.class} style={props.style}>
-    <View testID={props.testID} role="combobox" disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? undefined} focusStyle={props.focusStyle} hoverStyle={props.hoverStyle}
+    <View testID={props.testID} role="combobox" disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? undefined}
+      accessibilityDescribedBy={props.accessibilityDescribedBy ?? undefined} accessibilityState={{ expanded: requested(), disabled: props.disabled }} focusStyle={props.focusStyle} hoverStyle={props.hoverStyle}
       onFocus={() => focused.set(true)} onBlur={() => focused.set(false)}
       onPress={() => { if (!props.disabled) changeOpen(!opened(), 'triggerPress'); }}>
       {props.trigger}
     </View>
     <If when={props.cleanable && value() != null}><Button disabled={props.disabled} class={props.clearButtonClass ?? undefined} style={props.clearButtonStyle}
       accessibilityLabel={props.clearButtonAccessibilityLabel ?? t('mobile.sessions.clearSearchAria')} onPress={() => select(null)}>{props.clearButton ?? <Icon name="close" size={16} />}</Button></If>
-    <NativeSheet open={opened() && !props.disabled} closeOnSwipe onOpen={() => { ready.set(true); props.onOpen?.(); }} onClose={() => { ready.set(false); props.onClose?.(); }} onCancel={props.onCancel}
-      onOpenChange={event => changeOpen(event.open, event.reason)} popupClass={props.popupClass ?? 'bg-background'} popupStyle={[android ? androidPickerSurface(token('background')) : undefined, props.popupStyle, { paddingBottom: 0 }]} backdropClass={props.backdropClass} backdropStyle={props.backdropStyle}>
-      <NativeSelectContent props={props} value={value} active={() => opened() && ready() && !props.disabled} select={select} />
+    <NativeSheet open={requested()} accessibilityLabel={props.accessibilityLabel} closeOnSwipe onOpen={() => { ready.set(true); props.onOpen?.(); }} onClose={() => { ready.set(false); props.onClose?.(); }} onCancel={props.onCancel}
+      onOpenChange={event => changeOpen(event.open, event.reason)} popupClass={props.popupClass ?? 'bg-background'}
+      popupStyle={[android ? { ...androidPickerSurface(token('background')), height: androidHeight() } : undefined, props.popupStyle, { paddingBottom: 0 }]}
+      backdropClass={props.backdropClass} backdropStyle={props.backdropStyle}>
+      <NativeSelectContent props={props} value={value} presented={() => requested() || ready()} active={() => requested() && ready()} select={select} />
     </NativeSheet>
   </View>;
 }
 
-function NativeSelectContent(options: { props: NativeSelectProps; value: () => string | null | undefined; active: () => boolean; select: (value: string) => void }) {
-  const props = options.props, search = signal(''), highlighted = signal<string | null>(null), composing = signal(false);
+function NativeSelectContent(options: { props: NativeSelectProps; value: () => string | null | undefined; presented: () => boolean; active: () => boolean; select: (value: string) => void }) {
+  const props = options.props, localSearch = signal(props.defaultQuery ?? ''), highlighted = signal<string | null>(null), composing = signal(false);
+  const search = () => props.query ?? localSearch();
+  const changeSearch = (query: string) => { localSearch.set(query); props.onQueryChange?.({ query }); };
   let list: ListRef | undefined;
-  effect(() => { if (props.searchResults && !options.active()) untracked(() => search.set('')); });
+  effect(() => { if (!options.presented()) untracked(() => localSearch.set(props.defaultQuery ?? '')); });
   const results = computed(() => {
-    if (props.searchResults) return options.active() ? props.searchResults(search(), props.items ?? []) : { items: [], notice: undefined };
+    if (props.searchResults) return options.presented() ? props.searchResults(search(), props.items ?? []) : { items: [], notice: undefined };
     return { items: props.items ?? [], notice: undefined };
   });
   const entries = computed(() => {
@@ -86,14 +97,15 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
     const letters = keymap.bind(rest, { when: 'notEditing', repeat: true });
     cleanup(() => { navigation(); letters(); });
   });
+  const android = platform.os === 'android';
   const bottomInset = () => Math.max(nativeDensity().select.content.padding, safeArea().bottom);
   return <View class="flex-1 p-4 gap-3" style={{ ...nativeDensity().select.content, paddingBottom: 0 }}>
     <If when={!!props.accessibilityLabel}><Text class="text-base font-semibold text-foreground">{props.accessibilityLabel}</Text></If>
-    <If when={props.searchable}><NativeSheetSearch value={search()} onChange={event => search.set(event.value)} onCompositionChange={event => composing.set(event.composing)} onClear={() => search.set('')}
+    <If when={props.searchable}><NativeSheetSearch testID={props.searchTestID ?? undefined} value={search()} onChange={event => changeSearch(event.value)} onCompositionChange={event => composing.set(event.composing)} onClear={() => changeSearch('')}
       accessibilityLabel={props.searchAccessibilityLabel ?? props.accessibilityLabel ?? undefined} placeholder={props.searchPlaceholder ?? props.accessibilityLabel ?? undefined} class={props.searchClass ?? undefined} style={props.searchStyle} /></If>
     {props.listHeader}
     {results().notice}
-    <List role="listbox" ref={node => { list = node; }} class={`flex-1 ${props.listClass ?? ''}`} style={[platform.os === 'android' ? { backgroundColor: 'transparent' } : undefined, props.listStyle]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={item => item.value} keyboardDismissMode="interactive">
+    <List role="listbox" ref={node => { list = node; }} class={`flex-1 ${props.listClass ?? ''}`} style={[android ? { backgroundColor: 'transparent' } : undefined, props.listStyle, android && entries().length === 0 ? { display: 'none' } : undefined]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={item => item.value} keyboardDismissMode="interactive">
       {entry => <View>
         <If when={entry().header}><View class={props.groupClass ?? 'px-3 py-2'} style={[...(props.groupClass ? nativeSheetSpacing(props.groupClass, nativeDensity()) : [nativeDensity().select.group]), props.groupStyle]}>{props.renderGroup ? props.renderGroup({ title: entry().group! }) : <Text class="text-xs text-muted-foreground">{entry().group}</Text>}</View></If>
         <Button role="option" selected={options.value() === entry().value} disabled={entry().disabled || !options.active()} class={props.itemClass ?? 'min-h-12 px-3 rounded-xl flex-row items-center selected:bg-accent disabled:opacity-40'} style={[props.itemClass ? props.itemClass.split(/\s+/).includes('min-h-11') ? nativeDensity().select.compactItem : { minHeight: nativeDensity().select.item.minHeight } : nativeDensity().select.item, ...nativeSheetSpacing(props.itemClass, nativeDensity()), props.itemStyle, highlighted() === entry().value ? { backgroundColor: token('accent') } : null]}

@@ -22,16 +22,12 @@ export function createModelPickerSheet(onClose: () => void, native = false) {
     scrolling: () => resultsScrolling() || providersScrolling(),
     setResultsScrolling: resultsScrolling.set,
     setProvidersScrolling: providersScrolling.set,
-    nativeProps(): Pick<SheetProps, 'detent' | 'onDetentChange' | 'grabber' | 'grabberClass' | 'grabberStyle' | 'grabberAccessibilityLabel'> {
+    nativeProps(): Pick<SheetProps, 'detent' | 'onDetentChange'> {
       return {
         detent: { fraction: expanded() ? upper : lower },
         onDetentChange: ({ detent }) => {
           if (typeof detent === 'object' && 'fraction' in detent) expanded.set(detent.fraction > (lower + upper) / 2);
         },
-        grabber: true,
-        grabberClass: 'self-center rounded-full bg-muted-foreground/40',
-        grabberStyle: { width: 46, height: 5, marginVertical: 10.5 },
-        grabberAccessibilityLabel: t('contextPanel.actions.resizePanel'),
       };
     },
     // NSH lays out the largest panel and translates it down at the lower detent.

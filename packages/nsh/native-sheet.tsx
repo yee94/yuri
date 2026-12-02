@@ -1,8 +1,9 @@
-import { cleanup, effect, keymap, nativeComponent, platform, signal, untracked, View, windowSize, type NativeComponentRef } from 'nsh';
+import { cleanup, effect, keymap, nativeComponent, platform, reduceMotion, signal, untracked, View, windowSize, type NativeComponentRef } from 'nsh';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
 import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
+import { t } from './i18n';
 
 export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; intent: number; ownerGeneration: number; revision: number; open: boolean; active: boolean; current: boolean; status: 'none' | 'pending' | 'complete' | 'failed' | 'cancelled' }>;
 
@@ -15,11 +16,13 @@ const Presentation = nativeComponent<{ generation: number; detents: readonly num
 
 export type NativeSheetProps = Omit<SheetProps, 'detents'> & { detents?: readonly number[]; initialDetent?: number; viewportDetents?: boolean; diagnostic?: NativeSheetDiagnostic };
 
+const androidGrabberStyle = { width: 44, height: 6, marginVertical: 8 };
+export const androidSheetGrabberHeight = androidGrabberStyle.height + androidGrabberStyle.marginVertical * 2;
+
 /** iOS uses a presented system sheet, never a View backdrop or app-owned pan. */
 export function NativeSheet(props: NativeSheetProps) {
   if (platform.os !== 'ios') {
-    return <Sheet {...props} detents={props.detents?.map(fraction => fraction === 0.5 ? 'medium' : fraction === 1 ? 'large' : { fraction })}
-      popupStyle={[...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle]} />;
+    return <NativeBaseSheet {...props} />;
   }
   const local = signal(props.defaultOpen ?? false), presentation = signal<SheetPresentation | null>(null);
   const owner = createSheetPresentation(value => presentation.set(value));
@@ -71,4 +74,46 @@ export function NativeSheet(props: NativeSheetProps) {
         style={[{ paddingTop: 12 }, ...nativeSheetSpacing(props.popupClass, nativeDensity()), systemSheetContentStyle(props.popupStyle)]}>{props.children}</View>
     </Dialog>;
   }}</Each>;
+}
+
+function NativeBaseSheet(props: NativeSheetProps) {
+  const android = platform.os === 'android';
+  const androidBottom = () => android && (props.side ?? 'bottom') === 'bottom';
+  const laidOut = signal(false);
+  let revealFrame: number | undefined;
+
+  function revealPanel() {
+    if (laidOut() || revealFrame !== undefined) return;
+    // Android can draw the resting panel before applying the first native translation.
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = undefined;
+      laidOut.set(true);
+    });
+  }
+
+  function resetPanel() {
+    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
+    revealFrame = undefined;
+    laidOut.set(false);
+  }
+
+  return <Sheet {...props} detents={props.detents?.map(fraction => fraction === 0.5 ? 'medium' : fraction === 1 ? 'large' : { fraction })}
+    closeOnSwipe={props.closeOnSwipe ?? androidBottom()}
+    grabber={androidBottom() || props.grabber}
+    grabberClass={androidBottom() ? 'self-center shrink-0 rounded-full bg-muted-foreground/40' : props.grabberClass}
+    grabberStyle={androidBottom() ? androidGrabberStyle : props.grabberStyle}
+    grabberAccessibilityLabel={props.grabberAccessibilityLabel ?? (androidBottom() ? t('contextPanel.actions.resizePanel') : undefined)}
+    popupClass={props.popupClass ?? (androidBottom() ? 'bg-background' : undefined)}
+    backdropStyle={props.backdropStyle ?? (androidBottom() && !props.backdropClass ? { backgroundColor: 'rgb(0 0 0 / 0.45)' } : undefined)}
+    popupStyle={[androidBottom() ? { borderTopLeftRadius: 24, borderTopRightRadius: 24 } : undefined,
+      ...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle,
+      android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
+    <If when={android}><SheetLayoutProbe onLayout={revealPanel} onDispose={resetPanel} /></If>
+    {props.children}
+  </Sheet>;
+}
+
+function SheetLayoutProbe(props: { onLayout: () => void; onDispose: () => void }) {
+  cleanup(props.onDispose);
+  return <View accessible={false} style={{ position: 'absolute', width: 1, height: 1, pointerEvents: 'none' }} onLayout={props.onLayout} />;
 }

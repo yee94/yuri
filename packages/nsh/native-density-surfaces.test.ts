@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { nativeLayoutDensity, nativeSheetSpacing } from './native-density';
-import { createSheetPresentation, systemSheetContentStyle } from './sheet-presentation';
+import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents } from './sheet-presentation';
 import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
 import { worktreeFormLayout } from './projects-presentation';
 import { nativeTypographyStyle } from './appearance-core';
@@ -152,9 +152,10 @@ describe('real NativeSheet decoration and presentation', () => {
     vm.runInNewContext(compile(read('native-sheet.tsx')), { exports, jsx, Each: 'Each', require(id: string) {
       if (id === 'nsh') return { View: 'View', platform: { os: 'ios' }, signal, nativeComponent: () => 'Presentation', effect: (work: () => void) => work(), cleanup: () => {}, untracked: (work: () => void) => work(), keymap: { bind: () => () => {} } };
       if (id === 'nsh/base') return { Dialog: 'Dialog', Sheet: 'Sheet' };
-      if (id === './sheet-presentation') return { createSheetPresentation, systemSheetContentStyle };
+      if (id === './sheet-presentation') return { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents };
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
       if (id === './native-density') return { nativeSheetSpacing };
+      if (id === './i18n') return { t: (key: string) => key };
       throw new Error(id);
     } });
     const onOpen = vi.fn(), onClose = vi.fn(), change = vi.fn(), child = { identity: 'same-input-owner' };
@@ -176,5 +177,44 @@ describe('real NativeSheet decoration and presentation', () => {
     const density = nativeLayoutDensity(200);
     const styles = nativeSheetSpacing('p-5 gap-3 p-[20px] px-[var(--inset)] pb-[calc(env(safe-area-inset-bottom)+2rem)] rounded-3xl text-lg h-[80%]', density);
     expect(styles).toEqual([{ padding: 20 * Math.sqrt(2) }, { gap: 12 * Math.sqrt(2) }]);
+  });
+
+  it.each([false, true])('preserves Android panel layout with reduced motion %s', reduced => {
+    const exports = {} as typeof import('./native-sheet');
+    const signal = <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } });
+    const pending = new Map<number, () => void>();
+    let nextFrame = 0, dispose = () => {};
+    vm.runInNewContext(compile(read('native-sheet.tsx')), {
+      exports, jsx, If: 'If',
+      requestAnimationFrame: (callback: () => void) => { pending.set(++nextFrame, callback); return nextFrame; },
+      cancelAnimationFrame: (frame: number) => pending.delete(frame),
+      require(id: string) {
+        if (id === 'nsh') return { View: 'View', platform: { os: 'android' }, signal, nativeComponent: () => 'Presentation', reduceMotion: () => reduced, cleanup: (callback: () => void) => { dispose = callback; } };
+        if (id === 'nsh/base') return { Sheet: 'Sheet' };
+        if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(100) };
+        if (id === './native-density') return { nativeSheetSpacing };
+        if (id === './sheet-presentation') return {};
+        if (id === './i18n') return { t: (key: string) => key };
+        throw new Error(id);
+      },
+    });
+    const child = { type: 'content' }, footer = { type: 'footer' }, onOpen = vi.fn(), onClose = vi.fn();
+    const wrapped = exports.NativeSheet({ open: true, detents: [.72, .98], popupStyle: { opacity: .7 }, children: child as never, footer: footer as never, onOpen, onClose }) as Node;
+    const sheet = (wrapped.type as (props: Node['props']) => Node)(wrapped.props);
+    expect(sheet.props.detents).toEqual([{ fraction: .72 }, { fraction: .98 }]);
+    expect(sheet.props).toMatchObject({ grabber: true, grabberStyle: { width: 44, height: 6, marginVertical: 8 }, closeOnSwipe: true });
+    const protectedSheet = (wrapped.type as (props: Node['props']) => Node)({ open: true, closeOnSwipe: false });
+    expect(protectedSheet.props).toMatchObject({ grabber: true, closeOnSwipe: false });
+    expect(sheet.props.footer).toBe(footer);
+    expect(sheet.props.onOpen).toBe(onOpen); expect(sheet.props.onClose).toBe(onClose);
+    expect(sheet.props.popupStyle).toEqual([expect.objectContaining({ borderTopLeftRadius: 24 }), { opacity: .7 }, reduced ? undefined : { opacity: 0, pointerEvents: 'none' }]);
+    expect(sheet.children[1]).toBe(child);
+    const probe = (sheet.children[0] as Node).children[0] as Node;
+    const view = (probe.type as (props: Node['props']) => Node)(probe.props);
+    expect(view.props.style).toMatchObject({ position: 'absolute', pointerEvents: 'none' });
+    const layout = view.props.onLayout as () => void;
+    layout(); layout();
+    expect(pending.size).toBe(1);
+    dispose(); expect(pending.size).toBe(0);
   });
 });

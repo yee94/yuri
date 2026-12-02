@@ -2,7 +2,10 @@ package com.yee94.yuri.nsh;
 
 import android.app.Activity;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.util.Log;
+import android.view.View;
+import android.view.WindowInsetsController;
 
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
@@ -66,7 +69,7 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         this.fonts = new NativeFontOwner(registry, (hostID, revision, projection) -> {
             if (!hostID.equals(selectedHost()) || revision != this.revision || contract == null) return;
             try {
-                renderFonts(projection);
+                renderFonts(contract, projection);
                 Map<String, Object> value = projection.value();
                 value.put("hostID", hostID);
                 value.put("fontRevision", revision);
@@ -79,6 +82,7 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
 
     @Override
     public void install() {
+        updateStatusBar();
         view.handle("appearance.reset", (input, reply) -> {
             try {
                 validateReset(input);
@@ -121,6 +125,7 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         } catch (RuntimeException error) {
             view.send("appearance.error", Map.of("message", "原生外观重置失败"));
         }
+        updateStatusBar();
     }
 
     private String selectedHost() {
@@ -135,9 +140,10 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         String hostID = selectedHost();
         if (hostID == null) throw new Failure("原生外观范围已失效");
         Contract decoded = decode(input, hostID, revision);
-        contract = decoded;
         NativeFontOwner.Projection projection = fonts.select(hostID, revision, decoded.fonts, false);
-        renderFonts(projection);
+        renderFonts(decoded, projection);
+        contract = decoded;
+        updateStatusBar();
         Map<String, Object> value = projection.value();
         value.put("fontRevision", revision);
         value.put("systemColorScheme", systemColorScheme());
@@ -157,7 +163,7 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         Contract captured = contract;
         if (captured == null) throw new Failure("原生外观范围已失效");
         NativeFontOwner.Projection projection = fonts.select(hostID, revision, captured.fonts, true);
-        renderFonts(projection);
+        renderFonts(captured, projection);
         Map<String, Object> value = projection.value();
         value.put("hostID", hostID);
         value.put("fontRevision", revision);
@@ -282,9 +288,7 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         return result;
     }
 
-    private void renderFonts(NativeFontOwner.Projection projection) throws Exception {
-        Contract captured = contract;
-        if (captured == null) throw new Failure("原生外观范围已失效");
+    private void renderFonts(Contract captured, NativeFontOwner.Projection projection) {
         // setThemeOverrides replaces the override document: merge into the CURRENT
         // contract so a font completion never captures or replays a palette.
         Map<String, Map<String, String>> cssVars = new LinkedHashMap<>();
@@ -295,6 +299,25 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
             cssVars.put(variant, values);
         }
         view.setThemeOverrides(NativeHandlersJson.stringify(Map.of("cssVars", cssVars)));
+    }
+
+    // The status bar renders above the NSH surface and needs that surface's scheme.
+    void updateStatusBar() {
+        String mode = contract == null ? "system" : contract.mode;
+        if ("system".equals(mode)) mode = systemColorScheme();
+        boolean lightBackground = "light".equals(mode);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = activity.getWindow().getInsetsController();
+            if (controller != null) {
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                controller.setSystemBarsAppearance(lightBackground ? light : 0, light);
+            }
+        } else {
+            View decor = activity.getWindow().getDecorView();
+            int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            int flags = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(lightBackground ? flags | light : flags & ~light);
+        }
     }
 
     private String systemColorScheme() {

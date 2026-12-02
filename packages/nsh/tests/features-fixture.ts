@@ -24,6 +24,7 @@ const nativeSwitchSource = transpileComponent('../native-switch.tsx');
 function signal<T>(value: T) {
   const read = () => value;
   read.set = function (this: unknown, next: T) { if (this !== read) throw new Error('not a live signal'); value = next; };
+  read.update = (work: (previous: T) => T) => read.set(work(value));
   return read;
 }
 
@@ -82,9 +83,8 @@ export function featureFixture(options: {
     return { type, props: props ?? {}, children };
   };
   const switchImports: Record<string, unknown> = {
-    nsh: { platform: { os: 'ios' }, View: 'View' },
+    nsh: { platform: { os: 'ios' }, View: 'View', signal, token: (name: string) => name, nativeComponent: () => 'MobileSwitch', host: { params: { nativeSwitch: true } } },
     'nsh/base': { Switch: 'BaseSwitch' },
-    'nsh/mobile': { Switch: 'MobileSwitch' },
   };
   vm.runInNewContext(nativeSwitchSource, {
     exports: switchModule, h,
@@ -109,7 +109,7 @@ export function featureFixture(options: {
     './features-history': { FeaturesTaskHistory: 'FeaturesTaskHistory' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
     './settings-controls': {
-      SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
+      SettingsConfirmButton: 'SettingsConfirmButton', SettingsField: 'SettingsField', SettingsGroup: 'SettingsGroup', SettingsRow: 'SettingsRow', SettingsSelect: 'SettingsSelect', SettingsTextInput: 'SettingsTextInput',
       settingsPageContent: () => nativeLayoutDensity().settings.page,
     },
     './Icon': { Icon: 'Icon' },

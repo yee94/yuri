@@ -5,7 +5,6 @@ import * as nativeCron from './features-cron';
 import * as webCron from '../ui/src/lib/cron';
 import { createHost } from './tests/features-host.js';
 import { foundationCronPreview } from './features-schedule-date';
-import { systemSheetContentStyle } from './sheet-presentation';
 
 describe('features production callback/DTO contracts (no NSH engine)', () => {
   it('external fixture host proves exact directory through its response and rejects writes/unknown Agent scopes', () => {
@@ -358,19 +357,13 @@ describe('features production callback/DTO contracts (no NSH engine)', () => {
     expect(f.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
 
-  it.each([
-    [568, 0, 0], [844, 59, 34], [430, 0, 21], [1024, 24, 20],
-  ])('history panel is bounded at viewport %s and safe-area %s/%s', async (height, top, bottom) => {
-    const f = featureFixture({ item, windowHeight: height, safeArea: { top, bottom } });
+  it('gives both history heights to the native sheet', async () => {
+    const f = featureFixture({ item });
     const root = f.element('task'); await settle();
     const sheet = f.find(root, node => node.type === 'NativeSheet');
-    const panelHeight = record(sheet.props.popupStyle).height;
-    expect(panelHeight).toBe((height - top - bottom) * .72 + bottom);
-    expect(sheet.props.popupClass).toBe('h-full bg-background');
-    expect(Number(panelHeight)).toBeGreaterThan(0);
-    expect(Number(panelHeight)).toBeLessThanOrEqual(height - top);
+    expect(sheet.props.popupClass).toBe('bg-background');
+    expect(sheet.props.popupStyle).toBeUndefined();
     expect(sheet.props.detents).toEqual([.72, .98]);
-    expect(systemSheetContentStyle({ height: Number(panelHeight) })).toEqual({});
     expect(sheet.children).not.toHaveLength(0);
   });
 

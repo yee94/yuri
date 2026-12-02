@@ -4,6 +4,7 @@ import { Icon } from './Icon';
 import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { nativeComposerSurface } from './composer-surface';
+import { androidMenuSurface } from './glass-surface';
 
 const choices = [
   { id: 'images', label: 'chat.chatInput.actions.attachPhotos', icon: 'photo.on.rectangle' },
@@ -45,7 +46,8 @@ export function NativeComposerAttachmentMenu(props: {
     props.onSelect(kind);
   }
   return <Popover open={open() && !props.disabled} placement="top" align="start" offset={6} margin={8}
-    popupClass="min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md"
+    popupClass={platform.os === 'android' ? 'min-w-44 max-w-64 rounded-2xl p-1' : 'min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md'}
+    popupStyle={androidMenuSurface()}
     onOpenChange={event => {
       if (event.open && !props.disabled) chatPressFeedback();
       open.set(event.open && !props.disabled);

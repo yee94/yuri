@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, lifecycle, locale, safeArea, Scroll, signal, Text, View, windowSize, type JSX } from "nsh";
+import { cleanup, computed, effect, lifecycle, locale, Scroll, signal, Text, View, type JSX } from "nsh";
 import {
   AlertDialog,
   Button,
@@ -27,7 +27,6 @@ import { openFeatureReceipt, type FeatureOperation } from './features-receipt';
 import { nativeAppearance, nativeDensity } from './appearance';
 import { editorCalendarPreferences, editorDateLabel, editorWeekPreference, localEditorDate, type EditorWeekPreference } from './features-calendar';
 import { FeaturesTaskHistory } from './features-history';
-import { pickerSheetHeight } from './chat-models-helpers';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
@@ -1410,7 +1409,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
           </Button>
         </If>
       </Scroll>
-      <NativeSheet open={historyOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupClass="h-full bg-background" popupStyle={{ height: pickerSheetHeight(windowSize().height, safeArea()) }} onOpenChange={event => historyOpen.set(event.open)} onClose={() => historyMounted.set(false)}><If when={historyMounted()}><FeaturesTaskHistory identity={{ projectId: projectID(), taskId: taskID() }} active={historyOpen() && props.active !== false} close={() => historyOpen.set(false)} onOpenSession={props.onOpenSession ? target => { historyOpen.set(false); void navigation.cancel(() => props.onOpenSession?.(target)); } : undefined} /></If></NativeSheet>
+      <NativeSheet open={historyOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupClass="bg-background" onOpenChange={event => historyOpen.set(event.open)} onClose={() => historyMounted.set(false)}><If when={historyMounted()}><FeaturesTaskHistory identity={{ projectId: projectID(), taskId: taskID() }} active={historyOpen() && props.active !== false} close={() => historyOpen.set(false)} onOpenSession={props.onOpenSession ? target => { historyOpen.set(false); void navigation.cancel(() => props.onOpenSession?.(target)); } : undefined} /></If></NativeSheet>
     </NavPage>
   );
 }
