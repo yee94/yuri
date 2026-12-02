@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { opencodeClient } from '@/lib/opencode/client';
 import { queryKeys } from '@/lib/queryRuntime';
 import type { Part } from '@/lib/opencode/v2-types';
@@ -48,4 +48,8 @@ export function workStatusShellInfoQueryOptions(directory: string, shellID: stri
     },
     staleTime: 30_000,
   });
+}
+
+export function useShellCommand(shell: WorkStatusShell): string | undefined {
+  return useQuery(workStatusShellInfoQueryOptions(shell.directory, shell.id)).data?.command;
 }

@@ -148,8 +148,9 @@ with running subagents (e.g. `3 working`, group label "Background tasks").
 Expanded rows share the same working group. The list comes from the
 authoritative running-shell inventory (`useRunningSessionShells`, backed by
 `getSessionShellActivity`), filtered to the displayed session; user-entered
-`background` shells are excluded by that inventory. Rows resolve the command with
-`shell.get`. Opening a row opens/selects a read-only shell tab in the bottom
+`background` shells are excluded by that inventory. Desktop and mobile rows resolve
+the command with `shell.get` through `workStatusShells.ts`. Opening a desktop row
+opens/selects a read-only shell tab in the bottom
 Terminal dock. The tab uses the existing Ghostty viewport, preserving ANSI color,
 bold and scrollback; it never creates a PTY or sends input. Reopening the same
 runtime/shell selects the existing tab. Query owns cursor-based output, with a
