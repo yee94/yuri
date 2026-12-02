@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, locale, platform, safeArea, signal, Scroll, Text, token, untracked, View, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, List, locale, platform, safeArea, signal, Scroll, Text, token, untracked, View, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { chatPressFeedback } from './chat-haptics';
@@ -14,13 +14,13 @@ import { NativeProviderLogo } from './provider-logo';
 import { NativeModelPickerHandle, NativeModelVariants, NativeModelVariantHeader, type ModelPickerSheet } from './model-picker-presentation';
 import { openModelVariantMemory, rememberedModelVariant } from './model-variant-memory';
 import { variantLabel as formatPickerVariantLabel } from './chat-models-helpers';
-import { contextLabel, modelCapabilities, modelKey, modelLabel, modelRefs, modelVariants, pickerLists, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, type ModelRef, type PickerModel } from './chat-models-helpers';
+import { contextLabel, modelCapabilities, modelKey, modelLabel, modelRefs, modelVariants, pickerBrowseRows, pickerLists, pickerModelRows, pickerModels, rankPickerSearchEntries, rankedPickerGroups, resolvedVariant, sameModel, type ModelRef, type PickerModel, type PickerRow } from './chat-models-helpers';
 import { NativeNewSessionInputAX } from './new-session-native-owners';
 import type { NativeNewSessionOwner } from './new-session';
 import { agentDraftSelection, draftAgentLabel } from './new-session-ui-helpers';
 
 const rowClass = 'min-h-11 px-2 py-2 flex-row items-center gap-2 active:bg-accent disabled:opacity-40';
-const searchPageSize = 40;
+const modelRowHeight = 54.5;
 
 type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?: {
   value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose: (ref: ModelRef) => void; catalogScope?: string;
@@ -91,10 +91,11 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   const groups = computed(() => rankedPickerGroups(entries(), '', preferences(), selectedModel()));
   const hasQuery = computed(() => search().trim().length > 0);
   const results = computed(() => hasQuery() ? rankPickerSearchEntries(entries(), search().trim(), preferences(), selectedModel()) : []);
-  const searchLimit = signal(searchPageSize);
+  const rows = computed(() => hasQuery() ? pickerModelRows('search', results())
+    : pickerBrowseRows(lists(), groups(), { favorites: t('chat.modelControls.favorites'), recents: t('chat.modelControls.recent') }));
   const activeProvider = signal<string | null>(null);
-  const sectionTops = new Map<string, number>();
-  const sectionRefs = new Map<string, ViewRef>();
+  let topRow: PickerRow | undefined, scrollTop = 0;
+  let modelList: ListRef | null = null;
   const railRefs = new Map<string | null, ViewRef>();
   let modelScroll: ScrollRef | null = null;
   let railPin: { offset?: number } | undefined;
@@ -104,41 +105,34 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
     railRefs.get(providerID)?.reveal({ vertical: 'nearest', animated: false });
   };
   const jumpToProvider = (providerID: string | null) => {
-    if (hasQuery() || (providerID !== null && !sectionRefs.has(providerID))) return;
+    const index = providerID === null ? 0 : rows().findIndex(row => row.section === 'provider' && row.providerID === providerID);
+    if (hasQuery() || index < 0) return;
     railPin = {};
     setActiveProvider(providerID);
     if (providerID === null) modelScroll?.scrollTo({ y: 0, animated: false });
-    else sectionRefs.get(providerID)?.reveal({ animated: false });
+    else modelList?.scrollToIndex({ index, animated: false });
   };
   const updateSearch = (value: string) => {
     if (value === search()) return;
     search.set(value);
     expandedModel.set('');
-    searchLimit.set(searchPageSize);
     railPin = undefined;
     setActiveProvider(null);
     modelScroll?.scrollTo({ y: 0, animated: false });
   };
-  const onModelScroll = ({ offset, size, contentSize }: ScrollEvent) => {
-    if (tab !== 'model' || variantTarget()) return;
-    if (hasQuery()) {
-      if (searchLimit() < results().length && contentSize.height - offset.y - size.height < 160) searchLimit.set(searchLimit() + searchPageSize);
-      return;
-    }
+  const followTopRow = () => {
+    if (variantTarget() || hasQuery() || railPin) return;
+    setActiveProvider(scrollTop > 1 && topRow?.section === 'provider' ? topRow.providerID ?? null : null);
+  };
+  const onModelScroll = ({ offset }: ScrollEvent) => {
+    scrollTop = offset.y;
+    if (tab !== 'model' || variantTarget() || hasQuery()) return;
     if (railPin) {
       railPin.offset ??= offset.y;
       if (Math.abs(offset.y - railPin.offset) < 2) return;
       railPin = undefined;
     }
-    let providerID: string | null = null;
-    if (offset.y > 1) {
-      for (const group of groups()) {
-        const top = sectionTops.get(group.providerID);
-        if (top === undefined || top > offset.y + 8) break;
-        providerID = group.providerID;
-      }
-    }
-    setActiveProvider(providerID);
+    followTopRow();
   };
   const filteredAgents = computed(() => tab === 'agent' ? agents().filter(agent => `${text(agent.name)} ${text(agent.displayName)} ${text(agent.description)}`.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase())) : []);
   const favorite = (entry: ModelRef) => modelRefs(preferences().favoriteModels).some(ref => sameModel(ref, entry));
@@ -214,31 +208,32 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   };
   const variantLabel = (variant?: string) => formatPickerVariantLabel(variant, t('chat.modelControls.default'));
   const contextText = (entry: PickerModel) => contextLabel(entry.model, language() === 'system' ? locale() : language());
-  const renderModel = (entry: PickerModel, section?: 'favorite' | 'recent' | 'search') => {
-    const showProvider = section !== undefined;
-    const key = `${section ?? 'provider'}:${modelKey(entry)}`;
-    const expanded = () => expandedModel() === key;
+  const renderModel = (row: () => PickerRow) => {
+    const entry = () => row().entry!;
+    const showProvider = () => row().section !== 'provider';
+    const expanded = () => expandedModel() === row().key;
     const pressed = signal(false);
     const pressFeedback = { onPressDown: () => pressed.set(true), onPressUp: () => pressed.set(false) };
     return <View>
       <View class="mx-1 px-1 rounded-lg flex-row items-center gap-1 hover:bg-accent" classList={{ 'bg-accent': pressed() }}>
-        <Button testID={`model-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="flex-1 flex-row items-center disabled:opacity-40" style={{ minHeight: showProvider ? 66 : 54, paddingVertical: 6 }} disabled={pending() || loading() || !selectionReady() || !!retryOperation} onPress={() => selectModel(entry, resolveVariant(entry, showProvider))}>
+        <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="flex-1 flex-row items-center disabled:opacity-40" style={{ minHeight: showProvider() ? 66 : 54, paddingVertical: 6 }} disabled={pending() || loading() || !selectionReady() || !!retryOperation} onPress={() => selectModel(entry(), resolveVariant(entry(), showProvider()))}>
           <View class="flex-1 gap-0.5">
-            <If when={showProvider}><Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 10, opacity: 0.6, numberOfLines: 1 }}>{text(entry.provider.name) || entry.providerID}</Text></If>
-            <View class="flex-row items-center gap-1.5"><NativeModelLogo modelID={entry.modelID} providerID={entry.providerID} size={14} /><Text class="text-foreground" style={{ fontSize: 14, lineHeight: 21, fontWeight: '500', flexShrink: 1, numberOfLines: 1 }}>{modelLabel(entry)}</Text><If when={sameModel(entry, selectedModel())}><Icon name="check" size={16} /></If></View>
+            <If when={showProvider()}><Text class="text-muted-foreground" style={{ fontSize: 10, lineHeight: 10, opacity: 0.6, numberOfLines: 1 }}>{text(entry().provider.name) || entry().providerID}</Text></If>
+            <View class="flex-row items-center gap-1.5"><NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={14} /><Text class="text-foreground" style={{ fontSize: 14, lineHeight: 21, fontWeight: '500', flexShrink: 1, numberOfLines: 1 }}>{modelLabel(entry())}</Text><If when={sameModel(entry(), selectedModel())}><Icon name="check" size={16} /></If></View>
             <View class="flex-row items-center gap-1.5">
-              <If when={contextText(entry)}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5 }}>{contextText(entry)}</Text></If>
-              <If when={contextText(entry) && modelCapabilities(entry.model).length > 0}><View class="bg-border/50" style={{ width: 1, height: 12 }} /></If>
-              <View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry.model)}>{capability => <View class="items-center justify-center" style={{ width: 16, height: 16, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${capability().label}`)}><Icon name={capability().icon} size={12} /></View>}</Each></View>
+              <If when={contextText(entry())}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5 }}>{contextText(entry())}</Text></If>
+              <If when={contextText(entry()) && modelCapabilities(entry().model).length > 0}><View class="bg-border/50" style={{ width: 1, height: 12 }} /></If>
+              <View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{capability => <View class="items-center justify-center" style={{ width: 16, height: 16, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${capability().label}`)}><Icon name={capability().icon} size={12} /></View>}</Each></View>
             </View>
           </View>
         </Button>
-        <If when={modelVariants(entry).length > 0}><Button testID={`model-variant-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 px-1 flex-row items-center gap-1" accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : key)}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5, fontWeight: '500' }}>{variantLabel(displayVariant(entry, showProvider))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
-        <Button testID={`model-favorite-${entry.providerID}-${entry.modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry); }}><Icon name={favorite(entry) ? 'star-fill' : 'star'} size={16} opacity={favorite(entry) ? undefined : 0.6} /></Button>
+        <If when={modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-h-11 px-1 flex-row items-center gap-1" accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text class="text-muted-foreground" style={{ fontSize: 13, lineHeight: 19.5, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={14} /></Button></If>
+        <Button testID={`model-favorite-${entry().providerID}-${entry().modelID}`} {...pressFeedback} class="min-h-11 min-w-9 items-center justify-center" accessibilityLabel={t(favorite(entry()) ? 'chat.modelControls.removeFromFavorites' : 'chat.modelControls.addToFavorites')} disabled={pending() || loading() || !preferencesReady()} onPress={() => { void toggleFavorite(entry()); }}><Icon name={favorite(entry()) ? 'star-fill' : 'star'} size={16} opacity={favorite(entry()) ? undefined : 0.6} /></Button>
       </View>
-      <If when={expanded() && modelVariants(entry).length > 0}><NativeModelVariants entry={entry} selected={displayVariant(entry, showProvider)} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry.providerID}-${entry.modelID}`} onSelect={variant => selectModel(entry, variant)} onMore={() => variantTarget.set({ ...entry, variant: displayVariant(entry, showProvider) })} /></If>
+      <If when={expanded() && modelVariants(entry()).length > 0}><NativeModelVariants entry={entry()} selected={displayVariant(entry(), showProvider())} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id={`model-effort-${entry().providerID}-${entry().modelID}`} onSelect={variant => selectModel(entry(), variant)} onMore={() => variantTarget.set({ ...entry(), variant: displayVariant(entry(), showProvider()) })} /></If>
     </View>;
   };
+  const sectionID = (row: PickerRow) => row.section === 'favorite' ? 'model-favorites' : row.section === 'recent' ? 'model-recents' : row.section === 'provider' ? `model-provider-group-${row.providerID}` : undefined;
   if (draft) {
     let wasActive = false;
     effect(() => {
@@ -290,21 +285,12 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
       onScrollEnd={nativeSheet ? () => nativeSheet.setResultsScrolling(false) : undefined}>
       <If when={variantTarget()}><NativeModelVariants entry={variantTarget()!} selected={sameModel(variantTarget()!, selectedModel()) ? resolveVariant(variantTarget()!) : variantTarget()!.variant} disabled={pending() || loading() || !selectionReady() || !!retryOperation} id="model-variant-option" full onSelect={variant => selectModel(variantTarget()!, variant)} /></If>
       <If when={hasRail()}>
-        <If when={hasQuery()} else={<If when={groups().length > 0}><View class="bg-card rounded-2xl overflow-hidden">
-          <If when={lists().favorites.length > 0}><View testID="model-favorites"><Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{t('chat.modelControls.favorites')}</Text><Each of={lists().favorites}>{entry => renderModel(entry(), 'favorite')}</Each></View></If>
-          <If when={lists().recents.length > 0}><View testID="model-recents"><Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{t('chat.modelControls.recent')}</Text><Each of={lists().recents}>{entry => renderModel(entry(), 'recent')}</Each></View></If>
-          <Each of={groups()}>{group => {
-            const providerID = group().providerID;
-            return <View testID={`model-provider-group-${providerID}`}
-              ref={node => { if (node) sectionRefs.set(providerID, node); else { sectionRefs.delete(providerID); sectionTops.delete(providerID); } }}
-              onLayout={event => { sectionTops.set(providerID, event.bounds.origin.y); }}>
-              <Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{text(group().provider.name) || providerID}</Text>
-              <Each of={group().entries}>{entry => renderModel(entry())}</Each>
-            </View>;
-          }}</Each>
-        </View></If>}>
-          <If when={results().length > 0}><View class="bg-card rounded-2xl overflow-hidden"><Each of={results().slice(0, searchLimit())}>{entry => renderModel(entry(), 'search')}</Each></View></If>
-        </If>
+        <If when={rows().length > 0}><View class="bg-card rounded-2xl overflow-hidden">
+          {/* A list keeps its reading position when rows change, so each query starts with a new one at the top. */}
+          <Each of={[search().trim()]}>{() => <List viewport="parent" ref={node => { if (node) modelList = node; }} each={rows()} keyExtractor={row => row.key} estimatedItemSize={modelRowHeight} onViewableItemsChange={({ viewableItems }) => { topRow = viewableItems[0]?.item; followTopRow(); }}>
+            {row => <View testID={sectionID(row())}><If when={row().entry} else={<Text class="px-3 py-2 text-xs font-semibold text-muted-foreground">{row().title}</Text>}>{() => renderModel(row)}</If></View>}
+          </List>}</Each>
+        </View></If>
         <If when={!loading() && preferencesReady() && (hasQuery() ? results().length === 0 : groups().length === 0)}><Text class="p-4 text-sm text-muted-foreground">{t('chat.modelControls.noProvidersOrModelsFound')}</Text></If>
       </If>
       <If when={tab === 'agent'}><Each of={filteredAgents()}>{agent => {

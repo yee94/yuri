@@ -99,6 +99,17 @@ export function pickerLists(entries: PickerModel[], preferences: Row, selected: 
   }
   return { favorites, recents };
 }
+export type PickerRow = { key: string; section: 'favorite' | 'recent' | 'provider' | 'search'; providerID?: string; title?: string; entry?: PickerModel };
+export const pickerModelRows = (section: PickerRow['section'], entries: readonly PickerModel[]): PickerRow[] =>
+  entries.map(entry => ({ key: `${section}:${modelKey(entry)}`, section, providerID: entry.providerID, entry }));
+/** Headings and models share one list, so every section reuses the same recycled cells. */
+export function pickerBrowseRows(lists: ReturnType<typeof pickerLists>, groups: ReturnType<typeof rankedPickerGroups>, titles: { favorites: string; recents: string }): PickerRow[] {
+  const rows: PickerRow[] = [];
+  if (lists.favorites.length) rows.push({ key: 'heading:favorite', section: 'favorite', title: titles.favorites }, ...pickerModelRows('favorite', lists.favorites));
+  if (lists.recents.length) rows.push({ key: 'heading:recent', section: 'recent', title: titles.recents }, ...pickerModelRows('recent', lists.recents));
+  for (const group of groups) rows.push({ key: `heading:provider:${group.providerID}`, section: 'provider', providerID: group.providerID, title: text(group.provider.name) || group.providerID }, ...pickerModelRows('provider', group.entries));
+  return rows;
+}
 export const modelVariants = (entry: PickerModel) => Object.keys(record(entry.model.variants));
 export function resolvedVariant(entry: PickerModel, selected: ModelRef, preferences: Row, preferRemembered = false, fallback?: string): string | undefined {
   const valid = (value: string | undefined) => value && modelVariants(entry).includes(value) ? value : undefined;

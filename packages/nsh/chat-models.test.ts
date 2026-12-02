@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-let temporary: string, fixture: string;
+let temporary: string, fixture: string, largeFixture: string;
 beforeAll(() => {
   temporary = mkdtempSync(path.join(tmpdir(), 'nsh-model-picker-'));
   fixture = path.join(temporary, 'host.js');
@@ -49,11 +49,25 @@ beforeAll(() => {
       throw new Error('Unexpected picker wire ' + pathname);
     } };
   }`);
+  largeFixture = path.join(temporary, 'large-host.js');
+  writeFileSync(largeFixture, `export function createHost() {
+    const providers = Array.from({ length: 20 }, (_, p) => ({ id: 'p' + p, name: 'Provider ' + p, models: Object.fromEntries(Array.from({ length: 20 }, (_, m) => {
+      const id = 'm' + p + '-' + m;
+      return [id, { id, name: 'Bulk ' + p + '-' + m, variants: { low: {}, high: {} }, limit: { context: 200000 } }];
+    })) }));
+    return { call(name, input) {
+      if (name === 'fixture.nativeModal') return false;
+      const pathname = input.path.split('?')[0];
+      const body = pathname === '/api/config/catalog/providers' ? { schemaVersion: 1, providers }
+        : pathname === '/api/session/test-session' ? { id: 'test-session', model: { providerID: 'p0', id: 'm0-0' }, agent: 'build' } : {};
+      return { status: 200, body };
+    } };
+  }`);
 });
 afterAll(() => { if (temporary) rmSync(temporary, { recursive: true, force: true }); });
 
-function run(steps: string[]) {
-  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'chat-models-fixture.tsx', '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 60_000, input: steps.join('\n') });
+function run(steps: string[], host = fixture) {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'chat-models-fixture.tsx', '--web-host', host], { cwd: directory, encoding: 'utf8', timeout: 60_000, input: steps.join('\n') });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
@@ -89,6 +103,37 @@ test('native sheet navigates provider sections, disables the rail during flat se
     'await app.waitFor("id:model-fixture-current");',
     'expect(app.accessibility("id:model-rail-all").selected).toBe(true);',
   ]);
+}, 75_000);
+test('a 400-model catalog mounts only the rows near the viewport when opened, jumped, scrolled and searched', () => {
+  run([
+    'const rows = () => app.texts().filter(text => text.startsWith("Bulk ")).length;',
+    'await app.press("id:open-model");',
+    'await app.waitFor("id:model-provider-group-p0 >> id:model-p0-m0-0");',
+    'const bounded = () => { expect(rows()).toBeGreaterThan(5); expect(rows()).toBeLessThan(60); };',
+    'bounded();',
+    'await app.press("id:model-provider-p12");',
+    'await app.waitFor("id:model-provider-group-p12 >> id:model-p12-m12-0");',
+    'expect(app.accessibility("id:model-provider-p12").selected).toBe(true);',
+    'await app.press("id:model-variant-p12-m12-1");',
+    'await app.waitFor("id:model-effort-p12-m12-1-high");',
+    'await app.scroll("id:model-results", 1000);',
+    'bounded();',
+    'expect(app.accessibility("id:model-provider-p12").selected).toBe(true);',
+    'await app.scroll("id:model-results", 1000);',
+    'expect(app.accessibility("id:model-provider-p13").selected).toBe(true);',
+    'await app.type("id:model-search", "bulk");',
+    'await app.waitFor("id:model-p0-m0-0");',
+    'bounded();',
+    'await app.scroll("id:model-results", 3000);',
+    'await app.type("id:model-search", " 7-");',
+    'await app.waitFor("id:model-p7-m7-0");',
+    'bounded();',
+    'await app.press("id:model-search-clear");',
+    'await app.waitFor("id:model-recents >> id:model-p0-m0-0");',
+    'bounded();',
+    'await app.press("id:model-provider-p15");',
+    'await app.waitFor("id:model-provider-group-p15 >> id:model-p15-m15-0");',
+  ], largeFixture);
 }, 75_000);
 test('Chinese context has no number-unit whitespace and uses the mobile metadata text size', () => {
   run([
