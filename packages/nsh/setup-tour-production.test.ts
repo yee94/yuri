@@ -103,6 +103,7 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
     nsh: { signal, computed: (read: () => unknown) => read, cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => effects.push(work), untracked: (work: () => unknown) => work(), lifecycle: () => 'active', Image: 'Image', View: 'View', Scroll: 'Scroll', Text: 'Text', openUrl: () => { throw new Error('Unexpected URL open'); } },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Sheet: 'Sheet', TextView: 'TextView' },
     './navigation-page': { NavPage: 'NavPage' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './native-sheet': { NativeSheet: 'Sheet' },
     './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key },
     './appearance': { nativeCodeTextViewStyles: () => ({}) },

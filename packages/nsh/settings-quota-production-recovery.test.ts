@@ -41,6 +41,7 @@ async function fixture() {
   modules['./appearance'] = { nativeDensity: () => nativeLayoutDensity() };
   modules['./native-select'] = { NativeSelect: () => { throw new Error('Quota recovery must not render a native Select'); } };
   modules['./native-switch'] = { NativeSwitch: 'Switch' };
+  modules['./navigation-inset'] = { androidNavigationHeaderTopInset: () => 0 };
   function evaluate<T>(file: string, source = readFileSync(path.join(root, file), 'utf8'), extra = {}): T {
     const output = ts.transpileModule(source, { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
     const exports = {};

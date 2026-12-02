@@ -61,6 +61,7 @@ function fixture(kind: 'git' | 'providers') {
     './state': { captureHostOperation, captureHostRequest: () => request, epoch: generation, app: { connection, runtimeScope: () => null } },
     './Icon': { Icon: 'Icon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-github': { SettingsGitHub: 'GitHub' }, './settings-git-credentials': { SettingsGitCredentials: 'Credentials' },
     './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll() {}, reveal() {} }) },
     '../web/shared/custom-provider-protocol': custom, './settings-provider-removal': removal,

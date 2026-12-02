@@ -83,6 +83,7 @@ function fixture(page: 'github' | 'git-credentials' | 'about') {
     './native-switch': { NativeSwitch: 'Switch' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './branding': { YuriMark: 'YuriMark' }, './settings-protocol': protocol,
     './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './runtime-scope': scopeCore, './model': model, './settings-github-core': githubCore, './settings-github-protocol': gitProtocol,
     './settings-git-credentials-core': credentialsCore, './settings-about-core': aboutCore, './settings-about-diagnostics': diagnostics,
     './settings-git-fields': { GitIdentityFields: 'GitIdentityFields' },

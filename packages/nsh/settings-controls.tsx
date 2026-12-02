@@ -8,6 +8,7 @@ import { createSettingsTransaction } from './settings-protocol';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 
 export const settingsAction = 'min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 export const settingsField = 'min-h-12 px-3 py-3 rounded-xl bg-secondary text-foreground';
@@ -60,7 +61,8 @@ export function SettingsPageActions(props: { register?: SettingsHeaderRegistrati
 
 export function settingsPageContent(bottomInset = 0) {
   const page = nativeDensity().settings.page;
-  return { ...page, paddingBottom: page.paddingBottom + bottomInset };
+  const headerTop = androidNavigationHeaderTopInset();
+  return { ...page, paddingTop: page.paddingTop + headerTop, paddingBottom: page.paddingBottom + bottomInset };
 }
 
 // NSH's resolved color tokens are #rrggbbaa. CSS's sRGB mix premultiplies alpha;

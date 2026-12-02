@@ -122,6 +122,8 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
     './native-density': { nativeLayoutDensity },
     './native-select': { NativeSelect: 'Select' }, './native-switch': { NativeSwitch: 'Switch' }, './runtime-scope': scopeCore,
     './Icon': { Icon: 'Icon' },
+    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './attachments': attachments, './composer-references': references,
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll: navigationScroll, reveal() {} }) },
     './settings-preferences-preview-visibility': previewVisibility,

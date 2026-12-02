@@ -5,7 +5,7 @@
 | 移动 Web 对照 | NSH 调用基线（100% density） |
 | --- | --- |
 | `MobileSettingsTab` → `SettingsView`：滚动层横向 gutter 18、正文顶部 12、尾部 dock 高度 + 24 | `contentStyle={settingsPageContent()}`，正文只加一次 gutter；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
-| `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | `NavPage` 持有标题、系统返回和安全区。整页编辑把圆形确认按钮放进 `headerRight`，滚动正文从第一个字段开始 |
+| `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | `NavPage` 持有标题、系统返回和安全区；Android 统一隐藏原生 `Toolbar` 并叠放透明渐变遮罩 + 悬浮圆按钮（`overlayContent` 让滚动内容穿过顶部遮罩，`settingsPageContent()` 与 `createSettingsTargetNavigation` 自动加上顶栏高度）。整页编辑把圆形确认按钮放进 `headerRight`，滚动正文从第一个字段开始 |
 | `settings.css`：组间 20、标题与卡片 8、标题及外部说明横向 inset 8；卡片半径 16、1pt 淡边框、无阴影 | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions` |
 | 行最小 52、横向 14、纵向 11；宽度可增高、单条 1pt 分隔线；紧凑列间距 10 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`）。只有 52 的最小高度随 `sqrt(padding / 100)` 改变，保留 36pt 下限 |
 | 移动字段/值 13/22，说明 12/16，组标题 12/16（纯拉丁 13/16），常规字重 | `SettingsRow`/`SettingsValue` 使用统一样式；13pt UI 字号随现有 Host 字号百分比，12pt 和行高是 Web 固定值 |
@@ -31,7 +31,7 @@ Android 在上述共用几何内将组间距设为 18dp、行内纵向留白设�
 ```
 
 - 整页保存使用 `SettingsConfirmButton` 和原生导航栏的 `headerRight`。编辑者可通过 `SettingsPageActions` 把原有提交回调接入宿主的标题栏。独立字段组仍通过 `SettingsGroup.actions` 提交，搜索锚点随原字段保留。
-- 导航栏确认按钮沿用 NSH 的图标动作尺寸。iOS 26 使用 36pt 正方形内容，由 UIKit 为单个动作绘制 44pt 圆形玻璃底。半浮层和旧系统沿用 40pt 自绘圆形按钮。
+- 导航栏确认按钮沿用 NSH 的图标动作尺寸。iOS 26 使用 36pt 正方形内容，由 UIKit 为单个动作绘制 44pt 圆形玻璃底。Android 导航栏采用 40dp `bg-card border border-border/50` 圆形悬浮按钮与返回按钮材质一致；半浮层和旧系统沿用 40pt 自绘圆形按钮。
 - 半浮层编辑使用 `NativeSheet` 与 `SettingsEditorSheetHeader`，标题栏左侧关闭，右侧使用同一个圆形确认按钮，正文使用相同的分组、字段和输入控件。关闭保护、校验和写入回读由原编辑者负责。
 - 设置页和半浮层在固定视口内叠放加载菊花，菊花不占正文空间、不拦截触摸。目录或状态随页面打开读取，支持下拉的页面也可通过手势重新读取。项目切换和技能附属文件读取失败时可在原浮层重试，技能文件读完才允许保存。
 - 设置首页搜索在 iOS 使用 `UISearchTextField`，iOS 26 使用交互式 `UIGlassEffect`，旧版 iOS 使用系统模糊材质。UIKit 在聚焦和失焦时收放搜索框和取消按钮，并遵循「减少动态效果」。NSH 继续负责设置索引、结果导航和返回时保留查询。未注册 UIKit 控件的宿主继续使用 NSH 搜索输入。

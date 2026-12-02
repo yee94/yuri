@@ -10,6 +10,7 @@ import { quotaProviders } from '../ui/src/lib/quota/providers';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSwitch, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh } from './settings-controls';
 import { SettingsTarget } from './settings-target';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { createSettingsUsage, usageAccountRows, usageHeaderProviders, usageModelGroups, usageModelSelection, usageRefreshInterval, usageValueLabel, type UsageState } from './settings-usage-core';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
@@ -63,7 +64,7 @@ export function SettingsUsage(props: SettingsCallbacks & SettingsRoute & { direc
   lifetime.observeOperation(operation => { if (!props.dependencies) owner.replaceLane(operation); });
   const manualMagpie = signal(false), magpieDraft = signal<string | null>(null);
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, () => lifetime.operation()?.current ?? (() => false));
+  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, () => lifetime.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   const selected = computed(() => state().results.find(result => result.providerId === (state().selectedProviderId ?? props.entity)));
   const palette = computed(() => usageSemanticPalette(nativeAppearance.current(), colorScheme()));
   const displaySettings = computed(() => ({ ...(state().settings ?? {}), ...(state().draft ?? {}) }));

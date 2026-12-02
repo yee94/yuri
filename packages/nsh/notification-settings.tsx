@@ -4,6 +4,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { SettingsActionHeader, SettingsGroup, SettingsToggleRow, settingsAction, settingsLifetime, settingsPageContent } from './settings-controls';
 import { SettingsTarget } from './settings-target';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { SettingsNativeNotifications } from './notification';
 import { nativeNotificationScope, nativeNotificationSettings } from './notification-runtime';
@@ -13,7 +14,7 @@ import { createNotificationPreferencesController, notificationEventFields } from
 export function SettingsNotifications(props: { target?: string; active?: boolean }) {
   const lifetime = settingsLifetime(), permissionBusy = signal(false);
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current);
+  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, undefined, androidNavigationHeaderTopInset);
   const current = () => lifetime.current() && nativeNotificationScope() !== null;
   const controller = createNotificationPreferencesController({
     read: nativeNotificationSettings.read, write: nativeNotificationSettings.write, synchronize: nativeNotificationSettings.synchronize,

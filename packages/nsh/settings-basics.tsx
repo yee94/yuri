@@ -14,6 +14,7 @@ import {
 } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { SettingsDefaults } from './settings-defaults';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { settingsBasicFields, settingsBasicTarget, settingsVoiceGroups } from './settings-basics-core';
 import { SettingsTarget } from './settings-target';
@@ -58,7 +59,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const state = settingsOperationLifetime(props.operationToken === undefined ? captureHostOperation() : props.operationToken, pageActive), data = signal<Row>({}), changes = signal<Row>({});
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
+  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   const reveal = (node: ViewRef) => { void navigation.reveal(node); };
   const prompt = signal(''), initialPrompt = signal('');
   const behaviorReadback = signal<Row | null>(null);

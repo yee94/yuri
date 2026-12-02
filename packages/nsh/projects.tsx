@@ -1,5 +1,6 @@
 import { batch, cleanup, colorScheme, computed, effect, host, lifecycle, List, Overlay, PanResponder, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, token, untracked, View, windowSize, type JSX, type ScrollRef, type ScrollEvent, type ViewRef, type GestureResponderEvent } from 'nsh';
 import { AlertDialog, Button, Input } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -2109,10 +2110,10 @@ export function ProjectDetail(props: ProjectDetailProps) {
         });
       }} />;
   }
-  return <NavPage title={props.project.name} popOnSwipe={!scroll.dragging()} headerVisible={!props.sheet} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={navigationIconActionClass()} accessibilityLabel={t('mobile.sessions.newSessionAria')} disabled={sessionPending()} onPress={() => { void create(); }}><Icon name="add" /></Button>}>
+  return <NavPage title={props.project.name} popOnSwipe={!scroll.dragging()} headerVisible={!props.sheet} overlayContent={!props.sheet} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button class={navigationIconActionClass()} accessibilityLabel={t('mobile.sessions.newSessionAria')} disabled={sessionPending()} onPress={() => { void create(); }}><Icon name="add" /></Button>}>
     <If when={!props.sheet || !creating()}>
     <Scroll ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={scroll.onScroll} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" refreshing={controller.loading()} onRefresh={() => { void controller.refresh(); void controller.loadDirectory(directory(), true); void controller.loadWorktrees(props.project); }}>
-      <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="p-4 gap-4" style={nativeDensity().pages.projectDetail}>
+      <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="p-4 gap-4" style={androidNavigationHeaderTopInset() > 0 ? { ...nativeDensity().pages.projectDetail, paddingTop: nativeDensity().pages.projectDetail.padding + androidNavigationHeaderTopInset() } : nativeDensity().pages.projectDetail}>
       <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
       <RemoteDeleteRetries controller={controller} />
       <ProjectsMutationRecovery controller={controller} />

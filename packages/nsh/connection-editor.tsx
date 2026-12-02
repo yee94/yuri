@@ -73,7 +73,7 @@ export function NativeConnectionEditor(props: NativeConnectionEditorProps) {
   const urlTitle = () => t('mobile.connect.url.label');
   const urlDisabled = () => disabled() || baseline()?.transport === 'relay';
   const blocked = () => confirming() || leave.blocked();
-  return <NavPage title={t('mobile.instances.editTitle')} headerBackTitle="" class="flex-1 bg-background"
+  return <NavPage title={t('mobile.instances.editTitle')} headerBackTitle="" overlayContent class="flex-1 bg-background"
     popOnBack={!blocked()} popOnSwipe={!blocked()} onBackPress={() => { if (blocked()) void back(); }}
     headerRight={<SettingsConfirmButton inNavigationBar testID="connection-editor-save" label={t('mobile.instances.saveEdit')}
       disabled={disabled() || !dirty() || !label().trim()} onPress={() => { void save(); }} />}>

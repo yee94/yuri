@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, Image, lifecycle, openUrl, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, TextView } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -84,8 +85,8 @@ export function NativeSetupTourPage(props: {
     try { if (!props.onOpenReadmeLink) throw new Error('Resource route unavailable'); await props.onOpenReadmeLink(url); }
     catch { if (active()) linkError.set(true); }
   }
-  return <NavPage testID="setup-tour-page" title={t('tour.title')} headerBackTitle="" class="flex-1 bg-background" popOnBack={!state().busy && !historyState().writing} onDismiss={() => props.controller.dismissNavigation()}>
-    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-6">
+  return <NavPage testID="setup-tour-page" title={t('tour.title')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnBack={!state().busy && !historyState().writing} onDismiss={() => props.controller.dismissNavigation()}>
+    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-6" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
       <Text class="text-sm text-muted-foreground">{t('tour.description')}</Text>
       <View class="flex-row flex-wrap gap-2"><Each of={setupTourSteps}>{step => <Button testID={`setup-tour-step-${step()}`} class={settingsAction + ' selected:bg-accent'} selected={state().step === step()} disabled={blocked()} accessibilityLabel={t(stepKeys[step()])} onPress={() => props.controller.move(step())}><Text class="text-foreground">{setupTourSteps.indexOf(step()) + 1} · {t(stepKeys[step()])}</Text></Button>}</Each></View>
       <If when={!!state().error || linkError()}><View class="gap-2">

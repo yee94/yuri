@@ -57,7 +57,7 @@ describe('real Settings outer Scroll density props', () => {
     for (const file of settingsPages) {
       const source = opening(file + '.tsx', 'Scroll', /contentClass="p-5 gap-5 pb-10"|contentStyle=\{settingsPageContent\(/);
       const adopted = source.includes('contentStyle={settingsPageContent(');
-      const node = render(source, { nativeDensity: () => density, settingsPageContent: () => density.settings.page, scroll, navigation, previewVisibility });
+      const node = render(source, { nativeDensity: () => density, settingsPageContent: () => density.settings.page, settingsPullToRefresh: () => ({}), scroll, navigation, previewVisibility });
       const entity = file === 'settings-projects' || file === 'settings-providers', scale = Math.sqrt(padding / 100);
       expect(node.props.contentStyle).toEqual(adopted
         ? density.settings.page
@@ -80,7 +80,7 @@ describe('real Settings outer Scroll density props', () => {
     const source = opening('settings.tsx', 'Scroll', 'testID="settings-home-scroll"');
     for (const titleVisible of [true, false]) {
       const showTitle = () => titleVisible;
-      const node = render(source, { nativeDensity: () => density, props, showTitle, outerHeaderContentTop, outerHeaderOverlap, headerCollapse: { onScroll: vi.fn() } });
+      const node = render(source, { nativeDensity: () => density, props, showTitle, outerHeaderContentTop, outerHeaderOverlap, androidNavigationHeaderTopInset: () => 0, headerCollapse: { onScroll: vi.fn() } });
       expect(node.props.style).toEqual(titleVisible ? { marginTop: -outerHeaderHeight(topInset) } : undefined);
       expect(node.props.contentStyle).toMatchObject({ paddingTop: titleVisible ? outerHeaderContentTop(topInset) : density.pages.settingsHome.paddingTop, paddingBottom: 69 });
     }
@@ -155,6 +155,7 @@ describe('real NativeSheet decoration and presentation', () => {
       if (id === './sheet-presentation') return { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents };
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
       if (id === './native-density') return { nativeSheetSpacing };
+      if (id === './navigation-inset') return { AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children };
       if (id === './i18n') return { t: (key: string) => key };
       throw new Error(id);
     } });
@@ -193,6 +194,7 @@ describe('real NativeSheet decoration and presentation', () => {
         if (id === 'nsh/base') return { Sheet: 'Sheet' };
         if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(100) };
         if (id === './native-density') return { nativeSheetSpacing };
+        if (id === './navigation-inset') return { AndroidNavigationHeaderInsetProvider: 'InsetProvider', AndroidNavigationSheetProvider: 'SheetProvider' };
         if (id === './sheet-presentation') return {};
         if (id === './i18n') return { t: (key: string) => key };
         throw new Error(id);
@@ -220,7 +222,7 @@ describe('real NativeSheet decoration and presentation', () => {
     expect(roundedSheet.props.popupClass).toBe('bg-background p-4');
     expect(roundedSheet.props.backdropClass).toBeUndefined();
     expect(roundedSheet.props.backdropStyle).toEqual({ backgroundColor: 'rgb(0 0 0 / 0.36)' });
-    expect(sheet.children[1]).toBe(child);
+    expect(((sheet.children[1] as Node).children[0] as Node).children[0]).toBe(child);
     const probe = (sheet.children[0] as Node).children[0] as Node;
     const view = (probe.type as (props: Node['props']) => Node)(probe.props);
     expect(view.props.style).toMatchObject({ position: 'absolute', pointerEvents: 'none' });

@@ -176,6 +176,7 @@ function collectionEditorCallbacks(fixture: ReturnType<typeof evaluateHost>, pag
     './model': model, './runtime': fixture.runtime, './state': { captureHostRequest: () => fixture.runtime.bindRequest(runtimeScope()), captureHostOperation, epoch: generation, app: { connection, runtimeScope } },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './settings-protocol': settingsProtocol, './settings-collections-core': collectionsCore,
     './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collection-operations': collectionOperations, './settings-search-core': settingsSearch,
     './settings-collection-scope': collectionScope, './settings-collection-jsonc': collectionJSONC,
     './settings-collection-kv': { SettingsCollectionKV: 'SettingsCollectionKV' }, './settings-collection-picker': { SettingsCollectionPicker: 'SettingsCollectionPicker' },

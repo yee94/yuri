@@ -4,6 +4,7 @@ import { fixtureRequest } from '../new-session-request.js';
 export function createHost(player) {
   const directory = '/fixture/actual', sessionID = 'context-actual';
   const session = { id: sessionID, title: 'Actual context conversation', location: { directory }, time: { created: 1000, updated: 3000 }, model: { providerID: 'actual', id: 'model' }, agent: 'build' };
+  const alternate = { ...session, id: 'context-alternate', title: 'Another context conversation', time: { created: 1500, updated: 2500 } };
   const decoy = { id: 'context-decoy', title: 'Do not use first session', location: { directory: '/fixture/decoy' }, time: { updated: 4000 } };
   const user = { id: 'context-user', sessionID, type: 'user', text: 'Synthetic question', time: { created: 1000 } };
   // Only output is measured; absent input/cache/cost/clock must not become zero.
@@ -138,7 +139,7 @@ export function createHost(player) {
       if (path === '/api/config/settings') { route.expect('GET'); return ok({ projects: [{ id: 'actual-project', name: 'Actual context project', path: directory }], showAssistantTps: true, sessionGoalEnabled: true }); }
       if (path === '/api/config/themes') { route.expect('GET'); return ok([]); }
       if (path === '/api/hosts') { route.expect('GET'); return ok({ supported: false, hubId: 'context-production', hosts: [], projects: [] }); }
-      if (path === '/api/yuri/session-index') { route.expect('GET'); return ok({ available: true, directories: [{ directory: decoy.location.directory, sessions: [decoy] }, { directory, sessions: [session] }] }); }
+      if (path === '/api/yuri/session-index') { route.expect('GET'); return ok({ available: true, directories: [{ directory: decoy.location.directory, sessions: [decoy] }, { directory, sessions: [session, alternate] }] }); }
       if (path === '/api/yuri/assistants/snapshot') { route.expect('GET'); return ok({ assistants: [] }); }
       if (path === '/api/yuri/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [], failedProjectIds: [] }); }
       if (path === '/api/session/active') { route.expect('GET'); return ok({ data: { [sessionID]: { type: 'running' } } }); }
@@ -153,17 +154,19 @@ export function createHost(player) {
       }
       if (path === '/api/agent') { route.expect('GET', ['location[directory]'], ['location[directory]']); return ok({ data: [{ name: 'build', mode: 'primary' }] }); }
       if (path === '/api/permission/request' || path === '/api/form') { route.expect('GET', ['directory'], ['directory']); return ok([]); }
-      if (path === '/api/session') { route.expect('GET', ['directory', 'parentID', 'search', 'limit', 'order', 'archived'], ['parentID', 'limit', 'order']); return ok({ data: params.get('parentID') !== 'null' ? [] : [session], cursor: {} }); }
+      if (path === '/api/session') { route.expect('GET', ['directory', 'parentID', 'search', 'limit', 'order', 'archived'], ['parentID', 'limit', 'order']); return ok({ data: params.get('parentID') !== 'null' ? [] : [session, alternate], cursor: {} }); }
       if (path === '/api/yuri/content-search') { route.expect('GET', ['q', 'limit'], ['q', 'limit']); return ok({ hits: [] }); }
       if (path === '/api/fs/find') { route.expect('GET', ['location[directory]', 'query', 'limit', 'type'], ['location[directory]', 'query', 'limit', 'type']); return ok({ data: [] }); }
       if (path === '/api/session/' + sessionID) { route.expect('GET', ['directory'], ['directory']); metadataReads++; return ok({ data: session }); }
+      if (path === '/api/session/' + alternate.id) { route.expect('GET', ['directory'], ['directory']); return ok({ data: alternate }); }
       if (path === '/api/session/' + sessionID + '/message') {
         route.expect('GET', ['directory', 'limit', 'order'], ['directory', 'limit', 'order']);
         if (params.get('limit') !== '20' || params.get('order') !== 'desc') throw new Error('Unexpected context history window');
         historyReads++; if (failHistory) { failHistory = false; return { status: 503, body: { error: 'Synthetic context history unavailable' } }; }
         return ok({ data: [assistant, user], complete: true });
       }
-      if (['inbox', 'permission/request', 'form'].some(suffix => path === '/api/session/' + sessionID + '/' + suffix)) { route.expect('GET', ['directory'], ['directory']); return ok([]); }
+      if (path === '/api/session/' + alternate.id + '/message') { route.expect('GET', ['directory', 'limit', 'order'], ['directory', 'limit', 'order']); return ok({ data: [], complete: true }); }
+      if ([sessionID, alternate.id].some(id => ['inbox', 'permission/request', 'form'].some(suffix => path === '/api/session/' + id + '/' + suffix))) { route.expect('GET', ['directory'], ['directory']); return ok([]); }
       throw new Error('Unexpected context production request: ' + input.path);
     } catch (failure) {
       rejected.push({ name, path: input?.path, error: String(failure instanceof Error ? failure.message : failure) });

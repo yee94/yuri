@@ -22,6 +22,7 @@ import { SettingsCollectionPicker } from './settings-collection-picker';
 import { SettingsCollectionPlugins } from './settings-collection-plugins';
 import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation, prepareCollectionSearchTarget } from './settings-search-core';
 import { SettingsActionHeader, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsSkillReadOnly, type SettingsDomain } from './settings-protocol';
@@ -59,7 +60,7 @@ export function SettingsCollection(props: Props) {
   const renameJournals = new Map<string, { operation: ReturnType<typeof createCollectionRename>; source: CollectionRenameSource; nextName: string }>();
   const renamePhase = () => { renameRevision(); return renameOperation?.phase(); };
   let scroll: ScrollRef | undefined;
-  const navigation = createSettingsTargetNavigation(() => scroll, () => current(), () => state.operation()?.current ?? (() => false));
+  const navigation = createSettingsTargetNavigation(() => scroll, () => current(), () => state.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   const targets = new Map<string, ViewRef>();
   const anchor = (id: string) => (ref: ViewRef) => { targets.set(id, ref); };
   const reveal = (id: string) => { const ref = targets.get(id); if (props.target === id && ref) void navigation.reveal(ref); };

@@ -48,7 +48,7 @@ export function AssistantSettings(props: AssistantSettingsProps) {
   });
   cleanup(() => { alive = false; sequence++; stop(); if (timer) clearTimeout(timer); });
   const bots = () => enabled() && operations.displayCurrent() ? app.bots() : [];
-  return <NavPage title={t('assistants.title')} headerBackTitle="" class="flex-1 bg-background">
+  return <NavPage title={t('assistants.title')} headerBackTitle="" overlayContent class="flex-1 bg-background">
     <Scroll testID="assistant-settings-catalog" class="flex-1" contentStyle={settingsPageContent()}
       onScrollDragEnd={settingsPullToRefresh(() => { if (!loading()) void load(); })}>
       <SettingsGroup testID="assistant-settings-group" label={t('assistants.settings.listTitle')} actions={

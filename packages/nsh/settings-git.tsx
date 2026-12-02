@@ -9,6 +9,7 @@ import { settingsObject, settingsRows } from './settings-protocol';
 import { SettingsGitHub } from './settings-github';
 import { SettingsGitCredentials } from './settings-git-credentials';
 import { GitIdentityFields, gitIdentityColor } from './settings-git-fields';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { NativeSheet } from './native-sheet';
 
@@ -40,7 +41,7 @@ export function SettingsGit(props: SettingsCallbacks & SettingsRoute & { active?
   }
 
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
+  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   const defaultID = signal(''), preferences = signal<Row>({});
   const update = (key: string, value: unknown) => { if (!editorOpen() || readOnly || !state.current() || state.busy() || pending() || completed()) return; draft.set({ ...draft(), [key]: value }); };
   async function load(operation: SettingsOperation | null = state.operation()) {

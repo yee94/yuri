@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, lifecycle, openUrl, Scroll, signal, Text, untracked, View } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { VOLCENGINE_TTS_RESOURCES, VOLCENGINE_TTS_VOICES } from '../ui/src/lib/voice/volcengine-catalog';
 import { t } from './i18n';
@@ -23,9 +24,9 @@ export function NativeSetupTourDetailPage(props: SettingsCallbacks & {
   const detail = props.detail;
   const header = createSettingsHeader();
   const title = () => detail.kind === 'provider' ? t('tour.models') : t(detail.section === 'asr' ? 'tour.configureInput' : 'tour.configureReadAloud');
-  return <NavPage title={title()} headerBackTitle="" class="flex-1 bg-background" headerRight={header.render()}>
+  return <NavPage title={title()} headerBackTitle="" overlayContent class="flex-1 bg-background" headerRight={header.render()}>
     <If when={detail.kind === 'provider' && !!detail.providerID}>
-      <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10"><SettingsIntegration integrationID={detail.kind === 'provider' ? detail.providerID || '' : ''} directory={props.directory} disabled={!props.active} />
+      <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}><SettingsIntegration integrationID={detail.kind === 'provider' ? detail.providerID || '' : ''} directory={props.directory} disabled={!props.active} />
         <Button class={settingsAction} disabled={!props.active} onPress={() => props.onOpen({ page: 'providers', directory: props.directory })}><Text class="text-foreground">{t('settings.page.providers.title')}</Text></Button>
       </Scroll>
     </If>
@@ -82,9 +83,9 @@ export function NativeSetupTourDoubaoPage(props: Pick<SettingsCallbacks, 'onBack
     if (disabled()) return;
     await life.perform(async () => { if (!(await openUrl('https://console.volcengine.com/speech/new')).opened) throw new Error(t('tour.operationFailed')); });
   }
-  return <NavPage testID="setup-tour-doubao-page" title={t('tour.configureVoice')} headerBackTitle="" popOnBack={false} onBackPress={() => { void back(); }} class="flex-1 bg-background"
+  return <NavPage testID="setup-tour-doubao-page" title={t('tour.configureVoice')} headerBackTitle="" overlayContent popOnBack={false} onBackPress={() => { void back(); }} class="flex-1 bg-background"
     headerRight={<SettingsConfirmButton inNavigationBar testID="setup-tour-voice-save" label={t('settings.common.actions.saveChanges')} disabled={disabled()} onPress={() => { void save(); }} />}>
-    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10">
+    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
       <If when={!!life.error()}><Text class="text-sm text-destructive">{life.error()}</Text><Button class={settingsAction} disabled={life.busy() || !active()} onPress={() => { if (ready()) void save(); else void life.perform(() => voice.load()); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></If>
       <If when={ready()}><SettingsGroup title={t('settings.voice.volcengine.name')}>
         <SettingsInput testID="setup-tour-voice-key" title={t('settings.voice.page.field.apiKey')} value={value('apiKey')} masked disabled={disabled()} onChange={next => voice.update('apiKey', next)} />

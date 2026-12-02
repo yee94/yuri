@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent } from 'nsh';
 import { AlertDialog, Button, TextView } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { Icon } from './Icon';
 import { navigationIconActionClass } from './navigation-actions';
@@ -404,8 +405,8 @@ export function ScheduledTaskDetail(props: ScheduledTaskDetailProps) {
   });
   observeRuns(active, () => { void catalog.load(); });
   const run = async () => { const item = currentItem(); if (!item) return; const target = await catalog.mutate(item, 'run'); if (target && catalog.current()) props.onOpenSession(target); };
-  return <NavPage title={text(task().name) || text(record(props.item.task).name)} headerBackTitle="" class="flex-1 bg-background" headerRight={<Button testID="scheduled-task-edit" class={navigationIconActionClass()} disabled={!active() || !catalog.latest(props.item)} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.edit')} onPress={() => { const item = catalog.latest(props.item); if (item && active()) props.onEdit(item); }}><Icon name="edit" size={20} /></Button>}>
-    <History active={active()} identity={taskIdentity(props.item)} onOpenSession={props.onOpenSession} header={<View class="gap-4">
+  return <NavPage title={text(task().name) || text(record(props.item.task).name)} headerBackTitle="" overlayContent class="flex-1 bg-background" headerRight={<Button testID="scheduled-task-edit" class={navigationIconActionClass()} disabled={!active() || !catalog.latest(props.item)} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.edit')} onPress={() => { const item = catalog.latest(props.item); if (item && active()) props.onEdit(item); }}><Icon name="edit" size={20} /></Button>}>
+    <History active={active()} identity={taskIdentity(props.item)} onOpenSession={props.onOpenSession} headerContentTop={nativeDensity().pages.scheduledHistory.paddingTop + androidNavigationHeaderTopInset()} header={<View class="gap-4">
       <Feedback catalog={catalog} />
       <If when={!!currentItem() && catalog.current()} else={<Text class="py-4 text-muted-foreground">{t('sessions.scheduledTasks.dialog.empty.noTasks')}</Text>}>
         <View class={`${card} p-4 gap-4`}>

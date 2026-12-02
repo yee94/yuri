@@ -1,5 +1,6 @@
 import { cleanup, colorScheme, computed, effect, Image, lifecycle, locale, reduceMotion, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Progress, TextView } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeSheet as Sheet } from './native-sheet';
 import claude from './assets/brand/history-import/claude-code.svg';
@@ -158,8 +159,8 @@ export function NativeHistoryImportPage(props: { controller: HistoryImportContro
   cleanup(stopCompletion);
   const primary = () => { state(); return props.controller.primary(); };
   const navigate = (work: () => void) => { if (props.active && lifecycle() === 'active' && props.controller.current() && !state().writing) work(); };
-  return <NavPage testID="history-import-page" title={t('historyImport.heading')} headerBackTitle="" class="flex-1 bg-background" popOnBack={!state().writing} onDismiss={props.onDismiss}>
-    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-6"><NativeHistoryImportStep controller={props.controller} active={props.active} onOpenTasks={props.onOpenTasks} /></Scroll>
+  return <NavPage testID="history-import-page" title={t('historyImport.heading')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnBack={!state().writing} onDismiss={props.onDismiss}>
+    <Scroll class="flex-1" contentClass="p-5 gap-5 pb-6" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}><NativeHistoryImportStep controller={props.controller} active={props.active} onOpenTasks={props.onOpenTasks} /></Scroll>
     <View class="flex-row flex-wrap justify-end gap-2 p-4" style={{ glassEffect: 'regular' }}><Button class={settingsAction} disabled={state().writing} onPress={() => navigate(props.onComplete)}><Text class="text-foreground">{t('tour.later')}</Text></Button><Button testID="history-import-next" class={settingsAction} disabled={primary().disabled} onPress={() => { void props.controller.proceed(); }}><Text class="text-foreground">{t(primary().background ? 'historyImport.background' : 'historyImport.next')}</Text></Button></View>
   </NavPage>;
 }
@@ -175,7 +176,7 @@ export function NativeHistoryImportTasksPage(props: { controller: HistoryImportC
   const state = observeImport(props.controller, () => props.active, 'tasks');
   const tasks = () => { state(); return props.controller.tasks(); }, receiptID = signal('');
   const blocked = () => !props.active || lifecycle() !== 'active' || !props.controller.current() || state().writing;
-  return <NavPage testID="history-import-tasks-page" title={t('backgroundTasks.title')} headerBackTitle="" class="flex-1 bg-background" popOnBack={!state().writing} onDismiss={props.onDismiss}><Scroll class="flex-1" contentClass="p-5 gap-5 pb-10">
+  return <NavPage testID="history-import-tasks-page" title={t('backgroundTasks.title')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnBack={!state().writing} onDismiss={props.onDismiss}><Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
     <NativeHistoryImportFeedback state={state()} controller={props.controller} />
     <If when={state().jobsReady && !tasks().length && !state().errors.jobs}><Text class="text-sm text-muted-foreground">{t('backgroundTasks.empty')}</Text></If>
     <Each of={tasks()}>{task => <SettingsGroup title={t('backgroundTasks.import')}><View class="flex-row items-center gap-3"><NativeHistoryImportRing job={task().job} active={props.active} /><Text class="flex-1 text-xs text-muted-foreground">{task().job.id}</Text></View><NativeHistoryImportProgress job={task().job} stale={task().stale} />

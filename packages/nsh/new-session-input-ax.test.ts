@@ -97,7 +97,7 @@ describe('new-session real Input AX registration call sites (static, not UIKit)'
         const updateSearch = source.text.match(/const updateSearch = \(value: string\) => \{[\s\S]*?\n  \};/)?.[0];
         expect(updateSearch).toBeDefined();
         const js = ts.transpileModule(`${updateSearch} exports.change = ${input.onChange.slice(1, -1)}; exports.clear = ${input.onClear.slice(1, -1)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-        vm.runInNewContext(js, { exports, search, expandedModel, current: () => true, searchLimit: { set: () => {} }, searchPageSize: 40, railPin: undefined, setActiveProvider: () => {}, modelScroll: null });
+        vm.runInNewContext(js, { exports, search, expandedModel, current: () => true, railPin: undefined, setActiveProvider: () => {}, modelScroll: null });
         const label = input.accessibilityLabel;
         const actualRegistration = jsxModule('new-session-native-owners.tsx').NativeNewSessionInputAX({ field: 'selection', label });
         const rendered = realSearch({ compact: true, testID: id, value: query, accessibilityLabel: label, placeholder: label, onChange: exports.change, onClear: exports.clear, registration: actualRegistration });

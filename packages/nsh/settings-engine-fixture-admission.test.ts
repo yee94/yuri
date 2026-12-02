@@ -92,7 +92,7 @@ for (const [kind, create, resource] of scenarios) {
     const root = path.dirname(fileURLToPath(import.meta.url));
     const source = ts.transpileModule(readFileSync(path.join(root, 'settings-controls.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
     const modules: Record<string, unknown> = { nsh, 'nsh/base': {}, './native-select': {}, './native-switch': {}, './i18n': { t: (key: string) => key }, './state': state, './settings-protocol': protocol,
-      './appearance': { nativeDensity: () => nativeLayoutDensity() }, './Icon': { Icon: 'Icon' }, './navigation-actions': { navigationIconActionClass: () => '' } };
+      './appearance': { nativeDensity: () => nativeLayoutDensity() }, './Icon': { Icon: 'Icon' }, './navigation-actions': { navigationIconActionClass: () => '' }, './navigation-inset': { androidNavigationHeaderTopInset: () => 0 } };
     vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in modules)) throw new Error('Unexpected fixture import ' + id); return modules[id]; } });
     let page!: ReturnType<typeof import('./settings-controls').settingsPageLifetime>;
     nsh.effect(() => {
@@ -189,6 +189,7 @@ it.each(['home', 'settings'] as const)('actual Assistant %s controller starts on
     './assistants-workspace': { AssistantWallpaper: 'AssistantWallpaper' },
     'nsh/base': { Button: 'Button', NavPage: 'NavPage', Input: 'Input' }, './Icon': { Icon: 'Icon' },
     './navigation-page': { NavPage: 'NavPage' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './assistants-avatar-live': { AssistantAvatar: 'Avatar' }, './assistants-swipe': { AssistantSwipeRow: 'Swipe' }, './assistants-details': {}, './assistants-settings': {},
   };
   function evaluate<T>(filename: string): T {

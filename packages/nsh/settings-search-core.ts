@@ -85,7 +85,7 @@ export function groupSettingsSearchResults(matches: readonly SettingsSearchItem[
 type Measurable = { measure: () => Promise<{ pagePosition: { y: number } } | null> };
 type SettingsScroll = Measurable & { scrollTo: (options: { y: number; animated: boolean }) => void };
 /** Layout owns the actual field offset. Never reorder controls or estimate heights for search. */
-export function createSettingsTargetNavigation(scroll: () => SettingsScroll | undefined, current: () => boolean, capture?: () => () => boolean) {
+export function createSettingsTargetNavigation(scroll: () => SettingsScroll | undefined, current: () => boolean, capture?: () => () => boolean, topInset?: () => number) {
   let offset = 0, completed = false, pending = false;
   return {
     onScroll: (event: { offset: { y: number } }) => { offset = event.offset.y; },
@@ -97,7 +97,7 @@ export function createSettingsTargetNavigation(scroll: () => SettingsScroll | un
       try {
         const [field, viewport] = await Promise.all([target.measure(), container.measure()]);
         if (!field || !viewport || !isCurrent()) return;
-        const y = Math.max(0, offset + field.pagePosition.y - viewport.pagePosition.y);
+        const y = Math.max(0, offset + field.pagePosition.y - viewport.pagePosition.y - (topInset?.() ?? 0));
         if (!Number.isFinite(y)) return;
         container.scrollTo({ y, animated: false }); completed = true;
       } finally { pending = false; }

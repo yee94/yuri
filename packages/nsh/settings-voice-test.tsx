@@ -1,5 +1,6 @@
 import { cleanup, effect, host, lifecycle, platform, Scroll, signal, Text, untracked, View } from 'nsh';
-import { Button, createNavStack, Dialog, NavPage, NavStack, TextView } from 'nsh/base';
+import { NavPage } from './navigation-page';
+import { Button, createNavStack, Dialog, NavStack, TextView } from 'nsh/base';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { native } from './runtime';
@@ -26,7 +27,7 @@ export function SettingsVoiceTests(props: SettingsVoiceTestProps) {
   const controller = createSettingsVoiceTestController({
     owner: `settings-voice-${++owners}`, current: props.current, dirty: () => props.dirty,
     draftRevision: () => props.draftRevision, disabled: () => props.disabled, allowed: kind => kind === 'tts' ? props.tts : props.asr,
-    confirm: kind => props.confirm(kind), call: props.call ?? native, asr: props.asrAdapter ?? null,
+    confirm: kind => props.confirm(kind), call: props.call ?? ((name, body) => name === 'speech.segment' ? native(name, body, { timeout: 0 }) : native(name, body)), asr: props.asrAdapter ?? null,
     previewText: settings => settings.voiceProvider === 'openai-compatible' ? t('settings.voice.page.preview.customServerLine')
       : t('settings.voice.page.preview.voiceLine', { voiceName: settings.voiceProvider === 'openai' ? settings.openaiVoice
         : settings.voiceProvider === 'say' ? settings.sayVoice : settings.voiceProvider === 'local' ? String(settings.localTtsVoiceId)
@@ -72,7 +73,7 @@ function SettingsVoiceAsrTestDialog(props: {
   const state = props.state;
   const asrBusy = () => ['saving', 'starting', 'processing'].includes(state().asr);
   const close = () => { void props.controller.closeAsr(revision); };
-  const content = <NavStack state={navigation} class="flex-1">{() => <NavPage title={t('settings.voice.volcengine.asrTest')} headerClass="bg-background text-foreground" onBackPress={close}
+  const content = <NavStack state={navigation} class="flex-1">{() => <NavPage title={t('settings.voice.volcengine.asrTest')} headerBackVisible={false} headerClass="bg-background text-foreground" onBackPress={close}
           header={<View class="flex-row items-center justify-between p-4"><Text class="text-base text-foreground">{t('settings.voice.volcengine.asrTest')}</Text><Button class={settingsAction} onPress={close}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></View>}
           headerRight={<Button testID="settings-voice-asr-close" class="min-h-11 px-3 items-center justify-center" onPress={close} accessibilityLabel={t('settings.common.actions.cancel')}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
            <Scroll class="flex-1" contentClass="p-5 gap-5 items-center" contentStyle={nativeDensity().pages.voiceTest}>

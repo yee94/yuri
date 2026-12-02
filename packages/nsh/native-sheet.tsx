@@ -3,6 +3,7 @@ import { Dialog, Sheet, type SheetProps } from 'nsh/base';
 import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
+import { AndroidNavigationHeaderInsetProvider, AndroidNavigationSheetProvider } from './navigation-inset';
 import { t } from './i18n';
 
 export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; intent: number; ownerGeneration: number; revision: number; open: boolean; active: boolean; current: boolean; status: 'none' | 'pending' | 'complete' | 'failed' | 'cancelled' }>;
@@ -144,7 +145,7 @@ function NativeBaseSheet(props: NativeSheetProps) {
       androidBottom() ? androidSheetEdgeReset : undefined,
       android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
     <If when={android}><SheetLayoutProbe onLayout={revealPanel} onDispose={resetPanel} /></If>
-    {props.children}
+    {android ? <AndroidNavigationSheetProvider value={true}><AndroidNavigationHeaderInsetProvider value={() => 0}>{props.children}</AndroidNavigationHeaderInsetProvider></AndroidNavigationSheetProvider> : props.children}
   </Sheet>;
 }
 

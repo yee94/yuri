@@ -6,6 +6,7 @@ import {
   TimeField,
   type SelectItem,
 } from "nsh/base";
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeSelect as Select } from './native-select';
 import { NativeSwitch as Switch } from './native-switch';
@@ -645,6 +646,7 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
   return (
     <NavPage
       headerBackTitle=""
+      overlayContent
       popOnBack={!navigation.blocked()}
       popOnSwipe={!navigation.blocked()}
       onBackPress={navigation.back}
@@ -1084,6 +1086,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
   return (
     <NavPage
       headerBackTitle=""
+      overlayContent
       popOnBack={!navigation.blocked()}
       popOnSwipe={!navigation.blocked()}
       onBackPress={navigation.back}
@@ -1100,7 +1103,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
       )}
       class="flex-1 bg-background"
     >
-      <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={nativeDensity().pages.editor}>
+      <Scroll class="flex-1" contentClass="p-5 gap-5 pb-10" contentStyle={{ ...nativeDensity().pages.editor, paddingTop: nativeDensity().pages.editor.paddingTop + androidNavigationHeaderTopInset() }}>
         <Group title={t("mobile.tabs.projects")}>
           <Choice
             title={t("mobile.tabs.projects")}

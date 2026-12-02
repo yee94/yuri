@@ -28,7 +28,7 @@ function componentClosures(file: string, name: string, observations: string, por
   return new Function(...Object.keys(ports), `${output}; return ${name};`)(...Object.values(ports));
 }
 const basePorts = { ...helpers, ...model, ...pickerHelpers, app: { runtimeScope: () => null }, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: () => {}, cleanup: () => {}, t: (key: string) => key };
-const pickerPorts = { ...basePorts, epoch: () => 1, platform: { os: 'ios' }, searchPageSize: 40, rowClass: '', token: (name: string) => name,
+const pickerPorts = { ...basePorts, epoch: () => 1, platform: { os: 'ios' }, rowClass: '', token: (name: string) => name,
   openModelVariantMemory: () => ({ read: async () => ({}) }), View: 'View', Scroll: 'Scroll', Text: 'Text', Button: 'Button', If: 'If', Each: 'Each', NativeModelPickerHandle: 'Handle', NativeModelVariantHeader: 'VariantHeader', NativeModelVariants: 'Variants', NativeSheetSearch: 'Search', NativeNewSessionInputAX: 'InputAX', Icon: 'Icon', h: () => null };
 
 function starters() {

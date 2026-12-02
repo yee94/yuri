@@ -118,6 +118,7 @@ async function productionFixture(initialActive = true) {
     './settings-voice-test-core': testCore, './settings-voice-test-labels': labels, './settings-voice-test-presentation': presentation,
     './Icon': { Icon: 'Icon' },
     './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './appearance': { nativeDensity: () => nativeLayoutDensity(100), nativeChatTextStyle: () => ({}) },
   };
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {

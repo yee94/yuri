@@ -11,6 +11,7 @@ import { settingsPreferenceFields, settingsPreferencePatch, settingsPreferenceRe
 import { hasPreferenceChoicePresentation, SettingsPreferenceChoiceField, SettingsPreferenceSegments } from './settings-preferences-fields';
 import { createPreferencePreviewVisibility } from './settings-preferences-preview-visibility';
 import { SettingsTarget } from './settings-target';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { CODE_FONT_OPTIONS, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { themes } from '../ui/src/lib/theme/themes';
@@ -170,7 +171,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   }
 
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false));
+  const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   const customThemes = signal<Theme[]>([]), themeError = signal(''), themeBusy = signal(false);
   const fields = settingsPreferenceFields.filter(field => field.page === props.page);
   const initial = (key: string) => key === 'sidebarBrandName' ? brandPreference()?.sidebarBrandName : key === 'iosNativeUiEnabled' ? iosPreference()?.iosNativeUiEnabled : isDeviceAppearancePreference(key) ? deviceAppearance()?.[key] : isDeviceChatPreference(key) ? deviceChatPreferences()?.[key] : settings()[key] ?? settingsPreferenceFields.find(field => field.key === key)?.initial;

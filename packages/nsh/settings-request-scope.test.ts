@@ -56,6 +56,8 @@ function productionPages() {
     './state': { captureHostRequest, epoch: () => generation, app: { connection: () => ({ id: connection }) } },
     './runtime-scope': runtimeScope,
     './Icon': { Icon: 'Icon' }, './settings-collections-core': collections,
+    './navigation-actions': { navigationIconActionClass: () => '' },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './settings-collection-operations': collectionOperations, './settings-search-core': settingsSearch,
     './settings-collection-scope': collectionScope, './settings-collection-jsonc': collectionJSONC,
     './settings-collection-kv': { SettingsCollectionKV: 'SettingsCollectionKV' }, './settings-collection-picker': { SettingsCollectionPicker: 'SettingsCollectionPicker' },

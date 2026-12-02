@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, lifecycle, List, signal, Text, untracked, View, Clipboard } from 'nsh';
 import { Button, Editor } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { DisplayTimePreference } from '../ui/src/lib/time-format-core';
@@ -32,7 +33,7 @@ const small = 'text-xs text-muted-foreground';
 
 /** Full context overview, distinct from the header metadata/quota popup. */
 export function NativeContextUsagePage(props: NativeContextUsageProps) {
-  return <NavPage title={t('commandPalette.item.showContextUsage')} headerBackTitle="" hidesBottomBarWhenPushed class="flex-1 bg-background">
+  return <NavPage title={t('commandPalette.item.showContextUsage')} headerBackTitle="" overlayContent hidesBottomBarWhenPushed class="flex-1 bg-background">
     <If when={!!props.scope} else={<View class="flex-1 items-center justify-center p-6"><Text class={small}>{t('contextSidebar.empty.openSession')}</Text></View>}>
       <Each of={props.scope ? [props.scope] : []} key={scope => contextUsageScopeKey(scope)}>{scope => <ContextUsageContent {...props} scope={scope()} />}</Each>
     </If>
@@ -70,7 +71,7 @@ function ContextUsageContent(props: NativeContextUsageProps & { scope: ContextUs
   const state = computed(() => { version(); return owner.state(); });
   const ids = computed(() => { version(); return owner.order(); });
   return <List testID="context-usage-list" class="flex-1 bg-background" contentClass="px-5 pb-6 gap-1" each={ids()} keyExtractor={id => id}
-    header={<View class="pt-6">
+    header={<View class="pt-6" style={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 24 + androidNavigationHeaderTopInset() } : undefined}>
       <If when={state().loading}><Text class={small}>{t('common.loading')}</Text></If>
       <If when={state().error}><View class="gap-2 pb-3"><Text class="text-xs text-destructive">{t('contextSidebar.error.load')}</Text><Text testID="context-usage-error" class="text-xs text-destructive">{state().error}</Text><Button testID="context-usage-retry" class="min-h-11 bg-secondary rounded-lg px-3 items-center justify-center" onPress={props.onRetry}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
       <If when={copyError()}><View><Text class="text-xs text-destructive">{t('memoryDebugPanel.streaming.copy.failed')}</Text><Text class="text-xs text-destructive">{copyError()}</Text></View></If>

@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Speech, type SpeechSession } from './system-speech';
 import { Button, Input } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
@@ -96,7 +97,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
     open(entry.owner.project.id ? entry.owner.project : undefined, entry.owner.directory);
   });
   cleanup(() => { alive = false; void ownership()?.disposePage().catch(() => {}); });
-  return <NavPage testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" class="flex-1 bg-background" popOnSwipe={!current() || !starterGesture()} onDismiss={() => { starterGesture.set(false); void ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
+  return <NavPage testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !starterGesture()} onDismiss={() => { starterGesture.set(false); void ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
     <NativeToast testID="new-session-branch-complete" message={branchNotice()} active={current()} />
      <NativeToast testID="new-session-open-notice" message={notice()} active={current()} />
     <Each of={ownership() ? [ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onSelection={props.onSelection} onStarterGestureChange={active => starterGesture.set(active)} onBranchNotice={branchNotice.set} />}</Each>
@@ -253,7 +254,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   return <View class="flex-1">
     <NativeToast testID="new-session-action-notice" message={notice()} active={current()} />
     <If when={ownership.transferred()} else={<>
-      <Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={nativeDensity().chat.welcome}>
+      <Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + androidNavigationHeaderTopInset() }}>
         <View class="items-center">
           <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
           <NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {

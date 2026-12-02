@@ -8,6 +8,7 @@ import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { SettingsActionHeader, SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime } from './settings-controls';
 import { nativeMagicDescriptions, nativeMagicPlaceholders } from './settings-magic-defaults';
 import { createMagicPromptsEditor, emptyMagicPromptsSnapshot, magicPromptGroups, type MagicPromptEntry } from './settings-magic-state';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { SettingsTarget } from './settings-target';
 
@@ -50,7 +51,7 @@ function MagicPromptsEditor(props: { entry: MagicPromptEntry; target?: string })
   lifetime.observeOperation(operation => { editor.replaceLane(operation); if (operation) void editor.load(); });
   const disabled = () => !lifetime.current() || !!snapshot().busy;
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, () => lifetime.operation()?.current ?? (() => false));
+  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, () => lifetime.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   void editor.load();
   return <View class="flex-1"><Scroll testID="magic-editor" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
     <SettingsActionHeader testID="magic-actions" actions={

@@ -41,6 +41,13 @@ public final class NavigationBridge implements NativeHandlers.Bridge, NativeHand
 
     @Override
     public void install() {
+        view.handle("navigation.back", (input, reply) -> {
+            if (!foreground) {
+                reply.resolve(false);
+                return;
+            }
+            reply.resolve(view.handleBack());
+        });
         view.handle("navigation.keyboard-handoff", (input, reply) -> {
             if (input instanceof Map<?, ?> options && options.get("cancel") instanceof Number ticket) {
                 cancelKeyboardHandoff(ticket.intValue());

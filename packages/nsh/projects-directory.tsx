@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { NativeSelect as Select } from './native-select';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
@@ -325,8 +326,8 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
     if (controller.clone()) return t('directoryExplorerDialog.actions.cloneAndAdd');
     return t(createTarget() ? 'directoryExplorerDialog.actions.createAndAdd' : 'directoryExplorerDialog.actions.addProject');
   };
-  return <NavPage title={t('directoryExplorerDialog.title')} headerVisible={props.headerVisible} headerBackTitle="" popOnBack={!controller.pending()} popOnSwipe={!controller.pending()} class="flex-1 bg-background">
-    <Scroll class="flex-1" contentClass="p-4 gap-4">
+  return <NavPage title={t('directoryExplorerDialog.title')} headerVisible={props.headerVisible} overlayContent={props.headerVisible !== false} headerBackTitle="" popOnBack={!controller.pending()} popOnSwipe={!controller.pending()} class="flex-1 bg-background">
+    <Scroll class="flex-1" contentClass="p-4 gap-4" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 16 + androidNavigationHeaderTopInset() } : undefined}>
       <Text class="text-sm text-muted-foreground">{t('directoryExplorerDialog.description')}</Text>
       <View testID="projects-directory-workspace-toggle" role="checkbox" accessible class={`${quiet} flex-row gap-2`} disabled={controller.pending()}
         accessibilityLabel={t('directoryExplorerDialog.toggle.multipleProjects')} accessibilityState={{ checked: controller.workspace() }} onPress={controller.toggleWorkspace}>

@@ -3,6 +3,7 @@ import { createOuterHeaderCollapse, OuterHeader, outerHeaderOverlap } from './ou
 import { outerHeaderContentTop } from './outer-header-core';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { Button, Input } from 'nsh/base';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -184,7 +185,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
       keyboardShouldPersistTaps="handled" keyboardDismissMode="none"
       contentStyle={{
         ...nativeDensity().pages.settingsHome,
-        paddingTop: showTitle() ? outerHeaderContentTop(props.topInset) : nativeDensity().pages.settingsHome.paddingTop,
+        paddingTop: showTitle() ? outerHeaderContentTop(props.topInset) : nativeDensity().pages.settingsHome.paddingTop + androidNavigationHeaderTopInset(),
         paddingBottom: (props.bottomInset ?? 0) + 40,
       }}>
       <View testID="settings-search-field" style={{ height: 44 }}>
@@ -248,7 +249,7 @@ export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { direct
   const collectionNavigation = signal<SettingsCollectionNavigation>({ blocked: false, back: () => undefined });
   const header = createSettingsHeader();
   const entry = SETTINGS_ENTRIES.find(item => item.page === props.page);
-  return <NavPage title={entry ? t(entry.title) : t('settings.view.home.title')} headerBackTitle="" class="flex-1 bg-background" headerRight={header.render()}
+  return <NavPage title={entry ? t(entry.title) : t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1 bg-background" headerRight={header.render()}
     popOnBack={!collectionNavigation().blocked} popOnSwipe={!collectionNavigation().blocked}
     onBackPress={() => { if (collectionNavigation().blocked) collectionNavigation().back(); }}>
     <If when={props.page === 'appearance' || props.page === 'chat'}><SettingsPreferences {...props} registerHeader={header.register} onCollectionNavigation={next => { collectionNavigation.set(next); props.onCollectionNavigation?.(next); }} /></If>

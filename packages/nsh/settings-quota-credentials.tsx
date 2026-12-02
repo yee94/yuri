@@ -109,7 +109,7 @@ export function SettingsQuotaCredentialsPage(props: SettingsQuotaCredentialsProp
       props.onSaved?.(result.status, action); props.onBack();
     }
   }
-  return <NavPage title={`${props.providerName} · ${t('settings.providers.quota.title')}`} headerBackTitle="" class="flex-1 bg-background" popOnBack={false} onBackPress={close}
+  return <NavPage title={`${props.providerName} · ${t('settings.providers.quota.title')}`} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnBack={false} onBackPress={close}
     headerRight={<If when={state().open}><SettingsConfirmButton inNavigationBar testID="quota-form-save" label={t('settings.providers.page.openCodeGo.save')} disabled={blocked()} onPress={() => { void perform('save'); }} /></If>}>
     <Scroll class="flex-1" contentStyle={settingsPageContent()}>
       <SettingsGroup description={t('settings.providers.quota.description')}>

@@ -24,7 +24,7 @@ export type ProjectSettingsNavigation = { blocked: boolean; back: () => void };
 export function SettingsProjectsPage(props: ProjectsProps) {
   const navigation = signal<ProjectSettingsNavigation>({ blocked: false, back: () => undefined });
   const header = createSettingsHeader();
-  return <NavPage title={t('settings.page.projects.title')} headerBackTitle="" class="flex-1 bg-background" headerRight={header.render()} popOnBack={!navigation().blocked} popOnSwipe={!navigation().blocked} onBackPress={() => { if (navigation().blocked) navigation().back(); }}>
+  return <NavPage title={t('settings.page.projects.title')} headerBackTitle="" overlayContent class="flex-1 bg-background" headerRight={header.render()} popOnBack={!navigation().blocked} popOnSwipe={!navigation().blocked} onBackPress={() => { if (navigation().blocked) navigation().back(); }}>
     <SettingsProjects {...props} registerHeader={header.register} inNavigationBar onNavigation={next => navigation.set(next)} />
   </NavPage>;
 }

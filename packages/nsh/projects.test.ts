@@ -57,7 +57,7 @@ beforeEach(() => {
     nsh: { signal, batch: (work: () => unknown) => work(), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work, cleanup: (stop: () => void) => dispose.push(stop), host: { on: (_name: string, listener: (payload: unknown) => void) => { emit = listener; return () => {}; } }, lifecycle: () => 'active' },
     // This suite never mounts UI. Isolate only the native presentation leaves;
     // createProjectsController and the page-operation fencing remain production code.
-    'nsh/base': {}, 'nsh/mobile': {}, './navigation-page': {}, './error-notice': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
+    'nsh/base': {}, 'nsh/mobile': {}, './navigation-page': {}, './navigation-inset': { androidNavigationHeaderTopInset: () => 0 }, './error-notice': {}, './native-sheet': { NativeSheet: () => { throw new Error('Controller tests must not mount a Sheet'); } }, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     './runtime': { request, query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${encodeURIComponent(id)}/${suffix}` },
     './read-swr': readSWR,
     './runtime-scope': runtimeScope,
