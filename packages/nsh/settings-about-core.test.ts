@@ -65,8 +65,8 @@ describe('truthful read-only discovery never implicitly executes an update', () 
     expect(new Set(read.mock.calls.map(([path]) => path))).toEqual(new Set(['/api/system/info', '/api/opencode/upgrade-status', '/api/system/update']));
     expect(call.mock.calls.map(([name]) => name)).toEqual(['native.clientMetadata', 'native.diagnostics.status']);
   });
-  test('502 keeps authoritative operation status and marks discovery failed', () => {
-    const value = aboutReadResponse('/api/system/update', { status: 502, body: { ...update, operation: { ...operation, error: '/private' } } });
+  test.each(['/api/system/update', '/api/system/update?channel=beta'])('502 from %s keeps authoritative operation status and marks discovery failed', path => {
+    const value = aboutReadResponse(path, { status: 502, body: { ...update, operation: { ...operation, error: '/private' } } });
     expect(parseAboutHostUpdate(value)).toMatchObject({ operation: 'restarting', checkFailed: true });
     expect(() => aboutReadResponse('/api/system/info', { status: 502, body: {} })).toThrow();
   });
@@ -111,6 +111,16 @@ describe('snapshot privacy and explicit share outcomes', () => {
   test('disabled diagnostics prevents export at the domain boundary', async () => {
     const { controller, call } = fixture(); await controller.refresh(); await controller.setDiagnostics(false); await controller.exportDiagnostics();
     expect(call.mock.calls.filter(([name]) => name === 'native.diagnostics.export')).toHaveLength(0);
+  });
+  test('reads and changes the device preference while the Host is unavailable', async () => {
+    const { read, call } = fixture();
+    const controller = createSettingsAbout({ read, call, current: () => false, deviceCurrent: () => true, hostID: null });
+    await controller.refresh();
+    expect(controller.state().diagnostics.value?.enabled).toBe(true);
+    await controller.setDiagnostics(false);
+    expect(controller.state().diagnostics.value?.enabled).toBe(false);
+    expect(call).toHaveBeenLastCalledWith('native.diagnostics.setEnabled', { enabled: false });
+    expect(read).not.toHaveBeenCalled();
   });
   test('failed preference write keeps old preference and is retryable', async () => {
     const { controller, call } = fixture(); await controller.refresh(); call.mockRejectedValue(new Error('private'));

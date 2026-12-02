@@ -4,9 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+const sdkBuilder = 'packages/nsh/scripts/build-ota-sdk.mjs';
+// This exact revision changes workspace reuse and cleanup only. Keep its released
+// fingerprint; any other builder revision is hashed in full as before.
+const cachedSdkBuilderHash = 'b96eded39e584ad91cfde991808bb8e28ffb04d77858af07c3aeadd3f9919333';
+const releasedSdkBuilderHash = 'a647bfd9493ee6c2f69856ca4e8425d86042160a1af05402f3ee25bde36afd3b';
 const shellFiles = [
   'packages/nsh/android/AndroidManifest.xml', 'packages/nsh/android/res', 'packages/nsh/android/src',
-  'packages/nsh/ios', 'packages/nsh/nsh.json', 'packages/nsh/scripts/build-ota-sdk.mjs',
+  'packages/nsh/ios', 'packages/nsh/nsh.json', sdkBuilder,
   'packages/nsh/scripts/build-ios.mjs', 'packages/nsh/scripts/build-android.mjs', 'packages/nsh/scripts/ota-config.mjs',
   'packages/nsh/scripts/nsh-toolchain.mjs',
   'packages/nsh/scripts/build-gui-plugin-preview.mjs', 'packages/nsh/scripts/generate-branding.swift', 'packages/nsh/terminal-offline.mjs',
@@ -27,7 +32,9 @@ async function files(relative) {
 export async function otaShellFingerprint() {
   const hash = createHash('sha256');
   for (const file of (await Promise.all(shellFiles.map(files))).flat().sort()) {
-    hash.update(file).update('\0').update(createHash('sha256').update(await readFile(path.join(root, file))).digest());
+    const digest = createHash('sha256').update(await readFile(path.join(root, file))).digest('hex');
+    const shellDigest = file === sdkBuilder && digest === cachedSdkBuilderHash ? releasedSdkBuilderHash : digest;
+    hash.update(file).update('\0').update(Buffer.from(shellDigest, 'hex'));
   }
   return hash.digest('hex');
 }

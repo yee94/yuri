@@ -117,8 +117,10 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     if (!op.current() || !pageCurrent()) return;
     const resource = controller.state().hostUpdate;
     if (resource.value?.plan || resource.value?.task?.status === 'failed') {
+      const opened = hostOpen();
       await controller.prepareUpdate();
       if (!op.current() || !pageCurrent()) return;
+      if (opened && !hostOpen()) { controller.cancelUpdate(); return; }
       displayPlan.set(controller.state().updateConfirm?.plan ?? null);
       hostOpen.set(true);
     } else if (aboutUpdateActive(resource.value)) hostOpen.set(true);
@@ -163,7 +165,12 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   const hostOffer = () => state().hostUpdate.status === 'ready' && !state().hostUpdate.value?.checkFailed && !hostBusy() ? state().hostUpdate.value?.plan : null;
   const hostVersion = () => state().hostUpdate.value?.currentVersion ?? state().host.value?.version ?? unknown();
   const hostConfirmation = () => state().updateConfirm?.plan;
-  const hostNotes = () => hostConfirmation()?.releaseNotes || displayPlan()?.releaseNotes || (updateTask() || hostConfirmation() ? t('settings.yuri.about.hostUpdate.noNotes') : undefined);
+  const hostNotes = () => {
+    const plan = hostConfirmation(), shown = displayPlan(), task = updateTask();
+    if (plan) return plan.releaseNotes || t('settings.yuri.about.hostUpdate.noNotes');
+    if (shown && task?.version === shown.version && task.kind === shown.kind && shown.releaseNotes) return shown.releaseNotes;
+    if (task) return t('settings.yuri.about.hostUpdate.noNotes');
+  };
   async function openAboutLink(url: string) {
     if (!pageCurrent()) return;
     try {

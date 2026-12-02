@@ -72,7 +72,7 @@ export const aboutUpdateActive = (value: AboutHostUpdate | null) => !!value?.ope
 export function aboutReadResponse(path: string, value: unknown): unknown {
   const row = object(value), status = row.status;
   if (typeof status !== 'number' || !Number.isInteger(status)) throw new Error('about_invalid_response');
-  if (path === '/api/system/update' && status === 502) return { ...object(row.body), checkFailed: true };
+  if (status === 502 && (path === '/api/system/update' || path.startsWith('/api/system/update?'))) return { ...object(row.body), checkFailed: true };
   if (status < 200 || status >= 300) {
     const failure = new Error('about_read_failed') as Error & { status: number };
     failure.status = status; throw failure;
@@ -224,8 +224,9 @@ function createAboutLane(input: AboutDependencies, channel: UpdateChannel | unde
     },
     async reconcileUpdate() {
       if (state.updateBusy || state.hostUpdate.refreshing || !deps.current()) return;
+      const revision = channelRevision;
       await hostUpdate();
-      if (state.hostUpdate.status === 'ready' && !state.hostUpdate.value?.checkFailed) set({ ...state, updateUncertain: false, updateFailed: false });
+      if (revision === channelRevision && state.hostUpdate.status === 'ready' && !state.hostUpdate.value?.checkFailed) set({ ...state, updateUncertain: false, updateFailed: false });
     },
     async setDiagnostics(enabled: boolean) {
       if (!deviceCurrent() || state.diagnosticsBusy || state.exporting || state.diagnostics.refreshing) return;

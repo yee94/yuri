@@ -40,6 +40,22 @@ describe('Host update real CGI orchestration, all synthetic', () => {
     await core.confirmUpdate();
     expect(submitUpdate).toHaveBeenCalledExactlyOnceWith({ version: plan.version, channel: 'beta', planId: 'beta-plan', allowDowngrade: false });
   });
+  test('a discarded channel response cannot settle an uncertain remote update', async () => {
+    const { core, read, submitUpdate } = fixture();
+    await core.prepareUpdate();
+    submitUpdate.mockRejectedValue(new Error('connection lost'));
+    await core.confirmUpdate();
+    let finish!: (value: unknown) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const old = core.reconcileUpdate();
+    let fail!: (reason: Error) => void;
+    read.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    core.selectUpdateChannel('beta');
+    finish(snapshot); await old;
+    expect(core.state().updateUncertain).toBe(true);
+    fail(new Error('host restarting'));
+    expect(submitUpdate).toHaveBeenCalledTimes(1);
+  });
   test('confirmation submits only the existing four CGI fields; double-submit cannot duplicate admission', async () => {
     const { core, submitUpdate } = fixture(); await core.prepareUpdate();
     let finish!: (value: unknown) => void; submitUpdate.mockImplementation(() => new Promise(resolve => { finish = resolve; }));

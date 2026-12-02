@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nshVersion as version } from './nsh-toolchain.mjs';
@@ -8,26 +8,13 @@ import { nshVersion as version } from './nsh-toolchain.mjs';
 const [platform, ...abis] = process.argv.slice(2);
 if (!['ios', 'android'].includes(platform) || (platform === 'ios' && abis.length)) throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...]');
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-mkdirSync(output, { recursive: true });
-const work = mkdtempSync(path.join(output, 'ota-sdk-'));
-const archive = path.join(work, 'source.tar.gz');
-const source = path.join(work, `nsh-${version}`);
-const run = (command, args, cwd = work) => execFileSync(command, args, { cwd, stdio: 'inherit' });
-run('curl', ['--fail', '--silent', '--show-error', '--location', `https://codeload.github.com/longbridge/nsh/tar.gz/refs/tags/v${version}`, '--output', archive]);
-if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== '2b9569b4771336c3cfefc8eb9c5b3ae8984c2e2ef0a10d26e8ef2efde8d2aca1') {
-  throw new Error(`Unexpected NSH ${version} source archive`);
-}
-run('tar', ['-xzf', archive]);
-// xtask embeds its checkout path and reads build products directly from it.
-process.env.CARGO_TARGET_DIR = path.join(source, 'target');
+const archiveHash = '2b9569b4771336c3cfefc8eb9c5b3ae8984c2e2ef0a10d26e8ef2efde8d2aca1';
+const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
 // Use the same entry points for the embedded shells and expose the existing channel selector to package checks.
 function edit(file, before, after) {
-  const target = path.join(source, file);
-  const text = readFileSync(target, 'utf8');
-  if (text.split(before).length !== 2) throw new Error(`NSH ${version} source mismatch in ${file}`);
-  writeFileSync(target, text.replace(before, () => after));
+  patches.push({ file, before, after });
 }
 
 edit('crates/nsh-core/src/runtime/updater.rs', 'struct PackageCheckOptions {', 'struct PackageCheckOptions {\n    /// A signed manifest channel declared by the installed app.\n    pub(crate) channel: Option<String>,');
@@ -81,7 +68,6 @@ if (platform === 'ios') {
             app.view.set_asset_base(directory.map(|dir| AssetBase::Directory(dir.join("assets"))));
             app.view.load(bundle);
         }`);
-  run('cargo', ['xtask', 'ios-embed', '--no-catalyst', '--no-dev'], source);
 } else {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', '    boolean loadAssetBundle(String dir, boolean packages)', '    public boolean loadAssetBundle(String dir, boolean packages)');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', `    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
@@ -97,24 +83,78 @@ if (platform === 'ios') {
     private void activityState(Activity activity, int state) {
         if (activity != activity(getContext()) || state == lifecycle) return;
         if (state != 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
-  // StackBox promotes both screens to hardware layers during slides and predictive back.
-  // A backdrop in either screen would invalidate those layers and replay the moving pages on every frame.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Backdrop.java', `        for (View v = view; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
-            chain.add(0, v);`, `        for (View v = view; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
-            if (v instanceof StackBox.ScreenBox && v.getLayerType() == View.LAYER_TYPE_HARDWARE) {
-                if (node.hasDisplayList()) {
-                    node.discardDisplayList();
-                    view.invalidate();
-                }
-                releaseWebViews();
-                return true;
-            }
-            chain.add(0, v);`);
-  run('cargo', ['xtask', 'android-embed', '--no-dev', ...abis.flatMap(abi => ['--abi', abi])], source);
+  // A backdrop re-records everything behind the view and blurs its whole area on every frame, so Android never mounts one.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.setBackdrop(v, fx.backdrop.blur);', 'decor.setBackdrop(v, 0);');
 }
 
+// xtask embeds its checkout path and reads build products directly from it.
+const cache = path.join(output, 'ota-sdk-cache', platform);
+const source = path.join(cache, 'source');
+const target = path.join(source, 'target');
 const dist = path.join(source, 'dist/nsh');
-writeFileSync(path.join(dist, `yuri-ota-sdk-${platform}`), `${version}\n`);
-const destination = path.join(output, `ota-sdk-${platform}-${path.basename(work)}`);
-renameSync(dist, destination);
+const staging = path.join(target, platform === 'ios' ? 'ios-embed' : 'android');
+const marker = '.yuri-ota-sdk-source';
+const sourceHash = createHash('sha256').update(JSON.stringify([version, archiveHash, patches])).digest('hex');
+const lock = path.join(cache, 'build.lock');
+mkdirSync(cache, { recursive: true });
+try {
+  mkdirSync(lock);
+} catch (error) {
+  if (error.code !== 'EEXIST') throw error;
+  throw new Error(`The ${platform} OTA SDK build workspace is locked: ${lock}`, { cause: error });
+}
+
+let work;
+let destination;
+try {
+  work = mkdtempSync(path.join(output, 'ota-sdk-'));
+  prepareSource(work);
+  rmSync(dist, { recursive: true, force: true });
+  rmSync(staging, { recursive: true, force: true });
+  const args = platform === 'ios'
+    ? ['xtask', 'ios-embed', '--no-catalyst', '--no-dev']
+    : ['xtask', 'android-embed', '--no-dev', ...abis.flatMap(abi => ['--abi', abi])];
+  execFileSync('cargo', args, {
+    cwd: source,
+    env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL ?? '0' },
+    stdio: 'inherit',
+  });
+  writeFileSync(path.join(dist, `yuri-ota-sdk-${platform}`), `${version}\n`);
+  destination = path.join(output, `ota-sdk-${platform}-${path.basename(work)}`);
+  renameSync(dist, destination);
+} finally {
+  try {
+    if (work) rmSync(work, { recursive: true, force: true });
+    rmSync(dist, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
+  } finally {
+    rmdirSync(lock);
+  }
+}
 console.log(destination);
+
+function prepareSource(work) {
+  try {
+    if (readFileSync(path.join(source, marker), 'utf8') === sourceHash) return;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+
+  const archive = path.join(work, 'source.tar.gz');
+  const checkout = path.join(work, `nsh-${version}`);
+  const options = { cwd: work, stdio: 'inherit' };
+  execFileSync('curl', ['--fail', '--silent', '--show-error', '--location', `https://codeload.github.com/longbridge/nsh/tar.gz/refs/tags/v${version}`, '--output', archive], options);
+  if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== archiveHash) {
+    throw new Error(`Unexpected NSH ${version} source archive`);
+  }
+  execFileSync('tar', ['-xzf', archive], options);
+  for (const { file, before, after } of patches) {
+    const target = path.join(checkout, file);
+    const text = readFileSync(target, 'utf8');
+    if (text.split(before).length !== 2) throw new Error(`NSH ${version} source mismatch in ${file}`);
+    writeFileSync(target, text.replace(before, () => after));
+  }
+  writeFileSync(path.join(checkout, marker), sourceHash);
+  rmSync(source, { recursive: true, force: true });
+  renameSync(checkout, source);
+}
