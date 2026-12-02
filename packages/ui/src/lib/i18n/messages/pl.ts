@@ -390,6 +390,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.files.html.exitFullscreenAria': 'Zamknij pełny ekran',
   'mobile.files.html.viewSourceAria': 'Pokaż kod źródłowy',
   'mobile.files.html.viewPreviewAria': 'Pokaż podgląd',
+  'mobile.files.media.playAria': 'Odtwórz multimedia',
   'mobile.changes.placeholder.title': 'Zmiany',
   'mobile.changes.placeholder.description': 'Tutaj będą przegląd drzewa roboczego, sync i commity.',
   'mobile.changes.branchLabel': 'Gałąź: {branch}',

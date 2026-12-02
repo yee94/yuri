@@ -403,6 +403,7 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
       const headers = {};
       const hostPrefix = `/api/hosts/${encodeURIComponent(req.params.hostId)}`;
       const preview = url.pathname.startsWith('/api/preview/');
+      const fileScopeGeneration = /^\/api\/fs\/(?:stat|raw)$/.test(url.pathname) ? req.get('x-yuri-target-scope-generation') : undefined;
       const previewAuth = preview ? await getAuth().issueClientUrlToken(req) : null;
       if (preview) headers['x-yuri-preview-hub-prefix'] = hostPrefix;
       for (const name of ['accept', 'content-type', 'x-opencode-directory', 'x-opencode-directory-encoding',
@@ -420,8 +421,10 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
       const response = await gateway.request(req.params.hostId, `${url.pathname}${url.search}`, init, {
         streaming, longRunning: streaming || !['GET', 'HEAD'].includes(req.method),
         ...(req.headers['x-yuri-target-instance'] !== undefined ? { instanceId: req.headers['x-yuri-target-instance'] } : {}),
+        ...(fileScopeGeneration !== undefined ? { scopeGeneration: fileScopeGeneration } : {}),
       });
       res.status(response.status);
+      if (fileScopeGeneration !== undefined) res.setHeader('X-Yuri-Target-Scope-Generation', fileScopeGeneration);
       const location = response.headers.get('location');
       if (location) {
         const target = new URL(location, `http://remote.invalid${url.pathname}`);

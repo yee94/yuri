@@ -145,7 +145,12 @@ async function host({ adapter = null, supportedRemote = true, failHubWrite = fal
     messageHeaders = req.headers;
     res.json({ received: req.body });
   });
-  app.get('/api/fs/raw', (_req, res) => res.type('text/plain').send('remote file body'));
+  app.get('/api/fs/raw', (req, res) => {
+    if (req.get('Range') === 'bytes=2-5') {
+      return res.status(206).set({ 'Content-Range': 'bytes 2-5/9', ETag: '"fixture-media"' }).type('audio/mpeg').send(Buffer.from([0, 3, 255, 9]));
+    }
+    res.type('text/plain').send('remote file body');
+  });
   const previewRuntime = createPreviewProxyRuntime({ crypto, URL, createProxyMiddleware, responseInterceptor });
   previewRuntime.attach(app, { server, express, uiAuthController: auth, isRequestOriginAllowed: () => true,
     rejectWebSocketUpgrade: (socket) => socket.destroy() });
@@ -683,6 +688,24 @@ describe('Remote Host production HTTP contract', () => {
       expect(remote.indexRequests).toBe(0);
       expect(remote.indexSyncRequests).toEqual([]);
     } finally { abort.abort(); await stream.body.cancel().catch(() => {}); }
+  });
+
+  it('forwards a media byte range only for the admitted remote Host generation', async () => {
+    const { hub } = await aggregate({ requireClientAuth: true });
+    const { host: target } = await (await hub.call('/api/hosts/remote-1/connect', 'POST')).json();
+    const url = `${hub.url}/api/hosts/remote-1/api/fs/raw?path=%2Fsame%2Fpath%2Fa.mp3`;
+    const request = (scopeGeneration) => fetch(url, { headers: { ...hub.headers, Range: 'bytes=2-5',
+      'X-Yuri-Target-Instance': target.instanceId, 'X-Yuri-Target-Scope-Generation': scopeGeneration } });
+    const response = await request(target.scopeGeneration);
+    expect(response.status).toBe(206);
+    expect(response.headers.get('Content-Range')).toBe('bytes 2-5/9');
+    expect(response.headers.get('ETag')).toBe('"fixture-media"');
+    expect(response.headers.get('X-Yuri-Target-Scope-Generation')).toBe(target.scopeGeneration);
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0, 3, 255, 9]);
+    const stale = await request(`${target.scopeGeneration}-stale`);
+    expect(stale.status).toBe(409);
+    expect(stale.headers.has('X-Yuri-Target-Scope-Generation')).toBe(false);
+    expect(await stale.json()).toMatchObject({ code: 'stale_host' });
   });
 
   it('retires scope generations on credential changes and host removal without ABA reuse', async () => {

@@ -5,6 +5,7 @@ import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages['pt-BR'],
+  'mobile.files.media.playAria': 'Reproduzir mídia',
   'commandPalette.filter.all': 'Tudo',
   'commandPalette.filter.label': 'Categorias de pesquisa',
   'commandPalette.filter.switch': 'Alternar',

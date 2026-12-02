@@ -5,6 +5,7 @@ import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages.uk,
+  'mobile.files.media.playAria': 'Відтворити медіа',
   'sessions.sidebar.session.menu.markUnread': 'Позначити як непрочитане',
   'sessions.sidebar.session.menu.markRead': 'Позначити як прочитане',
   'sessions.sidebar.session.swipe.markRead': 'Прочитано',

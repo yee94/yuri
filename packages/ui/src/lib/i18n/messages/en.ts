@@ -389,6 +389,7 @@ export const dict = {
   'mobile.files.html.exitFullscreenAria': 'Exit fullscreen',
   'mobile.files.html.viewSourceAria': 'View source',
   'mobile.files.html.viewPreviewAria': 'View preview',
+  'mobile.files.media.playAria': 'Play media',
   'mobile.changes.placeholder.title': 'Changes',
   'mobile.changes.placeholder.description': 'Working-tree review, sync, and commit actions will live here.',
   'mobile.changes.branchLabel': 'Branch: {branch}',

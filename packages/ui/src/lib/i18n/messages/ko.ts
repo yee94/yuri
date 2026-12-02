@@ -389,6 +389,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.files.html.exitFullscreenAria': '전체 화면 종료',
   'mobile.files.html.viewSourceAria': '소스 보기',
   'mobile.files.html.viewPreviewAria': '미리보기 보기',
+  'mobile.files.media.playAria': '미디어 재생',
   'mobile.changes.placeholder.title': '변경사항',
   'mobile.changes.placeholder.description': '작업 트리 검토, sync, commit 작업이 여기에 표시됩니다.',
   'mobile.changes.branchLabel': '브랜치: {branch}',

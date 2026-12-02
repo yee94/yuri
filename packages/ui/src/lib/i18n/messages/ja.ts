@@ -389,6 +389,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.files.html.exitFullscreenAria': '全画面を終了',
   'mobile.files.html.viewSourceAria': 'ソースを表示',
   'mobile.files.html.viewPreviewAria': 'プレビューを表示',
+  'mobile.files.media.playAria': 'メディアを再生',
   'mobile.changes.placeholder.title': '変更',
   'mobile.changes.placeholder.description': 'ワーキングツリーの確認、同期、コミット操作はここに表示されます。',
   'mobile.changes.branchLabel': 'ブランチ: {branch}',

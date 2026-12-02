@@ -19,6 +19,10 @@ and credentials remain separate, even when their `instanceId` matches. Public Ho
 and project references expose the pinned identity. The optional Hub-only
 `X-Yuri-Target-Instance` request header checks an explicit resource reference and
 is stripped before forwarding upstream.
+For `/api/fs/stat` and `/api/fs/raw`, `X-Yuri-Target-Scope-Generation` also
+fences the request at the Hub. Native media clients send it on every stat and
+byte range and verify the Hub echoes the admitted generation. An authorization
+change cannot retarget the next segment.
 
 Server-owned work uses `acquireTask(hostId, { instanceId, signal, onEvent })`.
 The returned immutable lease owns its authenticated target, fenced request/JSON
