@@ -5,14 +5,22 @@
   --contact-avatar-gutter: 2.875rem;
   --contact-bubble-radius: 1.125rem;
   --contact-bubble-join-radius: 0.375rem;
+  --assistant-bubble-filter: drop-shadow(0 1px 1px color-mix(in srgb, var(--surface-foreground) 16%, transparent));
   --contact-time-size: 0.625rem;
+}
+
+:root.dark .yuri-contact-conversation {
+  --assistant-bubble-filter: none;
+}
+
+.yuri-contact-conversation :is([data-assistant-contact-card], .yuri-contact-bubble-outline) {
+  filter: var(--assistant-bubble-filter);
 }
 
 .yuri-contact-conversation[data-contact-layout="desktop"] {
   --contact-column-width: 45.5rem;
   --contact-body-size: var(--text-ui-label);
   --contact-avatar-gutter: 2.5rem;
-  --contact-bubble-radius: 1rem;
   --contact-time-size: 0.625rem;
 }
 

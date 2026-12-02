@@ -10,7 +10,6 @@
   --assistant-panel-shadow: 0 4px 12px color-mix(in srgb, var(--surface-foreground) 12%, transparent);
   --assistant-composer-shadow: 0 3px 10px color-mix(in srgb, var(--surface-foreground) 14%, transparent);
   --assistant-tag-shadow: 0 1px 3px color-mix(in srgb, var(--surface-foreground) 10%, transparent);
-  --assistant-bubble-filter: drop-shadow(0 1px 1px color-mix(in srgb, var(--surface-foreground) 16%, transparent));
   --assistant-panel-radius: 1.75rem;
 }
 
@@ -20,7 +19,6 @@
   --assistant-panel-shadow: none;
   --assistant-composer-shadow: none;
   --assistant-tag-shadow: none;
-  --assistant-bubble-filter: none;
 }
 
 .yuri-assistant-wallpaper::before {
@@ -159,14 +157,6 @@
 
 .yuri-assistant-workspace .yuri-contact-bubble[data-contact-bubble-direction="incoming"] {
   --contact-bubble-fill: var(--assistant-panel-background);
-}
-
-.yuri-assistant-workspace [data-assistant-contact-card] {
-  box-shadow: var(--assistant-panel-shadow);
-}
-
-.yuri-assistant-workspace .yuri-contact-bubble .yuri-contact-bubble-outline {
-  filter: var(--assistant-bubble-filter);
 }
 
 .yuri-assistant-workspace [data-assistant-contact-time] time {

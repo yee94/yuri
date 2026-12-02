@@ -3,7 +3,7 @@ import { getScheduleCardPresentation, resolveScheduleCard } from '../ui/src/comp
 import { readSessionChangeSummary, readSessionModelLabel } from '../ui/src/lib/sessionChangeSummary';
 import { nativeAgentPaletteTokens, nativeDensity } from './appearance';
 import { AssistantAvatar } from './assistants-avatar-live';
-import { assistantPanelShadow, assistantPanelStyle } from './assistants-workspace';
+import { AssistantBubbleSurface } from './assistants-bubble';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { nameOf, record, runtimeEventFrom, text, type Row } from './model';
@@ -121,8 +121,9 @@ export function AssistantContactCard(props: { card: Row; disabled: boolean; onOp
   const arrow = (): JSX.Element => <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />;
   return <View testID={`assistant-contact-card-${kind()}`} role="button" accessible focusable={!props.disabled} disabled={props.disabled}
     accessibilityLabel={aria()} accessibilityState={{ disabled: props.disabled }} onPress={props.onOpen}
-    activeStyle={{ opacity: .94 }} style={{ ...assistantPanelStyle(), boxShadow: assistantPanelShadow(), borderRadius: 18,
+    activeStyle={{ opacity: .94 }} style={{ overflow: 'visible',
       width: 304, maxWidth: '100%', height: 148 * scale(), paddingHorizontal: 16 * scale(), paddingVertical: 10 * scale() }}>
+    <AssistantBubbleSurface variant="card" />
     <View class="flex-row items-center gap-2" style={{ height: 32 * scale(), marginBottom: 8 * scale() }}>
       <If when={kind() === 'assistant'} else={<Icon name={kind() === 'session' ? 'chat-thread' : 'calendar'} size={16} color={token('muted-foreground')} />}>
         <AssistantAvatar bot={bot() ?? { id: props.card.assistantID }} size={32} active />

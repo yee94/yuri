@@ -70,9 +70,11 @@ export function assistantPanelColor(background: string, dark: boolean): string {
   return '#' + [1, 3, 5].map(offset => Math.round(parseInt(value.slice(offset, offset + 2), 16) * (1 - amount) + target * amount).toString(16).padStart(2, '0')).join('');
 }
 
+export const assistantBubbleRadius = 18;
+
 /** Same single closed body/tail silhouette as Web ContactMessageBubble. */
 export function assistantBubblePath(width: number, height: number, outgoing: boolean, joinedBefore = false, joinedAfter = false): string {
-  const radius = Math.min(18, width / 2, height / 2), join = Math.min(6, radius);
+  const radius = Math.min(assistantBubbleRadius, width / 2, height / 2), join = Math.min(6, radius);
   const tl = !outgoing && joinedBefore ? join : radius;
   const tr = outgoing && joinedBefore ? join : radius;
   const bl = outgoing ? radius : join, br = outgoing ? join : radius;

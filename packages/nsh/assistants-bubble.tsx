@@ -2,7 +2,7 @@ import { colorScheme, computed, Image, locale, signal, Text, token, View, type J
 import { assistantAvatarMessageColors } from '../ui/src/lib/assistant-avatar/palette';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { nativeChatTextStyle } from './appearance';
-import { assistantBubblePath } from './assistants-presentation';
+import { assistantBubblePath, assistantBubbleRadius } from './assistants-presentation';
 import { assistantPanelStyle } from './assistants-workspace';
 import { language } from './i18n';
 
@@ -11,16 +11,30 @@ export function assistantContactTextStyle(outgoing: boolean, seed: string) {
   return { ...body, lineHeight: (body.fontSize ?? 14) * 1.65, color: outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(seed).color).foreground : String(token('foreground')) };
 }
 
+type AssistantBubbleShape = { outgoing?: boolean; joinedBefore?: boolean; joinedAfter?: boolean };
+
 /** Measurement paints the silhouette only; it never changes layout or scroll. */
-export function AssistantTextBubble(props: { outgoing: boolean; seed: string; createdAt?: number; joinedBefore?: boolean; joinedAfter?: boolean; media?: boolean; hidden?: boolean; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; children?: JSX.Element }) {
+export function AssistantBubbleSurface(props: AssistantBubbleShape & { variant?: 'bubble' | 'card'; fill?: string }) {
   const size = signal({ width: 0, height: 0 });
-  let view: ViewRef | null = null;
-  const fill = () => props.outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(props.seed).color).background : assistantPanelStyle().backgroundColor;
+  const fill = () => props.fill ?? assistantPanelStyle().backgroundColor;
   const outline = computed(() => {
     const { width, height } = size();
-    if (props.media || !width || !height) return '';
-    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height}" viewBox="0 0 ${width + 16} ${height}"><path fill="${fill()}" d="${assistantBubblePath(width, height, props.outgoing, props.joinedBefore, props.joinedAfter)}"/></svg>`);
+    if (!width || !height) return '';
+    const shape = props.variant === 'card'
+      ? `<rect x="8" width="${width}" height="${height}" rx="${assistantBubbleRadius}" fill="${fill()}"/>`
+      : `<path fill="${fill()}" d="${assistantBubblePath(width, height, props.outgoing ?? false, props.joinedBefore, props.joinedAfter)}"/>`;
+    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height}" viewBox="0 0 ${width + 16} ${height}">${shape}</svg>`);
   });
+  return <View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none', overflow: 'visible', borderRadius: assistantBubbleRadius, backgroundColor: outline() ? 'transparent' : fill() }} onLayout={event => {
+    const next = event.bounds.size;
+    if (next.width !== size().width || next.height !== size().height) size.set(next);
+  }}>
+    <If when={!!outline()}><Image src={outline()} accessible={false} style={{ position: 'absolute', left: -8, top: 0, width: size().width + 16, height: size().height, objectFit: 'fill', pointerEvents: 'none', filter: colorScheme() === 'dark' ? undefined : `drop-shadow(0 1px 1px ${String(token('foreground')).slice(0, 7)}29)` }} /></If>
+  </View>;
+}
+
+export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; children?: JSX.Element }) {
+  let view: ViewRef | null = null;
   const time = computed(() => {
     if (props.media || props.createdAt === undefined) return '';
     const date = new Date(props.createdAt);
@@ -30,12 +44,11 @@ export function AssistantTextBubble(props: { outgoing: boolean; seed: string; cr
     }).format(date);
   });
   const type = () => assistantContactTextStyle(props.outgoing, props.seed);
-  return <View testID="assistant-text-bubble" ref={node => { view = node; }} accessibilityElementsHidden={props.hidden} style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : 10, paddingTop: props.media ? 0 : 5, paddingBottom: props.media ? 0 : time() && props.plainText === undefined ? 20 : 6, borderRadius: 18, overflow: props.media ? 'hidden' : 'visible', backgroundColor: props.media || outline() ? 'transparent' : fill(), opacity: props.hidden ? 0 : 1 }} onLayout={event => {
-    const next = event.bounds.size;
-    if (next.width !== size().width || next.height !== size().height) size.set(next);
+  return <View testID="assistant-text-bubble" ref={node => { view = node; }} accessibilityElementsHidden={props.hidden} style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : 10, paddingTop: props.media ? 0 : 5, paddingBottom: props.media ? 0 : time() && props.plainText === undefined ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : 1 }} onLayout={() => {
     if (view && props.hidden) props.onFlightLayout?.(view);
   }}>
-    <If when={!!outline()}><Image src={outline()} accessible={false} style={{ position: 'absolute', left: -8, top: 0, width: size().width + 16, height: size().height, objectFit: 'fill', pointerEvents: 'none', filter: colorScheme() === 'dark' ? undefined : `drop-shadow(0 1px 1px ${String(token('foreground')).slice(0, 7)}29)` }} /></If>
+    <If when={!props.media}><AssistantBubbleSurface outgoing={props.outgoing} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter}
+      fill={props.outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(props.seed).color).background : undefined} /></If>
     <If when={props.plainText !== undefined} else={props.children}>
       <View selectable><Text testID={props.textID} accessibilityLabel={props.plainText} style={type()}>{props.plainText}<If when={!!time()}><View accessible={false} accessibilityElementsHidden copyText="" style={{ width: 40, height: 1 }} /></If></Text></View>
     </If>
