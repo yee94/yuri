@@ -17,8 +17,9 @@ const RETRY_COOLDOWN_MS = 1_500;
 /** Physical offset from the oldest end within which the reader is at the older edge. */
 const OLDER_EDGE_THRESHOLD = 24;
 const CLAMPED_PULL_THRESHOLD = 12;
+const LATEST_EDGE_THRESHOLD = 8;
 
-/** Pagination intent only. NSH's inverted List remains the sole scroll writer. */
+/** Pagination intent for the forward List's physical top and bottom. */
 export function createNativeHistoryScroll(source: HistoryScrollSource, now = Date.now) {
   let budget = false, upward = false, previousY = 0, dragStartY = 0;
   let touch: { x: number; y: number; used: boolean } | undefined;
@@ -27,6 +28,7 @@ export function createNativeHistoryScroll(source: HistoryScrollSource, now = Dat
   let gesture = 0, scope = 0, retryAfter = 0, interactions = 0;
   let requested = false, atEdge = false, shown = false;
   let hasFrame = false, clamped = false, pulledWhileLoading = false;
+  let atLatestEdge = false, scrolledAway = false, returnedToLatest = false;
   const canLoad = () => source.current() && !requested && !source.loading() && source.more() && (!source.error() || now() >= retryAfter);
   function publish() {
     const next = requested && atEdge;
@@ -49,13 +51,19 @@ export function createNativeHistoryScroll(source: HistoryScrollSource, now = Dat
   function older() {
     if (budget && upward && atEdge && (!clamped || dragStartY - previousY >= CLAMPED_PULL_THRESHOLD) && !touch?.used && canLoad()) load();
   }
+  function latest() {
+    if (!returnedToLatest || !source.current() || source.loading()) return;
+    scrolledAway = false;
+    returnedToLatest = false;
+    void source.loadLatest();
+  }
   function resetDrag() { budget = false; upward = false; }
   function cancelTouch() { touch = undefined; gesture++; }
   function settle() {
     if (touching || scrolling || !rest) return;
     const pending = rest; rest = undefined; pending.resolve();
   }
-  function reset() { resetDrag(); cancelTouch(); scope++; touching = false; scrolling = false; requested = false; atEdge = false; hasFrame = false; clamped = false; pulledWhileLoading = false; publish(); settle(); }
+  function reset() { resetDrag(); cancelTouch(); scope++; touching = false; scrolling = false; requested = false; atEdge = false; hasFrame = false; clamped = false; pulledWhileLoading = false; atLatestEdge = false; scrolledAway = false; returnedToLatest = false; publish(); settle(); }
   return {
     reset,
     /** Changes on every touch or drag of the transcript. */
@@ -99,26 +107,35 @@ export function createNativeHistoryScroll(source: HistoryScrollSource, now = Dat
       scrolling = true;
       pulledWhileLoading = false;
       resetDrag(); dragStartY = previousY = event.offset.y;
+      if (hasFrame && !clamped && !atLatestEdge) scrolledAway = true;
       budget = !touch?.used && canLoad();
     },
     onScroll(event: ScrollFrame) {
       if (!source.current()) { reset(); return; }
-      // Inversion lays rows bottom-up, but the physical content offset is top-down.
+      const towardsLatest = event.offset.y > previousY;
+      const towardsOlder = event.offset.y < previousY;
       if (event.offset.y !== previousY) {
-        upward = event.offset.y < previousY;
+        upward = towardsOlder;
       }
       previousY = event.offset.y;
       hasFrame = event.size.height > 0;
       atEdge = hasFrame && event.offset.y <= OLDER_EDGE_THRESHOLD;
-      clamped = hasFrame && event.contentSize.height - event.size.height <= 1;
+      const bottom = event.contentSize.height - event.size.height;
+      clamped = hasFrame && bottom <= 1;
+      atLatestEdge = hasFrame && !clamped && bottom - previousY <= LATEST_EDGE_THRESHOLD;
+      if (scrolling && towardsOlder && hasFrame && !clamped && !atLatestEdge) scrolledAway = true;
+      returnedToLatest = atLatestEdge && scrolledAway && (towardsLatest || returnedToLatest);
       if (!atEdge || !source.loading()) pulledWhileLoading = false;
       else if (clamped && scrolling && upward && dragStartY - previousY >= CLAMPED_PULL_THRESHOLD) pulledWhileLoading = true;
       older();
       publish();
     },
-    onScrollEnd() { resetDrag(); scrolling = false; settle(); },
-    onLoadMore() { older(); },
-    // Installing this listener opts NSH into keyed reading anchors away from latest.
-    onLoadMoreAtStart() { if (source.current() && !source.loading()) void source.loadLatest(); },
+    onScrollEnd() {
+      resetDrag(); scrolling = false; settle();
+      // NSH may emit LoadMore only once at a given row count, including on mount.
+      latest();
+    },
+    onLoadMore: latest,
+    onLoadMoreAtStart: older,
   };
 }

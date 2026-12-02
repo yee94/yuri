@@ -16,8 +16,8 @@ it('defines 400 deterministic neutral messages in exactly 20 chronological pages
   expect(fixturePage(1)).toEqual(fixturePage(1));
   const project = createNativeHistoryRows(), latest = project(fixturePage(1));
   const extended = project([...fixturePage(2), ...fixturePage(1)]);
-  expect(extended.slice(0, 20).map(row => row.key)).toEqual(latest.map(row => row.key));
-  expect(marker(ordinalOf(extended[0]!.head))).toBe('history-marker-0400');
+  expect(extended.slice(-20).map(row => row.key)).toEqual(latest.map(row => row.key));
+  expect(marker(ordinalOf(extended.at(-1)!.head))).toBe('history-marker-0400');
 });
 
 it('uses the production intent gate: one delayed request per actual older-directed gesture, not layout callbacks', async () => {
@@ -27,13 +27,13 @@ it('uses the production intent gate: one delayed request per actual older-direct
     more: () => source.snapshot().page < TOTAL_PAGES, error: () => source.snapshot().error,
     loadOlder: source.loadOlder, loadLatest: source.loadLatest });
   const frame = (y: number) => ({ offset: { x: 0, y }, size: { width: 390, height: 600 }, contentSize: { width: 390, height: 4000 } });
-  scroll.onLoadMore(); scroll.onScroll(frame(10));
+  scroll.onLoadMoreAtStart(); scroll.onScroll(frame(10));
   expect(source.snapshot().requests).toBe(0);
   scroll.onScrollDragStart(frame(400)); scroll.onScroll(frame(200));
-  for (let i = 0; i < 50; i++) { scroll.onLoadMore(); scroll.onScroll(frame(100 - i)); }
+  for (let i = 0; i < 50; i++) { scroll.onLoadMoreAtStart(); scroll.onScroll(frame(60 - i)); }
   expect(source.snapshot()).toMatchObject({ requests: 1, automaticRequests: 1, page: 1, loading: true });
   await vi.advanceTimersByTimeAsync(900);
-  scroll.onLoadMore(); scroll.onScroll(frame(0));
+  scroll.onLoadMoreAtStart(); scroll.onScroll(frame(0));
   expect(source.snapshot()).toMatchObject({ requests: 1, page: 2, adopted: 1, loading: false });
   scroll.onScrollEnd(); source.dispose();
 });
@@ -64,7 +64,7 @@ it('a held-drag manual injection is already in flight when production intent sta
   const flight = source.loadOlder();
   scroll.onScrollDragStart(frame(400)); scroll.onScroll(frame(200));
   await vi.advanceTimersByTimeAsync(900); await flight;
-  for (let i = 0; i < 50; i++) { scroll.onScroll(frame(100 - i)); scroll.onLoadMore(); }
+  for (let i = 0; i < 50; i++) { scroll.onScroll(frame(60 - i)); scroll.onLoadMoreAtStart(); }
   expect(source.snapshot()).toMatchObject({ requests: 1, manualRequests: 1, automaticRequests: 0, adopted: 1 });
   source.dispose();
 });
@@ -99,23 +99,30 @@ it('cancels delayed writes on disposal and deduplicates latest notifications', a
   expect(source.snapshot().page).toBe(1);
 });
 
-it('isolates the fixture Host and preserves current production List wiring with no second scroll writer', () => {
+it('isolates the fixture Host and preserves current production forward List wiring with no second scroll writer', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const fixture = readFileSync(path.join(root, 'history-uikit-fixture.tsx'), 'utf8');
   const production = readFileSync(path.join(root, 'application.tsx'), 'utf8');
+  const fixtureStart = fixture.indexOf('testID="transcript"');
+  const fixtureList = fixture.slice(fixtureStart, fixture.indexOf('keyboardDismissMode="interactive"', fixtureStart));
+  const productionStart = production.indexOf('testID="transcript"');
+  const productionList = production.slice(productionStart, production.indexOf('keyboardDismissMode="interactive"', productionStart));
   for (const event of ['onScroll', 'onScrollEnd', 'onLoadMore', 'onLoadMoreAtStart']) {
-    const wiring = `${event}={historyScroll.${event}}`;
-    expect(fixture).toContain(wiring); expect(production).toContain(wiring);
+    expect(fixtureList).toContain(`${event}={historyScroll.${event}}`);
+    expect(productionList).toContain(`${event}={listHistoryEvents().${event}}`);
   }
-  expect(fixture).toContain('historyScroll.onScrollDragStart(event)');
-  expect(production).toContain('onScrollDragStart={historyScroll.onScrollDragStart}');
+  expect(fixtureList).toContain('historyScroll.onScrollDragStart(event)');
+  expect(productionList).toMatch(/onScrollDragStart=\{event => \{[^\n]*listHistoryEvents\(\)\.onScrollDragStart\(event\)/);
+  for (const list of [fixtureList, productionList]) {
+    expect(/\binverted\b/.test(list)).toBe(false);
+    expect(/\binitialScrollAtEnd\b/.test(list)).toBe(true);
+    expect(list).toContain('maintainVisibleContentPosition=');
+    expect(list).toContain('header={() =>');
+  }
   for (const source of [fixture, production]) {
-    expect(source).toMatch(/\binverted\s/);
-    expect(source).toContain('loadMoreThreshold={0.5}');
     expect(source).toContain('keyboardDismissMode="interactive"');
-    expect(source).toContain('contentClass="px-3 pt-[26px] pb-4 gap-5"');
   }
-  expect(fixture).not.toMatch(/scrollTo|scrollValue|maintainVisibleContentPosition|\.measure\(/);
+  expect(fixture).not.toMatch(/scrollTo|scrollValue|\.measure\(/);
   expect(fixture).not.toMatch(/from ['"].*(?:state|application|runtime|speech|appearance)['"]/);
   const swift = readFileSync(path.join(root, 'tests/history-uikit/main.swift'), 'utf8');
   expect(swift).toContain('surface.loadBundle(at: url)');

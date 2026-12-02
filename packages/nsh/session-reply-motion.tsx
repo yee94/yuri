@@ -1,24 +1,29 @@
 import { batch, cleanup, createAnimatedValue, effect, reduceMotion, signal, untracked, View, type JSX } from 'nsh';
+import { bottomScrollDelta, type TranscriptViewport } from './send-flight-plan';
 
 /** Every compensation springs from where it is shown, keeping its speed when another layout change interrupts it. */
 const replySpring = { stiffness: 320, damping: 34, mass: 1 } as const;
-/** The source key of the content below every row (the reply status), placed before the newest row. */
+/** The reply status is in the footer, after every transcript row. */
 const tailKey = '\u0000session-reply-tail';
 
 type Row = { key: string; value: ReturnType<typeof createAnimatedValue>; bias: number };
+type LayoutChange = { netDelta: number; scrollDelta: number };
 
 /**
- * The inverted List applies the final footprint. Native translation bridges its visual displacement.
+ * The List applies the final footprint in reading order. Native translation bridges its visual displacement.
  * Whole rows and the status scroll together visually, using their full height.
+ * Metrics describe the last measured List layout before the pending batch commits.
  */
-export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: string) => number | undefined) {
+export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: string) => number | undefined, metrics?: () => TranscriptViewport | null) {
   const active = () => enabled() && !reduceMotion();
-  const position = (key: string) => key === tailKey ? -1 : indexOf(key);
+  const position = (key: string) => key === tailKey ? Infinity : indexOf(key);
   const rows = new Map<string, Row>();
   let frame: number | undefined, launch: number | undefined;
-  const pending = new Map<string, () => void>();
+  let measuredViewport: TranscriptViewport | undefined;
+  let estimatedViewport: TranscriptViewport | undefined;
+  const pending = new Map<string, { delta: number; apply: () => void }>();
   const launching = new Set<Row>();
-  const observers = new Set<{ key: string; listener: (delta: number) => void }>();
+  const observers = new Set<{ key: string; listener: (delta: number, change: LayoutChange) => void }>();
 
   function cancel() {
     if (frame !== undefined) cancelAnimationFrame(frame);
@@ -26,6 +31,7 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
     frame = launch = undefined;
     pending.clear();
     launching.clear();
+    measuredViewport = estimatedViewport = undefined;
     for (const row of rows.values()) { row.bias = 0; row.value.setOffset(0); row.value.set(0); }
   }
   effect(() => { if (!active()) untracked(cancel); });
@@ -34,11 +40,49 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
   function flush() {
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
-    const updates = [...pending.values()];
+    if (!pending.size) return;
+    const updates = [...pending.entries()];
     pending.clear();
-    batch(() => updates.forEach(commit => commit()));
+    const changes: { position: number; delta: number }[] = [];
+    let netDelta = 0;
+    if (active()) {
+      for (const [key, { delta }] of updates) {
+        const source = position(key);
+        if (source === undefined || delta === 0) continue;
+        changes.push({ position: source, delta });
+        netDelta += delta;
+      }
+    }
+    if (changes.length) {
+      const measured = metrics?.();
+      if (measured && (measured.contentHeight !== measuredViewport?.contentHeight || measured.viewportHeight !== measuredViewport.viewportHeight)) {
+        measuredViewport = estimatedViewport = { ...measured };
+      }
+    }
+    const compensate = changes.length > 0 && (!metrics || !!estimatedViewport);
+    const scrollDelta = bottomScrollDelta(netDelta, estimatedViewport);
+    // Native scroll metrics can arrive after the next height commit has already been queued.
+    if (estimatedViewport) estimatedViewport = { ...estimatedViewport, contentHeight: estimatedViewport.contentHeight + netDelta };
+    const upward = (key: string) => {
+      const index = position(key);
+      if (index === undefined) return 0;
+      let prefixDelta = 0;
+      for (const change of changes) if (change.position < index) prefixDelta += change.delta;
+      return scrollDelta - prefixDelta;
+    };
+    batch(() => {
+      for (const [, { apply }] of updates) apply();
+      if (!compensate) return;
+      for (const row of rows.values()) {
+        const delta = upward(row.key);
+        if (Math.abs(delta) >= .5) shift(row, delta);
+      }
+      const change = { netDelta, scrollDelta };
+      for (const { key, listener } of observers) if (position(key) !== undefined) listener(upward(key), change);
+      if (launching.size) launch ??= requestAnimationFrame(start);
+    });
   }
-  // Changes committed in neighbouring frames (rows and the List header lay out separately) start moving together,
+  // Changes committed in neighbouring frames (rows and the List footer lay out separately) start moving together,
   // so opposite changes cancel on every box instead of nudging it.
   function start() {
     if (pending.size) flush();
@@ -57,7 +101,7 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
 
   return {
     active,
-    /** The displacement of `key`'s content: its own change and every change below it. */
+    /** The native translation compensating the row's latest screen displacement. */
     offset(key: string) {
       return active() ? rows.get(key)?.value : undefined;
     },
@@ -79,32 +123,14 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
         },
       };
     },
-    /** Reports each displacement applied at or below `key`'s row, in the commit that applies it. */
-    observe(key: string, listener: (delta: number) => void) {
+    /** Reports the signed upward movement of the untransformed row top, even when only its surrounding footprint changes. */
+    observe(key: string, listener: (delta: number, change: LayoutChange) => void) {
       const entry = { key, listener };
       observers.add(entry);
       return () => { observers.delete(entry); };
     },
     schedule(key: string, delta: number, apply: () => void) {
-      pending.set(key, () => {
-        apply();
-        const source = position(key);
-        if (!active() || Math.abs(delta) < .5 || source === undefined) return;
-        for (const row of rows.values()) {
-          if (row.key === tailKey) {
-            if (key !== tailKey) shift(row, delta);
-            continue;
-          }
-          const index = position(row.key);
-          if (index === undefined || index < source) continue;
-          shift(row, delta);
-        }
-        for (const { key: observed, listener } of observers) {
-          const index = position(observed);
-          if (index !== undefined && source <= index) listener(delta);
-        }
-        launch ??= requestAnimationFrame(start);
-      });
+      pending.set(key, { delta, apply });
       frame ??= requestAnimationFrame(flush);
     },
     remove(key: string) { pending.delete(key); },
@@ -150,7 +176,7 @@ export function SessionReplyMotionRow(props: { motion: SessionReplyMotion; rowKe
   return <MotionBox {...props} />;
 }
 
-/** Content below every row (the List header of the inverted transcript): it stays put while rows above move around its changes. */
+/** Reply status in the List footer, after the last transcript row. */
 export function SessionReplyMotionTail(props: { motion: SessionReplyMotion; enabled: boolean; gap: number; children?: JSX.Element }) {
   return <MotionBox motion={props.motion} rowKey={tailKey} track={props.enabled} entering={false} gap={props.gap}>{props.children}</MotionBox>;
 }

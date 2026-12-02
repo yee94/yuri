@@ -17,7 +17,7 @@ test('visible expanded composer controls keep touch admission while chrome begin
   expect(result.children[0].props.style.pointerEvents).not.toBe('none');
 });
 
-test('production latest action targets inverted row zero, without a second occupancy compensation', () => {
+test('production latest action scrolls to the forward list end and resumes following', () => {
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'application.tsx'), 'utf8');
   const file = ts.createSourceFile('application.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let handler: string | undefined, resume: string | undefined;
@@ -31,11 +31,14 @@ test('production latest action targets inverted row zero, without a second occup
   }
   visit(file); expect(handler).toBeDefined(); expect(resume).toBeDefined();
   const scrollToIndex = vi.fn(), scrollToEnd = vi.fn(), expand = vi.fn();
+  const sessionFollowing = Object.assign(() => false, { set: vi.fn() });
+  const contactFollowing = Object.assign(() => false, { set: vi.fn() });
   let active = true;
   const code = ts.transpileModule(`${resume}\nexports.press = ${handler};`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: { press?: () => void } = {};
-  vm.runInNewContext(code, { exports, current: () => active, chat: { active: () => active }, chrome: { expand, atLatest: () => false }, contactFlight: null, transcriptRef: () => ({ scrollToIndex, scrollToEnd }) });
-  exports.press!(); expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, animated: true, viewPosition: 1 });
-  expect(scrollToEnd).not.toHaveBeenCalled(); expect(expand).toHaveBeenCalledTimes(1);
-  active = false; exports.press!(); expect(scrollToIndex).toHaveBeenCalledTimes(1);
+  vm.runInNewContext(code, { exports, current: () => active, chat: { active: () => active }, chrome: { expand, atLatest: () => false }, contactFlight: null, sessionFollowing, contactFollowing, transcriptRef: () => ({ scrollToIndex, scrollToEnd }) });
+  exports.press!(); expect(scrollToEnd).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  expect(scrollToIndex).not.toHaveBeenCalled(); expect(expand).toHaveBeenCalledTimes(1);
+  expect(sessionFollowing.set).toHaveBeenCalledExactlyOnceWith(true);
+  active = false; exports.press!(); expect(scrollToEnd).toHaveBeenCalledTimes(1);
 });

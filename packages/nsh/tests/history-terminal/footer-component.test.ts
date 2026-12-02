@@ -33,7 +33,7 @@ function fixture() {
     console: { info: (line: string) => { if (line.startsWith('HISTORY_TERMINAL_FOOTER ')) events.push(JSON.parse(line.slice('HISTORY_TERMINAL_FOOTER '.length))); } },
   });
   const list = root.children.find(node => node.type === 'List')!;
-  const render = list.props.footer as () => Element;
+  const render = list.props.header as () => Element;
   return { render: () => render().children[0]!, events };
 }
 

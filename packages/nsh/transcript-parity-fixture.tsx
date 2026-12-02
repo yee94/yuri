@@ -36,7 +36,7 @@ function App() {
     changed: () => fillRevision.set(fillRevision() + 1),
   });
   const materialization = { request: fill.request, state: (ids: readonly string[]) => { fillRevision(); return fill.state(ids); } };
-  const presentation = computed(() => nativeTurnPresentation(source(), live(), rows().slice().reverse()));
+  const presentation = computed(() => nativeTurnPresentation(source(), live(), rows()));
   const projectPending = createNativePendingHeaders(), pending = computed(() => projectPending(rows(), live(), false));
   void appearanceFromSettings({}, async () => ({ themes: [] })).then(appearance => {
     nativeAppearance.current.set({ ...appearance, uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistantFontFamilies: { light: 'system-ui', dark: 'system-ui' }, unsupportedFonts: [] });
@@ -77,7 +77,7 @@ function App() {
     </View>
     <Text>{`READS ${reads()}`}</Text>
     <If when={mounted()}>
-    <List class="flex-1" inverted each={rows()} keyExtractor={row => row.key} testID="parity-list">
+    <List class="flex-1" initialScrollAtEnd each={rows()} keyExtractor={row => row.key} testID="parity-list">
       {row => <View class="gap-2">
         <If when={!!presentation().get(row().head.id)?.header}><NativeTurnHeader message={header(row())} modelName={nativeTurnModelName(header(row()), catalog)} identityKey={row().turn?.turnId} /></If>
          <NativeTranscriptBody row={row()} live={live()} activityMaterialization={materialization} compactionDisclosure={compactionDisclosure} target={{ kind: 'session', id: 'fixture', directory: '/workspace/project', title: 'Fixture' }} current={() => true}

@@ -13,7 +13,7 @@ it('keeps a cross-page idle boundary and never admits Changes during a tool step
   const step = { type: 'assistant', id: 'step', parentID: user.id, finish: 'tool-calls', snapshot: { files: ['first.ts'] } };
   const final = { type: 'assistant', id: 'final', parentID: user.id, finish: 'stop', content: [{ type: 'text', text: 'Done' }] };
   const project = createNativeHistoryRows(undefined, '/repo');
-  const present = (messages: Message[], busy: boolean) => nativeTurnPresentation(messages, busy, project(messages).slice().reverse());
+  const present = (messages: Message[], busy: boolean) => nativeTurnPresentation(messages, busy, project(messages));
   const active = messagesFrom({ data: [step, user] }, false).messages;
   expect(present(active, true).get('step')?.changes).toBeUndefined();
   const compact = messagesFrom({ data: [{ type: 'compaction', status: 'completed', reason: 'auto', id: 'compact', summary: 'Checkpoint' }, step, user] }, false).messages;
@@ -38,7 +38,7 @@ it('merges historical primary and attached repository files without conflating m
     ] },
     { type: 'user', id: 'opener', text: 'Edit two repositories' },
   ] }, false).messages;
-  const turn = createNativeHistoryRows(undefined, directory)(messages, directories)[0]!.turn!;
+  const turn = createNativeHistoryRows(undefined, directory)(messages, directories).find(row => row.tail.id === 'final')!.turn!;
   expect(turn.turnDiffFromMessageId).toBe('opener');
   expect(turnChangeRows(turn, directory, directories, [{ path: 'same.ts', additions: 1, deletions: 1 }])).toMatchObject([
     { path: 'other/same.ts', repoDirectory: '/workspace/other', repoRelativePath: 'same.ts', additions: 2 },
@@ -58,18 +58,19 @@ it('keeps the settled Changes card when an older page introduces an unrelated id
     { type: 'user', id: 'older-user', text: 'Edit older file' },
   ] }, false).messages;
   const project = createNativeHistoryRows(undefined, '/repo');
-  const present = (messages: Message[], live = false) => nativeTurnPresentation(messages, live, project(messages).slice().reverse());
+  const currentAnswer = (messages: Message[], showChanges = true) => project(messages, [], showChanges).find(row => row.tail.id === 'current-answer');
+  const present = (messages: Message[], live = false) => nativeTurnPresentation(messages, live, project(messages));
   expect(present(current).get('current-answer')?.changes).toBe(true);
-  const visible = project(current)[0];
+  const visible = currentAnswer(current);
   const merged = [...older, ...current];
   expect(present(merged).get('current-answer')?.changes).toBe(true);
   expect(present(merged).get('older-answer')?.changes).toBe(true);
-  expect(project(merged)[0]).toBe(visible);
+  expect(currentAnswer(merged)).toBe(visible);
   expect(present([...merged]).get('current-answer')?.changes).toBe(true);
   const extended = [message('oldest-user', 'user'), ...merged];
   expect(present(extended).get('current-answer')?.changes).toBe(true);
-  expect(project(extended)[0]).toBe(visible);
-  expect(project(extended, [], false)[0]?.turn?.diffStats?.hasDiffs).toBeUndefined();
+  expect(currentAnswer(extended)).toBe(visible);
+  expect(currentAnswer(extended, false)?.turn?.diffStats?.hasDiffs).toBeUndefined();
   project(current);
   const continuation = messagesFrom({ data: [{ type: 'assistant', id: 'continuation', finish: 'tool-calls' }] }, false).messages;
   expect(present([...merged, ...continuation], true).get('current-answer')?.changes).toBeUndefined();
@@ -78,29 +79,29 @@ it('keeps the settled Changes card when an older page introduces an unrelated id
 it('preserves the mounted assistant row key when older siblings enrich its real head', () => {
   const project = createNativeHistoryRows(), a = message('z-older'), b = message('a-mounted'), user = message('user', 'user');
   const before = project([b, user]), after = project([a, b, user]);
-  expect(after.map(row => row.key)).toEqual(['user', 'a-mounted']);
-  expect(after[1].head).toBe(a); expect(after[1].tail).toBe(b);
-  expect(after[1].messages).toEqual([a, b]); expect(after[0]).toBe(before[0]);
+  expect(after.map(row => row.key)).toEqual(['a-mounted', 'user']);
+  expect(after[0].head).toBe(a); expect(after[0].tail).toBe(b);
+  expect(after[0].messages).toEqual([a, b]); expect(after[1]).toBe(before[1]);
 });
-it('keeps newest-first display separate from source order and reuses unchanged row references', () => {
+it('keeps reading order and reuses unchanged row references when appending the latest row', () => {
   const project = createNativeHistoryRows(); const source = Array.from({ length: 5000 }, (_, i) => message(`row-${i}`, 'user'));
   const before = project(source); expect(project(source)).toBe(before);
   const next = project([...source, message('new', 'user')]);
-  expect(source[0].id).toBe('row-0'); expect(next[0].key).toBe('new');
+  expect(source[0].id).toBe('row-0'); expect(next[0].key).toBe('row-0'); expect(next.at(-1)?.key).toBe('new');
   // Only the previous live-tail row changes its isLastTurn flag.
-  for (let i = 1; i < before.length; i++) expect(next[i + 1]).toBe(before[i]);
+  for (let i = 0; i < before.length - 1; i++) expect(next[i]).toBe(before[i]);
 });
 it('does not produce duplicate keys when an authority boundary splits a previous assistant run', () => {
   const project = createNativeHistoryRows(), a = message('a'), b = message('b'), boundary = message('boundary', 'user');
   project([a, b]); const after = project([a, boundary, b]);
   expect(new Set(after.map(row => row.key)).size).toBe(after.length);
-  expect(after.map(row => row.key)).toEqual(['b', 'boundary', 'a']);
+  expect(after.map(row => row.key)).toEqual(['a', 'boundary', 'b']);
 });
 it('keeps a retained key with its real message if an enriched assistant run later splits', () => {
   const project = createNativeHistoryRows(), a = message('a'), b = message('b');
   project([b]); project([a, b]);
   const after = project([a, message('boundary', 'user'), b]);
-  expect(after.map(row => row.key)).toEqual(['b', 'boundary', 'a']);
+  expect(after.map(row => row.key)).toEqual(['a', 'boundary', 'b']);
   expect(new Set(after.map(row => row.key)).size).toBe(after.length);
 });
 

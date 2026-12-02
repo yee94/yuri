@@ -16,37 +16,107 @@ function fixture() {
   return { scroll, older, latest, atOlderEdge, indicator, frame, pull, time: (value: number) => { time = value; }, loading: (value: boolean) => { loading = value; }, error: (value: string) => { error = value; }, active: (value: boolean) => { active = value; }, more: (value: boolean) => { more = value; } };
 }
 it('requires older-directed drag intent, consumes one page per gesture, and never re-arms on layout/momentum', async () => {
-  const f = fixture(); f.scroll.onLoadMore(); f.scroll.onScroll(f.frame(0)); expect(f.older).not.toHaveBeenCalled();
+  const f = fixture(); f.scroll.onLoadMoreAtStart(); f.scroll.onScroll(f.frame(0)); expect(f.older).not.toHaveBeenCalled();
   f.scroll.onScrollDragStart({ offset: { x: 0, y: 1500 } });
   f.scroll.onScroll(f.frame(1300)); expect(f.older).not.toHaveBeenCalled();
   f.scroll.onScroll(f.frame(20)); expect(f.older).toHaveBeenCalledTimes(1);
-  for (let i = 0; i < 100; i++) { f.scroll.onLoadMore(); f.scroll.onScroll(f.frame(100 - i, 5000)); }
+  for (let i = 0; i < 100; i++) { f.scroll.onLoadMoreAtStart(); f.scroll.onScroll(f.frame(100 - i, 5000)); }
   expect(f.older).toHaveBeenCalledTimes(1);
   await Promise.resolve(); await Promise.resolve();
-  f.scroll.onScrollEnd(); f.scroll.onLoadMore(); expect(f.older).toHaveBeenCalledTimes(1);
+  f.scroll.onScrollEnd(); f.scroll.onLoadMoreAtStart(); expect(f.older).toHaveBeenCalledTimes(1);
   f.scroll.onScrollDragStart({ offset: { x: 0, y: 100 } }); f.scroll.onScroll(f.frame(20)); expect(f.older).toHaveBeenCalledTimes(2);
 });
 it('does not queue a gesture that starts during a flight, or load on downward direction', () => {
   const f = fixture(); f.loading(true); f.scroll.onScrollDragStart({ offset: { x: 0, y: 300 } }); f.loading(false);
   f.scroll.onScroll(f.frame(200)); expect(f.older).not.toHaveBeenCalled();
-  f.scroll.onScrollDragStart({ offset: { x: 0, y: 100 } }); f.scroll.onScroll(f.frame(150)); f.scroll.onLoadMore(); expect(f.older).not.toHaveBeenCalled();
+  f.scroll.onScrollDragStart(f.frame(0)); f.scroll.onScroll(f.frame(20)); f.scroll.onLoadMoreAtStart(); expect(f.older).not.toHaveBeenCalled();
 });
 it('blocks end-of-history and hidden-scope callbacks', () => {
   const f = fixture();
   for (const block of [() => f.more(false), () => { f.more(true); f.active(false); }]) {
-    block(); f.scroll.onScrollDragStart({ offset: { x: 0, y: 300 } }); f.scroll.onScroll(f.frame(200)); f.scroll.onLoadMore();
+    block(); f.scroll.onScrollDragStart(f.frame(300)); f.scroll.onScroll(f.frame(20)); f.scroll.onLoadMoreAtStart();
   }
-  expect(f.older).not.toHaveBeenCalled(); f.scroll.onLoadMoreAtStart(); expect(f.latest).not.toHaveBeenCalled();
-  f.active(true); f.scroll.onLoadMoreAtStart(); expect(f.latest).toHaveBeenCalledTimes(1);
+  expect(f.older).not.toHaveBeenCalled();
+  f.scroll.onLoadMore(); expect(f.latest).not.toHaveBeenCalled();
+  f.active(true); f.scroll.onLoadMoreAtStart(); expect(f.older).not.toHaveBeenCalled();
+});
+
+it('routes a native start callback through the older-drag admission', () => {
+  const f = fixture();
+  f.scroll.onScrollDragStart(f.frame(100));
+  f.loading(true);
+  f.scroll.onScroll(f.frame(24));
+  f.scroll.onLoadMoreAtStart();
+  expect(f.older).not.toHaveBeenCalled();
+  f.loading(false);
+  f.scroll.onLoadMore();
+  expect(f.older).not.toHaveBeenCalled();
+  f.scroll.onLoadMoreAtStart();
+  expect(f.older).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it('ignores native latest and older callbacks on cold bottom alignment, short mount, and passive tail growth', () => {
+  const f = fixture();
+  f.scroll.onLoadMore(); f.scroll.onLoadMoreAtStart();
+  f.scroll.onScroll(f.frame(0, 580));
+  f.scroll.onLoadMore(); f.scroll.onLoadMoreAtStart();
+  f.scroll.onScroll(f.frame(2400));
+  f.scroll.onLoadMore();
+  f.scroll.onScroll(f.frame(2600, 3200));
+  f.scroll.onLoadMore(); f.scroll.onScrollEnd();
+  expect(f.latest).not.toHaveBeenCalled();
+  expect(f.older).not.toHaveBeenCalled();
+});
+
+it('refreshes latest once after a real drag away and return, and disarms on reset', () => {
+  const f = fixture();
+  f.scroll.onScroll(f.frame(2400));
+  f.scroll.onScrollDragStart(f.frame(2400));
+  f.scroll.onLoadMore();
+  f.scroll.onScroll(f.frame(1700));
+  f.scroll.onLoadMore(); f.scroll.onScrollEnd();
+  expect(f.latest).not.toHaveBeenCalled();
+
+  f.scroll.onScrollDragStart(f.frame(1700));
+  f.scroll.onScroll(f.frame(2396));
+  f.scroll.onLoadMore(); f.scroll.onLoadMore(); f.scroll.onScrollEnd();
+  expect(f.latest).toHaveBeenCalledTimes(1);
+  f.scroll.onScroll(f.frame(2600, 3200)); f.scroll.onLoadMore();
+  expect(f.latest).toHaveBeenCalledTimes(1);
+
+  f.scroll.onScrollDragStart(f.frame(2600, 3200));
+  f.scroll.onScroll(f.frame(2000, 3200));
+  f.scroll.reset();
+  f.scroll.onScroll(f.frame(2600, 3200)); f.scroll.onLoadMore(); f.scroll.onScrollEnd();
+  expect(f.latest).toHaveBeenCalledTimes(1);
+});
+
+it('refreshes at scroll end when native has already emitted load more for the current row count', () => {
+  const f = fixture();
+  f.scroll.onScroll(f.frame(2400)); f.scroll.onLoadMore();
+  f.scroll.onScrollDragStart(f.frame(2400));
+  f.scroll.onScroll(f.frame(1700)); f.scroll.onScrollEnd();
+  f.scroll.onScrollDragStart(f.frame(1700));
+  f.scroll.onScroll(f.frame(2400)); f.scroll.onScrollEnd();
+  expect(f.latest).toHaveBeenCalledOnce();
+});
+
+it('does not treat a layout-only change at a fixed offset as a return to latest', () => {
+  const f = fixture();
+  f.scroll.onScroll(f.frame(2400));
+  f.scroll.onScrollDragStart(f.frame(2400));
+  f.scroll.onScroll(f.frame(2000)); f.scroll.onScrollEnd();
+  f.scroll.onScroll(f.frame(2000, 2600)); f.scroll.onLoadMore();
+  expect(f.latest).not.toHaveBeenCalled();
 });
 
 it('an older-directed pull loads a clamped transcript once without offset changes', async () => {
   const f = fixture();
-  f.scroll.onScroll(f.frame(0));
+  f.scroll.onScroll(f.frame(0, 600));
   expect(f.older).not.toHaveBeenCalled();
   f.pull(); await Promise.resolve();
   expect(f.older).toHaveBeenCalledExactlyOnceWith(true);
-  f.scroll.onLoadMore();
+  f.scroll.onLoadMoreAtStart();
   expect(f.older).toHaveBeenCalledTimes(1);
 });
 
@@ -83,11 +153,11 @@ it('a new pull can retry after the cooldown without reopening the same gesture',
 it('allows a clamped pull with rubber-band offsets to request history once', async () => {
   const f = fixture();
   f.scroll.onTouchStart({ pageX: 100, pageY: 200, touches: [{}] });
-  f.scroll.onScrollDragStart(f.frame(0));
-  f.scroll.onScroll(f.frame(2));
+  f.scroll.onScrollDragStart(f.frame(0, 600));
+  f.scroll.onScroll(f.frame(2, 600));
   f.scroll.onTouchEnd({ pageX: 100, pageY: 240, touches: [] });
   await Promise.resolve();
-  f.scroll.onLoadMore();
+  f.scroll.onLoadMoreAtStart();
   expect(f.atOlderEdge).toHaveBeenCalledOnce();
   expect(f.older).toHaveBeenCalledOnce();
 });
@@ -166,9 +236,9 @@ it('waits for the older end before starting a request, even while native reports
   const f = fixture();
   f.scroll.onScrollDragStart(f.frame(1500));
   f.scroll.onScroll(f.frame(1300));
-  f.scroll.onLoadMore();
+  f.scroll.onLoadMoreAtStart();
   f.scroll.onScroll(f.frame(250));
-  f.scroll.onLoadMore();
+  f.scroll.onLoadMoreAtStart();
   f.scroll.onScroll(f.frame(120));
   expect(f.older).not.toHaveBeenCalled();
   f.scroll.onScroll(f.frame(20));

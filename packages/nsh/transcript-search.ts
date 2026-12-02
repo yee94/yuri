@@ -35,14 +35,13 @@ export function searchableRowText(row: NativeBodyRow): string {
 }
 
 /**
- * Scan inverted `<List>` rows (`index 0` = newest) in chronological reading order
- * so `1 / N` starts at the oldest loaded hit while preserving `rowIndex` for `scrollToIndex`.
+ * Scan forward List rows in reading order, using their native indices for `scrollToIndex`.
  */
 export function searchTranscriptRows(rows: readonly NativeBodyRow[], query: string): TranscriptSearchHit[] {
   if (!query.trim()) return [];
   const pattern = literalSearchPattern(query);
   const hits: TranscriptSearchHit[] = [];
-  for (let rowIndex = rows.length - 1; rowIndex >= 0; rowIndex -= 1) {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
     const row = rows[rowIndex];
     for (const message of row.messages) {
       const text = searchableMessageText(message);

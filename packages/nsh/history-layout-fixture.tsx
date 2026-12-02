@@ -17,7 +17,7 @@ mount(() => {
   const short = signal(false);
   const project = createNativeHistoryRows();
   const rows = computed(() => project(messages()));
-  let list: ListRef | undefined, fromLatest = 0, fromOldest = Infinity;
+  let list: ListRef | undefined, historyOlderEdge: ViewRef | undefined, fromLatest = 0, fromOldest = Infinity;
   const cells: { ref: ViewRef; key: () => string }[] = [];
   let first = 200, release: (() => void) | undefined;
   async function loadOlder() {
@@ -40,7 +40,7 @@ mount(() => {
     if (broken()) {
       // Fault injection: the native anchor loses the reader and falls back to the newest rows.
       await wait(16);
-      list?.scrollToIndex({ index: 0, viewOffset: 0, animated: false });
+      list?.scrollToIndex({ index: keys().length - 1, viewOffset: 0, animated: false });
       await wait(900);
       const cell = cells.find(cell => cell.key() === anchor.identity);
       const final = await cell?.ref.measure();
@@ -58,7 +58,17 @@ mount(() => {
     }
     adopted.set(adopted() + 1); loading.set(false);
   }
-  const intent = createNativeHistoryScroll({ current: () => true, loading, more: () => first > 0, error: () => '', loadOlder, loadLatest: async () => {}, atOlderEdge: async () => fromOldest <= 24, onLoadingVisible: value => indicator.set(value) });
+  const intent = createNativeHistoryScroll({
+    current: () => true, loading, more: () => first > 0, error: () => '', loadOlder, loadLatest: async () => {},
+    atOlderEdge: async () => {
+      if (!list || !historyOlderEdge) return fromOldest <= 24;
+      const [viewport, marker] = await Promise.all([list.measure(), historyOlderEdge.measure()]);
+      return !!viewport && !!marker && viewport.bounds.size.height > 0
+        && marker.pagePosition.y >= viewport.pagePosition.y - 1
+        && marker.pagePosition.y < viewport.pagePosition.y + viewport.bounds.size.height;
+    },
+    onLoadingVisible: value => indicator.set(value),
+  });
   const keys = computed(() => rows().map(row => row.key));
   const hold = createNativeReadingHold({
     list: () => list, keys, indexOf: key => { const index = keys().indexOf(key); return index < 0 ? undefined : index; },
@@ -67,9 +77,9 @@ mount(() => {
   const topInset = () => Math.max(100, safeArea().top + 44);
   return <View class="flex-1 bg-background">
     <View style={{ height: 100 }}><Text>{`received:${received()}`}</Text><Text>{`adoptions:${adopted()}`}</Text><Text>{`drift:${worst()}`}</Text><Text>{`measurements:${measured()}`}</Text><Text>{`requests:${loading() ? 'pending' : 'idle'}`}</Text><Text>{restored()}</Text></View>
-    <List testID="history-layout-list" class="flex-1" inverted ref={value => { list = value; }} each={rows()} keyExtractor={row => row.key} onScrollDragStart={intent.onScrollDragStart} onScroll={event => { fromOldest = event.offset.y; fromLatest = event.contentSize.height - event.size.height - fromOldest; intent.onScroll(event); }} onScrollEnd={intent.onScrollEnd} onLoadMore={intent.onLoadMore} loadMoreThreshold={.5} onLoadMoreAtStart={intent.onLoadMoreAtStart}
+    <List testID="history-layout-list" class="flex-1" initialScrollAtEnd maintainVisibleContentPosition={{}} ref={value => { list = value; }} each={rows()} keyExtractor={row => row.key} onScrollDragStart={intent.onScrollDragStart} onScroll={event => { fromOldest = event.offset.y; fromLatest = event.contentSize.height - event.size.height - fromOldest; intent.onScroll(event); }} onScrollEnd={intent.onScrollEnd} onLoadMore={intent.onLoadMore} loadMoreThreshold={.5} onLoadMoreAtStart={intent.onLoadMoreAtStart}
       onTouchStartCapture={intent.onTouchStart} onTouchEndCapture={intent.onTouchEnd} onTouchCancelCapture={intent.onTouchCancel}
-      footer={() => <View class="min-h-7" />}>
+      header={() => <View ref={value => { historyOlderEdge = value ?? undefined; }} class="min-h-7" />}>
       {row => <View ref={ref => cells.push({ ref, key: () => row().key })} class="px-3 py-2" style={{ height: short() && row().head.id === 'row-219' ? 300 : 70 + Number(row().head.id.slice(4)) % 4 * 15 }}><Text class="text-foreground">{row().head.text}</Text></View>}
     </List>
     <If when={loading() && indicator()}><NativeHistoryLoading topInset={topInset()} /></If>

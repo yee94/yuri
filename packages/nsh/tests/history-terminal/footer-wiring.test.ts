@@ -37,5 +37,11 @@ it('keeps the experiment opt-in, batches the hidden-content handoff, and uses th
   expect(syncNative).not.toContain('self.capture(');
   expect(syncNative).not.toContain('flush(');
   expect(owner).not.toMatch(/setTimeout|setInterval|scrollTo|contentInset|contentOffset|maintainVisibleContentPosition/);
-  expect(fixture).not.toMatch(/scrollTo|contentInset|contentOffset|maintainVisibleContentPosition/);
+  expect(fixture).not.toMatch(/scrollTo|contentInset|contentOffset/);
+  const listStart = fixture.indexOf('testID="terminal-transcript"');
+  const list = fixture.slice(listStart, fixture.indexOf('keyboardDismissMode="interactive"', listStart));
+  expect(/\binverted\b/.test(list)).toBe(false);
+  expect(/\binitialScrollAtEnd\b/.test(list)).toBe(true);
+  expect(list).toContain('maintainVisibleContentPosition=');
+  expect(list).toContain('header={() =>');
 });

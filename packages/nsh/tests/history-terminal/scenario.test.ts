@@ -16,7 +16,7 @@ it('loads 20 newest records through the final page and records full cursor/respo
     expect(source.commit()).toBe(true);
     const current = source.snapshot();
     expect(current.messages).toHaveLength(page * 20);
-    expect(project(current.messages).slice(0, 20).map(row => row.key)).toEqual(initialKeys);
+    expect(project(current.messages).slice(-20).map(row => row.key)).toEqual(initialKeys);
     expect(events.at(-1)).toMatchObject({ phase: 'after-js-commit', requestCursor: cursor });
     expect(events.at(-1)!.responseIDs).toHaveLength(20);
   }
@@ -46,10 +46,10 @@ it('delegates real pagination intent to the production one-page-per-gesture owne
   const owner = createNativeHistoryScroll({ current: () => true, more: () => source.snapshot().more, loading: () => source.snapshot().loading,
     error: () => '', loadOlder: async () => { source.begin('page', 'native-older'); }, loadLatest: async () => source.latest() });
   const frame = (y: number) => ({ offset: { x: 0, y }, size: { width: 402, height: 500 }, contentSize: { width: 402, height: 5000 } });
-  owner.onLoadMore(); expect(source.snapshot().requests).toBe(0);
-  owner.onScrollDragStart(frame(400)); owner.onScroll(frame(200));
+  owner.onLoadMoreAtStart(); expect(source.snapshot().requests).toBe(0);
+  owner.onScrollDragStart(frame(400)); owner.onScroll(frame(200)); owner.onScroll(frame(20));
   source.commit();
-  for (let i = 0; i < 30; i++) { owner.onLoadMore(); owner.onScroll(frame(100 - i)); }
+  for (let i = 0; i < 30; i++) { owner.onLoadMoreAtStart(); owner.onScroll(frame(Math.max(0, 20 - i))); }
   expect(source.snapshot()).toMatchObject({ requests: 1, adopted: 1 });
   source.dispose(); expect(source.begin('page', 'disposed')).toBe(false);
 });

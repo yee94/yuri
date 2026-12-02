@@ -23,19 +23,20 @@ function message(id: string, role: Message['role'], text: string, extra?: { igno
 }
 
 describe('transcript search matches loaded native rows safely', () => {
-  test('returns hits in chronological order while preserving inverted List rowIndex', () => {
+  test('returns hits in chronological order at their forward List indices', () => {
     const older = message('u1', 'user', 'First needle in older turn');
     const middle = message('a1', 'assistant', 'Second needle and third NEEDLE here');
     const hidden = message('s1', 'user', 'Hidden needle', { nativeType: 'synthetic' });
     const ignored = message('a2', 'assistant', 'Ignored', undefined);
     ignored.content = [{ id: 'a2:ig', type: 'text', text: 'Ignored needle', ignored: true }, { id: 'a2:vis', type: 'text', text: 'Visible reply' }];
-    // `<List inverted>` puts newest rows first (index 0 = newest).
-    const rows = nativeBodyRows([older, middle, hidden, ignored]).slice().reverse();
+    const newest = message('u2', 'user', 'Last needle');
+    const rows = nativeBodyRows([older, middle, hidden, ignored, newest]);
     const hits = searchTranscriptRows(rows, 'needle');
     expect(hits).toEqual([
-      { rowKey: 'u1', rowIndex: rows.findIndex(r => r.key === 'u1'), messageID: 'u1', occurrence: 0 },
-      { rowKey: 'a1', rowIndex: rows.findIndex(r => r.key === 'a1'), messageID: 'a1', occurrence: 0 },
-      { rowKey: 'a1', rowIndex: rows.findIndex(r => r.key === 'a1'), messageID: 'a1', occurrence: 1 },
+      { rowKey: 'u1', rowIndex: 0, messageID: 'u1', occurrence: 0 },
+      { rowKey: 'a1', rowIndex: 1, messageID: 'a1', occurrence: 0 },
+      { rowKey: 'a1', rowIndex: 1, messageID: 'a1', occurrence: 1 },
+      { rowKey: 'u2', rowIndex: rows.length - 1, messageID: 'u2', occurrence: 0 },
     ]);
   });
 

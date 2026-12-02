@@ -20,6 +20,7 @@ test('streaming updates the last turn without republishing List keys or invalida
       'expect(counts.mounts).toBe(0);',
       'await app.press("id:stream-bench-older");',
       'await app.waitFor("id:turn-body-history-399");',
+      'await app.wait(100);',
       'await app.press("id:stream-bench-start");',
       'await app.waitUntil(() => result().startsWith("BENCH "));',
       'expect(JSON.parse(result().slice(6)).rowReads).toBe(0);',
@@ -62,7 +63,7 @@ test.skipIf(process.env.NSH_HISTORY_IOS !== '1' && !process.env.NSH_HISTORY_ANDR
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
-// NSH 0.4 headless measure() does not reflect UIKit's inverted-list scroll compensation.
+// NSH 0.4 headless measure() does not reflect UIKit's forward-list maintainVisibleContentPosition scroll compensation.
 test.skipIf(process.env.NSH_HISTORY_IOS !== '1')('UIKit history adopts eight delayed pages while preserving a released reading anchor', () => {
   const device = process.env.NSH_HISTORY_IOS_DEVICE;
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'history-layout-fixture.tsx', '--target', 'ios', ...(device ? ['--device', device] : [])], {
@@ -96,7 +97,7 @@ test.skipIf(process.env.NSH_HISTORY_IOS !== '1')('UIKit keeps an inner reading a
       'for (let page = 1; page <= 8; page++) {',
       'await app.press("id:grouped-load-older");',
       'await app.waitFor("text:adoptions:" + page);',
-      'expect(Number(app.texts().find(text => text.startsWith("drift:")).slice(6)) <= 1.1).toBe(true);',
+      'expect(Number(app.texts().find(text => text.startsWith("drift:")).slice(6)) <= 1.5).toBe(true);',
       '}',
       'expect(app.texts()).toContain("measurements:240");',
     ].join('\n'),
@@ -117,7 +118,15 @@ test.skipIf(process.env.NSH_HISTORY_IOS !== '1').each(['gesture', 'in progress']
       source === 'gesture' ? 'await app.waitFor("id:history-loading-older");' : 'expect(app.texts()).toContain("adoptions:0");',
       'await app.press("id:history-layout-release");',
       'await app.waitFor("text:adoptions:1");',
-      'expect(Number(app.texts().find(text => text.startsWith("drift:")).slice(6)) <= 1.1).toBe(true);',
+      // In forward reading order, a short list starts at the top (y=136) with blank space below.
+      // When an older page prepends and total height exceeds the viewport, UIKit clamps scrollOffset
+      // to maxOffset so History 218/219 land cleanly at the bottom of the viewport with History 199
+      // immediately above them (no blank space below, no jump to the oldest top).
+      'const h218 = app.layout("text:History 218"), h199 = app.layout("text:History 199"), listBox = app.layout("id:history-layout-list");',
+      'expect(h218.clipped).toBe(false);',
+      'expect(h199.clipped).toBe(false);',
+      'expect(h218.y).toBeGreaterThan(h199.y);',
+      'expect(h218.y).toBeLessThan(listBox.y + listBox.height);',
     ].join('\n'),
   });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();

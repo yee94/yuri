@@ -7,9 +7,9 @@ type ReadingHoldSource = {
   list: () => ReadingList | null | undefined;
   keys: () => readonly string[];
   indexOf: (key: string) => number | undefined;
-  /** True while the reader follows the newest row; the inverted List keeps that end itself. */
+  /** True while the reader follows the newest row. */
   atLatest: () => boolean;
-  /** The native List needs a keyed command in the same layout as the splice. */
+  /** The reader requested older history while the short list was at both edges. */
   pinEdge: () => boolean;
   /** Changes whenever the user touches or drags the transcript. */
   interaction: () => number;
@@ -29,7 +29,7 @@ const settleDelay = () => new Promise<void>(resolve => { setTimeout(resolve, 280
 
 /**
  * Keeps the reader's row on screen across an older-page commit.
- * The native List anchors visible rows itself; this verifies the result at rest and
+ * The native List anchors visible rows on prepend; this verifies the result at rest and
  * restores the captured row and offset only when they moved without user input.
  */
 export function createNativeReadingHold(source: ReadingHoldSource) {
@@ -37,8 +37,9 @@ export function createNativeReadingHold(source: ReadingHoldSource) {
   let generation = 0;
   async function capture() {
     const list = source.list();
-    const pin = source.pinEdge();
-    if (!list || !source.idle() || source.atLatest() && !pin) return undefined;
+    if (!list || !source.idle()) return undefined;
+    const atLatest = source.atLatest(), pin = atLatest && source.pinEdge();
+    if (atLatest && !pin) return undefined;
     const keys = source.keys(), interaction = source.interaction(), started = generation;
     const position = await list.measureScrollPosition().catch(() => null);
     const key = position ? keys[position.index] : undefined;
@@ -53,10 +54,10 @@ export function createNativeReadingHold(source: ReadingHoldSource) {
     const holding = () => run === generation && anchor.list === source.list() && anchor.interaction === source.interaction() && source.idle();
     const verify = async () => {
       if (!holding()) return false;
-      const index = source.indexOf(anchor.key);
-      if (index === undefined) return false;
       const now = await anchor.list.measureScrollPosition().catch(() => null);
       if (!now || !holding()) return false;
+      const index = source.indexOf(anchor.key);
+      if (index === undefined) return false;
       if (now.index !== index || Math.abs(now.offset - anchor.offset) > DRIFT) {
         anchor.list.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
       }
@@ -65,7 +66,10 @@ export function createNativeReadingHold(source: ReadingHoldSource) {
     return () => {
       if (!holding() || source.keys() === anchor.keys) return;
       if (anchor.pin) {
-        // The List can follow this keyed position as estimated row sizes settle.
+        // Pin the short list's original top row at its new index after prepend.
+        // Without a settle check: when a short list grows past the viewport, UIKit
+        // may clamp the scroll offset to maxOffset (pushing the short content to the
+        // bottom of the viewport — the maximal valid position without blank space below).
         const index = source.indexOf(anchor.key);
         if (index !== undefined) anchor.list.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
         return;

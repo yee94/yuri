@@ -154,7 +154,7 @@ mount(() => {
         <Button testID="terminal-toggle-hold" class={action} disabled={snapshot()!.loading || !snapshot()!.more || footerState().minHeight > 0 || footerMeasuring()} onPress={() => { void toggleHold(); }}><Text>{`Hold ${footerExperiment() ? 'ON' : 'OFF'}`}</Text></Button>
       </View>
     </View>
-    <List testID="terminal-transcript" class="flex-1" contentClass="px-3 pt-[26px] pb-4 gap-5" inverted
+    <List testID="terminal-transcript" class="flex-1" contentClass="px-3 pt-[26px] pb-4 gap-5" initialScrollAtEnd maintainVisibleContentPosition={{}}
       onScrollDragStart={event => {
         gestureGeneration += 1;
         footer.onScrollDragStart(event.offset.y); drags.set(drags() + 1);
@@ -190,7 +190,7 @@ mount(() => {
         })().catch(error => status.set(String(error)));
       }} onLoadMore={historyScroll.onLoadMore}
       loadMoreThreshold={0.5} onLoadMoreAtStart={historyScroll.onLoadMoreAtStart}
-      footer={() => { const key = contentKey(snapshot()), source = natural.captureSource(footerScope, key); return <View testID="terminal-footer" style={{ minHeight: footerState().minHeight || undefined }}>
+      header={() => { const key = contentKey(snapshot()), source = natural.captureSource(footerScope, key); return <View testID="terminal-footer" style={{ minHeight: footerState().minHeight || undefined }}>
         <View testID="terminal-footer-natural" class="gap-2" style={{ flexShrink: 0 }} ref={ref => {
           const owned = source.current();
           if (!source.ref(ref)) {

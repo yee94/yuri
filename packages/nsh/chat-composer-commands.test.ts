@@ -74,13 +74,14 @@ function fixture() {
     createChatComposerCommands, createNativeBtwOwner: createNativeOwner,
     createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { keyboard = options; return {}; },
     createNativeChatStatusPopovers: () => ({}), inputMode: signal<'normal' | 'shell'>('normal'), admissionState: signal('complete'), recording: signal(false), attaching: signal(false),
+    keyboardFrame: () => ({ height: 0, duration: 0 }), openChatMarkdownLink: vi.fn(),
     Keyboard: { dismiss: modelDismiss }, t: (key: string) => key, isNativeBtwCommand,
     compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false),
     resourceWithin: (directory: string, project: string) => directory.startsWith(project),
     headerSelection: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '', report: vi.fn(),
-    chrome: { expand, atLatest: () => true }, transcriptRef: () => ({ scrollToIndex: scroll }),
+    chrome: { expand, atLatest: () => true }, transcriptRef: () => ({ scrollToIndex: scroll, scrollToEnd: scroll }),
     remote: undefined, sessionProject: () => undefined, showChatError: (key: string) => error.set(key), contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
-    selectionBar: () => false, conversationQuotes: () => [], EMPTY_COMPOSER_QUOTES: [], sessionFollowing: signal(false),
+    selectionBar: () => false, composerComposing: () => false, conversationQuotes: () => [], EMPTY_COMPOSER_QUOTES: [], sessionFollowing: signal(false), contactFollowing: signal(false),
     focusState: () => null, messageFocus: { focus }, history: { props: historyProps, sessionActions, sessionReceipt: signal<unknown>(null) },
     NativeChatTimeline: 'NativeChatTimeline', NativeBtwSheet: 'NativeBtwSheet', h, openChat,
     messageSpeech: undefined, btwModel: () => undefined, openSessionFileLink: vi.fn(),
@@ -215,7 +216,7 @@ test('production timeline JSX uses original history/focus and shared latest call
   x.api.sendDraft(); expect(x.api.timelineOpen()).toBe(true); expect(x.chat.draft()).toBe('/\u2003timeline '); expect(x.attachments).toHaveLength(1);
   const props = x.timeline(); expect(props.messages).toBe(x.chat.messages); expect(props.messageOptions).toBe(x.historyProps); expect(props.focusMessage).toBe(x.focus); expect(props.operation).toBe(x.operation());
   expect(props.loadOlder).toBe(x.chat.loadOlder); expect(props.resumeLatest).toBe(x.api.resumeLatest);
-  await props.resumeLatest(); expect(x.scroll).toHaveBeenCalledExactlyOnceWith({ index: 0, animated: true, viewPosition: 1 });
+  await props.resumeLatest(); expect(x.scroll).toHaveBeenCalledExactlyOnceWith({ animated: true });
   props.onOpenChange(false); expect(x.api.timelineOpen()).toBe(false); x.api.sendDraft(); expect(x.api.timelineOpen()).toBe(true);
   x.active.set(false); x.rerunOwner(); expect(x.api.timelineOpen()).toBe(false); expect(x.api.btw()!.state().open).toBe(false); expect(x.btwSheet().active).toBe(false); expect(x.chat.draft()).toBe('/\u2003timeline ');
   expect(x.chat.send).not.toHaveBeenCalled(); expect(x.requests).toEqual([]); x.dispose();

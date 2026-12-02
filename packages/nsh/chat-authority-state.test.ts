@@ -259,23 +259,23 @@ it.each([false, true])('keeps a completed Bot reply at the tail of partial histo
   send('yuri:contact-turn-start');
   send('yuri:contact-bubble-delta', { bubbleIndex: 0, delta: 'Short reply.', done: false });
   await vi.advanceTimersByTimeAsync(32);
-  expect(project(chat.visibleMessages()).slice(0, 2).map(row => row.key)).toEqual([replyID, turnID]);
+  expect(project(chat.visibleMessages()).slice(-2).map(row => row.key)).toEqual([turnID, replyID]);
   const committedPage = { ...page, messages: [...history.slice(1), question, reply], revision: 2 };
   if (!laggingRead) page = committedPage;
   send('yuri:contact-bubble-delta', { bubbleIndex: 0, delta: '', done: true });
   send('yuri:contact-turn-end', { status: 'complete' });
   await vi.advanceTimersByTimeAsync(120);
-  expect(project(chat.visibleMessages())[0]?.key).toBe(replyID);
+  expect(project(chat.visibleMessages()).at(-1)?.key).toBe(replyID);
   if (laggingRead) {
     page = committedPage;
     send('yuri:assistants-changed');
     await vi.advanceTimersByTimeAsync(120);
   }
   const rows = project(chat.visibleMessages());
-  expect(rows.slice(0, 2).map(row => row.key)).toEqual([replyID, turnID]);
-  expect(rows[0]?.head).toMatchObject({ ordinal: 31, text: 'Short reply.', contextRaw: { status: 'complete' } });
+  expect(rows.slice(-2).map(row => row.key)).toEqual([turnID, replyID]);
+  expect(rows.at(-1)?.head).toMatchObject({ ordinal: 31, text: 'Short reply.', contextRaw: { status: 'complete' } });
   expect(rows.filter(row => row.key === replyID)).toHaveLength(1);
-  expect(rows.at(-1)?.key).toBe('older-0');
+  expect(rows[0]?.key).toBe('older-0');
 });
 
 it('a new empty contact generation clears real bubble streaming and resolves only the new empty snapshot', async () => {

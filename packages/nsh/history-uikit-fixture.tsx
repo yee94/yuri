@@ -31,7 +31,8 @@ mount(() => {
       testID="transcript"
       class="flex-1"
       contentClass="px-3 pt-[26px] pb-4 gap-5"
-      inverted
+      initialScrollAtEnd
+      maintainVisibleContentPosition={{}}
       onScrollDragStart={event => {
         drags.set(drags() + 1);
         if (armed() && !snapshot().loading && current()) {
@@ -46,7 +47,7 @@ mount(() => {
       onLoadMore={historyScroll.onLoadMore}
       loadMoreThreshold={0.5}
       onLoadMoreAtStart={historyScroll.onLoadMoreAtStart}
-      footer={() => <View class="gap-2">
+      header={() => <View class="gap-2">
         <If when={snapshot().page < TOTAL_PAGES}><Button testID="history-load-older" class={action} disabled={snapshot().loading} onPress={() => { void scenario.loadOlder(); }}><Text class="text-foreground">{snapshot().loading ? '载入中' : snapshot().error ? '手动重试' : '载入较早记录'}</Text></Button></If>
         <If when={snapshot().error}><Text testID="history-page-error" class="text-destructive">{snapshot().error}</Text></If>
       </View>}

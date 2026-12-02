@@ -20,7 +20,9 @@ mount(() => {
   const report = signal('ready');
   const project = createNativeHistoryRows();
   const rows = computed(() => project(source()));
-  const { keys, observe } = createNativeHistoryList(rows);
+  const historyList = createNativeHistoryList(rows);
+  const { keys, observe } = historyList;
+  const followBottom = { autoscrollToBottomThreshold: 40 } as const;
   let listUpdates = 0, rowReads = 0, historicalReads = 0, chromeReads = 0, mounts = 0, layouts = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let list: ListRef | undefined;
@@ -50,11 +52,11 @@ mount(() => {
   return <View class="flex-1" style={{ paddingTop: 64 }}>
     <View class="flex-row">
       <Button testID="stream-bench-start" onPress={start}><Text>Start</Text></Button>
-      <Button testID="stream-bench-older" onPress={() => list?.scrollToIndex({ index: 400, animated: false })}><Text>Older</Text></Button>
-      <Button testID="stream-bench-latest" onPress={() => list?.scrollToIndex({ index: 0, viewPosition: 1, animated: false })}><Text>Latest</Text></Button>
+      <Button testID="stream-bench-older" onPress={() => { const index = historyList.indexOf('history-399'); if (index !== undefined) list?.scrollToIndex({ index, animated: false }); }}><Text>Older</Text></Button>
+      <Button testID="stream-bench-latest" onPress={() => list?.scrollToEnd({ animated: false })}><Text>Latest</Text></Button>
     </View>
     <Text testID="stream-bench-result" accessibilityLabel={report()} style={{ numberOfLines: 1 }}>{report()}</Text>
-    <List testID="stream-bench-list" class="flex-1" inverted each={listItems()} keyExtractor={key => key} ref={value => { list = value; }}>
+    <List testID="stream-bench-list" class="flex-1" initialScrollAtEnd maintainVisibleContentPosition={followBottom} each={listItems()} keyExtractor={key => key} ref={value => { list = value; }}>
       {key => {
         mounts++;
         const observed = observe(key);

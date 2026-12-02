@@ -153,25 +153,29 @@ test('transcript fixture rejects unknown appearance calls, writes and stale revi
   expect(() => host.call('appearance.apply', { hostID: 'fixture', revision, mode: h.snapshot()!.mode, cssVars: h.snapshot()!.cssVars, fonts: h.snapshot()!.fonts })).toThrow('Unsafe transcript appearance apply');
 });
 
-test('production transcript uses native inversion with a newest-first display copy and no competing forward follow (wiring)', () => {
+test('production transcript uses forward reading order with initialScrollAtEnd and maintainVisibleContentPosition (wiring)', () => {
   const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8');
   const list = source.slice(source.indexOf('testID="transcript"'), source.indexOf('keyboardDismissMode="interactive"'));
-  expect(/\binverted\b/.test(list), 'native transcript must use bottom-up layout').toBe(true);
+  const headerStart = list.indexOf('header={() =>');
+  const footerStart = list.indexOf('footer={() =>');
+  const header = list.slice(headerStart, footerStart);
+  const footer = list.slice(footerStart);
+  expect(/\binverted\b/.test(list), 'native transcript must use forward reading order').toBe(false);
+  expect(/\binitialScrollAtEnd\b/.test(list), 'forward transcript must start at the latest end').toBe(true);
+  expect(list).toContain('maintainVisibleContentPosition={followBottomConfig()}');
   expect(source).toMatch(/const\s+projectHistoryRows\s*=\s*createNativeHistoryRows\(\s*props\.target\.kind\s*===\s*['"]assistant['"]\s*\?\s*props\.target\.id\s*:\s*undefined(?:\s*[,)]|\s*;)/);
   expect(source).toContain('projectHistoryRows(displayedMessages()');
   expect(source).not.toContain('previousBodyRows.slice().reverse()');
-  expect(list.includes('maintainVisibleContentPosition'), 'native inversion is the sole follow owner').toBe(false);
   expect(list).toMatch(/onScrollDragStart=\{event => \{[^\n]*listHistoryEvents\(\)\.onScrollDragStart\(event\)/);
   for (const event of ['onScroll', 'onScrollEnd', 'onLoadMore', 'onLoadMoreAtStart']) expect(list).toContain(`${event}={listHistoryEvents().${event}}`);
   expect(source).toContain("return chat.load(false, ['messages']);");
   expect(source).toContain('generation === footerState().eventGeneration');
-  expect(list.includes('onLoadMore='), 'old history loads at the native inverted-list end').toBe(true);
-  expect(list).toContain('footer={() => <View');
+  expect(header).toContain('historyOlderEdge = value');
+  expect(footer).toContain('testID="transcript-composer-inset"');
   expect(source).toContain('await chat.loadOlder(automatic);');
   const send = source.slice(source.indexOf('function sendDraft()'), source.indexOf('\n  }\n', source.indexOf('function sendDraft()')));
   expect(send).toContain('if (!contactFlight && chromeState().dock > 0) resumeLatest();');
   expect(send).not.toMatch(/scrollToIndex\(/);
-  expect(list).toContain('historyOlderEdge = value');
   expect(list).not.toContain('NativeHistoryLoading');
   // Only an admitted edge request paints the fixed indicator.
   expect(source).toMatch(/<If when=\{!openingHistory\(\) && historyLoadingVisible\(\) && chat\.olderLoading\(\)[^\n]*\}>\s*<NativeHistoryLoading topInset=\{headerBottom\(\)\}/);

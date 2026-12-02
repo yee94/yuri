@@ -17,6 +17,11 @@ const token = 'opaque:/+?=& next';
 const rows = (start: number, count = 20) => Array.from({ length: count }, (_, i) => ({ id: `row-${start + i}`, type: 'user', text: `Body ${start + i}` }));
 const page = (start: number, next: string | null = token, count = 20) => ({ data: rows(start, count).reverse(), cursor: { next } });
 const sized = (url: URL, prefix: string, type: string) => Array.from({ length: Number(url.searchParams.get('limit')) }, (_, i) => ({ id: `${prefix}-${i}`, type, text: `${prefix} ${i}` }));
+const reply = (id: string, text = 'Short reply') => ({ id, type: 'assistant', parts: [{ type: 'text', text }] });
+const toolStep = (id: string) => ({ id, type: 'assistant', parts: [{ type: 'tool', name: 'read' }] });
+const turn = (number: number) => [...rows(number, 1), reply(`reply-${number}`)];
+const window = (chronological: unknown[], next: string | null) => ({ data: [...chronological].reverse(), cursor: { next } });
+const shortOpening = (next: string | null = token) => window([...Array.from({ length: 18 }, (_, index) => toolStep(`prior-${index}`)), ...turn(100)], next);
 let read: (url: URL) => unknown;
 const requests = () => h.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.path.includes('/message?')).map(([, input]) => new URL(input.path, 'https://fixture.example'));
 beforeEach(() => {
@@ -38,7 +43,7 @@ beforeEach(() => {
 afterEach(() => { h.disposers.forEach(stop => stop()); h.cleanups.forEach(stop => stop()); vi.useRealTimers(); });
 async function open(loadLatestUser = false, beforeOlderHistoryCommit?: () => Promise<void> | undefined) { const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target, { loadLatestUser, beforeOlderHistoryCommit }); await flush(); return { state, chat }; }
 
-it('opens a split turn by paging serially until the first authored user message, even across a cursor-only page', async () => {
+it('searches serially for an authored user across a cursor-only page and releases at the window budget', async () => {
   const assistantPage = (start: number, next: string) => ({ data: rows(start).reverse().map(row => ({ ...row, type: 'assistant' })), cursor: { next } });
   read = url => {
     switch (url.searchParams.get('cursor')) {
@@ -55,10 +60,135 @@ it('opens a split turn by paging serially until the first authored user message,
   expect(requests().map(url => [url.searchParams.get('cursor'), url.searchParams.get('limit')])).toEqual([[null, '20'], [token, '40'], ['assistant-only', '80'], ['user-page', '100']]);
   expect(chat.visibleMessages().find(row => row.role === 'user')?.id).toBe('row-0');
   expect(chat.more()).toBe(true);
+  expect(chat.initialHistoryPending()).toBe(false);
   // Reader-driven paging after the search keeps the ordinary page width.
   read = url => url.searchParams.get('cursor') === 'unneeded' ? page(500, null) : (() => { throw new Error('Unexpected page'); })();
   await chat.loadOlder(); await flush();
   expect(requests().at(-1)?.searchParams.get('limit')).toBe('20');
+});
+
+it('keeps a short cold opening pending until the earlier clipped turn can be shown whole', async () => {
+  const context = deferred<unknown>();
+  read = url => url.searchParams.has('cursor') ? context.promise : shortOpening();
+  const { chat } = await open(true);
+  expect(chat.messages()[0]?.id).toBe('prior-0');
+  expect(chat.presentedMessages().map(row => row.id)).toEqual(['row-100', 'reply-100']);
+  expect(chat.initialHistoryPending()).toBe(true);
+  expect(requests().map(url => url.searchParams.get('limit'))).toEqual(['20', '40']);
+  context.resolve(window([...turn(0), ...sized(requests().at(-1)!, 'prior-step', 'assistant').slice(3), rows(50, 1)[0]], 'earlier'));
+  await flush();
+  expect(chat.presentedMessages()[0]?.id).toBe('row-0');
+  expect(chat.presentedMessages().filter(row => row.role === 'user').map(row => row.id)).toEqual(['row-0', 'row-50', 'row-100']);
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.more()).toBe(true);
+  expect(requests()).toHaveLength(2);
+});
+
+it('stops after the newest page when one turn already has enough visible CJK body text', async () => {
+  read = url => {
+    if (url.searchParams.has('cursor')) throw new Error('Unexpected older read');
+    return window([...Array.from({ length: 18 }, (_, index) => toolStep(`prior-${index}`)), rows(100, 1)[0], reply('long', '长篇正文'.repeat(110))], token);
+  };
+  const { chat } = await open(true);
+  expect(chat.presentedMessages().map(row => row.id)).toEqual(['row-100', 'long']);
+  expect(chat.more()).toBe(true);
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(requests()).toHaveLength(1);
+});
+
+it('presents a short authoritative conversation immediately when its cursor is exhausted', async () => {
+  read = () => window(turn(100), null);
+  const { chat } = await open(true);
+  expect(chat.presentedMessages().map(row => row.id)).toEqual(['row-100', 'reply-100']);
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.more()).toBe(false);
+  expect(requests()).toHaveLength(1);
+});
+
+it('bypasses the opening wait and automatic reads when a route disables the context fill', async () => {
+  const newest = deferred<unknown>();
+  read = () => newest.promise;
+  const state = await import('./state'); await state.loadConnections();
+  const chat = state.createChat(target, { loadLatestUser: true, disableInitialContextFill: true });
+  expect(chat.initialHistoryPending()).toBe(false);
+  newest.resolve(shortOpening()); await flush();
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.more()).toBe(true);
+  expect(requests()).toHaveLength(1);
+});
+
+it('does not count folded tools and their preceding text as a screenful or spend more than three context requests', async () => {
+  read = url => {
+    const cursor = url.searchParams.get('cursor');
+    const width = Number(url.searchParams.get('limit'));
+    if (!cursor) return window([rows(100, 1)[0], reply('folded-text', 'Activity justification '.repeat(100)),
+      ...Array.from({ length: 17 }, (_, index) => toolStep(`latest-${index}`)), reply('final')], token);
+    const tools = Array.from({ length: width }, (_, index) => toolStep(`${cursor}-${index}`));
+    if (cursor === token) return window(tools, 'prior-user');
+    if (cursor === 'prior-user') return window([...tools.slice(2), ...turn(0)], 'prior-tools');
+    if (cursor === 'prior-tools') return window(tools, 'unused');
+    throw new Error('Exceeded opening request budget');
+  };
+  const { chat } = await open(true);
+  expect(requests().map(url => [url.searchParams.get('cursor'), url.searchParams.get('limit')])).toEqual([
+    [null, '20'], [token, '40'], ['prior-user', '80'], ['prior-tools', '100'],
+  ]);
+  expect(chat.presentedMessages()[0]?.id).toBe('row-0');
+  expect(chat.more()).toBe(true);
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.historyError()).toBe('');
+});
+
+it('releases the short opening when the second context request fails and retries its unchanged cursor', async () => {
+  const beforeOlderHistoryCommit = vi.fn(async () => {});
+  let fail = true;
+  read = url => {
+    const cursor = url.searchParams.get('cursor');
+    if (!cursor) return shortOpening();
+    if (cursor === token) return window(sized(url, 'previous', 'assistant').map(row => toolStep(row.id)), 'retry');
+    if (cursor === 'retry' && fail) throw new Error('Context unavailable');
+    if (cursor === 'retry') return window(turn(0), null);
+    throw new Error('Unexpected cursor');
+  };
+  const { chat } = await open(true, beforeOlderHistoryCommit);
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.presentedMessages().map(row => row.id)).toEqual(['row-100', 'reply-100']);
+  expect(chat.more()).toBe(true);
+  expect(chat.historyError()).toBe('Context unavailable');
+  expect(chat.messageReadError()).toBe('Context unavailable');
+  expect(beforeOlderHistoryCommit).toHaveBeenCalledTimes(1);
+  fail = false;
+  await chat.loadOlder();
+  expect(requests().at(-1)?.searchParams.get('cursor')).toBe('retry');
+  expect(requests().at(-1)?.searchParams.get('limit')).toBe('20');
+  expect(chat.presentedMessages()[0]?.id).toBe('row-0');
+  expect(chat.more()).toBe(false);
+  expect(chat.historyError()).toBe('');
+  expect(chat.messageReadError()).toBe('');
+});
+
+it('releases a short context after 1200ms and merges the late page through the existing anchor', async () => {
+  const context = deferred<unknown>(), rest = deferred<void>();
+  const anchor = vi.fn(), beforeOlderHistoryCommit = vi.fn(async () => { await rest.promise; return anchor; });
+  read = url => url.searchParams.has('cursor') ? context.promise : shortOpening();
+  const { chat } = await open(true, beforeOlderHistoryCommit);
+  await vi.advanceTimersByTimeAsync(1199);
+  expect(chat.initialHistoryPending()).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.presentedMessages()[0]?.id).toBe('row-100');
+  expect(chat.olderLoading()).toBe(true);
+  context.resolve(window([...sized(requests().at(-1)!, 'previous', 'assistant').slice(2).map(row => toolStep(row.id)), ...turn(0)], 'earlier'));
+  await flush();
+  expect(beforeOlderHistoryCommit).toHaveBeenCalledTimes(1);
+  expect(chat.presentedMessages()[0]?.id).toBe('row-100');
+  rest.resolve(); await flush();
+  expect(anchor).toHaveBeenCalledTimes(1);
+  expect(chat.presentedMessages()[0]?.id).toBe('row-0');
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.olderLoading()).toBe(false);
+  expect(chat.more()).toBe(true);
+  expect(requests()).toHaveLength(2);
 });
 
 it('loads the latest authored user while inbox initialization is still pending', async () => {
@@ -578,6 +708,36 @@ it('a cold seed without the latest authored user waits for the opening fill inst
   expect(chat.initialHistoryPending()).toBe(false);
 });
 
+it.each([false, true])('keeps a short cached turn visible during SWR (complete: %s)', async complete => {
+  h.authorizationID = 'fixture-authorization';
+  const latest = complete ? window(turn(100), null) : shortOpening();
+  read = () => latest;
+  await open(); await flush();
+  h.disposers.splice(0).forEach(stop => stop()); h.cleanups.splice(0).forEach(stop => stop()); h.listeners.clear();
+  await flush();
+
+  vi.resetModules();
+  const newest = deferred<unknown>(), older = deferred<unknown>();
+  read = url => url.searchParams.has('cursor') ? older.promise : newest.promise;
+  const beforeOlderHistoryCommit = vi.fn(async () => {});
+  const { chat } = await open(true, beforeOlderHistoryCommit);
+  expect(chat.historySeedShown()).toBe(true);
+  expect(chat.presentedMessages().at(0)?.id).toBe('row-100');
+  expect(chat.messagesResolved()).toBe(false);
+
+  newest.resolve(latest); await flush();
+  expect(chat.historySeedShown()).toBe(true);
+  expect(chat.messagesResolved()).toBe(true);
+  expect(requests().filter(url => url.searchParams.has('cursor'))).toHaveLength(complete ? 0 : 1);
+  if (!complete) {
+    expect(chat.initialHistoryPending()).toBe(true);
+    older.resolve(window(turn(0), null)); await flush();
+    expect(chat.presentedMessages()[0]?.id).toBe('row-0');
+    expect(beforeOlderHistoryCommit).toHaveBeenCalledTimes(1);
+  }
+  expect(chat.initialHistoryPending()).toBe(false);
+});
+
 it('presents whole turns: one older load pages through a tool-heavy turn until the next authored user', async () => {
   // Chronological: U0 x0..x18 | U1 y0..y58 | U2 z0..z9, paged newest-first by 20.
   const seq = [['U0'], Array.from({ length: 19 }, (_, i) => `x${i}`), ['U1'], Array.from({ length: 59 }, (_, i) => `y${i}`), ['U2'], Array.from({ length: 10 }, (_, i) => `z${i}`)].flat();
@@ -615,18 +775,21 @@ it('opens a session the live root stream reports running in its running presenta
 
 it('re-entering a running tool-heavy session keeps the older turns loaded before leaving', async () => {
   h.authorizationID = 'fixture-authorization'; h.busy = true;
-  // Chronological: U0 x0..x18 | U1 y0..y58 | U2 z0..z9 (z9 running), paged newest-first by 20.
-  let seq = [['U0'], Array.from({ length: 19 }, (_, i) => `x${i}`), ['U1'], Array.from({ length: 59 }, (_, i) => `y${i}`), ['U2'], Array.from({ length: 10 }, (_, i) => `z${i}`)].flat();
-  const row = (id: string) => id.startsWith('U') ? { id, type: 'user', text: id } : step(id, id !== seq.at(-1));
+  // The opening fill reaches U1, whose visible reply fills the screen while U0 stays clipped.
+  let seq = [['U0'], Array.from({ length: 119 }, (_, i) => `x${i}`), ['U1'], Array.from({ length: 59 }, (_, i) => `y${i}`), ['U2'], Array.from({ length: 10 }, (_, i) => `z${i}`)].flat();
+  const row = (id: string) => id.startsWith('U') ? { id, type: 'user', text: id }
+    : id === 'y58' ? reply(id, '长篇正文'.repeat(110)) : id.startsWith('z') ? step(id, id !== seq.at(-1)) : toolStep(id);
   read = url => {
-    const cursor = url.searchParams.get('cursor'), k = cursor ? Number(cursor.slice(1)) : 0;
-    const end = seq.length - 20 * k, begin = Math.max(0, end - 20);
-    return { data: seq.slice(begin, end).map(row).reverse(), cursor: { next: begin > 0 ? `c${k + 1}` : null } };
+    const cursor = url.searchParams.get('cursor');
+    const end = cursor ? Number(cursor) : seq.length;
+    const begin = Math.max(0, end - Number(url.searchParams.get('limit')));
+    return window(seq.slice(begin, end).map(row), begin > 0 ? String(begin) : null);
   };
   const state = await import('./state'); await state.loadConnections();
   const first = await leave(() => state.createChat(target, { loadLatestUser: true }));
-  await first.value.loadOlder(); await flush();
   expect(first.value.presentedMessages()[0]?.id).toBe('U1');
+  expect(first.value.initialHistoryPending()).toBe(false);
+  expect(requests().map(url => url.searchParams.get('limit'))).toEqual(['20', '40', '80']);
   const shown = first.value.messages().map(item => item.id);
   first.close();
   // Two more steps ran while away.
