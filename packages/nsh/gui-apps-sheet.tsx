@@ -1,4 +1,4 @@
-import { computed, platform, reduceMotion, safeArea, Scroll, Text, token, View } from 'nsh';
+import { cleanup, computed, host, nativeComponent, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { GuiApp, GuiAppsController } from './gui-apps';
@@ -8,9 +8,10 @@ import { NativeSheet } from './native-sheet';
 import { OuterHeaderAction } from './outer-header';
 import { nativeChatTextStyle } from './appearance';
 import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
+import { record } from './model';
+import { native } from './runtime';
 
 type IconName = keyof typeof iconSpriteData;
-
 // Mirrors guiPluginIcon; its shared Web module uses an alias the native bundle cannot resolve.
 const iconAliases: Record<string, IconName> = {
   globe: 'global', server: 'server', 'circle-check': 'checkbox-circle', 'circle-x': 'close-circle', 'window-analytics': 'bar-chart-box',
@@ -51,6 +52,7 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
   return <Each of={props.apps.catalog() ? [props.apps.catalog()!] : []}>{entry => {
     const catalog = entry();
     return <NativeSheet testID="gui-apps-sheet" open={props.apps.sheetOpen()} popupClass="bg-background"
+      accessibilityLabel={t('guiPlugins.apps')} grabberAccessibilityLabel={t('guiPlugins.resize')}
       detents={[.5, .98]} onOpen={() => props.apps.onSheetOpened(catalog)}
       onOpenChange={event => { if (!event.open) props.apps.dismiss(catalog); }}
       onClose={() => { void props.apps.onSheetClosed(catalog); }}>
@@ -76,6 +78,42 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
           </View>}</Each>
         </Scroll>
       </If>
+    </NativeSheet>;
+  }}</Each>;
+}
+
+const AndroidGuiPreviewContent = nativeComponent<{ ticket: string }>('yuri.gui.previewContent', { props: ['ticket'] });
+
+export function AndroidGuiPreviewSheet() {
+  const ticket = signal<string | null>(null);
+  const open = signal(false);
+  cleanup(host.on('plugins.preview.sheet', value => {
+    const event = record(value), id = event.ticket;
+    if (typeof id !== 'string') return;
+    if (event.open === true) {
+      ticket.set(id);
+      open.set(true);
+    } else if (event.open === false && ticket() === id) open.set(false);
+  }));
+
+  return <Each of={ticket() ? [ticket()!] : []}>{entry => {
+    const id = entry();
+    const close = () => { if (ticket() === id) open.set(false); };
+    return <NativeSheet testID="gui-preview-sheet" open={open()} detents={[.85]} popupClass="bg-background overflow-hidden"
+      accessibilityLabel={t('guiPlugins.title')} grabberAccessibilityLabel={t('guiPlugins.resize')}
+      onOpenChange={event => { if (!event.open) close(); }}
+      onClose={() => {
+        if (ticket() === id) { open.set(false); ticket.set(null); }
+        void native('plugins.preview.sheetClosed', { ticket: id }).catch(() => {});
+      }}>
+      <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}>
+        <View class="flex-row justify-end px-3">
+          <Button testID="gui-preview-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('guiPlugins.close')} onPress={close}>
+            <Icon name="close" size={18} />
+          </Button>
+        </View>
+        <AndroidGuiPreviewContent ticket={id} class="flex-1" />
+      </View>
     </NativeSheet>;
   }}</Each>;
 }

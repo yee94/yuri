@@ -1,10 +1,10 @@
 package com.yee94.yuri.nsh;
 
 import android.app.Activity;
-import android.app.Dialog;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import com.longbridge.nsh.NshComponent;
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
 
@@ -45,6 +46,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
@@ -475,6 +477,7 @@ public final class GuiPluginPreviewBridge {
         static final class Ticket {
             final Intent intent;
             final Capture captured;
+            final CompletableFuture<Void> closed = new CompletableFuture<>();
             boolean closing = false;
 
             Ticket(Intent intent, Capture captured) {
@@ -786,9 +789,17 @@ public final class GuiPluginPreviewBridge {
     };
     private boolean foreground = true;
     private NshHostReply completion;
-    private Dialog dialog;
+    private Sheet sheet;
     private Surface surface;
     private Runnable deadline;
+
+    private static final class Sheet {
+        final String id = UUID.randomUUID().toString();
+        final Ownership.Ticket ticket;
+        Consumer<Throwable> finishClose;
+
+        Sheet(Ownership.Ticket ticket) { this.ticket = ticket; }
+    }
 
     public GuiPluginPreviewBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -800,15 +811,34 @@ public final class GuiPluginPreviewBridge {
     public void setCaptureProvider(CaptureProvider provider) { this.provider = provider; }
 
     public void install() {
+        view.registerComponent("yuri.gui.previewContent", ignored -> new SheetContent());
         view.handle("plugins.preview.present", (data, reply) -> onMain(() -> present(data, reply)));
         view.handle("plugins.preview.close", (data, reply) -> onMain(() -> {
             try {
                 Ownership.Ticket ticket = ownership.closing(data, provider);
-                if (ticket != null) dismiss(ticket);
-                reply.resolve(true);
+                if (ticket == null) reply.resolve(true);
+                else {
+                    dismiss(ticket);
+                    ticket.closed.thenRun(() -> reply.resolve(true));
+                }
             } catch (Exception failure) {
                 reply.reject(ResourceBridge.messageOf(failure));
             }
+        }));
+        view.handle("plugins.preview.sheetClosed", (data, reply) -> onMain(() -> {
+            Map<String, Object> args = ResourceJson.object(data);
+            String id = args == null ? null : ResourceJson.text(args.get("ticket"));
+            if (id == null || !args.keySet().equals(Set.of("ticket"))) {
+                reply.reject("invalid");
+                return;
+            }
+            Sheet closed = sheet;
+            if (closed != null && closed.id.equals(id)) {
+                sheet = null;
+                if (closed.finishClose != null) closed.finishClose.accept(null);
+                else terminate(closed.ticket, closedResult(closed.ticket), null);
+            }
+            reply.resolve(true);
         }));
     }
 
@@ -826,6 +856,9 @@ public final class GuiPluginPreviewBridge {
 
     public void shutdown() {
         executor.shutdownNow();
+        onMain(() -> {
+            if (sheet != null && sheet.finishClose != null) sheet.finishClose.accept(ResourceFailure.stale());
+        });
     }
 
     void setForeground(boolean foreground) {
@@ -873,57 +906,98 @@ public final class GuiPluginPreviewBridge {
         }
     }
 
-    private void show(Ownership.Ticket ticket, Surface mounted) {
-        if (!ownership.matches(ticket) || dialog != null) return;
-        if (deadline != null) main.removeCallbacks(deadline);
-        deadline = null;
-        try {
-            Dialog page = new Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen);
-            LinearLayout column = new LinearLayout(activity);
-            column.setOrientation(LinearLayout.VERTICAL);
-            Button back = new Button(activity, null, android.R.attr.borderlessButtonStyle);
-            back.setText(ticket.captured.labels.back);
-            back.setOnClickListener(ignored -> dismiss(ticket));
-            LinearLayout.LayoutParams backLayout = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            backLayout.gravity = Gravity.START;
-            column.addView(back, backLayout);
-            column.addView(mounted, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            page.setContentView(column);
-            page.setOnCancelListener(ignored -> dismiss(ticket));
-            dialog = page;
-            page.show();
-        } catch (RuntimeException failure) {
+    private void show(Ownership.Ticket ticket) {
+        if (!ownership.matches(ticket) || sheet != null) return;
+        Sheet requested = new Sheet(ticket);
+        sheet = requested;
+        clearDeadline();
+        if (view.send("plugins.preview.sheet", Map.of("ticket", requested.id, "open", true))) {
+            deadline = () -> terminate(ticket, null, ResourceFailure.unavailable());
+            main.postDelayed(deadline, 5_000L);
+        } else {
+            sheet = null;
             terminate(ticket, null, ResourceFailure.unavailable());
         }
     }
 
+    private final class SheetContent extends FrameLayout implements NshComponent {
+        private String id;
+
+        SheetContent() { super(activity); }
+
+        @Override public View view() { return this; }
+
+        @Override public void setProp(String name, Object value) {
+            if (!"ticket".equals(name)) return;
+            id = ResourceJson.text(value);
+            attachContent();
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            attachContent();
+        }
+
+        private void attachContent() {
+            Sheet requested = sheet;
+            Surface mounted = surface;
+            if (requested == null || !requested.id.equals(id) || !isAttachedToWindow()
+                    || !ownership.matches(requested.ticket) || mounted == null || mounted.getParent() != null) return;
+            addView(mounted, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            clearDeadline();
+        }
+
+        @Override public void destroy() { removeAllViews(); }
+    }
+
+    private static Object closedResult(Ownership.Ticket ticket) {
+        return ticket.intent.kind == Intent.Kind.PAGE ? Map.of("closed", true) : Map.of("closed", true, "matched", true);
+    }
+
     private void dismiss(Ownership.Ticket ticket) {
         if (!ownership.matches(ticket)) return;
-        if (ticket.intent.kind == Intent.Kind.CATALOG || dialog == null) {
+        if (sheet == null) {
             terminate(ticket, null, new ResourceFailure("cancelled"));
             return;
         }
-        Object result = ticket.intent.kind == Intent.Kind.PAGE ? Map.of("closed", true) : Map.of("closed", true, "matched", true);
-        terminate(ticket, result, null);
+        terminate(ticket, closedResult(ticket), null);
+    }
+
+    private void clearDeadline() {
+        if (deadline != null) main.removeCallbacks(deadline);
+        deadline = null;
     }
 
     private void terminate(Ownership.Ticket ticket, Object result, Throwable failure) {
         if (!ownership.startClosing(ticket)) return;
-        if (deadline != null) main.removeCallbacks(deadline);
-        deadline = null;
+        clearDeadline();
         Surface closingSurface = surface;
         surface = null;
-        Dialog closingDialog = dialog;
-        dialog = null;
+        Sheet closingSheet = sheet;
         NshHostReply pending = completion;
         completion = null;
-        if (closingSurface != null) closingSurface.stop();
-        if (closingDialog != null) closingDialog.dismiss();
-        ticket.captured.retire.run();
-        ownership.retire(ticket);
-        if (pending != null) {
-            if (failure == null) pending.resolve(result);
-            else pending.reject(ResourceBridge.messageOf(failure));
+        if (failure != null && closingSurface != null) closingSurface.stop();
+        Consumer<Throwable> finish = closeFailure -> {
+            clearDeadline();
+            sheet = null;
+            if (failure == null && closingSurface != null) closingSurface.stop();
+            ticket.captured.retire.run();
+            ownership.retire(ticket);
+            ticket.closed.complete(null);
+            if (pending != null) {
+                Throwable cause = failure != null ? failure : closeFailure;
+                if (cause == null) pending.resolve(result);
+                else pending.reject(ResourceBridge.messageOf(cause));
+            }
+        };
+        if (closingSheet == null) {
+            finish.accept(null);
+        } else {
+            closingSheet.finishClose = finish;
+            if (view.send("plugins.preview.sheet", Map.of("ticket", closingSheet.id, "open", false))) {
+                deadline = () -> finish.accept(ResourceFailure.unavailable());
+                main.postDelayed(deadline, 5_000L);
+            } else finish.accept(ResourceFailure.unavailable());
         }
     }
 
@@ -962,15 +1036,15 @@ public final class GuiPluginPreviewBridge {
             lease = new Lease(captured.resource, intent.expectedHost, captured.isCurrent, captured.readGui);
             this.initial = initial;
             this.current = current;
-            setBackgroundColor(0xff111111);
-            status = new LinearLayout(getContext());
+            ContextThemeWrapper statusTheme = new ContextThemeWrapper(activity, "dark".equals(captured.bootstrap.mode)
+                    ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light);
+            status = new LinearLayout(statusTheme);
             status.setOrientation(LinearLayout.VERTICAL);
             status.setGravity(Gravity.CENTER);
-            spinner = new ProgressBar(getContext());
-            failureLabel = new TextView(getContext());
+            spinner = new ProgressBar(statusTheme);
+            failureLabel = new TextView(statusTheme);
             failureLabel.setText(labels.failed);
-            failureLabel.setTextColor(0xffffffff);
-            retry = new Button(getContext());
+            retry = new Button(statusTheme);
             retry.setText(labels.retry);
             status.addView(spinner);
             status.addView(failureLabel);
@@ -1272,7 +1346,7 @@ public final class GuiPluginPreviewBridge {
                 case "mounted":
                     if (intent.kind == Intent.Kind.CATALOG) break;
                     status.setVisibility(View.GONE);
-                    show(ticket, this);
+                    show(ticket);
                     break;
                 case "unmatched":
                     if (intent.kind == Intent.Kind.FILE) {
@@ -1285,7 +1359,7 @@ public final class GuiPluginPreviewBridge {
                     failed();
                     break;
                 case "closed":
-                    if (dialog == null) failed();
+                    if (sheet == null) failed();
                     else dismiss(ticket);
                     break;
                 default:
@@ -1345,7 +1419,7 @@ public final class GuiPluginPreviewBridge {
         }
 
         private void failed() {
-            if (dialog == null) {
+            if (sheet == null) {
                 terminate(ticket, null, ResourceFailure.response());
                 return;
             }

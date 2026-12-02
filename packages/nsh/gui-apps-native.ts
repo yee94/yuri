@@ -1,4 +1,4 @@
-import { colorScheme, locale, resource } from 'nsh';
+import { colorScheme, locale, resource, signal, untracked } from 'nsh';
 import { nativeAppearance } from './appearance';
 import { createGuiAppsOwner } from './gui-plugin-native-context-factory';
 import type { GuiAppsSource } from './gui-apps';
@@ -15,21 +15,28 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
     if (!connection) throw new Error('runtime_host_scope_stale');
     return createGuiAppsOwner({ expectedHost, appearance: nativeAppearance.current(),
       appearanceScope: { hostID: connection.id, generation: operation.generation, url: connection.url },
-      systemMode: colorScheme(), locale: language() === 'system' ? locale() : language(), t,
+      systemMode: colorScheme(), locale: catalogLocale(), t,
       call: native, identify: id, isCurrent: expected => operation.current() && sameRuntimeScope(expected, operation.scope),
     });
   }
 
-  const inventory = resource(() => {
-    if (!active()) return null;
+  const catalogLocale = () => language() === 'system' ? locale() : language();
+  // A confirmed count lasts for its Host lease. Returning home, switching tabs or resuming must not
+  // repeat the offscreen plugin discovery; the first probe still waits for the visible home page.
+  const confirmed = signal<{ scope: RuntimeScope; count: number } | null>(null);
+  resource(() => {
     const expected = scope(), connection = app.connection(), source = nativeAppearance.current()?.sourceHost;
     if (!expected || !connection || source?.hostID !== connection.id || source.url !== connection.url || source.generation !== epoch()) return null;
+    const latest = untracked(confirmed);
+    if (latest && sameRuntimeScope(latest.scope, expected)) return null;
+    if (!active()) return null;
     return JSON.stringify([expected.hostID, expected.lease]);
   }, async (_key, { signal }) => {
     const expected = scope();
     if (!expected || !active() || signal.aborted) return;
     try {
-      return { scope: expected, count: await createOwner(expected).listEnabledPlugins(signal) };
+      const count = await createOwner(expected).listEnabledPlugins(signal);
+      if (!signal.aborted) confirmed.set({ scope: expected, count });
     } catch {
       // An unconfirmed inventory cannot advertise the entry for this Host.
     }
@@ -37,8 +44,9 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
 
   return {
     createOwner,
+    catalogVariant: catalogLocale,
     enabledPluginCount(expected) {
-      const latest = inventory();
+      const latest = confirmed();
       return latest && sameRuntimeScope(latest.scope, expected) ? latest.count : undefined;
     },
   };

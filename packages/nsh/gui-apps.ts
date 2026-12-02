@@ -12,6 +12,8 @@ export type GuiAppsOwner = {
 export type GuiAppsSource = {
   enabledPluginCount(scope: RuntimeScope): number | undefined;
   createOwner(scope: RuntimeScope): GuiAppsOwner;
+  /** Inputs besides the Host lease that change registered page titles, such as the locale. */
+  catalogVariant?(): string;
 };
 
 type Catalog = {
@@ -37,6 +39,13 @@ export function createGuiAppsController(input: {
   const sheetOpen = signal(false);
   const state = signal<CatalogState>({ phase: 'loading' });
   const request = signal<{ catalog: Catalog } | null>(null);
+  // Like the Web GUI host, a confirmed catalog lives for its Host lease; reopening the sheet reuses it.
+  const known = signal<{ scope: RuntimeScope; variant: string; apps: readonly GuiApp[] } | null>(null);
+  const variant = () => input.source.catalogVariant?.() ?? '';
+  const cached = (scope: RuntimeScope) => {
+    const value = known();
+    return value && sameRuntimeScope(value.scope, scope) && value.variant === variant() ? value.apps : undefined;
+  };
   let disposed = false;
 
   const current = (target: Catalog) => !disposed && !target.cancelled && catalog() === target
@@ -50,15 +59,20 @@ export function createGuiAppsController(input: {
     const canPublish = () => !signal.aborted && request() === ticket && current(ticket.catalog);
     try {
       if (!canPublish()) return;
+      const captured = untracked(variant);
       const owner = ticket.catalog.owner ??= input.source.createOwner(ticket.catalog.scope);
       const result = await owner.list(signal);
-      if (canPublish()) state.set({ phase: 'ready', apps: result.apps });
+      if (!canPublish()) return;
+      if (untracked(variant) === captured) known.set({ scope: ticket.catalog.scope, variant: captured, apps: result.apps });
+      state.set({ phase: 'ready', apps: result.apps });
     } catch {
       if (canPublish()) state.set({ phase: 'error' });
     }
   });
 
   const load = (target: Catalog) => {
+    const apps = cached(target.scope);
+    if (apps) { request.set(null); state.set({ phase: 'ready', apps }); return; }
     state.set({ phase: 'loading' });
     request.set({ catalog: target });
   };
@@ -100,7 +114,8 @@ export function createGuiAppsController(input: {
     }
     if (previous) return;
     const target = { scope };
-    state.set({ phase: 'loading' });
+    const apps = cached(scope);
+    state.set(apps ? { phase: 'ready', apps } : { phase: 'loading' });
     catalog.set(target);
     sheetOpen.set(true);
   }
@@ -108,12 +123,14 @@ export function createGuiAppsController(input: {
   async function onSheetClosed(target: Catalog) {
     if (catalog() !== target) return;
     target.sheetDismissed = true;
-    if (!target.owner || !target.selected || !current(target)) {
+    if (!target.selected || !current(target)) {
       if (!target.closeFailed) void retire(target);
       return;
     }
     target.presenting = true;
     try {
+      // A cached catalog skipped list(), so the page owner is created when a page is first chosen.
+      target.owner ??= input.source.createOwner(target.scope);
       // The native page owner resolves open after its presented controller closes.
       await target.owner.open(target.selected);
       if (target.presenting) void retire(target);
