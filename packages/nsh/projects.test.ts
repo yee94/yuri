@@ -62,7 +62,7 @@ beforeEach(() => {
     './read-swr': readSWR,
     './runtime-scope': runtimeScope,
     './projects-remote-list': {},
-     './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation, sessionWork: () => work,
+     './state': { app: { ...app, runtimeScope: () => null, hostDisplayRevision: () => 0 }, epoch: () => generation, sessionWork: () => work,
        invalidateSessionHistoryValidation,
        captureHostRequest: () => request,
        captureHostOperation: () => { const captured = generation, id = app.connection().id; return { current: () => captured === generation && id === app.connection().id, request: async (path: string, method?: string, body?: unknown) => { if (captured !== generation || id !== app.connection().id) throw new Error('host_operation_stale'); return body !== undefined ? request(path, method, body) : method !== undefined ? request(path, method) : request(path); } }; },

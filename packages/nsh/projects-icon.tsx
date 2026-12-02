@@ -7,21 +7,22 @@ import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { app } from './state';
 
 type ProjectMark = Pick<Project, 'id' | 'iconImage'>;
-type Flight = { readers: number; requestId?: string; result: Promise<string | null> };
-type IconCache = { scope: RuntimeScope; images: Map<string, string>; characters: number; flights: Map<string, Flight> };
+type Flight = { scope: RuntimeScope; readers: number; requestId?: string; result: Promise<string | null> };
+type IconCache = { revision: number; images: Map<string, string>; characters: number; flights: Map<string, Flight> };
 let cache: IconCache | undefined;
 
-function subscribe(scope: RuntimeScope, key: string, projectID: string, updatedAt: number) {
-  if (!cache || !sameRuntimeScope(cache.scope, scope)) {
-    cache = { scope, images: new Map(), characters: 0, flights: new Map() };
+function subscribe(scope: RuntimeScope, revision: number, key: string, projectID: string, updatedAt: number) {
+  if (cache?.revision !== revision) {
+    cache = { revision, images: new Map(), characters: 0, flights: new Map() };
   }
   const owner = cache;
   const cached = owner.images.get(key);
   if (cached) return { result: Promise.resolve(cached), release: () => {} };
 
   let flight = owner.flights.get(key);
-  if (!flight) {
-    const current = () => owner === cache && sameRuntimeScope(scope, app.runtimeScope()) && (pending.readers > 0);
+  if (!flight || !sameRuntimeScope(flight.scope, scope)) {
+    const current = () => owner === cache && app.hostDisplayRevision() === revision && lifecycle() === 'active'
+      && sameRuntimeScope(scope, app.runtimeScope()) && pending.readers > 0;
     const result = scheduleResourceRead(current, async () => {
       const requestId = id();
       pending.requestId = requestId;
@@ -42,15 +43,15 @@ function subscribe(scope: RuntimeScope, key: string, projectID: string, updatedA
       pending.requestId = undefined;
       if (owner.flights.get(key) === pending) owner.flights.delete(key);
     });
-    const pending: Flight = { readers: 0, result };
+    const pending: Flight = { scope, readers: 0, result };
     owner.flights.set(key, pending);
     flight = pending;
   }
   const pending = flight;
   pending.readers++;
   return { result: pending.result, release: () => {
-    if (--pending.readers !== 0 || owner.flights.get(key) !== pending) return;
-    owner.flights.delete(key);
+    if (--pending.readers !== 0) return;
+    if (owner.flights.get(key) === pending) owner.flights.delete(key);
     if (pending.requestId) void native('resources.cancel', { requestId: pending.requestId }).catch(() => {});
   } };
 }
@@ -58,15 +59,14 @@ function subscribe(scope: RuntimeScope, key: string, projectID: string, updatedA
 /** Only versioned project metadata can select artwork. Each binding owns its decode events. */
 export function NativeProjectIcon(props: { project?: ProjectMark; active: boolean; size: number; fallback: JSX.Element }) {
   const identity = computed(() => {
-    const scope = app.runtimeScope(), projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
-    return scope && projectID && version
-      ? JSON.stringify([scope.hostID, scope.lease, projectID, version]) : '';
+    const projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
+    return app.connection() && projectID && version ? JSON.stringify([app.hostDisplayRevision(), projectID, version]) : '';
   });
   return <Each of={[identity()]} key={key => key}>{binding => {
-    const scope = app.runtimeScope(), projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
-    if (!binding() || !scope || !projectID || !version) return props.fallback;
-    const key = binding();
-    const cached = cache && sameRuntimeScope(cache.scope, scope) ? cache.images.get(key) : undefined;
+    const projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
+    if (!binding() || !projectID || !version) return props.fallback;
+    const key = binding(), revision = app.hostDisplayRevision();
+    const cached = cache?.revision === revision ? cache.images.get(key) : undefined;
     const source = signal<string | null>(cached ?? null);
     // A native cache hit paints in the mount batch, before JS receives onLoad.
     const showArtwork = signal(!!cached);
@@ -74,8 +74,9 @@ export function NativeProjectIcon(props: { project?: ProjectMark; active: boolea
     cleanup(() => { live = false; });
     const current = () => live && identity() === key;
     effect(() => {
-      if (!props.active || lifecycle() !== 'active' || !current() || untracked(source)) return;
-      const subscription = subscribe(scope, key, projectID, version);
+      const scope = app.runtimeScope();
+      if (!scope || !props.active || lifecycle() !== 'active' || !current() || untracked(source)) return;
+      const subscription = subscribe(scope, revision, key, projectID, version);
       let reading = true;
       void subscription.result.then(value => { if (reading && current()) source.set(value); });
       return () => { reading = false; subscription.release(); };

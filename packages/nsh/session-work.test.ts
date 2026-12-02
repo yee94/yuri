@@ -115,3 +115,36 @@ test('an older busy frame cannot restore running after a newer completion', asyn
   await flush();
   expect(state.running.has('root')).toBe(false);
 });
+
+test('known work recovers a lost completion without polling idle or expired Hosts', async () => {
+  vi.useFakeTimers();
+  try {
+    let state = emptySessionWork, current = true;
+    let active: unknown = { data: {} };
+    const readActive = vi.fn(async () => {
+      if (active instanceof Error) throw active;
+      return active;
+    });
+    const owner = createSessionWork({ current: () => current, request: async path => path === '/api/session/active' ? readActive() : [], publish: next => { state = next; } });
+    owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+    owner.enableLiveEvents(); await owner.refresh(); await vi.advanceTimersByTimeAsync(30_000);
+    expect(readActive).toHaveBeenCalledTimes(1);
+
+    owner.event({ key: 'global', type: 'session.execution.started', directory: '/project', body: { sessionID: 'root' } });
+    active = new Error('Host temporarily unavailable');
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(readActive).toHaveBeenCalledTimes(2);
+    expect(state.running.has('root')).toBe(true);
+
+    active = { data: {} };
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(state.running.has('root')).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(readActive).toHaveBeenCalledTimes(3);
+
+    owner.event({ key: 'global', type: 'session.execution.started', directory: '/project', body: { sessionID: 'root' } });
+    await vi.advanceTimersByTimeAsync(1); current = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(readActive).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});

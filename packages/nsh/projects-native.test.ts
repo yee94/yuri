@@ -306,6 +306,56 @@ test('Tasks display the Host execution time on first open', () => {
   ]);
 }, 60000);
 
+test('Tasks retain downloaded artwork and running times through app suspension until the Host confirms completion', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string; host: string }) => {
+    writeFileSync(path.join(fixture.directory, fixture.entry), `
+      import { mount, signal, Text, View } from 'nsh';
+      import { Button } from 'nsh/base';
+      import { ProjectsHome } from ${JSON.stringify(path.join(root, 'projects'))};
+      import { app, captureHostOperation, captureHostRequest, observeRuntime, refresh, runtimeLifecycle } from ${JSON.stringify(path.join(root, 'state'))};
+      import { language } from ${JSON.stringify(path.join(root, 'i18n'))};
+      language.set('en');
+      mount(() => {
+        runtimeLifecycle(); observeRuntime(() => {});
+        const paused = signal(false), audit = signal('');
+        return <View class="flex-1 flex-col">
+          <Button testID="fixture-pause-refresh" disabled={!captureHostOperation().current()} onPress={async () => {
+            const request = captureHostRequest();
+            await request('/fixture/projects-task-start-without-index');
+            await request('/fixture/projects-hold-active-refresh');
+            await refresh(); paused.set(true);
+          }}><Text>{paused() ? 'Refresh paused' : 'Pause refresh'}</Text></Button>
+          <Button testID="fixture-confirm-completion" disabled={!captureHostOperation().current()} onPress={async () => {
+            const request = captureHostRequest();
+            await request('/fixture/projects-finish-while-suspended');
+            audit.set(String(await request('/fixture/project-icon-reads')));
+          }}><Text>Confirm completion</Text></Button>
+          <Text>{audit()}</Text>
+          <If when={!!app.connection()}><ProjectsHome active onOpenChat={() => {}} onOpenProject={() => {}}
+            onOpenFiles={() => {}} onOpenChanges={() => {}} onAddProject={() => {}} onEditProject={() => {}} /></If>
+        </View>;
+      });
+    `);
+    const input = [
+      'await app.waitFor("id:projects-indicator-projects_session-running >> nth=0");',
+      'await app.press("id:fixture-pause-refresh"); await app.waitFor("text:Refresh paused");',
+      'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+      'await app.waitFor("text:Running 7m"); await app.waitFor("text:Running 5m");',
+      'await app.waitFor("id:native-project-image >> nth=1");',
+      'const retained = () => [app.shows("id:native-project-image >> nth=1"), app.shows("text:Running 7m"), app.shows("text:Running 5m")];',
+      'await app.setLifecycle("background"); expect(retained()).toEqual([true, true, true]);',
+      'await app.setLifecycle("active"); expect(retained()).toEqual([true, true, true]);',
+      'await app.press("id:fixture-confirm-completion"); await app.waitFor("text:icon reads:1");',
+      'await app.waitFor("text:Running 7m", {state:"gone"}); await app.waitFor("text:Running 5m", {state:"gone"});',
+      'expect(app.shows("id:native-project-image >> nth=1")).toBe(true);',
+    ].join('\n');
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input, encoding: 'utf8', timeout: 20000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 30000);
+
 test('a running task retains its status when covered and updates the same text on a timer', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string }) => {

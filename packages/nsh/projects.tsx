@@ -237,6 +237,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
   const attentionKey = () => JSON.stringify([epoch(), app.connection()?.id]);
   const attention = signal(projectsAttention.snapshot(attentionKey()));
   let observedAttentionKey: string | undefined, stopAttention: (() => void) | undefined;
+  let displayRevision = app.hostDisplayRevision();
   let acceptLegacyStatus = createSessionStatusEventFence();
   let alive = true, searchRevision = 0, searchCursor: string | null = null, searchTerm = '';
   let activityRevision = 0, catalogRevision = 0, taskWriteRevision = 0;
@@ -254,10 +255,14 @@ export function createProjectsController(active: () => boolean = () => true, tra
   });
   effect(() => {
     app.runtimeScope(); operations.operation(); lifecycle();
-    const key = attentionKey();
+    const key = attentionKey(), displayed = app.hostDisplayRevision();
     untracked(() => {
+      if (displayed !== displayRevision) {
+        displayRevision = displayed;
+        legacyRunning.set([]);
+      }
       if (!alive || !operations.displayCurrent() || key === observedAttentionKey) return;
-      if (observedAttentionKey !== undefined) { legacyRunning.set([]); acceptLegacyStatus = createSessionStatusEventFence(); }
+      if (observedAttentionKey !== undefined) acceptLegacyStatus = createSessionStatusEventFence();
       stopAttention?.();
       observedAttentionKey = key;
       stopAttention = projectsAttention.observe(key, () => attention.set(projectsAttention.snapshot(key)));

@@ -5,6 +5,9 @@ type Shell = { id: string; sessionID: string; directory: string; startedAt?: num
 type Snapshot = { authoritative: boolean; executing: ReadonlySet<string>; running: ReadonlySet<string>; executionStartedAt: ReadonlyMap<string, number>; runStartedAt: ReadonlyMap<string, number>; identities: ReadonlyMap<string, Identity>; shells: readonly Shell[] };
 export const emptySessionWork: Snapshot = { authoritative: false, executing: new Set(), running: new Set(), executionStartedAt: new Map(), runStartedAt: new Map(), identities: new Map(), shells: [] };
 
+const workRecheckMs = 15_000;
+const indexRecheckMs = 750;
+const minRecheckGapMs = 3_000;
 const workTimestamp = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 
 function rows(value: unknown): unknown[] {
@@ -21,16 +24,17 @@ function shellFrom(value: unknown, directory: string): Shell | undefined {
 }
 
 /** One owner per foreground Host lease. Its projection serves navigation, never send or queue admission. */
-export function createSessionWork(input: { current: () => boolean; request: (path: string) => Promise<unknown>; publish: (snapshot: Snapshot) => void }) {
-  let executing: ReadonlySet<string> = new Set(), catalog = new Map<string, Identity>();
-  let executionStartedAt: ReadonlyMap<string, number> = emptySessionWork.executionStartedAt;
-  let identities = new Map<string, Identity>(), last = emptySessionWork;
-  const inventory = new Map<string, Shell>(), boundaries = new Map<string, number | null>();
+export function createSessionWork(input: { current: () => boolean; request: (path: string) => Promise<unknown>; publish: (snapshot: Snapshot) => void; previous?: Snapshot }) {
+  let last = input.previous ?? emptySessionWork;
+  let executing = last.executing, executionStartedAt = last.executionStartedAt, identities = last.identities;
+  let catalog = new Map<string, Identity>();
+  const inventory = new Map(last.shells.map(shell => [shell.id, shell])), boundaries = new Map<string, number | null>();
   const boundaryFlights = new Map<string, { dirty: boolean }>(), identityFlights = new Set<string>(), retryIdentityAt = new Map<string, number>();
   const ended = new Set<string>();
   let activeRead: Map<string, boolean> | undefined, shellRead: Set<string> | undefined, clearedLocations: Set<string> | undefined;
   let activeRefreshPending = false;
   let queued = false, liveEvents = false, loadedActive = false;
+  let recheckTimer: ReturnType<typeof setTimeout> | undefined, recheckDue = 0, lastRecheckAt = -Infinity;
   const acceptStatus = createSessionStatusEventFence();
   const identity = (id: string) => identities.get(id) ?? catalog.get(id);
   const hasShellOwner = (id: string) => [...inventory.values()].some(shell => shell.sessionID === id);
@@ -90,6 +94,7 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
         last = { authoritative, executing, running: nextRunning, executionStartedAt, runStartedAt, identities, shells: nextShells };
         input.publish(last);
       }
+      scheduleRecheck(workRecheckMs);
       for (const id of missing) {
         if (identityFlights.size >= 2) break;
         if (identityFlights.has(id) || (retryIdentityAt.get(id) ?? 0) > Date.now()) continue;
@@ -149,15 +154,16 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
     }
   }
 
-  async function refreshShells() {
+  async function refreshShells(knownDirectories?: ReadonlySet<string>) {
     if (shellRead) return;
     const touched = shellRead = new Set<string>(), cleared = clearedLocations = new Set<string>();
     try {
-      const locations = rows(await input.request('/api/debug/location')).map(row => text(record(row).directory));
-      if (locations.some(directory => !directory) || !input.current()) return;
-      const directories = new Set(locations);
-      for (const [id, shell] of inventory) if (!directories.has(shell.directory) && !touched.has(id)) inventory.delete(id);
-      schedule();
+      const directories = knownDirectories ?? new Set(rows(await input.request('/api/debug/location')).map(row => text(record(row).directory)));
+      if (directories.has('') || !input.current()) return;
+      if (!knownDirectories) {
+        for (const [id, shell] of inventory) if (!directories.has(shell.directory) && !touched.has(id)) inventory.delete(id);
+        schedule();
+      }
       const pending = [...directories];
       async function load() {
         for (let directory = pending.shift(); directory && input.current(); directory = pending.shift()) {
@@ -182,11 +188,36 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
     finally { shellRead = undefined; clearedLocations = undefined; }
   }
 
+  function cancelRecheck() {
+    clearTimeout(recheckTimer);
+    recheckTimer = undefined;
+  }
+
+  function scheduleRecheck(delay: number) {
+    if (!input.current() || !last.running.size) { cancelRecheck(); return; }
+    const now = Date.now(), due = Math.max(now + delay, lastRecheckAt + minRecheckGapMs);
+    if (recheckTimer !== undefined && recheckDue <= due) return;
+    cancelRecheck();
+    recheckDue = due;
+    recheckTimer = setTimeout(() => {
+      recheckTimer = undefined;
+      if (!input.current() || !last.running.size) return;
+      lastRecheckAt = Date.now();
+      // Product events apply immediately. These reads repair gaps without
+      // reloading the project catalog or each session's transcript.
+      if (executing.size && !activeRead) void refreshActive();
+      if (last.shells.length && !shellRead) void refreshShells(new Set(last.shells.map(shell => shell.directory)));
+      scheduleRecheck(workRecheckMs);
+    }, due - now);
+  }
+
   return {
     setCatalog(sessions: readonly Identity[]) { catalog = new Map(sessions.map(row => [row.id, row])); schedule(); },
     enableLiveEvents() { if (!liveEvents) { liveEvents = true; schedule(); } },
     refresh() { return Promise.all([refreshActive(), refreshShells()]); },
+    dispose: cancelRecheck,
     event(event: RuntimeEvent) {
+      if (event.type === 'yuri:session-index-changed') { scheduleRecheck(indexRecheckMs); return; }
       const busy = eventBusy(event), id = eventSessionID(event);
       if (id && busy !== undefined && (event.type.startsWith('session.') || event.type === 'yuri:session-status')) {
         if (!acceptStatus(id, event)) return;

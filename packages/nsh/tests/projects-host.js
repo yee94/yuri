@@ -16,6 +16,8 @@ export function createHost(player) {
   let unindexedTasksStarted = false;
   let taskCompleted = false;
   let extendedTasks = false;
+  let releaseActiveRefresh, activeRefresh;
+  let resumeFixture = false;
   return { call(name, input) {
     if (name === 'connection.list' && input && Object.keys(input).length === 0) return authority.snapshot();
     if (name === 'runtime.stream' || name === 'runtime.stop') { authority.accept(input); return true; }
@@ -77,6 +79,18 @@ export function createHost(player) {
       body = true;
     }
     else if (path === '/fixture/project-icon-reads') body = `icon reads:${iconReads}`;
+    else if (path === '/fixture/projects-hold-active-refresh') {
+      resumeFixture = true;
+      activeRefresh = new Promise(resolve => { releaseActiveRefresh = resolve; });
+      body = true;
+    }
+    else if (path === '/fixture/projects-finish-while-suspended') {
+      taskCompleted = true;
+      unindexedTasksStarted = false;
+      activeRefresh = undefined;
+      releaseActiveRefresh?.();
+      body = true;
+    }
     else if (path === '/fixture/projects-refresh-on-return') {
       returnRefresh = new Promise(resolve => { releaseReturnRefresh = resolve; });
       player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({ type: 'yuri:session-index-changed' }) });
@@ -107,7 +121,7 @@ export function createHost(player) {
       body = true;
     }
     else if (path === '/api/debug/location') body = [{ directory: '/repo' }];
-    else if (path === '/api/config/settings') body = { projects: [{ id: 'p', label: 'Native projects fixture', path: '/repo' }] };
+    else if (path === '/api/config/settings') body = { projects: [{ id: 'p', label: 'Native projects fixture', path: '/repo', ...(resumeFixture ? { iconImage: { updatedAt: 10, source: 'custom', mime: 'image/svg+xml' } } : {}) }] };
     else if (path === '/api/yuri/assistants/snapshot') body = { assistants: [] };
     else if (path === '/api/yuri/scheduled-tasks') body = { tasks: [] };
     else if (path.startsWith('/api/shell?')) body = { data: [] };
@@ -129,9 +143,12 @@ export function createHost(player) {
     }
     else if (path === '/api/session-folders/order') body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
     else if (path.startsWith('/api/yuri/message-queue/worktrees/order')) body = { projectDirectory: '/repo', revision: 2, orderedPaths: ['/repo/second', '/repo/first'] };
-    else if (path === '/api/session/active') body = { data: { ...(!taskCompleted ? { projects_session: { type: 'running' } } : {}),
-      ...(unindexedTasksStarted ? { fixture_extra_0: { type: 'running' }, fixture_extra_1: { type: 'running' } } : {}),
-    } };
+    else if (path === '/api/session/active') {
+      if (activeRefresh) return activeRefresh.then(() => ({ status: 200, body: { data: {} } }));
+      body = { data: { ...(!taskCompleted ? { projects_session: { type: 'running' } } : {}),
+        ...(unindexedTasksStarted ? { fixture_extra_0: { type: 'running' }, fixture_extra_1: { type: 'running' } } : {}),
+      } };
+    }
     else if (path.startsWith('/api/git/check?')) body = { isGitRepository: true };
     else if (path === '/api/git/status?directory=%2Frepo&mode=light') body = { current: 'main' };
     else if (path.startsWith('/api/git/worktrees')) body = [{ path: '/repo', branch: 'main', name: 'repo' }, { path: '/repo/first', branch: 'native-first-branch', name: 'first' }, { path: '/repo/second', branch: 'native-second-branch', name: 'second' }];
