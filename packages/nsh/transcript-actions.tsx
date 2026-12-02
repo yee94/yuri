@@ -77,7 +77,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
     if (await confirmNativeHistoryRevert() && captured.scope.current() && message().id === selectedID && message().role === 'user') await perform(() => captured.actions.revert(true), captured);
   }
   return <View class="gap-2">
-    <View testID={`history-actions-${message().id}-${message().role}`} class={message().role === 'user' ? 'flex-row justify-end gap-2' : 'flex-row items-center gap-2'}>
+    <View testID={`history-actions-${message().id}-${message().role}`} class={message().role === 'user' ? 'flex-row items-center justify-end gap-2' : 'flex-row items-center gap-2'}>
       <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
       <If when={message().role !== 'user' && !!(message().text || message().error)}>
          <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled() || !canCopyReply()} onPress={() => {

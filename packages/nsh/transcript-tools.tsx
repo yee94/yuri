@@ -8,6 +8,7 @@ import { app, captureHostRequest } from './state';
 import { nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeToolDescription, nativeToolDetails, nativeToolDuration, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { getSkillNameFromToolPart } from '../ui/src/components/chat/message/parts/skillToolGrouping';
+import { isMultiLineOrLongCommand, parseShellOutput } from '../ui/src/components/chat/message/parts/shellOutputModel';
 import { formatToolInput, resolveToolDisplayName } from '../ui/src/lib/toolHelpers';
 import { NativeAgentAvatar } from './chat-identity';
 import { NativeAnimatedNumber, NativeCharacterFadeText, NativeFadeInText, NativeShimmerText } from './text-motion';
@@ -19,6 +20,7 @@ import { nativeRemoteTranscriptMarkdownOptions, nativeTranscriptMarkdownStyles }
 import { NativeAttachmentCard } from './attachment-card';
 import { NativeImagePreview } from './native-image-preview';
 import { NativeSheet } from './native-sheet';
+import { NativeShellExitBadge, NativeShellOutputInspector, nativeShellScalarStyle } from './shell-output-inspector';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 
 export type NativeToolRowProps = {
@@ -71,6 +73,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const request = props.target.remote ? undefined : captureHostRequest();
   const expanded = signal(false), failure = signal(''), pendingOpen = signal(false);
   const skillPreview = signal<{ title: string; markdown: string } | null>(null), skillOpen = signal(false);
+  const shellInspectorOpen = signal(false), shellInspectorMounted = signal(false);
   const readPreview = signal<{ src: string; path: string; scope: RuntimeScope; toolID: Row['id'] } | null>(null);
   let openingReadImage = false;
   let alive = true;
@@ -82,7 +85,40 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const now = signal(Date.now());
   const active = () => details().active;
   const shell = () => ['bash', 'shell', 'cmd', 'terminal'].includes(details().name);
+  const toolID = () => String(props.tool.id || details().name);
+  const parsedShell = computed(() => shell() ? parseShellOutput(details().output, details().exitCode) : null);
+  const flatShellEntries = computed<[string, unknown][]>(() => {
+    const parsed = parsedShell();
+    if (!parsed || !parsed.isJson || !parsed.isFlatObject || !parsed.parsedJson || typeof parsed.parsedJson !== 'object') return [];
+    return Object.entries(parsed.parsedJson as Record<string, unknown>);
+  });
   const shellStyle = () => ({ ...nativeChatTextStyle('code'), lineHeight: 20 * (nativeChatTextStyle('code').fontSize ?? 13) / 13 });
+  const showShellCommandBlock = () => isMultiLineOrLongCommand(details().command) || !!details().streamingInput;
+  const hasShellOutput = () => (parsedShell()?.cleanBody.trim().length ?? 0) > 0;
+  const showShellEmptyOutput = () => !details().slim && !hasShellOutput() && details().status === 'completed';
+  const showShellFooter = () => hasShellOutput() || showShellCommandBlock();
+  const showShellCard = () => showShellCommandBlock() || hasShellOutput() || showShellEmptyOutput();
+  const shellFooterCountLabel = () => {
+    const parsed = parsedShell();
+    if (!parsed) return '';
+    if (parsed.truncatedLineCount > 0) {
+      return parsed.truncatedLineCount === 1
+        ? t('chat.toolPart.shell.moreLinesSingle', { count: 1 })
+        : t('chat.toolPart.shell.moreLinesPlural', { count: parsed.truncatedLineCount });
+    }
+    if (parsed.lineCount > 0) {
+      return parsed.lineCount === 1
+        ? t('chat.toolPart.shell.lineCountSingle', { count: 1 })
+        : t('chat.toolPart.shell.lineCountPlural', { count: parsed.lineCount });
+    }
+    return '';
+  };
+  function openShellInspector() {
+    if (!current() || !shell()) return;
+    chatPressFeedback();
+    shellInspectorMounted.set(true);
+    shellInspectorOpen.set(true);
+  }
   const rowStyle = nativeToolLabelStyle;
   const palette = nativeToolPaletteTokens;
   const failed = () => ['error', 'failed'].includes(details().status);
@@ -113,7 +149,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
     ? nativeReadImagePath(details().path, props.target.directory) : undefined);
   const navigation = () => hasSkillOutput() || !!readImagePath() && !expanded() && !!app.runtimeScope()
     || !props.target.remote && ((details().task && !!props.onOpenChat) || !!directFile() || !!(details().files[0] && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(details().name)));
-  effect(() => { if (!current()) skillOpen.set(false); });
+  effect(() => { if (!current()) { skillOpen.set(false); shellInspectorOpen.set(false); } });
   effect(() => {
     if (!current() || !shell() || !active() || lifecycle() !== 'active' || details().start === undefined || details().end !== undefined) return;
     const timer = setInterval(() => now.set(Date.now()), 250);
@@ -188,7 +224,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
   }
   return <View class="gap-1">
     <View class="flex-row items-center gap-1">
-      <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${String(props.tool.id || details().name)}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-6 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
+      <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${String(props.tool.id || details().name)}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-6 min-w-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
         <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
         <If when={taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : palette()?.title, flexShrink: 0 }} text={title()} current={current} />}>
           <NativeShimmerText testID={details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: palette()?.title, flexShrink: 0 }} current={current} />
@@ -203,19 +239,91 @@ export function NativeToolRow(props: NativeToolRowProps) {
         </If>
         <If when={multi().length === 0 && !!totals()}><View class="flex-row"><Text class="text-success" style={rowStyle()}>+{totals()!.added}</Text><Text class="text-muted-foreground" style={rowStyle()}>/</Text><Text class="text-destructive" style={rowStyle()}>-{totals()!.removed}</Text></View></If>
         <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={rowStyle()}>{details().todos.filter(todo => todo.status === 'completed' || todo.status === 'cancelled').length}/{details().todos.length}</Text></If>
+        <If when={shell() && !active() && !!parsedShell() && parsedShell()!.exitCode !== null && parsedShell()!.exitCode !== 0}>
+          <NativeShellExitBadge testID={`tool-shell-exit-${toolID()}`} code={parsedShell()!.exitCode} />
+        </If>
         <If when={!navigation()}><NativeToolChevron expanded={expanded()} /></If>
       </Button>
+      <If when={shell() && !active() && !!parsedShell()?.summaryHint}>
+        <Button
+          testID={`tool-shell-summary-${toolID()}`}
+          class="flex-row items-center gap-1 rounded-full border border-border/50 bg-muted/40 px-2 py-0.5 active:bg-accent disabled:opacity-40"
+          style={{ flexShrink: 1, maxWidth: parsedShell()?.exitCode ? 108 : 132 }}
+          hitSlop={6}
+          disabled={!current()}
+          accessibilityLabel={t('chat.toolPart.shell.openInspector')}
+          onPress={openShellInspector}
+        >
+          <If when={parsedShell()!.isJson}><Icon name="code-box" size={11} color={palette()?.icon ?? token('muted-foreground')} /></If>
+          <Text class="text-foreground" style={{ fontFamily: nativeChatTextStyle('code').fontFamily, fontSize: 11, lineHeight: 15, numberOfLines: 1, flexShrink: 1 }}>
+            {parsedShell()!.summaryHint}
+          </Text>
+        </Button>
+      </If>
       <If when={navigation() && details().task}><Button testID={`tool-details-${String(props.tool.id || details().name)}`} class="min-h-0 h-6 w-6 items-center justify-center rounded-lg active:bg-foreground/6" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => expanded.set(!expanded())}><NativeToolChevron expanded={expanded()} /></Button></If>
     </View>
     <If when={expanded()}>
-      <If when={shell()}><View selectable class="ml-2 pl-3 border-l py-1 gap-0.5" style={nativeToolRailStyle()}>
-        <If when={!!details().command || !!details().streamingInput}><Scroll class="max-h-60">
-          <Text testID={`tool-shell-input-${String(props.tool.id || details().name)}`} class="text-muted-foreground" style={shellStyle()}>{details().command || details().streamingInput}</Text>
-        </Scroll></If>
-        <If when={!!details().output}><Scroll style={{ maxHeight: Math.max(0, windowSize().height - safeArea().top - safeArea().bottom) * .46 }}>
-          <Text testID={`tool-shell-output-${String(props.tool.id || details().name)}`} class="text-foreground" style={shellStyle()}>{details().output.replace(/[\r\n]+$/, '')}</Text>
-        </Scroll></If>
-        <If when={!details().slim && !details().output && details().status === 'completed'}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.noOutputProduced')}</Text></If>
+      <If when={shell()}><View selectable class="ml-2 pl-3 border-l py-1 gap-1" style={nativeToolRailStyle()}>
+        <If when={showShellCard()}>
+          <View class="rounded-xl border border-border/50 bg-muted/30 px-2.5 py-2 gap-1.5">
+            <If when={showShellCommandBlock()}>
+              <View class="flex-row items-start gap-1.5 rounded-lg bg-background/60 px-2 py-1.5">
+                <Text class="text-muted-foreground font-semibold" style={{ ...shellStyle(), flexShrink: 0 }}>$</Text>
+                <Text testID={`tool-shell-input-${toolID()}`} class="flex-1 min-w-0 text-muted-foreground" style={{ ...shellStyle(), numberOfLines: 4 }}>
+                  {details().command || details().streamingInput}
+                </Text>
+              </View>
+            </If>
+            <If when={hasShellOutput()}>
+              <If when={parsedShell()!.isJson && parsedShell()!.isFlatObject} else={
+                <Text testID={`tool-shell-output-${toolID()}`} class="text-foreground" style={shellStyle()}>
+                  {parsedShell()!.previewLines.join('\n')}
+                </Text>
+              }>
+                <View testID={`tool-shell-output-${toolID()}`} class="flex-row flex-wrap" style={{ columnGap: 12, rowGap: 4 }}>
+                  <Each of={flatShellEntries()} key={entry => entry[0]}>{entry => {
+                    const key = () => entry()[0];
+                    const val = () => entry()[1];
+                    const semantic = () => nativeShellScalarStyle(key(), val());
+                    return <View class="flex-row items-baseline gap-0.5" style={{ maxWidth: '100%' }}>
+                      <Text class="text-muted-foreground" style={{ ...shellStyle(), flexShrink: 0 }}>{key()}=</Text>
+                      <Text class={semantic().isStatusBadge ? 'font-medium' : undefined} style={{ ...shellStyle(), color: semantic().color, flexShrink: 1 }}>
+                        {val() === null ? 'null' : String(val())}
+                      </Text>
+                    </View>;
+                  }}</Each>
+                </View>
+              </If>
+            </If>
+            <If when={showShellEmptyOutput()}>
+              <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>
+                {parsedShell()!.exitCode !== null
+                  ? t('chat.toolPart.shell.noOutputWithExitCode', { code: parsedShell()!.exitCode! })
+                  : t('chat.toolPart.noOutputProduced')}
+              </Text>
+            </If>
+            <If when={showShellFooter()}>
+              <View class="flex-row items-center justify-between gap-2 pt-0.5">
+                <Text testID={`tool-shell-footer-count-${toolID()}`} class="flex-1 min-w-0 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>
+                  {shellFooterCountLabel()}
+                </Text>
+                <Button
+                  testID={`tool-shell-inspect-${toolID()}`}
+                  class="flex-row items-center gap-1 rounded-lg bg-primary px-2.5 py-1 active:opacity-80 disabled:opacity-40"
+                  style={{ flexShrink: 0 }}
+                  hitSlop={6}
+                  disabled={!current()}
+                  onPress={openShellInspector}
+                >
+                  <Icon name="expand-diagonal" size={12} color={token('primary-foreground')} />
+                  <Text class="text-primary-foreground font-medium" style={{ ...nativeChatTextStyle('meta'), fontSize: 12, lineHeight: 16 }}>
+                    {parsedShell()!.isJson ? t('chat.toolPart.shell.viewFullJson') : t('chat.toolPart.shell.viewFullOutput')}
+                  </Text>
+                </Button>
+              </View>
+            </If>
+          </View>
+        </If>
         <If when={!!details().error}><View class="gap-1">
           <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.error')}</Text>
           <Text class="text-destructive" style={shellStyle()}>{details().error}</Text>
@@ -260,6 +368,19 @@ export function NativeToolRow(props: NativeToolRowProps) {
       return <NativeImagePreview open items={[{ src: value.src, label: value.path.split('/').at(-1) }]} active={active()} current={active}
         onOpenChange={() => {}} onClosed={() => readPreview.set(null)} />;
     }}</If>
+    <If when={shell() && !!parsedShell()}>
+      <NativeShellOutputInspector
+        open={shellInspectorOpen()}
+        mounted={shellInspectorMounted()}
+        title={nativeToolDescription(details(), props.target.directory) || title()}
+        command={details().command || details().streamingInput}
+        parsed={parsedShell()!}
+        duration={nativeToolDuration(details().start, details().end, active() ? now() : undefined) || undefined}
+        current={current}
+        onOpenChange={open => shellInspectorOpen.set(open)}
+        onClosed={() => shellInspectorMounted.set(false)}
+      />
+    </If>
     <If when={!!skillPreview()}><NativeSheet testID="tool-skill-sheet" open={skillOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents
       popupClass="bg-background rounded-t-3xl" onOpenChange={event => skillOpen.set(event.open)} onClose={() => skillPreview.set(null)}>
       <View class="flex-row items-center gap-2 px-4">

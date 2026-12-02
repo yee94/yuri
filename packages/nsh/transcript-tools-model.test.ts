@@ -78,6 +78,10 @@ describe('production native tool projection', () => {
     expect(nativeToolDescription(edit, '/fixture')).toBe('a.ts');
     expect(edit.files[0].path).toBe('/fixture/a.ts');
     expect(nativeToolDescription(nativeToolDetails({ name: 'shell', state: { title: 'Do not replace command', input: { command: 'first\nsecond' } } }), '/fixture')).toBe('first');
+    expect(nativeToolDescription(nativeToolDetails({ name: 'shell', state: { input: { command: 'curl -sS \\\n  https://example.com' } } }), '/fixture')).toBe('curl -sS');
+    expect(nativeToolDetails({ name: 'shell', state: { metadata: { exitCode: 75 }, output: '{"state":"running"}\n\nExit code: 75' } })).toMatchObject({ exitCode: 75, output: '{"state":"running"}\n\nExit code: 75' });
+    expect(nativeToolDetails({ name: 'bash', metadata: { exit_code: '2' }, state: { status: 'completed', output: 'raw' } })).toMatchObject({ exitCode: 2, output: 'raw' });
+    expect(nativeToolDetails({ name: 'read', state: { metadata: { exitCode: 1 } } }).exitCode).toBeNull();
     expect(nativeToolDescription(nativeToolDetails({ name: 'task', state: { input: { description: 'x'.repeat(120) } } }), '')).toHaveLength(80);
     expect(nativeToolDescription(nativeToolDetails({ name: 'read', state: { input: { filePath: '/fixtures/keep.ts' } } }), '/fixture')).toBe('/fixtures/keep.ts');
   });

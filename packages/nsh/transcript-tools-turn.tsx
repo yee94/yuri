@@ -42,7 +42,7 @@ export function NativeTurnHeader(props: { message: Message; modelName: string; i
   });
   const variant = () => props.message.variant && props.message.variant.trim().toLowerCase() !== 'default' ? formatEffortLabel(props.message.variant) : '';
   const modelStyle = () => { const style = nativeChatTextStyle('uiHeader'); return { ...style, lineHeight: Number(style.fontSize) * 1.25, letterSpacing: -0.3 }; };
-  return <View testID={`turn-header-${props.message.id}`} class="flex-row items-center gap-2">
+  return <View testID={`turn-header-${props.message.id}`} class="mb-1.5 flex-row items-center gap-2">
     <NativeModelLogo modelID={identity().modelID} providerID={identity().providerID} size={16} />
     <Text class="font-semibold text-foreground" style={{ ...modelStyle(), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{identity().name || t('commandPalette.message.assistant')}</Text>
     <If when={!!variant()}><Text class="text-xs text-muted-foreground">{variant()}</Text></If>

@@ -9,6 +9,7 @@ import {
   prepareTaskOutputForDisplay, readTaskSessionIdFromOutput, readTaskSessionIdFromRecord,
   resolveTaskAgentName,
 } from '../ui/src/components/chat/message/parts/taskToolModel';
+import { formatShellCommandFirstLinePreview, readMetadataExitCode } from '../ui/src/components/chat/message/parts/shellOutputModel';
 
 export type NativeToolFile = { path: string; patch: string; before?: string; after?: string; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type NativeToolField = { key: string; value: string };
@@ -85,12 +86,14 @@ export function nativeToolDetails(tool: Row) {
     });
   }
   const todos = ['todowrite', 'todoread'].includes(name) ? list(input.todos ?? metadata.todos) : [];
+  const isShell = ['shell', 'bash', 'cmd', 'terminal'].includes(name);
   return {
     name, task, slim: tool.slim === true, status: text(state.status), title: text(state.title), description: text(input.description) || text(metadata.description) || text(state.title), input, path,
     active: isToolPartActive({ state: { status: state.status, time: clock } }),
     // Preserve raw incomplete streamed input rather than pretending it is parsed.
     streamingInput: typeof state.input === 'string' && !Object.keys(input).length ? state.input : '',
-    command: ['shell', 'bash', 'cmd', 'terminal'].includes(name) ? text(input.command) : '',
+    command: isShell ? text(input.command) : '',
+    exitCode: isShell ? (readMetadataExitCode(metadata) ?? readMetadataExitCode(record(tool.metadata))) : null,
     fields: fields(input), files, todos, sessionID,
     agent: task ? resolveTaskAgentName(input, metadata, tool.metadata) : undefined,
     summary: task ? normalizeTaskSummaryEntries(metadata.summary ?? metadata.entries ?? metadata.tools ?? metadata.calls) : [],
@@ -113,7 +116,7 @@ export function nativeToolDescription(details: ReturnType<typeof nativeToolDetai
     const normalized = path.replace(/\\/g, '/'), root = directory.replace(/\\/g, '/').replace(/\/$/, '');
     return normalized === root ? '.' : root && normalized.startsWith(root + '/') ? normalized.slice(root.length + 1) : normalized;
   }
-  if (details.command) return details.command.split('\n')[0].slice(0, 100);
+  if (details.command) return formatShellCommandFirstLinePreview(details.command, 100);
   return details.task ? details.description.slice(0, 80) : details.description;
 }
 

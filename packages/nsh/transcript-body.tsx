@@ -23,6 +23,7 @@ import { AssistantTextBubble, assistantContactTextStyle } from './assistants-bub
 import { NativeConversationMessageText, NativeMessageText, NativeMessageReference } from './message-text';
 import { nativeMessageReferenceContext } from './message-references';
 import { NativeAttachmentCard } from './attachment-card';
+import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import type { NativeMessageImageGallery } from './native-image-preview';
 import { nativeAttachmentImage } from './attachment-presentation';
 import { isCodeSelectionFilePart } from '../ui/src/components/chat/attachmentCitations';
@@ -249,7 +250,10 @@ function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps; messageT
   return <If when={slim()} else={<NativeAttachmentCard file={props.part.source} target={props.body.target} current={props.body.current} messageThumbnail={props.messageThumbnail}
     messageGallery={props.body.imageGallery?.(props.part.messageID)} galleryOrder={imageGalleryOrder(props.body, props.part)}
     onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
-    <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full rounded-lg border border-border/40 bg-muted/10' : 'w-full rounded-xl bg-secondary'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44 }}>
+    <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full overflow-hidden rounded-lg border border-border/40 bg-muted/10' : 'w-full overflow-hidden rounded-xl bg-secondary'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44 }}>
+      <If when={image() && props.body.current() && !!props.body.activityMaterialization && !fill()?.failed && !fill()?.empty}>
+        <NativeImageLoadingPlaceholder />
+      </If>
       <If when={!image() || fill()?.failed || fill()?.empty}>
         <Text class="text-xs text-muted-foreground">{t(fill()?.loading ? 'common.loading' : 'mobile.files.error.readUnavailable')}</Text>
         <If when={!fill()?.loading && !!props.body.activityMaterialization}><Button class="min-h-8 px-2" onPress={() => { if (props.body.current()) void props.body.activityMaterialization?.request(ids()); }}><Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
