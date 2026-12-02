@@ -152,7 +152,7 @@ it('opens the shared session sheet on left swipe release and preserves the trans
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }, 120_000);
 
-it('production Chat opens the dedicated switcher from shortcuts and keeps its draft after repeated sheet presentations', async () => {
+it('production Chat keeps its draft when closing the switcher and returns home after selecting another conversation', async () => {
   const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tests/context-usage-production');
   const parent = process.env.OPENCODE_TMP_DIR || path.join(tmpdir(), 'opencode');
   mkdirSync(parent, { recursive: true });
@@ -186,6 +186,26 @@ it('production Chat opens the dedicated switcher from shortcuts and keeps its dr
       '}',
       'await app.type("id:composer", "Still editable after swipe");',
       'expect(app.value("id:composer")).toBe("Still editable after swipe");',
+      'await app.keyboard.press("mod+b"); await app.waitFor("id:projects-task-context-alternate");',
+      'await app.press("id:projects-task-context-actual"); await app.waitFor("id:composer");',
+      'expect(app.value("id:composer")).toBe("Still editable after swipe");',
+      'await app.drag(transcript, {x: -55, y: 0}, {hold: 0});',
+      'await app.waitFor("id:projects-task-context-alternate");',
+      'await app.press("id:projects-task-context-alternate");',
+      'await app.waitFor("text:Another context conversation");',
+      'await app.waitFor("id:composer");',
+      'await app.back();',
+      'expect(app.shows("id:projects-home-scroll")).toBe(true);',
+      'expect(app.shows("id:composer")).toBe(false);',
+      'await app.press("id:project-session-context-actual >> nth=0"); await app.waitFor("text:Synthetic answer");',
+      'await app.waitUntil(() => app.value("id:composer") === "Still editable after swipe");',
+      'await app.keyboard.press("mod+b"); await app.waitFor("id:projects-task-context-alternate");',
+      'await app.press("id:projects-task-context-alternate");',
+      'await app.waitFor("text:Another context conversation");',
+      'await app.waitFor("id:composer");',
+      'await app.press("id:chat-header-back");',
+      'expect(app.shows("id:projects-home-scroll")).toBe(true);',
+      'expect(app.shows("id:composer")).toBe(false);',
     ].join('\n') });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, (result.stdout + result.stderr).slice(-6500)).toBe(0);

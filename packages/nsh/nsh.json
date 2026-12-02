@@ -89,6 +89,7 @@
       "appearance.apply",
       "appearance.fonts.retry",
       "navigation.anchor",
+      "navigation.back",
       "navigation.keyboard-handoff",
       "feedback.layout",
       "schedule.dateContext",

@@ -55,6 +55,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `native.clientMetadata` | 版本/构建 + 固定 updates 阻塞项，内容无关 |
 | `native.diagnostics.status` / `setEnabled` / `append` / `export` | 有界内存 ring、内容无关事件投影、`ACTION_CREATE_DOCUMENT` 导出（有真实完成回调） |
 | `navigation.anchor` | 唯一 surface 坐标；Android 无 AX identifier 时返回 `null` |
+| `navigation.back` | 在前台触发 `NshView.handleBack()` 退栈，供自定义悬浮返回按钮复用原生 `NavStack` 返回流程 |
 | `navigation.keyboard-handoff` | 窗口临时接管已可见的输入法，首条消息换页后由会话编辑器接管焦点 |
 | `feedback.layout` | 只读顶部 inset/平台 Toolbar 几何 |
 | `schedule.dateContext` | IANA 时区偏移与 DST transition，`java.time` |

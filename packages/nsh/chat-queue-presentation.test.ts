@@ -20,8 +20,6 @@ const inbox = signal([
   { id: 'one', delivery: 'queue', payload: { text: 'First preview line\\nSecond line stays in the full payload' } },
   { id: 'two', delivery: 'queue', payload: { text: 'See [\u2003attachment.txt] next', files: [{name:'attachment.txt'}] } },
   { id: 'three', delivery: 'steer', payload: { text: '[/fixture/upload copy.png] Steering input', files: [{name:'image-1.png', source:{type:'uri', uri:'file:///fixture/upload%20copy.png'}}] } },
-  { id: 'four', delivery: 'queue', payload: { text: 'Quoted from the conversation:\\n\\n> cited line\\n\\nFollow-up body' } },
-  { id: 'five', delivery: 'queue', payload: { text: 'Quoted from the conversation:\\n\\n> quote only line' } },
 ]);
 const height = signal(0), hasGoal = signal(true), details = signal(false), error = signal(''), draft = signal('');
 const compaction = signal(false);
@@ -31,6 +29,10 @@ const owner = {state:()=>({goal, busy:false, readError:null, actionError:null}),
 const chat = {inbox,queueError:error,active:()=>true,queueBusy:()=>'',sending:()=>false,compactionBarrier:compaction,editInbox:async()=>true,steerInbox:async()=>true,cancelInbox:async()=>true};
 mount(() => <View class="flex-1 p-3">
   <Button testID="clear-queue" onPress={()=>inbox.set([])}><Text>Clear queue fixture</Text></Button>
+  <Button testID="quoted-queue" onPress={()=>inbox.set([
+    { id: 'four', delivery: 'queue', payload: { text: 'Quoted from the conversation:\\n\\n> cited line\\n\\nFollow-up body' } },
+    { id: 'five', delivery: 'queue', payload: { text: 'Quoted from the conversation:\\n\\n> quote only line' } },
+  ])}><Text>Quoted queue fixture</Text></Button>
   <Button testID="hide-goal" onPress={()=>hasGoal.set(false)}><Text>Hide Goal fixture</Text></Button>
   <Button testID="queue-error" onPress={()=>error.set('Synthetic queue failure')}><Text>Queue error fixture</Text></Button>
   <Button testID="queue-compact" onPress={()=>compaction.set(true)}><Text>Start compaction</Text></Button>
@@ -83,9 +85,6 @@ test.each([320, 375, 402])('native queue/Goal share one compact shell at %ipt, w
     'expect(app.count("id:chat-queue-shell >> id:chat-goal-row")).toBe(1);',
     'expect(app.texts()).toContain("First preview line...");',
     'expect(app.texts()).not.toContain("Second line stays in the full payload");',
-    'expect(app.texts()).toContain("Follow-up body");',
-    'expect(app.texts()).toContain("quote only line");',
-    'expect(app.texts().some(text=>text.includes("Quoted from the conversation:"))).toBe(false);',
     'expect(app.shows("id:queue-row-two >> id:queue-reference-attachment")).toBe(true);',
     'expect(app.shows("id:queue-row-three >> id:queue-reference-image")).toBe(true);',
     'expect(app.texts()).toContain("attachment.txt");',
@@ -127,5 +126,16 @@ test('pending-compaction and queue failures use the current locale', () => {
     'expect(app.texts()).toContain("队列操作失败。");',
     'expect(app.texts()).not.toContain("Queue operation failed.");',
     'expect(app.texts()).not.toContain("Synthetic queue failure");',
+  ]);
+}, 40_000);
+
+test('quoted queue items unwrap the conversation quote header for preview', () => {
+  run([
+    'await app.waitFor("id:quoted-queue");',
+    'await app.press("id:quoted-queue");',
+    'await app.waitFor("id:queue-row-four");',
+    'expect(app.texts()).toContain("Follow-up body");',
+    'expect(app.texts()).toContain("quote only line");',
+    'expect(app.texts().some(text=>text.includes("Quoted from the conversation:"))).toBe(false);',
   ]);
 }, 40_000);

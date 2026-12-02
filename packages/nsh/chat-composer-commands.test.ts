@@ -7,6 +7,7 @@ import { expect, test, vi } from 'vitest';
 import { createChatComposerCommands } from './chat-composer-commands';
 import { isNativeBtwCommand } from './composer-command-router';
 import { createBtwGenerate, createBtwOwner } from './chat-btw-model';
+import { createBtwRoutePresentation } from './chat-btw-presentation';
 import { editNativeReferences, insertNativeReference, type ScopedReferenceDocument } from './composer-references';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { createNativeBtwOwner } from './chat-btw';
@@ -28,7 +29,7 @@ type Element = { type: string; props: Record<string, unknown> };
 function fixture() {
   const scope = { host: 'host', draft: 'session', directory: '/repo' };
   let document: ScopedReferenceDocument = { text: '', references: [], scope }, revision = 0;
-  const route = { kind: 'chat' }, routes = signal([route]), active = signal(true), lifecycle = signal('active');
+  const route = { kind: 'chat' } as Record<string, unknown>, routes = signal<Array<Record<string, unknown>>>([route]), active = signal(true), lifecycle = signal('active');
   const runtime = signal<RuntimeScope | null>({ hostID: 'host', lease: 'lease-1' });
   const requests: Array<{ runtime: RuntimeScope; path: string; method: string; body: unknown }> = [];
   let reply: (path: string, method: string, body: unknown) => Promise<unknown> = async () => ({ data: { text: 'Mock answer' } });
@@ -38,6 +39,19 @@ function fixture() {
   };
   let operation = { generation: 1, scope: runtime(), current: () => active() && lifecycle() === 'active' && routes().at(-1) === route, request: nativeRequest(runtime()!) };
   const operations = { operation: () => operation, current: () => operation.current() };
+  const createPageOperations = (isActive: () => boolean = () => true) => {
+    let cached: (typeof operation) | undefined;
+    let cachedGen = 0;
+    const read = () => {
+      if (!cached || cachedGen !== operation.generation) {
+        cachedGen = operation.generation;
+        const captured = operation;
+        cached = { ...captured, current: () => captured.generation === operation.generation && active() && lifecycle() === 'active' && isActive() };
+      }
+      return cached;
+    };
+    return { operation: read, current: () => read().current() };
+  };
   const setText = (text: string) => { document = { ...editNativeReferences(document, text), scope }; revision++; };
   const error = signal(''), sending = signal(false), historyBusy = signal(false), queueEdit = signal<unknown>(null);
   const attachments = [{ uri: 'attachment://keep' }], queue = [{ id: 'q' }], pending = { id: 'main-flight' };
@@ -66,15 +80,21 @@ function fixture() {
   let keyboard: Parameters<typeof createNativeReferenceKeyboard>[0] | undefined;
   const scroll = vi.fn(), expand = vi.fn(), modelDismiss = vi.fn(), openChat = vi.fn(), focus = vi.fn(), historyProps = vi.fn();
   const sessionActions = { undo: vi.fn(async () => {}), redo: vi.fn(async () => {}), fork: vi.fn(async () => {}) };
+  const nav = {
+    routes,
+    push: vi.fn((next: Record<string, unknown>) => routes.set([...routes(), next])),
+    pop: vi.fn(() => { if (routes().length > 1) routes.set(routes().slice(0, -1)); }),
+    setRoutes: vi.fn((next: Array<Record<string, unknown>>) => routes.set(next)),
+  };
   const env = {
     Error,
-    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), lifecycle, operations, current: () => true, chat, readOnlyPrompt: () => false, props: { route, target: { kind: 'session', id: 's', directory: '/repo', title: 'Session' } },
+    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), lifecycle, operations, createPageOperations, current: () => true, chat, readOnlyPrompt: () => false, props: { route, target: { kind: 'session', id: 's', directory: '/repo', title: 'Session' } },
     app: { runtimeScope: runtime, projects: () => [{ id: 'p', path: '/repo', name: 'Project' }], bots: () => [] },
-    nav: { routes, push: vi.fn((next: typeof route) => routes.set([...routes(), next])) }, sameRuntimeScope,
-    createChatComposerCommands, createNativeBtwOwner: createNativeOwner,
+    nav, sameRuntimeScope,
+    createChatComposerCommands, createNativeBtwOwner: createNativeOwner, createBtwRoutePresentation,
     createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { keyboard = options; return {}; },
     createNativeChatStatusPopovers: () => ({}), inputMode: signal<'normal' | 'shell'>('normal'), admissionState: signal('complete'), recording: signal(false), attaching: signal(false),
-    keyboardFrame: () => ({ height: 0, duration: 0 }), openChatMarkdownLink: vi.fn(),
+    keyboardFrame: () => ({ height: 0, duration: 0 }), openChatMarkdownLink: vi.fn(), openBtwMarkdownLink: vi.fn(),
     Keyboard: { dismiss: modelDismiss }, t: (key: string) => key, isNativeBtwCommand,
     compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false),
     resourceWithin: (directory: string, project: string) => directory.startsWith(project),
@@ -83,16 +103,17 @@ function fixture() {
     remote: undefined, sessionProject: () => undefined, showChatError: (key: string) => error.set(key), contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
     selectionBar: () => false, composerComposing: () => false, conversationQuotes: () => [], EMPTY_COMPOSER_QUOTES: [], sessionFollowing: signal(false), contactFollowing: signal(false),
     focusState: () => null, messageFocus: { focus }, history: { props: historyProps, sessionActions, sessionReceipt: signal<unknown>(null) },
-    NativeChatTimeline: 'NativeChatTimeline', NativeBtwSheet: 'NativeBtwSheet', h, openChat,
+    NativeChatTimeline: 'NativeChatTimeline', h, openChat,
     messageSpeech: undefined, btwModel: () => undefined, openSessionFileLink: vi.fn(),
   };
-  const names = ['modelPicker', 'timelineOpen', 'btw', 'btwOperation', 'commandContext', 'commandRouter', 'referenceKeyboard', 'hasComposerContent', 'btwDraft'];
+  const names = ['modelPicker', 'timelineOpen', 'btw', 'btwOnTop', 'btwRouteActive', 'btwOperations', 'btwOperation', 'btwPresentation', 'commandContext', 'commandRouter', 'referenceKeyboard', 'hasComposerContent', 'btwDraft'];
   const functions = ['openSelection', 'openNewSessionDraft', 'sendDraft', 'sendDisabled', 'resumeLatest', 'runLocalCommand'];
   const statements = chatNode.body!.statements;
   const selected = statements.filter((node, index) => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && names.includes(declaration.name.text))
     || ts.isFunctionDeclaration(node) && !!node.name && functions.includes(node.name.text)
-    || ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) && node.expression.expression.getText(source) === 'effect' && statements[index - 1]?.getText(source).startsWith('const btwOperation ='));
-  expect(selected).toHaveLength(names.length + functions.length + 1);
+    || ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) && node.expression.expression.getText(source) === 'effect'
+      && (statements[index - 1]?.getText(source).startsWith('const btwOperation =') || statements[index - 1]?.getText(source).startsWith('const btwPresentation =')));
+  expect(selected).toHaveLength(names.length + functions.length + 2);
   const observations = 'commandRouter, modelPicker, timelineOpen, btw, btwDraft, sendDraft, sendDisabled, resumeLatest, openNewSessionDraft, referenceKeyboard';
   const api = vm.runInNewContext(transpile(`(() => { ${selected.map(print).join('\n')} return { ${observations} }; })()`), env) as {
     commandRouter: ReturnType<typeof createChatComposerCommands>; modelPicker: ReturnType<typeof signal<string | null>>; timelineOpen: ReturnType<typeof signal<boolean>>;
@@ -102,16 +123,13 @@ function fixture() {
   const elements: ts.JsxSelfClosingElement[] = [];
   const walk = (node: ts.Node) => { if (ts.isJsxSelfClosingElement(node)) elements.push(node); ts.forEachChild(node, walk); }; walk(chatNode);
   const timeline = () => evaluate<Element>(print(elements.find(node => node.tagName.getText(source) === 'NativeChatTimeline')!)).props as NativeChatTimelineProps;
-  const btwSheet = () => {
-    const element = elements.find(node => node.tagName.getText(source) === 'NativeBtwSheet')!;
-    return evaluate<Element>(print(element)).props;
-  };
   const candidate = (name: string, submit: boolean, source: 'yuri' | 'opencode' = 'yuri', capturedOwner: object = operation) => keyboard!.chooseCommand?.({ id: `${source}:${name}`, name, source }, submit,
     { owner: capturedOwner, scope, text: document.text, start: 0, end: /^\/[^\s]*/.exec(document.text)![0].length, query: document.text.slice(1).split(/\s/)[0], editing: true });
   const disposeAll = () => { effects.forEach(dispose); globals.forEach(stop => stop()); };
-  return { api, chat, attachments, queue, pending, setText, document: () => document, error, requests, candidate, timeline, btwSheet, evaluate, env, elements,
+  const syncBtwRoute = () => run(effects[1]);
+  return { api, chat, attachments, queue, pending, setText, document: () => document, error, requests, candidate, timeline, evaluate, env, elements, nav, route,
     createNativeOwner, scroll, expand, modelDismiss, historyProps, sessionActions, focus,
-    rerunOwner: () => run(effects[0]), setReply: (next: typeof reply) => { reply = next; },
+    rerunOwner: () => { run(effects[0]); syncBtwRoute(); }, syncBtwRoute, setReply: (next: typeof reply) => { reply = next; },
     replaceLease: () => { runtime.set({ hostID: 'host', lease: 'lease-2' }); operation = { ...operation, generation: 2, scope: runtime(), request: nativeRequest(runtime()!) }; },
     operation: () => operation, active, lifecycle, routes, dispose: disposeAll };
 }
@@ -159,11 +177,25 @@ test('history unknown/idle rejections are displayed without fallback Host comman
   expect(x.error()).toBe('miniChat.actions.failed'); expect(x.sessionActions.redo).toHaveBeenCalledTimes(1);
   expect(x.requests).toEqual([]); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
 });
-test('actual Chat BTW is accepted before main flight, queue/history/selection and uses only mocked generate', async () => {
+test('actual Chat BTW pushes a NavPage route, stays active while on top, and clears on Back pop', async () => {
   const x = fixture(); x.chat.sending.set(true); x.chat.historyBusy.set(true); x.chat.queueEdit.set({ id: 'edit' }); x.setText('/btw');
-  expect(x.api.sendDisabled()).toBe(false); x.api.sendDraft(); expect(x.api.btw()?.state().open).toBe(true); expect(x.requests).toEqual([]); expect(x.chat.draft()).toBe('');
-  expect(x.btwSheet()).toMatchObject({ owner: x.api.btw()!.owner, state: x.api.btw()!.state, active: true });
-  x.setText('/btw Why this code?'); x.api.sendDraft(); await flush();
+  expect(x.api.sendDisabled()).toBe(false); x.api.sendDraft(); x.syncBtwRoute();
+  expect(x.api.btw()?.state().open).toBe(true); expect(x.requests).toEqual([]); expect(x.chat.draft()).toBe('');
+  expect(x.routes()).toHaveLength(2);
+  expect(x.routes().at(-1)).toMatchObject({ kind: 'btw', source: x.route, owner: x.api.btw()!.owner, state: x.api.btw()!.state });
+  expect(x.api.btw()!.owner.isCurrent()).toBe(true);
+  expect((x.routes().at(-1) as { active: () => boolean }).active()).toBe(true);
+  expect(x.elements.some(node => node.tagName.getText(source) === 'NativeBtwSheet')).toBe(false);
+
+  // User pops Back from BTW page -> closes and clears side conversation
+  x.nav.pop(); x.syncBtwRoute();
+  expect(x.routes()).toHaveLength(1);
+  expect(x.api.btw()?.state()).toMatchObject({ open: false, turns: [] });
+
+  // Reopen with a question -> pushes BTW route again and completes generate while BTW route is on top
+  x.setText('/btw Why this code?'); x.api.sendDraft(); x.syncBtwRoute(); await flush();
+  expect(x.routes()).toHaveLength(2);
+  expect(x.routes().at(-1)).toMatchObject({ kind: 'btw', source: x.route });
   expect(x.requests).toHaveLength(1); expect(x.requests[0]).toMatchObject({ runtime: { hostID: 'host', lease: 'lease-1' }, path: '/api/session/s/generate', method: 'POST' });
   expect(x.api.btw()?.state().turns[0]).toMatchObject({ question: 'Why this code?', answer: 'Mock answer', status: 'complete' });
   expect(x.chat.send).not.toHaveBeenCalled(); expect(x.historyProps).not.toHaveBeenCalled(); expect(x.queue).toEqual([{ id: 'q' }]); expect(x.pending).toEqual({ id: 'main-flight' }); expect(x.attachments).toHaveLength(1);
@@ -181,15 +213,19 @@ test('actual Chat BTW busy/references rejection retains entire draft; accepted r
   x.setReply(async () => { x.setText('Newer draft'); return { data: { text: 'Race answer' } }; }); x.api.sendDraft(); await flush();
   expect(x.chat.draft()).toBe('Newer draft'); expect(x.attachments).toHaveLength(1); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
 });
-test('actual BTW candidate Tab only inserts; Enter opens, owner is reused across edits, and lease ABA retires late answers', async () => {
+test('actual BTW candidate Tab only inserts; Enter opens, owner is reused across edits, and lease ABA retires and pops BTW route', async () => {
   const x = fixture(); x.setText('/b'); expect(x.candidate('btw', false)).toBe(true); expect(x.api.btw()!.state().open).toBe(false); expect(x.chat.draft()).toBe('/\u2003btw ');
-  x.api.sendDraft(); expect(x.api.btw()!.state().open).toBe(true); expect(x.requests).toEqual([]);
-  x.api.btw()!.owner.close(); x.setText('/b'); expect(x.candidate('btw', true)).toBe(true); expect(x.api.btw()!.state().open).toBe(true);
+  x.api.sendDraft(); x.syncBtwRoute(); expect(x.api.btw()!.state().open).toBe(true); expect(x.routes()).toHaveLength(2); expect(x.requests).toEqual([]);
+  x.nav.pop(); x.syncBtwRoute(); expect(x.api.btw()!.state().open).toBe(false); expect(x.routes()).toHaveLength(1);
+  x.setText('/b'); expect(x.candidate('btw', true)).toBe(true); x.syncBtwRoute(); expect(x.api.btw()!.state().open).toBe(true); expect(x.routes()).toHaveLength(2);
+  x.nav.pop(); x.syncBtwRoute();
   for (let index = 0; index < 50; index++) x.setText(`draft ${index}`); expect(x.createNativeOwner).toHaveBeenCalledTimes(1);
-  let resolve!: (value: unknown) => void; x.setReply(() => new Promise(done => { resolve = done; })); x.setText('/btw Old lease'); x.api.sendDraft();
+  let resolve!: (value: unknown) => void; x.setReply(() => new Promise(done => { resolve = done; })); x.setText('/btw Old lease'); x.api.sendDraft(); x.syncBtwRoute();
+  expect(x.routes()).toHaveLength(2);
   const old = x.api.btw()!, operation = x.operation(); x.setText('/m'); x.replaceLease();
   expect(x.candidate('model', true, 'yuri', operation)).toBe(false); expect(x.chat.draft()).toBe('/m');
   x.rerunOwner(); expect(x.createNativeOwner).toHaveBeenCalledTimes(2); expect(old.state().open).toBe(false);
+  expect(x.routes()).toHaveLength(1);
   resolve({ data: { text: 'Late answer' } }); await flush(); expect(old.state().turns).toEqual([]); expect(x.api.btw()!.state().turns).toEqual([]);
   expect(x.chat.draft()).toBe('/m'); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
 });
@@ -218,7 +254,7 @@ test('production timeline JSX uses original history/focus and shared latest call
   expect(props.loadOlder).toBe(x.chat.loadOlder); expect(props.resumeLatest).toBe(x.api.resumeLatest);
   await props.resumeLatest(); expect(x.scroll).toHaveBeenCalledExactlyOnceWith({ animated: true });
   props.onOpenChange(false); expect(x.api.timelineOpen()).toBe(false); x.api.sendDraft(); expect(x.api.timelineOpen()).toBe(true);
-  x.active.set(false); x.rerunOwner(); expect(x.api.timelineOpen()).toBe(false); expect(x.api.btw()!.state().open).toBe(false); expect(x.btwSheet().active).toBe(false); expect(x.chat.draft()).toBe('/\u2003timeline ');
+  x.active.set(false); x.rerunOwner(); expect(x.api.timelineOpen()).toBe(false); expect(x.api.btw()!.state().open).toBe(false); expect(x.routes()).toHaveLength(1); expect(x.chat.draft()).toBe('/\u2003timeline ');
   expect(x.chat.send).not.toHaveBeenCalled(); expect(x.requests).toEqual([]); x.dispose();
 });
 test('Host identity and Goal remain on their original route, and both real send buttons bypass main flight only for BTW', () => {

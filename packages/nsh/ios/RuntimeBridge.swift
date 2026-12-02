@@ -17,11 +17,17 @@ struct SpeechResourceResponse {
     let volume: String?
     var subtitles: [[String: Any]] = []
 }
+struct SpeechStreamSession {
+    let pitch: Double
+    let volume: Double
+    let run: @MainActor (_ onAudio: @escaping (Data) async throws -> Void, _ onSubtitle: @escaping ([String: Any]) -> Void) async throws -> Void
+}
 @MainActor struct ResourceTransport {
     let read: (_ route: String, _ limit: Int) async throws -> (status: Int, mime: String, data: Data)
     let isCurrent: () -> Bool
     var speech: ((_ route: String, _ text: String?) async throws -> SpeechResourceResponse)? = nil
     var synthesizeVolcengine: ((_ text: String) async throws -> SpeechResourceResponse?)? = nil
+    var streamVolcengine: ((_ text: String) async throws -> SpeechStreamSession?)? = nil
 }
 
 @MainActor struct NativeIOSPushTransport {
@@ -1420,6 +1426,15 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             let socket = try await self.openVolcengineSocket(ticket.speech.url, current: current)
             let result = try await VolcengineTTS.synthesize(text, ticket: ticket, socket: socket, current: current)
             return SpeechResourceResponse(status: 200, mime: "audio/wav", data: result.wav, pitch: String(ticket.pitch), volume: String(ticket.volume), subtitles: result.subtitles)
+        }
+        transport.streamVolcengine = { [weak self] text in
+            guard let self, current() else { throw CancellationError() }
+            guard let body = try await self.speechTicket(kind: "tts", connection: connection, current: current) else { return nil }
+            let ticket = try VolcengineTTSTicket(body)
+            let socket = try await self.openVolcengineSocket(ticket.speech.url, current: current)
+            return SpeechStreamSession(pitch: ticket.pitch, volume: ticket.volume, run: { onAudio, onSubtitle in
+                try await VolcengineTTS.stream(text, ticket: ticket, socket: socket, current: current, onAudio: onAudio, onSubtitle: onSubtitle)
+            })
         }
         return transport
     }

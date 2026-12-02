@@ -69,7 +69,7 @@ import {
   type Row,
 } from "./model";
 import { assistantPath, connectionSnapshotFrom, native, query, request, sessionPath } from "./runtime";
-import { createPageOperations } from './page-operations';
+import { createPageOperations, type PageOperation } from './page-operations';
 import { attachmentFrom } from './attachments';
 import { NativeAttachmentCard } from './attachment-card';
 import { nativeAttachmentSource, nativeMarkdownLink, type NativeMediaSource } from './attachment-presentation';
@@ -115,7 +115,9 @@ import { NativeSessionComposer } from './session-composer';
 import { observeAndroidGlassMotion } from './glass-surface';
 import { createChatComposerCommands } from './chat-composer-commands';
 import { isNativeBtwCommand, type NativeCommandIntent } from './composer-command-router';
-import { createNativeBtwOwner, NativeBtwSheet, NativeConversationQuoteChips } from './chat-btw';
+import { createNativeBtwOwner, NativeBtwPage, NativeConversationQuoteChips } from './chat-btw';
+import type { BtwOwner } from './chat-btw-model';
+import { createBtwRoutePresentation } from './chat-btw-presentation';
 import { appendComposerQuote, EMPTY_COMPOSER_QUOTES } from '../ui/src/stores/composerQuotes';
 import { NativeChatTimeline } from './chat-timeline';
 import { ContactAttachmentPreview, resolveResourceLink } from './resources';
@@ -191,6 +193,7 @@ import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { createNativeAutoRead } from './native-auto-read';
 import { NativeRemoteDesktopPage } from './remote-desktop';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { hasUIKitNavigation, NavPage } from './navigation-page';
 import { NativeNewSessionPage, type NativeFirstSendPresentation } from './new-session-page';
 import { NativeForkProgress, type NativeForkStage } from './fork-progress';
@@ -253,6 +256,17 @@ type Route =
   | { kind: 'settings-home'; directory?: string }
   | { kind: 'settings-quota'; provider: QuotaCredentialProvider; providerName: string; directory?: string; hostID: string; generation: number }
   | { kind: 'context-usage'; source: Extract<Route, { kind: 'chat' }>; chat: ReturnType<typeof createChat>; current: () => boolean }
+  | {
+      kind: 'btw';
+      source: Extract<Route, { kind: 'chat' }>;
+      owner: BtwOwner;
+      state: () => ReturnType<BtwOwner['snapshot']>;
+      target: ChatTarget;
+      operation: () => PageOperation | null;
+      model: () => { providerID?: string; modelID: string; label: string } | undefined;
+      onOpenLink?: (href: string) => void;
+      active: () => boolean;
+    }
   | { kind: "task-editor"; item?: Row; creationContext?: TaskEditorCreationContext }
   | { kind: "models"; target: ChatTarget };
 const nav = createNavStack<Route>([{ kind: "root" }]);
@@ -311,6 +325,7 @@ function retainedChatRoute(): Extract<Route, { kind: 'chat' }> | undefined {
   const routes = nav.routes(), top = routes.at(-1);
   if (top?.kind === 'chat') return top;
   if (top?.kind === 'context-usage') return top.source;
+  if (top?.kind === 'btw') return top.source;
   const source = top?.kind === 'project-search' ? routes.at(-2) : top;
   if (source?.kind === 'chat') return source;
   if (source?.kind === 'session-switcher') {
@@ -329,7 +344,10 @@ function openTaskEditor(item?: Row) {
   } : undefined });
 }
 const projectChangesSource = signal<Extract<ChangesSource, { kind: 'workspace' }> | null>(null);
-const openChat = (target: ChatTarget, options?: { messageID?: string; forked?: boolean }) => nav.push({ kind: "chat", target, messageID: options?.messageID, ...(options?.forked ? { forked: true } : {}) });
+function showChat(route: Extract<Route, { kind: 'chat' }>) {
+  nav.setRoutes([...nav.routes().slice(0, 1), route]);
+}
+const openChat = (target: ChatTarget, options?: { messageID?: string; forked?: boolean }) => showChat({ kind: 'chat', target, messageID: options?.messageID, ...(options?.forked ? { forked: true } : {}) });
 function openResourceFile(path: string, directory: string, targetLine?: number) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
   if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
@@ -503,9 +521,10 @@ function ReauthorizeConnection(props: { edit: ConnectionEditorMutation }) {
   return (
     <NavPage
       title={t("mobile.connect.welcome.title")}
+      overlayContent
       class="flex-1 bg-background"
     >
-      <Scroll class="flex-1" contentClass="p-5 gap-6 pb-10">
+      <Scroll class="flex-1" contentClass="p-5 gap-6 pb-10" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
         <View class="py-6 gap-3">
           <YuriMark size="hero" decorative />
           <YuriWordmark size="hero" />
@@ -900,6 +919,7 @@ function SchedulePage(props: { item: Row }) {
   return (
     <NavPage
       title={text(task().name)}
+      overlayContent
       class="flex-1 bg-background"
       headerRight={
         <Button
@@ -916,7 +936,7 @@ function SchedulePage(props: { item: Row }) {
         </Button>
       }
     >
-      <Scroll class="flex-1" contentClass="p-5 gap-5">
+      <Scroll class="flex-1" contentClass="p-5 gap-5" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
         <Group title={t("sessions.scheduledTasks.editor.prompt.label")}>
           <TextView
             markdown={text(record(task().execution).prompt)}
@@ -1342,6 +1362,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const attachments = chat.attachments(), submitted = sendDispatch()?.attachments;
     return submitted?.length ? attachments.filter(file => !submitted.includes(file)) : attachments;
   });
+  // NSH evaluates computed values on creation, so the signal must come first.
+  const inputMode = signal<'normal' | 'shell'>('normal');
   const displayedQuotes = computed(() => {
     if (inputMode() !== 'normal') return EMPTY_COMPOSER_QUOTES;
     const quotes = conversationQuotes(), submitted = sendDispatch()?.quotes;
@@ -1611,7 +1633,6 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     resolved: chat.messagesResolved() && !chat.historyRepairPending(), recognizing: recording(), messages: chat.visibleMessages(),
   }), onError: showChatError, onWarning: showChatError });
   const autoReadHeader = () => !remote && props.target.kind === 'session' ? { preferred: autoRead.state().preferred, available: autoRead.state().available, onToggle: () => { void autoRead.toggle(); } } : undefined;
-  const inputMode = signal<'normal' | 'shell'>('normal');
   const goalPanel = signal(false);
   const uncertainGoal = () => { const pending = chat.pendingSend(); return pending?.uncertain && pending.command?.name === 'goal'; };
   const statusPopovers = createNativeChatStatusPopovers();
@@ -1632,9 +1653,15 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const { preferredProviderID: providerID, preferredModelID: modelID } = changesGenerationContext();
     return modelID ? { providerID, modelID, label: turnModelName({ providerID, modelID }) || modelID } : undefined;
   });
+  const btwOnTop = () => {
+    const top = nav.routes().at(-1);
+    return top?.kind === 'btw' && top.source === props.route;
+  };
+  const btwRouteActive = () => nav.routes().at(-1) === props.route || btwOnTop();
+  const btwOperations = createPageOperations(btwRouteActive);
   const btwOperation = computed(() => {
-    const operation = operations.operation(), runtime = app.runtimeScope();
-    const active = !remote && props.target.kind === 'session' && chat.active() && lifecycle() === 'active' && nav.routes().at(-1) === props.route;
+    const operation = btwOperations.operation(), runtime = app.runtimeScope();
+    const active = !remote && props.target.kind === 'session' && lifecycle() === 'active' && btwRouteActive();
     return active && operation?.current() && runtime && sameRuntimeScope(operation.scope, runtime) ? operation : null;
   });
   effect(() => {
@@ -1643,10 +1670,43 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     untracked(() => timelineOpen.set(false));
     const capturedRuntime = Object.freeze({ ...operation.scope });
     const binding = createNativeBtwOwner({ runtime: capturedRuntime, sessionID: props.target.id, directory: props.target.directory },
-      () => !readOnlyPrompt() && operation === operations.operation() && operation.current() && sameRuntimeScope(capturedRuntime, app.runtimeScope()) && chat.active() && lifecycle() === 'active' && nav.routes().at(-1) === props.route);
+      () => !readOnlyPrompt() && operation === btwOperations.operation() && operation.current() && sameRuntimeScope(capturedRuntime, app.runtimeScope()) && lifecycle() === 'active' && btwRouteActive());
     untracked(() => btw.set({ ...binding, operation }));
     cleanup(binding.owner.retire);
   });
+  const btwPresentation = createBtwRoutePresentation<Extract<Route, { kind: 'btw' }>>({
+    findRoute: () => nav.routes().find((route): route is Extract<Route, { kind: 'btw' }> => route.kind === 'btw' && route.source === props.route),
+    isSourceOnTop: () => nav.routes().at(-1) === props.route,
+    createRoute: owner => {
+      const binding = btw();
+      return {
+        kind: 'btw',
+        source: props.route,
+        owner,
+        state: binding?.owner === owner ? binding.state : () => owner.snapshot(),
+        target: props.target,
+        operation: btwOperations.operation,
+        model: btwModel,
+        onOpenLink: openBtwMarkdownLink,
+        active: () => btw()?.owner === owner && btw()?.operation === btwOperations.operation() && btwOperations.current() && lifecycle() === 'active',
+      };
+    },
+    pushRoute: route => nav.push(route),
+    replaceRoute: (previous, next) => nav.setRoutes(nav.routes().map(route => route === previous ? next : route)),
+    removeRoute: route => {
+      const routes = nav.routes();
+      if (routes.at(-1) === route) nav.pop();
+      else nav.setRoutes(routes.filter(item => item !== route));
+    },
+  });
+  effect(() => {
+    const binding = btw(), operation = btwOperation();
+    const state = binding?.state() ?? null;
+    nav.routes();
+    const active = !!operation && binding?.operation === operation && !readOnlyPrompt();
+    untracked(() => btwPresentation.sync(binding?.owner ?? null, state, active));
+  });
+  cleanup(btwPresentation.dispose);
   const commandContext = () => ({ hasSession: props.target.kind === 'session', hasMessages: chat.messages().length > 0, hasNewDraft: false });
   const commandRouter = createChatComposerCommands({
     read: () => {
@@ -1655,7 +1715,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       return { owner: operation, revision: chat.draftRevision(), document: chat.referenceDocument(), inputMode: inputMode(), context: commandContext() };
     },
     write: (document, expected) => !readOnlyPrompt() && operations.operation() === expected.owner && chat.draftRevision() === expected.revision && chat.setReferenceDocument(document, expected.document),
-    btw: () => { const binding = btw(); return binding?.operation === operations.operation() && binding.operation.current() ? binding.owner : null; },
+    btw: () => { const binding = btw(); return binding?.operation === btwOperations.operation() && binding.operation.current() ? binding.owner : null; },
     openNewDraft: openNewSessionDraft,
     openModel: () => { Keyboard.dismiss(); openSelection(); },
     openTimeline: () => timelineOpen.set(true),
@@ -1742,7 +1802,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     untracked(() => chrome.pin(pinned));
   });
   const canEditDraft = () => current() && chat.active() && lifecycle() === 'active' && !readOnlyPrompt();
-  function editCompactDraft() { if (canEditDraft()) { chrome.expand(); editor?.focus(); } }
+  function editCompactDraft() {
+    if (!canEditDraft()) return;
+    chrome.expand();
+    editor?.focus();
+    requestAnimationFrame(() => { if (canEditDraft() && !selectionBar() && !editorFocused()) editor?.focus(); });
+  }
   function resumeLatest() { if (current() && chat.active()) { chrome.expand(); transcriptRef()?.scrollToEnd({ animated: true }); if (!contactFlight) sessionFollowing.set(true); else contactFollowing.set(true); } }
   const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || inputMode() === 'normal' && conversationQuotes().length > 0;
   const btwDraft = () => !remote && props.target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode());
@@ -1840,14 +1905,14 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   effect(() => { if (!selectionAllowed()) untracked(clearQuoteSelection); });
   effect(() => { app.runtimeScope(); untracked(() => conversationQuotes.set(EMPTY_COMPOSER_QUOTES)); });
   async function quoteSelection(toBtw: boolean) {
-    const selected = selectedQuote(), operation = operations.operation(), binding = btw();
+    const selected = selectedQuote(), operation = operations.operation(), btwOp = btwOperations.operation(), binding = btw();
     if (!selected || !operation?.current() || !selectionAllowed()) return;
-    if (toBtw ? !binding?.owner.isCurrent() : chat.sending() || inputMode() !== 'normal' || !chat.canSend()) return;
+    if (toBtw ? !btwOp?.current() || !binding?.owner.isCurrent() : chat.sending() || inputMode() !== 'normal' || !chat.canSend()) return;
     const markdown = await selected.source.selectedText({ format: 'markdown' }).catch(() => '');
     if (selectedQuote() !== selected || !operation.current() || !selectionAllowed()) return;
     const quote = markdown.trim() || selected.text.trim();
     if (toBtw) {
-      if (binding?.operation !== operation || !binding.owner.addQuote(quote)) return;
+      if (binding?.operation !== btwOp || !btwOp.current() || !binding.owner.addQuote(quote)) return;
       clearQuoteSelection();
     } else {
       if (chat.sending() || inputMode() !== 'normal' || !chat.canSend()) return;
@@ -2058,6 +2123,14 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       if (!linkedImage()) linkedImage.set({ src: link.src, current: linkCurrent });
     } else if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
   }
+  function openBtwMarkdownLink(href: string) {
+    const lane = btwOperations.operation();
+    const linkCurrent = () => lane === btwOperations.operation() && !!lane?.current() && btwOnTop() && lifecycle() === 'active';
+    if (!lane?.scope || !linkCurrent()) return;
+    const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
+    if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
+    else if (link?.kind === 'file') void run(async () => openResourceFile(link.path, props.target.directory, link.line), { current: linkCurrent });
+  }
   function openSelection() {
     if (props.target.kind === 'assistant') {
       const bot = app.bots().find(bot => bot.id === props.target.id);
@@ -2261,8 +2334,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         </View>}
         footer={() => <View>
           {/* The pending model and status hand their combined footprint to the first reply. */}
-          <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled gap={pendingTailHeader() || statusInListFooter() && statusBelowRows() ? nativeDensity().chat.transcript.gap : 0}>
-            <If when={pendingTailHeader()}>{row => <View style={{ paddingBottom: statusInListFooter() ? 4 : 0, opacity: sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!sendFlight.pending()}>
+          <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled gap={pendingTailHeader() || statusInListFooter() && statusBelowRows() ? 32 : 0}>
+            <If when={pendingTailHeader()}>{row => <View style={{ opacity: sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!sendFlight.pending()}>
               <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />
             </View>}</If>
             <If when={statusInListFooter()}>{renderReplyStatus()}</If>
@@ -2340,7 +2413,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             />
             </AssistantTranscriptRow>
             <If when={session && !remote && nativeUserActionsVisible(row())}>{renderActions()}</If>
-            <If when={hasPendingHeader()}><View style={{ marginTop: nativeDensity().chat.transcript.gap }}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
+            <If when={hasPendingHeader()}><View style={{ marginTop: 28 }}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
             <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
             <Each of={cardTurn() ? [cardTurn()!] : []} key={turn => `${turn.turnId}:${turnChangesSignature(turn)}`}>{turn => {
               const signature = turnChangesSignature(turn());
@@ -2357,8 +2430,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           );
           const renderFlightRow = (render: typeof renderContent) => <NativeSendFlightRow flight={sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={render} />;
           if (session) {
-            // Keep the normal row gap after the latest chrome, even before the assistant row exists.
-            const gap = () => followedByStatus() && statusInListFooter() && !pendingTailHeader() ? 0 : nativeDensity().chat.transcript.gap;
+            // Keep Web mobile turn cadence: user actions sit right under the bubble (0pt) with 28pt to the reply header (matching Web mobile sticky `h-9` + `pt-4` = 52px from bubble bottom, 28px from 24px actions); completed turns keep 32pt before the next user row (`pb-2` 8pt footer + 32pt + user `pt-2` 8pt = 48pt).
+            const gap = () => {
+              if (followedByStatus() && statusInListFooter() && !pendingTailHeader()) return 0;
+              if (row().head.role === 'user') return 28;
+              return 32;
+            };
             const track = (id: string) => {
               const count = historyList.keys().length;
               return latestRowKey() === id || latestIsReply() && count >= 2 && historyList.indexOf(id) === count - 2;
@@ -2525,13 +2602,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       </View>
       </NativeComposerChrome>
       </If>
-      <If when={selectionBar()}><View testID="chat-selection-actions" class="absolute inset-x-0 bottom-0 flex-row items-center justify-center gap-2 bg-background px-4" style={{ minHeight: Math.max(64 + safeArea().bottom, chromeState().dock >= 1 ? 0 : composerHeight()), paddingBottom: Math.max(12, safeArea().bottom), zIndex: 2 }}>
-        <Button testID="chat-selection-quote" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent disabled:opacity-40" disabled={chat.sending() || !chat.canSend() || inputMode() !== 'normal'} onPress={() => { void quoteSelection(false); }}><Text class="text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('chat.textSelection.actions.addToChat')}</Text></Button>
-        <If when={!remote && btw()?.owner.isCurrent()}><Button testID="chat-selection-btw" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent" onPress={() => { void quoteSelection(true); }}><Text class="text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('chat.textSelection.actions.addToSideChat')}</Text></Button></If>
+      <If when={selectionBar()}><View testID="chat-selection-actions" class="absolute inset-x-0 bottom-0 flex-row items-center justify-center gap-2 bg-background" style={{ minHeight: Math.max(64 + safeArea().bottom, chromeState().dock >= 1 ? 0 : composerHeight()), paddingTop: 12, paddingLeft: Math.max(16, safeArea().left), paddingRight: Math.max(16, safeArea().right), paddingBottom: Math.max(12, safeArea().bottom), zIndex: 2 }}>
+        <Button testID="chat-selection-quote" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent disabled:opacity-40" style={{ maxWidth: 176 }} disabled={chat.sending() || !chat.canSend() || inputMode() !== 'normal'} onPress={() => { void quoteSelection(false); }}><Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{t('chat.textSelection.actions.addToChat')}</Text></Button>
+        <If when={!remote && btw()?.owner.isCurrent()}><Button testID="chat-selection-btw" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent" style={{ maxWidth: 176 }} onPress={() => { void quoteSelection(true); }}><Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{t('chat.textSelection.actions.addToSideChat')}</Text></Button></If>
       </View></If>
        <If when={androidSession && !voiceOverlayVisible()}>{renderHeader()}</If>
       <If when={props.target.kind === 'session'}><NativeChatTimeline open={timelineOpen()} operation={operations.operation()} onOpenChange={value => timelineOpen.set(value)} messages={chat.messages} messagesResolved={chat.messagesResolved} focusedMessageID={() => focusState()?.messageID ?? props.messageID ?? null} more={chat.more} olderLoading={chat.olderLoading} historyError={chat.historyError} loadOlder={chat.loadOlder} focusMessage={messageFocus.focus} resumeLatest={resumeLatest} messageOptions={history.props} /></If>
-      <If when={!!btw()}><NativeBtwSheet owner={btw()!.owner} state={btw()!.state} target={props.target} speech={messageSpeech} model={btwModel()} onOpenLink={openChatMarkdownLink} active={btw()?.operation === operations.operation() && operations.current() && chat.active() && lifecycle() === 'active' && nav.routes().at(-1) === props.route} /></If>
       <If when={!!changesSource()}><NativeChangesSheet source={changesSource()!} open active={chat.active()} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => changesSource.set(null)} onOpenPreview={(path, line, directory) => { void run(async () => { changesSource.set(null); openChatFile(path, directory ?? props.target.directory, line); }); }} /></If>
       <Each of={sessionResource() ? [sessionResource()!] : []} key={preview => preview}>{preview => {
         const file = preview();
@@ -2550,6 +2626,22 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       </If>
     </>
   );
+}
+
+function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; active: boolean }) {
+  const speech = createNativeSpeech({
+    current: () => props.active && props.route.active(),
+    operation: props.route.operation,
+  });
+  return <NativeBtwPage
+    owner={props.route.owner}
+    state={props.route.state}
+    target={props.route.target}
+    speech={speech}
+    model={props.route.model()}
+    onOpenLink={props.route.onOpenLink}
+    active={props.active && props.route.active()}
+  />;
 }
 
 function ResourceCard(props: { card: Row; contact?: boolean; branches?: ReturnType<typeof createContactCardBranches>; operation?: ReturnType<typeof createPageOperations>['operation'] }) {
@@ -3249,7 +3341,11 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       if (identity.kind === 'assistant') return app.bots().filter(bot => text(bot.id) === identity.id).map<Route>(bot => ({ kind: 'chat', target: assistantChatTarget(bot) }));
       return app.tasks().filter(item => text(record(item.task).id) === identity.id).map<Route>(item => ({ kind: 'task', item }));
     },
-    open: (route, current) => { if (current()) nav.push(route); },
+    open: (route, current) => {
+      if (!current()) return;
+      if (route.kind === 'chat') showChat(route);
+      else nav.push(route);
+    },
   });
   effect(() => {
     const catalog = app.notificationCatalog(), active = lifecycle() === 'active';
@@ -3340,19 +3436,20 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'connection-editor': route => <ConnectionEditorPage route={route} />,
     project: (route, ctx) => <ProjectDetail project={route.project} initialCreateWorktree={route.createWorktree} {...projectsNavigation} active={ctx.active} />,
     'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (!options.openDraft) return; nav.replace({ kind: 'new-session', project }); }} />,
-    'new-session': (route, ctx) => <NativeNewSessionPage project={route.project} directory={route.directory} deviceChatPreferences={deviceChatPreferences} active={ctx.active} onSelection={(directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenChat={(target, handoff, firstSend) => nav.replace({ kind: 'chat', target, handoff, firstSend })} />,
+    'new-session': (route, ctx) => <NativeNewSessionPage project={route.project} directory={route.directory} deviceChatPreferences={deviceChatPreferences} active={ctx.active} onSelection={(directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenChat={(target, handoff, firstSend) => showChat({ kind: 'chat', target, handoff, firstSend })} />,
     'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={hasUIKitNavigation()} headerBackTitle="" headerTransparent headerClass="tint-foreground" class="flex-1 bg-background"><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} nativeBack={hasUIKitNavigation()} onClose={() => nav.pop()} /></NavPage>,
-    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands(route.directory)} projects={app.projects()} focusDirectory={route.directory} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={(target, options) => { nav.pop(); openChat(target, options); }} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
+    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands(route.directory)} projects={app.projects()} focusDirectory={route.directory} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
     'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()}
       onOpenChat={openChat}
       onNewSession={(project, directory) => nav.push({ kind: 'new-session', project, directory })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} />,
+    btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,
     'context-usage': (route, ctx) => <ContextUsageRoute chat={route.chat} target={route.source.target} scope={route.chat.messageScope} current={route.current} active={ctx.active} appearance={nativeAppearance.current()} />,
     task: (route, ctx) => <ScheduledTaskDetail item={route.item} active={ctx.active} onDeleted={() => nav.pop()} onEdit={item => nav.push({ kind: 'task-editor', item })} onOpenSession={openChat} />,
     settings: (route, ctx) => route.route.page === 'assistants'
       ? <AssistantSettings active={ctx.active} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} />
       : <SettingsOperationPage route={route} />,
-    'settings-home': (_route, ctx) => <NavPage title={t('settings.view.home.title')} headerBackTitle="" class="flex-1 bg-background"><SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} /></NavPage>,
+    'settings-home': (_route, ctx) => <NavPage title={t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1 bg-background"><SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} /></NavPage>,
     'settings-quota': route => <SettingsQuotaOperationPage route={route} />,
     'setup-tour': route => <SetupTourRoutePage route={route} />,
     'setup-tour-detail': route => <SetupTourDetailRoutePage route={route} />,
@@ -3376,7 +3473,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
         nav.push({ kind: 'resource-preview', directory: route.directory, path: absolute, expectedHost: route.expectedHost, tourOwner: route.tourOwner });
       } else openResourceFile(path, route.directory);
     }); }} />,
-    preview: route => <NavPage title={route.title} class="flex-1 bg-background"><Scroll class="flex-1" contentClass="p-5"><TextView markdown={route.content} styles={nativeCodeTextViewStyles()} selectable class="text-foreground" /></Scroll></NavPage>,
+    preview: route => <NavPage title={route.title} overlayContent class="flex-1 bg-background"><Scroll class="flex-1" contentClass="p-5" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}><TextView markdown={route.content} styles={nativeCodeTextViewStyles()} selectable class="text-foreground" /></Scroll></NavPage>,
   };
   const renderRoute = createRouteRenderer(nav, routes);
   return (
