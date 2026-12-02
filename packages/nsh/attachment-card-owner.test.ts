@@ -30,7 +30,7 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>) {
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
   const modules: Record<string, unknown> = {
-    nsh: { View: 'View', Text: 'Text', Image: 'Image', computed: (fn: () => unknown) => fn, lifecycle: () => 'active', windowSize: () => ({ width: 390, height: 844 }),
+    nsh: { View: 'View', Text: 'Text', Image: 'Image', platform: { desktop: false }, computed: (fn: () => unknown) => fn, lifecycle: () => 'active', windowSize: () => ({ width: 390, height: 844 }),
       signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set(next: unknown) { value = next; } }); },
       effect: (fn: () => void) => effects.push(fn), cleanup: (fn: () => void) => cleanup.push(fn), untracked: (fn: () => unknown) => fn() },
     'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './file-type-icon': { NativeFileTypeIcon: 'FileTypeIcon' }, './attachment-presentation': presentation,

@@ -7,6 +7,7 @@ import { createActivityMaterializer } from './transcript-materialization';
 import { app } from './state';
 import { nativeMarkdownLink } from './attachment-presentation';
 import { SessionResourceSheet } from './resource-navigation';
+import { ResourcePreview } from './resources';
 
 const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAA3UlEQVR4nO3QMQ0CAQBFsfOCDWzghRkvOGDBBjYwgQeW9y9pUgU9Lo/X6Xzf19M58jXRu/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7zo+t9vpXJ/30xEtWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl8TfQu0aJF5/I10btEixady9dE7xItWnQuXxO9S7Ro0bl87Q8/tHfGiUSW6AgAAAAASUVORK5CYII=';
 const message = (slim: boolean) => messageFrom({ id: 'media-user', type: 'user', content: [
@@ -33,6 +34,30 @@ const linkRow = (id: string, markdown: string, assistantID?: string) => nativeBo
 ] })!], [], assistantID)[0]!;
 const fileLinkRow = linkRow('link-file', 'Plain reply\n\n[Open source](/work/project.ts:2)');
 const imageLinkRow = linkRow('link-image', '[Open photo](file:///work/my%20image.png)', linkBot.id);
+const mediaLinkRow = linkRow('link-media', '[Open MP4](./clip.mp4)\n\n[Open MP3](/work/song.mp3)');
+const toolImagePath = '/private/var/folders/fixture/screenshot.png';
+const toolImage = (mode: 'embedded' | 'slim' | 'path') => messageFrom({ id: 'tool-image-reply', type: 'assistant', finish: 'stop', content: [
+  { id: 'read-screenshot', type: 'tool', tool: 'read', ...(mode === 'slim' ? { slim: true } : {}), state: { status: 'completed', input: { filePath: toolImagePath }, ...(mode === 'embedded' ? { content: [
+    { type: 'text', text: 'Image read successfully' }, { type: 'file', uri: pixel, mime: 'image/png', name: toolImagePath },
+  ] } : {}) } },
+] })!;
+
+function ReadImageFixture(props: { remote: boolean; pathOnly: boolean }) {
+  const source = signal(toolImage(props.remote ? 'slim' : props.pathOnly ? 'path' : 'embedded'));
+  const fills = signal(0), revision = signal(0), opened = signal(''), preview = signal<string | null>(null);
+  const target = props.remote ? remoteTarget : linkSession;
+  const materializer = createActivityMaterializer({ current: () => true, message: source, changed: () => revision.set(revision() + 1),
+    read: async () => { fills.set(fills() + 1); return toolImage('embedded'); },
+    apply: (full, expected) => { if (source() !== expected) return false; source.set(full); return true; } });
+  const row = computed(() => nativeBodyRows([source()])[0]!);
+  return <>
+    <Text>{`fills:${fills()}`}</Text><Text>{`opened:${opened()}`}</Text>
+    <NativeTranscriptBody row={row()} target={target} current={() => true} activityChoice renderCard={() => null}
+      activityMaterialization={{ request: materializer.request, state: ids => { revision(); return materializer.state(ids); } }}
+      onOpenFile={path => opened.set(path)} onOpenReadImageFile={path => preview.set(path)} />
+    <If when={preview()}>{path => <SessionResourceSheet directory="/private/var/folders/fixture" path={path()} expectedHost={linkScope} onClose={() => preview.set(null)} />}</If>
+  </>;
+}
 
 function LinkFixture() {
   const preview = signal<{ path: string; line?: number } | null>(null);
@@ -43,6 +68,7 @@ function LinkFixture() {
   return <View testID="media-link-surface" class="gap-2" onPress={() => {}}>
     <NativeTranscriptBody row={fileLinkRow} target={linkSession} current={() => true} renderCard={() => null} onOpenLink={href => open(href, linkSession)} />
     <NativeTranscriptBody row={imageLinkRow} target={linkBot} current={() => true} renderCard={() => null} onOpenLink={href => open(href, linkBot)} />
+    <NativeTranscriptBody row={mediaLinkRow} target={linkSession} current={() => true} renderCard={() => null} onOpenLink={href => open(href, linkSession)} />
     <If when={preview()}>{file => <SessionResourceSheet directory="/work" path={file().path} targetLine={file().line} expectedHost={linkScope} onClose={() => preview.set(null)} />}</If>
   </View>;
 }
@@ -51,7 +77,10 @@ function LinkFixture() {
 function Fixture() {
   const source = signal(message(true)), active = signal(true), opened = signal(''), revision = signal(0), reads = signal(0);
   const contact = signal(false), remote = signal(false), tool = signal(false), remoteCalls = signal(0);
-  const links = signal(false);
+  const links = signal(false), markdownFile = signal(false), mediaPresented = signal('');
+  const readImage = signal<'embedded' | 'remote' | 'path' | null>(null), imageLeaseCount = signal('0/0');
+  const imageLeases = new Set<string>();
+  let issuedImageLeases = 0;
   const fileReads = signal(0);
   const originalCall = host.call, originalAvailable = host.available;
   host.available = () => true;
@@ -61,7 +90,20 @@ function Fixture() {
       throw new Error('Unexpected local bridge call from remote media');
     }
     if (name === 'resources.read') {
-      const request = data as { path?: string; expectedHost?: { lease: string } };
+      const request = data as { path?: string; source?: { url?: string }; expectedHost?: { lease: string } };
+      if (request.expectedHost?.lease === linkScope.lease) {
+        if (request.path === toolImagePath) {
+          const lease = `fixture-read-image:${++issuedImageLeases}`;
+          imageLeases.add(lease);
+          imageLeaseCount.set(`${imageLeases.size}/${issuedImageLeases}`);
+          return { kind: 'image', lease, thumbnail: pixel, width: 120, height: 80 } as T;
+        }
+        if (request.path === '/work/docs/readme.md') return { kind: 'text', lease: 'fixture-markdown', size: 100,
+          text: '[Relative MP4](./clip.mp4?version=1)\n\n[HTTPS MP3](https://media.example.invalid/song.mp3)' } as T;
+        if (request.path === '/work/clip.mp4' || request.path === '/work/docs/clip.mp4') return { kind: 'video', lease: `fixture:${request.path}`, preview: 'avkit', size: 256 } as T;
+        if (request.path === '/work/song.mp3') return { kind: 'audio', lease: 'fixture:/work/song.mp3', preview: 'avkit', size: 256 } as T;
+        if (request.source?.url === 'https://media.example.invalid/song.mp3') return { kind: 'audio', lease: 'fixture:https-mp3', preview: 'avkit', size: 256 } as T;
+      }
       if (links() && request.path === '/work/project.ts' && request.expectedHost?.lease === linkScope.lease) {
         return { kind: 'text', lease: 'fixture-source', text: 'First line\nFocused source line', size: 30 } as T;
       }
@@ -69,6 +111,13 @@ function Fixture() {
       fileReads.set(fileReads() + 1);
       return { kind: 'image', lease: 'fixture-image', thumbnail: pixel, width: 120, height: 80 } as T;
     }
+    if (name === 'resources.present') {
+      const request = data as { lease: string; action: string };
+      if (request.action !== 'preview' || options?.timeout !== 0) throw new Error('Unexpected media presentation');
+      mediaPresented.set(request.lease);
+      return { completed: false } as T;
+    }
+    if (name === 'resources.release' && imageLeases.delete((data as { lease: string }).lease)) imageLeaseCount.set(`${imageLeases.size}/${issuedImageLeases}`);
     if (name === 'resources.cancel' || name === 'resources.release' || name === 'resources.close') return undefined as T;
     return originalCall<T>(name, data, options);
   };
@@ -93,6 +142,14 @@ function Fixture() {
     <Button testID="media-contact" onPress={() => { setColorScheme('dark'); contact.set(true); }}><Text class="text-foreground">Contact</Text></Button>
     <Button testID="media-remote" onPress={() => { app.runtimeScope.set({ hostID: 'synthetic-media', lease: 'renewed-authority' }); remote.set(true); }}><Text>Remote</Text></Button>
     <Button testID="media-links" onPress={() => { app.runtimeScope.set(linkScope); links.set(true); }}><Text class="text-foreground">Links</Text></Button>
+    <Button testID="media-markdown-file" onPress={() => { app.runtimeScope.set(linkScope); markdownFile.set(true); }}><Text class="text-foreground">Markdown file</Text></Button>
+    <Text>{`presented:${mediaPresented()}`}</Text>
+    <View class="flex-row gap-2">
+      <Button testID="media-read-image" onPress={() => { app.runtimeScope.set(linkScope); readImage.set('embedded'); }}><Text>Read image</Text></Button>
+      <Button testID="media-read-image-remote" onPress={() => { app.runtimeScope.set(linkScope); readImage.set('remote'); }}><Text>Remote Read</Text></Button>
+      <Button testID="media-read-image-path" onPress={() => { app.runtimeScope.set(linkScope); readImage.set('path'); }}><Text>Read path</Text></Button>
+    </View>
+    <If when={readImage()} else={<If when={markdownFile()} else={
     <If when={links()} else={
     <If when={remote()} else={<If when={contact()} else={<>
       <Each of={rows()}>{row => <NativeTranscriptBody row={row()} target={{ kind: 'session', id: 's', title: '', directory: '/work' }} current={active} renderCard={() => null}
@@ -114,6 +171,10 @@ function Fixture() {
         onOpenFile={() => opened.set('file')} childExecuting={() => { throw new Error('Unexpected local child lookup'); }} />
     </If>
     }><LinkFixture /></If>
+    }><View testID="media-markdown-surface" class="flex-1" onPress={() => {}}><ResourcePreview directory="/work" path="/work/docs/readme.md" /></View></If>}>
+      <Text>{`image-leases:${imageLeaseCount()}`}</Text>
+      <Each of={[readImage()]}>{mode => <ReadImageFixture remote={mode() === 'remote'} pathOnly={mode() === 'path'} />}</Each>
+    </If>
   </View>;
 }
 mount(Fixture);

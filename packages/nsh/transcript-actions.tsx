@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, lifecycle, signal, Storage, Text, token, View, type Signal } from 'nsh';
+import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, token, View, type Signal } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { record, type Attachment, type ChatTarget, type Message } from './model';
@@ -56,6 +56,7 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
   const canCopyReply = () => hasVisibleText(message().text);
   const pending = signal(false), error = signal(''), copied = signal(false);
   const footerColor = () => token('muted-foreground');
+  const iconSize = platform.os === 'android' ? 14 : 16;
   let alive = true;
   cleanup(() => { alive = false; });
   // Virtualization/revert may remove this row while the page-owned operation settles.
@@ -83,22 +84,22 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
            const reply = message().text;
            if (!hasVisibleText(reply)) return;
            void perform(async captured => { await Clipboard.writeText(reply); if (captured.scope.current()) copied.set(true); });
-         }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={footerColor()} /></Button>
+         }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
       </If>
       <If when={message().role !== 'user' && !!props.speech}><NativeSpeechAction speech={props.speech!} messageID={message().id} text={message().text} color={footerColor()} /></If>
       <If when={options().target.kind === 'session'}>
         <If when={message().role === 'user'}>
-          <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void confirmRevert(); }}><Icon name="arrow-go-back" size={16} color={footerColor()} /></Button>
+          <Button testID={`history-revert-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.revert')} disabled={disabled() || options().scope.busy()} onPress={() => { void confirmRevert(); }}><Icon name="arrow-go-back" size={iconSize} color={footerColor()} /></Button>
         </If>
         <If when={message().role === 'user' && !!options().onEditDraft}>
-          <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform(captured => captured.actions.edit()); }}><Icon name="edit" size={16} color={footerColor()} /></Button>
+          <Button testID={`history-edit-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.edit')} disabled={disabled() || options().scope.busy() || options().canEditDraft?.() === false} onPress={() => { void perform(captured => captured.actions.edit()); }}><Icon name="edit" size={iconSize} color={footerColor()} /></Button>
         </If>
         <If when={!!options().onOpenChat}>
-          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform(captured => captured.actions.fork()); }}><Icon name="git-branch" size={16} color={footerColor()} /></Button>
+          <Button testID={`history-fork-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={t('chat.messageBody.actions.fork')} disabled={disabled()} onPress={() => { void perform(captured => captured.actions.fork()); }}><Icon name="git-branch" size={iconSize} color={footerColor()} /></Button>
         </If>
       </If>
       <If when={message().role === 'user' && !!(message().text || message().error)}>
-        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={footerColor()} /></Button>
+        <Button testID={`history-copy-${message().id}`} class={iconAction} hitSlop={10} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} disabled={disabled()} onPress={() => { void perform(async captured => { await Clipboard.writeText(message().text || message().error); if (captured.scope.current()) copied.set(true); }); }}><Icon name={copied() ? 'check' : 'file-copy'} size={iconSize} color={footerColor()} /></Button>
       </If>
       <If when={message().role !== 'user'}><NativeTurnMetrics tps={nativeAssistantTps(props.tps, nativeAppearance.current()?.showAssistantTps)} duration={props.duration} /></If>
     </View>

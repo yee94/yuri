@@ -1,7 +1,7 @@
 import { cleanup, Clipboard, computed, effect, keyboardFrame, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type ScrollRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { NativeSheet } from './native-sheet';
-import { nativeChatTextStyle, nativeDensity, nativeToolPaletteTokens } from './appearance';
+import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
 import { bindRequest } from './runtime';
 import { createBtwGenerate, createBtwOwner, nativeBtwQuestion, type BtwScope, type BtwOwner, type BtwTurn } from './chat-btw-model';
@@ -135,7 +135,7 @@ function NativeBtwTurn(props: Omit<BtwContext, 'model'> & { turn: BtwTurn; id: s
     <If when={turn().status === 'failed'}><Text role="alert" class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.failed')}</Text></If>
     <If when={turn().status === 'cancelled'}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.btw.cancelled')}</Text></If>
     <If when={!!turn().answer}><NativeMessageText markdown={turn().answer} selectable current={current} renderImage={props.target ? image => renderImage(image, answerImages) : undefined} links={props.onOpenLink ? 'report' : 'open'} onLinkPress={event => props.onOpenLink?.(event.url)}
-      speech={props.speech} speechMessageID={props.id} class="text-foreground/90" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, nativeToolPaletteTokens()?.assistantText)} codeBlockActions={[{ id: 'copy' }]} /></If>
+      speech={props.speech} speechMessageID={props.id} class="text-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} /></If>
     <If when={turn().status !== 'pending' && (!!turn().answer || !!props.retry)}><View class="flex-row items-center gap-2">
       <If when={!!turn().answer}><Button class={iconAction} hitSlop={10} disabled={!props.active} accessibilityLabel={copied() ? t('chat.messageBody.shellCommand.copied') : t('chat.messageBody.actions.copyMessage')} onPress={() => { void copy(); }}><Icon name={copied() ? 'check' : 'file-copy'} size={16} color={color()} /></Button>
         <If when={!!props.speech}><NativeSpeechAction speech={props.speech!} messageID={props.id} text={turn().answer} color={color()} current={current} /></If>

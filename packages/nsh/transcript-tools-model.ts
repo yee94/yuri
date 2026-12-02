@@ -1,4 +1,6 @@
-import { list, record, text, type Row } from './model';
+import { list, record, text, type ChatTarget, type Row } from './model';
+import { nativeAttachmentSource } from './attachment-presentation';
+import { resourceKind, resourcePath } from './resources-model';
 import { projectionToolOutput, projectionToolTime } from '../ui/src/sync/session-tool-content';
 import { parseQuestionOutput } from '../ui/src/sync/recover-pending-questions';
 import { isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
@@ -35,6 +37,28 @@ function patchText(value: unknown) { return text(value) || text(record(value).pa
 function fileStatus(value: unknown): NativeToolFile['status'] {
   return value === 'added' || value === 'deleted' || value === 'modified' || value === 'renamed' ? value : undefined;
 }
+
+export function nativeReadImagePath(path: string, directory: string): string | undefined {
+  if (!path || /[\\/]$|^[a-z][a-z\d+.-]*:|^[\\/]{2}|[\u0000-\u001f\u007f]/i.test(path)) return;
+  const kind = resourceKind(path.replace(/\\/g, '/'));
+  if (kind !== 'image' && kind !== 'svg') return;
+  if (!path.startsWith('/') && !directory.startsWith('/')) return;
+  return resourcePath(path.startsWith('/') ? path : `${directory}/${path}`);
+}
+
+export function nativeReadImageResult(tool: Row, target: ChatTarget): string | undefined {
+  const state = record(tool.state);
+  for (const item of [...list(state.content), ...list(state.attachments)]) {
+    if (item.type !== 'file' && item.type !== 'image') continue;
+    const uri = text(item.uri) || text(item.url);
+    if (uri && !/^data:image\//i.test(uri)) continue;
+    const mime = text(item.mime) || text(item.mimeType);
+    if (!uri && !/^image\//i.test(mime)) continue;
+    const source = nativeAttachmentSource({ uri, mime, data: item.data }, target, '');
+    if (source.kind === 'direct' && source.src.startsWith('data:image/')) return source.src;
+  }
+}
+
 export function nativeToolDetails(tool: Row) {
   const state = record(tool.state), metadata = record(state.metadata ?? tool.metadata);
   const normalized = normalizeTaskToolName(tool.name || tool.tool);

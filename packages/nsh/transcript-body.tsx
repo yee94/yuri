@@ -43,7 +43,7 @@ export function createNativeCompactionDisclosure() {
   };
 }
 
-type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff'> & {
+type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage'> & {
   speech?: import('./speech').NativeSpeech;
   speechFollow?: ReturnType<typeof import('./speech').createNativeSpeechFollow>;
   onOpenDiff?: (path: string | undefined, target: ChatTarget, messageID: string, files: NativeToolFile[]) => void;
@@ -134,8 +134,15 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   </View>;
 }
 function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
+  async function materializeReadImage() {
+    const messageID = props.part.messageID, partID = props.part.source.id;
+    if (typeof partID !== 'string' || !partID) return;
+    await props.body.activityMaterialization?.request([messageID]);
+    return props.body.row.messages.find(message => message.id === messageID)?.content?.find(part => part.id === partID && part.slim !== true);
+  }
   return <NativeToolRow tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
+    onOpenReadImageFile={props.body.onOpenReadImageFile} materializeReadImage={props.body.activityMaterialization ? materializeReadImage : undefined}
     onOpenLink={props.body.onOpenLink}
     onOpenDiff={(path, target, files) => props.body.onOpenDiff?.(path, target, props.part.messageID, files)} />;
 }
@@ -303,8 +310,8 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
           style={role() === 'user' ? { ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 24) * .85, opacity: flightHidden() ? 0 : undefined } : undefined}>
           <If when={role() === 'user'} else={<NativeMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)} renderImage={renderImage} current={props.body.current}
             speech={props.body.target.remote ? undefined : props.body.speech} speechMessageID={props.part.messageID} speechFollow={props.body.target.remote ? undefined : props.body.speechFollow}
-            class="text-foreground/90"
-            style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, nativeToolPaletteTokens()?.assistantText)} codeBlockActions={[{ id: 'copy' }]} />}>
+            class="text-foreground"
+            style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />}>
             <UserText part={props.part} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp} />
           </If>
         </View>

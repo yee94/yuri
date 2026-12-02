@@ -3,9 +3,40 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
+it.each([
+  { mode: 'media-read-image', name: 'embedded', fills: 0 },
+  { mode: 'media-read-image-remote', name: 'remote slim history', fills: 1 },
+  { mode: 'media-read-image-path', name: 'path-only', fills: 0 },
+])('opens images from Read rows outside the session directory ($name)', ({ mode, fills }) => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const target = process.env.NSH_READ_IMAGE_TARGET;
+  const device = target ? process.env.NSH_READ_IMAGE_DEVICE : undefined;
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', ...(target ? ['--target', target] : []), ...(device ? ['--device', device] : [])], {
+    cwd: directory, encoding: 'utf8', timeout: 60_000,
+    input: [
+      `await app.press(${JSON.stringify(`id:${mode}`)});`,
+      'await app.press("id:body-process:tool-image-reply:read-screenshot");',
+      'await app.press("id:tool-expand-read-screenshot");',
+      ...(mode === 'media-read-image-path' ? ['await app.waitFor("id:resource-raster-thumbnail");', 'await app.press("id:resource-raster-thumbnail");'] : []),
+      'await app.waitFor("id:image-preview-image");',
+      'await app.press("id:image-preview-close");',
+      'await app.waitFor("id:image-preview-close", { state: "gone" });',
+      ...(mode === 'media-read-image-path' ? [
+        'await app.press("id:session-resource-close");',
+        'await app.waitFor("id:session-resource-close", { state: "gone" });',
+        'await app.waitUntil(() => app.texts().some(text => /^image-leases:0\\/[1-9]\\d*$/.test(text)));',
+      ] : ['expect(app.texts()).toContain("image-leases:0/0");']),
+      `expect(app.texts()).toContain("fills:${fills}");`,
+      'expect(app.texts()).toContain("opened:");',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 70_000);
+
 it('renders slim attachments and Bot Markdown media through the production message and preview components', () => {
   const target = process.env.NSH_MESSAGE_MEDIA_TARGET;
-  const device = process.env.NSH_MESSAGE_MEDIA_DEVICE;
+  const device = target ? process.env.NSH_MESSAGE_MEDIA_DEVICE : undefined;
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const screenshot = (name: string) => target ? ['await app.wait(500);', `await app.screenshot(${JSON.stringify(path.join(directory, '.nsh', `message-media-${target}-${name}.png`))});`] : [];
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', ...(target ? ['--target', target] : []), ...(device ? ['--device', device] : [])], {
@@ -94,7 +125,7 @@ it('renders remote body and task media with a live synthetic Hub scope and zero 
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
-it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens a Markdown source link at its line and a Bot photo link in the native preview', () => {
+it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens source, media and photo previews from Markdown chat links', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', '--target', 'ios', '--device', process.env.NSH_MESSAGE_MEDIA_DEVICE!], {
     cwd: directory, encoding: 'utf8', timeout: 60_000,
@@ -111,11 +142,42 @@ it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens a Markdown source 
       'expect(app.texts()).toContain("Focused source line");',
       'await app.press("id:session-resource-close");',
       'await app.waitFor("id:session-resource-close", { state: "gone" });',
+      'await tapLink("Open MP4");',
+      'await app.waitFor("text:clip.mp4");',
+      'await app.waitFor("id:resource-media-preview");',
+      'await app.press("id:session-resource-close");',
+      'await app.waitFor("id:session-resource-close", { state: "gone" });',
+      'await tapLink("Open MP3");',
+      'await app.waitFor("text:song.mp3");',
+      'await app.waitFor("id:resource-media-preview");',
+      'await app.press("id:session-resource-close");',
+      'await app.waitFor("id:session-resource-close", { state: "gone" });',
       'await tapLink("Open photo");',
       'await app.waitFor("text:my image.png");',
       'await app.waitFor("id:resource-raster-thumbnail");',
       'await app.press("id:resource-raster-thumbnail");',
       'await app.waitFor("id:image-preview-close");',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 70_000);
+
+it.skipIf(!process.env.NSH_MESSAGE_MEDIA_DEVICE)('UIKit opens media links inside a Markdown file relative to the file or at their HTTPS URL', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-media-fixture.tsx', '--target', 'ios', '--device', process.env.NSH_MESSAGE_MEDIA_DEVICE!], {
+    cwd: directory, encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.press("id:media-markdown-file");',
+      'const tapLink = async text => {',
+      '  await app.waitFor("text:" + text);',
+      '  const surface = app.layout("id:media-markdown-surface"), link = app.layout("text:" + text + " >> nth=0");',
+      '  await app.press("id:media-markdown-surface", { position: { x: link.x - surface.x + 18, y: link.y - surface.y + link.height / 2 } });',
+      '};',
+      'await tapLink("Relative MP4");',
+      'await app.waitFor("text:presented:fixture:/work/docs/clip.mp4");',
+      'await tapLink("HTTPS MP3");',
+      'await app.waitFor("text:presented:fixture:https-mp3");',
     ].join('\n'),
   });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();

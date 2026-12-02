@@ -45,7 +45,7 @@ export function NativeComposerResizeHandle(props: {
     ], gesture.fullscreen, -top, velocity, travel);
     batch(() => { props.onSnap(fullscreen); cancel(); });
   }
-  return <View testID="composer-resize-handle" class="w-20 h-2.5 self-center items-center justify-center" hitSlop={{ top: 6 }}
+  return <View testID="composer-resize-handle" focusable={platform.desktop ? false : undefined} class="w-20 h-2.5 self-center items-center justify-center" hitSlop={{ top: 6 }}
     accessible role="adjustable" accessibilityLabel={t('textarea.resizeHandleAria')}
     accessibilityValue={{ min: 0, max: 1, now: props.fullscreen ? 1 : 0 }}
     accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
@@ -107,7 +107,7 @@ export function NativeComposerChrome(props: { state: ChatChromeState; bottom: nu
       {props.children}
     </View>
     <View testID="chat-composer-compact" accessibilityElementsHidden={props.covered || fullscreen() || props.state.swap.progress < 1}
-      class="flex-row items-center gap-1 px-2" style={{ ...material(), ...nativeDensity().chat.compact, position: 'absolute', left: '10%', width: '80%', height: 44, bottom: props.bottom, display: fullscreen() ? 'none' : 'flex', opacity: props.covered ? 0 : compact() * (props.voiceHeld ? .02 : 1), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: !props.covered && props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
+      class="flex-row items-center gap-1 px-2" style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), position: 'absolute', left: '10%', width: '80%', height: 44, bottom: props.bottom, display: fullscreen() ? 'none' : 'flex', opacity: props.covered ? 0 : compact() * (props.voiceHeld ? .02 : 1), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: !props.covered && props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
       {props.compact}
     </View>
   </View>;

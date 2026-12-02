@@ -4,8 +4,8 @@ import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { query } from './runtime';
-import { captureHostRequest } from './state';
-import { nativeMultiFileEntries, nativeQuestionBody, nativeToolDescription, nativeToolDetails, nativeToolDuration, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
+import { app, captureHostRequest } from './state';
+import { nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeToolDescription, nativeToolDetails, nativeToolDuration, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { getSkillNameFromToolPart } from '../ui/src/components/chat/message/parts/skillToolGrouping';
 import { formatToolInput, resolveToolDisplayName } from '../ui/src/lib/toolHelpers';
@@ -17,7 +17,9 @@ import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
 import { nativeRemoteTranscriptMarkdownOptions, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { NativeAttachmentCard } from './attachment-card';
+import { NativeImagePreview } from './native-image-preview';
 import { NativeSheet } from './native-sheet';
+import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 
 export type NativeToolRowProps = {
   childExecuting?: (id: string) => boolean;
@@ -27,6 +29,8 @@ export type NativeToolRowProps = {
   current: () => boolean;
   onOpenChat?: (target: ChatTarget) => void;
   onOpenFile?: (path: string, target: ChatTarget, line?: number) => void;
+  onOpenReadImageFile?: (path: string, directory: string) => void;
+  materializeReadImage?: () => Promise<Row | undefined>;
   onOpenLink?: (href: string) => void;
   /** Patch is historical tool data, never substituted with the current working-tree diff. */
   onOpenDiff?: (path: string | undefined, target: ChatTarget, files: NativeToolFile[]) => void;
@@ -67,6 +71,8 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const request = props.target.remote ? undefined : captureHostRequest();
   const expanded = signal(false), failure = signal(''), pendingOpen = signal(false);
   const skillPreview = signal<{ title: string; markdown: string } | null>(null), skillOpen = signal(false);
+  const readPreview = signal<{ src: string; path: string; scope: RuntimeScope; toolID: Row['id'] } | null>(null);
+  let openingReadImage = false;
   let alive = true;
   cleanup(() => { alive = false; });
   const current = () => alive && props.current();
@@ -103,7 +109,10 @@ export function NativeToolRow(props: NativeToolRowProps) {
     if (!path || path === '<built-in>') return undefined;
     return /\/skill\.md$/i.test(path) ? path : `${path.replace(/\/+$/, '')}/SKILL.md`;
   };
-  const navigation = () => hasSkillOutput() || !props.target.remote && ((details().task && !!props.onOpenChat) || !!directFile() || !!(details().files[0] && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(details().name)));
+  const readImagePath = computed(() => details().name === 'read' && details().status === 'completed'
+    ? nativeReadImagePath(details().path, props.target.directory) : undefined);
+  const navigation = () => hasSkillOutput() || !!readImagePath() && !expanded() && !!app.runtimeScope()
+    || !props.target.remote && ((details().task && !!props.onOpenChat) || !!directFile() || !!(details().files[0] && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(details().name)));
   effect(() => { if (!current()) skillOpen.set(false); });
   effect(() => {
     if (!current() || !shell() || !active() || lifecycle() !== 'active' || details().start === undefined || details().end !== undefined) return;
@@ -132,6 +141,25 @@ export function NativeToolRow(props: NativeToolRowProps) {
     if (!pendingOpen() || !details().sessionID || !current()) return;
     pendingOpen.set(false); void openChild();
   });
+  const readCurrent = (scope: RuntimeScope, toolID: Row['id'], path: string) => current() && lifecycle() === 'active'
+    && props.tool.id === toolID && readImagePath() === path && sameRuntimeScope(scope, app.runtimeScope());
+  async function openReadImage(path: string) {
+    const scope = app.runtimeScope(), tool = props.tool;
+    if (!scope || !readCurrent(scope, tool.id, path) || openingReadImage || readPreview()) return;
+    openingReadImage = true;
+    try {
+      const full = tool.slim === true ? await props.materializeReadImage?.() : tool;
+      if (!readCurrent(scope, tool.id, path)) return;
+      const src = full && nativeReadImageResult(full, props.target);
+      if (src) { readPreview.set({ src, path, scope, toolID: tool.id }); return; }
+      if (!props.target.remote && props.onOpenReadImageFile) {
+        navigate(() => props.onOpenReadImageFile?.(path, props.target.directory));
+        return;
+      }
+      if (directFile()) navigate(() => props.onOpenFile?.(path, props.target));
+      else expanded.set(!expanded());
+    } finally { openingReadImage = false; }
+  }
   function mainPress() {
     if (!current()) return;
     chatPressFeedback();
@@ -145,6 +173,8 @@ export function NativeToolRow(props: NativeToolRowProps) {
       return;
     }
     if (!props.target.remote && d.task && props.onOpenChat) { if (d.sessionID) void openChild(); else pendingOpen.set(true); return; }
+    const imagePath = readImagePath();
+    if (imagePath && app.runtimeScope()) { void openReadImage(imagePath); return; }
     const path = directFile();
     if (path) { navigate(() => props.onOpenFile?.(path, props.target)); return; }
     if (!props.target.remote && first && ['edit', 'multiedit', 'apply_patch', 'write', 'create', 'file_write', 'lsp'].includes(d.name)) {
@@ -224,6 +254,12 @@ export function NativeToolRow(props: NativeToolRowProps) {
     </If>
     <If when={navigation() && !details().task && !!details().error}><View selectable class="ml-2 pl-3 border-l py-1" style={nativeToolRailStyle()}><Text class="text-destructive" style={rowStyle()}>{details().error}</Text></View></If>
     <If when={!!failure()}><Text class="text-sm text-destructive">{failure()}</Text></If>
+    <If when={readPreview()}>{preview => {
+      const value = preview();
+      const active = () => readCurrent(value.scope, value.toolID, value.path);
+      return <NativeImagePreview open items={[{ src: value.src, label: value.path.split('/').at(-1) }]} active={active()} current={active}
+        onOpenChange={() => {}} onClosed={() => readPreview.set(null)} />;
+    }}</If>
     <If when={!!skillPreview()}><NativeSheet testID="tool-skill-sheet" open={skillOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents
       popupClass="bg-background rounded-t-3xl" popupStyle={{ height: windowSize().height * .98 }} onOpenChange={event => skillOpen.set(event.open)} onClose={() => skillPreview.set(null)}>
       <View class="flex-row items-center gap-2 px-4">

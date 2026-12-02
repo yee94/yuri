@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Image, lifecycle, signal, Text, View, untracked, windowSize } from 'nsh';
+import { cleanup, computed, effect, Image, lifecycle, platform, signal, Text, View, untracked, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
@@ -114,7 +114,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
       : fullscreen ? <ResourceRasterPresentation thumbnail={value.thumbnail} config={{ lease: value.lease, expectedHost: scope, active: valid() }} />
       : <Image src={value.thumbnail ?? ''} fadeDuration={0} class="w-full h-full" style={{ objectFit: cropped() ? 'cover' : 'contain', objectPosition: cropped() ? 'center' : 'left center' }} />;
   });
-  return <View testID="native-attachment" class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
+  return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
     <If when={image() && !(props.target.remote && source().kind === 'unavailable')} else={<Button testID="attachment-file-open" class={props.messageThumbnail ? 'min-h-0 flex-row items-center gap-1 px-2 py-0.5 rounded-lg border border-border/30 bg-muted/30' : 'flex-row items-center gap-2 px-3 py-2 rounded-xl bg-secondary'} style={contact() ? { borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, gap: 10 } : undefined} disabled={!canOpen()} onPress={() => { if (canOpen()) props.onOpen?.(); }}>
       <NativeFileTypeIcon path={name()} isDirectory={props.file.mime === 'application/x-directory'} size={props.messageThumbnail ? 14 : 16} /><Text class="text-sm text-foreground" style={{ ...(props.messageThumbnail ? { maxWidth: 140 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
     </Button>}>

@@ -22,8 +22,8 @@ function artworkSource() {
   );
 }
 
-export function NativeFilePreviewUnavailable(props: { message: string; testID: string; retry?: () => void; retryTestID?: string; retryLabel?: string; error?: boolean }) {
-  return <Scroll class="flex-1" contentClass="grow items-center justify-center px-6 py-4" style={{ minHeight: 160 }}>
+export function NativeFilePreviewUnavailable(props: { message: string; testID: string; retry?: () => void; retryTestID?: string; retryLabel?: string; error?: boolean; alignTop?: boolean }) {
+  return <Scroll class="flex-1" contentClass={props.alignTop ? 'items-center px-6 py-4' : 'grow items-center justify-center px-6 py-4'} style={{ minHeight: 160 }}>
     <View class="w-full max-w-sm items-center">
       <Image testID="file-preview-unavailable-artwork" accessible={false} src={artworkSource()} style={{ width: 120, height: 80 }} />
       <Text role={props.error ? 'alert' : undefined} class="mt-5 text-center text-foreground" style={nativeChatTextStyle('uiLabel')}>
