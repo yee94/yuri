@@ -100,6 +100,7 @@ public final class MainActivity extends Activity {
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (nsh != null) applyTextDensity(configuration);
+        if (handlers != null) handlers.onConfigurationChanged();
     }
 
     private void applyTextDensity(Configuration configuration) {

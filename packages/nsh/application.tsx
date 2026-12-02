@@ -157,7 +157,7 @@ import { createNativeReplyStatusPresentation, createNativeTurnModelNames, Native
 import { ProjectsHome, ProjectDetail, type ProjectsNavigation } from './projects';
 import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-sheet';
 import { createGuiAppsController, type GuiAppsController, type GuiAppsSource } from './gui-apps';
-import { GuiAppsButton, GuiAppsSheet } from './gui-apps-sheet';
+import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-sheet';
 import { createNativeGuiAppsSource } from './gui-apps-native';
 import { ProjectDirectoryPage } from './projects-directory';
 import { ProjectsSearchPage, type ProjectSearchCommand } from './projects-search';
@@ -184,7 +184,7 @@ import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
 import { deviceChatPreferences } from './settings-preferences-device';
 import { createAttachmentPick } from './attachment-pick';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
-import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechFollowButton } from './speech';
+import { createNativeSpeech, createNativeSpeechFollow, invalidateNativeSpeechSettings, NativeSpeechFollowButton } from './speech';
 import { retrySpeechSettingsRead } from './speech-core';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { createNativeAutoRead } from './native-auto-read';
@@ -1555,11 +1555,14 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   let editor: InputRef | undefined;
   let compactEditor: ViewRef | null = null;
   let restoreFirstFocus = props.route.firstSend?.focus === true;
-  const firstAttachmentOnIOS = restoreFirstFocus && platform.os === 'ios' && !!props.handoff?.owner.durable.pendingSend()?.files.length;
+  const firstKeyboardHandoff = props.route.firstSend?.keyboardHandoff;
+  const firstAttachmentOnIOS = restoreFirstFocus && firstKeyboardHandoff == null && platform.os === 'ios' && !!props.handoff?.owner.durable.pendingSend()?.files.length;
   let firstFocusFrame: number | undefined;
+  const canRestoreFirstFocus = () => current() && (firstKeyboardHandoff == null
+    ? chat.canSend() : chat.active() && lifecycle() === 'active' && !readOnlyPrompt());
   function restoreFirstEditorFocus() {
-    if (!restoreFirstFocus || !current() || !chat.canSend() || !editor || firstFocusFrame !== undefined) return;
-    // The first attachment changes the target composer while its handoff and snapshot settle.
+    if (!restoreFirstFocus || !canRestoreFirstFocus() || !editor || firstFocusFrame !== undefined) return;
+    // On older iOS shells, reopening the keyboard would change the attachment's landing geometry.
     if (firstAttachmentOnIOS) {
       const phase = admissionState();
       if (sendFlight.pending() || !sendDispatch() && (phase === 'idle' || phase === 'sending')) return;
@@ -1567,12 +1570,13 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     firstFocusFrame = requestAnimationFrame(() => {
       firstFocusFrame = undefined;
       restoreFirstFocus = false;
-      if (current() && chat.canSend() && !editorFocused()) editor?.focus();
+      if (canRestoreFirstFocus() && !editorFocused()) editor?.focus();
     });
   }
   function bindSessionEditor(node: InputRef) { editor = node; restoreFirstEditorFocus(); }
   effect(() => { if (restoreFirstFocus) restoreFirstEditorFocus(); });
   const cancelFirstFocus = () => {
+    if (firstKeyboardHandoff != null) void native('navigation.keyboard-handoff', { cancel: firstKeyboardHandoff }).catch(() => {});
     restoreFirstFocus = false;
     if (firstFocusFrame !== undefined) cancelAnimationFrame(firstFocusFrame);
     firstFocusFrame = undefined;
@@ -1683,9 +1687,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     try { await actions.revert(true); }
     catch (failure) { options.onError(failure); }
   }
-  const sessionResource = signal<({ directory: string; expectedHost: RuntimeScope } & (
+  type ChatResource = { directory: string } & (
     { path?: string; targetLine?: number; media?: undefined } | { media: NativeMediaSource }
-  )) | null>(null);
+  );
+  const sessionResource = signal<(ChatResource & { expectedHost: RuntimeScope }) | null>(null);
   const linkedImage = signal<{ src: string; current: () => boolean } | null>(null);
   const mcpPanel = signal(false);
   effect(() => { if (!chat.active() || lifecycle() !== 'active') mcpPanel.set(false); });
@@ -1918,7 +1923,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const voiceTouchVisible = () => holdToTalk.held() || (!recording() && voiceCanStart(true));
   const composerText = () => tapRecording() ? draftWithTranscript(displayedDraft(), holdToTalk.caption().trim()) : displayedDraft();
   const voiceReadonly = () => tapRecording() || (recording() && holdToTalk.phase() !== 'processing');
-  const composerPlaceholder = () => t('chat.chatInput.placeholder.chatCompact');
+  const composerPlaceholder = () => t('chat.dictation.inputPlaceholder');
   const sessionComposerPlaceholder = () => inputMode() === 'shell' ? t('chat.chatInput.placeholder.shell') : composerPlaceholder();
   function pressDictation() { holdToTalk.toggle(); }
   effect(() => {
@@ -1995,10 +2000,19 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     else if (source.kind === 'inlineMedia' || source.kind === 'publicMedia' || source.kind === 'remoteMedia') openChatMedia(source);
     else if (source.kind === 'direct' && /^https?:/.test(source.src)) void run(async () => { if (!(await openUrl(source.src)).opened) throw new Error(t('mobile.files.error.readUnavailable')); });
   }
-  function openChatMedia(media: NativeMediaSource) {
+  function openChatResource(resource: ChatResource) {
     const lane = operations.operation();
     if (!lane?.current() || !lane.scope || !chat.active() || nav.routes().at(-1) !== props.route || sessionResource()) return;
-    sessionResource.set({ directory: props.target.directory, media, expectedHost: lane.scope });
+    sessionResource.set({ ...resource, expectedHost: lane.scope });
+  }
+  function openChatMedia(media: NativeMediaSource) {
+    openChatResource({ directory: props.target.directory, media });
+  }
+  function openChatLinkedFile(path: string, directory: string, targetLine?: number) {
+    if (remote) return;
+    const project = directory.startsWith('/') ? resourcePath(directory) : undefined;
+    const root = project && resourceWithin(path, project) ? project : resourceParent(path, '/') ?? '/';
+    openChatResource({ directory: root, path, targetLine });
   }
   function openChatFile(path: string | undefined, directory: string, targetLine?: number) {
     if (remote) return;
@@ -2007,18 +2021,16 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       else openResourceFile(path, directory, targetLine);
       return;
     }
-    const lane = operations.operation();
-    if (!lane?.current() || !lane.scope || !chat.active() || nav.routes().at(-1) !== props.route || sessionResource()) return;
     const root = resourcePath(directory), absolute = path === undefined ? undefined : resourcePath(path.startsWith('/') ? path : root + '/' + path);
     if (absolute !== undefined && !resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
-    sessionResource.set({ directory: root, path: absolute, targetLine, expectedHost: lane.scope });
+    openChatResource({ directory: root, path: absolute, targetLine });
   }
   function openChatMarkdownLink(href: string) {
     const lane = operations.operation();
     const linkCurrent = () => lane === operations.operation() && !!lane?.current() && statusCurrent() && nav.routes().at(-1) === props.route;
     if (!lane?.scope || !linkCurrent()) return;
     const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
-    if (link?.kind === 'file') void run(async () => openChatFile(link.path, props.target.directory, link.line), { current: linkCurrent });
+    if (link?.kind === 'file') void run(async () => openChatLinkedFile(link.path, props.target.directory, link.line), { current: linkCurrent });
     else if (link?.kind === 'inlineMedia' || link?.kind === 'publicMedia' || link?.kind === 'remoteMedia') openChatMedia(link);
     else if (link?.kind === 'image') {
       if (!linkedImage()) linkedImage.set({ src: link.src, current: linkCurrent });
@@ -2284,9 +2296,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
               childExecuting={remote ? undefined : id => sessionWork().executing.has(id)} onOpenChat={remote ? undefined : target => openChat(target)}
               onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatFile(path, target.directory, line); }); }}
               onOpenReadImageFile={(path, directory) => { void run(async () => {
-                if (!statusCurrent()) return;
-                const root = directory.startsWith('/') && resourceWithin(path, resourcePath(directory)) ? directory : resourceParent(path, '/') ?? '/';
-                openChatFile(path, root);
+                if (statusCurrent()) openChatLinkedFile(path, directory);
               }); }}
               onOpenLink={openChatMarkdownLink}
               onOpenDiff={(path, target, messageID, files) => {
@@ -2420,7 +2430,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           surfaceRef={view => composerAnchor.set(view)} actionsRef={view => composerActionsAnchor.set(view)} editorRef={bindSessionEditor}
           keyboard={referenceKeyboard} active={chat.active() && lifecycle() === 'active'} decorate={!displayingSubmittedDraft() && chat.active() && lifecycle() === 'active'}
           value={composerText()} decorationText={displayedDraft()} references={chat.references()} attachments={inputMode() === 'normal' ? displayedAttachments() : undefined}
-          label={sessionComposerPlaceholder()}
+          label={t(inputMode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')}
           placeholder={sessionComposerPlaceholder()} readonly={selectionBar() || voiceReadonly() || !canEditDraft()}
           onFocus={() => { editorFocused.set(true); chrome.pin(true); }} onBlur={() => editorFocused.set(false)}
           onChange={e => {
@@ -2489,9 +2499,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       <If when={!!changesSource()}><NativeChangesSheet source={changesSource()!} open active={chat.active()} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => changesSource.set(null)} onOpenPreview={(path, line, directory) => { void run(async () => { changesSource.set(null); openChatFile(path, directory ?? props.target.directory, line); }); }} /></If>
       <Each of={sessionResource() ? [sessionResource()!] : []} key={preview => preview}>{preview => {
         const file = preview();
-        return <SessionResourceSheet {...file} sessionId={props.target.id} speech={messageSpeech} active={chat.active()}
+        return <SessionResourceSheet {...file} sessionId={props.target.kind === 'session' ? props.target.id : undefined} speech={messageSpeech} active={chat.active()}
           connectionExit={owner => resourceConnectionClear.register(props.route, owner)} onClose={() => { if (sessionResource() === file) sessionResource.set(null); }}
-          onOpen={path => { void run(async () => openChatFile(path, file.directory)); }} />;
+          onOpen={path => {
+            if (sameRuntimeScope(file.expectedHost, app.runtimeScope()) && resourceWithin(path, file.directory)) openChatResource({ directory: file.directory, path });
+          }} />;
       }}</Each>
       <If when={linkedImage()}>{image => <NativeImagePreview open items={[{ src: image().src }]} active={image().current()} current={image().current}
         onOpenChange={() => {}} onClosed={() => linkedImage.set(null)} />}</If>
@@ -3224,6 +3236,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   }, (event, scope) => {
     if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') {
       voiceSettingsRead.invalidate();
+      invalidateNativeSpeechSettings();
       voiceSettingsRevision.set(voiceSettingsRevision() + 1);
     }
     notifications.onEvent(event, scope);
@@ -3337,6 +3350,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       <NativeAppearanceSync />
       <NativeDeviceChatPreferences />
       <If when={!!guiApps}><GuiAppsSheet apps={guiApps!} /></If>
+      <If when={platform.os === 'android'}><AndroidGuiPreviewSheet /></If>
       <NavStack state={nav} class="flex-1">
         {renderRoute}
       </NavStack>

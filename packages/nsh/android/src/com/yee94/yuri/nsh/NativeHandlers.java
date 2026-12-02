@@ -53,6 +53,7 @@ public final class NativeHandlers {
     private final List<Bridge> bridges = new ArrayList<>();
     private final List<ActivityResultSink> sinks = new ArrayList<>();
     private Object runtime;
+    private AppearanceBridge appearance;
     private NotificationBridge notifications;
     private SpeechPlaybackBridge speech;
     private VoiceRecognitionBridge voice;
@@ -86,7 +87,8 @@ public final class NativeHandlers {
         } else {
             Log.w(TAG, "runtime bridge unavailable: host calls will report runtime_unavailable");
         }
-        add(new AppearanceBridge(activity, leases, view));
+        appearance = new AppearanceBridge(activity, leases, view);
+        add(appearance);
         add(new DiagnosticsBridge(activity, leases, view));
         add(new ScheduleDateBridge(activity, leases, view));
         add(new NavigationBridge(activity, leases, view));
@@ -248,6 +250,10 @@ public final class NativeHandlers {
                 Log.w(TAG, "bridge invalidation failed", error);
             }
         }
+    }
+
+    void onConfigurationChanged() {
+        if (appearance != null) appearance.updateStatusBar();
     }
 
     public void setForeground(boolean value) {

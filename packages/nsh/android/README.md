@@ -51,10 +51,11 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 | 调用 | 说明 |
 | --- | --- |
-| `appearance.reset` / `appearance.apply` / `appearance.fonts.retry` | 语义色板整包校验、`cssVars` + 字体 token 覆盖、字体投影重试；返回 `{...fontState, fontRevision, systemColorScheme}` |
+| `appearance.reset` / `appearance.apply` / `appearance.fonts.retry` | 语义色板整包校验、`cssVars` + 字体 token 覆盖、状态栏图标配色、字体投影重试；返回 `{...fontState, fontRevision, systemColorScheme}` |
 | `native.clientMetadata` | 版本/构建 + 固定 updates 阻塞项，内容无关 |
 | `native.diagnostics.status` / `setEnabled` / `append` / `export` | 有界内存 ring、内容无关事件投影、`ACTION_CREATE_DOCUMENT` 导出（有真实完成回调） |
 | `navigation.anchor` | 唯一 surface 坐标；Android 无 AX identifier 时返回 `null` |
+| `navigation.keyboard-handoff` | 窗口临时接管已可见的输入法，首条消息换页后由会话编辑器接管焦点 |
 | `feedback.layout` | 只读顶部 inset/平台 Toolbar 几何 |
 | `schedule.dateContext` | IANA 时区偏移与 DST transition，`java.time` |
 | `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS |
@@ -72,6 +73,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `yuri.composer.spellcheck` | 移植 lease/coordinator 生命周期；Android 无 per-editor spellcheck → `unsupported`，绝不写 |
 | `yuri.chat.headerCollapse` | Android 无平台导航栏可变换 → `unsupported` |
 | `yuri.sheet.presentation` | Android 使用 NSH 自带 Sheet fallback；组件仅校验 props |
+| `yuri.gui.previewContent` | 将已挂载的 GUI WebView 放入标准 `NativeSheet`，只消费当前原生呈现票据 |
 
 `MainActivity` 装配全部 Bridge（含其他文件的 `RuntimeBridge`、`Resource*`、
 `GuiPlugin*`、`Terminal*`、`RemoteDesktop*`、`VoiceRecognition*`、`SpeechPlayback*`、
@@ -90,6 +92,9 @@ Host 换代仅停止失效的语音录音，退后台停止当前录音。语音
 `yuri.resource.svgImage`，并转发 `ResourceBridge.SaveRequest`、`ResourceBridge.ShareRequest` 与
 `GuiPluginDeviceBridge.DocumentTarget` 的活动结果。GUI 浏览器 bundle 由构建脚本
 staging 到 APK `assets/gui-plugin-preview`，首次使用复制到 `files/gui-plugin-preview`。
+Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈现 WebView。
+匹配插件的文件预览共用该入口，库存和目录探测仍离屏执行。
+标准 Sheet 完成关闭后回传当前呈现票据，原生桥据此释放 WebView 和租约并结算调用。
 `HostLease` 尚无 GUI read lane，因此 GUI capture 的 `readGui` 为 `null`，
 仅 `openGui` 的读取按合同报告 `unsupported`。
 
@@ -113,9 +118,10 @@ Passkey 的 RP 校验读取 manifest meta-data
 | 能力 | 原因 |
 | --- | --- |
 | 下载/内置 Web 字体应用 | Android `Typeface.createFromFile` 的实例无法被 NSH 的 family-name token 解析，WOFF2 也不是 Typeface 格式；显式 UI/代码字体选择中非 `system-ui`/`monospace` 的请求仍投影为 `fontStatus: "unsupported"` 并列入 `unsupportedFonts`；主题继承字体按下述角色回退 |
-| `appearance.apply` 的强制深浅色 | 无 AndroidX 时框架没有强制 `uiMode` 的公开 API；`mode` 仍严格校验，并由 TSX `setColorScheme` 应用，原生 chrome 跟随系统 |
 | `yuri.input.metadata`、`yuri.composer.spellcheck`、`yuri.chat.headerCollapse` | 见上表；组件发 `unsupported` 事件，不伪造成功 |
 | APNs 推送注册 | 无 FCM 依赖；`NotificationBridge` 负责本地 admission/receipt |
+
+TSX 通过 `setColorScheme` 更新应用界面。状态栏使用同一外观模式调整图标，在跟随系统模式下响应 `uiMode` 变化。框架控件继续使用系统主题。
 
 主题继承的已知 renderer 字体按固定 catalog 的 sans/mono 角色使用实际应用的系统字体；例如系统 UI/代码字体配合 JetBrains 主题时，正文使用系统 monospace，不因主题默认值弹出启动字体警告。用户显式选择无法应用的 UI/代码字体、未知 renderer family 仍返回真实 `unsupported`；未把系统回退冒充为已加载原始字体。`android-font-defaults.test.ts` 将实际 Host 外观投影交给生产 Java owner，覆盖启动、重试、Host 更换、主题 sans/mono 与显式不支持选择。
 

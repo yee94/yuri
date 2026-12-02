@@ -11,7 +11,7 @@ import { nativeRevertFrom, type NativeRevert, type NativeSessionHistorySnapshot 
 import { createNativeCompactAction, type NativeCompactReceipt } from './transcript-actions-compaction';
 import { nativeSessionActionStorageKey, inNativeSessionActionStorageLane } from './transcript-actions-storage';
 import { compileNativePrompt } from './composer';
-import { mergeHistoryMessages, stableHistoryMessages } from './history-messages';
+import { mergeHistoryMessages, retainStreamedBody, stableHistoryMessages } from './history-messages';
 import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
@@ -1190,7 +1190,8 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     bufferStream(message);
     if (starting || failed || ended) publishStream();
   }
-  function prepareMessages(next: Message[], streamAtStart: number) {
+  function prepareMessages(next: Message[], streamAtStart: number, retainLive = true) {
+    const dropped = new Map<string, Message>();
     for (const message of next) {
       const overlay = streaming.get(message.id);
       if (!overlay || overlay.revision > streamAtStart && overlay.message.role !== 'user') continue;
@@ -1201,10 +1202,13 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         const summary = text(live.summary), snapshot = text(incoming.summary);
         if (live.status !== 'running' || summary.length > snapshot.length && summary.startsWith(snapshot)) continue;
       }
+      dropped.set(message.id, overlay.message);
       streaming.delete(message.id);
     }
     const previous = messages();
-    const rows = stableHistoryMessages(previous, mergeMessages(next, [...streaming.values()].map(entry => entry.message)));
+    const shown = retainLive ? new Map(previous.map(message => [message.id, message])) : undefined;
+    const adopted = shown ? next.map(message => retainStreamedBody(dropped.get(message.id) ?? shown.get(message.id), message)) : next;
+    const rows = stableHistoryMessages(previous, mergeMessages(adopted, [...streaming.values()].map(entry => entry.message)));
     return rows;
   }
   function schedule(changed: ChatDomain[] = allChatDomains) {
@@ -1429,7 +1433,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
               // Preparing rows only reconciles the existing stream overlay; signals are still unchanged.
               if (reset || replacing) streaming.clear();
               let rows: Message[];
-              if (replacing || !messagesLoaded || reset || !older && page.complete) rows = prepareMessages(page.messages, streamAtStart);
+              if (replacing || !messagesLoaded || reset || !older && page.complete) rows = prepareMessages(page.messages, streamAtStart, !reset && !replacing);
               else if (!older && target.kind === 'assistant' && page.messages.length) {
                 const first = page.messages[0]!;
                 const pageIDs = new Set(page.messages.map(message => message.id));
