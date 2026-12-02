@@ -47,7 +47,6 @@ final class DraftStorage {
                 reply.reject("draft_storage_write_failed");
             }
         }));
-        view.setParams(Map.of("draftStorage", true));
     }
 
     private static Map<?, ?> arguments(Object input, boolean writing) {

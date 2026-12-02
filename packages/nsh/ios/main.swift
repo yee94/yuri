@@ -82,6 +82,7 @@ import NativeShell
         DraftStorage.install(on: surface)
         NativeSheetPresentation.install(on: surface)
         NativeDatePicker.install(on: surface)
+        NativeSwitch.install(on: surface)
         NativeSettingsSearch.install(on: surface)
         NativeTabAvatar.install(on: surface)
         NativeChatBackButton.install(on: surface)

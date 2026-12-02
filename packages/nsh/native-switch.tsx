@@ -1,19 +1,34 @@
-import { platform, View } from 'nsh';
+import { host, nativeComponent, platform, signal, token, View } from 'nsh';
 import { Switch as BaseSwitch, type SwitchProps } from 'nsh/base';
-import { Switch as MobileSwitch } from 'nsh/mobile';
 
-/** Renders UIKit/Material native Switch on mobile platforms and styled base Switch elsewhere. */
+const MobileSwitch = nativeComponent<{
+  checked?: boolean;
+  disabled?: boolean;
+  accessibilityLabel?: string;
+  tint?: string;
+  revision: number;
+}, { change: { checked: boolean } }>('yuri.switch', {
+  props: ['checked', 'disabled', 'accessibilityLabel', 'tint', 'revision'], events: ['change'],
+});
+
+/** Renders the system switch in Yuri's mobile hosts and styled base Switch elsewhere. */
 export function NativeSwitch(props: SwitchProps) {
-  if (platform.os !== 'ios' && platform.os !== 'android') {
+  if ((platform.os !== 'ios' && platform.os !== 'android') || host.params.nativeSwitch !== true) {
     return <BaseSwitch {...props} />;
   }
+  const revision = signal(0);
   const control = (
     <MobileSwitch
       testID={props.testID}
       checked={props.checked}
       disabled={props.disabled}
-      accessibilityLabel={props.accessibilityLabel}
-      onChange={props.onChange}
+      accessibilityLabel={props.accessibilityLabel ?? undefined}
+      tint={token('primary') ?? undefined}
+      revision={revision()}
+      onChange={event => {
+        props.onChange?.(event);
+        revision.update(value => value + 1);
+      }}
       class={!props.children ? props.class : undefined}
       style={!props.children ? props.style : undefined}
       tooltip={props.tooltip}

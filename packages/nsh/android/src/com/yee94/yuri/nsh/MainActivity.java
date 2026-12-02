@@ -57,6 +57,8 @@ public final class MainActivity extends Activity {
         setContentView(nsh);
         nsh.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         DraftStorage.install(nsh, getNoBackupFilesDir());
+        NativeSwitch.install(nsh);
+        nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true));
         handlers = new NativeHandlers(this, nsh);
         try {
             runtime = new RuntimeBridge(this, new ConnectionStore(this));
