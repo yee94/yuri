@@ -6,8 +6,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { bindContactAttachmentRead, bindResourceRead, bindResourceStat } from './resources-request';
 import { createResourceWatcher } from './resources-watcher';
-import { resourceWatchable } from './resources-model';
-import { resourceCanPreview } from './resources-model';
+import * as resourcesModel from './resources-model';
 import type { ContactAttachment } from './model';
 import * as scopeModule from './runtime-scope';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
@@ -43,8 +42,8 @@ function fixture(preloaded?: Record<string, unknown>) {
   let loaded = false;
   const signal = (initial: unknown) => { let value = initial === null && preloaded && !loaded ? (loaded = true, preloaded) : initial; const read = () => value; read.set = (next: unknown) => { value = next; }; return read; };
   const model = {
+    ...resourcesModel,
     resourcePath: (value: string) => value, resourceName: (value: string) => value.split('/').pop(), resourceWithin: () => true,
-    resourceCanPreview, resourceWatchable,
     resourceFence: (epoch: () => number) => { let turn = 0; return { cancel: () => { turn++; }, begin: () => { const token = ++turn, at = epoch(); return () => token === turn && at === epoch(); } }; },
   };
   const guiFactory = vi.fn((_input: Record<string, unknown>) => { throw new Error('Canonical GUI appearance is not supplied by this native-resource fixture'); });
@@ -52,9 +51,22 @@ function fixture(preloaded?: Record<string, unknown>) {
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } }).outputText;
   const exports: Record<string, (props: Record<string, unknown>) => Node> = {};
   const modules: Record<string, unknown> = {
-    nsh: { signal, computed: (fn: () => unknown) => fn, cleanup: (fn: () => void) => cleanups.push(fn), effect: (fn: () => void) => effects.push(fn), untracked: (fn: () => void) => fn(), lifecycle: () => activeLifecycle, colorScheme: () => 'dark', locale: () => 'ja',
+    nsh: { signal, computed: (fn: () => unknown) => fn, cleanup: (fn: () => void) => cleanups.push(fn), effect: (fn: () => void) => effects.push(fn), untracked: (fn: () => void) => fn(), lifecycle: () => activeLifecycle, colorScheme: () => 'dark', locale: () => 'ja', token: () => '#888888',
+      platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
       View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() } },
-    'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView' },
+    'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView' },
+    '../ui/src/lib/formatFileSize': { formatFileSize: (size: number) => `${size} B` },
+    '../ui/src/lib/markdown/frontmatter': { stripLeadingFrontmatter: (value: string) => value },
+    './message-text': { NativeMessageText: 'TextView' },
+    './transcript-body-markdown': { nativeMarkdownTableStyles: () => ({}) },
+    './speech': { createNativeSpeech: () => null, createNativeSpeechFollow: () => null, NativeSpeechAction: 'NativeSpeechAction', NativeSpeechFollowButton: 'NativeSpeechFollowButton' },
+    './error-notice': { NativeToast: 'NativeToast' },
+    './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
+    './attachment-presentation': { nativeMarkdownLink: () => null },
+    './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
+    './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable' },
+    './navigation-actions': { navigationIconActionClass: () => '' },
+    './subview-navigation': { hasUIKitNavigation: () => false, SubviewNavigation: 'SubviewNavigation' },
     './runtime': { native: call, bindRequest: bind },
     './state': { app: { runtimeScope: () => receipt, connection: () => ({ id: receipt?.hostID, url: 'https://fixture.invalid' }) }, epoch: () => generation },
     './runtime-scope': scopeModule, './resources-request': { bindResourceRead, bindContactAttachmentRead, bindResourceStat }, './resources-model': model,
@@ -79,13 +91,21 @@ function fixture(preloaded?: Record<string, unknown>) {
   };
   runInNewContext(compiled, { exports, require: (name: string) => { if (!(name in modules)) throw new Error(`Unexpected import ${name}`); return modules[name]; },
     h: render, If: 'If', Each: 'Each', Fragment: 'Fragment', setTimeout, clearTimeout });
-  const nodes = (node: unknown): Node[] => !node || typeof node !== 'object' || !('children' in node) ? [] : [node as Node, ...(node as Node).children.flat(Infinity).flatMap(nodes), ...nodes((node as Node).props.else)];
+  const allNodes = (node: unknown): Node[] => !node || typeof node !== 'object' || !('children' in node) ? [] : [node as Node, ...(node as Node).children.flat(Infinity).flatMap(allNodes), ...allNodes((node as Node).props.else)];
+  const nodes = (node: unknown): Node[] => {
+    if (!node || typeof node !== 'object' || !('children' in node)) return [];
+    const current = node as Node;
+    if (current.type === 'If') return current.props.when
+      ? [{ ...current, props: { ...current.props, else: undefined } }, ...current.children.flat(Infinity).flatMap(nodes)]
+      : [{ ...current, children: [] }, ...nodes(current.props.else)];
+    return [current, ...current.children.flat(Infinity).flatMap(nodes), ...nodes(current.props.else)];
+  };
   return {
     mount: (props: Record<string, unknown> = {}) => exports.ResourcePreview({ directory: '/fixture', path: '/fixture/file', ...props }), call, request, bind, effects, cleanups, guiFactory,
     mountContact: (file: ContactAttachment, props: Record<string, unknown> = {}) => exports.ContactAttachmentPreview({ file, expectedHost: scope(), active: true, ...props }),
     mountBrowser: (props: Record<string, unknown> = {}) => exports.ResourcesBrowser({ directory: '/fixture', path: '/fixture/file', ...props }),
-    nodes,
-    refresh: (node: Node) => { const button = nodes(node).find(value => value.type === 'Button' && JSON.stringify(value.children).includes('mobile.files.refreshAria')); if (!button) throw new Error('Refresh action missing'); return button.props.onPress as () => void; },
+    nodes, allNodes,
+    refresh: (node: Node) => { const button = nodes(node).find(value => value.type === 'Button' && (value.props.accessibilityLabel === 'mobile.files.refreshAria' || JSON.stringify(value.children).includes('mobile.files.refreshAria'))); if (!button) throw new Error('Refresh action missing'); return button.props.onPress as () => void; },
     scope: (value: scopeModule.RuntimeScope | null) => { receipt = value; }, epoch: () => { generation++; }, background: () => { activeLifecycle = 'background'; }, foreground: () => { activeLifecycle = 'active'; },
     resolve: (value: unknown) => resolve(value),
     reject: (cause: Error) => reject(cause),
@@ -221,7 +241,8 @@ test('expired contact receipt exposes a close action without constructing a read
   }
 });
 function button(f: ReturnType<typeof fixture>, node: Node, key: string) {
-  const result = f.nodes(node).find(value => value.type === 'Button' && JSON.stringify(value.children).includes(key));
+  const match = (value: Node) => value.type === 'Button' && (value.props.accessibilityLabel === key || JSON.stringify(value.children).includes(key));
+  const result = f.nodes(node).find(match) ?? f.allNodes(node).find(match);
   if (!result) throw new Error('Missing resource action ' + key);
   return result.props.onPress as () => void;
 }
@@ -234,7 +255,7 @@ test('contact preview reads the verified descriptor and never manufactures fs pa
   }]]);
   f.resolve({ kind: 'text', lease: 'contact-content', text: '# Contact markdown' }); await flush();
   expect(f.guiFactory).not.toHaveBeenCalled();
-  expect(f.nodes(node).some(value => JSON.stringify(value.children).includes('mobile.files.copyPathAria'))).toBe(false);
+  expect(f.nodes(node).some(value => value.type === 'Button' && (value.props.accessibilityLabel === 'mobile.files.copyPathAria' || JSON.stringify(value.children).includes('mobile.files.copyPathAria')))).toBe(false);
   f.cleanups.forEach(fn => fn()); await flush();
   expect(f.call.mock.calls).toContainEqual(['resources.close', { lease: 'contact-content' }]);
   expect(f.call.mock.calls).toContainEqual(['resources.release', { lease: 'contact-content' }]);
@@ -250,25 +271,32 @@ test.each([
 ] as const)('contact %s reuses ResourceContent rendering and exact native lease save/share/preview actions', async (_kind, filename, mime, body) => {
   const f = fixture({ ...body, lease: 'verified-contact-lease', size: 100 }), node = f.mountContact(contactFile(filename, mime));
   if (body.kind === 'text') {
-    const text = f.nodes(node).find(value => value.type === 'TextView')!;
-    expect(text).toBeDefined();
-    if (mime === 'text/markdown') expect(text.props.markdown).toBe(body.text);
-    else expect(text.props.document).toEqual({ blocks: [{ type: 'codeBlock', code: body.text, language: 'txt' }] });
+    if (mime === 'text/markdown') {
+      const text = f.nodes(node).find(value => value.type === 'TextView')!;
+      expect(text).toBeDefined();
+      expect(text.props.markdown).toBe(body.text);
+    } else {
+      const editor = f.nodes(node).find(value => value.type === 'Editor')!;
+      expect(editor).toBeDefined();
+      expect(editor.props.value).toBe(body.text);
+      expect(editor.props.readOnly).toBe(true);
+    }
   } else if (body.kind === 'image') {
     const preview = f.nodes(node).find(value => value.type === 'NativeContentImage')!;
     expect(preview.props.src).toBe(body.thumbnail);
     const renderer = preview.props.renderImage as (fullscreen: boolean) => Node;
     expect(renderer(true)).toMatchObject({ type: 'NativeRasterImage', props: { config: { lease: 'verified-contact-lease', expectedHost: scope(), active: true } } });
   } else {
-    const preview = f.nodes(node).find(value => value.type === 'Button' && (value.props.testID === 'resource-media-preview' || JSON.stringify(value.children).includes('mobile.files.html.fullscreenAria')))!;
+    const preview = f.nodes(node).find(value => value.type === 'Button' && (value.props.testID === 'resource-media-preview' || value.props.accessibilityLabel === 'mobile.files.html.fullscreenAria' || JSON.stringify(value.children).includes('mobile.files.html.fullscreenAria')))!;
     expect(preview).toBeDefined();
     (preview.props.onPress as () => void)(); await flush();
-    expect(f.call.mock.calls).toContainEqual(['resources.present', { lease: 'verified-contact-lease', action: 'preview' }]);
+    expect(f.call.mock.calls).toContainEqual(body.kind === 'video' ? ['resources.present', { lease: 'verified-contact-lease', action: 'preview' }, { timeout: 0 }] : ['resources.present', { lease: 'verified-contact-lease', action: 'preview' }]);
   }
   button(f, node, 'sessions.scheduledTasks.editor.actions.save')(); await flush();
   button(f, node, 'sessions.sidebar.session.menu.share')(); await flush();
-  expect(f.call.mock.calls).toContainEqual(['resources.present', { lease: 'verified-contact-lease', action: 'save' }]);
-  expect(f.call.mock.calls).toContainEqual(['resources.present', { lease: 'verified-contact-lease', action: 'share' }]);
+  const extra = body.kind === 'video' ? [{ timeout: 0 }] : [];
+  expect(f.call.mock.calls).toContainEqual(['resources.present', { lease: 'verified-contact-lease', action: 'save' }, ...extra]);
+  expect(f.call.mock.calls).toContainEqual(['resources.present', { lease: 'verified-contact-lease', action: 'share' }, ...extra]);
   expect(f.guiFactory).not.toHaveBeenCalled();
   expect(f.call.mock.calls.every(([name]) => name === 'resources.present')).toBe(true);
 });
@@ -283,7 +311,7 @@ test('contact Markdown supports inline raster data but cannot read relative/Host
   const html = fixture({ kind: 'text', lease: 'contact-html', text: '<script>unsafe()</script>' });
   const htmlNode = html.mountContact(contactFile('page.html', 'text/html'));
   expect(html.nodes(htmlNode).some(value => ['resource-html-preview', 'resource-gui-preview'].includes(String(value.props.testID)))).toBe(false);
-  expect(html.nodes(htmlNode).find(value => value.type === 'TextView')?.props.document).toMatchObject({ blocks: [{ type: 'codeBlock', code: '<script>unsafe()</script>' }] });
+  expect(html.nodes(htmlNode).find(value => value.type === 'Editor')?.props.value).toBe('<script>unsafe()</script>');
   await flush(); expect(f.call).not.toHaveBeenCalled(); expect(html.call).not.toHaveBeenCalled();
 });
 test('image retirement waits for the actual fullscreen dismissal before releasing its original lease', async () => {

@@ -411,6 +411,196 @@ public final class GuiPluginPreviewBridge {
         }
     }
 
+    /**
+     * Native Host-scoped cache for GUI plugin bundle code (keyed by runtimeKey + pluginID).
+     * Persists only `{ token, code }` — never plugin `options` — and transparently attaches
+     * `X-Yuri-Gui-Revision` / materializes `X-Yuri-Gui-Code: cached` replies.
+     */
+    static final class BundleCodeCache {
+        static final class Entry {
+            final String token;
+            final String code;
+
+            Entry(String token, String code) {
+                this.token = token;
+                this.code = code;
+            }
+        }
+
+        private static final int MAX_ENTRIES = 32;
+        private static final int MAX_CODE_BYTES = 16 * 1024 * 1024;
+        private final File directory;
+        private final String runtimeKey;
+        private final Map<String, Entry> memory = new LinkedHashMap<>();
+
+        BundleCodeCache(File directory, String hostID) throws Exception {
+            if (directory == null || !directory.isAbsolute() || hostID == null || hostID.isEmpty()) {
+                throw ResourceFailure.invalid();
+            }
+            if (!directory.isDirectory() && !directory.mkdirs()) throw ResourceFailure.response();
+            this.directory = directory;
+            this.runtimeKey = Context.runtimeKey(hostID);
+        }
+
+        private static boolean validToken(String value) {
+            return value != null && value.matches("^[a-f0-9]{64}$");
+        }
+
+        private static String sha256Hex(String input) throws Exception {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder(digest.length * 2);
+            for (byte b : digest) out.append(String.format("%02x", b & 0xff));
+            return out.toString();
+        }
+
+        private File fileFor(String pluginID) throws Exception {
+            return new File(directory, sha256Hex(runtimeKey + "\0" + pluginID) + ".json");
+        }
+
+        synchronized Entry read(String pluginID) {
+            if (pluginID == null || pluginID.isEmpty() || pluginID.length() > 1024) return null;
+            Entry hit = memory.get(pluginID);
+            if (hit != null) return hit;
+            try {
+                File file = fileFor(pluginID);
+                if (!file.isFile()) return null;
+                byte[] data = readAll(file, MAX_CODE_BYTES + 4096);
+                Map<String, Object> root = ResourceJson.object(ResourceJson.parse(new String(data, StandardCharsets.UTF_8)));
+                if (root == null || !root.keySet().equals(Set.of("token", "code"))) return null;
+                String token = ResourceJson.text(root.get("token"));
+                String code = ResourceJson.text(root.get("code"));
+                if (!validToken(token) || code == null || code.isEmpty()) return null;
+                Entry entry = new Entry(token, code);
+                if (memory.size() >= MAX_ENTRIES) memory.remove(memory.keySet().iterator().next());
+                memory.put(pluginID, entry);
+                return entry;
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+
+        synchronized void write(String pluginID, String token, String code) {
+            if (pluginID == null || pluginID.isEmpty() || pluginID.length() > 1024
+                    || !validToken(token) || code == null || code.isEmpty()
+                    || ResourceWebPreviewScope.utf8Length(code) > MAX_CODE_BYTES) return;
+            Entry entry = new Entry(token, code);
+            if (memory.size() >= MAX_ENTRIES && !memory.containsKey(pluginID)) {
+                memory.remove(memory.keySet().iterator().next());
+            }
+            memory.put(pluginID, entry);
+            try {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("code", code);
+                payload.put("token", token);
+                byte[] bytes = ResourceJson.stringify(payload, true).getBytes(StandardCharsets.UTF_8);
+                File target = fileFor(pluginID);
+                File temporary = new File(directory, target.getName() + ".tmp");
+                try (FileOutputStream output = new FileOutputStream(temporary)) {
+                    output.write(bytes);
+                    output.getFD().sync();
+                }
+                if (!temporary.renameTo(target)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    temporary.delete();
+                }
+            } catch (Exception ignored) {
+                // Disk persistence is best-effort; memory entry remains authoritative.
+            }
+        }
+
+        static String pluginID(Request request) {
+            if (request == null || !"GET".equals(request.method)) return null;
+            int question = request.route.indexOf('?');
+            if (question < 0) return null;
+            String path = request.route.substring(0, question);
+            if (!"/api/plugin/gui".equals(path)) return null;
+            String found = null;
+            for (ResourceWebPreviewScope.QueryPair pair : ResourceWebPreviewScope.queryPairs(request.route.substring(question + 1))) {
+                if ("id".equals(pair.name)) {
+                    if (pair.value.isEmpty() || found != null) return null;
+                    found = pair.value;
+                }
+            }
+            return found;
+        }
+
+        static Request withRevisionHeader(Request request, String token) {
+            Map<String, String> headers = new LinkedHashMap<>(request.headers);
+            headers.remove("x-yuri-gui-revision");
+            if (validToken(token)) headers.put("x-yuri-gui-revision", token);
+            return new Request(request.method, request.route, headers, request.body);
+        }
+
+        static Response materialize(String pluginID, Entry cached, Response response, BundleCodeCache cache) {
+            if (response == null || response.status != 200) return response;
+            String codeHeader = response.headers.get("x-yuri-gui-code");
+            String token = response.headers.get("x-yuri-gui-revision");
+            Map<String, Object> parsed = ResourceJson.object(ResourceJson.parse(new String(response.data, StandardCharsets.UTF_8)));
+            if (parsed == null) return "cached".equals(codeHeader) ? null : response;
+            boolean isEnvelope = ResourceJson.object(parsed.get("location")) != null && ResourceJson.object(parsed.get("data")) != null;
+            Map<String, Object> bundle = isEnvelope ? ResourceJson.object(parsed.get("data")) : parsed;
+            if (bundle == null) return "cached".equals(codeHeader) ? null : response;
+            String code = ResourceJson.text(bundle.get("code"));
+            String revision = ResourceJson.text(bundle.get("revision"));
+            Map<String, Object> options = ResourceJson.object(bundle.get("options"));
+            if (code == null || revision == null || options == null) {
+                return "cached".equals(codeHeader) ? null : response;
+            }
+            if ("cached".equals(codeHeader)) {
+                if (cached == null || !validToken(token) || !token.equals(cached.token) || !code.isEmpty()) return null;
+                Map<String, Object> rebuiltBundle = new LinkedHashMap<>(bundle);
+                rebuiltBundle.put("code", cached.code);
+                Map<String, Object> rebuilt;
+                if (isEnvelope) {
+                    rebuilt = new LinkedHashMap<>(parsed);
+                    rebuilt.put("data", rebuiltBundle);
+                } else {
+                    rebuilt = rebuiltBundle;
+                }
+                byte[] data = ResourceJson.stringify(rebuilt, false).getBytes(StandardCharsets.UTF_8);
+                Map<String, String> headers = new LinkedHashMap<>(response.headers);
+                headers.put("x-yuri-gui-code", "full");
+                String mime = response.mime.isEmpty() ? "application/json; charset=utf-8" : response.mime;
+                return new Response(200, mime, data, headers);
+            }
+            if (validToken(token) && !code.isEmpty() && cache != null) {
+                cache.write(pluginID, token, code);
+            }
+            return response;
+        }
+    }
+
+    /** Host-lease scoped inventory cache to avoid spinning up a WebView when 0 GUI plugins are enabled. */
+    static final class HostHintCache {
+        private static final long TTL_MS = 30_000L;
+        private String hostID;
+        private String lease;
+        private int enabledGuiPluginCount = -1;
+        private long recordedAtMs = 0L;
+
+        synchronized boolean hasConfirmedZeroEnabledPlugins(RuntimeHostScope scope, long nowMs) {
+            if (scope == null || enabledGuiPluginCount != 0) return false;
+            if (!scope.hostID.equals(hostID) || !scope.lease.equals(lease)) return false;
+            return nowMs - recordedAtMs <= TTL_MS;
+        }
+
+        synchronized void record(RuntimeHostScope scope, int count, long nowMs) {
+            if (scope == null) return;
+            this.hostID = scope.hostID;
+            this.lease = scope.lease;
+            this.enabledGuiPluginCount = Math.max(0, count);
+            this.recordedAtMs = nowMs;
+        }
+
+        synchronized void invalidate() {
+            this.hostID = null;
+            this.lease = null;
+            this.enabledGuiPluginCount = -1;
+            this.recordedAtMs = 0L;
+        }
+    }
+
     /** Immutable, bounded snapshot of explicitly staged application assets. */
     static final class Assets {
         private final Map<String, Response> entries = new LinkedHashMap<>();
@@ -584,6 +774,7 @@ public final class GuiPluginPreviewBridge {
         Labels labels;
         Bootstrap bootstrap;
         Storage storage;
+        BundleCodeCache bundleCache;
         GuiReader readGui;
         Predicate<String> isHostResourceURL;
         Runnable retire = () -> {};
@@ -607,6 +798,7 @@ public final class GuiPluginPreviewBridge {
             next.isHostResourceURL = isHostResourceURL;
             next.retire = retire;
             next.storage = storage;
+            next.bundleCache = bundleCache;
             next.labels = context.labels;
             next.bootstrap = context.bootstrap();
             return next;
@@ -617,24 +809,32 @@ public final class GuiPluginPreviewBridge {
     static final class Resources {
         private final Assets assets;
         private final File storageDirectory;
+        private final File bundleCacheDirectory;
         private String selectedHost;
         private Storage selectedStorage;
+        private BundleCodeCache selectedBundleCache;
 
         Resources(File stagedDirectory, File storageDirectory) throws Exception {
             if (!storageDirectory.isAbsolute()) throw ResourceFailure.invalid();
             this.assets = new Assets(stagedDirectory);
             this.storageDirectory = storageDirectory;
+            this.bundleCacheDirectory = new File(storageDirectory, "bundle-code-cache");
         }
 
         Capture capture(RuntimeHostScope expectedHost, Current isCurrent,
                 ResourceWebPreviewScope.ResourceWebPreviewTransport resource, GuiReader readGui) throws Exception {
             if (!isCurrent.isCurrent(expectedHost) || !resource.isCurrent()) throw ResourceFailure.stale();
             Storage storage;
-            if (expectedHost.hostID.equals(selectedHost) && selectedStorage != null) storage = selectedStorage;
-            else {
+            BundleCodeCache bundleCache;
+            if (expectedHost.hostID.equals(selectedHost) && selectedStorage != null) {
+                storage = selectedStorage;
+                bundleCache = selectedBundleCache;
+            } else {
                 storage = new Storage(storageDirectory, expectedHost.hostID);
+                bundleCache = new BundleCodeCache(bundleCacheDirectory, expectedHost.hostID);
                 selectedHost = expectedHost.hostID;
                 selectedStorage = storage;
+                selectedBundleCache = bundleCache;
             }
             Capture capture = new Capture(expectedHost, isCurrent, resource,
                     (path, limit) -> {
@@ -642,6 +842,7 @@ public final class GuiPluginPreviewBridge {
                         return new Response(stored.status, stored.mime, stored.data, stored.headers);
                     });
             capture.storage = storage;
+            capture.bundleCache = bundleCache;
             capture.readGui = readGui;
             return capture;
         }
@@ -784,6 +985,7 @@ public final class GuiPluginPreviewBridge {
         return thread;
     });
     private final Ownership ownership = new Ownership();
+    private final HostHintCache hostHints = new HostHintCache();
     private CaptureProvider provider = expectedHost -> {
         throw ResourceFailure.unavailable();
     };
@@ -848,6 +1050,7 @@ public final class GuiPluginPreviewBridge {
     }
 
     public void invalidate() {
+        hostHints.invalidate();
         onMain(() -> {
             Ownership.Ticket ticket = ownership.active;
             if (ticket != null) terminate(ticket, null, ResourceFailure.stale());
@@ -875,6 +1078,15 @@ public final class GuiPluginPreviewBridge {
             ticket = ownership.begin(data, provider, true);
         } catch (Exception failure) {
             reply.reject(ResourceBridge.messageOf(failure));
+            return;
+        }
+        if (ticket.intent.kind == Intent.Kind.FILE
+                && hostHints.hasConfirmedZeroEnabledPlugins(ticket.intent.expectedHost, System.currentTimeMillis())) {
+            ownership.startClosing(ticket);
+            ticket.captured.retire.run();
+            ownership.retire(ticket);
+            ticket.closed.complete(null);
+            reply.resolve(Map.of("closed", true, "matched", false));
             return;
         }
         completion = reply;
@@ -1055,7 +1267,7 @@ public final class GuiPluginPreviewBridge {
             retry.setOnClickListener(ignored -> load());
         }
 
-        private boolean directNetwork() { return intent.kind != Intent.Kind.FILE && !intent.inventoryOnly; }
+        private boolean directNetwork() { return !intent.inventoryOnly; }
 
         void load() {
             if (!current.isCurrent(intent.expectedHost)) {
@@ -1064,7 +1276,7 @@ public final class GuiPluginPreviewBridge {
             }
             stopDocument();
             synchronized (this) { bytes = 0; requests = 0; }
-            String owner = UUID.randomUUID().toString();
+            String owner = stableOwner(intent.expectedHost);
             String origin = "https://" + owner + ".yuri-plugin.invalid";
             String handshake = UUID.randomUUID().toString();
             entryURL = origin + ENTRY;
@@ -1079,7 +1291,7 @@ public final class GuiPluginPreviewBridge {
             settings.setAllowContentAccess(false);
             settings.setDomStorageEnabled(true);
             settings.setDatabaseEnabled(false);
-            settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
             settings.setSupportMultipleWindows(false);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setMediaPlaybackRequiresUserGesture(true);
@@ -1187,6 +1399,9 @@ public final class GuiPluginPreviewBridge {
                     bytes += response.data.length;
                 }
                 Map<String, String> headers = GuiPluginPreviewScope.responseHeaders(response, document, directNetwork(), origin);
+                if (!document && route.startsWith("/assets/")) {
+                    headers.put("Cache-Control", "private, max-age=31536000, immutable");
+                }
                 byte[] data = document ? injectShim(response.data, handshake) : response.data;
                 String[] contentType = response.mime.split(";", 2);
                 return new WebResourceResponse(contentType[0], contentType.length == 2 && contentType[1].contains("utf-8") ? "UTF-8" : null,
@@ -1297,6 +1512,10 @@ public final class GuiPluginPreviewBridge {
                 switch (name) {
                     case "catalog":
                         Map<String, Object> catalog = readCatalog(args, intent);
+                        Object countVal = catalog.get("enabledPluginCount");
+                        if (countVal instanceof Number) {
+                            hostHints.record(intent.expectedHost, ((Number) countVal).intValue(), System.currentTimeMillis());
+                        }
                         reply(sender, id, true, true);
                         terminate(ticket, catalog, null);
                         break;
@@ -1385,6 +1604,66 @@ public final class GuiPluginPreviewBridge {
             });
         }
 
+        private String stableOwner(RuntimeHostScope scope) {
+            try {
+                byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest((scope.hostID + ":" + scope.lease).getBytes(StandardCharsets.UTF_8));
+                StringBuilder out = new StringBuilder(32);
+                for (int i = 0; i < 16; i++) out.append(String.format("%02x", digest[i] & 0xff));
+                return out.toString();
+            } catch (Exception fallback) {
+                return UUID.randomUUID().toString();
+            }
+        }
+
+        private void recordInventoryCountIfApplicable(Request request, Response result) {
+            if (!"GET".equals(request.method) || !"/api/plugin".equals(request.route) || result == null || result.status != 200) return;
+            Object parsed = ResourceJson.parse(new String(result.data, StandardCharsets.UTF_8));
+            List<Object> items = ResourceJson.array(parsed);
+            if (items == null) {
+                Map<String, Object> envelope = ResourceJson.object(parsed);
+                if (envelope != null) items = ResourceJson.array(envelope.get("data"));
+            }
+            if (items == null) return;
+            int count = 0;
+            for (Object entry : items) {
+                Map<String, Object> item = ResourceJson.object(entry);
+                if (item == null) continue;
+                Map<String, Object> features = ResourceJson.object(item.get("features"));
+                Map<String, Object> state = ResourceJson.object(item.get("state"));
+                if (features != null && Boolean.TRUE.equals(features.get("gui"))
+                        && state != null && "active".equals(ResourceJson.text(state.get("status")))) {
+                    count++;
+                }
+            }
+            hostHints.record(intent.expectedHost, count, System.currentTimeMillis());
+        }
+
+        private CompletableFuture<Response> executeRead(Request request) throws ResourceFailure {
+            BundleCodeCache cache = captured.bundleCache;
+            String pluginID = cache == null ? null : BundleCodeCache.pluginID(request);
+            if (pluginID == null) {
+                return lease.read(request).thenApply(result -> {
+                    recordInventoryCountIfApplicable(request, result);
+                    return result;
+                });
+            }
+            BundleCodeCache.Entry cached = cache.read(pluginID);
+            Request firstRequest = BundleCodeCache.withRevisionHeader(request, cached == null ? null : cached.token);
+            return lease.read(firstRequest).thenCompose(first -> {
+                Response materialized = BundleCodeCache.materialize(pluginID, cached, first, cache);
+                if (materialized != null) return CompletableFuture.completedFuture(materialized);
+                try {
+                    return lease.read(BundleCodeCache.withRevisionHeader(request, null)).thenApply(fallback -> {
+                        Response stored = BundleCodeCache.materialize(pluginID, null, fallback, cache);
+                        return stored != null ? stored : fallback;
+                    });
+                } catch (ResourceFailure failure) {
+                    return ResourceWebPreviewScope.failedFuture(failure);
+                }
+            });
+        }
+
         private void startRead(WebMessagePort sender, String id, Map<String, Object> args) throws ResourceFailure {
             // The lossless pull lane is not wired on Android; never fake a chunk.
             String requestId = ResourceJson.text(args.get("id"));
@@ -1393,7 +1672,7 @@ public final class GuiPluginPreviewBridge {
             if (reads.size() >= 8) throw ResourceFailure.limit();
             Request request = Request.parse(args.get("input"));
             if (intent.inventoryOnly && !(request.method.equals("GET") && request.route.equals("/api/plugin"))) throw ResourceFailure.unsupported();
-            CompletableFuture<Response> read = lease.read(request);
+            CompletableFuture<Response> read = executeRead(request);
             reads.put(requestId, read);
             read.whenComplete((result, error) -> {
                 Map<String, Object> value = error == null ? Map.of("status", result.status, "mime", result.mime,

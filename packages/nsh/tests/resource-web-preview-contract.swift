@@ -98,6 +98,18 @@ import Foundation
         let utf8Head = try utf8.webResponse(for: responseURL)
         try require(utf8Head.value(forHTTPHeaderField: "Content-Type") == utf8.mime && utf8Head.textEncodingName == "utf-8", "full UTF-8 Content-Type reaches WebKit response")
         try require(utf8Head.value(forHTTPHeaderField: "Content-Security-Policy") == ResourceWebPreviewScope.policy + ", script-src 'self'", "encoding response retains CSP")
+        let proxiedHead = try utf8.webResponse(for: responseURL, networkReady: true)
+        try require(proxiedHead.value(forHTTPHeaderField: "Content-Security-Policy") == ResourceWebPreviewScope.proxiedPolicy + ", script-src 'self'", "proxied HTML response admits proxied HTTPS/HTTP CSP")
+        var observedPorts: [UInt16?] = []
+        var closedLease = false
+        let netLease = ResourceWebPreviewNetworkLease(port: 45123, release: { closedLease = true })
+        netLease.onPortChanged = { observedPorts.append($0) }
+        try require(netLease.port == 45123, "initial SOCKS port preserved")
+        netLease.update(45124)
+        netLease.update(nil)
+        netLease.release()
+        netLease.update(45125)
+        try require(observedPorts == [45124, nil, nil] && closedLease && netLease.port == nil, "network lease updates and fences after release")
         let latinBytes = Data([0x3c, 0x70, 0x3e, 0x63, 0x61, 0x66, 0xe9, 0x3c, 0x2f, 0x70, 0x3e])
         let latin = ResourceWebPreviewResponse(status: 200, mime: "text/html; charset=iso-8859-1", data: latinBytes)
         let latinHead = try latin.webResponse(for: responseURL)

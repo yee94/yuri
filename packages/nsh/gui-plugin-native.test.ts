@@ -166,6 +166,49 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
     return GuiPluginPreviewResponse(status:value.status, mime:value.mime, data:value.data)
   })
   do { _ = try await delayed.read(["method":"GET", "route":"/api/plugin"]); fatalError("adopted stale response") } catch {}
+  let cacheDir = root.appendingPathComponent("bundle-cache")
+  let token = String(repeating:"a", count:64)
+  let otherToken = String(repeating:"b", count:64)
+  let bundleCache = try GuiPluginBundleCodeCache(directory:cacheDir, hostID:scope.hostID)
+  let bundleReq = try GuiPluginPreviewRequest(["method":"GET", "route":"/api/plugin/gui?id=%40eficy%2Fopencode2-plugin"])
+  precondition(GuiPluginBundleCodeCache.pluginID(from:bundleReq) == "@eficy/opencode2-plugin")
+  let fullPayload = try JSONSerialization.data(withJSONObject:["code":"module.exports = { setup() {} };", "revision":token, "options":["secret":"live-only"]])
+  let fullResp = GuiPluginPreviewResponse(status:200, mime:"application/json", data:fullPayload, headers:["x-yuri-gui-revision":token, "x-yuri-gui-code":"full"])
+  let stored = GuiPluginBundleCodeCache.materialize(pluginID:"@eficy/opencode2-plugin", cached:nil, response:fullResp, cache:bundleCache)
+  precondition(stored != nil && bundleCache.read(pluginID:"@eficy/opencode2-plugin")?.token == token)
+  let reloadedCache = try GuiPluginBundleCodeCache(directory:cacheDir, hostID:scope.hostID)
+  let reloadedEntry = reloadedCache.read(pluginID:"@eficy/opencode2-plugin")
+  precondition(reloadedEntry?.token == token && reloadedEntry?.code == "module.exports = { setup() {} };")
+  let otherHostCache = try GuiPluginBundleCodeCache(directory:cacheDir, hostID:"other-host")
+  precondition(otherHostCache.read(pluginID:"@eficy/opencode2-plugin") == nil)
+  let cacheFiles = try FileManager.default.contentsOfDirectory(at:cacheDir, includingPropertiesForKeys:nil)
+  for file in cacheFiles {
+   let rawText = try String(contentsOf:file, encoding:.utf8)
+   precondition(!rawText.contains("live-only"), "options must never be persisted")
+  }
+  let withRev = GuiPluginBundleCodeCache.withRevisionHeader(bundleReq, token:token)
+  precondition(withRev.headers["x-yuri-gui-revision"] == token)
+  let cachedPayload = try JSONSerialization.data(withJSONObject:["code":"", "revision":token, "options":["secret":"fresh-options"]])
+  let cachedResp = GuiPluginPreviewResponse(status:200, mime:"application/json", data:cachedPayload, headers:["x-yuri-gui-revision":token, "x-yuri-gui-code":"cached"])
+  let materialized = GuiPluginBundleCodeCache.materialize(pluginID:"@eficy/opencode2-plugin", cached:reloadedEntry, response:cachedResp, cache:reloadedCache)
+  precondition(materialized != nil && materialized!.headers["x-yuri-gui-code"] == "full")
+  let materializedObj = try JSONSerialization.jsonObject(with:materialized!.data) as? [String:Any]
+  precondition(materializedObj?["code"] as? String == "module.exports = { setup() {} };")
+  precondition((materializedObj?["options"] as? [String:Any])?["secret"] as? String == "fresh-options")
+  let mismatchedResp = GuiPluginPreviewResponse(status:200, mime:"application/json", data:cachedPayload, headers:["x-yuri-gui-revision":otherToken, "x-yuri-gui-code":"cached"])
+  precondition(GuiPluginBundleCodeCache.materialize(pluginID:"@eficy/opencode2-plugin", cached:reloadedEntry, response:mismatchedResp, cache:reloadedCache) == nil)
+  let hints = GuiPluginHostHintCache()
+  let now = Date()
+  precondition(!hints.hasConfirmedZeroEnabledPlugins(for:scope, now:now))
+  hints.record(scope:scope, enabledGuiPluginCount:0, now:now)
+  precondition(hints.hasConfirmedZeroEnabledPlugins(for:scope, now:now.addingTimeInterval(10)))
+  precondition(!hints.hasConfirmedZeroEnabledPlugins(for:scope, now:now.addingTimeInterval(31)))
+  precondition(!hints.hasConfirmedZeroEnabledPlugins(for:RuntimeHostScope(hostID:scope.hostID, lease:UUID()), now:now))
+  hints.record(scope:scope, enabledGuiPluginCount:1, now:now)
+  precondition(!hints.hasConfirmedZeroEnabledPlugins(for:scope, now:now))
+  hints.record(scope:scope, enabledGuiPluginCount:0, now:now)
+  hints.invalidate()
+  precondition(!hints.hasConfirmedZeroEnabledPlugins(for:scope, now:now))
   print("GUI Foundation lifecycle passed")
  }
 }`);
@@ -193,8 +236,9 @@ it.skipIf(process.platform !== 'darwin')('typechecks isolated WKWebView and regi
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temporary, 'NativeShell.swiftmodule')]);
     run(['swiftc', ...flags, '-I', temporary, '-parse-as-library', '-typecheck', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift')]);
     const source = readFileSync(path.join(root, 'ios/GuiPluginPreviewBridge.swift'), 'utf8');
-    expect(source).not.toMatch(/URLSession|RelayTunnel\s*\(|evaluateJavaScript\(|localStorage|Authorization/);
-    expect(source).toContain('configuration.websiteDataStore = .nonPersistent()');
+    expect(source).not.toMatch(/URLSession|RelayTunnel\s*\(|evaluateJavaScript\(|localStorage|Authorization|websiteDataStore\s*=\s*\.default\(\)|WKWebsiteDataStore\.default\(\)/);
+    expect(source).toContain('WKWebsiteDataStore.nonPersistent()');
+    expect(source).toContain('configuration.websiteDataStore = dataStore');
     expect(source).toContain('message.frameInfo.isMainFrame');
     expect(source).toContain('encodedContentRuleList: ResourceWebPreviewScope.networkRules');
   } finally { rmSync(temporary, { recursive: true, force: true }); }

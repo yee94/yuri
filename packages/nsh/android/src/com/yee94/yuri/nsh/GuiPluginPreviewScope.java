@@ -16,7 +16,7 @@ final class GuiPluginPreviewScope {
             + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
             + "connect-src 'self'; frame-src 'self' blob:; worker-src 'none'; object-src 'none'; "
             + "base-uri 'none'; form-action 'none'";
-    private static final String DIRECT_POLICY = "default-src 'none'; script-src 'self' blob: 'unsafe-eval' 'unsafe-inline'; "
+    private static final String DIRECT_POLICY = "default-src 'none'; script-src 'self' https: blob: 'unsafe-eval' 'unsafe-inline'; "
             + "style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' https: data:; "
             + "connect-src 'self' https: wss:; frame-src 'self' https: blob:; media-src 'self' https: blob:; "
             + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -26,6 +26,11 @@ final class GuiPluginPreviewScope {
             + "script-src yuri-plugin: blob: 'unsafe-eval' 'unsafe-inline'; style-src yuri-plugin: 'unsafe-inline'; "
             + "img-src yuri-plugin: data: blob:; font-src yuri-plugin: data:; connect-src yuri-plugin:; "
             + "frame-src yuri-plugin: blob:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+    private static final String DIRECT_RESOURCE_POLICY = "default-src 'none'; sandbox allow-scripts allow-modals allow-downloads; "
+            + "script-src yuri-plugin: https: blob: 'unsafe-eval' 'unsafe-inline'; style-src yuri-plugin: https: 'unsafe-inline'; "
+            + "img-src yuri-plugin: https: data: blob:; font-src yuri-plugin: https: data:; connect-src yuri-plugin: https: wss:; "
+            + "frame-src yuri-plugin: https: blob:; media-src yuri-plugin: https: blob:; worker-src 'none'; object-src 'none'; "
+            + "base-uri 'none'; form-action 'none'";
 
     private GuiPluginPreviewScope() {}
 
@@ -33,7 +38,10 @@ final class GuiPluginPreviewScope {
             boolean directNetwork, String origin) {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Content-Type", response.mime);
-        headers.put("Content-Security-Policy", (applicationDocument ? (directNetwork ? DIRECT_POLICY : POLICY) : RESOURCE_POLICY.replace("yuri-plugin:", origin))
+        String policy = applicationDocument
+                ? (directNetwork ? DIRECT_POLICY : POLICY)
+                : (directNetwork ? DIRECT_RESOURCE_POLICY : RESOURCE_POLICY).replace("yuri-plugin:", origin);
+        headers.put("Content-Security-Policy", policy
                 + (response.headers.containsKey("content-security-policy") ? ", " + response.headers.get("content-security-policy") : ""));
         headers.put("Cache-Control", "no-store");
         headers.put("Referrer-Policy", "no-referrer");

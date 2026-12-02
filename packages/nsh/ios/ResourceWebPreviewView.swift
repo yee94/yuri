@@ -1,11 +1,15 @@
 #if canImport(UIKit) && canImport(WebKit) && canImport(NativeShell)
 import UIKit
 import WebKit
+import Network
 
 @MainActor struct ResourceHTMLPrepared {
     let scope: ResourceWebPreviewScope, owner: String, entry: URL
     let initial: ResourceWebPreviewResponse
     let rules: WKContentRuleList
+    var proxiedRules: WKContentRuleList? = nil
+    var network: ResourceWebPreviewNetworkLease? = nil
+    var dataStore: WKWebsiteDataStore? = nil
     let current: () -> Bool
     let read: (String, Int) async throws -> ResourceWebPreviewResponse
     let diagnostic: (ResourceWebPreviewDiagnostic) -> Void
@@ -29,27 +33,61 @@ import WebKit
     private var web: WKWebView?
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var bytes = 0, requests = 0, stopped = false
+    private var networkReady = false
+    private var restoreProxy: (() -> Void)?
     var onFailure: (() -> Void)?
     var onLoaded: (() -> Void)?
     init(_ prepared: ResourceHTMLPrepared) {
         self.prepared = prepared; initial = prepared.initial
         super.init(frame: .zero)
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = prepared.dataStore ?? .nonPersistent()
         configuration.setURLSchemeHandler(ResourceHTMLSchemeHandler(self), forURLScheme: ResourceWebPreviewScope.scheme)
         configuration.userContentController.add(prepared.rules)
+        if let network = prepared.network, let proxiedRules = prepared.proxiedRules, #available(iOS 17.0, *) {
+            installProxy(network, rules: proxiedRules, in: configuration)
+        }
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.allowsAirPlayForMediaPlayback = false
         let web = WKWebView(frame: bounds, configuration: configuration); self.web = web
         web.navigationDelegate = self; addSubview(web)
         web.load(URLRequest(url: prepared.entry))
     }
+    @available(iOS 17.0, *)
+    private func installProxy(_ network: ResourceWebPreviewNetworkLease, rules: WKContentRuleList, in configuration: WKWebViewConfiguration) {
+        let store = configuration.websiteDataStore, content = configuration.userContentController
+        let previous = store.proxyConfigurations
+        restoreProxy = { store.proxyConfigurations = previous }
+        content.add(rules)
+        network.onPortChanged = { [weak self, weak content] port in
+            guard let self, let content else { return }
+            self.configureNetwork(port, store: store, content: content)
+        }
+        configureNetwork(network.port, store: store, content: content)
+    }
+    @available(iOS 17.0, *)
+    private func configureNetwork(_ port: UInt16?, store: WKWebsiteDataStore, content: WKUserContentController) {
+        guard !stopped, prepared.current(), let port, let endpoint = NWEndpoint.Port(rawValue: port) else {
+            if networkReady { content.add(prepared.rules) }
+            networkReady = false
+            return
+        }
+        var proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: .ipv4(.loopback), port: endpoint))
+        proxy.allowFailover = false
+        store.proxyConfigurations = [proxy]
+        content.remove(prepared.rules)
+        networkReady = true
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
     override func layoutSubviews() { super.layoutSubviews(); web?.frame = bounds }
     func stop() {
         guard !stopped else { return }
         stopped = true; tasks.values.forEach { $0.cancel() }; tasks.removeAll(); initial = nil
+        if networkReady { web?.configuration.userContentController.add(prepared.rules) }
+        networkReady = false
+        prepared.network?.onPortChanged = nil
         web?.stopLoading(); web?.navigationDelegate = nil; web?.removeFromSuperview(); web = nil
+        restoreProxy?(); restoreProxy = nil
     }
     func start(_ task: WKURLSchemeTask) {
         let key = ObjectIdentifier(task), scope = prepared.scope, owner = prepared.owner
@@ -78,7 +116,7 @@ import WebKit
                 guard response.data.count <= ResourceWebPreviewScope.totalLimit - bytes else { throw ResourceWebPreviewFailure.limit }
                 bytes += response.data.count
                 stage = .responseConstruct; prepared.diagnostic(ResourceWebPreviewDiagnostic(stage))
-                let head = try response.webResponse(for: url)
+                let head = try response.webResponse(for: url, networkReady: networkReady)
                 stage = .responseDeliver; prepared.diagnostic(ResourceWebPreviewDiagnostic(stage))
                 task.didReceive(head); task.didReceive(response.data); task.didFinish(); tasks.removeValue(forKey: key)
             } catch {
@@ -90,8 +128,15 @@ import WebKit
     }
     func cancel(_ task: WKURLSchemeTask) { tasks.removeValue(forKey: ObjectIdentifier(task))?.cancel() }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let permitted = !stopped && prepared.current() && action.targetFrame?.isMainFrame == true && action.request.httpMethod == "GET"
-            && action.request.url.map { (try? prepared.scope.route($0, owner: prepared.owner)) != nil } == true
+        let permitted = !stopped && prepared.current() && action.request.url.map { url in
+            if action.targetFrame?.isMainFrame == true {
+                return action.request.httpMethod == "GET" && (try? prepared.scope.route(url, owner: prepared.owner)) != nil
+            }
+            if networkReady, action.targetFrame != nil, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return true }
+            return action.targetFrame != nil && action.request.httpMethod == "GET"
+                && (["about:blank", "about:srcdoc"].contains(url.absoluteString) || url.scheme == "blob"
+                    || (try? prepared.scope.route(url, owner: prepared.owner)) != nil)
+        } == true
         prepared.diagnostic(ResourceWebPreviewDiagnostic(.navigationPolicy, error: permitted ? nil : ResourceWebPreviewFailure.invalid))
         decisionHandler(permitted ? .allow : .cancel)
     }

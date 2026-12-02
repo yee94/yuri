@@ -65,7 +65,8 @@ it('typechecks every production iOS source against the real NativeShell SDK with
   expect(JSON.parse(result.stdout.trim())).toMatchObject({ typechecked: true, changedAfterSnapshot: [] });
   const source = readFileSync(path.join(root, 'ios/ResourceWebPreviewView.swift'), 'utf8');
   expect(source).not.toMatch(/URLSession\s*\(|URLSession\.shared|RelayTunnel\s*\(/);
-  expect(source).toContain('let head = try response.webResponse(for: url)');
+  expect(source).toContain('let head = try response.webResponse(for: url, networkReady: networkReady)');
+  expect(source).toContain('ProxyConfiguration(socksv5Proxy:');
   expect(source).toContain('task.didReceive(head); task.didReceive(response.data)');
 }, 190_000);
 

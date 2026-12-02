@@ -34,6 +34,7 @@ struct ResourceWebPreviewRequest {
         let transport: ResourceWebPreviewTransport
         var isClosing = false
         var closed: [CheckedContinuation<Void, Never>] = []
+        fileprivate(set) var network: ResourceWebPreviewNetworkLease?
         init(_ request: ResourceWebPreviewRequest, _ transport: ResourceWebPreviewTransport) { self.request = request; self.transport = transport }
     }
     private(set) var active: Ticket?
@@ -57,8 +58,18 @@ struct ResourceWebPreviewRequest {
         rememberClosed(ticket.request.expectedHost, ticket.request.owner)
         ticket.isClosing = true; return true
     }
+    func acquireNetwork(for ticket: Ticket, current: () -> Bool) async throws -> ResourceWebPreviewNetworkLease? {
+        guard matches(ticket), current(), !Task.isCancelled else { throw CancellationError() }
+        if let network = ticket.network { return network }
+        guard let acquire = ticket.transport.acquireNetwork else { return nil }
+        let network = try? await acquire()
+        guard matches(ticket), current(), !Task.isCancelled else { network?.release(); throw CancellationError() }
+        ticket.network = network
+        return network
+    }
     func retire(_ ticket: Ticket) -> Bool {
         guard active === ticket else { return false }
+        ticket.network?.release(); ticket.network = nil
         active = nil
         let pending = ticket.closed; ticket.closed.removeAll(); pending.forEach { $0.resume() }
         return true
@@ -99,9 +110,10 @@ struct ResourceWebPreviewResponse {
     var contentSecurityPolicy: String? = nil
 
     /// Preserve the full upstream Content-Type, including charset; never infer or transcode bytes.
-    func webResponse(for url: URL) throws -> HTTPURLResponse {
+    func webResponse(for url: URL, networkReady: Bool = false) throws -> HTTPURLResponse {
         try ResourceWebPreviewScope.validate(self, document: false)
-        let policy = ResourceWebPreviewScope.policy + (contentSecurityPolicy.map { ", " + $0 } ?? "")
+        let basePolicy = networkReady ? ResourceWebPreviewScope.proxiedPolicy : ResourceWebPreviewScope.policy
+        let policy = basePolicy + (contentSecurityPolicy.map { ", " + $0 } ?? "")
         let headers = ["Content-Type": mime, "Content-Security-Policy": policy, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"]
         guard let head = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers) else { throw ResourceWebPreviewFailure.response }
         return head
@@ -116,12 +128,41 @@ struct ResourceWebPreviewResponse {
     let read: (_ route: String, _ limit: Int) async throws -> ResourceWebPreviewResponse
 }
 
+/// Scoped loopback SOCKS5 proxy lease for resource HTML previews.
+/// Kept in Foundation without importing GuiNetworkLease so standalone Swift fixtures stay decoupled.
+@MainActor final class ResourceWebPreviewNetworkLease {
+    private var releaseOwner: (() -> Void)?
+    private(set) var port: UInt16?
+    var onPortChanged: ((UInt16?) -> Void)?
+
+    init(port: UInt16, release: @escaping () -> Void) {
+        self.port = port
+        releaseOwner = release
+    }
+
+    func update(_ port: UInt16?) {
+        guard releaseOwner != nil, self.port != port else { return }
+        self.port = port
+        onPortChanged?(port)
+    }
+
+    func release() {
+        let release = releaseOwner
+        releaseOwner = nil
+        port = nil
+        onPortChanged?(nil)
+        onPortChanged = nil
+        release?()
+    }
+}
+
 /// No credentials, endpoint, URLSession or alternate Relay owner enter the preview.
 /// Both closures must bound bytes DURING receipt, reject redirects and cancel on Host change.
 @MainActor struct ResourceWebPreviewTransport {
     let readFile: (_ route: String, _ limit: Int) async throws -> ResourceWebPreviewResponse
     let isCurrent: () -> Bool
     var prepareLoopback: ((_ url: String) async throws -> ResourceWebPreviewProxy)? = nil
+    var acquireNetwork: (() async throws -> ResourceWebPreviewNetworkLease)? = nil
 
     /// send is installed only by the captured RuntimeBridge, never by resource JavaScript.
     static func authorized(readFile: @escaping (String, Int) async throws -> ResourceWebPreviewResponse, isCurrent: @escaping () -> Bool,
@@ -203,11 +244,16 @@ struct ResourceWebPreviewScope {
     static let responseLimit = 8 * 1024 * 1024
     static let totalLimit = 32 * 1024 * 1024
     static let policy = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    static let proxiedPolicy = "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: http: https:; style-src 'self' 'unsafe-inline' http: https:; img-src 'self' data: blob: http: https:; font-src 'self' data: http: https:; media-src 'self' blob: http: https:; connect-src 'self' http: https: ws: wss:; frame-src 'self' blob: http: https:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     // WebKit content-blocker regexes do not support disjunctions (|).
     static let networkRules = """
     [{"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}},
      {"trigger":{"url-filter":"^wss?:"},"action":{"type":"block"}},
      {"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}},
+     {"trigger":{"url-filter":"^file:"},"action":{"type":"block"}}]
+    """
+    static let proxiedNetworkRules = """
+    [{"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}},
      {"trigger":{"url-filter":"^file:"},"action":{"type":"block"}}]
     """
 
@@ -617,6 +663,10 @@ import NativeShell
     private var preview: ResourceWebPreviewSurface?
     private weak var embedded: ResourceWebPreviewMountView?
     var initialFile: ((String, String, RuntimeHostScope) throws -> ResourceWebPreviewResponse)?
+    private var cachedBlockRules: WKContentRuleList?
+    private var cachedProxyRules: WKContentRuleList?
+    private var sharedDataStore: WKWebsiteDataStore?
+    private var sharedDataStoreScope: (hostID: String, lease: UUID)?
     private var operation: Task<Any?, Error>?
     private var completion: CheckedContinuation<Any?, Error>?
     private let diagnostic: ((ResourceWebPreviewDiagnostic) -> Void)?
@@ -659,9 +709,21 @@ import NativeShell
             throw ResourceWebPreviewFailure.response
         }
     }
+    private func resolveDataStore(for scope: RuntimeHostScope) -> WKWebsiteDataStore {
+        if let existing = sharedDataStore, let bound = sharedDataStoreScope,
+           bound.hostID == scope.hostID, bound.lease == scope.lease {
+            return existing
+        }
+        let created = WKWebsiteDataStore.nonPersistent()
+        sharedDataStore = created
+        sharedDataStoreScope = (scope.hostID, scope.lease)
+        return created
+    }
     /// Chain into RuntimeBridge.onInvalidate, app background, and native teardown.
     func invalidate() {
         enter(.invalidated)
+        sharedDataStore = nil
+        sharedDataStoreScope = nil
         if let ticket = ownership.active { terminate(ticket, result: .failure(CancellationError()), animated: false) }
         ownership.invalidateClosedOwners()
     }
@@ -753,15 +815,40 @@ import NativeShell
         enter(.entryValidate)
         try ResourceWebPreviewScope.validate(initial, document: true)
         enter(.rulesCompile)
-        guard let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "yuri-resource-no-network", encodedContentRuleList: ResourceWebPreviewScope.networkRules) else { throw ResourceWebPreviewFailure.response }
+        let rules: WKContentRuleList
+        if let cachedBlockRules { rules = cachedBlockRules }
+        else {
+            guard let compiled = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "yuri-resource-no-network", encodedContentRuleList: ResourceWebPreviewScope.networkRules) else { throw ResourceWebPreviewFailure.response }
+            cachedBlockRules = compiled; rules = compiled
+        }
         try Task.checkCancellation(); guard current() else { throw CancellationError() }
-        return ResourceHTMLPrepared(scope: scope, owner: owner, entry: entry, initial: initial, rules: rules, current: current, read: read,
+        var proxiedRules: WKContentRuleList?
+        if #available(iOS 17.0, *), transport.acquireNetwork != nil {
+            if let cachedProxyRules { proxiedRules = cachedProxyRules }
+            else {
+                let compiled = try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "yuri-resource-proxied-network", encodedContentRuleList: ResourceWebPreviewScope.proxiedNetworkRules)
+                cachedProxyRules = compiled; proxiedRules = compiled
+            }
+        }
+        let network = proxiedRules == nil ? nil : try await ownership.acquireNetwork(for: ticket, current: current)
+        try Task.checkCancellation(); guard current() else { throw CancellationError() }
+        let dataStore = resolveDataStore(for: request.expectedHost)
+        return ResourceHTMLPrepared(scope: scope, owner: owner, entry: entry, initial: initial, rules: rules, proxiedRules: proxiedRules, network: network, dataStore: dataStore, current: current, read: read,
             diagnostic: { [weak self] event in if self?.ownership.matches(ticket) == true { self?.report(event) } })
     }
+    private func presenter(from root: UIViewController) -> UIViewController? {
+        guard root.viewIfLoaded?.window != nil else { return nil }
+        var current = root
+        while let presented = current.presentedViewController {
+            if presented.isBeingDismissed { return nil }
+            current = presented
+        }
+        return current.viewIfLoaded?.window != nil && !current.isBeingPresented && !current.isBeingDismissed ? current : nil
+    }
     private func prepareAndPresent(_ ticket: ResourceWebPreviewOwnership.Ticket) async throws -> Any? {
-        guard preview == nil, completion == nil, let controller, controller.presentedViewController == nil else { throw ResourceWebPreviewFailure.busy }
+        guard preview == nil, completion == nil, let controller, presenter(from: controller) != nil else { throw ResourceWebPreviewFailure.busy }
         let prepared = try await prepare(ticket)
-        try Task.checkCancellation(); guard prepared.current(), controller.presentedViewController == nil else { throw CancellationError() }
+        try Task.checkCancellation(); guard prepared.current(), let host = presenter(from: controller) else { throw CancellationError() }
         let surface = ResourceWebPreviewSurface(content: ResourceHTMLContentView(prepared))
         surface.onClose = { [weak self] in self?.terminate(ticket, result: .success(["closed": true]), animated: true) }
         surface.onFailure = { [weak self] in self?.terminate(ticket, result: .failure(ResourceWebPreviewFailure.response), animated: true) }
@@ -773,7 +860,7 @@ import NativeShell
                 completion = continuation
                 let navigation = UINavigationController(rootViewController: surface)
                 self.navigation = navigation
-                controller.present(navigation, animated: true)
+                host.present(navigation, animated: true)
                 navigation.presentationController?.delegate = self
             }
         }, onCancel: { Task { @MainActor in self.terminate(ticket, result: .failure(CancellationError()), animated: false) } })

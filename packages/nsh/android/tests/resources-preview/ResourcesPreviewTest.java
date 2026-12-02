@@ -76,6 +76,73 @@ public final class ResourcesPreviewTest {
         check("Apps allows external HTTPS", GuiPluginPreviewScope.externalHttps("https://example.com/dashboard"));
         check("Apps refuses HTTP and local or credential URLs", List.of("http://example.com/", "https://127.0.0.2/", "https://test.localhost/",
                 "https://owner.yuri-plugin.invalid/", "https://user@example.com/").stream().noneMatch(GuiPluginPreviewScope::externalHttps));
+
+        GuiPluginPreviewBridge.Response htmlDoc = new GuiPluginPreviewBridge.Response(200, "text/html", new byte[0], null);
+        Map<String, String> directHeaders = GuiPluginPreviewScope.responseHeaders(htmlDoc, true, true, "https://owner.yuri-plugin.invalid");
+        check("GUI direct CSP permits external https scripts", directHeaders.get("Content-Security-Policy").contains("script-src 'self' https: blob:"));
+        Map<String, String> resourceHeaders = GuiPluginPreviewScope.responseHeaders(htmlDoc, false, true, "https://owner.yuri-plugin.invalid");
+        check("GUI direct resource CSP permits external https scripts", resourceHeaders.get("Content-Security-Policy").contains("script-src https://owner.yuri-plugin.invalid https: blob:"));
+        Map<String, String> previewExtHeaders = new ResourceWebPreviewScope.ResourceWebPreviewResponse(200, "text/html", new byte[0]).webHeaders(true);
+        check("HTML preview external CSP permits external https scripts", previewExtHeaders.get("Content-Security-Policy").contains("script-src 'self' https: blob:"));
+
+        java.io.File cacheDir = java.nio.file.Files.createTempDirectory("yuri-bundle-cache-").toFile();
+        try {
+            String token = "a".repeat(64);
+            String otherToken = "b".repeat(64);
+            GuiPluginPreviewBridge.BundleCodeCache cache = new GuiPluginPreviewBridge.BundleCodeCache(cacheDir, scope.hostID);
+            GuiPluginPreviewBridge.Request bundleReq = GuiPluginPreviewBridge.Request.parse(
+                    Map.of("method", "GET", "route", "/api/plugin/gui?id=%40eficy%2Fopencode2-plugin"));
+            check("bundle cache extracts decoded pluginID", "@eficy/opencode2-plugin".equals(GuiPluginPreviewBridge.BundleCodeCache.pluginID(bundleReq)));
+            byte[] fullJson = "{\"code\":\"module.exports={setup(){}};\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"options\":{\"secret\":\"live-only\"}}".getBytes(StandardCharsets.UTF_8);
+            GuiPluginPreviewBridge.Response fullResp = new GuiPluginPreviewBridge.Response(200, "application/json", fullJson,
+                    Map.of("x-yuri-gui-revision", token, "x-yuri-gui-code", "full"));
+            check("bundle cache stores full response", GuiPluginPreviewBridge.BundleCodeCache.materialize("@eficy/opencode2-plugin", null, fullResp, cache) != null);
+            GuiPluginPreviewBridge.BundleCodeCache reloaded = new GuiPluginPreviewBridge.BundleCodeCache(cacheDir, scope.hostID);
+            GuiPluginPreviewBridge.BundleCodeCache.Entry entry = reloaded.read("@eficy/opencode2-plugin");
+            check("bundle cache persists code across reload", entry != null && token.equals(entry.token) && "module.exports={setup(){}};".equals(entry.code));
+            GuiPluginPreviewBridge.BundleCodeCache otherHost = new GuiPluginPreviewBridge.BundleCodeCache(cacheDir, "other-host");
+            check("bundle cache isolates hosts", otherHost.read("@eficy/opencode2-plugin") == null);
+            java.io.File[] files = cacheDir.listFiles();
+            boolean leakedOptions = false;
+            if (files != null) {
+                for (java.io.File f : files) {
+                    if (f.isFile() && new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).contains("live-only")) {
+                        leakedOptions = true;
+                    }
+                }
+            }
+            check("bundle cache never persists options", !leakedOptions);
+            GuiPluginPreviewBridge.Request withRev = GuiPluginPreviewBridge.BundleCodeCache.withRevisionHeader(bundleReq, token);
+            check("bundle cache attaches revision header", token.equals(withRev.headers.get("x-yuri-gui-revision")));
+            byte[] cachedJson = "{\"code\":\"\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"options\":{\"secret\":\"fresh\"}}".getBytes(StandardCharsets.UTF_8);
+            GuiPluginPreviewBridge.Response cachedResp = new GuiPluginPreviewBridge.Response(200, "application/json", cachedJson,
+                    Map.of("x-yuri-gui-revision", token, "x-yuri-gui-code", "cached"));
+            GuiPluginPreviewBridge.Response materialized = GuiPluginPreviewBridge.BundleCodeCache.materialize("@eficy/opencode2-plugin", entry, cachedResp, reloaded);
+            check("bundle cache materializes cached response", materialized != null && "full".equals(materialized.headers.get("x-yuri-gui-code")));
+            Map<String, Object> matObj = ResourceJson.object(ResourceJson.parse(new String(materialized.data, StandardCharsets.UTF_8)));
+            check("bundle cache merges code with fresh options", matObj != null && "module.exports={setup(){}};".equals(matObj.get("code"))
+                    && "fresh".equals(ResourceJson.object(matObj.get("options")).get("secret")));
+            GuiPluginPreviewBridge.Response badRev = new GuiPluginPreviewBridge.Response(200, "application/json", cachedJson,
+                    Map.of("x-yuri-gui-revision", otherToken, "x-yuri-gui-code", "cached"));
+            check("bundle cache rejects mismatched cached revision", GuiPluginPreviewBridge.BundleCodeCache.materialize("@eficy/opencode2-plugin", entry, badRev, reloaded) == null);
+        } finally {
+            java.io.File[] files = cacheDir.listFiles();
+            if (files != null) for (java.io.File f : files) f.delete();
+            cacheDir.delete();
+        }
+
+        GuiPluginPreviewBridge.HostHintCache hints = new GuiPluginPreviewBridge.HostHintCache();
+        long now = 1_000_000L;
+        check("host hints starts unconfirmed", !hints.hasConfirmedZeroEnabledPlugins(scope, now));
+        hints.record(scope, 0, now);
+        check("host hints confirms zero within TTL", hints.hasConfirmedZeroEnabledPlugins(scope, now + 10_000L));
+        check("host hints expires after TTL", !hints.hasConfirmedZeroEnabledPlugins(scope, now + 31_000L));
+        check("host hints isolates lease", !hints.hasConfirmedZeroEnabledPlugins(new RuntimeHostScope(scope.hostID, "00000000-0000-4000-8000-000000000002"), now));
+        hints.record(scope, 1, now);
+        check("host hints clears when plugins present", !hints.hasConfirmedZeroEnabledPlugins(scope, now));
+        hints.record(scope, 0, now);
+        hints.invalidate();
+        check("host hints clears on invalidate", !hints.hasConfirmedZeroEnabledPlugins(scope, now));
     }
 
     private static void projectIcons() throws Exception {

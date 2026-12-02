@@ -22,6 +22,10 @@ final class ResourceWebPreviewScope {
             + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
             + "media-src 'self' blob:; connect-src 'self'; frame-src 'none'; worker-src 'none'; "
             + "object-src 'none'; base-uri 'none'; form-action 'none'";
+    static final String EXTERNAL_POLICY = "default-src 'none'; script-src 'self' https: blob: 'unsafe-eval' 'unsafe-inline'; "
+            + "style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' https: data:; "
+            + "media-src 'self' https: blob:; connect-src 'self' https: wss:; frame-src 'self' https: blob:; "
+            + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
     private static final String ALLOWED_PATH = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()";
     private static final Set<String> LOOPBACK_HOSTS = new HashSet<>(Arrays.asList("localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"));
@@ -348,9 +352,14 @@ final class ResourceWebPreviewScope {
 
         /** Response headers handed to the WebView; the iOS WKURLSchemeTask equivalent. */
         java.util.Map<String, String> webHeaders() {
+            return webHeaders(false);
+        }
+
+        java.util.Map<String, String> webHeaders(boolean externalHttps) {
             java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
             headers.put("Content-Type", mime);
-            headers.put("Content-Security-Policy", POLICY + (contentSecurityPolicy == null ? "" : ", " + contentSecurityPolicy));
+            String basePolicy = externalHttps ? EXTERNAL_POLICY : POLICY;
+            headers.put("Content-Security-Policy", basePolicy + (contentSecurityPolicy == null ? "" : ", " + contentSecurityPolicy));
             headers.put("Cache-Control", "no-store");
             headers.put("Referrer-Policy", "no-referrer");
             headers.put("X-Content-Type-Options", "nosniff");

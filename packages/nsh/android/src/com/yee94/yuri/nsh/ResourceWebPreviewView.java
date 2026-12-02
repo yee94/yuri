@@ -83,7 +83,7 @@ final class ResourceWebPreviewView extends FrameLayout {
         settings.setAllowContentAccess(false);
         settings.setDomStorageEnabled(false);
         settings.setDatabaseEnabled(false);
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
@@ -91,8 +91,11 @@ final class ResourceWebPreviewView extends FrameLayout {
         created.setBackgroundColor(Color.WHITE);
         created.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
                 boolean permitted = !stopped && prepared.current.current() && "GET".equals(request.getMethod())
-                        && logicalRoute(request.getUrl().toString()) != null;
+                        && (logicalRoute(url) != null
+                                || (!request.isForMainFrame() && (url.equals("about:blank") || url.equals("about:srcdoc")
+                                        || url.startsWith("blob:") || GuiPluginPreviewScope.externalHttps(url))));
                 prepared.diagnostic.report("navigation.policy", permitted ? null : "invalid", permitted ? null : 0);
                 return !permitted;
             }
@@ -144,7 +147,10 @@ final class ResourceWebPreviewView extends FrameLayout {
         if (pending >= 8 || requests >= 256) return reject("scheme.admission", "invalid");
         String url = request.getUrl().toString();
         String route = logicalRoute(url);
-        if (route == null) return reject("scheme.admission", "invalid");
+        if (route == null) {
+            if (!request.isForMainFrame() && GuiPluginPreviewScope.externalHttps(url)) return null;
+            return reject("scheme.admission", "invalid");
+        }
         requests += 1;
         pending += 1;
         try {
@@ -169,7 +175,7 @@ final class ResourceWebPreviewView extends FrameLayout {
             }
             bytes += response.data.length;
             prepared.diagnostic.report("response.deliver", null, null);
-            Map<String, String> headers = response.webHeaders();
+            Map<String, String> headers = response.webHeaders(true);
             WebResourceResponse result = new WebResourceResponse(
                     response.mime.isEmpty() ? "application/octet-stream" : response.mime,
                     null, response.status, "OK", headers, new ByteArrayInputStream(response.data));

@@ -283,7 +283,8 @@ public final class RelayTunnel {
     }
 
     public static boolean allowsWebSocketPath(String path) {
-        return "/api/remote-desktop/ws".equals(path) || "/api/dictation/ws".equals(path) || "/api/terminal/ws".equals(path);
+        return "/api/remote-desktop/ws".equals(path) || "/api/dictation/ws".equals(path)
+                || "/api/terminal/ws".equals(path) || "/api/gui-network/ws".equals(path);
     }
 
     public WebSocket openWebSocket(String path, String urlToken, long timeoutSeconds) throws RelayTunnelFailure {
