@@ -90,7 +90,9 @@ export function NativeTurnChangesCard(props: {
           <View class="h-7 w-7 android:h-6 android:w-6 shrink-0 rounded-lg bg-secondary items-center justify-center"><Icon name="file-edit" size={android ? 14 : 15} /></View>
           <View class="flex-1 min-w-0 gap-0.5">
             <Text class="text-xs font-semibold text-foreground" style={{ numberOfLines: android ? 2 : 1 }}>{t(count() === 1 ? 'chat.changedFiles.editedFilesSingle' : 'chat.changedFiles.editedFilesPlural', { count: count() })}</Text>
-            <ChangeCounts additions={totals()?.additions} deletions={totals()?.deletions} />
+            <If when={!!totals()}><ChangeCounts additions={totals()?.additions} deletions={totals()?.deletions} /></If>
+            {/* WebView parity: hold the totals line while the diff is unread so the title never shifts. */}
+            <If when={!totals()}><Text testID="turn-changes-totals-pending" accessible={false} class="text-xs font-medium text-muted-foreground opacity-50">···</Text></If>
           </View>
         </View>
         <View class="flex-row items-center gap-2 android:gap-1.5 shrink-0" style={android ? { marginLeft: 'auto', maxWidth: '100%' } : undefined}>

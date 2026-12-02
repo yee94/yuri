@@ -16,6 +16,7 @@ const deferred = <T>() => { let resolve!: (value: T) => void; const promise = ne
 const token = 'opaque:/+?=& next';
 const rows = (start: number, count = 20) => Array.from({ length: count }, (_, i) => ({ id: `row-${start + i}`, type: 'user', text: `Body ${start + i}` }));
 const page = (start: number, next: string | null = token, count = 20) => ({ data: rows(start, count).reverse(), cursor: { next } });
+const sized = (url: URL, prefix: string, type: string) => Array.from({ length: Number(url.searchParams.get('limit')) }, (_, i) => ({ id: `${prefix}-${i}`, type, text: `${prefix} ${i}` }));
 let read: (url: URL) => unknown;
 const requests = () => h.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.path.includes('/message?')).map(([, input]) => new URL(input.path, 'https://fixture.example'));
 beforeEach(() => {
@@ -42,17 +43,22 @@ it('opens a split turn by paging serially until the first authored user message,
   read = url => {
     switch (url.searchParams.get('cursor')) {
       case null: return assistantPage(60, token);
-      case token: return { data: rows(40).map(row => ({ ...row, type: 'system' })), cursor: { next: 'assistant-only' } };
-      case 'assistant-only': return assistantPage(20, 'user-page');
-      case 'user-page': return { data: [...assistantPage(1, '').data.slice(0, 19), rows(0)[0]], cursor: { next: 'unneeded' } };
+      case token: return { data: sized(url, 'system', 'system'), cursor: { next: 'assistant-only' } };
+      case 'assistant-only': return { data: sized(url, 'step', 'assistant'), cursor: { next: 'user-page' } };
+      case 'user-page': return { data: [...sized(url, 'tail', 'assistant').slice(1), rows(0)[0]], cursor: { next: 'unneeded' } };
       default: throw new Error('Unexpected page after authored message');
     }
   };
   const { chat } = await open(true);
   await flush();
-  expect(requests().map(url => url.searchParams.get('cursor'))).toEqual([null, token, 'assistant-only', 'user-page']);
+  // The search for the latest authored turn widens each automatic page, capped at the Host scan width.
+  expect(requests().map(url => [url.searchParams.get('cursor'), url.searchParams.get('limit')])).toEqual([[null, '20'], [token, '40'], ['assistant-only', '80'], ['user-page', '100']]);
   expect(chat.visibleMessages().find(row => row.role === 'user')?.id).toBe('row-0');
   expect(chat.more()).toBe(true);
+  // Reader-driven paging after the search keeps the ordinary page width.
+  read = url => url.searchParams.get('cursor') === 'unneeded' ? page(500, null) : (() => { throw new Error('Unexpected page'); })();
+  await chat.loadOlder(); await flush();
+  expect(requests().at(-1)?.searchParams.get('limit')).toBe('20');
 });
 
 it('loads the latest authored user while inbox initialization is still pending', async () => {
@@ -80,11 +86,11 @@ it('keeps reporting an incomplete initial turn across slow status and shell-only
   read = url => {
     const cursor = url.searchParams.get('cursor');
     if (!cursor) return { data: rows(40).map(row => ({ ...row, type: 'assistant' })), cursor: { next: token } };
-    if (cursor === token) return { data: rows(20).map(row => ({ ...row, type: 'shell' })), cursor: { next: 'authored' } };
+    if (cursor === token) return { data: sized(url, 'shell', 'shell'), cursor: { next: 'authored' } };
     return older.promise;
   };
   const { chat } = await open(true);
-  expect(chat.messages()).toHaveLength(40);
+  expect(chat.messages()).toHaveLength(60);
   expect(requests().at(-1)?.searchParams.get('cursor')).toBe('authored');
   expect(chat.initialHistoryPending()).toBe(true);
   older.resolve(page(0, null)); await flush();
@@ -526,6 +532,9 @@ it('drops a seeded live row the Host never confirmed and keeps the older loaded 
 it('a partial cold seed lets the first newest Host page own the older cursor', async () => {
   h.authorizationID = 'fixture-authorization';
   const { chat } = await open(); await chat.loadOlder(); await flush();
+  // Disk waits for the quiet period after page commits; memory already holds the window.
+  expect([...h.storage.keys()].some(name => name.startsWith('nsh:history-cache:v1:record:'))).toBe(false);
+  await vi.advanceTimersByTimeAsync(1000);
   const key = [...h.storage.keys()].find(name => name.startsWith('nsh:history-cache:v1:record:'))!;
   const stored = JSON.parse(h.storage.get(key)!);
   stored.snapshot = { ...stored.snapshot, messages: stored.snapshot.messages.slice(-30), cursor: null, complete: false, partial: true };
@@ -550,7 +559,8 @@ it('a cold seed without the latest authored user waits for the opening fill inst
   const state = await import('./state'); await state.loadConnections();
   const first = await leave(() => state.createChat(target, { loadLatestUser: true }));
   dispatchStream('reconnected'); await vi.advanceTimersByTimeAsync(120); await flush();
-  first.close();
+  // Closing the Chat writes the pending disk record at once instead of waiting for the quiet period.
+  first.close(); await flush();
   const key = [...h.storage.keys()].find(name => name.startsWith('nsh:history-cache:v1:record:'))!;
   const stored = JSON.parse(h.storage.get(key)!);
   stored.snapshot = { ...stored.snapshot, messages: stored.snapshot.messages.slice(-3), cursor: null, complete: false, partial: true };

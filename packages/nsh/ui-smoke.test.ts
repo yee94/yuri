@@ -52,11 +52,16 @@ test('settled turn Changes keeps its preview on failure, then opens historical d
     'await app.wait(250);',
     'expect(app.shows("id:turn-changes-retry")).toBe(false);',
     'expect(app.enabled("id:turn-changes-open")).toBe(false);',
+    'const titleOffset = () => app.layout("text:Edited 4 files").y - app.layout("id:turn-changes-open").y;',
+    'const pendingTitleOffset = titleOffset();',
     'await app.back();',
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
     'await app.waitFor("text:Edited 4 files");',
     'await app.waitUntil(() => app.enabled("id:turn-changes-open"));',
+    // The totals slot is reserved while the diff is unread, so arriving totals never move the title.
+    'expect(app.shows("text:+4")).toBe(true);',
+    'expect(titleOffset()).toBe(pendingTitleOffset);',
     // Re-entry presents the settled card in its final form with the transcript, without a Host read.
     'await app.back();',
     'await app.waitFor("text:Native conversation");',

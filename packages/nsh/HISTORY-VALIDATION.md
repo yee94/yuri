@@ -4,7 +4,7 @@
 
 ## 源码证据与 ownership
 
-- Web 协议：`packages/ui/src/sync/session-projection-api.ts`；会话 `limit=20`，初次 `order=desc`，后续 opaque `cursor`，cursor 请求不附加 order。短 **raw** 页才 exhausted；过滤后的 system-only 空页不等于历史已空。
+- Web 协议：`packages/ui/src/sync/session-projection-api.ts`；会话 `limit=20`，初次 `order=desc`，后续 opaque `cursor`，cursor 请求不附加 order。短 **raw** 页才 exhausted；过滤后的 system-only 空页不等于历史已空。例外：冷打开为找最近一条用户消息自动补载的页依次请求 40、80、100 条，「短页」按该页实际 limit 判定（见 `DOCUMENTATION.md`）。
 - Web 保序：`packages/ui/src/sync/transcript-order.ts`，incoming 顺序权威，ID 只标识，不作时间排序。本轮 history helper 复用此纯函数。
 - Web 手势：chat `DOCUMENTATION.md` 的 Mobile history gesture budget / iOS history read-position restoration；每个向旧端手势最多一页，不由布局/请求完成重新授权。
 - 本机 NSH 0.4 `.nsh/types/nsh/index.d.ts` / `types.d.ts` 与 Context7 `/longbridge/nsh` 的 lists / scrolling-and-lists 文档：`inverted` + newest-first 展示数组，`onLoadMore` 是旧端（物理顶部）；`onLoadMoreAtStart` 是最新端（物理底部）。**必须安装 start listener** 才启用离底后的 keyed-visible-row preservation。没有这个 listener，inverted 的旧兼容行为仅保底距。
