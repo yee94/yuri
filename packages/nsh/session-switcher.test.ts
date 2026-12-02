@@ -43,26 +43,29 @@ describe('thin session switcher navigation', () => {
     const routes = [{ target, draft: 'unsent text', references: ['src/native.ts'] }, { picker: true }];
     const retained = routes[0], events: string[] = [];
     const destination = { ...target, id: 'ses_b' };
-    createSessionSwitcherSelection({ currentTarget: target, current: () => true, close() { events.push('close'); routes.pop(); }, openChat(next) { events.push('open'); routes.push({ target: next, draft: '', references: [] }); } })(destination);
+    let afterClose: (() => void) | undefined;
+    createSessionSwitcherSelection({ currentTarget: target, current: () => true, close(next) { events.push('close'); afterClose = next; }, openChat(next) { events.push('open'); routes.push({ target: next, draft: '', references: [] }); } })(destination);
+    expect(events).toEqual(['close']);
+    routes.pop(); afterClose?.();
     expect(events).toEqual(['close', 'open']); expect(routes[0]).toBe(retained);
     expect(retained).toMatchObject({ draft: 'unsent text', references: ['src/native.ts'] });
     routes.pop(); expect(routes[0]).toBe(retained);
   });
   it('same session closes without another Chat; exact-message navigation is never swallowed', () => {
     const opened: unknown[] = [], events: string[] = [], location = { messageID: 'opaque/message?exact#anchor' };
-    const select = createSessionSwitcherSelection({ currentTarget: target, current: () => true, close: () => events.push('close'), openChat: (next, options) => opened.push([next, options]) });
+    const select = createSessionSwitcherSelection({ currentTarget: target, current: () => true, close: next => { events.push('close'); next?.(); }, openChat: (next, options) => opened.push([next, options]) });
     select(target); expect(opened).toEqual([]);
     select(target, location); expect(opened).toEqual([[target, location]]);
     expect((opened[0] as unknown[])[1]).toBe(location); expect(events).toHaveLength(2);
   });
   it('uses exact runtime directory identity, not ID/project guesses, and ignores stale scope', () => {
     const opened: unknown[] = [];
-    const select = createSessionSwitcherSelection({ currentTarget: target, current: () => true, close: () => {}, openChat: next => opened.push(next) });
+    const select = createSessionSwitcherSelection({ currentTarget: target, current: () => true, close: next => next?.(), openChat: next => opened.push(next) });
     select({ ...target, directory: '/workspace/first' }); expect(opened).toHaveLength(1);
     select({ ...target, kind: 'session', remote: { hubId: 'hub', hostId: 'host', instanceId: 'instance' } });
     expect(opened).toHaveLength(2);
     const remote = { ...target, kind: 'session', remote: { hubId: 'hub', hostId: 'host', instanceId: 'instance', scopeGeneration: 'old' } } as const;
-    const selectRemote = createSessionSwitcherSelection({ currentTarget: remote, current: () => true, close: () => {}, openChat: next => opened.push(next) });
+    const selectRemote = createSessionSwitcherSelection({ currentTarget: remote, current: () => true, close: next => next?.(), openChat: next => opened.push(next) });
     selectRemote(remote);
     expect(opened).toHaveLength(2);
     selectRemote({ ...remote, remote: { ...remote.remote, scopeGeneration: 'new' } });

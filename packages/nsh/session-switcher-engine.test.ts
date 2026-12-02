@@ -29,9 +29,14 @@ it.skipIf(process.env.NSH_SESSION_SWITCHER_ENGINE !== '1')('production catalog/h
       'await app.press("id:session-switcher-open"); await app.waitFor("id:projects-task-ses_a");',
       'await app.press("id:projects-task-ses_a"); await app.waitFor("id:session-switcher-draft");',
       'expect(app.value("id:session-switcher-draft")).toBe("Keep the original Chat draft");',
-      'await app.press("id:session-switcher-open"); await app.waitFor("id:session-switcher-tab-pinned");',
-      'await app.press("id:session-switcher-tab-pinned"); await app.waitFor("id:projects-task-ses_b");',
-      'expect(app.layout("id:projects-task-ses_a")).toBe(null);',
+      'await app.press("id:session-switcher-open"); await app.waitFor("id:projects-task-ses_b");',
+      'expect(app.layout("id:session-switcher-tabs")).toBe(null);',
+      'expect(app.layout("id:projects-task-ses_b").y).toBeLessThan(app.layout("id:projects-task-ses_a").y);',
+      'expect(app.layout("id:projects-task-paging_34")).toBe(null);',
+      'await app.scroll("id:session-switcher-tasks", 5000);',
+      'await app.waitFor("id:projects-task-paging_34");',
+      'expect(app.layout("id:projects-task-more")).toBe(null);',
+      'await app.scroll("id:session-switcher-tasks", -5000);',
       'await app.press("id:projects-task-ses_b"); await app.waitUntil(() => app.texts().includes("/workspace/second"));',
       'expect(app.value("id:session-switcher-draft")).toBe("");',
       'await app.back(); await app.waitFor("id:session-switcher-draft");',
@@ -49,7 +54,7 @@ it.skipIf(process.env.NSH_SESSION_SWITCHER_ENGINE !== '1')('production catalog/h
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }, 100_000);
 
-it('previews the session sheet during a transcript swipe and keeps vertical scrolling and cancellation separate', async () => {
+it('opens the shared session sheet on left swipe release and preserves the transcript scroll position', async () => {
   const parent = process.env.OPENCODE_TMP_DIR || path.join(tmpdir(), 'opencode');
   mkdirSync(parent, { recursive: true });
   const directory = mkdtempSync(path.join(parent, 'session-switcher-swipe-'));
@@ -62,15 +67,12 @@ it('previews the session sheet during a transcript swipe and keeps vertical scro
     const script = 'session-switcher-swipe.test.ts';
     writeFileSync(path.join(fixture.cwd, script), [
       'import { expect, open, test } from "nsh/test";',
-      'test("transcript swipe and grabber settle", async () => {',
+      'test("transcript swipe and sheet dismissal", async () => {',
       `const app = await open(${JSON.stringify('./' + fixture.entry)}, { network: "live" });`,
-      'const transcript = "id:session-switcher-list", sheet = "id:session-switcher-sheet";',
+      'const transcript = "id:session-switcher-list", sheet = "id:session-switcher-content";',
       'const offset = () => Number(app.accessibility("id:session-switcher-scroll-offset").label);',
       'await app.waitFor(transcript);',
-      ...(ios ? [
-        'expect(app.layout("id:session-switcher-overlay")).not.toBe(null);',
-        'expect(app.layout("id:session-switcher-content")).toBe(null);',
-      ] : []),
+      'expect(app.layout("id:session-switcher-content")).toBe(null);',
       ...(ios || android ? [
         drag('"id:session-switcher-horizontal"', -167, 0),
         'await app.waitUntil(() => Number(app.accessibility("id:session-switcher-horizontal-offset").label) > 0);',
@@ -82,61 +84,59 @@ it('previews the session sheet during a transcript swipe and keeps vertical scro
       'const anchor = offset();',
       ...(android ? [drag('transcript', -24, 0)] : [
         'await app.dragAndHold(transcript, {x: -24, y: 0}, {hold: 0});',
-        'await app.waitUntil(() => app.layout(sheet) !== null);',
+        'await app.waitFor("text:Tracking swipe");',
+        'expect(app.layout(sheet)).toBe(null);',
         'await app.drop();',
       ]),
       'await app.waitUntil(() => app.layout(sheet) === null);',
-      ...(ios ? ['expect(app.layout("id:session-switcher-overlay")).not.toBe(null);'] : []),
       drag('transcript', -92, 25),
-      'const grabber = "id:session-switcher-grabber";',
-      'await app.waitFor(grabber);',
-      'await app.waitFor("text:Switcher detent 0.72");',
+      'await app.waitFor(sheet);',
       'await app.waitFor("id:projects-task-ses_a");',
       'expect(app.layout("id:projects-home-scroll")).toBe(null);',
-      'expect(app.layout("id:projects-task-menu-ses_a")).toBe(null);',
-      'await app.press("id:session-switcher-tab-local:first");',
-      'await app.waitUntil(() => app.layout("id:projects-task-ses_a") === null);',
-      'await app.press("id:session-switcher-tab-local:second");',
-      'await app.waitFor("id:projects-task-ses_a");',
+      'expect(app.layout("id:projects-task-filter-active")).toBe(null);',
+      'expect(app.layout("id:session-switcher-tabs")).toBe(null);',
+      'expect(app.layout("id:session-switcher-close")).toBe(null);',
+      'expect(app.layout("id:session-switcher-search")).toBe(null);',
+      // The stock iOS host verifies gesture admission and rendering. The UIKit
+      // carrier registers Yuri's SheetPresentation for dismissal validation.
+      ...(ios ? [drag('"id:session-switcher-tasks"', 0, -180), 'return;'] : []),
       ...(ios || android ? [] : [
         'await app.press("id:projects-task-ses_a");',
         'await app.waitUntil(() => app.layout(sheet) === null);',
         'expect(offset()).toBe(anchor);',
         drag('transcript', -92, 25),
-        'await app.waitFor(grabber);',
-        'await app.waitFor("text:Switcher detent 0.72");',
+        'await app.waitFor(sheet);',
       ]),
-      drag('"id:session-switcher-grabber"', 0, -190),
-      'await app.waitFor("text:Switcher detent 0.98");',
-      drag('"id:session-switcher-grabber"', 0, 190),
-      'await app.waitFor("text:Switcher detent 0.72");',
       ...(ios || android ? [
         'const tasks = "id:session-switcher-tasks";',
-        'for (let index = 0; index < 10; index++) {',
         drag('tasks', 0, -180),
-        '}',
         'expect(app.layout(sheet)).not.toBe(null);',
         ...(process.env.NSH_SESSION_SWITCHER_SCREENSHOT ? [`await app.screenshot(${JSON.stringify(process.env.NSH_SESSION_SWITCHER_SCREENSHOT)});`] : []),
       ] : []),
-      'await app.press("id:session-switcher-backdrop", {position: {x: 80, y: 115}});',
+      ...(android ? [
+        drag('"id:session-switcher-tasks"', 0, 175),
+        'if (app.layout(sheet) !== null) {',
+        drag('"id:session-switcher-tasks"', 0, 270),
+        '}',
+      ] : ['await app.press("id:projects-task-ses_a");']),
       'await app.waitUntil(() => app.layout(sheet) === null);',
       'await app.waitFor(transcript);',
       'expect(offset()).toBe(anchor);',
       drag('transcript', -55, 0),
-      'await app.waitFor(grabber);',
-      'await app.waitFor("text:Switcher detent 0.72");',
-      drag('"id:session-switcher-grabber"', 0, 250),
+      'await app.waitFor(sheet);',
+      ...(android ? [drag('"id:session-switcher-tasks"', 0, 260)] : ['await app.press("id:projects-task-ses_a");']),
       'await app.waitUntil(() => app.layout(sheet) === null);',
       'expect(offset()).toBe(anchor);',
       ios || android ? drag('transcript', 0, -85) : 'await app.scroll(transcript, 85);',
       'await app.waitUntil(() => offset() > anchor);',
       'expect(app.layout(sheet)).toBe(null);',
       'await app.press("id:session-switcher-interrupt");',
-      'await app.waitUntil(() => app.layout(sheet) !== null);',
-      'await app.waitUntil(() => app.layout(sheet) === null);',
+      'await app.waitFor("text:Tracking swipe");',
+      'await app.waitFor("text:Swipe idle");',
+      'expect(app.layout(sheet)).toBe(null);',
       ...(ios || android ? [] : [
         drag('transcript', -92, 25),
-        'await app.waitFor("text:Switcher detent 0.72");',
+        'await app.waitFor(sheet);',
         'await app.waitFor("id:projects-task-ses_b");',
         'await app.press("id:projects-task-ses_b");',
         'await app.waitFor("id:session-switcher-target-ses_b");',
@@ -152,7 +152,7 @@ it('previews the session sheet during a transcript swipe and keeps vertical scro
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }, 120_000);
 
-it('production Chat opens the dedicated switcher from shortcuts and keeps its draft after repeated swipe previews', async () => {
+it('production Chat opens the dedicated switcher from shortcuts and keeps its draft after repeated sheet presentations', async () => {
   const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tests/context-usage-production');
   const parent = process.env.OPENCODE_TMP_DIR || path.join(tmpdir(), 'opencode');
   mkdirSync(parent, { recursive: true });
@@ -169,19 +169,19 @@ it('production Chat opens the dedicated switcher from shortcuts and keeps its dr
       'await app.press("id:project-session-context-actual >> nth=0");',
       'await app.waitFor("text:Synthetic answer");',
       'await app.keyboard.press("mod+b");',
-      'await app.waitFor("id:session-switcher-search"); await app.waitFor("id:projects-task-context-actual");',
+      'await app.waitFor("id:session-switcher-new"); await app.waitFor("id:projects-task-context-actual");',
       'await app.press("id:projects-task-context-actual"); await app.waitFor("id:composer");',
       'await app.keyboard.press("mod+p"); await app.waitFor("id:projects-global-search");',
       'await app.type("id:projects-global-search", "Show Session Switcher");',
-      'await app.press("id:projects-search-command:toggle-sidebar"); await app.waitFor("id:session-switcher-search");',
+      'await app.press("id:projects-search-command:toggle-sidebar"); await app.waitFor("id:session-switcher-new");',
       'await app.keyboard.press("mod+b"); await app.waitFor("id:composer");',
-      'const sheet = "id:session-switcher-sheet", transcript = "id:transcript";',
+      'const sheet = "id:session-switcher-content", transcript = "id:transcript";',
       'for (let i = 0; i < 3; i++) {',
       '  await app.drag(transcript, {x: -24, y: 0}, {hold: 0});',
       '  await app.waitUntil(() => app.layout(sheet) === null);',
       '  await app.drag(transcript, {x: -55, y: 0}, {hold: 0});',
-      '  await app.waitFor("id:session-switcher-close");',
-      '  await app.press("id:session-switcher-backdrop", {position: {x: 100, y: 115}});',
+      '  await app.waitFor("id:session-switcher-new");',
+      '  await app.press("id:projects-task-context-actual");',
       '  await app.waitUntil(() => app.layout(sheet) === null);',
       '}',
       'await app.type("id:composer", "Still editable after swipe");',

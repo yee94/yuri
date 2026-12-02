@@ -1078,7 +1078,7 @@ function createProjectsScroll() {
     scrollTo: y => node?.scrollTo({ y, animated: false }),
     claim() { if (dragging()) return null; dragging.set(true); let released = false; return () => { if (!released) { released = true; dragging.set(false); } }; },
   };
-  return { drag, dragging, cancel, dismissSwipe,
+  return { drag, dragging, cancel, dismissSwipe, measure: () => node?.measure(),
     revealSwipe(close: () => void) { if (closeRevealedSwipe !== close) { dismissSwipe(); closeRevealedSwipe = close; } },
     releaseSwipe(close: () => void) { if (closeRevealedSwipe === close) closeRevealedSwipe = undefined; },
     register(stop: () => void) { cancellations.add(stop); return () => { cancellations.delete(stop); }; },
@@ -1476,7 +1476,12 @@ type TaskFilter = typeof taskFilters[number]['id'];
 const taskPageSize = 30;
 const taskArchiveKey = (row: ProjectSession) => JSON.stringify([row.id, row.directory]);
 
-function HomeTasks(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; onArchive?: () => void; onNewSession?: () => void; archiveRefresh: number }) {
+export type TaskListViewport = {
+  measure: () => ReturnType<ScrollRef['measure']> | undefined;
+  onScroll?: (event: ScrollEvent) => void;
+};
+
+export function ProjectsTaskList(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter?: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; selected?: (target: ChatTarget) => boolean; onArchive?: () => void; onNewSession?: () => void; archiveRefresh?: number; inset?: number; viewport: TaskListViewport }) {
   const { controller } = props;
   const archiveLane = createPageOperations(() => props.active && props.filter === 'archived');
   const taskLane = createPageOperations(() => props.active);
@@ -1588,6 +1593,29 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
     return displayRows;
   });
   const visible = computed(() => rows().slice(0, windowLimit()));
+  const hasMore = () => rows().length > windowLimit() || (props.filter === 'archived' && !!archives()?.cursor && !archiveFailure());
+  function loadMore() {
+    if (!props.active || !controller.current() || !hasMore()) return;
+    const limit = props.filter === 'archived' ? archiveLimit : taskLimit;
+    if (rows().length > limit()) limit.set(limit() + taskPageSize);
+    else void loadArchive(false);
+  }
+  const viewport = props.viewport;
+  viewport.onScroll = event => {
+    if (event.offset.y >= 0 && event.size.height > 0 && event.contentSize.height - event.offset.y - event.size.height <= 24) void checkEndReached();
+  };
+  let endMarker: ViewRef | undefined;
+  let measuringEnd = false;
+  cleanup(() => { viewport.onScroll = undefined; endMarker = undefined; });
+  async function checkEndReached() {
+    if (measuringEnd || !endMarker || !props.active || archiveBusy() || !hasMore()) return;
+    const marker = endMarker, filter = props.filter;
+    measuringEnd = true;
+    const [end, frame] = await Promise.all([marker.measure(), viewport.measure()]).finally(() => { measuringEnd = false; });
+    if (marker !== endMarker || filter !== props.filter || !end || !frame || !frame.bounds.size.height) return;
+    const bottom = frame.pagePosition.y + frame.bounds.size.height;
+    if (end.pagePosition.y >= frame.pagePosition.y && end.pagePosition.y <= bottom) loadMore();
+  }
   const projects = computed(() => new Map(app.projects().map(project => [project.id, project])));
   const projectsByPath = computed(() => new Map(app.projects().flatMap(project => getWorkspacePaths(project).map(path => [normalizePath(path), project] as const))));
   const taskProjects = computed(() => {
@@ -1723,30 +1751,31 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
   const shelfReady = () => controller.indexReady() && !controller.loading() && !controller.error() && !app.notificationCatalog().sessionIssues;
   const allDone = computed(() => props.active && props.filter === 'active' && shelfReady() && rows().every(row => pins().has(row.id)));
   return <View testID="projects-task-view" class="flex-col" style={{ gap: 8 }}>
-    <View class="flex-row items-center" accessibilityLabel={t('mobile.tasks.status.aria')}>
+    <If when={controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0}><ProjectsMutationRecovery controller={controller} /></If>
+    <If when={props.onFilter}><View class="flex-row items-center" accessibilityLabel={t('mobile.tasks.status.aria')}>
       <Each of={taskFilters}>{(option, index) => <Button testID={`projects-task-filter-${option().id}`} class="relative flex-1 flex-row items-center justify-center gap-1 active:bg-accent"
-        style={{ height: 36 }} selected={props.filter === option().id} accessibilityLabel={t(option().label)} onPress={() => { revealed.set(null); props.onFilter(option().id); }}>
+        style={{ height: 36 }} selected={props.filter === option().id} accessibilityLabel={t(option().label)} onPress={() => { revealed.set(null); props.onFilter?.(option().id); }}>
         <If when={index() > 0}><View class="absolute left-0 bg-foreground" style={{ width: 1, height: 12, top: 12, opacity: .14, pointerEvents: 'none' }} /></If>
         <Icon name={option().icon} size={14} color={String(token(props.filter === option().id ? 'foreground' : 'muted-foreground'))} />
         <Text class={props.filter === option().id ? 'text-foreground font-medium' : 'text-muted-foreground'} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{t(option().label)}</Text>
       </Button>}</Each>
-    </View>
-    <View class="flex-col" style={{ marginHorizontal: -geometry.pageInset }}>
+    </View></If>
+    <View class="flex-col" style={{ marginHorizontal: -(props.inset ?? geometry.pageInset) }}>
       <Each of={visible()} key={taskArchiveKey}>{row => {
         const details = () => metadata().get(taskArchiveKey(row()));
         const actions = computed(() => taskActions(row()));
         const identity = () => `${props.filter}:${taskArchiveKey(row())}:${row().archived}`;
+        const target = () => ({ kind: 'session' as const, id: row().id, title: row().title, directory: row().directory });
         return <ProjectsTaskCard id={row().id} identity={identity()} title={row().title || t('mobile.sessions.untitled')} project={details()?.project}
           projectIcon={details()?.projectIcon} projectColor={details()?.projectColor} projectMark={details()?.projectMark}
           branch={details()?.branch} branchState={details()?.branchState} pathLabel={details()?.pathLabel} multiPath={details()?.multiPath} activity={relative(row().activity ?? row().updated)}
           startedAt={taskStartedAt(row())} observedRunningAt={controller.taskRunObservedAt().get(row().id)}
           indicator={resolveMobileSessionIndicator({ ...blocking(row()), running: live().has(row().id), unread: isUnread(row()) })} unread={isUnread(row())} pinned={pins().has(row().id)}
-          actions={actions()} current={current()} revealed={revealed()} onReveal={value => revealed.set(value)}
+          actions={actions()} current={current()} selected={props.selected?.(target())} revealed={revealed()} onReveal={value => revealed.set(value)}
           onMenu={() => openMenu(row())} onAction={id => runTaskAction(row(), id)} onSelect={() => {
             if (!current()) return;
-            const { id, title, directory, archived } = row();
-            if (!archived) controller.markViewed(id);
-            props.onOpen({ kind: 'session', id, title, directory });
+            if (!row().archived) controller.markViewed(row().id);
+            props.onOpen(target());
           }} />;
       }}</Each>
     </View>
@@ -1759,7 +1788,11 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
       <Button class={action} disabled={!draft().trim() || renameBusy()} onPress={() => { void (async () => { const row = renameRow(); if (row && await controller.mutate(row, 'rename', draft())) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
       <Button class={quiet} disabled={renameBusy()} onPress={() => { void (async () => { const row = renameRow(); if (row && await controller.smartTitle(row)) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text></Button>
     </Sheet>
-    <If when={props.filter === 'archived' && archiveBusy() && !archives()}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If>
+    <If when={props.active && (isArchived() ? archiveBusy() : !visible().length && controller.loading())}>
+      <View testID="projects-task-loading" class="min-h-8 items-center justify-center" role="progressbar" accessibilityLabel={t('common.loading')}>
+        <View accessibilityElementsHidden class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View>
+      </View>
+    </If>
     <If when={props.filter === 'archived' && archiveFailure()}><Button testID="projects-task-archive-retry" class={quiet}
       disabled={archiveBusy() || !!restoring()}
       onPress={() => { void loadArchive(archiveFailure() !== 'more'); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
@@ -1767,19 +1800,14 @@ function HomeTasks(props: { active: boolean; controller: Controller; filter: Tas
     <If when={props.filter !== 'active' && !rows().length && (props.filter === 'archived' ? archives() && !archiveFailure() && !archiveBusy() : shelfReady())}>
       <ProjectsTasksEmpty filtered />
     </If>
-    <If when={rows().length > windowLimit() || (props.filter === 'archived' && archives()?.cursor && !archiveFailure())}>
-      <Button testID="projects-task-more" class={quiet} disabled={props.filter === 'archived' && (archiveBusy() || !!restoring())} onPress={() => {
-        const limit = props.filter === 'archived' ? archiveLimit : taskLimit;
-        if (rows().length > limit()) limit.set(limit() + taskPageSize);
-        else void loadArchive(false);
-      }}><Text class="text-foreground">{t('sessions.sidebar.group.showMore')}</Text></Button>
-    </If>
     <If when={props.filter === 'archived' && props.onArchive}><Button class={quiet} onPress={() => props.onArchive?.()}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.view')}</Text></Button></If>
+    <If when={props.active && hasMore() && !archiveBusy()}><View class="h-px" ref={ref => { endMarker = ref; }} onLayout={() => { void checkEndReached(); }} /></If>
   </View>;
 }
 
 export function ProjectsHome(props: ProjectsHomeProps) {
   const scroll = createProjectsScroll();
+  const taskViewport: TaskListViewport = { measure: scroll.measure };
   const controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
   const homeView = signal<'projects' | 'tasks'>('projects'), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0), pullRefreshing = signal(false);
   const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && homeView() === 'projects' && !searching());
@@ -1914,22 +1942,22 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     ...(android ? androidFloatingSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon,
   }));
   return <View class="flex-1 bg-background">
-    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset} loading={!hasProjectSnapshot() && controller.loading()}>
+    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset} loading={homeView() === 'projects' && !hasProjectSnapshot() && controller.loading()}>
         {props.leadingActions?.()}
         <OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
           <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
         </OuterHeaderAction>
         <OuterHeaderAddMenu menu={addMenu} />
     </OuterHeader>
-    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void Promise.all([controller.refresh(), remote.refresh()]).finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
+    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={event => { scroll.onScroll(event); headerCollapse.onScroll(event); taskViewport.onScroll?.(event); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: props.bottomInset ?? 0 }} refreshing={pullRefreshing()} onRefresh={() => { pullRefreshing.set(true); archiveRefresh.set(archiveRefresh() + 1); void Promise.all([controller.refresh(), remote.refresh()]).finally(() => { if (!disposed) pullRefreshing.set(false); }); }}>
       <View style={{ maxWidth: homeWidth(), width: '100%', alignSelf: 'center' }}>
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>
-       <If when={controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0}><ProjectsMutationRecovery controller={controller} /></If>
+       <If when={homeView() === 'projects' && (controller.deleteBatches().length > 0 || controller.archiveFailures().length > 0)}><ProjectsMutationRecovery controller={controller} /></If>
         <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
        <If when={tasksVisited()}><View class="flex-col self-stretch" style={{ display: homeView() === 'tasks' ? 'flex' : 'none' }}>
-          <HomeTasks active={props.active !== false && homeView() === 'tasks' && !searching()} controller={controller} filter={taskFilter()} onFilter={filter => taskFilter.set(filter)}
-            onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={archiveRefresh()} />
+          <ProjectsTaskList active={props.active !== false && homeView() === 'tasks' && !searching()} controller={controller} filter={taskFilter()} onFilter={filter => taskFilter.set(filter)}
+            viewport={taskViewport} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={archiveRefresh()} />
        </View></If>
        <View class="flex-col self-stretch" style={{ display: homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
         <If when={pinnedRows().length > 0}><View testID="projects-pinned-card" style={cardMaterial()}>

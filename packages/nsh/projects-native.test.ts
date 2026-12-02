@@ -263,7 +263,6 @@ test('Home switches to Tasks, filters live unread, and retries the same archived
     'await app.press("id:projects-task-filter-archived");',
     'await app.waitFor("id:projects-task-archived-head");',
     'await app.waitFor("id:projects-task-fixture_extra_3");',
-    'await app.press("id:projects-task-more");',
     'await app.waitFor("id:projects-task-archive-retry");',
     'expect(app.shows("id:projects-task-archived-head")).toBe(true);',
     'await app.press("id:projects-task-archive-retry");',
@@ -423,7 +422,7 @@ test('only a truly archived card restores; retry reads back without replaying PU
     'await app.waitFor("id:projects-task-menu-archived-head");',
     'await app.waitFor("id:projects-task-fixture_extra_3");',
     'expect(app.shows("id:projects-task-restore-fixture_extra_3")).toBe(false);',
-    'await app.press("id:projects-task-more"); await app.waitFor("id:projects-task-archive-retry");',
+    'await app.waitFor("id:projects-task-archive-retry");',
     'await app.press("id:projects-task-menu-archived-head"); await app.press("id:projects-task-option-restore");',
     'await app.press("id:fixture-projects-audit"); await app.waitFor("text:Restore PUT 1, verify GET 1, archive head GET 1");',
     'await app.press("id:projects-open-search"); await app.waitFor("id:projects-search");',
@@ -445,6 +444,19 @@ test('only a truly archived card restores; retry reads back without replaying PU
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
+}, 60000);
+
+test('active task list expands another page when scrolled to the bottom', () => {
+  runHomePopoverFixture([
+    'await app.waitFor("id:projects-home-view");',
+    'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
+    'await app.press("id:fixture-tasks-enable-paging");',
+    'await app.waitFor("id:projects-task-page_extra_0");',
+    'expect(app.layout("id:projects-task-page_extra_34")).toBe(null);',
+    'await app.scroll("id:projects-home-scroll", 5000);',
+    'await app.waitFor("id:projects-task-page_extra_34");',
+    'expect(app.layout("id:projects-task-more")).toBe(null);',
+  ]);
 }, 60000);
 
 test('task settlement works without a capability flag, keeps the card on failure, reconciles writes and restores with DELETE', () => {

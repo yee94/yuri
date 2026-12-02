@@ -8,6 +8,7 @@ export function createHost() {
   const sessions = [
     { id: 'ses_a', title: 'First conversation', location: { directory }, time: { updated: 20 } },
     { id: 'ses_b', title: 'Second conversation', location: { directory }, time: { updated: 10 } },
+    ...Array.from({ length: 35 }, (_, index) => ({ id: `paging_${index}`, title: `Paging conversation ${index}`, location: { directory }, time: { updated: 0 } })),
   ];
   return { call(name, input) {
     try {

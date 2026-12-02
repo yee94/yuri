@@ -2,7 +2,7 @@ import { cleanup, effect, host, List, mount, Scroll, signal, Text, View, type Ge
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
 import { ChatHeaderActions } from './chat-header';
 import { language } from './i18n';
-import type { ChatTarget } from './model';
+import type { ChatTarget, Project } from './model';
 import { app, createChat, loadConnections } from './state';
 import { createSessionSwitcherSheet, NativeSessionSwitcherPage, NativeSessionSwitcherSheet } from './session-switcher';
 
@@ -11,7 +11,7 @@ type Route = { kind: 'chat'; target: ChatTarget; messageID?: string } | { kind: 
 const nav = createNavStack<Route>([{ kind: 'chat', target: initial }]);
 
 /** Only synthetic entry scaffolding; draft/header/catalog owners are production modules. */
-function ChatFixture(props: { route: Extract<Route, { kind: 'chat' }> }) {
+function ChatFixture(props: { route: Extract<Route, { kind: 'chat' }>; onNewSession: (project?: Project, directory?: string) => void }) {
   const chat = createChat(props.route.target);
   const active = () => nav.routes()[nav.routes().length - 1] === props.route;
   effect(() => { chat.active.set(active()); });
@@ -35,14 +35,15 @@ function ChatFixture(props: { route: Extract<Route, { kind: 'chat' }> }) {
     <Button testID="session-switcher-interrupt" onPress={interruptSwipe}><Text>Interrupt transcript swipe</Text></Button>
     <View class="flex-1" accessibilityElementsHidden={sheet.modal()} {...sheet.transcript}>
       <List testID="session-switcher-list" class="flex-1" each={Array.from({ length: 30 }, (_, index) => index)}
-        scrollable={!sheet.previewing()}
+        scrollable={!sheet.tracking()}
         header={() => <Scroll horizontal testID="session-switcher-horizontal" class="h-10" onScroll={event => horizontalOffset.set(Math.round(event.offset.x))}><View class="w-[900px]"><Text>Horizontal content</Text></View></Scroll>}
         onScroll={event => scrollOffset.set(Math.round(event.offset.y))}>{row => <Text class="h-12 text-foreground">{`Message ${row()}`}</Text>}</List>
     </View>
     <Text testID="session-switcher-scroll-offset" accessibilityLabel={String(scrollOffset())}>{String(scrollOffset())}</Text>
     <Text testID="session-switcher-horizontal-offset" accessibilityLabel={String(horizontalOffset())}>{String(horizontalOffset())}</Text>
-    <Text>{`Switcher detent ${sheet.interactive() ? sheet.detent() : 'moving'}`}</Text>
-    <NativeSessionSwitcherSheet sheet={sheet} currentTarget={props.route.target} onOpenChat={target => nav.push({ kind: 'chat', target })} />
+    <Text testID="session-switcher-tracking">{sheet.tracking() ? 'Tracking swipe' : 'Swipe idle'}</Text>
+    <NativeSessionSwitcherSheet sheet={sheet} currentTarget={props.route.target} onOpenChat={target => nav.push({ kind: 'chat', target })}
+      onNewSession={props.onNewSession} />
   </NavPage>;
 }
 
@@ -52,7 +53,7 @@ function Fixture() {
   void loadConnections().catch(() => {
     // Standalone simulator builds have no embedding test Host.
     app.connection.set({ id: 'session-switcher-fixture', label: 'Synthetic Host', url: 'https://host.example', lastUsedAt: 0 });
-    app.sessions.set(Array.from({ length: 24 }, (_, index) => ({ ...initial,
+    app.sessions.set(Array.from({ length: 40 }, (_, index) => ({ ...initial,
       id: index === 0 ? initial.id : `preview-${index}`, title: index === 0 ? initial.title : `Preview conversation ${index}`, updated: Date.now() - index * 60_000,
     })));
   }).then(() => {
@@ -62,9 +63,10 @@ function Fixture() {
   });
   const opened = signal(''), audit = signal('');
   cleanup(() => app.connection.set(null));
-  return <View class="flex-1"><If when={ready()}><NavStack state={nav} class="flex-1">{route => route.kind === 'chat' ? <ChatFixture route={route} /> : <NativeSessionSwitcherPage currentTarget={route.source} active={nav.routes().at(-1) === route} onClose={() => nav.pop()}
+  const openDraft = (project?: Project, directory?: string) => opened.set(`draft:${directory ?? project?.path ?? ''}`);
+  return <View class="flex-1"><If when={ready()}><NavStack state={nav} class="flex-1">{route => route.kind === 'chat' ? <ChatFixture route={route} onNewSession={openDraft} /> : <NativeSessionSwitcherPage currentTarget={route.source} active={nav.routes().at(-1) === route} onClose={() => nav.pop()}
     onOpenChat={target => { opened.set(target.directory); nav.push({ kind: 'chat', target }); }}
-    onNewSession={(project, directory) => opened.set(`draft:${directory ?? project?.path ?? ''}`)} />}</NavStack></If><Text testID="session-switcher-opened-directory" class="text-foreground">{opened()}</Text>
+    onNewSession={openDraft} />}</NavStack></If><Text testID="session-switcher-opened-directory" class="text-foreground">{opened()}</Text>
     <Button testID="session-switcher-audit" class="min-h-11" onPress={() => { void host.call('sessionSwitcher.fixture.audit', {}).then(value => audit.set(JSON.stringify(value))); }}><Text>Inspect synthetic Host audit</Text></Button>
     <Text testID="session-switcher-audit-result" class="text-foreground">{audit()}</Text>
   </View>;

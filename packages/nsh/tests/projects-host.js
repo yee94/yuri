@@ -15,6 +15,7 @@ export function createHost(player) {
   let returnRefresh, releaseReturnRefresh;
   let unindexedTasksStarted = false;
   let taskCompleted = false;
+  let extendedTasks = false;
   return { call(name, input) {
     if (name === 'connection.list' && input && Object.keys(input).length === 0) return authority.snapshot();
     if (name === 'runtime.stream' || name === 'runtime.stop') { authority.accept(input); return true; }
@@ -70,6 +71,11 @@ export function createHost(player) {
       metadata: { yuri: { worktree: { projectId: 'p', projectDirectory: '/repo', worktreeRoot: linkedDirectory, path: linkedDirectory, branch: 'native-first-branch', name: 'first' } } } };
     let body;
     if (path === '/fixture/projects-read-count') body = `directory reads:${directoryReads}`;
+    else if (path === '/fixture/projects-enable-paging') {
+      extendedTasks = true;
+      player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({ type: 'yuri:session-index-changed' }) });
+      body = true;
+    }
     else if (path === '/fixture/project-icon-reads') body = `icon reads:${iconReads}`;
     else if (path === '/fixture/projects-refresh-on-return') {
       returnRefresh = new Promise(resolve => { releaseReturnRefresh = resolve; });
@@ -109,6 +115,7 @@ export function createHost(player) {
     else if (path === '/api/form?location%5Bdirectory%5D=%2Frepo' || path === '/api/permission/request?location%5Bdirectory%5D=%2Frepo') body = { data: [] };
     else if (path === '/api/yuri/session-index') {
       if (failSettleRead) { failSettleRead = false; return { status: 503, body: { error: 'fixture settle read-back failure' } }; }
+      if (extendedTasks) sessions.push(...Array.from({ length: 35 }, (_, index) => ({ ...session, id: `page_extra_${index}`, title: `Paged task ${index}`, time: { updated: 0 } })));
       body = { available: true, pinnedSessionIds, directories: [{ directory: '/repo',
         sessions: sessions.filter(row => row.id !== archiveFixture.id || !archivedAt).map(row => row.id === 'fixture_extra_3' || (row.id === 'fixture_extra_1' && settledTask)
            ? { ...row, time: { ...row.time, settled: 200 } } : row), hasMore: false },

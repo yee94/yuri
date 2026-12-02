@@ -34,6 +34,7 @@ function ProjectsFixture() {
       }}><Text>Audit directory reads</Text></Button>
       <Button testID="fixture-tasks-complete" onPress={() => { void completeTask(); }}><Text>Complete task</Text></Button>
       <Button testID="fixture-tasks-complete-product" onPress={() => { void completeTask(true); }}><Text>Complete task via product stream</Text></Button>
+      <Button testID="fixture-tasks-enable-paging" onPress={() => { void captureHostRequest()('/fixture/projects-enable-paging'); }}><Text>Enable task paging</Text></Button>
       <If when={workLifecycle()} else={<Button testID="fixture-enable-work-lifecycle" onPress={() => workLifecycle.set(true)}><Text>Enable work lifecycle</Text></Button>}><WorkLifecycleFixture /></If>
       <Text>{audit()}</Text>
       <View class="flex-1" style={{ display: visible() ? 'flex' : 'none' }}>

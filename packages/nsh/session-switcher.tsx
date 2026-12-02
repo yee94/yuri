@@ -1,9 +1,18 @@
-import { cleanup, computed, createAnimatedValue, effect, Overlay, platform, reduceMotion, safeArea, setAccessibilityFocus, signal, untracked, View, windowSize, type GestureResponderEvent, type ViewRef } from 'nsh';
+import { cleanup, effect, safeArea, Scroll, signal, Text, untracked, View, windowSize, type GestureResponderEvent, type ScrollRef } from 'nsh';
+import { NativeSheet } from './native-sheet';
 import { NavPage } from './navigation-page';
-import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import { t } from './i18n';
-import type { ChatTarget } from './model';
-import { SessionSwitcherList, type SessionSwitcherActions } from './session-switcher-list';
+import { Icon } from './Icon';
+import type { ChatTarget, Project } from './model';
+import { app } from './state';
+import { createProjectsController, ProjectsTaskList, type TaskListViewport } from './projects';
+import { OuterHeaderAction } from './outer-header';
+import { createSessionSwitcherSelection, isSessionSwitcherTarget } from './session-switcher-actions';
+
+interface SessionSwitcherActions {
+  onOpenChat: (target: ChatTarget) => void;
+  onNewSession?: (project?: Project, directory?: string) => void;
+}
 
 interface NativeSessionSwitcherProps extends SessionSwitcherActions {
   currentTarget?: ChatTarget;
@@ -13,100 +22,57 @@ interface NativeSessionSwitcherProps extends SessionSwitcherActions {
 }
 
 export function NativeSessionSwitcherPage(props: NativeSessionSwitcherProps) {
+  const controller = createProjectsController(() => props.active, true);
+  effect(() => { if (controller.current()) untracked(() => { void controller.refresh(false); }); });
   return <NavPage title={t('mobile.sessions.sheet.title')} headerBackTitle="" hidesBottomBarWhenPushed class="flex-1 bg-background">
-    <SessionSwitcherList {...props} interactive={props.active} bottomInset={safeArea().bottom} />
+    <SessionSwitcherTasks {...props} controller={controller} close={next => { props.onClose(); next?.(); }} />
   </NavPage>;
 }
 
-const collapsed = .72;
-const expanded = .98;
 const swipeIdleLimit = 1600;
-type SwitcherDetent = typeof collapsed | typeof expanded;
 
 export function createSessionSwitcherSheet(available: () => boolean, feedback?: (armed: boolean) => void) {
-  const phase = signal<'closed' | 'preview' | 'opening' | 'open' | 'adjusting' | 'closing'>('closed');
-  const detent = signal<SwitcherDetent>(collapsed);
-  const height = createAnimatedValue(0);
-  const visible = () => phase() !== 'closed';
-  // The transcript yields scrolling only while this responder owns the swipe.
-  const previewing = () => phase() === 'preview';
-  const interactive = () => phase() === 'open';
-  const catalogActive = () => interactive() || phase() === 'adjusting';
-  const modal = () => catalogActive() || phase() === 'opening';
-  const showCatalog = signal(false);
-  let position = 0, revision = 0;
+  const phase = signal<'closed' | 'tracking' | 'open' | 'closing'>('closed');
+  const tracking = () => phase() === 'tracking';
+  const open = () => phase() === 'open';
+  const modal = () => open() || phase() === 'closing';
+  let afterClose: (() => void) | undefined;
   let recovery: ReturnType<typeof setTimeout> | undefined;
   let lastSwipeMove = 0;
-  let swipe: { finger: number; x: number; y: number; width: number; armed: boolean } | undefined;
+  let swipe: { finger: number; x: number; y: number; threshold: number; armed: boolean } | undefined;
 
-  function move(next: number) {
-    if (next === position) return;
-    position = next;
-    height.set(next);
+  function close(next?: () => void) {
+    if (!open()) return;
+    afterClose = available() ? next : undefined;
+    phase.set('closing');
   }
 
-  function clearRecovery() {
-    clearTimeout(recovery);
-    recovery = undefined;
-  }
-
-  function reset() {
-    if (!swipe && phase() === 'closed') return;
-    revision++;
-    clearRecovery();
-    swipe = undefined;
-    position = 0;
-    height.set(0);
-    detent.set(collapsed);
+  function closed() {
+    const next = afterClose;
+    afterClose = undefined;
     phase.set('closed');
-    showCatalog.set(false);
-  }
-
-  function settle(target: 0 | SwitcherDetent) {
-    if (!target && (phase() === 'closed' || phase() === 'closing')) return;
-    if (!target && phase() === 'opening') { reset(); return; }
-    clearRecovery();
-    const ticket = ++revision;
-    phase.set(!target ? 'closing' : interactive() ? 'adjusting' : 'opening');
-    if (target) showCatalog.set(true);
-    const complete = () => {
-      if (ticket !== revision) return;
-      revision++;
-      clearRecovery();
-      if (!target || !available()) { reset(); return; }
-      position = target;
-      height.set(target);
-      detent.set(target);
-      phase.set('open');
-    };
-    if (reduceMotion() || target === position) { complete(); return; }
-    const duration = Math.max(80, 200 * Math.min(1, Math.abs(target - position) / collapsed));
-    recovery = setTimeout(complete, duration + 250);
-    try {
-      void height.timing(target, { duration, easing: [0.32, 0.72, 0, 1] }).then(complete, complete);
-    } catch {
-      complete();
-    }
+    if (available()) next?.();
   }
 
   function finish(event?: GestureResponderEvent) {
-    if (event && phase() === 'preview' && event.identifier === swipe?.finger) updateSwipe(event);
-    const commit = !!event && swipe?.finger === event.identifier && swipe.armed && available();
-    if (swipe?.armed && !commit) feedback?.(false);
+    const captured = swipe;
+    if (!captured) return;
+    const wasTracking = tracking();
+    if (wasTracking && event) updateSwipe(event);
+    const commit = wasTracking && !!event && captured.finger === event.identifier && captured.armed && available();
+    if (captured.armed && !commit) feedback?.(false);
     swipe = undefined;
-    if (phase() === 'preview') void settle(commit ? collapsed : 0);
+    clearTimeout(recovery);
+    if (wasTracking) phase.set(commit ? 'open' : 'closed');
   }
 
   function updateSwipe(event: GestureResponderEvent) {
     if (!swipe || event.identifier !== swipe.finger) return;
     const distance = Math.max(0, swipe.x - event.pageX);
-    const threshold = Math.min(48, Math.max(32, swipe.width * .12));
     const armed = swipe.armed;
-    swipe.armed = swipe.armed ? distance >= threshold * .65
-      : distance >= threshold && Math.abs(event.pageY - swipe.y) <= distance * .85;
+    swipe.armed = armed ? distance >= swipe.threshold * .65
+      : distance >= swipe.threshold && Math.abs(event.pageY - swipe.y) <= distance * .85;
     if (armed !== swipe.armed) feedback?.(swipe.armed);
-    // A short swipe commits before the preview travels its full distance.
-    if (!reduceMotion()) move(collapsed * Math.min(1, distance / Math.max(threshold, swipe.width * .35)));
   }
 
   function recoverSwipe() {
@@ -115,15 +81,18 @@ export function createSessionSwitcherSheet(available: () => boolean, feedback?: 
     else finish();
   }
 
-  effect(() => { if (!available()) untracked(reset); });
-  cleanup(() => { revision++; clearRecovery(); swipe = undefined; });
+  effect(() => {
+    if (available()) return;
+    untracked(() => { afterClose = undefined; finish(); close(); });
+  });
+  cleanup(() => { clearTimeout(recovery); swipe = undefined; afterClose = undefined; });
 
-  return { height, detent, visible, previewing, interactive, catalogActive, modal, showCatalog, reset, move, settle,
+  return { open, tracking, modal, close, closed,
     transcript: {
       onTouchStart: (event: GestureResponderEvent) => {
         if (event.touches.length !== 1) { finish(); return; }
-        if (!available() || visible() || event.pointerType !== 'touch') return;
-        swipe = { finger: event.identifier, x: event.pageX, y: event.pageY, width: Math.max(1, windowSize().width), armed: false };
+        if (!available() || phase() !== 'closed' || event.pointerType !== 'touch') return;
+        swipe = { finger: event.identifier, x: event.pageX, y: event.pageY, threshold: Math.min(48, Math.max(32, windowSize().width * .12)), armed: false };
       },
       onMoveShouldSetResponder: (event: GestureResponderEvent) => {
         if (!swipe || !available() || event.identifier !== swipe.finger || event.touches.length !== 1) return false;
@@ -135,8 +104,8 @@ export function createSessionSwitcherSheet(available: () => boolean, feedback?: 
         return false;
       },
       onResponderGrant: (event: GestureResponderEvent) => {
-        if (!swipe || !available() || visible() || event.identifier !== swipe.finger) return false;
-        phase.set('preview');
+        if (!swipe || !available() || phase() !== 'closed' || event.identifier !== swipe.finger) return false;
+        phase.set('tracking');
         lastSwipeMove = performance.now();
         recovery = setTimeout(recoverSwipe, swipeIdleLimit);
         updateSwipe(event);
@@ -144,7 +113,7 @@ export function createSessionSwitcherSheet(available: () => boolean, feedback?: 
       },
       onResponderMove: (event: GestureResponderEvent) => {
         if (!available() || event.touches.length !== 1) finish();
-        else if (phase() === 'preview') {
+        else if (tracking()) {
           lastSwipeMove = performance.now();
           updateSwipe(event);
         }
@@ -153,94 +122,63 @@ export function createSessionSwitcherSheet(available: () => boolean, feedback?: 
       onResponderTerminate: () => finish(),
       onTouchCancel: () => finish(),
       onTouchEnd: (event: GestureResponderEvent) => {
-        if (event.identifier !== swipe?.finger || event.touches.length !== 0) return;
-        finish(event);
+        if (event.identifier === swipe?.finger && event.touches.length === 0) finish(event);
       },
     },
   };
 }
 
-type SwitcherSheet = ReturnType<typeof createSessionSwitcherSheet>;
-
 export function NativeSessionSwitcherSheet(props: SessionSwitcherActions & {
-  sheet: SwitcherSheet;
+  sheet: ReturnType<typeof createSessionSwitcherSheet>;
   currentTarget: ChatTarget;
 }) {
   const { sheet } = props;
-  const offset = computed(() => sheet.height.interpolate({ inputRange: [0, expanded], outputRange: [windowSize().height * expanded, 0] }));
-  // An animated fill keeps Android from compositing a full-screen alpha layer.
-  const backdropStyle = platform.os === 'android'
-    ? { backgroundColor: sheet.height.interpolate({ inputRange: [0, collapsed], outputRange: ['rgba(0,0,0,0)', 'rgba(0,0,0,0.45)'] }) }
-    : { backgroundColor: 'black', opacity: sheet.height.interpolate({ inputRange: [0, collapsed], outputRange: [0, .45] }) };
-  const dismiss = () => { if (sheet.interactive()) void sheet.settle(0); };
-  const openSearch = () => {
-    sheet.reset();
-    props.onOpenSearch?.();
-  };
-  let handle: ViewRef | undefined;
-  let focused = false;
-  effect(() => {
-    if (!sheet.visible()) focused = false;
-    if (!sheet.interactive() || focused) return;
-    focused = true;
-    queueMicrotask(() => { if (sheet.interactive() && handle) setAccessibilityFocus(handle); });
-  });
+  const visited = signal(false);
+  effect(() => { if (sheet.open()) visited.set(true); });
+  return <If when={visited()}><SessionSwitcherPresentation {...props} /></If>;
+}
 
-  let drag: { finger: number; y: number; viewport: number; start: SwitcherDetent; samples: HeightSample[] } | undefined;
-  function handleMove(event: GestureResponderEvent, released: boolean) {
-    if (!drag || event.identifier !== drag.finger) return;
-    if (!sheet.interactive()) { drag = undefined; return; }
-    const { y, viewport, start, samples } = drag;
-    if (event.touches.length > 1) { cancelHandle(); return; }
-    const travel = y - event.pageY;
-    const height = Math.max(0, Math.min(viewport * expanded, start * viewport + travel));
-    sampleHeight(samples, height, event.timestamp);
-    if (!released) { if (!reduceMotion()) sheet.move(height / viewport); return; }
-    drag = undefined;
-    const velocity = releaseHeightVelocity(samples, event.timestamp);
-    const target = start === collapsed && (travel < -viewport * collapsed * .3 || (travel < -8 && velocity <= -.8)) ? 0
-      : resolveHeightSnap(([collapsed, expanded] as const).map(id => ({ id, height: id * viewport })), start, height, velocity, travel);
-    void sheet.settle(target);
-  }
-  function cancelHandle() {
-    if (!drag) return;
-    const { start } = drag;
-    drag = undefined;
-    if (sheet.interactive()) void sheet.settle(start);
-  }
+function SessionSwitcherPresentation(props: Parameters<typeof NativeSessionSwitcherSheet>[0]) {
+  const { sheet } = props;
+  const controller = createProjectsController(sheet.open, true);
+  effect(() => { if (controller.current()) untracked(() => { void controller.refresh(false); }); });
+  return <NativeSheet testID="session-switcher-sheet" open={sheet.open()} detents={[.72]} viewportDetents closeOnSwipe grabber
+    accessibilityLabel={t('mobile.sessions.sheet.title')} popupClass="bg-background rounded-t-3xl"
+    onOpenChange={event => { if (!event.open) sheet.close(); }} onClose={sheet.closed}>
+    <SessionSwitcherTasks {...props} controller={controller} active={sheet.open()} close={sheet.close} sheet />
+  </NativeSheet>;
+}
 
-  // The UIKit overlay must already exist when the transcript receives the first touch.
-  return <If when={platform.os === 'ios' || sheet.visible()}>
-    <Overlay testID="session-switcher-overlay" margin={0} onCancel={sheet.modal() ? () => { if (sheet.interactive()) dismiss(); else sheet.reset(); } : undefined} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: sheet.modal() ? 'auto' : 'none' }}>
-      <View testID="session-switcher-backdrop" class="absolute inset-0" accessibilityElementsHidden style={{ ...backdropStyle, pointerEvents: sheet.modal() ? 'auto' : 'none' }} onPress={dismiss} />
-      <View testID={sheet.visible() ? 'session-switcher-sheet' : undefined} role="dialog" accessibilityLabel={t('mobile.sessions.sheet.title')}
-        accessibilityElementsHidden={!sheet.interactive()} class="absolute bottom-0 inset-x-0 overflow-hidden rounded-t-2xl bg-background"
-        style={{ height: windowSize().height * expanded, transform: [{ translateY: offset() }], pointerEvents: sheet.interactive() ? 'auto' : 'none' }}>
-        <View testID="session-switcher-grabber" class="h-6 items-center justify-center" ref={view => { handle = view; }}
-          accessible role="adjustable" accessibilityLabel={t('mobile.sessions.sheet.resizeAria')}
-          accessibilityValue={{ min: 0, max: 1, now: sheet.detent() === expanded ? 1 : 0 }}
-          accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }, { name: 'escape' }]}
-          onAccessibilityAction={event => {
-            if (event.actionName === 'escape') dismiss();
-            if (sheet.interactive() && (event.actionName === 'increment' || event.actionName === 'decrement')) void sheet.settle(event.actionName === 'increment' ? expanded : collapsed);
-          }}
-          onStartShouldSetResponder={event => sheet.interactive() && event.touches.length === 1}
-          onResponderGrant={event => {
-            const viewport = Math.max(1, windowSize().height), start = sheet.detent();
-            drag = { finger: event.identifier, y: event.pageY, viewport, start, samples: [{ height: start * viewport, time: event.timestamp }] };
-            return true;
-          }}
-          onResponderMove={event => handleMove(event, false)} onResponderRelease={event => handleMove(event, true)}
-          onTouchEnd={event => { if (!event.touches.length) handleMove(event, true); }}
-          onResponderTerminate={cancelHandle} onTouchCancel={cancelHandle}>
-          <View class="w-10 h-1 rounded-full bg-muted-foreground/40" style={{ pointerEvents: 'none' }} />
-        </View>
-        <If when={sheet.showCatalog()}><View class="flex-1" style={{ marginBottom: windowSize().height * (expanded - sheet.detent()) }}>
-          <SessionSwitcherList currentTarget={props.currentTarget} active={sheet.catalogActive()} interactive={sheet.interactive()}
-            bottomInset={safeArea().bottom} onClose={sheet.reset} onDismiss={dismiss} onOpenChat={props.onOpenChat}
-            onOpenSearch={props.onOpenSearch && openSearch} onNewSession={props.onNewSession} />
-        </View></If>
-      </View>
-    </Overlay>
-  </If>;
+function SessionSwitcherTasks(props: SessionSwitcherActions & {
+  controller: ReturnType<typeof createProjectsController>;
+  currentTarget?: ChatTarget;
+  active: boolean;
+  close: (next?: () => void) => void;
+  sheet?: boolean;
+}) {
+  const controller = props.controller;
+  const current = () => props.active && controller.current();
+  const select = createSessionSwitcherSelection({ currentTarget: props.currentTarget, current, close: props.close, openChat: props.onOpenChat });
+  let scroll: ScrollRef | undefined;
+  const viewport: TaskListViewport = { measure: () => scroll?.measure() };
+  function add() {
+    if (!current()) return;
+    const source = props.currentTarget;
+    const local = source?.kind === 'session' && !source.remote ? source : undefined;
+    const owner = local && controller.projectOwnership().bySessionId.get(local.id);
+    const project = owner && app.projects().find(project => project.id === owner.projectId);
+    props.close(() => props.onNewSession?.(project, local?.directory));
+  }
+  return <View testID="session-switcher-content" class="flex-1">
+    <View class="min-h-11 flex-row items-center px-4">
+      <View class="flex-1"><If when={props.sheet}><Text role="header" class="text-base font-semibold text-foreground" style={{ numberOfLines: 1 }}>{t('mobile.sessions.sheet.title')}</Text></If></View>
+      <If when={props.onNewSession}><OuterHeaderAction testID="session-switcher-new"
+        accessibilityLabel={t('mobile.sessions.newChat')} onPress={add}><Icon name="add" size={20} /></OuterHeaderAction></If>
+    </View>
+    <Scroll testID="session-switcher-tasks" class="flex-1" ref={ref => { scroll = ref; }} onScroll={event => viewport.onScroll?.(event)}
+      contentStyle={{ paddingBottom: safeArea().bottom + 12 }}>
+      <ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport}
+        selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} />
+    </Scroll>
+  </View>;
 }

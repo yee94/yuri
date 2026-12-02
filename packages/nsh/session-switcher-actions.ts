@@ -14,14 +14,13 @@ export function isSessionSwitcherTarget(previous: ChatTarget | undefined, target
 export function createSessionSwitcherSelection(options: {
   currentTarget?: ChatTarget;
   current: () => boolean;
-  close: () => void;
+  close: (next?: () => void) => void;
   openChat: (target: ChatTarget, location?: SessionSwitcherLocation) => void;
 }) {
   return (target: ChatTarget, location?: SessionSwitcherLocation): void => {
     if (!options.current()) return;
-    options.close();
-    if (!location?.messageID && isSessionSwitcherTarget(options.currentTarget, target)) return;
-    options.openChat(target, location);
+    const sameSession = !location?.messageID && isSessionSwitcherTarget(options.currentTarget, target);
+    options.close(sameSession ? undefined : () => options.openChat(target, location));
   };
 }
 
