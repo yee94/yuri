@@ -49,7 +49,7 @@ test('one settings read per page; unknown provider and failures do not become de
   await bad.controller.prepare();
   expect(bad.state()).toEqual({ status: 'error', failed: true });
 });
-test('Volcengine reads once and follows provider subtitles at the actual media position', async () => {
+test('Volcengine reads once, appends streaming subtitles incrementally, keeps highlight across inter-sentence pauses, and fences backward updates', async () => {
   const pending = deferred();
   const x = setup(async name => name === 'speech.prepare' ? { ...settings, provider: 'volcengine' } : name === 'speech.segment' ? pending.promise : undefined);
   const source = '第一句。\n\n**第二句。**';
@@ -57,13 +57,20 @@ test('Volcengine reads once and follows provider subtitles at the actual media p
   await vi.waitFor(() => expect(x.call.mock.calls.find(([name]) => name === 'speech.segment')?.[1].text).toBe('第一句。\n\n第二句。'));
   const event = x.call.mock.calls.find(([name]) => name === 'speech.segment')![1];
   const subtitle = (text: string, startTime: number, endTime: number) => ({ text, words: [{ word: text, startTime, endTime }] });
-  x.controller.event('speech.playing', { ...event, subtitles: [subtitle('第二句。', 2, 3), subtitle('第一句。', 0, 1)] });
+  x.controller.event('speech.playing', { ...event, subtitles: [subtitle('第一句。', 0, 1)] });
   expect(x.passage).toHaveBeenLastCalledWith(null);
   x.controller.event('speech.position', { ...event, position: 0.25 });
   expect(x.passage).toHaveBeenLastCalledWith({ source, start: 0, end: 3 });
+  // Inter-sentence pause does not drop the active highlight.
   x.controller.event('speech.position', { ...event, position: 1.5 });
-  expect(x.passage).toHaveBeenLastCalledWith(null);
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 0, end: 3 });
+  // Streaming subtitle arrives while playing, even after the playhead enters its range.
   x.controller.event('speech.position', { ...event, position: 2.5 });
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 0, end: 3 });
+  x.controller.event('speech.subtitle', { ...event, subtitle: subtitle('第二句。', 2, 3) });
+  expect(x.passage).toHaveBeenLastCalledWith({ source, start: 3, end: 6 });
+  // Backward position or late earlier subtitle never moves the highlight backwards.
+  x.controller.event('speech.position', { ...event, position: 0.5 });
   expect(x.passage).toHaveBeenLastCalledWith({ source, start: 3, end: 6 });
   await x.controller.stop();
   x.controller.event('speech.position', { ...event, position: 2.8 });

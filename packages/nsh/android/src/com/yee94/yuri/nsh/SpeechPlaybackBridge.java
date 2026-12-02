@@ -5,7 +5,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,6 +18,7 @@ import android.speech.tts.UtteranceProgressListener;
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -25,12 +29,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Ported from SpeechPlaybackBridge in ios/SpeechPlaybackBridge.swift: one page lease, one native
@@ -243,6 +252,7 @@ public final class SpeechPlaybackBridge {
     private volatile boolean destroyed;
     private TextToSpeech tts;
     private MediaPlayer player;
+    private AudioTrack track;
     private File temporary;
     private CountDownLatch completion;
     private SpeechFailure completionFailure;
@@ -454,22 +464,17 @@ public final class SpeechPlaybackBridge {
             String route = capturedSettings.route();
             if (route != null) {
                 if (!(transport instanceof TextPost)) throw SpeechFailure.of("unavailable");
+                if (capturedSettings.provider.equals("volcengine")) {
+                    boolean streamed = playVolcengineStream(capturedTransport, segment.text, capturedOwner, next, current);
+                    if (streamed) {
+                        if (!current.get()) throw SpeechFailure.of("cancelled");
+                        return;
+                    }
+                }
                 HostLease.RawResponse response = null;
                 try {
-                    if (capturedSettings.provider.equals("volcengine")) {
-                        VolcengineTTS operation = new VolcengineTTS();
-                        synchronized (lock) {
-                            if (!current.get()) throw SpeechFailure.of("cancelled");
-                            synthesis = operation;
-                        }
-                        try {
-                            VolcengineTTS.Response result = operation.read(capturedTransport, segment.text, current::get);
-                            if (result != null) { response = result.audio(); subtitles = result.subtitles(); }
-                        }
-                        finally { synchronized (lock) { if (synthesis == operation) synthesis = null; } }
-                    }
                     if (!current.get()) throw SpeechFailure.of("cancelled");
-                    if (response == null) response = ((TextPost) transport).postText(route, segment.text);
+                    response = ((TextPost) transport).postText(route, segment.text);
                 } catch (Exception error) {
                     throw SpeechFailure.of(current.get() ? "audio" : "cancelled");
                 }
@@ -488,6 +493,245 @@ public final class SpeechPlaybackBridge {
             if (current.get()) stop();
             if (failure.unavailable()) throw failure;
             throw failure.code.equals("cancelled") ? failure : SpeechFailure.of("audio");
+        }
+    }
+
+    /**
+     * Streams Volcengine 24 kHz mono PCM16LE straight into an AudioTrack once 400 ms is buffered,
+     * keeping socket receive decoupled from audio write so subtitles arrive ahead of playback.
+     */
+    private boolean playVolcengineStream(HostLease transport, String text, String capturedOwner, int next, Current current) throws SpeechFailure {
+        final byte[] EOF = new byte[0];
+        VolcengineTTS operation = new VolcengineTTS();
+        synchronized (lock) {
+            if (!current.get()) throw SpeechFailure.of("cancelled");
+            synthesis = operation;
+        }
+        ArrayBlockingQueue<byte[]> pcmQueue = new ArrayBlockingQueue<>(8192);
+        AtomicInteger queuedBytes = new AtomicInteger();
+        AtomicBoolean started = new AtomicBoolean();
+        AtomicBoolean receiveEnded = new AtomicBoolean();
+        AtomicReference<Throwable> streamFailure = new AtomicReference<>();
+        AtomicReference<VolcengineTTS.StreamInfo> streamInfo = new AtomicReference<>();
+        List<Map<String, Object>> queuedSubtitles = new ArrayList<>();
+        CountDownLatch startedLatch = new CountDownLatch(1);
+        CountDownLatch readyToPlay = new CountDownLatch(1);
+        AtomicReference<AudioTrack> createdTrack = new AtomicReference<>();
+        AtomicLong totalWrittenFrames = new AtomicLong();
+        Future<?> playbackTask = null;
+        try {
+            playbackTask = io.submit(() -> {
+                AudioTrack local = null;
+                try {
+                    if (!readyToPlay.await(30, TimeUnit.SECONDS)) return;
+                    VolcengineTTS.StreamInfo info = streamInfo.get();
+                    if (info == null || !current.get()) return;
+                    double playbackRate = Math.pow(2.0, info.pitch() - 1.0);
+                    int targetSampleRate = Math.max(8000, Math.min(96000, (int) Math.round(VolcengineTTS.SAMPLE_RATE * playbackRate)));
+                    int minBuffer = AudioTrack.getMinBufferSize(targetSampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                    int bufferBytes = Math.max(Math.max(minBuffer, 4096), 48000);
+                    local = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(targetSampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build())
+                        .setBufferSizeInBytes(bufferBytes)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build();
+                    local.setVolume((float) info.volume());
+                    createdTrack.set(local);
+                    synchronized (lock) {
+                        if (!current.get()) {
+                            local.release();
+                            return;
+                        }
+                        track = local;
+                    }
+                    int startupBytes = Math.max(2, ((int) Math.round(0.4 * playbackRate * 48000.0)) & ~1);
+                    ByteArrayOutputStream prebuffer = new ByteArrayOutputStream();
+                    int carry = -1;
+                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(720_000L);
+                    while (current.get() && System.nanoTime() < deadline) {
+                        byte[] chunk = pcmQueue.poll(80, TimeUnit.MILLISECONDS);
+                        if (chunk == null) {
+                            if (started.get()) emitTrackPosition(local, capturedOwner, next);
+                            if (streamFailure.get() != null) return;
+                            continue;
+                        }
+                        if (chunk == EOF) break;
+                        queuedBytes.addAndGet(-chunk.length);
+                        byte[] aligned;
+                        if (carry >= 0) {
+                            aligned = new byte[chunk.length + 1];
+                            aligned[0] = (byte) carry;
+                            System.arraycopy(chunk, 0, aligned, 1, chunk.length);
+                            carry = -1;
+                        } else {
+                            aligned = chunk;
+                        }
+                        int usable = aligned.length & ~1;
+                        if (usable < aligned.length) carry = aligned[aligned.length - 1] & 0xff;
+                        if (usable == 0) continue;
+                        if (!started.get()) {
+                            prebuffer.write(aligned, 0, usable);
+                            if (prebuffer.size() < startupBytes) continue;
+                            byte[] initial = prebuffer.toByteArray();
+                            prebuffer.reset();
+                            startTrackPlayback(local, capturedOwner, next, started, queuedSubtitles);
+                            startedLatch.countDown();
+                            writeTrackPcm(local, initial, initial.length, capturedOwner, next, current, totalWrittenFrames);
+                        } else {
+                            writeTrackPcm(local, aligned, usable, capturedOwner, next, current, totalWrittenFrames);
+                        }
+                    }
+                    if (!current.get() || streamFailure.get() != null) return;
+                    if (carry >= 0) { streamFailure.compareAndSet(null, SpeechFailure.of("audio")); return; }
+                    if (prebuffer.size() > 0) {
+                        byte[] tail = prebuffer.toByteArray();
+                        prebuffer.reset();
+                        if (!started.get()) {
+                            startTrackPlayback(local, capturedOwner, next, started, queuedSubtitles);
+                            startedLatch.countDown();
+                        }
+                        writeTrackPcm(local, tail, tail.length, capturedOwner, next, current, totalWrittenFrames);
+                    }
+                    if (!started.get()) {
+                        streamFailure.compareAndSet(null, SpeechFailure.of("audio"));
+                        return;
+                    }
+                    long targetFrames = totalWrittenFrames.get();
+                    long drainDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(720_000L);
+                    while (current.get() && streamFailure.get() == null && System.nanoTime() < drainDeadline) {
+                        long played = local.getPlaybackHeadPosition() & 0xffffffffL;
+                        emitTrackPosition(local, capturedOwner, next);
+                        if (played >= targetFrames) break;
+                        Thread.sleep(60);
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } catch (Throwable error) {
+                    streamFailure.compareAndSet(null, error);
+                } finally {
+                    startedLatch.countDown();
+                    if (local != null) {
+                        synchronized (lock) {
+                            if (track == local) track = null;
+                        }
+                        try { local.stop(); } catch (RuntimeException ignored) {}
+                        try { local.release(); } catch (RuntimeException ignored) {}
+                    }
+                }
+            });
+
+            boolean handled;
+            try {
+                handled = operation.stream(transport, text, () -> current.get() && streamFailure.get() == null, info -> {
+                    streamInfo.set(info);
+                    readyToPlay.countDown();
+                }, new VolcengineTTS.StreamSink() {
+                    @Override public void onAudio(byte[] pcm) throws Exception {
+                        if (queuedBytes.addAndGet(pcm.length) > 24 * 1024 * 1024) {
+                            throw VoiceRecognitionFailure.of("limit");
+                        }
+                        while (current.get() && streamFailure.get() == null) {
+                            if (pcmQueue.offer(pcm, 100, TimeUnit.MILLISECONDS)) return;
+                        }
+                        throw VoiceRecognitionFailure.of("cancelled");
+                    }
+
+                    @Override public void onSubtitle(Map<String, Object> subtitle) {
+                        if (!current.get()) return;
+                        synchronized (queuedSubtitles) {
+                            if (!started.get()) {
+                                queuedSubtitles.add(subtitle);
+                                return;
+                            }
+                        }
+                        view.send("speech.subtitle", Map.of("owner", capturedOwner, "revision", (long) next, "subtitle", subtitle));
+                    }
+                });
+            } catch (Exception error) {
+                streamFailure.compareAndSet(null, error);
+                readyToPlay.countDown();
+                pcmQueue.offer(EOF);
+                AudioTrack active = createdTrack.get();
+                if (active != null) {
+                    try { active.pause(); active.flush(); } catch (RuntimeException ignored) {}
+                }
+                throw SpeechFailure.of(current.get() ? "audio" : "cancelled");
+            }
+            if (!handled) {
+                readyToPlay.countDown();
+                pcmQueue.offer(EOF);
+                return false;
+            }
+            receiveEnded.set(true);
+            pcmQueue.offer(EOF);
+            try {
+                playbackTask.get(720, TimeUnit.SECONDS);
+            } catch (Exception error) {
+                throw SpeechFailure.of(current.get() ? "audio" : "cancelled");
+            }
+            if (!current.get()) throw SpeechFailure.of("cancelled");
+            if (streamFailure.get() != null) throw SpeechFailure.of("audio");
+            return true;
+        } finally {
+            readyToPlay.countDown();
+            if (!receiveEnded.get()) pcmQueue.offer(EOF);
+            if (playbackTask != null && !playbackTask.isDone()) playbackTask.cancel(true);
+            synchronized (lock) {
+                if (synthesis == operation) synthesis = null;
+            }
+            operation.cancel();
+        }
+    }
+
+    private void startTrackPlayback(AudioTrack local, String capturedOwner, int next, AtomicBoolean started, List<Map<String, Object>> queuedSubtitles) {
+        local.play();
+        List<Map<String, Object>> initialSubtitles;
+        synchronized (queuedSubtitles) {
+            started.set(true);
+            initialSubtitles = queuedSubtitles.isEmpty() ? List.of() : new ArrayList<>(queuedSubtitles);
+            queuedSubtitles.clear();
+        }
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("owner", capturedOwner);
+        event.put("revision", (long) next);
+        if (!initialSubtitles.isEmpty()) event.put("subtitles", initialSubtitles);
+        view.send("speech.playing", event);
+    }
+
+    private void writeTrackPcm(AudioTrack local, byte[] data, int length, String capturedOwner, int next, Current current, AtomicLong totalWrittenFrames) throws SpeechFailure {
+        int offset = 0;
+        long lastTick = 0;
+        while (offset < length) {
+            if (!current.get()) throw SpeechFailure.of("cancelled");
+            int chunk = Math.min(length - offset, 4800);
+            int written = local.write(data, offset, chunk, AudioTrack.WRITE_BLOCKING);
+            if (written < 0) throw SpeechFailure.of("audio");
+            offset += written;
+            totalWrittenFrames.addAndGet(written / 2L);
+            long now = System.nanoTime();
+            if (now - lastTick >= 80_000_000L) {
+                lastTick = now;
+                emitTrackPosition(local, capturedOwner, next);
+            }
+        }
+    }
+
+    private void emitTrackPosition(AudioTrack local, String capturedOwner, int next) {
+        try {
+            if (local.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) return;
+            long frames = local.getPlaybackHeadPosition() & 0xffffffffL;
+            double seconds = frames / (double) VolcengineTTS.SAMPLE_RATE;
+            view.send("speech.position", Map.of("owner", capturedOwner, "revision", (long) next, "position", seconds));
+        } catch (IllegalStateException ignored) {
+            // Track may have just been stopped or released.
         }
     }
 
@@ -680,6 +924,7 @@ public final class SpeechPlaybackBridge {
     private void stop() {
         CountDownLatch pending;
         MediaPlayer playing;
+        AudioTrack streamingTrack;
         File file;
         TextToSpeech engine;
         VolcengineTTS operation;
@@ -691,11 +936,18 @@ public final class SpeechPlaybackBridge {
             completionFailure = null;
             playing = player;
             player = null;
+            streamingTrack = track;
+            track = null;
             file = temporary;
             temporary = null;
             engine = tts;
         }
         if (operation != null) operation.cancel();
+        if (streamingTrack != null) {
+            try { streamingTrack.pause(); } catch (RuntimeException ignored) {}
+            try { streamingTrack.flush(); } catch (RuntimeException ignored) {}
+            try { streamingTrack.stop(); } catch (RuntimeException ignored) {}
+        }
         onMain(() -> {
             if (engine != null) {
                 try {

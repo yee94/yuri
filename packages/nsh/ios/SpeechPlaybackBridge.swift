@@ -111,6 +111,7 @@ import NativeShell
     private var awakeRevision = 0
     private var preparing: UUID?
     private var fetching: Task<SpeechResourceResponse, Error>?
+    private var streaming: Task<Void, Never>?
     private var completion: CheckedContinuation<Void, Error>?
     private var synthesizer: AVSpeechSynthesizer?
     private var player: AVAudioPlayer?
@@ -183,6 +184,7 @@ import NativeShell
         watchdog?.cancel(); watchdog = nil
         playbackClock?.cancel(); playbackClock = nil
         fetching?.cancel(); fetching = nil
+        streaming?.cancel(); streaming = nil
         let pending = completion; completion = nil
         synthesizer?.delegate = nil; synthesizer?.stopSpeaking(at: .immediate); synthesizer = nil
         player?.delegate = nil; player?.stop(); player = nil
@@ -200,6 +202,15 @@ import NativeShell
         let capturedOwner = owner
         func current() -> Bool { self.owner == capturedOwner && self.revision == next && transport.isCurrent() && UIApplication.shared.applicationState == .active }
         do {
+            if settings.provider == "volcengine", let openStream = transport.streamVolcengine {
+                if let stream = try await openStream(text) {
+                    guard current() else { throw CancellationError() }
+                    try await playStream(stream, owner: capturedOwner, revision: next, current: current)
+                    guard current() else { throw CancellationError() }
+                    return
+                }
+                guard current() else { throw CancellationError() }
+            }
             var bytes: Data?
             var audio: NativeSpeechAudio?
             var subtitles: [[String: Any]] = []
@@ -251,6 +262,148 @@ import NativeShell
             if current() { stop() }
             if let failure = error as? SpeechFailure, case .unavailable = failure { throw failure }
             throw error is CancellationError ? CancellationError() : SpeechFailure.audio
+        }
+    }
+    /// Streams 24 kHz mono signed PCM16LE directly to AVAudioEngine once 400 ms is buffered,
+    /// forwarding subtitles incrementally like WebView's direct-tts + pcm-stream.
+    private func playStream(_ stream: SpeechStreamSession, owner: String, revision: Int, current: @escaping () -> Bool) async throws {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false) else { throw SpeechFailure.audio }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .spokenAudio); try session.setActive(true)
+        let engine = AVAudioEngine(), node = AVAudioPlayerNode()
+        self.engine = engine; self.node = node
+        node.volume = Float(stream.volume)
+        engine.attach(node)
+        let playbackRate = pow(2.0, stream.pitch - 1.0)
+        if abs(stream.pitch - 1.0) > 0.0001 {
+            let speed = AVAudioUnitVarispeed()
+            speed.rate = Float(playbackRate)
+            engine.attach(speed)
+            engine.connect(node, to: speed, format: format)
+            engine.connect(speed, to: engine.mainMixerNode, format: format)
+        } else {
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+        }
+        try engine.start()
+        let startupBytes = max(2, Int((0.4 * playbackRate * 48000.0).rounded()) & ~1)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            completion = continuation
+            watchdog = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: 720_000_000_000) } catch { return }
+                if current() { self?.finish(SpeechFailure.audio) }
+            }
+            var pending = Data()
+            var carry: UInt8?
+            var started = false
+            var ended = false
+            var inflight = 0
+            var scheduledFrames = 0
+            var rawQueue: [Data] = []
+            var rawQueueIndex = 0
+            var rawQueueBytes = 0
+            let maxScheduledFrames = 48000 // ~2 seconds of 24 kHz audio
+            var queuedSubtitles: [[String: Any]] = []
+            @MainActor func completeIfDone() {
+                if ended && inflight == 0 && rawQueueIndex >= rawQueue.count && current() { self.finish(nil) }
+            }
+            @MainActor func startPlayback() {
+                guard !started else { return }
+                started = true
+                node.play()
+                var event: [String: Any] = ["owner": owner, "revision": revision]
+                if !queuedSubtitles.isEmpty { event["subtitles"] = queuedSubtitles; queuedSubtitles.removeAll() }
+                self.app?.send("speech.playing", event)
+                self.trackPosition(owner: owner, revision: revision, current: current)
+            }
+            @MainActor func schedule(_ data: Data) throws {
+                let sampleCount = data.count / 2
+                guard sampleCount > 0 else { return }
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleCount)),
+                      let channel = buffer.floatChannelData?[0] else { throw SpeechFailure.audio }
+                buffer.frameLength = AVAudioFrameCount(sampleCount)
+                data.withUnsafeBytes { raw in
+                    let bytes = raw.bindMemory(to: UInt8.self)
+                    for i in 0..<sampleCount {
+                        let bits = UInt16(bytes[i * 2]) | (UInt16(bytes[i * 2 + 1]) << 8)
+                        channel[i] = Float(Int16(bitPattern: bits)) / 32768.0
+                    }
+                }
+                inflight += 1
+                scheduledFrames += sampleCount
+                node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard self != nil else { return }
+                        inflight -= 1
+                        scheduledFrames = max(0, scheduledFrames - sampleCount)
+                        do {
+                            try pump()
+                            completeIfDone()
+                        } catch {
+                            if current() { self?.finish(error) }
+                        }
+                    }
+                }
+            }
+            @MainActor func pump() throws {
+                while rawQueueIndex < rawQueue.count && (scheduledFrames < maxScheduledFrames || inflight == 0) {
+                    let nextChunk = rawQueue[rawQueueIndex]
+                    rawQueueIndex += 1
+                    rawQueueBytes -= nextChunk.count
+                    if rawQueueIndex >= 64 && rawQueueIndex * 2 >= rawQueue.count {
+                        rawQueue.removeFirst(rawQueueIndex)
+                        rawQueueIndex = 0
+                    }
+                    try schedule(nextChunk)
+                }
+            }
+            @MainActor func enqueue(_ data: Data) throws {
+                guard rawQueueBytes + data.count <= 24 * 1024 * 1024 else { throw SpeechFailure.audio }
+                rawQueue.append(data)
+                rawQueueBytes += data.count
+                try pump()
+            }
+            streaming = Task { [weak self] in
+                do {
+                    try await stream.run({ chunk in
+                        guard current() else { throw CancellationError() }
+                        var combined = Data()
+                        if let leftover = carry { combined.append(leftover); carry = nil }
+                        combined.append(chunk)
+                        if combined.count % 2 == 1 {
+                            carry = combined.removeLast()
+                        }
+                        guard !combined.isEmpty else { return }
+                        if !started {
+                            pending.append(combined)
+                            if pending.count >= startupBytes {
+                                let initial = pending; pending = Data()
+                                try enqueue(initial)
+                                startPlayback()
+                            }
+                        } else {
+                            try enqueue(combined)
+                        }
+                    }, { subtitle in
+                        guard current() else { return }
+                        if !started { queuedSubtitles.append(subtitle) }
+                        else { self?.app?.send("speech.subtitle", ["owner": owner, "revision": revision, "subtitle": subtitle]) }
+                    })
+                    guard current() else { throw CancellationError() }
+                    if carry != nil { throw SpeechFailure.audio }
+                    if !pending.isEmpty {
+                        let tail = pending; pending = Data()
+                        try enqueue(tail)
+                    }
+                    if !started {
+                        guard inflight > 0 else { throw SpeechFailure.audio }
+                        startPlayback()
+                    }
+                    ended = true
+                    completeIfDone()
+                } catch {
+                    if current() { self?.finish(error) }
+                }
+            }
         }
     }
     private func trackPosition(owner: String, revision: Int, current: @escaping () -> Bool) {

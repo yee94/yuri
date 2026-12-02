@@ -47,6 +47,7 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     owner: `speech-${Date.now()}-${++owners}`, current, call: async (name, body) => {
       if (!['speech.release', 'speech.stop'].includes(name) && !current()) throw new Error('speech_operation_stale');
       if (name === 'speech.prepare') return retrySpeechSettingsRead(() => native(name, body), () => current() && lifecycle() === 'active');
+      if (name === 'speech.segment') return native(name, body, { timeout: 0 });
       return native(name, body);
     }, changed: value => {
       if (controller !== next || disposed) return;
@@ -76,7 +77,7 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
   }
   if (!input.operation) replace();
   effect(() => { if (input.operation) { const operation = input.operation(); untracked(() => { if (assigned !== operation) replace(operation); }); } });
-  const subscriptions = ['speech.playing', 'speech.position', 'speech.invalidated'].map(name => host.on(name, payload => controller?.event(name, payload)));
+  const subscriptions = ['speech.playing', 'speech.subtitle', 'speech.position', 'speech.invalidated'].map(name => host.on(name, payload => controller?.event(name, payload)));
   let wasActive = false;
   effect(() => {
     const active = lifecycle() === 'active' && input.current(), status = state().status;

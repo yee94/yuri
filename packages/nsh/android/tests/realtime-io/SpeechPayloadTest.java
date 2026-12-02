@@ -77,6 +77,17 @@ public final class SpeechPayloadTest {
         Check.equal(List.of(1, 100, 200, 102, 2), socket.events, "TTS provider event sequence");
         Check.equal(24000, ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN).getInt(24), "TTS PCM sample rate");
         Check.isTrue(java.util.Arrays.equals(pcm, java.util.Arrays.copyOfRange(wav, 44, wav.length)), "TTS gzipped PCM plays intact");
+        FixtureSocket streamSocket = new FixtureSocket();
+        List<byte[]> streamedAudio = new ArrayList<>();
+        List<Map<String, Object>> streamedSubtitles = new ArrayList<>();
+        VolcengineTTS.synthesizeStream("fixture text", "fixture_voice", "seed-tts-2.0", 1.25, streamSocket, () -> true, VolcengineTTS.STREAM_AUDIO_LIMIT, new VolcengineTTS.StreamSink() {
+            @Override public void onAudio(byte[] chunk) { streamedAudio.add(chunk); }
+            @Override public void onSubtitle(Map<String, Object> subtitle) { streamedSubtitles.add(subtitle); }
+        });
+        Check.equal(1, streamedAudio.size(), "TTS streaming audio chunk count");
+        Check.isTrue(java.util.Arrays.equals(pcm, streamedAudio.get(0)), "TTS streaming audio chunk intact");
+        Check.equal(1, streamedSubtitles.size(), "TTS streaming subtitle count");
+        Check.equal("fixture text", streamedSubtitles.get(0).get("text"), "TTS streaming subtitle text");
         FixtureSocket cancelled = new FixtureSocket();
         Check.failure("cancelled", () -> VolcengineTTS.synthesize("fixture text", "fixture_voice", "seed-tts-2.0", 1, cancelled,
             () -> cancelled.events.isEmpty()), "retired operation stops before text");

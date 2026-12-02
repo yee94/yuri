@@ -114,12 +114,13 @@ import NativeShell
             let socket = MemorySocket(); self.sockets.append(socket); return socket.socket()
         }, providerSocket: { request in
             self.providerRequests.append(request)
+            let baseSendCount = self.binarySends.count
             var replies = [50, 150, 352, 364, 152]
             return VolcengineSpeechSocket(receive: {
                 if self.speechKind == "asr" { throw CancellationError() }
                 if self.speechTicketMode == "retire" { return try await withCheckedThrowingContinuation { self.binaryWait = $0 } }
                 let event = replies.removeFirst()
-                let id = event == 50 ? Data() : self.binarySends[1].subdata(in: 12..<48)
+                let id = event == 50 ? Data() : self.binarySends[baseSendCount + 1].subdata(in: 12..<48)
                 let payload: Data
                 switch event {
                 case 352: payload = Data([1, 0, 2, 0])
@@ -245,14 +246,23 @@ import NativeShell
                         try check(words?.first?["startTime"] as? Double == 0.1, "incorrect subtitle time")
                         try check(io.binarySends.map { $0[7] } == [1, 100, 200, 102, 2], "incorrect TTS sequence")
                         try check(io.binarySends[2].range(of: Data("fixture text".utf8)) != nil, "text did not reach provider")
+                        if scenario == "provider-tts" {
+                            let stream = try await resource.streamVolcengine?("fixture text")
+                            guard let stream else { try check(false, "missing streaming TTS session"); return }
+                            try check(stream.pitch == 1.1 && stream.volume == 0.7, "incorrect stream playback settings")
+                            var chunks: [Data] = [], streamedSubtitles: [[String: Any]] = []
+                            try await stream.run({ chunk in chunks.append(chunk) }, { subtitle in streamedSubtitles.append(subtitle) })
+                            try check(chunks.count == 1 && chunks[0] == Data([1, 0, 2, 0]), "streaming TTS missed PCM chunk")
+                            try check(streamedSubtitles.first?["text"] as? String == "fixture text", "streaming TTS missed subtitle")
+                        }
                     }
                 }
             }
-            try check(io.http.count == 1 && io.speechKind == kind && io.upgrades.isEmpty, "unexpected Host speech traffic")
+            try check(io.http.count == (scenario == "provider-tts" ? 2 : 1) && io.speechKind == kind && io.upgrades.isEmpty, "unexpected Host speech traffic")
             try check(io.http[0].request.url?.path == "/api/voice/session" && io.http[0].request.httpMethod == "POST", "incorrect ticket endpoint")
             try check(io.http[0].relay == relay && io.http[0].request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-client", "ticket missed captured Host transport")
             if scenario == "provider-asr" || scenario == "provider-tts" {
-                try check(io.providerRequests.count == 1 && io.providerRequests[0].url?.host == "openspeech.bytedance.com", "incorrect provider destination")
+                try check(io.providerRequests.count == (scenario == "provider-tts" ? 2 : 1) && io.providerRequests[0].url?.host == "openspeech.bytedance.com", "incorrect provider destination")
                 try check(io.providerRequests[0].url?.absoluteString.contains("api_access_key=Jwt%3B%20test.ticket.signature") == true, "JWT authorization prefix must be URL-encoded")
                 try check(io.providerRequests[0].value(forHTTPHeaderField: "Authorization") == nil && io.binaryClosed, "provider received Host authorization or socket leaked")
             } else { try check(io.providerRequests.isEmpty, "invalid or legacy ticket opened provider socket") }

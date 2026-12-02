@@ -14,10 +14,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 final class VolcengineTTS {
-    private static final int SAMPLE_RATE = 24000;
+    static final int SAMPLE_RATE = 24000;
+    static final int STREAM_AUDIO_LIMIT = 32 * 1024 * 1024;
     private static final int AUDIO_LIMIT = 16 * 1024 * 1024 - 44;
     private static final byte[] CLOSED = new byte[0];
-    private final ArrayBlockingQueue<byte[]> inbox = new ArrayBlockingQueue<>(256);
+    private final ArrayBlockingQueue<byte[]> inbox = new ArrayBlockingQueue<>(4096);
     private final AtomicInteger queuedBytes = new AtomicInteger();
     private volatile RuntimeBridgeWebSocket wire;
     private volatile boolean cancelled;
@@ -27,30 +28,41 @@ final class VolcengineTTS {
         byte[] receive() throws IOException, InterruptedException;
     }
 
+    interface StreamSink {
+        void onAudio(byte[] pcm) throws Exception;
+        void onSubtitle(Map<String, Object> subtitle);
+    }
+
+    record StreamInfo(double pitch, double volume) {}
     record Result(byte[] wav, List<Map<String, Object>> subtitles) {}
     record Response(HostLease.RawResponse audio, List<Map<String, Object>> subtitles) {}
 
-    Response read(HostLease lease, String text, BooleanSupplier current) throws Exception {
+    interface StreamStart {
+        void onStart(StreamInfo info) throws Exception;
+    }
+
+    boolean stream(HostLease lease, String text, BooleanSupplier current, StreamStart onStart, StreamSink sink) throws Exception {
         Map<String, Object> body = VolcengineSpeechTicket.request(lease, "tts");
         check(current);
-        if (body == null) return null;
+        if (body == null) return false;
         VolcengineSpeechTicket ticket = new VolcengineSpeechTicket(body, "/api/v3/tts/bidirection");
         String voice = VolcengineSpeechTicket.field(body, "voice", "[A-Za-z0-9_-]{1,200}", 200);
         double speed = VolcengineSpeechTicket.number(body.get("speed"), 0.5, 2);
         double pitch = VolcengineSpeechTicket.number(body.get("pitch"), 0.5, 2);
         double volume = VolcengineSpeechTicket.number(body.get("volume"), 0, 1);
+        onStart.onStart(new StreamInfo(pitch, volume));
         try {
             wire = RuntimeBridgeWebSocket.connect(ticket.url, Map.of(), 10000, VolcengineSpeechTicket.FRAME_LIMIT,
                 new RuntimeBridgeWebSocket.Listener() {
                     @Override public void onOpen() {}
                     @Override public void onText(String value) { cancel(); }
                     @Override public void onBinary(byte[] data) {
-                        if (!cancelled && (queuedBytes.addAndGet(data.length) > AUDIO_LIMIT || !inbox.offer(data))) cancel();
+                        if (!cancelled && (queuedBytes.addAndGet(data.length) > STREAM_AUDIO_LIMIT || !inbox.offer(data))) cancel();
                     }
                     @Override public void onClosed(int code, String reason, Throwable error) { inbox.offer(CLOSED); }
                 }, true);
             RuntimeBridgeWebSocket connected = wire;
-            Result result = synthesize(text, voice, ticket.resource, speed, new Socket() {
+            synthesizeStream(text, voice, ticket.resource, speed, new Socket() {
                 @Override public void send(byte[] frame) throws IOException { connected.sendBinary(frame); }
                 @Override public byte[] receive() throws IOException, InterruptedException {
                     byte[] frame = inbox.poll(60, TimeUnit.SECONDS);
@@ -58,12 +70,30 @@ final class VolcengineTTS {
                     queuedBytes.addAndGet(-frame.length);
                     return frame;
                 }
-            }, () -> !cancelled && current.getAsBoolean());
-            return new Response(new HostLease.RawResponse(200, "audio/wav", result.wav(),
-                Map.of("x-speech-pitch", Double.toString(pitch), "x-speech-volume", Double.toString(volume))), result.subtitles());
+            }, () -> !cancelled && current.getAsBoolean(), STREAM_AUDIO_LIMIT, sink);
+            return true;
         } finally {
             cancel();
         }
+    }
+
+    Response read(HostLease lease, String text, BooleanSupplier current) throws Exception {
+        ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+        List<Map<String, Object>> subtitles = new ArrayList<>();
+        StreamInfo[] info = new StreamInfo[1];
+        boolean handled = stream(lease, text, current, value -> info[0] = value, new StreamSink() {
+            @Override public void onAudio(byte[] chunk) throws Exception {
+                if (chunk.length > AUDIO_LIMIT - pcm.size()) throw VoiceRecognitionFailure.of("limit");
+                pcm.writeBytes(chunk);
+            }
+            @Override public void onSubtitle(Map<String, Object> subtitle) {
+                subtitles.add(subtitle);
+            }
+        });
+        if (!handled) return null;
+        return new Response(new HostLease.RawResponse(200, "audio/wav",
+            VoiceRecognitionCore.Pcm.wav(pcm.toByteArray(), SAMPLE_RATE, AUDIO_LIMIT),
+            Map.of("x-speech-pitch", Double.toString(info[0].pitch()), "x-speech-volume", Double.toString(info[0].volume()))), subtitles);
     }
 
     void cancel() {
@@ -74,7 +104,7 @@ final class VolcengineTTS {
         if (connected != null) connected.abort();
     }
 
-    static Result synthesize(String text, String voice, String resource, double speed, Socket socket, BooleanSupplier current) throws Exception {
+    static void synthesizeStream(String text, String voice, String resource, double speed, Socket socket, BooleanSupplier current, int limit, StreamSink sink) throws Exception {
         check(current);
         String session = java.util.UUID.randomUUID().toString();
         Map<String, Object> audio = new LinkedHashMap<>(Map.of("format", "pcm", "sample_rate", SAMPLE_RATE,
@@ -85,8 +115,8 @@ final class VolcengineTTS {
             params.put("additions", TerminalProtocol.encode(Map.of("context_texts", List.of(
                 "请用自然、温暖的对话语气朗读，根据文本内容表达恰当的情感，保持清晰自然的停顿与重音，避免夸张的播音腔。"))));
         }
-        ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-        List<Map<String, Object>> subtitles = new ArrayList<>();
+        int totalBytes = 0;
+        int subtitleCount = 0;
         int subtitleBytes = 0;
         int expected = 50;
         socket.send(frame(1, "", Map.of()));
@@ -104,10 +134,11 @@ final class VolcengineTTS {
                 check(current);
                 socket.send(frame(102, session, Map.of()));
             } else if (expected == 152 && reply.event == 352 && reply.type == 11) {
-                if (reply.payload.length > AUDIO_LIMIT - pcm.size()) throw VoiceRecognitionFailure.of("limit");
-                pcm.writeBytes(reply.payload);
+                if (reply.payload.length > limit - totalBytes) throw VoiceRecognitionFailure.of("limit");
+                totalBytes += reply.payload.length;
+                if (reply.payload.length > 0) sink.onAudio(reply.payload);
             } else if (expected == 152 && reply.event == 364) {
-                if (subtitles.size() < 1000 && reply.payload.length <= 512 * 1024 - subtitleBytes) {
+                if (subtitleCount < 1000 && reply.payload.length <= 512 * 1024 - subtitleBytes) {
                     try {
                         Map<?, ?> frame = VolcengineSpeechTicket.json(reply.payload);
                         if (frame.get("text") instanceof String caption && frame.get("words") instanceof List<?> words) {
@@ -118,8 +149,9 @@ final class VolcengineTTS {
                                     timings.add(Map.of("word", value, "startTime", start, "endTime", end));
                                 }
                             }
-                            subtitles.add(Map.of("text", caption, "words", timings));
+                            subtitleCount++;
                             subtitleBytes += reply.payload.length;
+                            sink.onSubtitle(Map.of("text", caption, "words", timings));
                         }
                     } catch (VoiceRecognitionFailure ignored) {
                         // Subtitle metadata is optional for playback.
@@ -131,16 +163,30 @@ final class VolcengineTTS {
                     double status = VolcengineSpeechTicket.number(result.get("status_code"), 0, 20000000);
                     if (status != 0 && status != 20000000) throw VolcengineSpeechTicket.failed();
                 }
-                if (pcm.size() == 0 || pcm.size() % 2 != 0) throw VolcengineSpeechTicket.failed();
+                if (totalBytes == 0 || totalBytes % 2 != 0) throw VolcengineSpeechTicket.failed();
                 try { socket.send(frame(2, "", Map.of())); } catch (IOException ignored) {
                     // SessionFinished already completed synthesis.
                 }
                 check(current);
-                return new Result(VoiceRecognitionCore.Pcm.wav(pcm.toByteArray(), SAMPLE_RATE, AUDIO_LIMIT), subtitles);
+                return;
             } else if (!(reply.event == 350 || reply.event == 351)) {
                 throw VolcengineSpeechTicket.failed();
             }
         }
+    }
+
+    static Result synthesize(String text, String voice, String resource, double speed, Socket socket, BooleanSupplier current) throws Exception {
+        ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+        List<Map<String, Object>> subtitles = new ArrayList<>();
+        synthesizeStream(text, voice, resource, speed, socket, current, AUDIO_LIMIT, new StreamSink() {
+            @Override public void onAudio(byte[] chunk) {
+                pcm.writeBytes(chunk);
+            }
+            @Override public void onSubtitle(Map<String, Object> subtitle) {
+                subtitles.add(subtitle);
+            }
+        });
+        return new Result(VoiceRecognitionCore.Pcm.wav(pcm.toByteArray(), SAMPLE_RATE, AUDIO_LIMIT), subtitles);
     }
 
     private static void check(BooleanSupplier current) throws VoiceRecognitionFailure {

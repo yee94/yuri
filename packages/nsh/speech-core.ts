@@ -50,7 +50,7 @@ export function createSpeechController(input: {
   let preparing: Promise<void> | undefined, checkpoint: Checkpoint | undefined;
   let preparation = 0;
   let audible: { revision: number; valid: () => boolean; passage: SpeechPassage | null;
-    timed?: { timeline: ReturnType<typeof createSpeechTimeline>; source: string; trackable: boolean; progress: Checkpoint; base: number; cue?: SpeechCue } } | undefined;
+    timed?: { timeline: ReturnType<typeof createSpeechTimeline>; source: string; trackable: boolean; progress: Checkpoint; base: number; cue?: SpeechCue; lastCueStart: number; position?: number } } | undefined;
   let awakeRevision = 0, awakeGeneration = 0, awakeRequested = false;
   const listeners = new Set<(intent: SpeechIntent) => void>();
   const notify = (kind: SpeechIntent['kind'], source: SpeechOperationSource) => listeners.forEach(listener => listener({ kind, source }));
@@ -133,7 +133,7 @@ export function createSpeechController(input: {
         const end = progress.offset + normalizeSpeechText(chunk).length;
         const spoken = chunk.slice(progress.mediaOffset);
         const timed = settings.provider === 'volcengine' ? { timeline: createSpeechTimeline(spoken), source: progress.text,
-          trackable: progress.trackable, progress, base: progress.mediaOffset } : undefined;
+          trackable: progress.trackable, progress, base: progress.mediaOffset, lastCueStart: -1 } : undefined;
         audible = { revision: segmentRevision, valid, timed, passage: !timed && progress.trackable ? { source: progress.text, start: progress.offset, end } : null };
         await call('segment', { revision: segmentRevision, text: spoken, source: source === 'auto-read' ? 'auto-read' : 'manual' });
         if (!valid()) return 'cancelled';
@@ -148,9 +148,32 @@ export function createSpeechController(input: {
       return 'cancelled';
     }
   }
+  function syncTimedPassage(timed: NonNullable<NonNullable<typeof audible>['timed']>) {
+    if (timed.position === undefined) return;
+    const cue = timed.timeline.at(timed.position);
+    // Align with WebView (pcm-stream.ts): keep the current highlight across brief pauses
+    // between sentences and never let late subtitle frames move highlights backward.
+    if (!cue || cue.start <= timed.lastCueStart) return;
+    timed.lastCueStart = cue.start;
+    timed.cue = cue;
+    timed.progress.mediaOffset = timed.base + cue.start;
+    if (timed.trackable) {
+      const spoken = timed.progress.chunks[timed.progress.index];
+      input.passage?.({ source: timed.source, start: normalizeSpeechText(spoken.slice(0, timed.base + cue.start)).length,
+        end: normalizeSpeechText(spoken.slice(0, timed.base + cue.end)).length });
+    }
+  }
   function event(name: string, payload: unknown) {
-    const value = payload as { owner?: unknown; revision?: unknown; subtitles?: unknown; position?: unknown } | null;
+    const value = payload as { owner?: unknown; revision?: unknown; subtitle?: unknown; subtitles?: unknown; position?: unknown } | null;
     if (!value || value.owner !== input.owner || disposed) return;
+    if (name === 'speech.subtitle' && audible?.timed && value.revision === audible.revision && audible.valid()
+        && (state.status === 'loading' || state.status === 'playing')) {
+      const items = Array.isArray(value.subtitles) ? value.subtitles : value.subtitle !== undefined ? [value.subtitle] : [];
+      for (const subtitle of items.slice(0, 1000)) {
+        try { audible.timed.timeline.append(subtitle); } catch { /* A malformed cue does not stop audio. */ }
+      }
+      if (state.status === 'playing') syncTimedPassage(audible.timed);
+    }
     if (name === 'speech.playing' && audible && value.revision === audible.revision && audible.valid() && state.status === 'loading') {
       if (audible.timed && Array.isArray(value.subtitles)) {
         for (const subtitle of value.subtitles.slice(0, 1000)) {
@@ -162,15 +185,8 @@ export function createSpeechController(input: {
     }
     if (name === 'speech.position' && audible?.timed && value.revision === audible.revision && audible.valid() && state.status === 'playing'
         && typeof value.position === 'number' && Number.isFinite(value.position) && value.position >= 0) {
-      const timed = audible.timed, cue = timed.timeline.at(value.position);
-      if (cue === timed.cue) return;
-      timed.cue = cue;
-      if (cue) timed.progress.mediaOffset = timed.base + cue.start;
-      if (timed.trackable) {
-        const spoken = timed.progress.chunks[timed.progress.index];
-        input.passage?.(cue ? { source: timed.source, start: normalizeSpeechText(spoken.slice(0, timed.base + cue.start)).length,
-          end: normalizeSpeechText(spoken.slice(0, timed.base + cue.end)).length } : null);
-      }
+      audible.timed.position = value.position;
+      syncTimedPassage(audible.timed);
     }
     if (name === 'speech.invalidated') {
       notify('invalidate', 'lifecycle');

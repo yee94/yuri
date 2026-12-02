@@ -150,7 +150,7 @@ test.skipIf(process.platform !== 'darwin')('production voice handler and playbac
     const transport = path.join(temporary, 'Transport.swift');
     const runtime = readFileSync(path.join(directory, 'ios/RuntimeBridge.swift'), 'utf8');
     const declarations = runtime.slice(runtime.indexOf('struct SpeechResourceResponse {'), runtime.indexOf('private actor ResourceBytesBuffer {'));
-    writeFileSync(transport, `import Foundation\n${declarations}`);
+    writeFileSync(transport, `import Foundation\nimport CryptoKit\n${declarations}`);
     const assembly = path.join(temporary, 'Assembly.swift');
     writeFileSync(assembly, `import NativeShell
 @MainActor func assemble(_ app: NshAppView, transport: @escaping () throws -> ResourceTransport,
