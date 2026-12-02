@@ -1,16 +1,19 @@
-import { cleanup, effect, lifecycle, openUrl, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
-import { AlertDialog, Button, Progress } from 'nsh/base';
+import { cleanup, effect, lifecycle, openUrl, reduceMotion, Scroll, signal, Text, untracked, View, type ScrollRef } from 'nsh';
+import { Button } from 'nsh/base';
 import { YuriMark } from './branding';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { bindRawRequest, native } from './runtime';
 import { app } from './state';
-import { SettingsGroup, SettingsRow, SettingsSheetLoading, SettingsToggleRow, SettingsValue, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
+import { SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsOperation } from './settings-controls';
 import { SettingsTarget } from './settings-target';
+import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation } from './settings-search-core';
 import { aboutReadResponse, aboutSubmitResponse, aboutUpdateActive, createSettingsAbout, type AboutState, type AboutDependencies } from './settings-about-core';
 import { aboutDiagnosticsCall } from './settings-about-diagnostics';
-import { SettingsClientUpdate } from './settings-client-update';
+import { createSettingsClientUpdate } from './settings-client-update';
+import { AboutAction, AboutUpdateSheet } from './settings-about-update-view';
+import { NativeToast, type ToastMessage } from './error-notice';
 import { runningPackage, shellInfo } from 'nsh/updater';
 
 const githubUrl = 'https://github.com/yee94/yuri';
@@ -18,7 +21,8 @@ const githubUrl = 'https://github.com/yee94/yuri';
 /** Main owns route registration. No request, event or timer is added to the root. */
 export function SettingsAbout(props: { target?: string; active?: boolean; dependencies?: Omit<AboutDependencies, 'changed'> }) {
   const runningClient = props.dependencies ? null : runningPackage() ?? shellInfo();
-  const lifetime = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active');
+  const pageCurrent = () => props.active !== false && lifecycle() === 'active';
+  const lifetime = settingsPageLifetime(pageCurrent);
   let authority: object | null = null;
   const dependencies = (op: SettingsOperation | null): AboutDependencies => {
     const token = {}; authority = token;
@@ -30,35 +34,44 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       if (!current()) throw new Error('settings_operation_stale');
       return result;
     };
-    return { current, hostID: op?.scope?.hostID ?? null,
+    const deviceCurrent = () => authority === token && pageCurrent();
+    return { current, deviceCurrent, hostID: op?.scope?.hostID ?? null,
       read: async path => aboutReadResponse(path, await raw(path)),
       submitUpdate: async body => aboutSubmitResponse(await raw('/api/system/update', 'POST', body)),
       call: (name, body) => aboutDiagnosticsCall(async (method, input) => {
-        if (!current()) throw new Error('settings_operation_stale');
+        const isCurrent = method === 'native.diagnostics.export' ? current : deviceCurrent;
+        if (!isCurrent()) throw new Error('settings_operation_stale');
         const result = await native(method, input);
-        if (!current()) throw new Error('settings_operation_stale');
+        if (!isCurrent()) throw new Error('settings_operation_stale');
         return result;
       }, name, body),
     };
   };
-  const pageCurrent = () => lifetime.current() && props.active !== false;
   let scroll!: ScrollRef;
-  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current);
+  const navigation = createSettingsTargetNavigation(() => scroll, lifetime.current, undefined, androidNavigationHeaderTopInset);
   const controller = createSettingsAbout({
     ...(props.dependencies ?? dependencies(lifetime.operation())), changed: next => state.set(next),
   });
   const state = signal<AboutState>(controller.state());
+  const toast = signal<ToastMessage | null>(null);
+  const client = createSettingsClientUpdate(pageCurrent, toast.set, !!props.dependencies);
+  const hostOpen = signal(false);
+  const displayPlan = signal<NonNullable<NonNullable<AboutState['hostUpdate']['value']>['plan']> | null>(null);
+  const updateTask = () => state().hostUpdate.value?.task;
+  let watchedTask: string | undefined;
   cleanup(() => controller.dispose());
   let assigned = lifetime.operation(), loaded = false;
   effect(() => {
-    const op = lifetime.current() ? lifetime.operation() : null;
-    const active = props.active !== false;
+    const active = pageCurrent();
+    const selected = client.channel();
+    const op = active && lifetime.current() ? lifetime.operation() : null;
     untracked(() => {
       if (!props.dependencies && assigned !== op) {
         assigned = op; loaded = false; controller.replaceLane({ ...dependencies(op), changed: next => state.set(next) });
       }
       if (!active) { loaded = false; return; }
-      if (!op?.current() || loaded) return;
+      if (selected) controller.selectUpdateChannel(selected);
+      if (loaded) return;
       loaded = true; void controller.refresh();
     });
   });
@@ -77,24 +90,41 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     untracked(poll);
     return () => { stopped = true; if (timer) clearTimeout(timer); };
   });
-  async function update() {
+  effect(() => {
+    const task = updateTask(), visible = hostOpen() && pageCurrent();
+    if (!visible || !task || state().hostUpdate.status !== 'ready') return;
+    if (aboutUpdateActive(state().hostUpdate.value)) watchedTask = task.id;
+    else if (task.id === watchedTask && task.status === 'succeeded' && task.version === state().hostUpdate.value?.currentVersion) {
+      untracked(() => {
+        closeHost();
+        toast.set({ kind: 'success', title: t('settings.yuri.about.hostUpdate.status.succeeded') });
+      });
+    }
+  });
+  function closeHost() {
+    hostOpen.set(false); displayPlan.set(null); watchedTask = undefined; controller.cancelUpdate();
+  }
+  async function checkHost() {
     const op = lifetime.operation();
-    const token = authority;
-    const current = () => authority === token && op?.current() === true;
-    if (!op?.current()) return;
-    await controller.prepareUpdate();
-    const confirmation = controller.state().updateConfirm;
-    if (!confirmation?.plan || !current() || !pageCurrent()) return;
-    const plan = confirmation.plan;
-    try {
-      const answer = await AlertDialog.show({ title: t('settings.yuri.about.hostUpdate.title'),
-        description: [t('settings.yuri.about.hostUpdate.description'), plan.version, confirmation.channel,
-          t(`settings.yuri.about.hostUpdate.kind.${plan.kind}`), plan.rollback ? t('settings.yuri.about.hostUpdate.downgrade') : ''].filter(Boolean).join('\n'),
-        actions: [{ id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' }, { id: 'confirm', label: t('settings.yuri.about.hostUpdate.confirm') }] });
-      if (!current()) return;
-      if (answer.action === 'confirm' && pageCurrent()) await controller.confirmUpdate();
-      else controller.cancelUpdate();
-    } catch { if (current()) controller.cancelUpdate(); }
+    if (!op?.current() || !pageCurrent()) return;
+    if (aboutUpdateActive(state().hostUpdate.value) || state().updateUncertain) {
+      hostOpen.set(true);
+      await controller.reconcileUpdate();
+      return;
+    }
+    if (state().hostUpdate.refreshing || state().updateBusy) return;
+    if (!state().hostUpdate.value?.plan && updateTask()?.status !== 'failed') await controller.reconcileUpdate();
+    if (!op.current() || !pageCurrent()) return;
+    const resource = controller.state().hostUpdate;
+    if (resource.value?.plan || resource.value?.task?.status === 'failed') {
+      await controller.prepareUpdate();
+      if (!op.current() || !pageCurrent()) return;
+      displayPlan.set(controller.state().updateConfirm?.plan ?? null);
+      hostOpen.set(true);
+    } else if (aboutUpdateActive(resource.value)) hostOpen.set(true);
+    else if (resource.status === 'failed' || resource.value?.checkFailed) toast.set({ kind: 'error', title: t('settings.yuri.about.toast.checkFailed') });
+    else if (resource.value?.supported === false) hostOpen.set(true);
+    else if (resource.value?.available === false) toast.set({ kind: 'success', title: t('settings.yuri.about.toast.latestVersion') });
   }
   const unknown = () => t('settings.yuri.about.state.unknown');
   const clientLabel = () => {
@@ -117,30 +147,29 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   };
   const updateLabel = () => {
     const resource = state().hostUpdate, value = resource.value;
-    if (resource.refreshing) return t('settings.yuri.about.state.checking');
+    if (state().updateUncertain || (resource.status === 'failed' || value?.checkFailed) && aboutUpdateActive(value)) return t('settings.yuri.about.hostUpdate.reconnecting');
     if (resource.status === 'failed' || value?.checkFailed) return t('settings.yuri.about.toast.checkFailed');
-    if (!value) return unknown();
-    if (value.operation) return t(`settings.yuri.about.hostUpdate.status.${value.operation}`);
+    if (state().updateBusy || resource.refreshing && !aboutUpdateActive(value)) return t('settings.yuri.about.state.checking');
+    if (value?.operation) return t(`settings.yuri.about.hostUpdate.status.${value.operation}`);
+    if (!value) return undefined;
     if (!value.supported) return t('settings.yuri.about.hostUpdate.unsupported');
-    if (value.availableVersion) return `${t('settings.yuri.about.hostUpdate.available')} · ${value.availableVersion}`;
-    return value.currentVersion && value.available === false ? t('settings.yuri.about.state.upToDate') : unknown();
+    return value.available === false ? t('settings.yuri.about.state.upToDate') : undefined;
   };
   const failedVersion = () => (['client', 'host', 'opencode', 'diagnostics'] as const).some(key => state()[key].status === 'failed');
   const refreshing = () => (['client', 'host', 'opencode', 'diagnostics'] as const).some(key => state()[key].refreshing);
   const diagnosticsLabel = () => t('settings.yuri.about.diagnostics.label');
-  const plan = () => state().hostUpdate.value?.plan;
-  const planLabel = () => {
-    const value = state().hostUpdate.value;
-    if (value?.plan) return `${value.plan.version} · ${value.channel} · ${t(`settings.yuri.about.hostUpdate.kind.${value.plan.kind}`)}`;
-  };
+  const hostBusy = () => aboutUpdateActive(state().hostUpdate.value) || state().updateUncertain;
+  const hostChecking = () => state().updateBusy || state().hostUpdate.refreshing;
+  const hostOffer = () => state().hostUpdate.status === 'ready' && !state().hostUpdate.value?.checkFailed && !hostBusy() ? state().hostUpdate.value?.plan : null;
+  const hostVersion = () => state().hostUpdate.value?.currentVersion ?? state().host.value?.version ?? unknown();
+  const hostConfirmation = () => state().updateConfirm?.plan;
+  const hostNotes = () => hostConfirmation()?.releaseNotes || displayPlan()?.releaseNotes || (updateTask() || hostConfirmation() ? t('settings.yuri.about.hostUpdate.noNotes') : undefined);
   async function openAboutLink(url: string) {
-    const op = lifetime.operation(), token = authority;
-    const current = () => authority === token && op?.current() === true;
-    if (!current()) return;
+    if (!pageCurrent()) return;
     try {
-      if ((await openUrl(url)).opened || !current()) return;
+      if ((await openUrl(url)).opened || !pageCurrent()) return;
     } catch {
-      if (!current()) return;
+      if (!pageCurrent()) return;
     }
     lifetime.error.set(t('settings.view.unavailable.description'));
   }
@@ -156,7 +185,21 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
         <View testID="about-client-version" class="shrink min-w-0"><SettingsValue numeric>{clientLabel()}</SettingsValue></View>
       </SettingsRow>
       <SettingsRow label={t('settings.yuri.about.field.instanceYuriVersion')} separated>
-        <View testID="about-host-version" class="shrink min-w-0"><SettingsValue numeric>{state().host.value?.version ?? unknown()}</SettingsValue></View>
+        <View class="flex-row items-center justify-end gap-2 min-w-0">
+          <View testID="about-host-version" class="relative shrink min-w-0">
+            <SettingsValue numeric>{hostVersion()}</SettingsValue>
+            <If when={!!hostOffer()}><View class="absolute -right-1.5 -top-0.5 size-1.5 rounded-full bg-destructive" accessibilityLabel={t('settings.yuri.about.hostUpdate.available')} /></If>
+          </View>
+          <SettingsTarget id="about.host-update" target={props.target} onReveal={navigation.reveal}>
+            <Button testID="about-host-check" class="size-9 shrink-0 items-center justify-center rounded-lg active:bg-accent disabled:opacity-50"
+              accessibilityLabel={t('settings.yuri.about.hostUpdate.title')} disabled={!lifetime.current() || !client.channel() || hostChecking() && !hostBusy()}
+              onPress={() => { void checkHost(); }}>
+              <View class={(hostChecking() || hostBusy()) && !reduceMotion() ? 'animate-spin' : undefined}>
+                <Icon name={hostChecking() || hostBusy() ? 'loader' : hostOffer() ? 'download' : 'refresh'} size={16} />
+              </View>
+            </Button>
+          </SettingsTarget>
+        </View>
       </SettingsRow>
       <SettingsRow label={t('settings.yuri.about.field.instanceOpenCodeVersion')} description={guidance()} separated>
         <View testID="about-opencode-version" class="shrink min-w-0"><SettingsValue numeric>{managementLabel()}</SettingsValue></View>
@@ -164,50 +207,37 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       <SettingsRow separated>
         <View class="flex-row flex-wrap items-center justify-end gap-2">
           <SettingsTarget id="about.feedback" target={props.target} onReveal={navigation.reveal}>
-            <Button testID="about-feedback" class={`${settingsAction} flex-row gap-2`} onPress={() => { void openAboutLink(`${githubUrl}/issues/new`); }}>
-              <Icon name="question" size={16} />
-              <Text class="text-foreground">{t('settings.yuri.about.actions.submitFeedback')}</Text>
-            </Button>
+            <AboutAction testID="about-feedback" label={t('settings.yuri.about.actions.submitFeedback')} icon="question" onPress={() => { void openAboutLink(`${githubUrl}/issues/new`); }} />
+          </SettingsTarget>
+          <SettingsTarget id="about.check-updates" target={props.target} onReveal={navigation.reveal}>
+            <AboutAction testID={client.offer() ? 'about-client-apply' : 'about-client-check'} label={client.actionLabel()}
+              icon={client.phase() === 'checking' || client.phase() === 'downloading' ? 'loader' : client.offer() ? 'download' : 'refresh'}
+              disabled={client.phase() === 'checking' || !pageCurrent()} onPress={() => { void client.pressUpdate(); }} />
           </SettingsTarget>
         </View>
       </SettingsRow>
+      <If when={client.showUnsupported()}><SettingsRow separated layout="stacked"><Text testID="about-client-unsupported" class="text-sm text-muted-foreground">{t('settings.nsh.about.clientUnsupported')}</Text></SettingsRow></If>
+      <If when={client.phase() === 'ready' || client.phase() === 'checkFailed'}><SettingsRow separated layout="stacked"><Text class={client.phase() === 'checkFailed' ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{client.status()}</Text></SettingsRow></If>
       <If when={!!lifetime.error()}><SettingsRow separated layout="stacked"><Text class="text-sm text-destructive">{lifetime.error()}</Text></SettingsRow></If>
       <If when={failedVersion()}><SettingsRow separated layout="stacked"><Text class="text-sm text-destructive">{t('settings.nsh.about.versionFailed')}</Text></SettingsRow></If>
-    </SettingsGroup>
-    <SettingsTarget id="about.host-update" target={props.target} onReveal={navigation.reveal}><SettingsGroup description={t('settings.yuri.about.hostUpdate.description')}>
-      <SettingsRow label={t('settings.yuri.about.hostUpdate.title')}>
-        <View testID="about-host-update-status" class="shrink min-w-0"><SettingsValue>{updateLabel()}</SettingsValue></View>
-      </SettingsRow>
-      <If when={aboutUpdateActive(state().hostUpdate.value)}>
-        <SettingsRow separated layout="stacked">
-          <Progress testID="about-host-progress" value={state().hostUpdate.value?.task?.progress ?? undefined} indeterminate={state().hostUpdate.value?.task?.progress == null} accessibilityLabel={updateLabel()} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={state().hostUpdate.value?.task?.progress == null ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'} />
-        </SettingsRow>
-      </If>
-      <If when={!!plan()}>
-        <SettingsRow separated layout="stacked" label={planLabel()} description={plan()?.releaseNotes || t('settings.yuri.about.hostUpdate.noNotes')}>
-          <If when={plan()?.rollback}><Text class="text-sm text-destructive">{t('settings.yuri.about.hostUpdate.downgrade')}</Text></If>
-        </SettingsRow>
-      </If>
-      <If when={state().updateFailed}><SettingsRow separated layout="stacked"><Text testID="about-host-update-error" class="text-sm text-destructive">{t('settings.yuri.about.hostUpdate.status.failed')}</Text></SettingsRow></If>
-      <If when={state().updateUncertain || state().hostUpdate.status === 'failed' && aboutUpdateActive(state().hostUpdate.value)}><SettingsRow separated description={t('settings.yuri.about.hostUpdate.reconnecting')} /></If>
-      <SettingsRow separated>
-        <View class="flex-row flex-wrap items-center justify-end gap-2">
-          <Button testID="about-host-check" class={settingsAction} disabled={state().hostUpdate.refreshing || state().updateBusy || props.active === false} onPress={() => { void controller.reconcileUpdate(); }}><Text class="text-foreground">{t(state().hostUpdate.refreshing ? 'settings.yuri.about.state.checking' : 'settings.yuri.about.actions.checkForUpdates')}</Text></Button>
-          <If when={!aboutUpdateActive(state().hostUpdate.value) && (plan() || state().hostUpdate.value?.operation === 'failed')}><Button testID="about-host-update" class={settingsAction} disabled={state().updateBusy || state().updateUncertain || !!state().updateConfirm || state().hostUpdate.refreshing || props.active === false} onPress={() => { void update(); }}><Text class="text-foreground">{t(state().hostUpdate.value?.operation === 'failed' ? 'settings.voice.volcengine.retry' : 'settings.yuri.about.hostUpdate.confirm')}</Text></Button></If>
-        </View>
-      </SettingsRow>
-    </SettingsGroup></SettingsTarget>
-    <SettingsClientUpdate target={props.target} onReveal={navigation.reveal} active={() => props.active !== false && lifecycle() === 'active'} fixture={!!props.dependencies} />
-    <SettingsGroup description={t('settings.yuri.about.diagnostics.description')}>
+      <SettingsTarget id="about.beta-updates" target={props.target} onReveal={navigation.reveal}>
+        <SettingsToggleRow testID="about-beta-toggle" label={t('settings.yuri.about.betaUpdates.label')} description={t('settings.yuri.about.betaUpdates.description')} separated
+          checked={client.channel() === 'beta'} disabled={!client.channel() || client.busy() || client.phase() === 'ready' || state().updateBusy || !pageCurrent()}
+          onChange={enabled => { void client.changeChannel(enabled); }} />
+      </SettingsTarget>
       <SettingsTarget id="about.diagnostics" target={props.target} onReveal={navigation.reveal}>
-        <If when={!!state().diagnostics.value} else={() => <SettingsRow label={diagnosticsLabel()}><SettingsValue>{unknown()}</SettingsValue></SettingsRow>}>
-          <SettingsToggleRow testID="about-diagnostics-toggle" label={diagnosticsLabel()} checked={state().diagnostics.value?.enabled === true} disabled={state().diagnostics.status !== 'ready' || state().diagnostics.refreshing || state().diagnosticsBusy || state().exporting || props.active === false} onChange={enabled => { void controller.setDiagnostics(enabled); }} />
+        <If when={!!state().diagnostics.value} else={() => <SettingsRow separated label={diagnosticsLabel()}><SettingsValue>{unknown()}</SettingsValue></SettingsRow>}>
+          <SettingsToggleRow testID="about-diagnostics-toggle" label={diagnosticsLabel()} separated checked={state().diagnostics.value?.enabled === true}
+            disabled={state().diagnostics.refreshing || state().diagnosticsBusy || state().exporting || !pageCurrent()}
+            onChange={enabled => { void controller.setDiagnostics(enabled); }} />
         </If>
       </SettingsTarget>
       <If when={state().diagnostics.value?.enabled === true || props.target === 'about.export-diagnostics'}>
         <SettingsTarget id="about.export-diagnostics" target={props.target} onReveal={navigation.reveal}>
           <SettingsRow label={t('settings.yuri.about.diagnostics.export')} separated>
-            <Button testID="about-export" class={settingsAction} disabled={state().exporting || state().diagnosticsBusy || state().diagnostics.value?.enabled !== true || !(props.dependencies?.hostID ?? app.connection()?.id) || props.active === false} onPress={() => { void controller.exportDiagnostics(); }}><Text class="text-foreground">{t(state().exporting ? 'settings.yuri.about.diagnostics.exporting' : 'settings.yuri.about.diagnostics.export')}</Text></Button>
+            <AboutAction testID="about-export" label={t(state().exporting ? 'settings.yuri.about.diagnostics.exporting' : 'settings.yuri.about.diagnostics.export')}
+              disabled={state().exporting || state().diagnosticsBusy || state().diagnostics.value?.enabled !== true || !(props.dependencies?.hostID ?? app.connection()?.id) || !pageCurrent()}
+              onPress={() => { void controller.exportDiagnostics(); }} />
           </SettingsRow>
         </SettingsTarget>
       </If>
@@ -222,5 +252,20 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       </Button>
       <Text class="text-sm text-center text-muted-foreground">{t('aboutDialog.footerNote')}</Text>
     </View>
-  </Scroll><If when={refreshing()}><SettingsSheetLoading /></If></View>;
+  </Scroll>
+    <AboutUpdateSheet open={hostOpen() && pageCurrent()} onClose={closeHost} title={t('settings.yuri.about.hostUpdate.title')}
+      currentVersion={hostVersion()} version={hostConfirmation()?.version ?? updateTask()?.version}
+      description={t('settings.yuri.about.hostUpdate.description')}
+      method={hostConfirmation() ? `${state().updateConfirm?.channel} · ${t(`settings.yuri.about.hostUpdate.kind.${hostConfirmation()!.kind}`)}` : undefined}
+      notes={hostNotes()} warning={hostConfirmation()?.rollback ? t('settings.yuri.about.hostUpdate.downgrade') : undefined}
+      status={updateLabel()} progress={updateTask()?.progress} busy={hostBusy() || state().updateBusy} progressID="about-host-progress"
+      error={state().updateFailed && !state().updateUncertain ? t('settings.yuri.about.hostUpdate.status.failed') : undefined}
+      action={hostConfirmation() ? { label: t('settings.yuri.about.hostUpdate.confirm'), testID: 'about-host-update',
+        disabled: hostChecking() || !lifetime.current(), press: () => { void controller.confirmUpdate(); },
+      } : updateTask()?.status === 'failed' && !state().updateUncertain ? { label: t('settings.voice.volcengine.retry'), testID: 'about-host-retry',
+        disabled: hostChecking() || !lifetime.current(), press: () => { void checkHost(); },
+      } : undefined} />
+    {client.dialog()}
+    <NativeToast testID="about-toast" message={toast()} active={pageCurrent()} />
+  </View>;
 }

@@ -1,9 +1,9 @@
-import { effect, locale, openUrl, signal, Storage, Text, untracked, type ViewRef } from 'nsh';
-import { AlertDialog, Button, Progress } from 'nsh/base';
+import { effect, locale, openUrl, signal, Storage, untracked } from 'nsh';
+import { AlertDialog } from 'nsh/base';
 import { checkForPackage, checkForUpdate, downloadPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from 'nsh/updater';
 import { language, t } from './i18n';
-import { settingsAction, SettingsGroup, SettingsRow, SettingsToggleRow, SettingsValue } from './settings-controls';
-import { SettingsTarget } from './settings-target';
+import { AboutUpdateSheet } from './settings-about-update-view';
+import type { ToastMessage } from './error-notice';
 
 type Offer = { kind: 'package'; update: PackageUpdate } | { kind: 'installer'; update: AppUpdate };
 type Channel = 'stable' | 'beta';
@@ -12,21 +12,24 @@ const channel = signal<Channel | null>(null);
 const phase = signal<'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'checkFailed' | 'downloadFailed'>('idle');
 const offer = signal<Offer | null>(null);
 const progress = signal<number | undefined>(undefined);
-const confirming = signal(false);
-let reading: Promise<void> | undefined;
+let reading: Promise<Channel> | undefined;
 
-export function SettingsClientUpdate(props: { target?: string; onReveal: (node: ViewRef) => void; active: () => boolean; fixture?: boolean }) {
-  const shell = props.fixture ? null : shellInfo();
+export function createSettingsClientUpdate(active: () => boolean, notify: (message: ToastMessage) => void, fixture = false) {
+  const shell = fixture ? null : shellInfo();
   const supported = !!shell?.version;
-  const busy = () => confirming() || phase() === 'checking' || phase() === 'downloading';
+  const open = signal(false), showUnsupported = signal(false);
+  const busy = () => phase() === 'checking' || phase() === 'downloading';
+  function readChannel(): Promise<Channel> {
+    const current = channel();
+    if (current) return Promise.resolve(current);
+    return reading ??= Storage.getItem(preference).then(value => {
+      const selected = value === 'beta' || value == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable';
+      channel.set(selected);
+      return selected;
+    }).finally(() => { reading = undefined; });
+  }
   effect(() => {
-    if (!supported || !props.active()) return;
-    untracked(() => {
-      if (channel() || reading) return;
-      reading = Storage.getItem(preference).then(value => {
-        channel.set(value === 'beta' || value == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable');
-      }).catch(() => { phase.set('checkFailed'); }).finally(() => { reading = undefined; });
-    });
+    if (active()) untracked(() => { void readChannel().catch(() => { if (!busy()) phase.set('checkFailed'); }); });
   });
 
   async function check(next: Channel): Promise<Offer | null> {
@@ -37,40 +40,56 @@ export function SettingsClientUpdate(props: { target?: string; onReveal: (node: 
     return app ? { kind: 'installer', update: app } : null;
   }
 
-  async function refresh(next = channel() ?? 'stable', changeChannel = false) {
-    if (reading || busy() || phase() === 'ready' || !props.active()) return;
+  async function refresh(changeChannel?: Channel) {
+    if (busy() || phase() === 'ready' || !active()) return;
     phase.set('checking');
     offer.set(null);
-    const previous = channel();
     const save = async (value: Channel) => {
       await Storage.setItem(preference, value);
       channel.set(value);
     };
     try {
-      if (changeChannel || previous === null) await save(next);
+      const previous = await readChannel();
+      if (!active()) { phase.set('idle'); return; }
+      const next = changeChannel ?? previous;
+      if (next !== previous) await save(next);
+      if (!supported) {
+        if (!changeChannel) showUnsupported.set(true);
+        phase.set('idle');
+        return;
+      }
       const found = await check(next);
-      const rollback = changeChannel && next === 'stable' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
+      const rollback = changeChannel === 'stable' && previous === 'beta' && (runningPackage()?.version ?? shell?.version)?.includes('-beta.') && found?.kind === 'package';
       if (rollback) {
-        if (!props.active()) { await save(previous ?? 'beta'); phase.set('idle'); return; }
-        const result = await AlertDialog.show({ title: t('settings.yuri.about.betaUpdates.rollback.title'),
+        let accepted = false;
+        try {
+          if (active()) accepted = (await AlertDialog.show({ title: t('settings.yuri.about.betaUpdates.rollback.title'),
           description: t('settings.yuri.about.betaUpdates.rollback.description', { version: found.update.version }),
           actions: [{ id: 'cancel', label: t('settings.yuri.about.betaUpdates.rollback.actions.cancel'), role: 'cancel' },
-            { id: 'confirm', label: t('settings.yuri.about.betaUpdates.rollback.actions.confirm') }] });
-        if (result.action !== 'confirm' || !props.active()) { await save(previous ?? 'beta'); phase.set('idle'); return; }
+            { id: 'confirm', label: t('settings.yuri.about.betaUpdates.rollback.actions.confirm') }] })).action === 'confirm';
+        } finally {
+          if (!accepted || !active()) await save(previous);
+        }
+        if (!accepted || !active()) { phase.set('idle'); return; }
       }
       offer.set(found);
       phase.set(found ? 'idle' : 'current');
-      if (rollback && found && props.active()) await apply(found);
-    } catch { phase.set('checkFailed'); }
+      if (rollback && found && active()) { open.set(true); await apply(found); }
+      else if (!changeChannel && !found && active()) notify({ kind: 'success', title: t('settings.yuri.about.toast.latestVersion') });
+    } catch {
+      phase.set('checkFailed');
+      if (active()) notify({ kind: 'error', title: t('settings.yuri.about.toast.checkFailed') });
+    }
   }
 
   async function apply(selected: Offer) {
-    if (busy() || phase() === 'ready' || offer() !== selected || !props.active()) return;
+    if (busy() || phase() === 'ready' || offer() !== selected || !active()) return;
     phase.set('downloading');
     progress.set(undefined);
     try {
       if (selected.kind === 'installer') {
         if (!/^https:\/\//i.test(selected.update.url) || !(await openUrl(selected.update.url)).opened) throw new Error('installer_unavailable');
+        open.set(false);
         phase.set('idle');
         return;
       }
@@ -82,21 +101,9 @@ export function SettingsClientUpdate(props: { target?: string; onReveal: (node: 
   }
 
   async function pressUpdate() {
-    if (busy() || !props.active()) return;
-    const selected = offer();
-    if (!selected) { await refresh(); return; }
-    confirming.set(true);
-    try {
-      const result = await AlertDialog.show({
-        title: t('updateDialog.header.updateAvailable'),
-        description: [selected.update.version, selected.update.notes].filter(Boolean).join('\n\n'),
-        actions: [{ id: 'later', label: t('updateDialog.actions.later'), role: 'cancel' },
-          { id: 'confirm', label: t(selected.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : 'settings.yuri.about.actions.update') }],
-      });
-      confirming.set(false);
-      if (result.action === 'confirm') await apply(selected);
-    } catch { phase.set('downloadFailed'); }
-    finally { confirming.set(false); }
+    if (!active()) return;
+    if (offer() && phase() !== 'checking') open.set(true);
+    else await refresh();
   }
 
   const status = () => {
@@ -111,27 +118,24 @@ export function SettingsClientUpdate(props: { target?: string; onReveal: (node: 
     }
   };
 
-  return <SettingsGroup>
-    <SettingsTarget id="about.check-updates" target={props.target} onReveal={props.onReveal}>
-      <If when={supported} else={<SettingsRow label={t('settings.yuri.about.field.clientVersion')} footer={
-        <Text testID="about-client-unsupported" class="text-xs text-muted-foreground">{t('settings.nsh.about.clientUnsupported')}</Text>
-      } />}>
-        <SettingsRow label={t('settings.yuri.about.field.clientVersion')} description={status()}>
-          <Button testID={offer() ? 'about-client-apply' : 'about-client-check'} class={settingsAction} disabled={busy() || phase() === 'ready' || !props.active()} onPress={() => { void pressUpdate(); }}>
-            <Text class="text-foreground">{offer()
-              ? t(offer()?.kind === 'installer' ? 'settings.yuri.about.actions.installNativeToVersion' : 'settings.yuri.about.actions.applyOtaToVersion', { version: offer()?.update.version ?? '' })
-              : t('settings.yuri.about.actions.checkForUpdates')}</Text>
-          </Button>
-        </SettingsRow>
-        <If when={phase() === 'downloading' && offer()?.kind === 'package'}>
-          <SettingsRow separated layout="stacked"><Progress testID="about-client-progress" value={progress()} indeterminate={progress() === undefined} accessibilityLabel={t('updateDialog.status.downloading')} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={progress() === undefined ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'} /></SettingsRow>
-        </If>
-      </If>
-    </SettingsTarget>
-    <SettingsTarget id="about.beta-updates" target={props.target} onReveal={props.onReveal}>
-      <If when={supported} else={<SettingsRow label={t('settings.yuri.about.betaUpdates.label')} separated><SettingsValue>{t('settings.yuri.about.state.unknown')}</SettingsValue></SettingsRow>}>
-        <SettingsToggleRow label={t('settings.yuri.about.betaUpdates.label')} description={t('settings.yuri.about.betaUpdates.description')} separated checked={channel() === 'beta'} disabled={channel() === null || busy() || phase() === 'ready' || !props.active()} onChange={enabled => { void refresh(enabled ? 'beta' : 'stable', true); }} />
-      </If>
-    </SettingsTarget>
-  </SettingsGroup>;
+  const actionLabel = () => {
+    const selected = offer();
+    if (phase() === 'checking') return t('settings.yuri.about.state.checking');
+    if (phase() === 'ready') return t('updateDialog.actions.openMobileUpdate');
+    if (selected) return t(selected.kind === 'installer' ? 'settings.yuri.about.actions.installNativeToVersion' : 'settings.yuri.about.actions.applyOtaToVersion', { version: selected.update.version });
+    return t('settings.yuri.about.actions.checkForUpdates');
+  };
+  const dialog = () => {
+    const selected = () => offer();
+    return <AboutUpdateSheet open={open() && active()} onClose={() => open.set(false)} title={t('updateDialog.header.updateAvailable')}
+      currentVersion={runningPackage()?.version ?? shell?.version ?? undefined} version={selected()?.update.version} notes={selected()?.update.notes}
+      busy={phase() === 'downloading'} status={phase() === 'downloadFailed' ? undefined : status()} progress={progress()}
+      progressID="about-client-progress" error={phase() === 'downloadFailed' ? status() : undefined}
+      action={selected() && phase() !== 'downloading' && phase() !== 'ready' ? {
+        label: t(selected()?.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : 'settings.yuri.about.actions.update'),
+        testID: 'about-client-confirm', press: () => { const found = selected(); if (found) void apply(found); },
+      } : undefined} />;
+  };
+  return { channel, busy, phase, status, offer, showUnsupported, actionLabel, dialog, pressUpdate,
+    changeChannel: (enabled: boolean) => refresh(enabled ? 'beta' : 'stable') };
 }

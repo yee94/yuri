@@ -34,7 +34,7 @@ observeRuntime(() => {
 
 证据：`ui/src/queries/hostUpdateQueries.ts`、`components/update/HostVersionUpdate.tsx`、`web/server/lib/host-update/{DOCUMENTATION.md,routes.js,runtime.js}`。
 
-- GET `/api/system/update` 跟随 Host 已保存的渠道；失败任务恢复 GET `?channel=stable|beta` 使用原任务渠道。无新增、猜测或已退休的更新 CGI。
+- GET `/api/system/update?channel=stable|beta` 跟随 About 的设备 Beta 偏好；失败任务恢复原任务渠道。切换渠道立即退休旧检查和确认计划，活动任务继续通过 GET 核验。
 - 用户点击执行先重新 GET，展示版本、渠道、工件种类、更新日志及回滚警告，再用原生确认框确认。
 - 只有当前确认的完整 plan 可以 POST `/api/system/update`，精确 body 为 `{version,channel,planId,allowDowngrade:boolean}`；无 command、URL、kind 或客户端可选安装方式。信任/权限最终由原生 runtime transport 和已有服务端 admission enforce，不由 UI visibility 代替。
 - 双击、活动任务、过期 confirmation、无能力、检查失败和无 plan 不可提交。UI 取消清除 confirmation，域层未经 prepare 的 confirm 不可提交。
@@ -78,7 +78,7 @@ Settings 与根 recorder 共用 lease；显式导出先 drain 已排队的安全
 
 ## 未配置更新源的客户端
 
-本 fixture 验证未配置更新源的构建。这类构建展示实际 Bundle metadata 和不可用提示。
+本 fixture 验证未配置更新源的构建。这类构建展示实际 Bundle metadata，点按客户端检查时显示未配置更新源，并保留设备 Beta 偏好供 Host 检查使用。
 
 配置更新源的构建由 NSH updater 提供客户端版本、检查、Beta 偏好、下载和冷启动试运行。配置和发布见 [生产 OTA](../README.md#生产-ota)。
 

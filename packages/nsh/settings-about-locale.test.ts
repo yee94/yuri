@@ -12,7 +12,7 @@ import { dict as uk } from '../ui/src/lib/i18n/messages/uk';
 
 test('About-owned keys exist with real translations in all ten formal dictionaries', () => {
   const keys = Object.keys(en).filter(key => key.startsWith('settings.nsh.about.')) as (keyof typeof en)[];
-  expect(keys).toHaveLength(5);
+  expect(keys).toContain('settings.nsh.about.clientUpdateReady');
   for (const dict of [zhCN, zhTW, ja, ko, fr, es, pl, ptBR, uk]) {
     for (const key of keys) { expect(dict[key]).toBeTruthy(); expect(dict[key]).not.toBe(en[key]); }
   }

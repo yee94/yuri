@@ -2,6 +2,7 @@
 const aboutManagement = ['manual-global', 'manual-external', 'bundled', 'in-app', 'none'] as const;
 type AboutManagement = typeof aboutManagement[number];
 const aboutOperationStates = ['checking', 'downloading', 'installing', 'restarting', 'succeeded', 'failed'] as const;
+type UpdateChannel = 'stable' | 'beta';
 export type AboutClient = { version: string | null; build: string | null; update: 'unsupported' };
 export type AboutHost = { version: string | null };
 export type AboutOpenCode = { version: string | null; management: AboutManagement | null; canManage: boolean | null };
@@ -107,45 +108,62 @@ export type AboutDependencies = {
   /** Exact existing CGI. Injected separately so a read-only fixture cannot execute by accident. */
   submitUpdate?: (body: { version: string; channel: 'stable' | 'beta'; planId: string; allowDowngrade: boolean }) => Promise<unknown>;
   call: (name: string, input?: Record<string, unknown>) => Promise<unknown>;
-  current: () => boolean; hostID: string | null; changed?: (state: AboutState) => void;
+  current: () => boolean; deviceCurrent?: () => boolean; hostID: string | null; changed?: (state: AboutState) => void;
 };
 export function createSettingsAbout(deps: AboutDependencies) {
-  let lane = createAboutLane(deps);
+  let channel: UpdateChannel | undefined;
+  let lane = createAboutLane(deps, channel);
   return {
     state: () => lane.state(), client: () => lane.client(), host: () => lane.host(),
     opencode: () => lane.opencode(), hostUpdate: () => lane.hostUpdate(), diagnostics: () => lane.diagnostics(),
     refresh: () => lane.refresh(), cancelUpdate: () => lane.cancelUpdate(), prepareUpdate: () => lane.prepareUpdate(),
     confirmUpdate: () => lane.confirmUpdate(), reconcileUpdate: () => lane.reconcileUpdate(),
     setDiagnostics: (value: boolean) => lane.setDiagnostics(value), exportDiagnostics: () => lane.exportDiagnostics(),
-    replaceLane(next: AboutDependencies) { const retained = lane.retain(); lane.dispose(); lane = createAboutLane(next, retained); next.changed?.(lane.state()); },
+    selectUpdateChannel(next: UpdateChannel) { if (channel !== next) { channel = next; lane.selectUpdateChannel(next); } },
+    replaceLane(next: AboutDependencies) { const retained = lane.retain(); lane.dispose(); lane = createAboutLane(next, channel, retained); next.changed?.(lane.state()); },
     dispose: () => lane.dispose(),
   };
 }
-function createAboutLane(input: AboutDependencies, retained?: AboutState) {
+function createAboutLane(input: AboutDependencies, channel: UpdateChannel | undefined, retained?: AboutState) {
   let alive = true;
   const deps = { ...input, current: () => alive && input.current() };
+  const deviceCurrent = () => alive && (input.deviceCurrent ?? input.current)();
+  let channelRevision = 0;
   const empty = <T>(): AboutResource<T> => ({ value: null, status: 'unknown', refreshing: false });
   let state: AboutState = { client: empty(), host: empty(), opencode: empty(), hostUpdate: empty(), diagnostics: empty(), exporting: false, diagnosticsBusy: false, exportOutcome: null, exportEventCount: null, diagnosticsFailed: false,
     updateBusy: false, updateConfirm: null, updateFailed: false, updateUncertain: false };
   if (retained) state = retained;
-  const set = (next: AboutState) => { if (deps.current()) { state = next; deps.changed?.(state); } };
+  const set = (next: AboutState, current = deps.current) => { if (current()) { state = next; deps.changed?.(state); } };
   async function load<K extends 'client' | 'host' | 'opencode' | 'hostUpdate' | 'diagnostics'>(key: K, read: () => Promise<unknown>, parse: (value: unknown) => NonNullable<AboutState[K]['value']>) {
-    if (!deps.current() || state[key].refreshing) return;
+    const revision = channelRevision;
+    const current = key === 'client' || key === 'diagnostics' ? deviceCurrent
+      : () => deps.current() && (key !== 'hostUpdate' || revision === channelRevision);
+    if (!current() || state[key].refreshing) return;
     if (key === 'hostUpdate' && state.updateBusy) return;
     if (key === 'diagnostics' && (state.diagnosticsBusy || state.exporting)) return;
-    set({ ...state, [key]: { ...state[key], refreshing: true } });
-    try { const value = parse(await read()); set({ ...state, [key]: { value, status: 'ready', refreshing: false } }); }
+    set({ ...state, [key]: { ...state[key], refreshing: true } }, current);
+    try {
+      let value = parse(await read());
+      if (key === 'hostUpdate') {
+        const update = value as AboutHostUpdate, previous = state.hostUpdate.value;
+        if (update.checkFailed && !update.task && aboutUpdateActive(previous)) {
+          value = { ...update, operation: previous?.operation ?? null, task: previous?.task } as typeof value;
+        }
+      }
+      set({ ...state, [key]: { value, status: 'ready', refreshing: false } }, current);
+    }
     catch (failure) {
       const status = failure && typeof failure === 'object' && 'status' in failure ? failure.status : null;
-      if (key === 'hostUpdate' && [404, 501].includes(Number(status)) && !state.hostUpdate.value?.operation) {
-        set({ ...state, hostUpdate: { value: { supported: false, currentVersion: null, available: null, availableVersion: null, operation: null, checkFailed: false }, status: 'ready', refreshing: false } });
-      } else set({ ...state, [key]: { ...state[key], status: 'failed', refreshing: false } });
+      if (key === 'hostUpdate' && [404, 501].includes(Number(status)) && !aboutUpdateActive(state.hostUpdate.value) && !state.updateUncertain) {
+        set({ ...state, hostUpdate: { value: { supported: false, currentVersion: null, available: null, availableVersion: null, operation: null, checkFailed: false }, status: 'ready', refreshing: false } }, current);
+      } else set({ ...state, [key]: { ...state[key], status: 'failed', refreshing: false } }, current);
     }
   }
   const client = () => load('client', () => deps.call('native.clientMetadata'), parseAboutClient);
   const host = () => load('host', () => deps.read('/api/system/info'), parseAboutHost);
   const opencode = () => load('opencode', () => deps.read('/api/opencode/upgrade-status'), parseAboutOpenCode);
-  const hostUpdate = () => load('hostUpdate', () => aboutDeadline(() => deps.read('/api/system/update')), parseAboutHostUpdate);
+  const readUpdate = (selected = channel) => aboutDeadline(() => deps.read(selected ? `/api/system/update?channel=${selected}` : '/api/system/update'));
+  const hostUpdate = () => load('hostUpdate', () => readUpdate(), parseAboutHostUpdate);
   const diagnostics = () => load('diagnostics', () => deps.call('native.diagnostics.status'), parseAboutDiagnostics);
   const canUpdate = (value: AboutHostUpdate | null) => value?.supported && value.currentVersion && value.plan && value.channel && !value.checkFailed && !aboutUpdateActive(value);
   return {
@@ -155,20 +173,35 @@ function createAboutLane(input: AboutDependencies, retained?: AboutState) {
     dispose: () => { alive = false; },
     state: () => state, client, host, opencode, hostUpdate, diagnostics,
     refresh: () => Promise.all([client(), host(), opencode(), hostUpdate(), diagnostics()]),
+    selectUpdateChannel(next: UpdateChannel) {
+      channel = next;
+      channelRevision++;
+      const resource = state.hostUpdate;
+      const value = resource.value;
+      set({ ...state, updateConfirm: null, hostUpdate: { ...resource, refreshing: false,
+        value: value ? { ...value, available: null, availableVersion: null, plan: null } : null },
+      }, deviceCurrent);
+      void hostUpdate();
+    },
     cancelUpdate() { if (!state.updateBusy) set({ ...state, updateConfirm: null }); },
     async prepareUpdate() {
       if (!deps.current() || state.updateBusy || state.hostUpdate.refreshing || state.updateUncertain || aboutUpdateActive(state.hostUpdate.value)) return;
       const previous = state.hostUpdate.value?.task;
+      const selected = previous?.status === 'failed' ? previous.channel : channel;
+      const revision = channelRevision;
       set({ ...state, updateBusy: true, updateConfirm: null, updateFailed: false });
       try {
         // Failed tasks must obtain a fresh plan in their ORIGINAL channel.
-        const next = parseAboutHostUpdate(await aboutDeadline(() => deps.read(previous?.status === 'failed' ? `/api/system/update?channel=${previous.channel}` : '/api/system/update')));
-        if (!deps.current()) return;
+        const next = parseAboutHostUpdate(await readUpdate(selected));
+        if (!deps.current() || channelRevision !== revision) return;
         set({ ...state, hostUpdate: { value: next, status: 'ready', refreshing: false } });
-        if (!canUpdate(next) || (previous?.status === 'failed' && (next.plan?.version !== previous.version || next.plan.kind !== previous.kind || next.channel !== previous.channel))) throw new Error('about_plan_changed');
+        if (!canUpdate(next) || (selected && next.channel !== selected) || (previous?.status === 'failed' && (next.plan?.version !== previous.version || next.plan.kind !== previous.kind))) throw new Error('about_plan_changed');
         set({ ...state, updateConfirm: next });
-      } catch { set({ ...state, updateFailed: true }); }
-      finally { set({ ...state, updateBusy: false }); }
+      } catch { if (revision === channelRevision) set({ ...state, updateFailed: true }); }
+      finally {
+        set({ ...state, updateBusy: false });
+        if (revision !== channelRevision) void hostUpdate();
+      }
     },
     async confirmUpdate() {
       const captured = state.updateConfirm;
@@ -195,14 +228,14 @@ function createAboutLane(input: AboutDependencies, retained?: AboutState) {
       if (state.hostUpdate.status === 'ready' && !state.hostUpdate.value?.checkFailed) set({ ...state, updateUncertain: false, updateFailed: false });
     },
     async setDiagnostics(enabled: boolean) {
-      if (!deps.current() || state.diagnosticsBusy || state.exporting || state.diagnostics.refreshing) return;
-      set({ ...state, diagnosticsBusy: true, diagnosticsFailed: false, exportOutcome: null });
+      if (!deviceCurrent() || state.diagnosticsBusy || state.exporting || state.diagnostics.refreshing) return;
+      set({ ...state, diagnosticsBusy: true, diagnosticsFailed: false, exportOutcome: null }, deviceCurrent);
       try {
         const value = parseAboutDiagnostics(await deps.call('native.diagnostics.setEnabled', { enabled }));
         if (value.enabled !== enabled) throw new Error('about_preference_not_saved');
-        set({ ...state, diagnostics: { value, status: 'ready', refreshing: false } });
-      } catch { set({ ...state, diagnosticsFailed: true }); }
-      finally { set({ ...state, diagnosticsBusy: false }); }
+        set({ ...state, diagnostics: { value, status: 'ready', refreshing: false } }, deviceCurrent);
+      } catch { set({ ...state, diagnosticsFailed: true }, deviceCurrent); }
+      finally { set({ ...state, diagnosticsBusy: false }, deviceCurrent); }
     },
     async exportDiagnostics() {
       if (!deps.current() || !state.diagnostics.value?.enabled || state.diagnosticsBusy || state.exporting || !deps.hostID) return;

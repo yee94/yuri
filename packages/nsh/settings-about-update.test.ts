@@ -24,6 +24,22 @@ describe('Host update real CGI orchestration, all synthetic', () => {
     await core.prepareUpdate(); expect(core.state().updateConfirm?.plan).toEqual(plan);
     core.cancelUpdate(); await core.confirmUpdate(); expect(submitUpdate).not.toHaveBeenCalled();
   });
+  test('changing channel retires the old check and submits only a plan from the selected channel', async () => {
+    const { core, read, submitUpdate } = fixture();
+    let finish!: (value: unknown) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const stable = core.hostUpdate();
+    const beta = { ...snapshot, channel: 'beta', update: { ...plan, planId: 'beta-plan' } };
+    read.mockResolvedValue(beta);
+    core.selectUpdateChannel('beta');
+    expect(read).toHaveBeenLastCalledWith('/api/system/update?channel=beta');
+    finish(snapshot); await stable;
+    await core.prepareUpdate();
+    expect(core.state().updateConfirm?.plan?.planId).toBe('beta-plan');
+    submitUpdate.mockResolvedValue({ operation: { ...task, channel: 'beta' } });
+    await core.confirmUpdate();
+    expect(submitUpdate).toHaveBeenCalledExactlyOnceWith({ version: plan.version, channel: 'beta', planId: 'beta-plan', allowDowngrade: false });
+  });
   test('confirmation submits only the existing four CGI fields; double-submit cannot duplicate admission', async () => {
     const { core, submitUpdate } = fixture(); await core.prepareUpdate();
     let finish!: (value: unknown) => void; submitUpdate.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
