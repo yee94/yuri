@@ -187,7 +187,16 @@ import NativeShell
                 }
                 let resourceWebPreview = ResourceWebPreviewBridge(controller: self, capture: { [weak bridge] expectedHost in
                     guard let bridge else { throw CancellationError() }
-                    return try bridge.resourceWebPreviewTransport(expectedHost: expectedHost)
+                    var transport = try bridge.resourceWebPreviewTransport(expectedHost: expectedHost)
+                    transport.acquireNetwork = { [weak bridge] in
+                        guard let bridge else { throw CancellationError() }
+                        let lease = try await bridge.acquireGuiNetwork(expectedHost: expectedHost)
+                        guard let port = lease.port else { lease.release(); throw CancellationError() }
+                        let adapted = ResourceWebPreviewNetworkLease(port: port) { lease.release() }
+                        lease.onPortChanged = { [weak adapted] nextPort in adapted?.update(nextPort) }
+                        return adapted
+                    }
+                    return transport
                 })
                 self.resourceWebPreview = resourceWebPreview
                 resourceWebPreview.install(on: surface)

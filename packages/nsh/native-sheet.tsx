@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, nativeComponent, platform, reduceMotion, signal, untracked, View, windowSize, type NativeComponentRef } from 'nsh';
+import { cleanup, colorScheme, effect, keymap, nativeComponent, platform, reduceMotion, signal, token, untracked, View, windowSize, type NativeComponentRef, type ViewStyle } from 'nsh';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
 import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
 import { nativeDensity } from './appearance';
@@ -18,6 +18,39 @@ export type NativeSheetProps = Omit<SheetProps, 'detents'> & { detents?: readonl
 
 const androidGrabberStyle = { width: 44, height: 6, marginVertical: 8 };
 export const androidSheetGrabberHeight = androidGrabberStyle.height + androidGrabberStyle.marginVertical * 2;
+const androidSheetCornerRadius = 28;
+
+function androidSheetSurfaceStyle(): ViewStyle {
+  const dark = colorScheme() === 'dark';
+  const foreground = token('foreground');
+  return {
+    borderTopLeftRadius: androidSheetCornerRadius,
+    borderTopRightRadius: androidSheetCornerRadius,
+    borderCurve: 'continuous',
+    borderTopWidth: 0.5,
+    borderTopColor: dark ? 'rgb(255 255 255 / 0.10)' : `color-mix(in srgb, ${foreground} 10%, transparent)`,
+    boxShadow: dark
+      ? [
+        { x: 0, y: -1, blur: 4, color: 'rgb(0 0 0 / 0.40)' },
+        { x: 0, y: -8, blur: 28, color: 'rgb(0 0 0 / 0.56)' },
+      ]
+      : [
+        { x: 0, y: -1, blur: 4, color: 'rgb(0 0 0 / 0.06)' },
+        { x: 0, y: -6, blur: 24, color: 'rgb(0 0 0 / 0.14)' },
+      ],
+  };
+}
+
+const androidSheetEdgeReset: ViewStyle = { borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0 };
+
+function androidSheetBackdropStyle(): ViewStyle {
+  return { backgroundColor: colorScheme() === 'dark' ? 'rgb(0 0 0 / 0.55)' : 'rgb(0 0 0 / 0.36)' };
+}
+
+function stripRoundedClasses(value?: string | null) {
+  if (!value) return undefined;
+  return value.split(/\s+/).filter(name => name && !/^rounded(?:-|$)/.test(name)).join(' ');
+}
 
 /** iOS uses a presented system sheet, never a View backdrop or app-owned pan. */
 export function NativeSheet(props: NativeSheetProps) {
@@ -103,10 +136,12 @@ function NativeBaseSheet(props: NativeSheetProps) {
     grabberClass={androidBottom() ? 'self-center shrink-0 rounded-full bg-muted-foreground/40' : props.grabberClass}
     grabberStyle={androidBottom() ? androidGrabberStyle : props.grabberStyle}
     grabberAccessibilityLabel={props.grabberAccessibilityLabel ?? (androidBottom() ? t('contextPanel.actions.resizePanel') : undefined)}
-    popupClass={props.popupClass ?? (androidBottom() ? 'bg-background' : undefined)}
-    backdropStyle={props.backdropStyle ?? (androidBottom() && !props.backdropClass ? { backgroundColor: 'rgb(0 0 0 / 0.45)' } : undefined)}
-    popupStyle={[androidBottom() ? { borderTopLeftRadius: 24, borderTopRightRadius: 24 } : undefined,
+    popupClass={androidBottom() ? (stripRoundedClasses(props.popupClass) || 'bg-background') : props.popupClass}
+    backdropClass={androidBottom() && !props.backdropStyle ? undefined : props.backdropClass}
+    backdropStyle={props.backdropStyle ?? (androidBottom() ? androidSheetBackdropStyle() : undefined)}
+    popupStyle={[androidBottom() ? androidSheetSurfaceStyle() : undefined,
       ...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle,
+      androidBottom() ? androidSheetEdgeReset : undefined,
       android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
     <If when={android}><SheetLayoutProbe onLayout={revealPanel} onDispose={resetPanel} /></If>
     {props.children}

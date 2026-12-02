@@ -302,7 +302,7 @@ describe('application stable display and replaceable operation owners (no engine
   it('audio replaces its controller after confirmed foreground; a retained controller cannot start speech', async () => {
     const h = setup(), operations = h.createPageOperations(), calls: Array<{ name: string; body: Record<string, unknown> }> = [];
     const native = async (name: string, body: Record<string, unknown>) => { calls.push({ name, body }); if (name === 'speech.prepare') return { visible: true, provider: 'browser', mode: 'raw' }; return {}; };
-    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, native, owners: 0, host: { on: () => () => {} } });
+    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, sameRuntimeScope, native, owners: 0, knownSettings: undefined, host: { on: () => () => {} } });
     const audio = make({ current: operations.displayCurrent, operation: operations.operation }); await flush();
     const old = audio.capture(); expect(old).toBeDefined();
     h.background(); expect(audio.capture()).toBeUndefined(); h.foreground(); expect(audio.capture()).toBeUndefined();
@@ -313,7 +313,7 @@ describe('application stable display and replaceable operation owners (no engine
 
   it.each(['session', 'assistant'] as const)('actual %s Chat assembly retains Chat/window/List ref and UI choices while retiring an attachment and dictation continuation', async kind => {
     const h = setup(), route = { kind: 'chat', target: { kind, id: kind === 'assistant' ? 'actual-bot' : 's', title: 'Retained', directory: '/neutral' } };
-    const messages = [{ id: 'retained-row' }], rows = [{ key: 'retained-row', messages }];
+    const messages = [{ id: 'retained-row', role: 'user' }], rows = [{ key: 'retained-row', head: messages[0], tail: messages[0], messages }];
     const draft = h.signal('unsent selection'), attachments = h.signal<unknown[]>([]), historyGeneration = h.signal(0);
     const attachmentSelections: Array<{ expectedHost: ReturnType<typeof h.app.runtimeScope>; target: typeof route.target; adopt: ReturnType<typeof vi.fn>; retire: ReturnType<typeof vi.fn> }> = [];
     const captureAttachment = vi.fn(() => {
@@ -323,10 +323,11 @@ describe('application stable display and replaceable operation owners (no engine
         caret: () => undefined, retire: vi.fn(() => { retired = true; }) };
       attachmentSelections.push(selection); return selection;
     });
-    const chat = { draft, attachments, active: h.signal(false), syncActive: h.signal(false), visibleMessages: () => messages, messages: () => messages, subagentPromptReadOnly: () => false, canSend: () => true,
+    const chat = { draft, attachments, active: h.signal(false), syncActive: h.signal(false), visibleMessages: () => messages, presentedMessages: () => messages, messages: () => messages, subagentPromptReadOnly: () => false, canSend: () => true,
       more: h.signal(true), historyError: h.signal(''), loading: h.signal(false), olderLoading: h.signal(false), historyBusy: h.signal(false),
       messagesResolved: h.signal(true), historyRepairPending: h.signal(false), historyBoundaryMissing: h.signal(false), hasGap: h.signal(false), revert: h.signal(null),
       busy: () => false, sending: () => false, streamingMessageIDs: () => new Set(), historyGeneration, referenceScope: { host: 'A', draft: 'draft', directory: '/neutral' },
+      draftStatus: () => 'ready', draftRevision: () => 0, historySeedShown: () => false, initialHistoryPending: () => false, messageReadError: () => '', streamState: () => 'live', retry: () => null,
       load: vi.fn(async () => {}), loadOlder: vi.fn(async () => {}), setDraftText: draft.set, error: h.signal(''), captureAttachment, forms: () => [], permissions: () => [],
       goal: { controller: { setArmed: () => {} }, observe: () => () => {}, state: () => ({ armed: false }) } };
     const pick = deferred<unknown>(), recognition = deferred<void>(), available = deferred<boolean>();
@@ -357,6 +358,9 @@ describe('application stable display and replaceable operation owners (no engine
     const nav = { routes: h.signal([route]), push: vi.fn() };
     const make = production('application.tsx', 'Chat', { ...h, createChat, createSessionOwnershipIndex, getWorkspacePaths,
       createNativeSendFlight: () => ({ begin: () => {}, cancel: () => {}, hidden: () => false, pending: () => false }), createContactCardBranches: () => ({}),
+      EMPTY_COMPOSER_QUOTES: [],
+      createNativeReadingHold: () => ({ prepare: async () => () => {}, cancel: () => {} }),
+      createSessionReplyMotion: () => ({ active: () => false, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
       nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),
       createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, state: () => ({}) }), mountedChats: new WeakMap(), nav, retainedChatRoute: () => route,
@@ -372,7 +376,10 @@ describe('application stable display and replaceable operation owners (no engine
       createNativeHistoryScroll, createNativeTurnModelNames: () => () => '', createNativeAutoRead: () => auto,
       createNativeChatStatusPopovers: () => ({ close: () => {} }), createNativeReferenceKeyboard: () => ({ trigger: () => null, dismiss: () => {}, selection: () => undefined }),
       Speech: { available: () => available.promise, start: vi.fn(() => { throw new Error('stale dictation started'); }) },
-      createAttachmentPick, attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), record: model.record, t: (key: string) => key,
+      createAttachmentPick, attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), record: model.record, text: model.text, t: (key: string) => key, voiceSettingsRevision: h.signal(0), dictationSnapshot: undefined, voiceSettingsRead: createReadSWR(() => 'test-voice'),
+      createChatHoldToTalk: () => ({ held: () => false, phase: () => 'idle', caption: () => '', toggle: () => {}, cancel: () => {} }),
+      createSessionSwitcherSheet: () => ({ modal: () => false, tracking: () => false, close: () => {}, transcript: {} }),
+      Haptics: { impact: () => {} },
     }, 'chat, operations, current, transcriptRef, bodyRows, inputMode, activityChoices, headerSelection, attach, previewAttachment, dictate, footer, footerState, footerExperiment, listHistoryEvents');
     const mounted = make({ route, target: route.target });
     const contact = { kind: 'contact', hostID: 'A', assistantID: route.target.id, name: 'note.txt', type: 'file', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 4, mime: 'text/plain', filename: 'note.txt' };
@@ -426,7 +433,11 @@ describe('application stable display and replaceable operation owners (no engine
     previousListEvents.onScrollDragEnd(); previousListEvents.onMomentumEnd();
     expect(chat.load.mock.calls.length).toBe(loads); expect(chat.loadOlder.mock.calls.length).toBe(olderLoads);
     expect([observedChrome.begin, observedChrome.scroll, observedChrome.release, observedChrome.end].map(method => method.mock.calls.length)).toEqual(chromeCalls);
-    mounted.listHistoryEvents().onLoadMoreAtStart();
+    const currentListEvents = mounted.listHistoryEvents();
+    currentListEvents.onScrollDragStart({ offset: { x: 0, y: 392 } });
+    currentListEvents.onScroll({ offset: { x: 0, y: 120 }, size: { width: 402, height: 400 }, contentSize: { width: 402, height: 800 } });
+    currentListEvents.onScroll({ offset: { x: 0, y: 396 }, size: { width: 402, height: 400 }, contentSize: { width: 402, height: 800 } });
+    currentListEvents.onLoadMore();
     expect(chat.load.mock.calls.length).toBe(loads + 1);
     expect(createChat).toHaveBeenCalledTimes(1); expect(mounted.chat).toBe(chat); expect(chat.visibleMessages()).toBe(messages);
     expect(mounted.bodyRows()).toBe(rows); expect(mounted.transcriptRef()).toBe(ref); expect(mounted.inputMode()).toBe('shell');
@@ -488,7 +499,7 @@ describe('application stable display and replaceable operation owners (no engine
       cancel() { cancels(); changed(); }, refresh: async () => { refreshes(); changed(); },
     });
     const createChangesDraft = production('chat-changes-generation.ts', 'createChangesDraft', {});
-    const createChangesOwner = production('chat-changes-owner.ts', 'createChangesOwner', { ...h, createChangesReader, createChangesDraft });
+    const createChangesOwner = production('chat-changes-owner.ts', 'createChangesOwner', { ...h, createChangesReader, createChangesDraft, workspaceStatusKey: (directory: string) => directory, workspaceStatuses: new Map() });
     const workspaceChangesDirectories = production('chat-changes-owner.ts', 'workspaceChangesDirectories', { normalizeDirectoryKey: (value: string) => value });
     const createWorkspaceChangesOwners = production('chat-changes-owner.ts', 'createWorkspaceChangesOwners', { ...h, createChangesOwner, workspaceChangesDirectories, normalizeDirectoryKey: (value: string) => value,
       host: { on: () => () => {} }, runtimeEventFrom: () => null, record: model.record, text: model.text, runtimeScopeFrom: () => null, sameRuntimeScope });

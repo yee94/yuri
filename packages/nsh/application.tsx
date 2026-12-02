@@ -145,6 +145,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { collectTurnWorkspaceToolChanges } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
 import { createNativeCompactionDisclosure, NativeTranscriptBody } from './transcript-body';
+import type { TranscriptViewport } from './send-flight-plan';
 import { createNativeHistoryRows } from './history-rows';
 import { createNativeHistoryList } from './history-list';
 import { createNativeHistoryScroll } from './history-scroll';
@@ -1171,7 +1172,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       const staged = conversationQuotes();
       if (staged.length === quotes.length && staged.every((quote, index) => quote === quotes[index])) conversationQuotes.set(EMPTY_COMPOSER_QUOTES);
     },
-    ...(props.target.kind === 'session' ? { beforeInboxDelivery: animateInboxDelivery, loadLatestUser: true, beforeOlderHistoryCommit: holdReadingPosition, onLiveContent: (event, previous) => {
+    ...(props.target.kind === 'session' ? { beforeInboxDelivery: animateInboxDelivery, loadLatestUser: true, disableInitialContextFill: !!props.route.firstSend || !!props.messageID, beforeOlderHistoryCommit: holdReadingPosition, onLiveContent: (event, previous) => {
       if (nav.routes().at(-1) === props.route && !sessionResource() && !changesSource() && !modelPicker() && !timelineOpen() && !mcpPanel() && !btw()?.state().open) {
         chatStreamFeedback(event, previous, showReasoningFeedback);
       }
@@ -1233,11 +1234,20 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const projectHistoryRows = createNativeHistoryRows(props.target.kind === 'assistant' ? props.target.id : undefined, props.target.kind === 'session' ? props.target.directory : undefined);
   const contactBranches = props.target.kind === 'assistant' ? createContactCardBranches(operations.operation) : undefined;
   const composerHeight = signal(160);
+  let transcriptScrollMetrics: TranscriptViewport | null = null;
+  let transcriptViewportHeight = 0;
+  const readTranscriptMetrics = (): TranscriptViewport | null => {
+    if (transcriptScrollMetrics) return transcriptScrollMetrics;
+    if (transcriptViewportHeight > 0 && bodyRows().length <= 1) {
+      return { contentHeight: composerHeight() + 64, viewportHeight: transcriptViewportHeight };
+    }
+    return null;
+  };
   // Session rows hand later layout changes to the reply motion created with the history list below.
   const sendFlight = createNativeSendFlight(props.target.kind === 'assistant', composerHeight, props.target.kind === 'assistant' ? undefined : {
-    offset: id => replyMotion.offset(id), observe: (id, listener) => replyMotion.observe(id, listener) });
+    offset: id => replyMotion.offset(id), observe: (id, listener) => replyMotion.observe(id, listener) }, readTranscriptMetrics);
   const contactFlight = props.target.kind === 'assistant' ? sendFlight : undefined;
-  const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[] } | null>(null);
+  const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[]; quotes?: readonly string[] } | null>(null);
   const queueFlightSources = new Map<string, { view: ViewRef; list: () => ViewRef | null }>();
   const heldQueueSource = signal<{ item: Row; index: number } | null>(null);
   let queueEntranceID: string | undefined;
@@ -1332,6 +1342,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const attachments = chat.attachments(), submitted = sendDispatch()?.attachments;
     return submitted?.length ? attachments.filter(file => !submitted.includes(file)) : attachments;
   });
+  const displayedQuotes = computed(() => {
+    if (inputMode() !== 'normal') return EMPTY_COMPOSER_QUOTES;
+    const quotes = conversationQuotes(), submitted = sendDispatch()?.quotes;
+    return submitted?.length && quotes.length === submitted.length && quotes.every((quote, index) => quote === submitted[index]) ? EMPTY_COMPOSER_QUOTES : quotes;
+  });
   operations.onRetire(() => { firstSend = undefined; queueEntranceID = undefined; heldQueueSource.set(null); sendFlight.cancel(); clearDispatch(); });
   cleanup(clearDispatch);
   if (contactFlight) effect(() => {
@@ -1345,16 +1360,16 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const bodyRows = computed(() => {
     const rows = projectHistoryRows(displayedMessages(), workspaceDirectories(), nativeAppearance.current()?.showTurnChangedFiles !== false);
     if (contactFlight) {
-      const tail = rows[0]?.key;
+      const tail = rows.at(-1)?.key;
       if (tail !== priorContactTail) {
         const previous = priorContactTail ? rows.findIndex(row => row.key === priorContactTail) : -1;
-        enteringContactRows = new Set(previous > 0 ? rows.slice(0, previous).filter(row => row.head.role === 'assistant').map(row => row.key) : []);
+        enteringContactRows = new Set(previous >= 0 && previous < rows.length - 1 ? rows.slice(previous + 1).filter(row => row.head.role === 'assistant').map(row => row.key) : []);
         priorContactTail = tail;
       }
     } else {
-      const tail = rows[0];
+      const tail = rows.at(-1);
       if (tail?.key !== priorSessionTail) {
-        enteringSessionReply = tail?.head.role === 'assistant' && rows[1]?.key === priorSessionTail ? tail.key : undefined;
+        enteringSessionReply = tail?.head.role === 'assistant' && rows.length >= 2 && rows.at(-2)?.key === priorSessionTail ? tail.key : undefined;
         priorSessionTail = tail?.key;
       }
     }
@@ -1366,20 +1381,22 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const coldOpeningRows = computed(() => props.target.kind === 'session' && !props.route.firstSend && !chat.historySeedShown() && chat.initialHistoryPending() ? noBodyRows : bodyRows());
   // NSH matches List items by ===; keyExtractor only labels viewability tokens.
   const historyList = createNativeHistoryList(coldOpeningRows);
-  const latestRowKey = computed(() => bodyRows()[0]?.key);
-  const latestIsReply = computed(() => bodyRows()[0]?.head.role === 'assistant');
+  const latestRowKey = computed(() => bodyRows().at(-1)?.key);
+  const latestIsReply = computed(() => bodyRows().at(-1)?.head.role === 'assistant');
   const statusBelowRows = () => !!latestRowKey() && !!replyStatusPresentation?.displayed();
-  const statusInListHeader = () => !latestIsReply() && !!replyStatusPresentation?.displayed();
+  const statusInListFooter = () => !latestIsReply() && !!replyStatusPresentation?.displayed();
   const transcriptRef = signal<ListRef | null>(null);
   const searchOpen = signal(false), searchQuery = signal(''), searchIndex = signal(0);
-  const replyMotion = createSessionReplyMotion(() => (contactFlight ? contactFollowing() : sessionFollowing()) && !searchOpen() && operations.current() && chat.active() && lifecycle() === 'active', historyList.indexOf);
+  const replyMotion = createSessionReplyMotion(() => (contactFlight ? contactFollowing() : sessionFollowing()) && !searchOpen() && operations.current() && chat.active() && lifecycle() === 'active', historyList.indexOf, readTranscriptMetrics);
   const searchHits = computed(() => searchOpen() ? searchTranscriptRows(bodyRows(), searchQuery()) : []);
   const activeSearchIndex = () => searchHits().length ? Math.min(Math.max(0, searchIndex()), searchHits().length - 1) : 0;
   const activeSearchHit = computed<TranscriptSearchHit | null>(() => searchHits()[activeSearchIndex()] ?? null);
   function revealSearchHit(hit: TranscriptSearchHit | null) {
     if (!hit) return;
     if (!contactFlight) sessionFollowing.set(false);
-    transcriptRef()?.scrollToIndex({ index: hit.rowIndex, animated: true, viewPosition: 0.5 });
+    else contactFollowing.set(false);
+    const index = historyList.indexOf(hit.rowKey) ?? hit.rowIndex;
+    transcriptRef()?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
   }
   function closeSearch() {
     searchOpen.set(false);
@@ -1411,7 +1428,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const messageFocus = createNativeHistoryFocus({
     current: () => current() && chat.active() && lifecycle() === 'active' && chat.messagesResolved(),
     scope: focusScope,
-    hasMessage: id => bodyRows().some(row => row.messages.some(message => message.id === id)),
+    hasMessage: id => coldOpeningRows().some(row => row.messages.some(message => message.id === id)),
     isHidden: id => {
       const boundary = chat.revert()?.messageID;
       if (!boundary) return false;
@@ -1421,9 +1438,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     more: chat.more, olderLoading: chat.olderLoading, historyError: chat.historyError,
     loadOlder: () => chat.loadOlder(),
     reveal: id => {
-      const list = transcriptRef(), index = bodyRows().findIndex(row => row.messages.some(message => message.id === id));
-      if (!list || index < 0) return false;
+      const list = transcriptRef(), row = coldOpeningRows().find(entry => entry.messages.some(message => message.id === id));
+      const index = row ? historyList.indexOf(row.key) : undefined;
+      if (!list || index === undefined) return false;
       if (!contactFlight) sessionFollowing.set(false);
+      else contactFollowing.set(false);
       list.scrollToIndex({ index, animated: false, viewPosition: .5 });
       return true;
     },
@@ -1443,7 +1462,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const projectPendingHeaders = createNativePendingHeaders();
   const statusCurrent = () => current() && chat.active() && lifecycle() === 'active';
   const replyStatus = computed(() => props.target.kind === 'session' && statusCurrent() && !chat.forms().length
-    ? nativeSessionReplyStatus(bodyRows()[0], { sending: chat.sending(), pendingID: sendDispatch()?.message.id, live: chat.busy(),
+    ? nativeSessionReplyStatus(bodyRows().at(-1), { sending: chat.sending(), pendingID: sendDispatch()?.message.id, live: chat.busy(),
       sessionID: props.target.id, translate: t, retry: chat.retry(), permission: chat.permissions().length > 0, executionFailed: !!chat.executionError() }) : null);
   const replyStatusPresentation = props.target.kind === 'session' ? createNativeReplyStatusPresentation(replyStatus, statusCurrent) : undefined;
   const renderReplyStatus = () => <View style={{ opacity: sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!sendFlight.pending()}>
@@ -1454,7 +1473,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   });
   const pendingHeaders = computed(() => projectPendingHeaders(bodyRows(), chat.busy() || !!sendDispatch() && !!replyStatus()?.label, chat.streamingMessageIDs().size > 0));
   const pendingTailHeader = computed(() => {
-    const row = bodyRows()[0];
+    const row = bodyRows().at(-1);
     return row && pendingHeaders().has(row.head.id) ? row : undefined;
   });
   const activityChoices = signal<Record<string, boolean>>({});
@@ -1517,6 +1536,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       if (historyScroll.idle()) return afterCommit;
     } while (current() && chat.active());
   }
+  effect(() => { chat.historyGeneration(); transcriptScrollMetrics = null; });
   effect(() => { if (!current() || !chat.active() || lifecycle() !== 'active') { historyScroll.reset(); readingHold.cancel(); } });
   cleanup(() => { historyScroll.reset(); readingHold.cancel(); });
   const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory);
@@ -1541,15 +1561,15 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const admitted = () => generation === footerState().eventGeneration && current() && chat.active() && lifecycle() === 'active';
     return {
       onScrollDragStart: (event: Parameters<typeof historyScroll.onScrollDragStart>[0]) => { if (!admitted()) return; speechFollow.pause(); (contactFlight ? contactFollowing : sessionFollowing).set(false); if (sendFlight.pending()) sendFlight.cancel(); events.onScrollDragStart(event); historyScroll.onScrollDragStart(event); chrome.begin(event); },
-      onScroll: (event: Parameters<typeof historyScroll.onScroll>[0]) => { if (!admitted()) return; speechFollow.onScroll(event); if (contactFlight) contactEndOffset = Math.max(0, event.contentSize.height - event.size.height); events.onScroll(event); historyScroll.onScroll(event); chrome.scroll(event); },
+      onScroll: (event: Parameters<typeof historyScroll.onScroll>[0]) => { if (!admitted()) return; if (event.size.height > 0) { transcriptViewportHeight = event.size.height; transcriptScrollMetrics = { contentHeight: event.contentSize.height, viewportHeight: event.size.height }; } speechFollow.onScroll(event); if (contactFlight) contactEndOffset = Math.max(0, event.contentSize.height - event.size.height); events.onScroll(event); historyScroll.onScroll(event); chrome.scroll(event); },
       onScrollEnd: (event: Parameters<typeof events.onScrollEnd>[0]) => { if (!admitted()) return; if (contactFlight) contactFollowing.set(contactEndOffset - event.offset.y <= 8); events.onScrollEnd(event); historyScroll.onScrollEnd(); chrome.end(); if (!contactFlight) sessionFollowing.set(chrome.atLatest()); },
       onScrollDragEnd: () => { if (admitted()) chrome.release(); },
       onMomentumEnd: () => { if (admitted()) chrome.end(); },
       onLoadMore: () => { if (admitted()) historyScroll.onLoadMore(); },
       onLoadMoreAtStart: () => { if (admitted()) historyScroll.onLoadMoreAtStart(); },
-      onTouchStart: (event: Parameters<typeof historyScroll.onTouchStart>[0]) => { if (admitted()) { speechFollow.onTouchStart(); historyScroll.onTouchStart(event); } },
-      onTouchEnd: (event: Parameters<typeof historyScroll.onTouchEnd>[0]) => { if (admitted()) { speechFollow.onTouchEnd(); historyScroll.onTouchEnd(event); } },
-      onTouchCancel: () => { if (admitted()) { speechFollow.onTouchEnd(); historyScroll.onTouchCancel(); } },
+      onTouchStart: (event: Parameters<typeof historyScroll.onTouchStart>[0]) => { if (!admitted()) return; speechFollow.onTouchStart(); historyScroll.onTouchStart(event); },
+      onTouchEnd: (event: Parameters<typeof historyScroll.onTouchEnd>[0]) => { if (!admitted()) return; speechFollow.onTouchEnd(); historyScroll.onTouchEnd(event); },
+      onTouchCancel: () => { if (!admitted()) return; speechFollow.onTouchEnd(); historyScroll.onTouchCancel(); },
     };
   });
   let editor: InputRef | undefined;
@@ -1723,7 +1743,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   });
   const canEditDraft = () => current() && chat.active() && lifecycle() === 'active' && !readOnlyPrompt();
   function editCompactDraft() { if (canEditDraft()) { chrome.expand(); editor?.focus(); } }
-  function resumeLatest() { if (current() && chat.active()) { chrome.expand(); transcriptRef()?.scrollToIndex({ index: 0, animated: true, viewPosition: 1 }); if (!contactFlight && chrome.atLatest()) sessionFollowing.set(true); } }
+  function resumeLatest() { if (current() && chat.active()) { chrome.expand(); transcriptRef()?.scrollToEnd({ animated: true }); if (!contactFlight) sessionFollowing.set(true); else contactFollowing.set(true); } }
   const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || inputMode() === 'normal' && conversationQuotes().length > 0;
   const btwDraft = () => !remote && props.target.kind === 'session' && isNativeBtwCommand(chat.draft(), inputMode());
   const composerComposing = () => contactFlight ? contactComposing() : referenceKeyboard.composing();
@@ -1762,19 +1782,19 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       if (!message) return;
       dispatchedID = messageID;
       const dock = chromeState().dock;
-      const media = files.length > 0;
+      const media = files.length > 0 || sourceQuotes.length > 0;
       const sourceView = !contactFlight && dock >= 1 ? compactEditor : editor;
-      const stripSource = media && dock < 1 && keyboardFrame().height === pressedKeyboardHeight ? attachmentSource : undefined;
+      const stripSource = files.length > 0 && dock < 1 && keyboardFrame().height === pressedKeyboardHeight ? attachmentSource : undefined;
       const pressedSource = sourceView === pressedEditor && keyboardFrame().height === pressedKeyboardHeight ? editorSource : undefined;
       const source = draftRevision === sourceRevision && draftRevision === chat.draftRevision() ? stripSource ?? pressedSource ?? sourceView?.measure().catch(() => null) : undefined;
       const reserveRow = chrome.atLatest() && (!contactFlight || contactFollowing());
-      if (contactFlight && !contactFollowing()) transcriptRef()?.scrollTo({ y: contactEndOffset, animated: true });
+      if (contactFlight && !contactFollowing()) transcriptRef()?.scrollToEnd({ animated: true });
       if (!contactFlight && chromeState().dock > 0) resumeLatest();
       else chrome.expand();
       batch(() => {
         if (source) sendFlight.begin(messageID, contactFlight ? body : chat.draft().trim(), source, { sourceInset: !contactFlight && !media && dock < 1 ? 10 : 0, reserveRow, media });
         if (contactFlight) contactFollowing.set(true);
-        sendDispatch.set({ message, draftRevision, attachments: files.length ? sourceAttachments : [] });
+        sendDispatch.set({ message, draftRevision, attachments: files.length ? sourceAttachments : [], quotes: sourceQuotes });
       });
     }
     void chat.send({
@@ -1839,9 +1859,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const speechFollow = createNativeSpeechFollow({ speech: messageSpeech, viewport: transcriptRef,
     current: () => statusCurrent() && !sessionResource(), owns: () => !sessionResource(), bottomInset: composerHeight,
     reveal: id => {
-      const index = bodyRows().findIndex(row => row.messages.some(message => message.id === id));
-      if (index >= 0) {
+      const row = coldOpeningRows().find(entry => entry.messages.some(message => message.id === id));
+      const index = row ? historyList.indexOf(row.key) : undefined;
+      if (index !== undefined) {
         if (!contactFlight) sessionFollowing.set(false);
+        else contactFollowing.set(false);
         transcriptRef()?.scrollToIndex({ index, animated: false, viewPosition: .5 });
       }
     },
@@ -2073,8 +2095,17 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const headerBottom = () => !session ? assistantTranscriptTopInset(safeArea().top) : androidSession
     ? Math.max(safeArea().top, androidChatHeaderLayout.top) + androidChatHeaderLayout.contentHeight
     : safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight;
-  const openingHistory = () => session && !chat.historySeedShown() && chat.active() && lifecycle() === 'active' && chat.initialHistoryPending();
+  const openingHistory = () => session && !props.route.firstSend && !chat.historySeedShown() && chat.active() && lifecycle() === 'active' && chat.initialHistoryPending();
   const coldHistoryError = () => !chat.historySeedShown() && !hasTranscript() && !chat.messagesResolved() && !!chat.messageReadError() && !chat.loading();
+  const transcriptListReady = () => !coldHistoryError() && !openingHistory()
+    && (hasTranscript() || chat.more() || !!chat.historyError() || !!chat.revert() || chat.historyRepairPending());
+  const followBottom = computed(() => !searchOpen() && focusState()?.status !== 'loading'
+    && (chat.busy() || chat.sending() || !!sendDispatch() || !!sendFlight.pending()
+      || chat.streamingMessageIDs().size > 0 || !!replyStatusPresentation?.displayed()
+      || keyboardFrame().height > 0));
+  const followBottomActive = { autoscrollToBottomThreshold: 40 } as const;
+  const followBottomIdle = {} as const;
+  const followBottomConfig = computed(() => followBottom() ? followBottomActive : followBottomIdle);
   const syncingHistory = signal(false);
   const waitingForHistory = computed(() => !chat.historySeedShown() && !chat.messagesResolved() && !hasTranscript() && (openingHistory() || chat.streamState() === 'disconnected'));
   effect(() => {
@@ -2205,32 +2236,42 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           </If>
         </View>
       </If>
-      <If when={!coldHistoryError() && (openingHistory() || chat.loading() || hasTranscript() || chat.more() || !!chat.historyError() || !!chat.revert() || chat.historyRepairPending())}>
+      <If when={transcriptListReady()}>
       <List
         testID="transcript"
         scrollable={!sessionSheet.tracking()}
         accessibilityElementsHidden={resizedComposer()}
         ref={value => transcriptRef.set(value)}
         class="flex-1"
+        onLayout={event => { if (event.bounds.size.height > 0) transcriptViewportHeight = event.bounds.size.height; }}
         contentStyle={session ? { ...nativeDensity().chat.transcript, gap: 0 } : {
           ...nativeDensity().chat.transcript, paddingHorizontal: undefined,
           paddingLeft: nativeDensity().chat.transcript.paddingHorizontal + safeArea().left,
           paddingRight: nativeDensity().chat.transcript.paddingHorizontal + safeArea().right,
         }}
-        header={() => <View>
+        initialScrollAtEnd
+        maintainVisibleContentPosition={followBottomConfig()}
+        header={() => <View style={{ minHeight: footerState().minHeight, paddingTop: !session ? assistantTranscriptTopInset(safeArea().top) : androidSession ? headerBottom() : 0 }}>
+          <Each of={[footerState().naturalGeneration]} key={generation => String(generation)}>{() => {
+            const natural = footer.captureNatural();
+            return <View class="gap-2" ref={value => { if (natural.ref(value) && value) void natural.confirm(); }} onLayout={natural.onLayout}>
+           <If when={keepSessionHistorySlot() || chat.more() || chat.olderLoading()}><View ref={value => { historyOlderEdge = value ?? undefined; }} class="min-h-7" /></If>
+            </View>;
+          }}</Each>
+        </View>}
+        footer={() => <View>
           {/* The pending model and status hand their combined footprint to the first reply. */}
-          <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled gap={pendingTailHeader() || statusInListHeader() && statusBelowRows() ? nativeDensity().chat.transcript.gap : 0}>
-            <If when={pendingTailHeader()}>{row => <View style={{ paddingBottom: statusInListHeader() ? 4 : 0, opacity: sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!sendFlight.pending()}>
+          <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled gap={pendingTailHeader() || statusInListFooter() && statusBelowRows() ? nativeDensity().chat.transcript.gap : 0}>
+            <If when={pendingTailHeader()}>{row => <View style={{ paddingBottom: statusInListFooter() ? 4 : 0, opacity: sendFlight.pending() ? 0 : undefined }} accessibilityElementsHidden={!!sendFlight.pending()}>
               <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />
             </View>}</If>
-            <If when={statusInListHeader()}>{renderReplyStatus()}</If>
+            <If when={statusInListFooter()}>{renderReplyStatus()}</If>
           </SessionReplyMotionTail></If>
           <BlockingRequests chat={chat} />
           <If when={!session}><SessionReplyMotionTail motion={replyMotion} enabled gap={0}>
             <If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} pauseAvatar={!!contactFlight?.pending()} /></If>
           </SessionReplyMotionTail></If>
           <View testID="transcript-composer-inset" style={{ height: sendFlight.composerInset() + 16 }} /></View>}
-        inverted
         onScrollDragStart={event => { clearQuoteSelection(); listHistoryEvents().onScrollDragStart(event); }}
         onScroll={listHistoryEvents().onScroll}
         onScrollDragEnd={listHistoryEvents().onScrollDragEnd}
@@ -2241,14 +2282,6 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         onTouchCancelCapture={listHistoryEvents().onTouchCancel}
         onLoadMore={listHistoryEvents().onLoadMore}
         onLoadMoreAtStart={listHistoryEvents().onLoadMoreAtStart}
-        footer={() => <View style={{ minHeight: footerState().minHeight, paddingBottom: session ? nativeDensity().chat.transcript.gap : assistantTranscriptTopInset(safeArea().top) }}>
-          <Each of={[footerState().naturalGeneration]} key={generation => String(generation)}>{() => {
-            const natural = footer.captureNatural();
-            return <View class="gap-2" ref={value => { if (natural.ref(value) && value) void natural.confirm(); }} onLayout={natural.onLayout}>
-           <If when={keepSessionHistorySlot() || chat.more() || chat.olderLoading()}><View ref={value => { historyOlderEdge = value ?? undefined; }} class="min-h-7" /></If>
-            </View>;
-          }}</Each>
-        </View>}
         each={historyList.keys()}
         keyExtractor={key => key}
         keyboardDismissMode="interactive"
@@ -2325,8 +2358,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           const renderFlightRow = (render: typeof renderContent) => <NativeSendFlightRow flight={sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={render} />;
           if (session) {
             // Keep the normal row gap after the latest chrome, even before the assistant row exists.
-            const gap = () => followedByStatus() && statusInListHeader() && !pendingTailHeader() ? 0 : nativeDensity().chat.transcript.gap;
-            const track = (id: string) => latestRowKey() === id || historyList.indexOf(id) === 1 && latestIsReply();
+            const gap = () => followedByStatus() && statusInListFooter() && !pendingTailHeader() ? 0 : nativeDensity().chat.transcript.gap;
+            const track = (id: string) => {
+              const count = historyList.keys().length;
+              return latestRowKey() === id || latestIsReply() && count >= 2 && historyList.indexOf(id) === count - 2;
+            };
             return <Each of={[key()]} key={value => value}>{rowID => {
               const id = rowID();
               const entering = enteringSessionReply === id;
@@ -2450,7 +2486,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             top={headerBottom()} restingTop={Math.max(headerBottom(), windowSize().height - composerHeight() + composerAccessoriesHeight())}
             onDrag={composerDragTop.set} onSnap={fullscreenComposer.set} /></If>
           <NativeQueueEditRecovery chat={chat} />
-          <NativeConversationQuoteChips quotes={inputMode() === 'normal' ? conversationQuotes() : EMPTY_COMPOSER_QUOTES} disabled={chat.sending()} onRemove={index => { if (!chat.sending()) conversationQuotes.set(conversationQuotes().filter((_, position) => position !== index)); }} />
+          <NativeConversationQuoteChips quotes={displayedQuotes()} disabled={chat.sending()} onRemove={index => { if (!chat.sending()) conversationQuotes.set(conversationQuotes().filter((_, position) => position !== index)); }} />
           <View ref={bindComposerAttachmentStrip} class="flex-row flex-wrap gap-2"><Each of={displayedAttachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={props.target} compact current={() => current() && chat.active()} removeDisabled={chat.sending()} onOpen={() => { const file = attachment(); if (file.kind === 'contact') previewAttachment(file); else previewMessageAttachment(file); }} onRemove={() => chat.removeAttachment(attachment())} />}</Each></View>
           </>}>
             <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />

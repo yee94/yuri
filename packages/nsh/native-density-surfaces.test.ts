@@ -150,7 +150,7 @@ describe('real NativeSheet decoration and presentation', () => {
     const exports = {} as typeof import('./native-sheet');
     const signal = <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } });
     vm.runInNewContext(compile(read('native-sheet.tsx')), { exports, jsx, Each: 'Each', require(id: string) {
-      if (id === 'nsh') return { View: 'View', platform: { os: 'ios' }, signal, nativeComponent: () => 'Presentation', effect: (work: () => void) => work(), cleanup: () => {}, untracked: (work: () => void) => work(), keymap: { bind: () => () => {} } };
+      if (id === 'nsh') return { View: 'View', platform: { os: 'ios' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', effect: (work: () => void) => work(), cleanup: () => {}, untracked: (work: () => void) => work(), keymap: { bind: () => () => {} } };
       if (id === 'nsh/base') return { Dialog: 'Dialog', Sheet: 'Sheet' };
       if (id === './sheet-presentation') return { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents };
       if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
@@ -189,7 +189,7 @@ describe('real NativeSheet decoration and presentation', () => {
       requestAnimationFrame: (callback: () => void) => { pending.set(++nextFrame, callback); return nextFrame; },
       cancelAnimationFrame: (frame: number) => pending.delete(frame),
       require(id: string) {
-        if (id === 'nsh') return { View: 'View', platform: { os: 'android' }, signal, nativeComponent: () => 'Presentation', reduceMotion: () => reduced, cleanup: (callback: () => void) => { dispose = callback; } };
+        if (id === 'nsh') return { View: 'View', platform: { os: 'android' }, colorScheme: () => 'light', token: (name: string) => name, signal, nativeComponent: () => 'Presentation', reduceMotion: () => reduced, cleanup: (callback: () => void) => { dispose = callback; } };
         if (id === 'nsh/base') return { Sheet: 'Sheet' };
         if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(100) };
         if (id === './native-density') return { nativeSheetSpacing };
@@ -207,7 +207,19 @@ describe('real NativeSheet decoration and presentation', () => {
     expect(protectedSheet.props).toMatchObject({ grabber: true, closeOnSwipe: false });
     expect(sheet.props.footer).toBe(footer);
     expect(sheet.props.onOpen).toBe(onOpen); expect(sheet.props.onClose).toBe(onClose);
-    expect(sheet.props.popupStyle).toEqual([expect.objectContaining({ borderTopLeftRadius: 24 }), { opacity: .7 }, reduced ? undefined : { opacity: 0, pointerEvents: 'none' }]);
+    const [surfaceStyle, callerStyle, edgeReset, revealStyle] = sheet.props.popupStyle as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, unknown];
+    expect(surfaceStyle).toMatchObject({ borderTopLeftRadius: 28, borderTopRightRadius: 28, borderCurve: 'continuous', borderTopWidth: 0.5 });
+    expect(Array.isArray(surfaceStyle.boxShadow)).toBe(true);
+    expect((surfaceStyle.boxShadow as unknown[]).length).toBeGreaterThanOrEqual(2);
+    expect(callerStyle).toEqual({ opacity: .7 });
+    expect(edgeReset).toEqual({ borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0 });
+    expect(revealStyle).toEqual(reduced ? undefined : { opacity: 0, pointerEvents: 'none' });
+    expect(sheet.props.backdropClass).toBeUndefined();
+    expect(sheet.props.backdropStyle).toEqual({ backgroundColor: 'rgb(0 0 0 / 0.36)' });
+    const roundedSheet = (wrapped.type as (props: Node['props']) => Node)({ open: true, popupClass: 'bg-background rounded-t-3xl p-4', backdropClass: 'bg-background/50' });
+    expect(roundedSheet.props.popupClass).toBe('bg-background p-4');
+    expect(roundedSheet.props.backdropClass).toBeUndefined();
+    expect(roundedSheet.props.backdropStyle).toEqual({ backgroundColor: 'rgb(0 0 0 / 0.36)' });
     expect(sheet.children[1]).toBe(child);
     const probe = (sheet.children[0] as Node).children[0] as Node;
     const view = (probe.type as (props: Node['props']) => Node)(probe.props);
