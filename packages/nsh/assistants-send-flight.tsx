@@ -4,16 +4,17 @@ import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { assistantContactTextStyle } from './assistants-bubble';
 import { assistantBubblePath } from './assistants-presentation';
 import { nativeChatSurfaceStyle, nativeChatTextStyle } from './appearance';
-import { createSendFlightPlan, initialSendRowHeight } from './send-flight-plan';
+import { createSendFlightPlan, initialSendRowHeight, sendFlightComposerOffset, type TranscriptViewport } from './send-flight-plan';
 
 type Measurement = NonNullable<Awaited<ReturnType<ViewRef['measure']>>>;
 export type NativeSendFlightSource = Promise<Measurement | null>;
 type Flight = { id: string; text: string; source: Promise<Measurement | null>; reserveRow: boolean; previousRows: ReadonlySet<string>; media: boolean; initialComposerHeight: number; viewport: { width: number; height: number }; plan: ReturnType<typeof createSendFlightPlan> };
 type Landing = { x: number; y: number; width: number; height: number };
+type ReplyFootprint = { netDelta: number; scrollDelta: number };
 type FlightPose = Landing & { dx: number; dy: number; multiline: boolean; exceedsSource: boolean; composerHeight: number; progress: ReturnType<typeof createAnimatedValue>; snapshot: boolean;
-  page: { x: number; y: number }; shifted: Signal<number>; correction: { x: AnimatedValue; y: AnimatedValue } };
+  page: { x: number; y: number }; viewport?: TranscriptViewport; shifted: Signal<ReplyFootprint & { upward: number }>; correction: { x: AnimatedValue; y: AnimatedValue }; releaseOffset?: AnimatedNode };
 /** Row motion that owns layout changes after the send commits its footprint. */
-export type NativeSendFlightFollow = { offset: (id: string) => AnimatedNode | undefined; observe: (id: string, listener: (delta: number) => void) => () => void };
+export type NativeSendFlightFollow = { offset: (id: string) => AnimatedNode | undefined; observe: (id: string, listener: (delta: number, change?: ReplyFootprint) => void) => () => void };
 const duration = 320;
 const verticalEase: [number, number, number, number] = [.22, .3, .34, 1];
 const longTextEase: [number, number, number, number] = [.3, .08, .34, 1];
@@ -23,7 +24,8 @@ const flightLineHeight = (contact: boolean) => {
   return contact ? body.fontSize * 1.65 : body.lineHeight ?? body.fontSize * 1.4;
 };
 
-export function createNativeSendFlight(contact: boolean, composerHeight = () => 0, follow?: NativeSendFlightFollow) {
+/** Metrics describe the List's measured footprint, including the reserved row and the current composer inset. */
+export function createNativeSendFlight(contact: boolean, composerHeight = () => 0, follow?: NativeSendFlightFollow, metrics?: () => TranscriptViewport | null) {
   const pending = signal<Flight | null>(null);
   const pose = signal<FlightPose | null>(null);
   const moving = signal(false);
@@ -68,6 +70,9 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
   // A followed text row keeps its natural height once committed; later changes move through the row motion.
   const follows = (flight: Flight | null) => !!follow && !!flight?.reserveRow && !flight.media;
   const locksRow = (id: string) => reserves(id) && !(follows(pending()) && pose());
+  function settledY(current: FlightPose) {
+    return sendFlightComposerOffset(composerHeight() - current.composerHeight, current.shifted(), current.viewport);
+  }
   const owner = { pending, pose, moving, cancel, reserves, capture,
     captured(flight: Flight, size?: { width: number; height: number }) {
       if (capture() === flight) finishCapture?.(size);
@@ -78,6 +83,10 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
     },
     rowHeight: (id: string) => locksRow(id) ? rowHeight() : undefined,
     locksRow,
+    settledY,
+    snapshotOffset(id: string) {
+      return pose()?.snapshot ? follow?.offset(id) : undefined;
+    },
     /** Moves the overlay with every layout change its destination row has taken since the commit. */
     shift() {
       const flight = pending(), current = pose();
@@ -85,7 +94,8 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
       const { x, y } = current.correction;
       const offset = follows(flight) ? follow!.offset(flight.id) : undefined;
       const moved = offset ? y.add(offset) : y;
-      return { x, y: current.shifted() ? moved.sub(current.shifted()) : moved };
+      const { upward } = current.shifted();
+      return { x, y: upward ? moved.sub(upward) : moved };
     },
     rowOffset: (id: string) => pending()?.previousRows.has(id) ? previousRowOffset() : undefined,
     trackRow(id: string) {
@@ -135,8 +145,10 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
         if (pending() !== flight) return;
         if (!source) { cancel(); return; }
         if (!target || (!flight.media && !origin) || (flight.reserveRow && !naturalHeight)) { frame = requestAnimationFrame(sample); return; }
+        const viewport = metrics?.();
+        if (metrics && flight.reserveRow && !viewport) { frame = requestAnimationFrame(sample); return; }
         const decision = flight.plan.measure({ ...source.pagePosition, ...source.bounds.size }, {
-          target: { ...target.pagePosition, ...target.bounds.size }, composerHeight: composerHeight(), rowHeight: naturalHeight,
+          target: { ...target.pagePosition, ...target.bounds.size }, composerHeight: composerHeight(), rowHeight: naturalHeight, viewport,
         });
         if (decision.kind === 'wait') { frame = requestAnimationFrame(sample); return; }
         if (decision.kind === 'reveal') { finish(); return; }
@@ -155,15 +167,20 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
         if (decision.kind !== 'animate') return;
         const { displacement, rowHeight: fullHeight, ...landing } = decision.landing;
         const progress = createAnimatedValue(0);
-        const shifted = signal(0);
+        const shifted = signal({ upward: 0, netDelta: 0, scrollDelta: 0 });
         const correction = { x: createAnimatedValue(0), y: createAnimatedValue(0) };
         batch(() => {
           pose.set({ ...landing, x: landing.x - (origin?.pagePosition.x ?? 0), y: landing.y - (origin?.pagePosition.y ?? 0), progress, snapshot: capture() === flight,
             page: { x: landing.x, y: landing.y }, shifted, correction });
-          if (follows(flight)) unfollow = follow!.observe(flight.id, delta => shifted.set(untracked(shifted) + delta));
+          if (flight.reserveRow && follow) unfollow = follow.observe(flight.id, (delta, change) => {
+            if (!delta && !change?.netDelta && !change?.scrollDelta) return;
+            const previous = untracked(shifted);
+            shifted.set({ upward: previous.upward + delta,
+              netDelta: previous.netDelta + (change?.netDelta ?? 0), scrollDelta: previous.scrollDelta + (change?.scrollDelta ?? 0) });
+          });
           if (flight.reserveRow) {
             // Commit the footprint once and visually compensate only rows already on screen.
-            previousRowOffset.set(progress.interpolate({ inputRange: [0, 1], outputRange: [displacement, 0], easing: landing.exceedsSource ? longTextEase : verticalEase }));
+            if (displacement) previousRowOffset.set(progress.interpolate({ inputRange: [0, 1], outputRange: [displacement, 0], easing: landing.exceedsSource ? longTextEase : verticalEase }));
             rowHeight.set(fullHeight);
           }
         });
@@ -180,17 +197,20 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
       const land = () => {
         const current = pose();
         if (pending() !== flight || !current) return;
-        const correction = flight.plan.finish(naturalHeight);
+        const estimated = current.viewport && { ...current.viewport,
+          contentHeight: current.viewport.contentHeight + untracked(current.shifted).netDelta + composerHeight() - current.composerHeight };
+        const correction = flight.plan.finish(naturalHeight, metrics?.() ?? estimated);
         if (correction === undefined) return;
         clearTimeout(timer);
         if (!current.snapshot && follows(flight)) { void settle(current).catch(finish); return; }
         if (!current.snapshot || !correction) { finish(); return; }
         const progress = createAnimatedValue(0);
+        const releaseOffset = progress.interpolate({ inputRange: [0, 1], outputRange: [correction, 0], easing: verticalEase });
         batch(() => {
           capture.set(null);
-          pose.set({ ...current, snapshot: false });
+          pose.set({ ...current, snapshot: false, releaseOffset });
           rowHeight.set(naturalHeight);
-          previousRowOffset.set(progress.interpolate({ inputRange: [0, 1], outputRange: [correction, 0], easing: verticalEase }));
+          previousRowOffset.set(releaseOffset);
         });
         animation = Animated.timing(progress, { toValue: 1, duration: 160, easing: 'linear' });
         timer = setTimeout(finish, 300);
@@ -202,7 +222,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
         const target = await (destinationView ?? view).measure();
         if (pending() !== flight || pose() !== current) return;
         if (!target) { finish(); return; }
-        const expectedY = current.page.y - untracked(current.shifted) - (composerHeight() - current.composerHeight);
+        const expectedY = current.page.y - untracked(current.shifted).upward + settledY(current);
         const dx = target.pagePosition.x - current.page.x, dy = target.pagePosition.y - expectedY;
         if (Math.abs(dx) <= .5 && Math.abs(dy) <= .5) { finish(); return; }
         await Promise.all([current.correction.x.spring(dx, settleSpring), current.correction.y.spring(dy, settleSpring)]);
@@ -229,7 +249,7 @@ export function NativeSendFlight(props: { flight: ReturnType<typeof createNative
       const outline = contact ? 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height}" viewBox="0 0 ${width + 16} ${height}"><path fill="${assistantAvatarMessageColors(resolveAssistantAvatar(seed).color).background}" d="${assistantBubblePath(width, height, true)}"/></svg>`) : undefined;
       const shift = () => flight.shift();
       // The landing follows the composer as it shrinks after the measurement; the take-off stays on the input's text.
-      const settled = () => value().composerHeight - flight.composerInset();
+      const settled = () => flight.settledY(value());
       const rise = () => move(dy - settled(), exceedsSource ? longTextEase : verticalEase);
       const horizontal = () => {
         const correction = shift()?.x;
@@ -278,9 +298,11 @@ export function NativeSendFlightRow(props: { flight: ReturnType<typeof createNat
     if (media()) {
       const pose = props.flight.pose();
       if (!pose) return { height, overflow: 'hidden' as const, opacity: 0, pointerEvents: 'none' as const };
+      const rise = pose.progress.interpolate({ inputRange: [0, 1], outputRange: [pose.dy, 0], easing: verticalEase });
+      const offset = pose.releaseOffset ?? props.flight.snapshotOffset(props.id);
       return { height, pointerEvents: 'none' as const,
         opacity: pose.progress.interpolate({ inputRange: [0, .4, 1], outputRange: [0, 1, 1] }),
-        transform: [{ translateY: pose.progress.interpolate({ inputRange: [0, 1], outputRange: [pose.dy, 0], easing: verticalEase }) }] };
+        transform: [{ translateY: offset ? rise.add(offset) : rise }] };
     }
     if (height !== undefined) return { height, overflow: 'hidden' as const };
     const offset = props.flight.rowOffset(props.id);

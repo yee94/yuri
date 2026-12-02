@@ -27,7 +27,9 @@ const nav = createNavStack<'workspace' | 'header' | 'settings' | 'tail' | 'sessi
 function MediaFlightFixture(props: { contact: boolean }) {
   const target = { kind: props.contact ? 'assistant' as const : 'session' as const, id: props.contact ? bot.id : 'media-session', directory: '/workspace', title: 'Media flight' };
   const draft = signal(''), sent = signal(false), started = signal(false), focused = signal(false), composerHeight = signal(0);
-  const flight = createNativeSendFlight(props.contact, composerHeight);
+  let listMetrics: { contentHeight: number; viewportHeight: number } | null = null;
+  const readMetrics = () => listMetrics ?? { contentHeight: composerHeight() + 140, viewportHeight: 700 };
+  const flight = createNativeSendFlight(props.contact, composerHeight, undefined, readMetrics);
   const file = props.contact
     ? { type: 'file', filename: 'flight.pdf', attachmentID: 'flight', sha256: 'a'.repeat(64), size: 12, mime: 'application/pdf', generation: 1 }
     : { type: 'file', filename: 'flight.pdf', uri: 'file:///workspace/flight.pdf', mime: 'application/pdf' };
@@ -35,7 +37,7 @@ function MediaFlightFixture(props: { contact: boolean }) {
   const previous = messageFrom({ messageID: 'media-previous', role: 'user', text: 'Previous message', createdAt: 1700000000000 })!;
   const outgoing = signal(previous);
   const replaceDuringSend = signal(false), echoKeptFlight = signal(false);
-  const rows = computed(() => nativeBodyRows(sent() ? [previous, outgoing()] : [previous], [], props.contact ? bot.id : undefined).reverse());
+  const rows = computed(() => nativeBodyRows(sent() ? [previous, outgoing()] : [previous], [], props.contact ? bot.id : undefined));
   const history = createNativeHistoryList(rows);
   let editor: InputRef | null = null, strip: ViewRef | null = null;
   const bind = (value: InputRef | null) => { editor = value; };
@@ -62,8 +64,9 @@ function MediaFlightFixture(props: { contact: boolean }) {
   return <NavPage headerVisible={false} class="flex-1 bg-background">
     <Text style={{ position: 'absolute', top: 70, opacity: 0 }}>{`Editor ${focused() ? 'focused' : 'blurred'} ${Math.round(keyboardFrame().height)}`}</Text>
     <Button testID="media-replace-during-send" onPress={() => replaceDuringSend.set(true)}><Text>Replace during send</Text></Button>
-    <List testID="media-transcript" inverted class="flex-1" each={history.keys()} keyExtractor={key => key}
-      header={() => <View testID="media-inset" style={{ height: flight.composerInset() + 16 }} />}>
+    <List testID="media-transcript" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" each={history.keys()} keyExtractor={key => key}
+      onScroll={event => { if (event.contentSize.height > 0 && event.size.height > 0) listMetrics = { contentHeight: event.contentSize.height, viewportHeight: event.size.height }; }}
+      footer={() => <View testID="media-inset" style={{ height: flight.composerInset() + 16 }} />}>
       {key => {
         const observed = history.observe(key);
         return <If when={observed()}>{row => <NativeSendFlightRow flight={flight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={measure =>
@@ -91,7 +94,10 @@ function MediaFlightFixture(props: { contact: boolean }) {
 function SessionFlightFixture() {
   const target = { kind: 'session' as const, id: 'flight-session', directory: '/workspace/project', title: 'Session flight' };
   const draft = signal('试一下普通会话消息。这是一条需要自动换行的长消息，用来比较飞行动画与落地后文字的布局。发送完成后，AI 会再回复一条多段消息。'), stage = signal(0), flew = signal(false), samples = signal(0);
-  const flight = createNativeSendFlight(false, undefined, { offset: id => motion.offset(id), observe: (id, listener) => motion.observe(id, listener) });
+  let listMetrics: { contentHeight: number; viewportHeight: number } | null = null;
+  let viewportHeight = 0;
+  const readMetrics = () => listMetrics ?? (viewportHeight > 0 ? { contentHeight: longHistory() ? viewportHeight + 1200 : 120, viewportHeight } : null);
+  const flight = createNativeSendFlight(false, undefined, { offset: id => motion.offset(id), observe: (id, listener) => motion.observe(id, listener) }, readMetrics);
   // @send-benchmark session
   const user = messageFrom({ id: 'flight-user', role: 'user', text: draft(), time: { created: Date.now() } })!;
   const prior = messageFrom({ id: 'prior-user', role: 'user', text: '上一条消息' })!;
@@ -107,9 +113,9 @@ function SessionFlightFixture() {
     if (!finish && tool()) content.push({ type: 'tool', id: 'status-tool', tool: tool(), state: { status: 'running', input: {} } });
     return messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content })!;
   };
-  const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]).reverse());
+  const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]));
   const history = createNativeHistoryList(rows);
-  const motion = createSessionReplyMotion(() => true, history.indexOf);
+  const motion = createSessionReplyMotion(() => true, history.indexOf, readMetrics);
   const replySamples = signal('');
   const replyDuringSend = signal(false);
   function firstPacket() {
@@ -123,13 +129,13 @@ function SessionFlightFixture() {
     };
     requestAnimationFrame(() => { void sample(); });
   }
-  const status = createNativeReplyStatusPresentation(() => nativeSessionReplyStatus(rows()[0], {
+  const status = createNativeReplyStatusPresentation(() => nativeSessionReplyStatus(rows().at(-1), {
     sending: false, pendingID: stage() ? user.id : undefined, live: stage() === 2, sessionID: target.id, translate: t,
   }), () => true);
   const statusSamples = signal('');
   const pendingHeader = () => measureSpacing() && stage() === 1;
   const headerStatus = () => !!status.displayed() && stage() === 1;
-  const gap = (row: ReturnType<typeof rows>[number]) => headerStatus() && rows()[0]?.key === row.key && !pendingHeader() ? 0 : 20;
+  const gap = (row: ReturnType<typeof rows>[number]) => headerStatus() && rows().at(-1)?.key === row.key && !pendingHeader() ? 0 : 20;
   function sampleStatusChange() {
     tool.set('bash');
     const start = performance.now(), opacity: number[] = [], labels = new Set<string>();
@@ -165,16 +171,18 @@ function SessionFlightFixture() {
       <Button testID="session-flight-grow-reply" onPress={() => growReply.set(true)}><Text>Grow reply</Text></Button>
     </View></If>
     <If when={!!statusSamples()}><Text style={{ position: 'absolute', left: 0, top: 0, height: 1, opacity: 0 }}>{statusSamples()}</Text></If>
-    <List inverted onLoadMoreAtStart={() => {}} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}
-      header={() => <SessionReplyMotionTail motion={motion} enabled gap={headerStatus() ? 20 : 0}>
-        <If when={pendingHeader()}><View class="pb-1"><NativeTurnHeader message={nativeTurnHeaderMessage(rows()[0]!)} modelName="Fixture" /></View></If>
+    <List initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}
+      onLayout={event => { if (event.bounds.size.height > 0) viewportHeight = event.bounds.size.height; }}
+      onScroll={event => { if (event.contentSize.height > 0 && event.size.height > 0) listMetrics = { contentHeight: event.contentSize.height, viewportHeight: event.size.height }; }}
+      footer={() => <SessionReplyMotionTail motion={motion} enabled gap={headerStatus() ? 20 : 0}>
+        <If when={pendingHeader()}><View class="pb-1"><NativeTurnHeader message={nativeTurnHeaderMessage(rows().at(-1)!)} modelName="Fixture" /></View></If>
         <If when={headerStatus()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
       </SessionReplyMotionTail>}>
       {key => {
         const observed = history.observe(key);
         return <If when={observed()}>{row => <Each of={[key()]} key={id => id}>{id =>
           <NativeSendFlightRow flight={flight} id={row().head.id} render={measure =>
-            <SessionReplyMotionRow motion={motion} rowKey={id()} track={(history.indexOf(id()) ?? Infinity) < 2 && !flight.locksRow(id())} entering={id() === 'flight-reply'} gap={gap(row())} testID={`session-flight-row-${id()}`}>
+            <SessionReplyMotionRow motion={motion} rowKey={id()} track={(history.indexOf(id()) ?? -1) >= history.keys().length - 2 && !flight.locksRow(id())} entering={id() === 'flight-reply'} gap={gap(row())} testID={`session-flight-row-${id()}`}>
               <View class={row().head.role === 'user' ? 'pt-2' : ''} style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height + gap(row()))}>
                 <If when={row().head.role === 'assistant'}><NativeTurnHeader message={nativeTurnHeaderMessage(row())} modelName="Fixture" /></If>
                 <View style={{ backgroundColor: row().head.id === user.id ? '#ff00bb' : undefined }}>
@@ -207,8 +215,8 @@ function SessionFlightFixture() {
 function TailFixture() {
   const stage = signal(0), samples = signal(0), shortReply = signal(false);
   const heights = new Set<number>();
-  const history = ['user', ...Array.from({ length: 29 }, (_, index) => `earlier-${index + 1}`)];
-  const keys = computed(() => stage() ? ['reply', ...history] : history);
+  const history = [...Array.from({ length: 29 }, (_, index) => `earlier-${29 - index}`), 'user'];
+  const keys = computed(() => stage() ? [...history, 'reply'] : history);
   const motion = createSessionReplyMotion(() => true, key => {
     const index = keys().indexOf(key);
     return index < 0 ? undefined : index;
@@ -220,8 +228,8 @@ function TailFixture() {
     <Button testID="workspace-grow-tail" class="mt-20 min-h-11" onPress={() => { heights.clear(); samples.set(0); stage.set(stage() + 1); }}><Text>Grow reply</Text></Button>
     <Button testID="workspace-short-tail" onPress={() => shortReply.set(true)}><Text>Short reply</Text></Button>
     <Text testID="workspace-tail-samples">{`Reply height samples ${samples()}`}</Text>
-    <List testID="workspace-tail-history" class="flex-1" inverted each={keys()}
-      header={() => <View><SessionReplyMotionTail motion={motion} enabled gap={0}><View style={{ height: stage() >= (shortReply() ? 2 : 1) ? 0 : 44 }} /></SessionReplyMotionTail><View style={{ height: 96 }} /></View>}>
+    <List testID="workspace-tail-history" class="flex-1" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} each={keys()}
+      footer={() => <View><SessionReplyMotionTail motion={motion} enabled gap={0}><View style={{ height: stage() >= (shortReply() ? 2 : 1) ? 0 : 44 }} /></SessionReplyMotionTail><View style={{ height: 96 }} /></View>}>
       {id => <If when={id() === 'reply'} else={
         <SessionReplyMotionRow motion={motion} entering={false} track={false} rowKey={id()} gap={0}>
           <View style={{ height: 100 }}><Text>{id()}</Text></View>
@@ -268,7 +276,7 @@ function Fixture() {
       { type: 'text', text: '已经整理好了。\n\n1. **项目进展**：核心功能已完成。\n2. **下一步**：验证手机上的布局和交互。' + suffix() },
     ] })!,
     ...(sent() ? [messageFrom({ messageID: 'sent', role: 'user', text: '测试发送动画' })!] : []),
-  ], [], bot.id).reverse());
+  ], [], bot.id));
   return <View class="flex-1 bg-background">
     <AssistantWallpaper />
     <View class="flex-row px-4 pt-12 gap-3">
@@ -292,7 +300,7 @@ function Fixture() {
       </AssistantSwipeRow>
     </View>}>
       <View class="py-4"><AssistantIdentity bot={{ ...bot, working: sent() }} active={true} pauseAvatar={!!flight.pending()} onPress={() => edited.set(true)} /></View>
-      <List inverted class="flex-1" contentClass="px-6 gap-4 py-4" each={rows().map(row => row.key)} keyExtractor={key => key}>{key => {
+      <List initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentClass="px-6 gap-4 py-4" each={rows().map(row => row.key)} keyExtractor={key => key}>{key => {
         const row = () => rows().find(row => row.key === key())!;
         return <If when={row()}>{row => <NativeSendFlightRow flight={flight} id={row().head.id} render={measure => <View style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height)}><AssistantTranscriptRow
         enabled outgoing={row().head.role === 'user'} bot={bot} active={false} queued={queuedAssistantMessage(queue(), row().head, bot.id)} date={row().contact?.date}>

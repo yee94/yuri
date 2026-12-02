@@ -143,7 +143,11 @@ it('renders the Bot header and conversation using production components', async 
         'await app.waitFor("id:session-send-flight", { state: "gone" });',
         // A text row hands its height to the reply motion once the flight poses, so the lock holds at most one height.
         'expect(Number(app.texts().find(text => text.startsWith("Send layout samples ")).split(" ").at(-1))).toBeLessThanOrEqual(1);',
-        'expect(app.layout("id:body-part-prior-user:text:0").y).toBeLessThan(prior.y);',
+        // In forward reading order, short conversations stay pinned to the top (prior stays fixed);
+        // only when longHistory fills the viewport does a new send lift prior rows upward.
+        ...(process.env.NSH_ASSISTANT_WORKSPACE_LONG_HISTORY
+          ? ['expect(app.layout("id:body-part-prior-user:text:0").y).toBeLessThan(prior.y);']
+          : ['expect(Math.abs(app.layout("id:body-part-prior-user:text:0").y - prior.y)).toBeLessThan(1);']),
         'await app.waitFor("text:正在发送消息");',
         'await app.waitFor("id:body-part-flight-user:text:0");',
         'const bubble = app.layout("id:body-part-flight-user:text:0");',
@@ -155,7 +159,7 @@ it('renders the Bot header and conversation using production components', async 
         'await app.waitFor("text:正在撰写");',
         'await app.waitUntil(() => app.layout("id:session-flight-row-flight-reply")?.height > 80);',
         'expect(app.layout("id:session-reply-status").height).toBe(status.height);',
-        ...(ios ? [
+        ...(ios && process.env.NSH_ASSISTANT_WORKSPACE_LONG_HISTORY ? [
           'await app.waitUntil(() => app.texts().some(text => text.startsWith("Reply offsets ")));',
           'const offsets = JSON.parse(app.texts().find(text => text.startsWith("Reply offsets ")).slice(14));',
           'expect(Math.max(...offsets)).toBeGreaterThan(70);',
@@ -164,7 +168,9 @@ it('renders the Bot header and conversation using production components', async 
         ] : []),
         'await app.wait(300);',
         'const liftedBubble = app.layout("id:body-part-flight-user:text:0");',
-        'expect(liftedBubble.y).toBeLessThan(bubble.y - 45);',
+        ...(process.env.NSH_ASSISTANT_WORKSPACE_LONG_HISTORY
+          ? ['expect(liftedBubble.y).toBeLessThan(bubble.y - 45);']
+          : ['expect(Math.abs(liftedBubble.y - bubble.y)).toBeLessThan(1);']),
         'expect([liftedBubble.x, liftedBubble.width, liftedBubble.height]).toEqual([bubble.x, bubble.width, bubble.height]);',
         'expect(app.count("id:session-reply-status")).toBe(1);',
         'const orb = app.layout("id:session-reply-orb");',
@@ -231,12 +237,13 @@ it('renders the Bot header and conversation using production components', async 
         'await app.waitFor(footer); await app.waitFor(status, { state: "gone" }); await app.wait(630);',
         'near(gap(last, footer), 6);',
         'const settled = app.layout(last);',
-        'near(settled.y, live.y); near(settled.height, live.height);',
+        'expect(Math.abs(settled.y - live.y)).toBeLessThanOrEqual(1); near(settled.height, live.height);',
         '});',
         ...(ios ? [
           'test("Session reply overlaps send flight", async () => {',
           `const app = await open(${entry});`,
           'await app.press("id:workspace-open-session-flight");',
+          'await app.press("id:session-flight-long");',
           'await app.press("id:session-flight-reply-during-send");',
           'await app.press("id:session-flight-send");',
           'await app.waitFor("id:session-flight-started");',

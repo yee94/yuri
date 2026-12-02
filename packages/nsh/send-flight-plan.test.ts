@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSendFlightPlan } from './send-flight-plan';
+import { createSendFlightPlan, sendFlightComposerOffset } from './send-flight-plan';
 
 const source = { x: 20, y: 640, width: 260, height: 38 };
 const target = { x: 100, y: 580, width: 260, height: 124 };
@@ -7,7 +7,7 @@ const sample = { target, rowHeight: 140, composerHeight: 60 };
 const config = { composerHeight: 120, reserveRow: true, capture: false, requireUpward: false, sourceInset: 8, textPadding: { x: 12, y: 6 } };
 
 describe('send flight placement', () => {
-  it('waits for the full inverted row and combines its growth with the composer shrink in one commit', () => {
+  it('waits for the full row and combines its growth with the composer shrink in one commit', () => {
     const plan = createSendFlightPlan(config);
     expect(plan.measure(source, { ...sample, rowHeight: 1 })).toEqual({ kind: 'wait' });
     expect(plan.measure(source, sample)).toEqual({ kind: 'wait' });
@@ -16,6 +16,46 @@ describe('send flight placement', () => {
       composerHeight: 60, displacement: 79, dx: -92, dy: 141,
     } });
     expect(plan.measure(source, sample)).toEqual({ kind: 'wait' });
+  });
+
+  it.each([
+    { name: 'first message at the top', contentHeight: 160, y: 28, displacement: 0 },
+    { name: 'append within a short conversation', contentHeight: 550, y: 400, displacement: 0 },
+    { name: 'append across the viewport boundary', contentHeight: 680, y: 540, displacement: 39 },
+    { name: 'append at the bottom of a long conversation', contentHeight: 900, y: 580, displacement: 79 },
+  ])('places the flight for $name', ({ contentHeight, y, displacement }) => {
+    const plan = createSendFlightPlan(config);
+    const measured = { ...sample, target: { ...target, y }, viewport: { contentHeight, viewportHeight: 720 } };
+    expect(plan.measure(source, measured).kind).toBe('wait');
+    expect(plan.measure(source, measured)).toMatchObject({ kind: 'animate', landing: {
+      y: y - displacement, dy: 642 - y + displacement, displacement,
+      viewport: { contentHeight: contentHeight + 79, viewportHeight: 720 },
+    } });
+  });
+
+  it.each([
+    { name: 'short', contentHeight: 500, displacement: 0, release: 0 },
+    { name: 'crossing', contentHeight: 635, displacement: 18, release: -18 },
+    { name: 'long', contentHeight: 850, displacement: 103, release: -24 },
+  ])('accounts for a frozen attachment and its release in a $name conversation', ({ contentHeight, displacement, release }) => {
+    const plan = createSendFlightPlan({ ...config, capture: true });
+    const measured = { ...sample, viewport: { contentHeight, viewportHeight: 720 } };
+    expect(plan.measure(source, measured).kind).toBe('wait');
+    expect(plan.measure(source, measured).kind).toBe('capture');
+    plan.captureFinished({ width: target.width, height: target.height + 24 });
+    expect(plan.measure(source, measured).kind).toBe('wait');
+    expect(plan.measure(source, measured)).toMatchObject({ kind: 'animate', landing: {
+      y: target.y - displacement, dy: 62 + displacement, height: target.height + 24, rowHeight: 164, displacement,
+    } });
+    expect(plan.finish(140)).toBe(release);
+  });
+
+  it('uses the final viewport when the footprint changes during snapshot flight', () => {
+    const plan = createSendFlightPlan(config);
+    const measured = { ...sample, viewport: { contentHeight: 500, viewportHeight: 720 } };
+    expect(plan.measure(source, measured).kind).toBe('wait');
+    expect(plan.measure(source, measured).kind).toBe('animate');
+    expect(plan.finish(90, { contentHeight: 750, viewportHeight: 720 })).toBe(-30);
   });
 
   it('aligns the bottom of a multi-line bubble and detects when it outgrows the source', () => {
@@ -104,5 +144,17 @@ describe('send flight placement', () => {
     expect(plan.measure(source, sample).kind).toBe('animate');
     expect(plan.finish(90)).toBe(-50);
     expect(plan.finish(190)).toBeUndefined();
+  });
+});
+
+describe('composer changes during flight', () => {
+  it.each([
+    { contentHeight: 500, composerDelta: 30, replyDelta: 0, replyScroll: 0, offset: 0 },
+    { contentHeight: 695, composerDelta: 20, replyDelta: 20, replyScroll: 0, offset: -15 },
+    { contentHeight: 700, composerDelta: -20, replyDelta: 40, replyScroll: 20, offset: 20 },
+    { contentHeight: 730, composerDelta: -50, replyDelta: 0, replyScroll: 0, offset: 10 },
+    { contentHeight: 900, composerDelta: 30, replyDelta: 40, replyScroll: 40, offset: -30 },
+  ])('computes the remaining displacement at content height $contentHeight', ({ contentHeight, composerDelta, replyDelta, replyScroll, offset }) => {
+    expect(sendFlightComposerOffset(composerDelta, { netDelta: replyDelta, scrollDelta: replyScroll }, { contentHeight, viewportHeight: 720 })).toBe(offset);
   });
 });
