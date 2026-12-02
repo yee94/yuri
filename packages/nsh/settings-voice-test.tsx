@@ -1,10 +1,11 @@
-import { cleanup, effect, host, lifecycle, Scroll, signal, Text, untracked, View } from 'nsh';
+import { cleanup, effect, host, lifecycle, platform, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, createNavStack, Dialog, NavPage, NavStack, TextView } from 'nsh/base';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { native } from './runtime';
 import { SettingsField, settingsAction } from './settings-controls';
 import { Icon } from './Icon';
+import { NativeSheet } from './native-sheet';
 import { createSettingsVoiceTestController, type VoiceTestAsrAdapter, type VoiceTestConfirmation, type VoiceTestKind, type VoiceTestState } from './settings-voice-test-core';
 import { voiceTestAsrAction, voiceTestErrorLabels } from './settings-voice-test-labels';
 import { voiceTestTranscriptDocument } from './settings-voice-test-presentation';
@@ -71,8 +72,7 @@ function SettingsVoiceAsrTestDialog(props: {
   const state = props.state;
   const asrBusy = () => ['saving', 'starting', 'processing'].includes(state().asr);
   const close = () => { void props.controller.closeAsr(revision); };
-  return <Dialog testID="settings-voice-asr-dialog" open presentation="formSheet" class="flex-1 bg-background" closeOnEscape closeOnBackdropPress closeOnSwipe onOpenChange={event => { if (!event.open) close(); }}>
-        <NavStack state={navigation} class="flex-1">{() => <NavPage title={t('settings.voice.volcengine.asrTest')} headerClass="bg-background text-foreground" onBackPress={close}
+  const content = <NavStack state={navigation} class="flex-1">{() => <NavPage title={t('settings.voice.volcengine.asrTest')} headerClass="bg-background text-foreground" onBackPress={close}
           header={<View class="flex-row items-center justify-between p-4"><Text class="text-base text-foreground">{t('settings.voice.volcengine.asrTest')}</Text><Button class={settingsAction} onPress={close}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button></View>}
           headerRight={<Button testID="settings-voice-asr-close" class="min-h-11 px-3 items-center justify-center" onPress={close} accessibilityLabel={t('settings.common.actions.cancel')}><Text class="text-foreground">{t('settings.common.actions.cancel')}</Text></Button>}>
            <Scroll class="flex-1" contentClass="p-5 gap-5 items-center" contentStyle={nativeDensity().pages.voiceTest}>
@@ -86,6 +86,8 @@ function SettingsVoiceAsrTestDialog(props: {
             <If when={!!(state().partial || state().transcript)}><TextView testID="settings-voice-asr-transcript" class="w-full text-foreground" classes={{ paragraph: 'text-base text-foreground' }} document={voiceTestTranscriptDocument(state().partial || state().transcript)} selectable links="report" /></If>
             <If when={!!state().asrError}><Text testID="settings-voice-asr-dialog-error" class="text-sm text-destructive">{props.error()}</Text></If>
           </Scroll>
-        </NavPage>}</NavStack>
-      </Dialog>;
+        </NavPage>}</NavStack>;
+  return platform.os === 'android'
+    ? <NativeSheet testID="settings-voice-asr-dialog" open detents={[.72]} closeOnEscape closeOnBackdropPress closeOnSwipe onOpenChange={event => { if (!event.open) close(); }}>{content}</NativeSheet>
+    : <Dialog testID="settings-voice-asr-dialog" open presentation="formSheet" class="flex-1 bg-background" closeOnEscape closeOnBackdropPress closeOnSwipe onOpenChange={event => { if (!event.open) close(); }}>{content}</Dialog>;
 }

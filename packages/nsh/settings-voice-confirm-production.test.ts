@@ -97,11 +97,12 @@ async function productionFixture(initialActive = true) {
     return { type, props: observed, children };
   };
   const modules: Record<string, unknown> = {
-    nsh: { signal: source, Scroll: 'Scroll', Text: 'Text', View: 'View', cleanup: (work: () => void) => cleanups.push(work),
+    nsh: { platform: { os: 'ios' }, signal: source, Scroll: 'Scroll', Text: 'Text', View: 'View', cleanup: (work: () => void) => cleanups.push(work),
       effect, untracked, lifecycle: () => foreground() ? 'active' : 'inactive',
       host: { available: () => true, call: native, on: (name: string, callback: (value: unknown) => void) => { const set = listeners.get(name) ?? new Set(); set.add(callback); listeners.set(name, set); return () => set.delete(callback); } } },
     'nsh/base': Object.fromEntries(['AlertDialog', 'Button', 'Input', 'Select', 'Switch', 'Dialog', 'NavPage', 'NavStack', 'TextView'].map(name => [name, name])),
     './navigation-page': { NavPage: 'NavPage' },
+    './native-sheet': { NativeSheet: 'Sheet' },
     './native-select': { NativeSelect: 'NativeSelect' },
     './native-switch': { NativeSwitch: 'Switch' },
     './model': model, './settings-protocol': protocol, './runtime-scope': runtimeScopeProtocol,

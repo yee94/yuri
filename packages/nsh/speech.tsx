@@ -1,19 +1,33 @@
 import { cleanup, computed, effect, host, lifecycle, platform, reduceMotion, signal, Text, untracked, View, token, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Menu, MenuButton, MenuItem } from 'nsh/base';
 import { native } from './runtime';
-import { captureHostRequest } from './state';
+import { app, captureHostRequest } from './state';
+import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { PageOperation } from './page-operations';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { createSpeechController, retrySpeechSettingsRead, type SpeechState, type SpeechIntent, type SpeechPassage } from './speech-core';
+import { createSpeechController, retrySpeechSettingsRead, type SpeechSettings, type SpeechState, type SpeechIntent, type SpeechPassage } from './speech-core';
 
 let owners = 0;
+// The last settings a native prepare confirmed for a Host lease. A newly opened Chat presents its speech
+// entries from them on the first frame; its own prepare still binds the native owner and revalidates.
+let knownSettings: { scope: RuntimeScope; settings: SpeechSettings } | undefined;
+/** The Host reported changed voice settings: the next owner waits for its own prepare again. */
+export const invalidateNativeSpeechSettings = () => { knownSettings = undefined; };
 export type NativeSpeech = ReturnType<typeof createNativeSpeech>;
 /** Create inside Chat's lifecycle scope; pass the same owner to every action row. */
 export function createNativeSpeech(input: { current: () => boolean; preferredModel?: () => { providerID?: string; modelID?: string }; operation?: () => PageOperation | null; onError?: (key: 'voice.status.error' | 'chat.messageBody.tts.failed') => void }) {
-  const initialRequest = captureHostRequest();
-  const state = signal<SpeechState>({ status: 'unloaded' });
+  const initialRequest = captureHostRequest(), initialScope = untracked(() => app.runtimeScope());
+  const raw = signal<SpeechState>({ status: 'unloaded' });
+  let scope: RuntimeScope | null = null;
+  // Only an owner that may prepare presents known settings, so a remote or stale page keeps none.
+  // Unchanged states keep their identity for menu snapshots.
+  const state = computed<SpeechState>(() => {
+    const value = raw(), known = knownSettings;
+    if (value.settings || !known || !scope || !sameRuntimeScope(known.scope, scope) || !input.current()) return value;
+    return { ...value, settings: known.settings };
+  });
   const passage = signal<SpeechPassage | null>(null), following = signal(true);
   const target = computed(() => ['loading', 'playing'].includes(state().status) ? state().messageID : undefined);
   const listeners = new Set<(intent: SpeechIntent) => void>();
@@ -22,8 +36,11 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
     const previous = controller; controller = undefined; assigned = operation;
     if (previous) void previous.dispose().catch(() => {});
     passage.set(null);
-    state.set({ status: 'unloaded' });
-    if (disposed || input.operation && !operation?.current()) return;
+    const admitted = !disposed && (!input.operation || operation?.current() === true);
+    scope = admitted ? (input.operation ? operation?.scope ?? null : initialScope) : null;
+    const ownerScope = scope;
+    raw.set({ status: 'unloaded' });
+    if (!admitted) return;
     const current = () => !disposed && controller === next && input.current() && (!input.operation || assigned === operation && operation?.current() === true);
     const request = operation?.request ?? initialRequest;
     const next = createSpeechController({
@@ -33,7 +50,8 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
       return native(name, body);
     }, changed: value => {
       if (controller !== next || disposed) return;
-      state.set(value);
+      if (value.settings && ownerScope) knownSettings = { scope: ownerScope, settings: value.settings };
+      raw.set(value);
       if (current() && lifecycle() === 'active' && value.status === 'error') {
         input.onError?.(value.settings ? 'chat.messageBody.tts.failed' : 'voice.status.error');
       }
