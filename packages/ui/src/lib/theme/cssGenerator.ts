@@ -41,8 +41,8 @@ export class CSSVariableGenerator {
     this.initializeInheritanceMap();
   }
 
-  generate(theme: Theme): string {
-    theme = withBaseTextFloor(theme);
+  generate(theme: Theme, { applyBaseTextFloor = true } = {}): string {
+    if (applyBaseTextFloor) theme = withBaseTextFloor(theme);
     const cssVars: string[] = [];
 
     cssVars.push(...this.generateTailwindVariables(theme));

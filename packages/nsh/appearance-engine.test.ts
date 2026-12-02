@@ -4,8 +4,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { nativeThemeTokens } from './appearance-core';
-import { getThemeById } from '../ui/src/lib/theme/themes';
 
 test('actual NSH engine bundles the shared pure theme graph and applies Host typography and message foreground (headless fixture only)', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -14,14 +12,14 @@ test('actual NSH engine bundles the shared pure theme graph and applies Host typ
     const fixture = path.join(temporary, 'host.js');
     const bundled = spawnSync('bun', ['build', 'appearance-test-host.ts', '--target=browser', '--outfile', fixture], { cwd: directory, encoding: 'utf8', timeout: 60_000 });
     expect(bundled.status, bundled.stderr).toBe(0);
-    const color = nativeThemeTokens(getThemeById('jetbrains-dark')!)['chat-user-foreground'].toLowerCase();
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'appearance-test-app.tsx', '--web-host', fixture], {
       cwd: directory, encoding: 'utf8', timeout: 60_000,
       input: [
         'await app.waitFor("text:dark");',
         'expect(app.spanStyle("text:Native user body").fontSize).toBe(18);',
         'expect(app.spanStyle("text:Native code body").fontSize).toBe(13);',
-        `expect(app.spanStyle("text:Native user body").color).toBe(${JSON.stringify(color.length === 7 ? `${color}ff` : color)});`,
+        'expect(app.spanStyle("text:Native user body").color).toBe("#cecdc3ff");',
+        'expect(app.spanStyle("text:Native assistant body").color).toBe("#cecdc3ff");',
       ].join('\n'),
     });
     expect(result.error, result.stderr + result.stdout).toBeUndefined();

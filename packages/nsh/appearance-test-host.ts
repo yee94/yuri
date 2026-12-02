@@ -14,7 +14,7 @@ export function createHost() {
           || input.method !== 'GET' || input.body !== undefined) throw new Error('Unexpected appearance canonical read');
         return {
           status: 200,
-          body: { themeId: 'jetbrains-dark', themeVariant: 'dark', useSystemTheme: false, fontSize: 120, uiFont: 'system', monoFont: 'system-mono' },
+          body: { themeId: 'flexoki-dark', themeVariant: 'dark', useSystemTheme: false, fontSize: 120, uiFont: 'system', monoFont: 'system-mono' },
         };
       }
       throw new Error('Unexpected appearance fixture call');

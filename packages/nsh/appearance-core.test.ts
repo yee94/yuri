@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { appearanceFromSettings, createNativeAppearanceSync, nativeThemeTokens, nativeToolThemeTokens, nativeTypographyStyle, type AppliedNativeAppearance, type NativeAppearance } from './appearance-core';
 import { getThemeById, themes } from '../ui/src/lib/theme/themes';
-import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import { agentAvatarThemeTokens } from '../ui/src/lib/agentAvatarPalette';
 import { nativeAssistantTps, nativeReasoningPresentation } from './chat-preferences-core';
 
@@ -23,10 +22,10 @@ describe('Host-authoritative native appearance mapping', () => {
 
   it('resolves the same Web tools title blend, explicit description and icon tokens without expanding the Swift schema', async () => {
     const theme = structuredClone(getThemeById('jetbrains-dark')!);
-    theme.colors.tools = { ...theme.colors.tools, title: '#e0e0e0', icon: '#123456', description: '#abcdefcc' };
+    theme.colors.tools = { ...theme.colors.tools, title: '#a0a0a0', icon: '#123456', description: '#abcdefcc' };
     theme.colors.surface.mutedForeground = '#808080';
     theme.colors.surface.foreground = '#e0e0e0';
-    expect(nativeToolThemeTokens(theme)).toMatchObject({ title: '#b0b0b0ff', icon: '#123456', description: '#abcdefcc', assistantText: '#e0e0e0e6', mutedForeground: '#808080' });
+    expect(nativeToolThemeTokens(theme)).toMatchObject({ title: '#909090ff', icon: '#123456', description: '#abcdefcc', mutedForeground: '#808080' });
     const value = await appearanceFromSettings(settings, custom);
     expect(value.toolTokens.dark).toEqual(nativeToolThemeTokens(getThemeById('jetbrains-dark')!));
     expect(Object.keys(value.cssVars.dark)).toHaveLength(21);
@@ -65,9 +64,9 @@ describe('Host-authoritative native appearance mapping', () => {
     }
     expect(failed.sort()).toEqual(['vitesse-dark-dark', 'vitesse-light-light']);
   });
-  it('maps the real selected palette, shared brightness algorithm and chat colors without theme-specific constants', async () => {
+  it('maps the real selected palette and chat colors without theme-specific constants', async () => {
     const appearance = await appearanceFromSettings(settings, custom);
-    const source = withBaseTextFloor(getThemeById('jetbrains-dark')!);
+    const source = getThemeById('jetbrains-dark')!;
     expect(appearance.mode).toBe('dark');
     expect(appearance.cssVars.light).toEqual(appearance.cssVars.dark);
     expect(appearance.cssVars.dark.background).toBe(source.colors.surface.background);
@@ -82,12 +81,12 @@ describe('Host-authoritative native appearance mapping', () => {
     expect(other.cssVars.light.background).not.toBe(appearance.cssVars.dark.background);
   });
   it('supports two Host-selected system palettes and rejects unavailable ids, bad variants and failed catalogs', async () => {
-    const value = await appearanceFromSettings({ useSystemTheme: true, lightThemeId: 'jetbrains-light', darkThemeId: 'nord-dark' }, custom);
+    const value = await appearanceFromSettings({ useSystemTheme: true, lightThemeId: 'jetbrains-light', darkThemeId: 'flexoki-dark' }, custom);
     expect(value.mode).toBe('system');
-    expect(value.cssVars.light).toEqual(nativeThemeTokens(getThemeById('jetbrains-light')!));
-    expect(value.cssVars.dark).toEqual(nativeThemeTokens(getThemeById('nord-dark')!));
+    expect(value.cssVars.light).toMatchObject({ foreground: '#000000', 'chat-user-foreground': '#000000', 'chat-assistant-foreground': '#000000' });
+    expect(value.cssVars.dark).toMatchObject({ foreground: '#CECDC3', 'chat-user-foreground': '#CECDC3', 'chat-assistant-foreground': '#CECDC3' });
     expect(value.agentAvatarTokens.light).toEqual(agentAvatarThemeTokens(getThemeById('jetbrains-light')!.colors));
-    expect(value.agentAvatarTokens.dark).toEqual(agentAvatarThemeTokens(getThemeById('nord-dark')!.colors));
+    expect(value.agentAvatarTokens.dark).toEqual(agentAvatarThemeTokens(getThemeById('flexoki-dark')!.colors));
     await expect(appearanceFromSettings(null, custom)).rejects.toThrow('Invalid Host');
     await expect(appearanceFromSettings({ ...settings, darkThemeId: 'nord-light' }, custom)).rejects.toThrow('unavailable');
     await expect(appearanceFromSettings({ ...settings, themeId: 'missing' }, custom)).rejects.toThrow('unavailable');
@@ -97,9 +96,13 @@ describe('Host-authoritative native appearance mapping', () => {
   it('loads a selected custom JSON theme and fails closed on CSS expressions or malformed catalog data', async () => {
     const theme = structuredClone(getThemeById('jetbrains-dark')!);
     theme.metadata.id = 'custom-dark';
+    theme.colors.surface.foreground = '#aaa8';
+    theme.colors.surface.elevatedForeground = '#b1a190e0';
+    theme.colors.chat = { ...theme.colors.chat, userMessage: '#aabbccdd', assistantMessage: '#bbcceedd' };
     const load = vi.fn(async () => ({ themes: [theme] }));
     const result = await appearanceFromSettings({ ...settings, themeId: 'custom-dark' }, load);
-    expect(result.cssVars.dark.background).toBe(theme.colors.surface.background);
+    expect(result.cssVars.dark).toMatchObject({ background: theme.colors.surface.background, foreground: '#aaa8',
+      'card-foreground': '#b1a190e0', 'chat-user-foreground': '#aabbccdd', 'chat-assistant-foreground': '#bbcceedd' });
     expect(load).toHaveBeenCalledOnce();
     theme.colors.surface.background = 'url(https://invalid.example)';
     await expect(appearanceFromSettings({ ...settings, themeId: 'custom-dark' }, load)).rejects.toThrow('hexadecimal');

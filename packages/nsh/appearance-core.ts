@@ -1,6 +1,5 @@
 import type { Theme } from '../ui/src/types/theme';
 import { getDefaultTheme, getThemeById } from '../ui/src/lib/theme/themes';
-import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
 import { UI_FONT_OPTIONS, CODE_FONT_OPTIONS, DEFAULT_UI_FONT, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { MOBILE_SEMANTIC_TYPOGRAPHY, getTypographyVariable, type SemanticTypographyKey } from '../ui/src/lib/typography';
@@ -73,8 +72,8 @@ export function nativeAppearanceModePatch(appearance: NativeAppearance, mode: Na
 }
 
 /** Same semantic sources as CSSVariableGenerator, with NSH's existing neutral-action tokens. */
-export function nativeThemeTokens(raw: Theme): Record<string, string> {
-  const { surface, interactive, status, chat } = withBaseTextFloor(raw).colors;
+export function nativeThemeTokens(theme: Theme): Record<string, string> {
+  const { surface, interactive, status, chat } = theme.colors;
   const tokens = {
     background: surface.background, foreground: surface.foreground,
     card: surface.elevated, 'card-foreground': surface.elevatedForeground,
@@ -95,17 +94,15 @@ export function nativeThemeTokens(raw: Theme): Record<string, string> {
   return tokens;
 }
 
-/** Resolves the Web transcript's tool palette and assistant text opacity for native views. */
-export function nativeToolThemeTokens(raw: Theme) {
-  const { surface, tools, status, interactive } = withBaseTextFloor(raw).colors;
+/** Resolves the transcript's tool palette from the selected theme colors. */
+export function nativeToolThemeTokens(theme: Theme) {
+  const { surface, tools, status, interactive } = theme.colors;
   function rgba(color: string) {
     if (!/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) throw new Error('Native tool appearance requires hexadecimal semantic colors');
     const value = color.slice(1), hex = value.length <= 4 ? [...value].map(char => char + char).join('') : value;
     return [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16)).concat(hex.length === 8 ? parseInt(hex.slice(6), 16) / 255 : 1);
   }
   const hex = (values: number[]) => '#' + values.map(value => Math.round(value).toString(16).padStart(2, '0')).join('');
-  const foreground = rgba(surface.foreground);
-  const assistantText = hex(foreground.slice(0, 3).concat(foreground[3] * 255 * 0.9));
   const title = rgba(tools?.title || surface.foreground), muted = rgba(surface.mutedForeground), alpha = (title[3] + muted[3]) / 2;
   const mixed = hex([0, 1, 2].map(index => alpha ? (title[index] * title[3] + muted[index] * muted[3]) / (2 * alpha) : 0).concat(alpha * 255));
   const icon = tools?.icon || surface.mutedForeground;
@@ -114,7 +111,7 @@ export function nativeToolThemeTokens(raw: Theme) {
   const border = tools?.border || hex(rgba(interactive.border).slice(0, 3).concat(0.3 * 255)), [r, g, b, a] = rgba(border);
   const rail = hex([r, g, b, a * 255 * 0.4]);
   rgba(icon); rgba(description);
-  return { icon, title: mixed, description, error: status.error, border, rail, assistantText, mutedForeground: surface.mutedForeground };
+  return { icon, title: mixed, description, error: status.error, border, rail, mutedForeground: surface.mutedForeground };
 }
 
 /** Only a successful Host snapshot may choose defaults; missing themes remain a failure. */
