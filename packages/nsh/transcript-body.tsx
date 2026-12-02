@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type ViewRef } from 'nsh';
+import { computed, effect, Scroll, signal, Text, token, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from 'nsh';
 import { Button, type TextViewImage, type TextViewRef } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { nativeAppearance, nativeAgentPaletteTokens, nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
@@ -27,6 +27,7 @@ import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import type { NativeMessageImageGallery } from './native-image-preview';
 import { nativeAttachmentImage } from './attachment-presentation';
 import { isCodeSelectionFilePart } from '../ui/src/components/chat/attachmentCitations';
+import { NativeVirtualRows } from './virtual-rows';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './assistants-send-flight';
 
 type ProcessNode = Extract<NativeBodyNode, { kind: 'process' }>;
@@ -44,7 +45,7 @@ export function createNativeCompactionDisclosure() {
   };
 }
 
-type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage'> & {
+type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage' | 'disclosure'> & {
   speech?: import('./speech').NativeSpeech;
   speechFollow?: ReturnType<typeof import('./speech').createNativeSpeechFollow>;
   onOpenDiff?: (path: string | undefined, target: ChatTarget, messageID: string, files: NativeToolFile[]) => void;
@@ -68,7 +69,10 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   onOpenLink?: (href: string) => void;
   onQuoteSelection?: (source: TextViewRef, text: string) => void;
   imageGallery?: (messageID: string) => NativeMessageImageGallery;
+  retained?: NativeRetainedState;
 };
+/** Row state by key, outliving the virtualized rows that show it. */
+type NativeRetainedState = <T>(key: string, create: () => Signal<T>) => Signal<T>;
 function imageGalleryOrder(body: BodyProps, part: NativeBodyPart) {
   const message = body.row.messages.find(message => message.id === part.messageID);
   return message ? nativeMessageEntry(message).parts.findIndex(entry => entry.id === part.projection.id) : 0;
@@ -103,7 +107,8 @@ function DiffTotals(props: { added: number; removed: number }) {
   </View></If>;
 }
 function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
-  const expanded = signal(false);
+  const create = () => signal(false);
+  const expanded = untracked(() => props.body.retained?.(`group:${props.node.key}`, create) ?? create());
   const palette = nativeToolPaletteTokens;
   const skill = () => props.node.kind === 'skill';
   const description = () => {
@@ -130,7 +135,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
       <NativeToolChevron expanded={expanded()} />
     </Button>
     <If when={expanded()}><View class="ml-2 pl-3 pt-2 border-l gap-2" style={nativeToolRailStyle()}>
-      <Each of={props.node.parts} key={part => part.key}>{part => <Tool part={part()} body={props.body} />}</Each>
+      <NativeVirtualRows each={props.node.parts} rowKey={part => part.key} estimatedHeight={24} gap={8}>{part => <Tool part={part()} body={props.body} />}</NativeVirtualRows>
     </View></If>
   </View>;
 }
@@ -141,7 +146,8 @@ function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
     await props.body.activityMaterialization?.request([messageID]);
     return props.body.row.messages.find(message => message.id === messageID)?.content?.find(part => part.id === partID && part.slim !== true);
   }
-  return <NativeToolRow tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
+  const disclosure = untracked(() => props.body.retained?.(`tool:${props.part.key}`, () => signal(false)));
+  return <NativeToolRow disclosure={disclosure} tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
     onOpenReadImageFile={props.body.onOpenReadImageFile} materializeReadImage={props.body.activityMaterialization ? materializeReadImage : undefined}
     onOpenLink={props.body.onOpenLink}
@@ -162,7 +168,8 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
   const content = () => props.content;
   const preview = computed(() => getReasoningSummary(content()));
   const streaming = () => nativeAppearance.current()?.chatRenderMode === 'live' && props.body.streaming === true && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number';
-  const choice = signal<{ key: string; expansion: ReasoningExpansionState }>({ key: props.part.key, expansion: initialReasoningExpansion(undefined, streaming()) });
+  const create = () => signal<{ key: string; expansion: ReasoningExpansionState }>({ key: props.part.key, expansion: initialReasoningExpansion(undefined, streaming()) });
+  const choice = untracked(() => props.body.retained?.(`reasoning:${props.part.key}`, create) ?? create());
   effect(() => {
     const key = props.part.key, active = streaming();
     untracked(() => {
@@ -385,7 +392,7 @@ function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: b
     return new Map(props.nodes.map((node, index) => [node.key, { before: isText(props.nodes[index - 1]), after: isText(props.nodes[index + 1]) }]));
   });
   const block = (node: NativeBodyNode) => node.kind !== 'part' || node.part.source.type === 'tool' || props.inActivity && node.part.source.type === 'text';
-  return <Each of={props.nodes} key={node => node.key}>{node => <View class={block(node()) ? 'py-1' : ''}>
+  return <NativeVirtualRows each={props.nodes} rowKey={node => node.key} estimatedHeight={48}>{node => <View class={block(node()) ? 'py-1' : ''}>
     <If when={props.replyNodes?.has(node().key) === true}>
       <Text testID={`assistant-reply-origin-${node().key}`} class="self-start px-1 text-muted-foreground"
         accessibilityLabel={`${t('chat.message.conversationQuotesLabel')}: ${props.replyNodes?.get(node().key) || t('chat.fileAttachment.fileFallback')}`}
@@ -395,7 +402,7 @@ function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: b
     </If>
     <If when={node().kind !== 'part'}><ToolGroup node={node() as ToolGroupNode} body={props.body} /></If>
     <If when={node().kind === 'part'}><Part part={(node() as Extract<NativeBodyNode, { kind: 'part' }>).part} body={props.body} inActivity={props.inActivity === true} filesHidden={props.filesHidden === true} joinedBefore={joins().get(node().key)?.before} joinedAfter={joins().get(node().key)?.after} onClamp={(key, value) => props.onClamp?.(key, value)} /></If>
-  </View>}</Each>;
+  </View>}</NativeVirtualRows>;
 }
 /** One body owner per real assistant run; content order and source identities remain authoritative. */
 export function NativeTranscriptBody(props: BodyProps) {
@@ -407,7 +414,13 @@ export function NativeTranscriptBody(props: BodyProps) {
     galleries.set(messageID, gallery);
     return gallery;
   };
-  return <TranscriptBodyWithGallery {...props} imageGallery={imageGallery} />;
+  const states = new Map<string, unknown>();
+  const retained: NativeRetainedState = <T,>(key: string, create: () => Signal<T>) => {
+    const state = states.get(key) as Signal<T> | undefined ?? create();
+    states.set(key, state);
+    return state;
+  };
+  return <TranscriptBodyWithGallery {...props} imageGallery={imageGallery} retained={retained} />;
 }
 
 function TranscriptBodyWithGallery(props: BodyProps) {

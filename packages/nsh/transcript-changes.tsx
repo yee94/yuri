@@ -2,6 +2,7 @@ import { cleanup, computed, effect, platform, signal, Text, token, untracked, Vi
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
+import { NativeVirtualRows } from './virtual-rows';
 import { t } from './i18n';
 import type { ChatTarget } from './model';
 import type { PageOperation } from './page-operations';
@@ -101,14 +102,14 @@ export function NativeTurnChangesCard(props: {
         </View>
       </View>
       <If when={files().length > 0}><View class="rounded-xl overflow-hidden" style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 2%, ${token('background')})` }}>
-        <Each of={expanded() ? files() : files().slice(0, previewLimit)} key={file => file.path}>{file => {
+        <NativeVirtualRows each={expanded() ? files() : files().slice(0, previewLimit)} rowKey={file => file.path} estimatedHeight={android ? 32 : 36}>{file => {
           const separator = () => file().path.lastIndexOf('/') + 1;
           return <Button testID={`turn-change-file-${file().path}`} class="min-h-9 android:min-h-8 px-2.5 flex-row items-center gap-2 active:bg-accent" disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}>
             <NativeFileTypeIcon path={file().path} size={14} />
             <Text class="flex-1 min-w-0 text-sm android:text-xs text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}><Text class="text-muted-foreground">{file().path.slice(0, separator())}</Text><Text class="font-medium">{file().path.slice(separator())}</Text></Text>
             <ChangeCounts additions={file().additions} deletions={file().deletions} />
           </Button>;
-        }}</Each>
+        }}</NativeVirtualRows>
       </View></If>
       <If when={hidden() > 0}><Button testID="turn-changes-expand" class="min-h-9 android:min-h-7 px-2 flex-row items-center gap-1.5" onPress={() => expanded.set(!expanded())}><Text class="text-xs font-medium text-muted-foreground" style={actionLabel}>{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
     </View>

@@ -1,4 +1,4 @@
-import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize } from 'nsh';
+import { cleanup, computed, createMotion, effect, lifecycle, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type Signal } from 'nsh';
 import { Button, TextView } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
@@ -33,6 +33,8 @@ export type NativeToolRowProps = {
   onOpenFile?: (path: string, target: ChatTarget, line?: number) => void;
   onOpenReadImageFile?: (path: string, directory: string) => void;
   materializeReadImage?: () => Promise<Row | undefined>;
+  /** Held by the turn so a row rebuilt by virtualization keeps its disclosure. */
+  disclosure?: Signal<boolean>;
   onOpenLink?: (href: string) => void;
   /** Patch is historical tool data, never substituted with the current working-tree diff. */
   onOpenDiff?: (path: string | undefined, target: ChatTarget, files: NativeToolFile[]) => void;
@@ -71,7 +73,7 @@ export function nativeToolLabelStyle() {
 
 export function NativeToolRow(props: NativeToolRowProps) {
   const request = props.target.remote ? undefined : captureHostRequest();
-  const expanded = signal(false), failure = signal(''), pendingOpen = signal(false);
+  const expanded = props.disclosure ?? signal(false), failure = signal(''), pendingOpen = signal(false);
   const skillPreview = signal<{ title: string; markdown: string } | null>(null), skillOpen = signal(false);
   const shellInspectorOpen = signal(false), shellInspectorMounted = signal(false);
   const readPreview = signal<{ src: string; path: string; scope: RuntimeScope; toolID: Row['id'] } | null>(null);
