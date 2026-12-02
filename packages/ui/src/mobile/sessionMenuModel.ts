@@ -215,6 +215,7 @@ export const buildProjectMenuItems = (
         onClick: options.onEditProject,
       }
     : null);
+  if (options.extraItems?.length) items.push(...options.extraItems);
   push(items, options.onCloseProject
     ? {
         id: 'closeProject',
@@ -225,7 +226,6 @@ export const buildProjectMenuItems = (
         separated: true,
       }
     : null);
-  if (options.extraItems?.length) items.push(...options.extraItems);
   return items;
 };
 

@@ -160,7 +160,7 @@ describe('MobileRowActionsSheet session actions', () => {
 });
 
 describe('MobileRowActionsSheet project actions', () => {
-  test('separates only Close project and keeps destructive icons in the label color', () => {
+  test('puts Close project alone in the bottom group and keeps its destructive color', () => {
     const html = renderToString(
       <I18nProvider>
         <MobileRowActionsSheet
@@ -177,17 +177,15 @@ describe('MobileRowActionsSheet project actions', () => {
     );
     const content = document.createElement('div');
     content.innerHTML = html;
-    const rows = Array.from(content.querySelectorAll('button'));
-    expect(rows).toHaveLength(3);
-    expect(content.querySelectorAll('button.border-b')).toHaveLength(0);
-    expect(content.querySelectorAll('button.border-t')).toHaveLength(1);
-    expect(rows[2].classList.contains('border-t')).toBe(true);
-    expect(rows[2].classList.contains('border-[var(--yuri-popup-divider)]')).toBe(true);
-    expect(content.querySelectorAll('[data-mobile-action-group]')).toHaveLength(1);
-    for (const row of rows) {
-      expect(row.querySelector('svg')?.classList.contains('text-inherit')).toBe(true);
-    }
-    expect(rows[2].classList.contains('text-[var(--status-error)]')).toBe(true);
+    const groups = Array.from(content.querySelectorAll('[data-mobile-action-group]'));
+    expect(groups.map(group => group.getAttribute('data-mobile-action-group'))).toEqual(['standard', 'separated']);
+    expect(Array.from(groups[0].querySelectorAll('button'), row => row.textContent)).toEqual(['Sync sessions', 'Edit']);
+    const closeRows = groups[1].querySelectorAll('button');
+    expect(closeRows).toHaveLength(1);
+    expect(closeRows[0].textContent).toBe('Close project');
+    expect(closeRows[0].classList.contains('text-[var(--status-error)]')).toBe(true);
+    expect(closeRows[0].querySelector('svg')?.classList.contains('text-inherit')).toBe(true);
+    expect(content.querySelectorAll('button.border-t, button.border-b')).toHaveLength(0);
   });
 
   test('renders Sync sessions when the project callback is available', () => {

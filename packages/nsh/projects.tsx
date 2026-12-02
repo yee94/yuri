@@ -239,6 +239,18 @@ export function createProjectsController(active: () => boolean = () => true, tra
   let acceptLegacyStatus = createSessionStatusEventFence();
   let alive = true, searchRevision = 0, searchCursor: string | null = null, searchTerm = '';
   let activityRevision = 0, catalogRevision = 0, taskWriteRevision = 0;
+  // The fallback follows the event-driven authority while it lasts. Otherwise a foreground resume or reconnect
+  // would show the page's first active snapshot again, and runs finished since then would read as running.
+  effect(() => {
+    const work = sessionWork();
+    if (!work.authoritative) return;
+    untracked(() => {
+      const previous = legacyRunning();
+      if (previous.length === work.executing.size && previous.every(id => work.executing.has(id))) return;
+      activityRevision++;
+      legacyRunning.set([...work.executing]);
+    });
+  });
   effect(() => {
     app.runtimeScope(); operations.operation(); lifecycle();
     const key = attentionKey();
@@ -1823,7 +1835,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const showRowOptions: ShowRowOptions = (kind, title, items, current) => {
     const available = () => homeView() === 'projects' && current();
     if (rowOptions() || !available()) return Promise.resolve({});
-    rowOptions.set({ kind, title, items, height: rowMenuContentHeight(items, kind), current: available });
+    rowOptions.set({ kind, title, items, height: rowMenuContentHeight(items), current: available });
     return new Promise<{ action?: string }>(resolve => { resolveOptions = resolve; optionsOpen.set(true); });
   };
   function pickOption(item: ProjectsRowMenuItem) {
@@ -1897,7 +1909,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
         if (result.action === 'close' && current()) void controller.updateProjectCatalog('close', project.id);
       })(); },
       extraItems: [
-        { id: 'open', labelKey: 'mobile.projectEdit.worktreesTitle', icon: 'node-tree', separated: true, onClick: () => props.onOpenProject(project) },
+        { id: 'open', labelKey: 'mobile.projectEdit.worktreesTitle', icon: 'node-tree', onClick: () => props.onOpenProject(project) },
         { id: 'files', labelKey: 'mobile.menu.files', icon: 'folder', onClick: () => props.onOpenFiles(project.path, project) },
         { id: 'changes', labelKey: 'mobile.menu.changes', icon: 'git-branch', onClick: () => props.onOpenChanges(project.path, project) },
       ],
@@ -2042,7 +2054,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       <ProjectsRowMenu kind={rowOptions()?.kind} open={optionsOpen()} title={rowOptions()?.title ?? ''} contentHeight={rowOptions()?.height ?? 0} items={rowOptions()?.items ?? []}
         onDismiss={dismissOptions} onClose={finishOptions} onPick={pickOption} />
     </If>
-    <Sheet open={searching()} onOpenChange={event => { if (!event.open) closeSearch(); }} closeOnSwipe popupClass="bg-background rounded-t-3xl p-4 gap-3" popupStyle={{ height: '85%', paddingBottom: 0 }}>
+    <Sheet open={searching()} detents={[.85]} viewportDetents onOpenChange={event => { if (!event.open) closeSearch(); }} closeOnSwipe popupClass="bg-background rounded-t-3xl p-4 gap-3" popupStyle={{ paddingBottom: 0 }}>
       <View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><Input testID="projects-search" class={`flex-1 ${field}`} style={nativeDensity().settings.field} value={term()} placeholder={t('mobile.sessions.search.placeholder')} onChange={event => { term.set(event.value); if (debounce) clearTimeout(debounce); debounce = setTimeout(() => { if (searching()) void controller.search(term()); }, 250); }} /><Button testID="projects-search-close" class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={closeSearch}><Icon name="close" size={20} /></Button></View>
       <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If>
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground">{controller.notice()}</Text></If>

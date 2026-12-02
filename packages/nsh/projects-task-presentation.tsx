@@ -1,11 +1,11 @@
-import { colorScheme, computed, Image, safeArea, Scroll, Text, token, View, windowSize } from 'nsh';
+import { colorScheme, computed, Image, platform, safeArea, Scroll, Text, token, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
 import { tasksAllDoneArtwork as artwork } from '../ui/src/lib/tasksAllDoneArtwork';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { NativeSheet } from './native-sheet';
+import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
 
 function allDoneArtworkSource() {
   const foreground = token('muted-foreground'), background = token('background');
@@ -52,8 +52,7 @@ const menuIDs = {
   project: { sheet: 'projects-action-options', close: 'projects-action-options-close', group: 'projects-project-actions', option: 'projects-option' },
 };
 
-function groupsFor(items: readonly ProjectsRowMenuItem[], project: boolean) {
-  if (project) return items.length ? [items] : [];
+function groupsFor(items: readonly ProjectsRowMenuItem[]) {
   const groups: ProjectsRowMenuItem[][] = [];
   for (const item of items) {
     const previous = groups.at(-1);
@@ -64,8 +63,8 @@ function groupsFor(items: readonly ProjectsRowMenuItem[], project: boolean) {
 }
 
 /** Fixed for a single presentation: live permission changes must not reselect its detent. */
-export function rowMenuContentHeight(items: readonly ProjectsRowMenuItem[], kind: MenuKind = 'task') {
-  return grabberSpace + headerHeight + headerGap + items.length * rowHeight + Math.max(0, groupsFor(items, kind === 'project').length - 1) * sectionGap + inset;
+export function rowMenuContentHeight(items: readonly ProjectsRowMenuItem[]) {
+  return (platform.os === 'android' ? androidSheetGrabberHeight : grabberSpace) + headerHeight + headerGap + items.length * rowHeight + Math.max(0, groupsFor(items).length - 1) * sectionGap + inset;
 }
 
 export function ProjectsRowMenu(props: {
@@ -75,14 +74,14 @@ export function ProjectsRowMenu(props: {
   const project = () => props.kind === 'project';
   const dark = () => colorScheme() === 'dark';
   const ids = () => menuIDs[props.kind ?? 'task'];
-  const groups = computed(() => groupsFor(props.items, project()));
+  const groups = computed(() => groupsFor(props.items));
   const collapsed = () => Math.min(.72, (props.contentHeight + safeArea().bottom) / Math.max(1, windowSize().height));
   const detents = () => [collapsed(), .98];
   return <NativeSheet testID={ids().sheet} open={props.open} detents={detents()} viewportDetents closeOnSwipe
-    accessibilityLabel={props.title} grabber grabberClass="w-11 h-1.5 self-center rounded-full bg-muted-foreground/40" grabberAccessibilityLabel={t('mobile.sessions.sheet.resizeAria')}
+    accessibilityLabel={props.title} grabberAccessibilityLabel={t('mobile.sessions.sheet.resizeAria')}
     onOpenChange={event => { if (!event.open && props.open) props.onDismiss(); }}
     onCancel={props.onDismiss} onClose={props.onClose} popupClass="bg-background rounded-t-2xl overflow-hidden"
-    popupStyle={{ paddingTop: grabberSpace }} backdropStyle={{ backgroundColor: 'rgb(0 0 0 / 0.45)' }}>
+    popupStyle={platform.os === 'android' ? undefined : { paddingTop: grabberSpace }}>
     <View class="flex-row items-center justify-between shrink-0" style={{ height: headerHeight, marginBottom: headerGap, paddingHorizontal: 16 }}>
       <Text class="flex-1 font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{props.title}</Text>
       <Button testID={ids().close} class="size-9 items-center justify-center rounded-full active:bg-accent"
@@ -90,7 +89,7 @@ export function ProjectsRowMenu(props: {
     </View>
     <Scroll class="flex-1" contentClass="flex-col" contentStyle={{ gap: sectionGap, paddingHorizontal: inset, paddingBottom: inset + safeArea().bottom }}>
       <Each of={groups()} key={group => group[0]?.id}>{group =>
-        <View class="flex-col rounded-2xl overflow-hidden bg-muted" testID={`${ids().group}-${!project() && group()[0]?.separated ? 'separated' : 'standard'}`}>
+         <View class="flex-col rounded-2xl overflow-hidden bg-muted" testID={`${ids().group}-${group()[0]?.separated ? 'separated' : 'standard'}`}>
           <Each of={group()} key={item => item.id}>{(item, index) =>
             <Button testID={`${ids().option}-${item().id}`} class={`relative flex-row items-center gap-3 px-4 active:bg-accent disabled:opacity-50 ${item().destructive && !dark() ? 'bg-background' : ''}`}
               style={{ height: rowHeight }} disabled={item().disabled} onPress={() => { Haptics.impact('light'); props.onPick(item()); }}>
@@ -101,8 +100,8 @@ export function ProjectsRowMenu(props: {
                 <Icon name={item().icon} size={20} color={token(item().destructive ? 'destructive' : 'foreground')} />
               </View>
               <Text class={item().destructive ? 'flex-1 text-destructive' : 'flex-1 text-foreground'} style={{ fontSize: 14, lineHeight: 24, numberOfLines: 1 }}>{item().label ?? t(item().labelKey)}</Text>
-              <If when={project() ? index() > 0 && item().separated : index() < group().length - 1}>
-                <View class={`absolute left-0 right-0 bg-foreground ${project() ? 'top-0' : 'bottom-0'}`} style={{ height: .5, opacity: dark() ? .08 : .06, pointerEvents: 'none' }} />
+               <If when={!project() && index() < group().length - 1}>
+                 <View class="absolute left-0 right-0 bottom-0 bg-foreground" style={{ height: .5, opacity: dark() ? .08 : .06, pointerEvents: 'none' }} />
               </If>
             </Button>
           }</Each>

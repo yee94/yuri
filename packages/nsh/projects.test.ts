@@ -42,12 +42,13 @@ let app: { sessions: ReturnType<typeof signal<model.Session[]>>; projects: Retur
 let dispose: Array<() => void>;
 let emit: (payload: unknown) => void;
 let attentionStore: ReturnType<typeof attention.createProjectsAttention>;
+let work: typeof emptySessionWork;
 const row = (id: string, directory = '/repo') => ({ id, title: id, location: { directory }, time: { updated: 10 } });
 const deferred = () => { let resolve!: (value: unknown) => void; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => {
   vi.useFakeTimers();
   invalidateSessionHistoryValidation.mockClear();
-  generation = 1; effects = []; dispose = []; app = { sessions: signal([]), projects: signal([]), connection: signal({ id: 'fixture-host' }) };
+  generation = 1; effects = []; dispose = []; work = emptySessionWork; app = { sessions: signal([]), projects: signal([]), connection: signal({ id: 'fixture-host' }) };
   handle = path => path === '/api/session/active' ? {} : path === '/api/session-folders/order' ? { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } : { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true }] };
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
   attentionStore = attention.createProjectsAttention(); attentionStore.activate(JSON.stringify([generation, app.connection().id]));
@@ -61,7 +62,7 @@ beforeEach(() => {
     './read-swr': readSWR,
     './runtime-scope': runtimeScope,
     './projects-remote-list': {},
-     './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation, sessionWork: () => emptySessionWork,
+     './state': { app: { ...app, runtimeScope: () => null }, epoch: () => generation, sessionWork: () => work,
        invalidateSessionHistoryValidation,
        captureHostRequest: () => request,
        captureHostOperation: () => { const captured = generation, id = app.connection().id; return { current: () => captured === generation && id === app.connection().id, request: async (path: string, method?: string, body?: unknown) => { if (captured !== generation || id !== app.connection().id) throw new Error('host_operation_stale'); return body !== undefined ? request(path, method, body) : method !== undefined ? request(path, method) : request(path); } }; },
@@ -325,6 +326,21 @@ describe('native projects authority', () => {
     controller.markViewed('head'); expect(controller.attention().unseenBySession).toEqual({});
     dispatch('session.execution.succeeded', 'unknown-done', 'unknown-child');
     expect(controller.attention().unseenBySession).toEqual({}); expect(request.mock.calls.length).toBe(initialReads);
+  });
+  it('falls back to the last authoritative run membership, not the launch snapshot, when session work loses authority', async () => {
+    const publish = (next: Partial<typeof emptySessionWork>) => { work = { ...emptySessionWork, ...next }; effects.forEach(run => run()); };
+    handle = path => path === '/api/session/active' ? { head: { type: 'running' } } : path === '/api/session-folders/order' ? { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } : { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true }] };
+    // Launch: the page reads active membership before the live stream makes session work authoritative.
+    const controller = module.createProjectsController(); await controller.refresh();
+    expect(controller.running()).toEqual(['head']);
+    publish({ authoritative: true, executing: new Set(['head']), running: new Set(['head']) });
+    // The run finishes while authoritative; the page's event listener defers to session work.
+    publish({ authoritative: true });
+    emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-work', properties: { type: 'session.execution.succeeded', properties: { sessionID: 'head' } } }) });
+    expect(controller.running()).toEqual([]);
+    // Foreground resume or reconnect drops authority until the stream is ready again.
+    publish({});
+    expect(controller.running()).toEqual([]);
   });
   it('a retained Projects page follows unread after foreground authority is renewed', () => {
     const controller = module.createProjectsController();

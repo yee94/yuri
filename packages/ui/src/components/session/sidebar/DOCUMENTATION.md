@@ -758,6 +758,8 @@ Reopening refreshes the snapshot, and switching instances clears retained target
 - Each project menu provides a session-sync action. It refreshes the project's
   root and known worktree directories through the Electron server-owned index
   queue, while Web and VS Code use the bounded SDK refresh fallback.
+- Mobile action sheets for local and remote projects place Close project alone
+  in the final card, below the standard actions.
 - Each session context menu provides a transcript refresh action ("Sync
   messages"). It fetches an authoritative OpenCode tail and replaces that
   session's visible transcript only after the fetch succeeds. Failure keeps the

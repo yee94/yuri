@@ -1,4 +1,4 @@
-import { effect, signal, Text, untracked, View, windowSize } from 'nsh';
+import { effect, signal, Text, untracked, View } from 'nsh';
 import { Button, createNavStack, NavStack } from 'nsh/base';
 import { NativeSheet } from './native-sheet';
 import { Icon } from './Icon';
@@ -32,7 +32,7 @@ export function ProjectsHomeSheet(props: {
   const replace = (intent: ProjectHomeSheetIntent) => { if (current() && open() && !guard().blocked) { guard.set({ blocked: false, back: () => {} }); props.onReplace(intent); } };
   const title = () => props.intent.kind === 'edit' ? t('projectEditDialog.title') : props.intent.kind === 'directory' ? t('directoryExplorerDialog.title') : t(props.intent.kind === 'new-worktree' ? 'session.newWorktree.title' : 'mobile.projectEdit.worktreesTitle');
   return <NativeSheet testID="projects-home-options-sheet" open={open()} detents={props.intent.kind === 'new-worktree' ? [.72, .98] : [.98]}
-    viewportDetents={props.intent.kind === 'new-worktree'} popupStyle={props.intent.kind === 'new-worktree' ? { height: windowSize().height * .72, paddingTop: 32 * nativeDensity().scale } : undefined}
+    viewportDetents={props.intent.kind === 'new-worktree'} popupStyle={props.intent.kind === 'new-worktree' ? { paddingTop: 32 * nativeDensity().scale } : undefined}
     closeOnSwipe={!guard().blocked} closeOnBackdropPress={!guard().blocked} closeOnEscape={!guard().blocked}
     onOpenChange={event => { if (!event.open && !guard().blocked) close(); }}
     onClose={() => { const next = afterClose; afterClose = undefined; props.onClosed(); if (current()) next?.(); }} popupClass="bg-background">
