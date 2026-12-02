@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generation": 28,
+  "generation": 29,
   "activeBundle": {
     "applicationId": "com.yee94.yuri",
     "bundleId": "6d651f27c4db32e4",
@@ -27,7 +27,7 @@
       "checksum": "4de84875a6509607cc2c3de446c57b3fa84646967660769bba46725109389098",
       "size": 12662714,
       "shellFingerprint": "42acf8346db9c87435bb17858bab4d2076dd8617fbe28fd51e0670bd8dd2ead6",
-      "minShellReleaseVersion": "0.3.9-beta.27",
+      "minShellReleaseVersion": "0.3.10",
       "applicationId": "dev.yuri.desktop",
       "minShellApiVersion": 2
     }
