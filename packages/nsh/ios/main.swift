@@ -162,6 +162,9 @@ import NativeShell
                 }, captureMedia: { [weak bridge] expectedHost in
                     guard let bridge else { throw CancellationError() }
                     return try bridge.resourceMediaTransport(expectedHost: expectedHost)
+                }, captureRemoteMedia: { [weak bridge] expectedHost, target, directory in
+                    guard let bridge else { throw CancellationError() }
+                    return try await bridge.remoteResourceMediaTransport(expectedHost: expectedHost, input: target, directory: directory)
                 })
                 self.resources = resources
                 resources.install(on: surface)

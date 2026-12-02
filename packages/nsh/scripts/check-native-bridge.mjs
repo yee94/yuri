@@ -111,7 +111,15 @@ const server = createServer(async (req, res) => {
     if (url.searchParams.has('oversized')) { res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': String(32 * 1024 * 1024 + 1) }); return res.end(); }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('native fixture 文本');
   }
-  if (url.pathname === '/api/fs/raw') {
+  const remoteMedia = url.pathname === '/api/hosts/fixture-host/api/fs/raw' || url.pathname === '/api/hosts/fixture-host/api/fs/stat';
+  if (remoteMedia) {
+    if (req.headers.authorization !== `Bearer ${credential}` || req.headers['x-yuri-target-instance'] !== 'fixture-instance'
+        || req.headers['x-yuri-target-scope-generation'] !== 'fixture-scope' || url.searchParams.get('directory') !== '/fixture'
+        || url.searchParams.get('path') !== '/fixture/录音 + clip.mp3') return json({ error: 'invalid_media_target' }, 409);
+    res.setHeader('X-Yuri-Target-Scope-Generation', 'fixture-scope');
+    if (url.pathname.endsWith('/stat')) return json({ isFile: true, isBinary: true, size: 31457280, mimeType: 'audio/mpeg' });
+  }
+  if (url.pathname === '/api/fs/raw' || remoteMedia) {
     if (req.headers.authorization !== `Bearer ${credential}` || req.headers.accept !== '*/*') return json({ error: 'unauthorized' }, 401);
     const range = req.headers.range;
     if (url.searchParams.get('path') !== '/fixture/录音 + clip.mp3' || range !== 'bytes=1048576-2097151') return json({ error: 'invalid_media_range' }, 400);
@@ -410,6 +418,11 @@ final class ProbeProtocol: URLProtocol {
             let media = try await range("/fixture/录音 + clip.mp3", 1_048_576, 2_097_151)
             try require(media.status == 206 && media.mime == "audio/mpeg" && media.range == "bytes 1048576-2097151/31457280"
                 && media.etag == "\\\"audio-fixture\\\"" && media.data == Data(repeating: 73, count: 1_048_576), "media range failed: \\(label)")
+            let target = ["hubId": "fixture-hub", "hostId": "fixture-host", "instanceId": "fixture-instance", "scopeGeneration": "fixture-scope"]
+            let (remote, remoteRange) = try await bridge.remoteResourceMediaTransport(expectedHost: RuntimeHostScope(bridge.snapshot["runtimeScope"]), input: target, directory: "/fixture")
+            let stat = try await remote.read("/api/fs/stat?path=%2Ffixture%2F%E5%BD%95%E9%9F%B3%20%2B%20clip.mp3", 64 * 1024)
+            let remoteMedia = try await remoteRange("/fixture/录音 + clip.mp3", 1_048_576, 2_097_151)
+            try require(stat.status == 200 && remoteMedia.status == 206 && remoteMedia.data == media.data && remoteMedia.etag == media.etag, "remote media range failed: \\(label)")
             let value = try await transport.read("/api/fs/serve/fixture/neutral.txt", 1024)
             try require(value.status == 200 && String(decoding: value.data, as: UTF8.self) == "neutral resource 文本", "resource bearer/body failed: \\(label)")
             let redirect = try await transport.read("/api/fs/serve/fixture/redirect", 1024)

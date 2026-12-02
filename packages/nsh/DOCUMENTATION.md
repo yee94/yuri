@@ -175,7 +175,7 @@ Android 对共享内容间距和 Projects 首页几何使用 `sqrt(padding / 100
 - `i18n.ts` 复用 Yuri 已有的十种语言字典；系统语言由 NSH `locale()` 提供，选择字典时接受大小写、连字符及下划线变体。与当前 Web 文案存在差异的简繁中文 Skill 溢出摘要在原生字典入口覆写，按总数显示。普通偏好使用 NSH Storage，连接凭据留在 Keychain。
 - GUI 初始主题上下文复用共享 CSS 生成器与显式 runtime 的存储键编码。共享生成器只读取轻量 runtime registry，不导入 desktop transport；GUI 偏好键通过 `instanceScopedStorageKey.ts` 生成，不初始化浏览器存储、品牌迁移或连接状态。原有浏览器存储键与 VS Code typography 选择保持不变；依赖图回归拒绝这些浏览器模块及未解析 alias 进入原生上下文。
 - Bot 静态头像调用现有纯 `assistantAvatarSvg` 导出，保留已保存 recipe 的造型与颜色。TS 配置包含 DOM 类型以检查该共享模块的其他函数签名；客户端不调用它的浏览器渲染器。
-- Bot 动画仍用同一 Host、Bot 与 recipe 共享帧时钟。每个头像只向隐藏的 Image 提交一张待解码帧，加载成功后切换可见层，保留上一张完整画面，解码忙时合并中间帧。
+- Bot 动画仍用同一 Host、Bot 与 recipe 共享帧时钟。每个头像只向隐藏的 Image 提交一张待解码帧，加载成功后切换可见层，保留上一张完整画面，解码忙时合并中间帧。发送飞入期间，对话内头像保留已绘制帧，延后新的头像动画采样，落地或取消后从原动画状态继续。
 - Bot 目录与对话使用新版 Web 的 Telegram Web K 原始线稿（共享 `ui/src/assets/assistant-wallpaper`，附原始 LICENSE）；原生以固定504×1036pt tile 和两层主题 tint/gradient mask 绘制，图层不接收触摸。整张壁纸的合成 opacity 固定为6%，mask 只负责渐变方向；Android/iOS 都保持淡线背景，不能仅依赖 mask 的 alpha 限制花纹强度。Home 在 safe-area 和 TabBar 外的页面根承载一次，独立 AssistantHome 可自带壁纸；不随列表滚动，也不新增请求、动画 clock 或 scroll writer。目录置顶居中，普通卡片20pt圆角、无边框，深色使用背景混6%白、浅色混3%黑与轻阴影；名称和最新消息各单行省略，沿 Web 移除右侧相对时间。
 - iOS 各级页面通过 `navigation-page.tsx` 和 `ChatBackButton.swift` 将返回按钮固定在所属导航栈根视图的安全区左上方。推入、点击返回、侧滑及取消侧滑时，按钮只在原位淡入淡出。NavStack 继续处理手势，各页的返回回调、确认和拦截规则继续生效。普通会话的按钮随滚动顶栏收起。Bot 页隐藏 UIKit 导航栏，避免覆盖可点击的头像和名称。
 - iOS 普通会话由 `ChatHeaderEdge.swift` 在顶栏渐隐层上按页面中线绘制单行标题。标题两侧等量留出上下文圆环和「更多」所需空间，长标题在该范围内省略，标题随顶栏一起收起。
@@ -367,6 +367,14 @@ Apps 的 TS owner 位于 `gui-plugin-native-context-factory.ts`。iOS 库存探�
 连接切换使用 generation fence；旧连接响应不得写入新页面。请求和事件的凭据在 Swift 解析当前选中连接后注入，不在 JS 缓存 endpoint/token。失败刷新保留上一份有效快照，失败项目的计划任务保持可见。
 
 根事件按原生 Host lease 接纳；A→B→A 时旧事件也不能修改当前在线状态或触发目录刷新。全局 SSE 重连后重新读取权威目录，旧 HTTP 探测不能覆盖新连接。单个业务目录请求的 401/403 只影响该目录；连接授权由全局 SSE 或设置探测确认。同 Host 读取已保存连接和前后台切换本身不清除授权失败；授权变更清除旧目录快照。主动断开只在原生确认后采用空选择，保留已保存的连接。
+
+### 音视频资源
+
+- 项目文件、会话文件链接和附件复用 `ResourcePreview` 与原生播放器。图片与 PDF 继续使用各自的预览。聊天文件半浮层在 iOS 通过自身的原生呈现锚点打开播放器、保存或分享窗口。
+- 大于 25 MiB 的 Host 音视频从已有 `/api/fs/raw` 路由分段读取。Swift `RuntimeBridge` 和 Android `HostLease` 注入当前授权，直连和 Relay 共用同一个请求入口。每段最多 1 MiB，校验 206、偏移、总长、实际字节数和 ETag。换 Host、关闭预览或进后台会停止相关读取和播放。
+- 聊天中可预览公开 HTTP(S) 媒体和解码后最多 4 MiB 的 Base64 内嵌音视频。公开地址由设备播放器加载，播放及导出均独立于 Yuri Host 的授权通道。远程会话里的项目内音视频经 Hub 的远程文件代理读取，按目标实例和作用域代际校验每段字节，需要支持该校验的 Hub 版本。远程会话继续限制外部链接和项目外文件 URL。
+- 媒体呈现等待播放器或系统窗口实际结束。读取仍受单次请求时限约束，预览页关闭、切换 Host 或进入后台会取消进行中的传输。
+- iOS 使用 AVKit，Android 使用 MediaPlayer 和系统播放控件。设备解码器决定支持的编码与容器。只有保存或分享大文件时才分段写入私有临时文件，写完才交给系统，取消或失败会清理未完成文件。联系人附件继续按原描述符验证大小、摘要和 generation。
 
 ### Native SWR continuity
 

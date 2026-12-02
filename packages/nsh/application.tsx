@@ -72,7 +72,7 @@ import { assistantPath, connectionSnapshotFrom, native, query, request, sessionP
 import { createPageOperations } from './page-operations';
 import { attachmentFrom } from './attachments';
 import { NativeAttachmentCard } from './attachment-card';
-import { nativeAttachmentSource, nativeMarkdownLink } from './attachment-presentation';
+import { nativeAttachmentSource, nativeMarkdownLink, type NativeMediaSource } from './attachment-presentation';
 import { NativeImagePreview } from './native-image-preview';
 import {
   app,
@@ -1683,7 +1683,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     try { await actions.revert(true); }
     catch (failure) { options.onError(failure); }
   }
-  const sessionResource = signal<{ directory: string; path?: string; targetLine?: number; expectedHost: RuntimeScope } | null>(null);
+  const sessionResource = signal<({ directory: string; expectedHost: RuntimeScope } & (
+    { path?: string; targetLine?: number; media?: undefined } | { media: NativeMediaSource }
+  )) | null>(null);
   const linkedImage = signal<{ src: string; current: () => boolean } | null>(null);
   const mcpPanel = signal(false);
   effect(() => { if (!chat.active() || lifecycle() !== 'active') mcpPanel.set(false); });
@@ -1992,7 +1994,13 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const source = nativeAttachmentSource(file, props.target, lane.scope.hostID, app.connection()?.url);
     if (source.kind === 'contact') nav.push({ kind: 'contact-attachment-preview', file: Object.freeze(source.file), expectedHost: Object.freeze({ ...lane.scope }) });
     else if (source.kind === 'file') openChatFile(source.path, props.target.directory);
+    else if (source.kind === 'inlineMedia' || source.kind === 'publicMedia' || source.kind === 'remoteMedia') openChatMedia(source);
     else if (source.kind === 'direct' && /^https?:/.test(source.src)) void run(async () => { if (!(await openUrl(source.src)).opened) throw new Error(t('mobile.files.error.readUnavailable')); });
+  }
+  function openChatMedia(media: NativeMediaSource) {
+    const lane = operations.operation();
+    if (!lane?.current() || !lane.scope || !chat.active() || nav.routes().at(-1) !== props.route || sessionResource()) return;
+    sessionResource.set({ directory: props.target.directory, media, expectedHost: lane.scope });
   }
   function openChatFile(path: string | undefined, directory: string, targetLine?: number) {
     if (remote) return;
@@ -2008,12 +2016,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     sessionResource.set({ directory: root, path: absolute, targetLine, expectedHost: lane.scope });
   }
   function openChatMarkdownLink(href: string) {
-    if (remote) return;
     const lane = operations.operation();
     const linkCurrent = () => lane === operations.operation() && !!lane?.current() && statusCurrent() && nav.routes().at(-1) === props.route;
     if (!lane?.scope || !linkCurrent()) return;
     const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
     if (link?.kind === 'file') void run(async () => openChatFile(link.path, props.target.directory, link.line), { current: linkCurrent });
+    else if (link?.kind === 'inlineMedia' || link?.kind === 'publicMedia' || link?.kind === 'remoteMedia') openChatMedia(link);
     else if (link?.kind === 'image') {
       if (!linkedImage()) linkedImage.set({ src: link.src, current: linkCurrent });
     } else if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
@@ -2209,7 +2217,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           </SessionReplyMotionTail></If>
           <BlockingRequests chat={chat} />
           <If when={!session}><SessionReplyMotionTail motion={replyMotion} enabled gap={0}>
-            <If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} /></If>
+            <If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} pauseAvatar={!!contactFlight?.pending()} /></If>
           </SessionReplyMotionTail></If>
           <View testID="transcript-composer-inset" style={{ height: sendFlight.composerInset() + 16 }} /></View>}
         inverted
@@ -2265,9 +2273,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           <View class={(!session ? '' : item().role === 'user' ? 'pt-2' : row().head.role === 'assistant' ? '' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={{ flexShrink: 0, minHeight: streaming() && floor() > 0 ? floor() : undefined }}
             onLayout={event => { const height = event.bounds.size.height; measure(height); const current = untracked(floor), next = nextStreamingHeightFloor(current, height, untracked(streaming)); if (next !== current) floor.set(next); }}>
             <If when={hasTurnHeader()}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></If>
-            <AssistantTranscriptRow enabled={props.target.kind === 'assistant'} outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'} bot={sender()} active={chat.active()} queued={chat.queuedAssistantTurn?.(row().head)}
+            <AssistantTranscriptRow enabled={props.target.kind === 'assistant'} outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'} bot={sender()} active={chat.active()} pauseAvatar={!!contactFlight?.pending()} queued={chat.queuedAssistantTurn?.(row().head)}
               date={row().contact?.date} joinedBefore={row().contact?.joinedBefore} joinedAfter={row().contact?.joinedAfter} failed={!!row().head.error}>
-            <NativeTranscriptBody row={row()} sendFlight={sendFlight} contactBot={props.target.kind === 'assistant' ? contactBot() : undefined} live={working()} activityMaterialization={chat.activityMaterialization} autoRead={remote ? undefined : autoRead} autoReadScope={autoReadScope()} streaming={streaming()} collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null} renderCard={card => remote ? <></> : <ResourceCard card={card} contact={props.target.kind === 'assistant'} branches={contactBranches} operation={operations.operation} />} target={props.target} current={statusCurrent} onOpenAttachment={remote ? undefined : previewMessageAttachment} onOpenSkill={remote ? undefined : name => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'skills.installed', entity: name, directory: props.target.directory } }); }}
+            <NativeTranscriptBody row={row()} sendFlight={sendFlight} contactBot={props.target.kind === 'assistant' ? contactBot() : undefined} live={working()} activityMaterialization={chat.activityMaterialization} autoRead={remote ? undefined : autoRead} autoReadScope={autoReadScope()} streaming={streaming()} collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null} renderCard={card => remote ? <></> : <ResourceCard card={card} contact={props.target.kind === 'assistant'} branches={contactBranches} operation={operations.operation} />} target={props.target} current={statusCurrent} onOpenAttachment={previewMessageAttachment} onOpenSkill={remote ? undefined : name => { if (current() && chat.active()) nav.push({ kind: 'settings', route: { page: 'skills.installed', entity: name, directory: props.target.directory } }); }}
               hasTurnHeader={hasTurnHeader()} trailingReplyChrome={session && row().head.role === 'assistant' && (followedByStatus() || hasReplyFooter() && !cardTurn())}
               speech={remote ? undefined : messageSpeech} speechFollow={remote ? undefined : speechFollow}
               onQuoteSelection={session ? onQuoteSelection : undefined}
@@ -2277,7 +2285,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
               }}
               childExecuting={remote ? undefined : id => sessionWork().executing.has(id)} onOpenChat={remote ? undefined : target => openChat(target)}
               onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatFile(path, target.directory, line); }); }}
-              onOpenLink={remote ? undefined : openChatMarkdownLink}
+              onOpenLink={openChatMarkdownLink}
               onOpenDiff={(path, target, messageID, files) => {
                 if (remote || !current() || !chat.active() || target.kind !== 'session') return;
                 modelPicker.set(null);
@@ -2333,7 +2341,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         <Text testID="history-focus-status" class="text-sm text-muted-foreground">{t(focusState()?.status === 'not-found' ? 'chat.history.focusMissing' : focusState()?.status === 'hidden' ? 'chat.history.focusHidden' : focusState()?.status === 'loading' ? 'mobile.chat.syncingMessages' : 'commandPalette.error.messages')}</Text>
         <If when={focusState()?.status === 'error'}><Button testID="history-focus-retry" class={quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       </View></If>
-      <If when={!session && !voiceOverlayVisible()}><AssistantConversationHeader bot={contactBot()} active={chat.active()} onBack={goBack} onOpenSettings={openSelection} /></If>
+      <If when={!session && !voiceOverlayVisible()}><AssistantConversationHeader bot={contactBot()} active={chat.active()} pauseAvatar={!!contactFlight?.pending()} onBack={goBack} onOpenSettings={openSelection} /></If>
       <NativeSendFlight flight={sendFlight} seed={session ? undefined : text(contactBot().avatarSeed) || props.target.id} />
       <If when={statusCurrent() && chromeState().swap.phase === 'rest' && speechFollow.visible()}>
         <View class="absolute" style={{ right: safeArea().right + 16, bottom: composerHeight() + 8, pointerEvents: 'box-none' }}>
