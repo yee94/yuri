@@ -29,29 +29,33 @@ export function NativeComposerSelectionControls(props: {
   model: ModelRef; modelLabel: string; modelLoading: boolean; modelUnavailable: boolean; modelDisabled: boolean; error?: string;
   onCycle: () => void; onOpen: (mode: 'model' | 'agent') => void; children?: JSX.Element;
 }) {
+  const android = platform.os === 'android';
+  const controlHeight = android ? 26 : 44;
+  const logoSize = android ? 16 : 18;
+  const verticalHitSlop = { top: 5, bottom: 5 };
   const effort = computed(() => compactVariantLabel(props.model.variant));
   const press = createAgentPress({ enabled: () => !props.agentDisabled, cycle: () => props.onCycle(), open: () => props.onOpen('agent'),
     schedule: work => setTimeout(work, LONG_PRESS_MS), cancelTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>) });
   let origin: { x: number; y: number } | undefined;
   effect(() => { if (props.agentDisabled) press.cancel(); });
   cleanup(press.cancel);
-  return <View class="flex-row items-center" style={{ flexShrink: 1, minWidth: 0, gap: nativeDensity().chat.actions.gap }}>
-    <View focusable={false} onTouchStartCapture={event => { origin = { x: event.pageX, y: event.pageY }; }}
+  return <View class="flex-row items-center android:min-h-9" style={{ flexShrink: 1, minWidth: 0, gap: nativeDensity().chat.actions.gap }}>
+    <View class="android:min-h-9 android:justify-center" focusable={false} onTouchStartCapture={event => { origin = { x: event.pageX, y: event.pageY }; }}
       onTouchMoveCapture={event => { if (event.touches.length > 1 || origin && Math.hypot(event.pageX - origin.x, event.pageY - origin.y) > LONG_PRESS_MOVE_PX) press.cancel(); }} onTouchCancel={press.cancel} onMouseLeave={press.cancel}>
-      <Button testID={props.agentID} class="h-11 flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" hitSlop={{ left: 9, right: 3 }}
+      <Button testID={props.agentID} class="flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" style={{ height: controlHeight }} hitSlop={android ? verticalHitSlop : { left: 9, right: 3 }}
         disabled={props.agentDisabled} accessibilityLabel={props.agentAccessibilityLabel} onPressDown={press.down} onPressUp={press.up} onPress={press.press}>
-        <View class="items-center justify-center" style={{ width: 32, height: 44 }}><If when={props.agent} else={<Icon name="user" size={18} />}><NativeAgentAvatar name={props.agent} size={18} /></If></View>
+        <View class="items-center justify-center" style={{ width: android ? 24 : 32, height: controlHeight }}><If when={props.agent} else={<Icon name="user" size={logoSize} />}><NativeAgentAvatar name={props.agent} size={logoSize} /></If></View>
         <View testID={props.agentLabelVisible ? props.labelID : undefined} accessibilityElementsHidden={!props.agentLabelVisible}
           style={{ maxWidth: props.agentLabelVisible ? 160 : 0, opacity: props.agentLabelVisible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}>
           <Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.agentLabel}</Text>
         </View>
       </Button>
     </View>
-    <Button testID={props.modelID} class="h-11 max-w-36 flex-row items-center gap-1 rounded-lg" style={{ flexShrink: 1, minWidth: 0 }} hitSlop={{ left: 3, right: 3 }} disabled={props.modelDisabled}
+    <Button testID={props.modelID} class="max-w-36 flex-row items-center gap-1 rounded-lg" style={{ height: controlHeight, flexShrink: 1, minWidth: 0 }} hitSlop={android ? verticalHitSlop : { left: 3, right: 3 }} disabled={props.modelDisabled}
       accessibilityLabel={props.modelLoading || props.modelUnavailable ? t(props.modelLoading ? 'common.loading' : 'common.unavailable') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
       <If when={props.modelLoading}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
-      <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={18} /></If>
-      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLoading ? t('common.loading') : props.error || (props.modelUnavailable ? t('common.unavailable') : props.modelLabel)}</Text>
+      <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logoSize} /></If>
+      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLoading ? t('common.loading') : props.error || (props.modelUnavailable ? t('common.unavailable') : props.modelLabel)}</Text>
       <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effort()}</Text></If>
     </Button>
     {props.children}

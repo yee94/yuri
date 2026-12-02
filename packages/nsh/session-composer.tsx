@@ -71,11 +71,11 @@ export function NativeSessionComposer(props: {
       </View>
       <View ref={props.actionsRef} class="min-h-10 flex-row items-center" style={{ ...nativeDensity().chat.actions, marginHorizontal: nativeDensity().chat.composerActionMargin }}>
         {/* Adjacent targets keep attachment and dictation hit areas separate. */}
-        <View class="flex-row items-center">
+        <View class="flex-row items-center android:gap-2">
           <NativeComposerAttachmentMenu testID={props.attachID} expanded disabled={props.attachDisabled} onSelect={props.onAttach} />
-          <If when={props.voiceVisible}><Button testID={props.dictationID} class="w-9 h-11 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
+          <If when={props.voiceVisible}><Button testID={props.dictationID} class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
             hitSlop={{ right: 4 }} disabled={props.voiceDisabled} accessibilityLabel={t(props.recording ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={props.onDictation}>
-            <NativeVoiceActivityIcon kind="mic" active={props.recording} size={20} />
+            <NativeVoiceActivityIcon kind="mic" active={props.recording} size={platform.os === 'android' ? 18 : 20} />
           </Button></If>
         </View>
         {props.modeControl}

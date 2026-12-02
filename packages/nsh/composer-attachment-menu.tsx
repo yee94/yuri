@@ -17,10 +17,11 @@ export function NativeComposerAttachmentMenu(props: {
   disabled: boolean;
   iconSize?: number;
   expanded?: boolean;
+  compact?: boolean;
   glass?: 'standalone' | 'grouped';
   onSelect: (kind: AttachmentKind) => void;
 }) {
-  const buttonClass = () => `${props.expanded ? 'w-9 h-11 shrink-0' : 'size-8'} ${triggerClass}`;
+  const buttonClass = () => `${props.expanded ? 'w-9 h-11 android:w-6 android:h-9 shrink-0' : props.compact ? 'size-8 android:w-6 android:h-9 shrink-0' : 'size-8'} ${triggerClass}`;
   if (platform.os === 'ios') {
     // UIKit displays the items bottom-up when the menu opens from the composer.
     const items = [...choices].reverse();
@@ -51,8 +52,8 @@ export function NativeComposerAttachmentMenu(props: {
     }}
     trigger={<View testID={props.testID} role="button" focusable={!props.disabled} disabled={props.disabled}
       accessibilityLabel={t('chat.chatInput.actions.addAttachment')} accessibilityState={{ expanded: open() && !props.disabled }}
-      class={buttonClass()} hitSlop={props.expanded ? { left: 4 } : 6}>
-      <Icon name="attachment-2" size={props.iconSize ?? 20} />
+      class={buttonClass()} hitSlop={props.expanded ? { left: 4 } : platform.os === 'android' && props.compact ? { top: 4, bottom: 4, left: 4 } : 6}>
+      <Icon name="attachment-2" size={props.iconSize ?? (platform.os === 'android' && (props.expanded || props.compact) ? 18 : 20)} />
     </View>}>
     <View testID={`${props.testID}-options`} role="menu">
       <Button testID={`${props.testID}-photos`} role="menuitem" class="min-h-11 justify-center rounded-lg px-3 active:bg-accent" onPress={() => select('images')}>

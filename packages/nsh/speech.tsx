@@ -87,7 +87,7 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
   const testID = () => `speech-${props.messageID}`;
   const triggerClass = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent';
   const triggerStyle = { overflow: 'visible' } as const;
-  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} size={16} color={props.color} />;
+  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} size={platform.os === 'android' && !props.file ? 14 : 16} color={props.color} />;
   const menu = computed(() => {
     if (!visible() || active() || props.current?.() === false) return [];
     const { speech, messageID, text } = props;
