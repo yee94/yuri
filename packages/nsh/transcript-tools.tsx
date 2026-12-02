@@ -261,7 +261,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
         onOpenChange={() => {}} onClosed={() => readPreview.set(null)} />;
     }}</If>
     <If when={!!skillPreview()}><NativeSheet testID="tool-skill-sheet" open={skillOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents
-      popupClass="bg-background rounded-t-3xl" popupStyle={{ height: windowSize().height * .98 }} onOpenChange={event => skillOpen.set(event.open)} onClose={() => skillPreview.set(null)}>
+      popupClass="bg-background rounded-t-3xl" onOpenChange={event => skillOpen.set(event.open)} onClose={() => skillPreview.set(null)}>
       <View class="flex-row items-center gap-2 px-4">
         <Text class="flex-1 text-foreground font-medium" style={{ numberOfLines: 1 }}>{skillPreview()?.title}</Text>
         <Button testID="tool-skill-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => skillOpen.set(false)}><Icon name="close" size={18} /></Button>

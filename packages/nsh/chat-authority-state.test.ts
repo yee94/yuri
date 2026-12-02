@@ -166,6 +166,36 @@ it('tracks parallel text ordinals and publishes the final body before dropping t
   expect(chat.streamingMessageIDs().has('reply')).toBe(false);
 });
 
+it('an unsettled history snapshot cannot withdraw text already streamed for the same reply', async () => {
+  const { chat } = await open(); const normal = read;
+  const reply = () => chat.messages().find(message => message.id === 'reply');
+  const refetch = async (row: Record<string, unknown>) => {
+    read = path => path.includes('/message?') ? { data: [{ id: 'reply', type: 'assistant', ...row }, { id: 'initial', type: 'assistant', text: 'initial' }] } : normal(path);
+    for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), type: 'reconnected' });
+    await vi.advanceTimersByTimeAsync(120); await flush();
+  };
+  const tool = { type: 'tool', id: 'call', name: 'shell', state: { status: 'completed', output: 'done' } };
+  emit('session.text.started', { assistantMessageID: 'reply', ordinal: 0 });
+  emit('session.text.delta', { assistantMessageID: 'reply', ordinal: 0, delta: 'Streamed' });
+  await refetch({ content: [] });
+  expect(reply()?.text).toBe('Streamed');
+  await refetch({ content: [{ type: 'text', text: '' }] });
+  expect(reply()?.text).toBe('Streamed');
+  emit('session.text.delta', { assistantMessageID: 'reply', ordinal: 0, delta: ' paragraph' });
+  await vi.advanceTimersByTimeAsync(32);
+  expect(reply()?.text).toBe('Streamed paragraph');
+  emit('session.text.ended', { assistantMessageID: 'reply', ordinal: 0, text: 'Streamed paragraph.' });
+  emit('session.tool.input.started', { assistantMessageID: 'reply', id: 'call', name: 'shell' });
+  await vi.advanceTimersByTimeAsync(32);
+  await refetch({ content: [{ type: 'text', text: 'Streamed' }, tool] });
+  expect(reply()?.text).toBe('Streamed paragraph.');
+  expect(reply()?.tools).toEqual([tool]);
+  await refetch({ content: [{ type: 'text', text: 'Streamed paragraph.' }, tool] });
+  expect(reply()?.text).toBe('Streamed paragraph.');
+  await refetch({ finish: 'tool-calls', time: { created: 1, completed: 2 }, content: [{ type: 'text', text: 'Settled.' }, tool] });
+  expect(reply()?.text).toBe('Settled.');
+});
+
 it('ending one text part does not disturb another message or publish a duplicate membership', async () => {
   const { chat } = await open(); const publishes = changes(chat.streamingMessageIDs);
   emit('session.text.started', { assistantMessageID: 'first', ordinal: 0 });

@@ -1,5 +1,30 @@
-import { messageFrom, record, type Message, type Row } from './model';
+import { messageFrom, record, text, type Message, type Row } from './model';
 import { mergeTranscriptOrder } from '../ui/src/sync/transcript-order';
+
+/** History persists streamed text only at its end event, so an unsettled snapshot must not withdraw text already shown live. */
+export function retainStreamedBody(live: Message | undefined, incoming: Message): Message {
+  if (!live?.content?.length || live === incoming || incoming.role !== 'assistant' || incoming.finish || incoming.error || incoming.time?.completed !== undefined) return incoming;
+  const body = (part: Row) => part.type === 'text' || part.type === 'reasoning';
+  const key = (part: Row) => `${part.type}:${part.ordinal}`;
+  const shown = new Map(live.content.filter(part => body(part) && text(part.text)).map(part => [key(part), part]));
+  if (!shown.size) return incoming;
+  let changed = false;
+  const content = (incoming.content ?? []).map(part => {
+    const old = body(part) ? shown.get(key(part)) : undefined;
+    if (!old) return part;
+    shown.delete(key(part));
+    const value = text(part.text), streamed = text(old.text);
+    if (streamed.length <= value.length || !streamed.startsWith(value)) return part;
+    changed = true;
+    return { ...part, text: streamed, ...(old.streamEnded === true ? { streamEnded: true } : {}) };
+  });
+  // The snapshot predates a streamed part entirely; inserting it would guess its place among tools.
+  if (shown.size) return live;
+  if (!changed) return incoming;
+  return { ...incoming, content,
+    text: content.filter(part => part.type === 'text').map(part => text(part.text)).join('\n\n'),
+    reasoning: content.filter(part => part.type === 'reasoning').map(part => text(part.text)).join('\n') };
+}
 
 /** A slim summary may update metadata, but must not erase a previously exact-filled settled body. */
 function retainFullActivity(previous: Message | undefined, incoming: Message): Message {

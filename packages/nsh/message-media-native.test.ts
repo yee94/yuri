@@ -3,6 +3,37 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
+const chatLinkDevices = [
+  { target: 'ios', device: process.env.NSH_MESSAGE_MEDIA_DEVICE },
+  { target: 'android', device: process.env.NSH_MESSAGE_MEDIA_ANDROID_DEVICE },
+];
+for (const { target, device } of chatLinkDevices) {
+  it.skipIf(!device).each([
+    { link: 'Open project source', expected: 'Expected source line', content: 'resource-line-2' },
+    { link: 'Open worktree source', expected: 'Expected worktree line', content: 'resource-line-2' },
+    { link: 'Open temporary screenshot', expected: 'shot one.png', content: 'resource-raster-thumbnail' },
+  ])(`${target} opens a file link in the production chat sheet ($link)`, ({ link, expected, content }) => {
+    const directory = path.dirname(fileURLToPath(import.meta.url));
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'tests/message-link-chat-fixture.tsx', '--release', '--target', target, '--device', device!], {
+      cwd: directory, encoding: 'utf8', timeout: 60_000,
+      input: [
+        'await app.waitFor("text:Native conversation");',
+        'await app.press("text:Native conversation");',
+        `const selector = ${JSON.stringify(`text:${link} >> nth=0`)};`,
+        'await app.waitFor(selector);',
+        'const surface = app.layout("id:fixture-chat-surface"), link = app.layout(selector);',
+        'await app.press("id:fixture-chat-surface", { position: { x: link.x - surface.x + 15, y: link.y - surface.y + link.height / 2 } });',
+        `await app.waitFor(${JSON.stringify(`id:${content}`)});`,
+        `expect(app.texts()).toContain(${JSON.stringify(expected)});`,
+        'await app.press("id:session-resource-close");',
+        'await app.waitFor("id:session-resource-close", { state: "gone" });',
+      ].join('\n'),
+    });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  }, 70_000);
+}
+
 it.each([
   { mode: 'media-read-image', name: 'embedded', fills: 0 },
   { mode: 'media-read-image-remote', name: 'remote slim history', fills: 1 },

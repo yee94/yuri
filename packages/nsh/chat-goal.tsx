@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, keyboardFrame, safeArea, signal, Scroll, Text, token, View, windowSize } from 'nsh';
+import { cleanup, colorScheme, computed, keyboardFrame, safeArea, signal, Scroll, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeSheet as Sheet } from './native-sheet';
 import { sessionGoalStatusLabelKey } from '../ui/src/lib/sessionGoalPresentation';
@@ -60,7 +60,7 @@ export function NativeGoalRow(props: { owner: NativeGoalOwner; enabled: boolean;
 export function NativeGoalPanel(props: { owner: NativeGoalOwner; open: boolean; active: boolean; onClose: () => void; notification?: ToastMessage | null }) {
   const state = props.owner.state;
   const run = async (operation: () => Promise<string>) => { if (await operation() === 'acknowledged') props.onClose(); };
-  return <Sheet open={props.open && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onClose(); }} popupClass="bg-background rounded-t-3xl" popupStyle={{ height: Math.max(0, windowSize().height - safeArea().top - keyboardFrame().height - 12), marginBottom: keyboardFrame().height }} backdropClass="bg-background/50">
+  return <Sheet open={props.open && props.active} detents={[.98]} viewportDetents closeOnSwipe onOpenChange={event => { if (!event.open) props.onClose(); }} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
     <If when={props.open && props.active}><View class="flex-1 px-5 pt-3 gap-4">
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-2xl font-semibold text-foreground">{t('chat.goal.dialog.titleManage')}</Text><Button testID="chat-goal-panel-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onClose}><Icon name="close" size={20} /></Button></View>
       <If when={!!state().goal}>

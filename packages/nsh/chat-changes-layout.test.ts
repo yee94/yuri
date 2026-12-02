@@ -14,7 +14,7 @@ type DocumentProps = { diff: model.HistoricalChange; wrap: boolean; layout: 'uni
 const settle = async () => { for (let index = 0; index < 40; index++) await Promise.resolve(); };
 
 /** Full production Changes JSX; native primitives are observation boundaries, not a renderer. */
-function fixture(owner?: Owner, initialWidth = 402) {
+function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight = 0) {
   let width = initialWidth;
   let composerDirectory: string | undefined;
   const cleanups: Array<() => void> = [], documents: model.HistoricalChange[] = [];
@@ -26,8 +26,8 @@ function fixture(owner?: Owner, initialWidth = 402) {
   const h = (type: unknown, props: Element['props'] | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children });
   const imports: Record<string, unknown> = {
     nsh: { cleanup: (work: () => void) => cleanups.push(work), signal, computed: (read: () => unknown) => read, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(),
-      windowSize: () => ({ width, height: 874 }), safeArea: () => ({ top: 59, bottom: 34, left: 0, right: 0 }), keyboardFrame: () => ({ height: 0 }),
-      lifecycle: () => 'active', platform: { os: 'macos' }, host: { on: () => () => {} }, Keyboard: { dismiss: () => {} }, Clipboard: { writeText: vi.fn(async () => {}) },
+      windowSize: () => ({ width, height: 874 }), safeArea: () => ({ top: 59, bottom: 34, left: 0, right: 0 }), keyboardFrame: () => ({ height: keyboardHeight }),
+      lifecycle: () => 'active', platform: { os }, host: { on: () => () => {} }, Keyboard: { dismiss: () => {} }, Clipboard: { writeText: vi.fn(async () => {}) },
       Storage: { getItem: async () => null, setItem: async () => {} }, View: 'View', Text: 'Text', Scroll: 'Scroll', List: 'List', Overlay: 'Overlay', Image: 'Image' },
     'nsh/base': { Button: 'Button', DiffView: 'DiffView' }, './native-sheet': { NativeSheet: 'Sheet' },
     '../ui/src/components/chat/changedFiles': { extractGitChangedFiles: () => [], summarizeGitChangedFiles: () => ({ count: 1, insertions: 1, deletions: 1 }) },
@@ -81,22 +81,42 @@ function fixture(owner?: Owner, initialWidth = 402) {
   };
 }
 
-test('single-file diff actions match the web toolbar: preview, wrap and layout icons, with retry only after failure', async () => {
+test.each(['ios', 'android'])('Changes gives the %s Sheet ownership of height and background', os => {
+  const reader = model.createChangesReader({ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', files: [] }, async () => undefined);
+  const owner = { reader, state: reader.state, snapshot: () => null, draft: createChangesDraft() };
+  const f = fixture(owner, 402, os, 220);
+  try {
+    const nodes = f.nodes(f.sheet('inline'));
+    const sheet = nodes.find(node => node.type === 'Sheet')!;
+    expect(sheet.props.detents).toEqual([1]);
+    expect(sheet.props.popupStyle).toBeUndefined();
+    expect(sheet.props.popupClass).toContain('bg-background');
+    expect(sheet.props.closeOnSwipe).toBe(true);
+    const content = nodes.find(node => node.props.testID === 'native-changes-sheet')!;
+    expect(content.props.class).toBe('flex-1');
+  } finally { f.dispose(); }
+});
+
+test('single-file diff has one header row for back, preview, wrap, layout and close', async () => {
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-changes.tsx'), 'utf8');
   const previewPress = source.slice(source.indexOf('testID="changes-open-preview"'), source.indexOf('testID="changes-wrap"'));
   expect(previewPress).toContain('props.onOpenPreview?.(state().path)');
   expect(previewPress).not.toContain('first()');
   expect(source).toContain("diffLayoutOverride = layout() === 'split' ? 'unified' : 'split'");
   const reader = model.createChangesReader({ kind: 'workspace', directory: '/fixture' }, async requestPath => (
-    requestPath.startsWith('/api/git/status?') ? { isClean: false, files: [{ path: 'a.ts', index: 'M', working_dir: 'M' }] } : { original: 'old', modified: 'new' }
+    requestPath.startsWith('/api/git/status?') ? { isClean: false, files: [{ path: 'src/a.ts', index: 'M', working_dir: 'M' }] } : { original: 'old', modified: 'new' }
   ));
-  await reader.refresh(); await reader.select('a.ts');
+  await reader.refresh(); await reader.select('src/a.ts');
   const f = fixture({ reader, state: reader.state, snapshot: () => reader.state().snapshot, draft: createChangesDraft() }, 402);
   try {
     const buttons = (root: Element) => f.nodes(root).filter(node => node.type === 'Button');
     const ids = (root: Element) => buttons(root).map(node => node.props.testID);
     const open = f.sheet('inline', () => {});
-    expect(ids(open)).toEqual(expect.arrayContaining(['changes-open-preview', 'changes-wrap', 'changes-layout']));
+    const headers = f.nodes(open).filter(node => node.props.testID === 'changes-header');
+    expect(headers).toHaveLength(1);
+    expect(headers[0].props.class).toContain('flex-row');
+    expect(ids(headers[0])).toEqual(['changes-back', 'changes-open-preview', 'changes-wrap', 'changes-layout', 'changes-close']);
+    expect(f.nodes(headers[0]).filter(node => node.type === 'Text').map(node => node.children.join(''))).toEqual(['a.ts', 'src · chat.pendingChanges.changedInWorkspace']);
     expect(ids(open)).not.toContain('changes-diff-refresh');
     expect(ids(open)).not.toContain('changes-first-change');
     expect(ids(open)).not.toContain('changes-copy-diff');
@@ -104,6 +124,11 @@ test('single-file diff actions match the web toolbar: preview, wrap and layout i
     expect(buttons(open).every(node => !['changes-open-preview', 'changes-wrap', 'changes-layout'].includes(String(node.props.testID)) || node.children.every(child => !!child && typeof child === 'object' && 'type' in child && child.type === 'Icon'))).toBe(true);
     const diff = f.nodes(open).find(node => node.type === 'DiffView')!;
     expect(diff.props.layout).toBe('unified');
+    const back = buttons(headers[0]).find(node => node.props.testID === 'changes-back')!;
+    (back.props.onPress as () => void)();
+    const listHeaders = f.nodes(f.sheet('inline', () => {})).filter(node => node.props.testID === 'changes-header');
+    expect(listHeaders).toHaveLength(1);
+    expect(ids(listHeaders[0])).toEqual(['changes-close']);
   } finally { f.dispose(); }
 });
 

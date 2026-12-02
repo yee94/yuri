@@ -1,4 +1,4 @@
-import { cleanup, effect, Keyboard, safeArea, signal, untracked, View, Text, windowSize } from 'nsh';
+import { cleanup, effect, Keyboard, safeArea, signal, untracked, View, Text } from 'nsh';
 import { Button } from 'nsh/base';
 import { NavPage } from './navigation-page';
 import { LinkedMediaPreview, ResourcePreview, ResourcesBrowser, type ResourcesBrowserProps } from './resources';
@@ -51,7 +51,7 @@ export function SessionResourceSheet(props: SessionResourceSheetProps) {
   };
   effect(() => { if (props.active === false) untracked(back); });
   return <NativeSheet testID="session-resource-sheet" open={open()} detents={[.98]} viewportDetents closeOnSwipe
-    popupClass="bg-background rounded-t-3xl" popupStyle={{ height: windowSize().height * .98, paddingLeft: safeArea().left, paddingRight: safeArea().right }} backdropClass="bg-background/50"
+    popupClass="bg-background rounded-t-3xl" popupStyle={{ paddingLeft: safeArea().left, paddingRight: safeArea().right }} backdropClass="bg-background/50"
     onOpenChange={event => { if (!event.open) back(); }} onClose={() => { dismissed = true; open.set(false); back(); finish(); }}>
     <If when={!retryOnly()}>{props.media
       ? <LinkedMediaPreview media={props.media} expectedHost={props.expectedHost} active={props.active} sheetClose={back} retirementOwner={exit.attach} />

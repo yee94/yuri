@@ -411,6 +411,10 @@ function TranscriptBodyWithGallery(props: BodyProps) {
   return <SessionBody {...props} />;
 }
 
+function isContactBubblePart(part: NativeBodyPart | undefined) {
+  return part?.source.type === 'text' || part?.source.type === 'card';
+}
+
 function ContactBody(props: { body: BodyProps }) {
   const body = props.body;
   const message = () => body.row.head;
@@ -424,8 +428,8 @@ function ContactBody(props: { body: BodyProps }) {
         {excerpt() ? t('assistants.contact.turn.replyTo', { excerpt: excerpt()! }) : t('assistants.contact.turn.replyToAttachment')}
       </Text></If>
       <Each of={parts()} key={part => part.key}>{(part, index) => <Part part={part()} body={body} inActivity={false} filesHidden={false} onClamp={() => {}}
-        joinedBefore={index() === 0 ? body.row.contact?.joinedBefore : parts()[index() - 1]?.source.type === 'text'}
-        joinedAfter={index() === parts().length - 1 ? body.row.contact?.joinedAfter : parts()[index() + 1]?.source.type === 'text'} />}</Each>
+        joinedBefore={index() === 0 ? body.row.contact?.joinedBefore : isContactBubblePart(parts()[index() - 1])}
+        joinedAfter={index() === parts().length - 1 ? body.row.contact?.joinedAfter : isContactBubblePart(parts()[index() + 1])} />}</Each>
     </>}><Text role="alert" class="self-center text-center text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{message().error || t('assistants.contact.sendFailed')}</Text></If>
   </View>;
 }

@@ -84,7 +84,7 @@ export function NativeTurnChangesCard(props: {
     finally { if (alive) reverting.set(false); }
   }
   return <If when={count() > 0}>
-    <View testID={`turn-changes-${props.turn.turnId}`} class="rounded-2xl bg-card p-1.5 android:p-1" style={android ? { backgroundColor: `color-mix(in srgb, ${token('foreground')} 5.5%, ${token('background')})` } : undefined}>
+    <View testID={`turn-changes-${props.turn.turnId}`} class="rounded-2xl p-1.5 android:p-1" style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 5.5%, ${token('background')})` }}>
       <View class="flex-row items-center gap-2 px-2 py-1.5 android:flex-wrap">
         <View class="flex-row items-center flex-1 min-w-0 gap-2" style={android ? { flexBasis: 112 } : undefined}>
           <View class="h-7 w-7 android:h-6 android:w-6 shrink-0 rounded-lg bg-secondary items-center justify-center"><Icon name="file-edit" size={android ? 14 : 15} /></View>
@@ -100,7 +100,7 @@ export function NativeTurnChangesCard(props: {
           <Button testID="turn-changes-open" class="min-h-9 android:min-h-7 min-w-0 px-2.5 items-center justify-center rounded-lg bg-secondary active:bg-accent disabled:opacity-40" disabled={!canOpen() || !props.operation()?.current()} onPress={() => open()}><Text class="text-xs font-semibold text-foreground" style={actionLabel}>{t('chat.changedFiles.actions.viewChanges')}</Text></Button>
         </View>
       </View>
-      <If when={files().length > 0}><View class="rounded-xl bg-background overflow-hidden" style={android ? { backgroundColor: `color-mix(in srgb, ${token('foreground')} 2%, ${token('background')})` } : undefined}>
+      <If when={files().length > 0}><View class="rounded-xl overflow-hidden" style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 2%, ${token('background')})` }}>
         <Each of={expanded() ? files() : files().slice(0, previewLimit)} key={file => file.path}>{file => {
           const separator = () => file().path.lastIndexOf('/') + 1;
           return <Button testID={`turn-change-file-${file().path}`} class="min-h-9 android:min-h-8 px-2.5 flex-row items-center gap-2 active:bg-accent" disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}>

@@ -6,7 +6,6 @@ import ts from 'typescript';
 import { expect, test, vi } from 'vitest';
 import * as goalModel from './chat-goal-model';
 import { sessionGoalStatusLabelKey } from '../ui/src/lib/sessionGoalPresentation';
-import { systemSheetContentStyle } from './sheet-presentation';
 import { createHost } from './tests/goal-tasks-chat-host.js';
 
 type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
@@ -66,16 +65,14 @@ test.each([
   { width: 375, height: 844, top: 59, bottom: 34, keyboard: 0 },
   { width: 402, height: 874, top: 59, bottom: 34, keyboard: 304 },
   { width: 402, height: 430, top: 0, bottom: 21, keyboard: 0 },
-])('production Goal panel bounds its flex Scroll at $width/$height with keyboard $keyboard', async geometry => {
+])('production Goal panel gives its flex Scroll the native high detent at $width/$height with keyboard $keyboard', async geometry => {
   const f = fixture(geometry);
   try {
     await f.owner.controller.refresh(); const panel = f.panel();
     expect(panel.type).toBe('Sheet'); expect(panel.props.open).toBe(true);
-    const style = panel.props.popupStyle as { height?: number; maxHeight?: number; marginBottom: number };
-    expect(style.height).toBe(geometry.height - geometry.top - geometry.keyboard - 12);
-    expect(style.height).toBeGreaterThan(0); expect(style.height).toBeLessThanOrEqual(geometry.height - geometry.top - geometry.keyboard);
-    expect(style.marginBottom).toBe(geometry.keyboard);
-    expect(systemSheetContentStyle(style)).toEqual({});
+    expect(panel.props.detents).toEqual([.98]);
+    expect(panel.props.viewportDetents).toBe(true);
+    expect(panel.props.popupStyle).toBeUndefined();
     const scroll = f.find(panel, 'chat-goal-panel'); expect(scroll.props.class).toBe('flex-1');
     expect(f.nodes(scroll).some(node => node.type === 'Text' && node.children.includes('Synthetic existing Goal'))).toBe(true);
     expect(f.nodes(scroll).some(node => node.type === 'Text' && node.children.includes('GOAL_FIXTURE pause=0 resume=0 clear=0 objective=0 prompt=0 selection=0 faults=0'))).toBe(true);
