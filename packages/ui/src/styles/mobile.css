@@ -4917,14 +4917,14 @@ html.yuri-barcode-scanner-active .yuri-barcode-scanner-chrome {
   opacity: 1 !important;
 }
 
-:root.yuri-native-ios-composer .yuri-mobile-composer {
+:root.yuri-native-ios-composer .yuri-mobile-composer:not([data-btw-composer]) {
   padding-bottom: 0 !important;
   background: transparent !important;
   background-color: transparent !important;
   will-change: auto;
 }
 
-:root.yuri-native-ios-composer .yuri-mobile-composer::after {
+:root.yuri-native-ios-composer .yuri-mobile-composer:not([data-btw-composer])::after {
   content: none;
 }
 

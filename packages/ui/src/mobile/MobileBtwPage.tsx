@@ -16,7 +16,7 @@ export function MobileBtwPage({ route }: { route: MobileBtwRoute }) {
         onBack={() => { mobileBackNavigationCoordinator.requestAnimatedBack('root'); }}
       />
       <div className="min-h-0 flex-1">
-        <BtwPanel scope={{ sessionId: route.sessionId, directory: route.directory }} foot="page" />
+        <BtwPanel scope={{ sessionId: route.sessionId, directory: route.directory, ...(route.host ? { host: route.host } : {}) }} foot="page" />
       </div>
     </div>
   );

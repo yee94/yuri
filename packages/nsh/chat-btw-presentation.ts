@@ -1,51 +1,70 @@
 import type { BtwCloseTicket, BtwOwner, BtwState } from './chat-btw-model';
 
-export type BtwPresentation = {
-  readonly id: number;
+export type BtwRoutePresentation<R> = {
+  readonly route: R;
   readonly owner: BtwOwner;
   readonly closeTicket: BtwCloseTicket;
-  state: BtwState;
-  open: boolean;
-  closing: boolean;
 };
 
-/** One actual Sheet at a time. Closing roots keep immutable owner/ticket callbacks. */
-export function createBtwPresentation(notify: () => void) {
-  let presented: BtwPresentation | null = null, serial = 0, disposed = false;
-  let desired: { owner: BtwOwner; active: boolean } | null = null;
-  function start() {
-    if (disposed || presented || !desired?.active) return;
-    const state = desired.owner.snapshot();
-    if (!state.open) return;
-    presented = { id: ++serial, owner: desired.owner, closeTicket: desired.owner.capturePresentation(), state, open: true, closing: false };
-    notify();
-  }
+/**
+ * Synchronizes a Chat's BtwOwner open/generation state with a NavStack `kind: 'btw'` route.
+ * - User pop (back button / swipe gesture) closes only the captured owner + generation ticket.
+ * - Programmatic close, owner retirement, or lease loss pops the stale route immediately.
+ * - Never pushes duplicate routes for the same active presentation.
+ */
+export function createBtwRoutePresentation<R>(adapter: {
+  findRoute: () => R | undefined;
+  isSourceOnTop: () => boolean;
+  createRoute: (owner: BtwOwner) => R;
+  pushRoute: (route: R) => void;
+  replaceRoute: (previous: R, next: R) => void;
+  removeRoute: (route: R) => void;
+}) {
+  let presented: BtwRoutePresentation<R> | null = null;
+  let disposed = false;
+
   return {
     current: () => presented,
-    sync(owner: BtwOwner, state: BtwState, active: boolean) {
+    sync(owner: BtwOwner | null, state: BtwState | null, active: boolean) {
       if (disposed) return;
-      desired = { owner, active };
-      if (!presented) { start(); return; }
-      const same = presented.owner === owner && presented.closeTicket.generation === state.presentationGeneration;
-      if (!presented.closing && same && state.open && active) {
-        if (presented.state !== state) { presented.state = state; notify(); }
-      } else if (!presented.closing) {
-        presented.closing = true; presented.open = false; notify();
+      const existing = adapter.findRoute();
+      if (presented && (!existing || existing !== presented.route)) {
+        const previous = presented;
+        presented = null;
+        previous.owner.closePresentation(previous.closeTicket);
+      }
+      const latest = owner ? owner.snapshot() : state;
+      const open = active && !!owner && latest?.open === true;
+      if (open && owner && latest) {
+        if (!existing) {
+          if (!adapter.isSourceOnTop()) return;
+          const closeTicket = owner.capturePresentation();
+          const route = adapter.createRoute(owner);
+          presented = { route, owner, closeTicket };
+          adapter.pushRoute(route);
+          return;
+        }
+        const same = presented?.route === existing
+          && presented.owner === owner
+          && presented.closeTicket.generation === latest.presentationGeneration;
+        if (!same) {
+          const closeTicket = owner.capturePresentation();
+          const route = adapter.createRoute(owner);
+          presented = { route, owner, closeTicket };
+          adapter.replaceRoute(existing, route);
+        }
+        return;
+      }
+      if (existing) {
+        presented = null;
+        adapter.removeRoute(existing);
       }
     },
-    change(ticket: BtwPresentation, event: { open: boolean }) {
-      if (disposed || presented !== ticket || event.open) return;
-      // NativeSheet may deliver this after a newer intent or owner was adopted.
-      // Never resolve props.owner here and never use the ordinary edit revision.
-      ticket.closing = true; ticket.open = false;
-      ticket.owner.closePresentation(ticket.closeTicket);
-      notify();
-    },
-    closed(ticket: BtwPresentation) {
-      if (disposed || presented !== ticket) return;
+    dispose() {
+      disposed = true;
+      const existing = adapter.findRoute();
       presented = null;
-      notify(); start();
+      if (existing) adapter.removeRoute(existing);
     },
-    dispose() { disposed = true; desired = null; presented = null; },
   };
 }
