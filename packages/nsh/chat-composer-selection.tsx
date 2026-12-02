@@ -2,7 +2,7 @@ import { cleanup, computed, effect, host, platform, signal, Text, token, untrack
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
-import { androidPickerSurface } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { getAgentDisplayName, getCycledPrimaryAgentName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { LONG_PRESS_MOVE_PX, LONG_PRESS_MS } from '../ui/src/lib/touch-gestures/tap';
@@ -234,7 +234,7 @@ export function NativeComposerSelection(props: {
     model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
     modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
     <Sheet {...(sheet.native ? sheet.nativeProps() : {})} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }}
-      onClose={() => { if (sheet.native && props.open === null) sheet.reset(); }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidPickerSurface(token('background'), sheet.scrolling()) : { height: sheet.height() }} backdropClass="bg-background/50">
+      onClose={() => { if (sheet.native && props.open === null) sheet.reset(); }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
       <If when={props.open !== null && props.active}>
         <ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>

@@ -431,6 +431,19 @@ describe('native new-session durable draft and handoff', () => {
     expect(prompts()[0]?.body.text).not.toBe('/summary bugs'); expect(requests().filter(input => input.path === '/api/magic-prompts')).toHaveLength(1);
     expect(requests().some(input => input.path.includes('/command?') && input.method === 'POST')).toBe(false);
   });
+  it('sends a session reference in the first message without reading the referenced history', async () => {
+    const draft = await open();
+    await draft.ready;
+    draft.setDraftText('Compare with ');
+    draft.insertReference({ kind: 'session', value: 'prior', label: 'Previous', directory: '/other' });
+    const handoff = (await draft.submit())!;
+    const chat = await mountChat(handoff);
+    const { sendNewSessionHandoff } = await import('./new-session');
+    expect(await sendNewSessionHandoff(chat, handoff)).toBe(true);
+    expect(prompts()).toHaveLength(1);
+    expect(JSON.parse(String(prompts()[0].body.text).split('\n').at(-1)!)).toEqual([{ id: 'prior', title: 'Previous', directory: '/other', messages: [] }]);
+    expect(requests().some(input => input.path.startsWith('/api/session/prior/message'))).toBe(false);
+  });
   it('shell rejects sidecars before create and preserves unknown command non-replay semantics', async () => {
     const draft = await open(); await draft.ready; draft.setDraftText('run '); draft.insertReference({ kind: 'file', value: 'a.ts', label: 'a.ts' });
     await expect(draft.submit({ inputMode: 'shell' })).rejects.toThrow('shell-references-unsupported'); expect(creates()).toEqual([]);

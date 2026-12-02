@@ -9,7 +9,6 @@ import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSamp
 
 export function createModelPickerSheet(onClose: () => void, native = false) {
   const expanded = signal(false), dragging = signal<number | null>(null);
-  const resultsScrolling = signal(false), providersScrolling = signal(false);
   const collapsed = () => pickerSheetHeight(windowSize().height, safeArea());
   const maximum = () => pickerSheetHeight(windowSize().height, safeArea(), true);
   const height = () => dragging() ?? (expanded() ? maximum() : collapsed());
@@ -19,9 +18,6 @@ export function createModelPickerSheet(onClose: () => void, native = false) {
   return {
     native,
     height,
-    scrolling: () => resultsScrolling() || providersScrolling(),
-    setResultsScrolling: resultsScrolling.set,
-    setProvidersScrolling: providersScrolling.set,
     nativeProps(): Pick<SheetProps, 'detent' | 'onDetentChange'> {
       return {
         detent: { fraction: expanded() ? upper : lower },
@@ -32,7 +28,7 @@ export function createModelPickerSheet(onClose: () => void, native = false) {
     },
     // NSH lays out the largest panel and translates it down at the lower detent.
     clippedBottom() { return native && !expanded() && keyboardFrame().height <= 0 ? Math.max(0, windowSize().height - safeArea().top) * (upper - lower) : 0; },
-    reset() { expanded.set(false); dragging.set(null); resultsScrolling.set(false); providersScrolling.set(false); },
+    reset() { expanded.set(false); dragging.set(null); },
     start(time = Date.now()) { start = height(); samples.length = 0; sampleHeight(samples, start, time); },
     move(dy: number, end = false, time = Date.now()) {
       const next = Math.max(0, Math.min(maximum(), start - dy));

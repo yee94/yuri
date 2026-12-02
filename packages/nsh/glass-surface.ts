@@ -50,14 +50,3 @@ export function androidMenuSurface(): ViewStyle {
     boxShadow: [{ x: 0, y: 3, blur: 10, spread: -2, color: dark ? 'rgb(0 0 0 / 0.28)' : `color-mix(in srgb, ${foreground} 11%, transparent)` }],
   };
 }
-
-export function androidPickerSurface(fill?: string, scrolling = false): ViewStyle {
-  if (platform.os !== 'android') return {};
-  const surface = androidFloatingSurface(fill);
-  if (!(Number.parseInt(platform.version, 10) >= 31)) return surface;
-  return {
-    ...surface,
-    backgroundColor: `color-mix(in srgb, ${surface.backgroundColor} ${scrolling ? 88 : 55}%, transparent)`,
-    backdropFilter: scrolling ? 'none' : 'blur(20px)',
-  };
-}

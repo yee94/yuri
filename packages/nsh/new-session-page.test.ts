@@ -75,7 +75,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,
     './new-session-selection': { createNewSessionCatalog: (directory: string, current: () => boolean) => selection.createNewSessionCatalog(directory, current, uiRequest) },
     './composer-controls': { NativeCommandSuggestions: 'CommandSuggestions' }, './composer-reference-keyboard-native': { createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { commandPorts.push(options); return keyboard; } }, './composer-references-controls': { NativeReferencePicker: 'ReferencePicker' },
-    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}), androidPickerSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
+    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,

@@ -1,6 +1,6 @@
 import { cleanup, effect, platform, signal, token, untracked, View, type JSX } from 'nsh';
 import { NativeSheet } from './native-sheet';
-import { androidPickerSurface } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 import { createNewSessionModalOwner, type NewSessionModalPresentation } from './new-session-modal-owner';
 import { createModelPickerSheet, type ModelPickerSheet } from './model-picker-presentation';
 
@@ -36,7 +36,7 @@ export function NativeNewSessionModal<T extends string>(props: {
       detents={picker ? [.72, .98] : [.5, 1]}
       onOpen={() => { owner.dialogOpened(id); owner.sheetOpened(id); }}
       onOpenChange={event => { if (!event.open) close(); }} onClose={finish}
-      popupClass="bg-background" popupStyle={sheet.native ? androidPickerSurface(token('background'), sheet.scrolling()) : { height: picker ? sheet.height() : props.height }}>
+      popupClass="bg-background" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: picker ? sheet.height() : props.height }}>
       <Each of={[id]}>{() => {
         const content = props.children(value, active, close, sheet);
         return fixedActions ? <View class="flex-1" style={{ paddingBottom: sheet.clippedBottom() }}>{content}</View> : <>{content}</>;

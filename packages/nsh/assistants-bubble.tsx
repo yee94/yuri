@@ -1,4 +1,4 @@
-import { colorScheme, computed, Image, locale, signal, Text, token, View, type JSX, type ViewRef } from 'nsh';
+import { colorScheme, computed, Image, locale, platform, signal, Text, token, View, type JSX, type ViewRef } from 'nsh';
 import { assistantAvatarMessageColors } from '../ui/src/lib/assistant-avatar/palette';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { nativeChatTextStyle } from './appearance';
@@ -17,19 +17,22 @@ type AssistantBubbleShape = { outgoing?: boolean; joinedBefore?: boolean; joined
 export function AssistantBubbleSurface(props: AssistantBubbleShape & { variant?: 'bubble' | 'card'; fill?: string }) {
   const size = signal({ width: 0, height: 0 });
   const fill = () => props.fill ?? assistantPanelStyle().backgroundColor;
+  const shadow = () => colorScheme() === 'dark' ? undefined : String(token('foreground')).slice(0, 7);
+  // A filter shadow blurs every bubble offscreen on Android, so the same edge is part of the picture there.
+  const edge = () => platform.os === 'android' && shadow() ? 1 : 0;
   const outline = computed(() => {
     const { width, height } = size();
     if (!width || !height) return '';
-    const shape = props.variant === 'card'
-      ? `<rect x="8" width="${width}" height="${height}" rx="${assistantBubbleRadius}" fill="${fill()}"/>`
-      : `<path fill="${fill()}" d="${assistantBubblePath(width, height, props.outgoing ?? false, props.joinedBefore, props.joinedAfter)}"/>`;
-    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height}" viewBox="0 0 ${width + 16} ${height}">${shape}</svg>`);
+    const shape = (color: string) => props.variant === 'card'
+      ? `<rect x="8" width="${width}" height="${height}" rx="${assistantBubbleRadius}" fill="${color}"/>`
+      : `<path fill="${color}" d="${assistantBubblePath(width, height, props.outgoing ?? false, props.joinedBefore, props.joinedAfter)}"/>`;
+    return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height + edge()}" viewBox="0 0 ${width + 16} ${height + edge()}">${edge() ? `<g transform="translate(0 1)" opacity="0.16">${shape(shadow()!)}</g>` : ''}${shape(fill())}</svg>`);
   });
   return <View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none', overflow: 'visible', borderRadius: assistantBubbleRadius, backgroundColor: outline() ? 'transparent' : fill() }} onLayout={event => {
     const next = event.bounds.size;
     if (next.width !== size().width || next.height !== size().height) size.set(next);
   }}>
-    <If when={!!outline()}><Image src={outline()} accessible={false} style={{ position: 'absolute', left: -8, top: 0, width: size().width + 16, height: size().height, objectFit: 'fill', pointerEvents: 'none', filter: colorScheme() === 'dark' ? undefined : `drop-shadow(0 1px 1px ${String(token('foreground')).slice(0, 7)}29)` }} /></If>
+    <If when={!!outline()}><Image src={outline()} accessible={false} style={{ position: 'absolute', left: -8, top: 0, width: size().width + 16, height: size().height + edge(), objectFit: 'fill', pointerEvents: 'none', filter: platform.os !== 'android' && shadow() ? `drop-shadow(0 1px 1px ${shadow()}29)` : undefined }} /></If>
   </View>;
 }
 

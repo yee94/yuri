@@ -37,7 +37,7 @@ export function AssistantWallpaper() {
 
 export function AssistantIdentity(props: { bot: Row; active: boolean; pauseAvatar?: boolean; onPress: () => void }) {
   return <View testID="assistant-chat-identity" class="items-center gap-0.5" role="button" accessibilityLabel={t('assistants.conversation.openSettings')} onPress={props.onPress} style={{ maxWidth: '100%', alignSelf: 'center' }}>
-    <View testID="assistant-header-avatar" style={{ filter: colorScheme() === 'dark' ? `drop-shadow(0 3px 5px ${String(token('background')).slice(0, 7)}99)` : undefined }}><AssistantAvatar bot={props.bot} size={assistantAvatarSize} active={props.active} paused={props.pauseAvatar} /></View>
+    <View testID="assistant-header-avatar" style={{ filter: platform.os !== 'android' && colorScheme() === 'dark' ? `drop-shadow(0 3px 5px ${String(token('background')).slice(0, 7)}99)` : undefined }}><AssistantAvatar bot={props.bot} size={assistantAvatarSize} active={props.active} paused={props.pauseAvatar} /></View>
     <View class="rounded-full px-3.5 py-1" style={{ ...assistantPanelStyle(), maxWidth: '100%', borderWidth: 1, borderColor: String(token('border')) }}>
       <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{text(props.bot.name)}</Text>
     </View>

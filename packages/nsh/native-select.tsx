@@ -7,7 +7,7 @@ import { t } from './i18n';
 import { createSelectKeyboard } from './select-keyboard';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
-import { androidPickerSurface } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 
 export type NativeSelectProps = SelectProps & {
   searchResults?: (query: string, items: NonNullable<SelectProps['items']>) => { items: NonNullable<SelectProps['items']>; notice?: SelectProps['empty'] };
@@ -56,7 +56,7 @@ export function NativeSelect(props: NativeSelectProps) {
       accessibilityLabel={props.clearButtonAccessibilityLabel ?? t('mobile.sessions.clearSearchAria')} onPress={() => select(null)}>{props.clearButton ?? <Icon name="close" size={16} />}</Button></If>
     <NativeSheet open={requested()} accessibilityLabel={props.accessibilityLabel} closeOnSwipe onOpen={() => { ready.set(true); props.onOpen?.(); }} onClose={() => { ready.set(false); props.onClose?.(); }} onCancel={props.onCancel}
       onOpenChange={event => changeOpen(event.open, event.reason)} popupClass={props.popupClass ?? 'bg-background'}
-      popupStyle={[android ? { ...androidPickerSurface(token('background')), height: androidHeight() } : undefined, props.popupStyle, { paddingBottom: 0 }]}
+      popupStyle={[android ? { ...androidFloatingSurface(token('background')), height: androidHeight() } : undefined, props.popupStyle, { paddingBottom: 0 }]}
       backdropClass={props.backdropClass} backdropStyle={props.backdropStyle}>
       <NativeSelectContent props={props} value={value} presented={() => requested() || ready()} active={() => requested() && ready()} select={select} />
     </NativeSheet>

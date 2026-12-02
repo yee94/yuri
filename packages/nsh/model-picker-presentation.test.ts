@@ -59,17 +59,3 @@ test('Android uses the native detent and reserves clipped space only at the rest
   expect(sheet.nativeProps().detent).toEqual({ fraction: .72 });
   expect(sheet.clippedBottom()).toBeCloseTo(104.52);
 });
-
-test('blur resumes only after both picker scroll views have settled', () => {
-  const { sheet } = controller(true);
-  expect(sheet.scrolling()).toBe(false);
-  sheet.setProvidersScrolling(true);
-  sheet.setResultsScrolling(true);
-  sheet.setProvidersScrolling(false);
-  expect(sheet.scrolling()).toBe(true);
-  sheet.setResultsScrolling(false);
-  expect(sheet.scrolling()).toBe(false);
-  sheet.setResultsScrolling(true);
-  sheet.reset();
-  expect(sheet.scrolling()).toBe(false);
-});

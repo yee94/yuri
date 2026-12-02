@@ -45,7 +45,7 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     './appearance': { nativeDensity: () => nativeLayoutDensity(padding), nativeChatTextStyle: () => ({ fontSize: 13 }) },
     './projects-presentation': { worktreeFormLayout },
     './native-density': { nativeSheetSpacing },
-    './glass-surface': { androidPickerSurface: () => os === 'android' ? { backdropFilter: 'blur(20px)' } : {} },
+    './glass-surface': { androidFloatingSurface: (fill: string) => os === 'android' ? { backgroundColor: fill } : {} },
   };
   const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'native-select.tsx');
   const source = ts.transpileModule(readFileSync(filename, 'utf8'), { fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' }, transformers: { before: [lazy] } }).outputText;
@@ -82,10 +82,10 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
 describe('NativeSelect production callbacks without engine', () => {
   it('puts the Android material on the popup and leaves its list transparent', () => {
     const picker = mount({ listClass: 'bg-card' }, 100, 'android');
-    expect(picker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backdropFilter: 'blur(20px)' }));
+    expect(picker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backgroundColor: 'background' }));
     expect(picker.find('List').props.style).toContainEqual({ backgroundColor: 'transparent' });
     const sheetPicker = mount({ listHeader: 'header' }, 100, 'android');
-    expect(sheetPicker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backdropFilter: 'blur(20px)' }));
+    expect(sheetPicker.find('Sheet').props.popupStyle).toContainEqual(expect.objectContaining({ backgroundColor: 'background' }));
     expect(sheetPicker.find('List').props.style).toContainEqual({ backgroundColor: 'transparent' });
   });
   it('production worktree picker distinguishes load/failure/empty and retains nonmatching rows with explicit retry', () => {

@@ -18,12 +18,12 @@ export function featurePickerFixture(request: (path: string, method?: string, bo
   const selections: ModelRef[] = [];
   const h = (type: Element['type'], props: Props | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children });
   const imports: Record<string, unknown> = {
-    nsh: { cleanup: (work: () => void) => currentCleanup.push(work), signal, computed: (read: () => unknown) => read, locale: () => 'en', Text: 'Text', View: 'View', Scroll: 'Scroll' },
+    nsh: { cleanup: (work: () => void) => currentCleanup.push(work), signal, computed: (read: () => unknown) => read, locale: () => 'en', Text: 'Text', View: 'View', Scroll: 'Scroll', List: 'List', platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
     'nsh/base': { Button: 'Button' },
     './sheet-search': { NativeSheetSearch: 'NativeSheetSearch' }, './Icon': { Icon: 'Icon' },
     './chat-identity': { NativeModelLogo: 'NativeModelLogo' }, './provider-logo': { NativeProviderLogo: 'NativeProviderLogo' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
-    './model-picker-presentation': { createModelPickerSheet: () => ({ reset() {}, height: () => 500 }), NativeModelPickerHandle: 'NativeModelPickerHandle', NativeModelVariants: 'NativeModelVariants', NativeModelVariantHeader: 'NativeModelVariantHeader' },
+    './model-picker-presentation': { createModelPickerSheet: () => ({ reset() {}, height: () => 500, clippedBottom: () => 0 }), NativeModelPickerHandle: 'NativeModelPickerHandle', NativeModelVariants: 'NativeModelVariants', NativeModelVariantHeader: 'NativeModelVariantHeader' },
     './chat-models-helpers': helpers, './i18n': { t: (key: string) => key, language: () => 'en' },
     './model': { text: (value: unknown) => typeof value === 'string' ? value : '' }, './features-picker-core': { createFeaturePicker },
     './appearance': { nativeDensity: () => nativeLayoutDensity(padding) },
@@ -58,10 +58,12 @@ export function featurePickerFixture(request: (path: string, method?: string, bo
   const child = find(root, node => typeof node.type === 'function' && node.type.name === 'PickerContent');
   const press = (node: Element) => (node.props.onPress as () => void)();
   function row() {
-    const providerEach = find(content, node => node.type === 'Each' && Array.isArray(node.props.of) && !!(node.props.of[0] as { models?: unknown[] } | undefined)?.models);
-    const group = (providerEach.children[0] as (read: () => unknown) => Element)(() => (providerEach.props.of as unknown[])[0]);
-    const modelEach = find(group, node => node.type === 'Each' && Array.isArray(node.props.of) && !!(node.props.of[0] as { modelID?: string } | undefined)?.modelID);
-    return (modelEach.children[0] as (read: () => unknown) => Element)(() => (modelEach.props.of as unknown[])[0]);
+    const queryEach = find(content, node => node.type === 'Each' && Array.isArray(node.props.of) && node.props.of[0] === '');
+    const list = (queryEach.children[0] as () => Element)();
+    const rows = list.props.each as { entry?: unknown }[], index = rows.findIndex(item => item.entry);
+    const cell = (list.children[0] as (read: () => unknown, index: () => number) => Element)(() => rows[index], () => index);
+    const model = find(cell, node => node.type === 'If' && typeof node.children[0] === 'function');
+    return (model.children[0] as () => Element)();
   }
   return {
     selections,
