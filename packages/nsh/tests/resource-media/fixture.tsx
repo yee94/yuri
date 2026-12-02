@@ -85,6 +85,7 @@ function ResourceMediaFixture() {
       <If when={uikit}><Button testID="media-open-range" onPress={() => open('range.mp4')}><Text>Range MP4</Text></Button></If>
       <If when={host.params.resourceMediaMP3Fixture === true}><Button testID="media-open-mp3" onPress={() => open('recording.mp3')}><Text>MP3</Text></Button></If>
       <If when={uikit}><Button testID="media-open-sheet" onPress={() => sheet.set(true)}><Text>Media in sheet</Text></Button></If>
+      <If when={uikit}><Button testID="media-open-markdown" onPress={() => open('docs/readme.md')}><Text>Markdown</Text></Button></If>
       <Button testID="media-open-unsupported" onPress={() => open('unsupported.mp4')}><Text>Unsupported</Text></Button>
       <Button testID="media-open-slow" onPress={() => open('slow.mp4')}><Text>Slow</Text></Button>
     </View>

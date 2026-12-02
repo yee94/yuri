@@ -47,6 +47,8 @@ import NativeShell
         if let mp3 = Bundle.main.url(forResource: "recording", withExtension: "mp3", subdirectory: "media") {
             assets["/fixture/media/recording.mp3"] = ("audio/mpeg", try Data(contentsOf: mp3, options: .mappedIfSafe))
         }
+        let links = "[Play fixture video](../range.mp4?version=1)" + (assets["/fixture/media/recording.mp3"] == nil ? "" : "\n\n[Play fixture audio](../recording.mp3)")
+        assets["/fixture/media/docs/readme.md"] = ("text/markdown", Data(links.utf8))
         files = assets
         initialTemporaryResourceFiles = Self.temporaryResourceFiles
         surface.handle("runtime.request") { [weak self] input async throws -> Any? in
@@ -83,7 +85,7 @@ import NativeShell
         return files[path]
     }
     private func stat(_ file: (mime: String, data: Data)) -> [String: Any] {
-        ["isFile": true, "isBinary": true, "size": file.data.count, "mtimeMs": 1, "mimeType": file.mime]
+        ["isFile": true, "isBinary": !file.mime.hasPrefix("text/"), "size": file.data.count, "mtimeMs": 1, "mimeType": file.mime]
     }
     func captureMedia(_ expected: RuntimeHostScope) throws -> ResourceMediaSource.Read {
         guard expected == expectedHost else { throw CancellationError() }

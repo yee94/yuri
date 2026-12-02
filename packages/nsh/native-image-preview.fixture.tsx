@@ -56,7 +56,7 @@ function App() {
   };
   const armMeta = () => { setTimeout(() => lateMeta.set(true), 1200); };
 
-  return <View class="flex-1 p-4 gap-3">
+  return <View testID="fixture-surface" class="flex-1 p-4 gap-3">
     <Text testID="fixture-caption">Native image preview fixture</Text>
     <Text testID="fixture-card-state">{cardState()}</Text>
     <Text testID="fixture-card-height">{`card-height:${cardHeight()}`}</Text>

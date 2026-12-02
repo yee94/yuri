@@ -6,9 +6,10 @@ import { expect, test } from 'vitest';
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const entry = 'native-image-preview.fixture.tsx';
 
-function run(steps: string[], options: { ios?: boolean } = {}) {
+function run(steps: string[], options: { ios?: boolean; androidDevice?: string } = {}) {
   const ios = options.ios === true;
-  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', entry, ...(ios ? ['--target', 'ios'] : [])], {
+  const target = ios ? ['--target', 'ios'] : options.androidDevice ? ['--target', 'android', '--device', options.androidDevice] : [];
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', entry, ...target], {
     cwd: directory,
     encoding: 'utf8',
     timeout: ios ? 300_000 : 90_000,
@@ -68,6 +69,30 @@ test('the fixed thumbnail opens the caller\u2019s slot, double tap toggles zoom 
     'expect(app.texts()).toContain("card:closed");',
     'expect(app.shows("id:fixture-thumb")).toBe(true);',
   ]);
+}, 120_000);
+
+test.skipIf(!process.env.NSH_IMAGE_PREVIEW_ANDROID_DEVICE)('Android: the preview covers the window and handles pull-down and system Back', () => {
+  run([
+    'await app.waitFor("id:fixture-thumb");',
+    'const surface = app.layout("id:fixture-surface");',
+    'await app.press("id:fixture-late-meta");',
+    'await app.press("id:fixture-thumb");',
+    'await app.waitFor("id:image-preview-image");',
+    'const pager = app.layout("id:image-preview-pager");',
+    'expect(pager.width).toBe(surface.width);',
+    'expect(pager.height).toBe(surface.height);',
+    'await app.drag("id:image-preview-image", { y: 45 });',
+    'await app.wait(400);',
+    'expect(app.shows("id:image-preview-image")).toBe(true);',
+    'await app.drag("id:image-preview-image", { y: 235 });',
+    'await app.waitFor("id:image-preview-image", { state: "gone" });',
+    'await app.waitFor("text:card-closed:1");',
+    'await app.press("id:fixture-thumb");',
+    'await app.waitFor("id:image-preview-close");',
+    'await app.back();',
+    'await app.waitFor("id:image-preview-close", { state: "gone" });',
+    'await app.waitFor("text:card-closed:2");',
+  ], { androidDevice: process.env.NSH_IMAGE_PREVIEW_ANDROID_DEVICE });
 }, 120_000);
 
 test('a single tap waits out the double-tap window, and every owner fence closes without a stale viewer', () => {

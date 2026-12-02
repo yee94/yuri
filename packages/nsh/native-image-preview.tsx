@@ -600,6 +600,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   return <Dialog
     testID={props.testID ?? 'image-preview'}
     presentation="fullScreen"
+    android={{ statusBarTranslucent: true }}
     open={presented()}
     animation="none"
     closeOnSwipe={false}

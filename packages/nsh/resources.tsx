@@ -11,7 +11,7 @@ import { bindRequest, native } from './runtime';
 import { app, epoch } from './state';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { bindContactAttachmentRead, bindResourceRead, bindResourceStat } from './resources-request';
-import type { NativeMediaSource } from './attachment-presentation';
+import { nativeMarkdownLink, type NativeMediaSource } from './attachment-presentation';
 import { createResourceWatcher } from './resources-watcher';
 import { ResourceSVGImage } from './resource-svg';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
@@ -353,12 +353,23 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   } }) : undefined;
   const guiIntent = () => { const file = fs(); if (!file) throw new Error('resource_path_required'); return { directory: file.directory, path: file.path, ...(file.sessionId === undefined ? {} : { sessionId: file.sessionId }) }; };
   let readID: string | undefined, loadedScope = '', guiCycle = 0;
+  type MarkdownMediaRead = { requestId: string; lease?: string; closing?: Promise<unknown> };
+  let markdownMedia: MarkdownMediaRead | undefined;
   function cancelRead() {
     const requestId = readID; readID = undefined;
     if (requestId) void native('resources.cancel', { requestId }).catch(() => {});
   }
   function closeLease(lease: string, release = false) {
     void native('resources.close', { lease }).catch(() => {}).then(() => release ? native('resources.release', { lease }).catch(() => {}) : undefined);
+  }
+  function closeMarkdownMedia() {
+    const media = markdownMedia;
+    if (!media) return;
+    media.closing ??= (media.lease
+      ? native('resources.close', { lease: media.lease }).then(() => native('resources.release', { lease: media.lease }))
+      : native('resources.cancel', { requestId: media.requestId })).then(() => { markdownMedia = undefined; })
+      .catch(cause => { media.closing = undefined; throw cause; });
+    return media.closing;
   }
   const watcher = props.kind === 'file' ? createResourceWatcher({ current: active, identity: sourceKey, available: () => !busy(),
     stat: () => statFile(props.path), read: readContent, failed: cause => error.set(String(cause)) }) : undefined;
@@ -369,7 +380,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (!disposed) busy.set(false);
     const lease = cleanupLease;
     retirement = Promise.resolve().then(async () => {
-      await Promise.all([gui?.dispose(), webPreview?.close(), htmlController?.dispose(), imageViewer?.close(), lease ? native('resources.close', { lease }) : undefined,
+      await Promise.all([gui?.dispose(), webPreview?.close(), htmlController?.dispose(), imageViewer?.close(), closeMarkdownMedia(), lease ? native('resources.close', { lease }) : undefined,
         speech?.state().messageID === viewerOwner ? speech.stop('lifecycle') : undefined]);
       if (lease) await native('resources.release', { lease });
       cleanupLease = undefined; retired = true;
@@ -409,10 +420,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       if (scope !== loadedScope && visible) {
         loadedScope = scope;
         watcher?.reset();
+        void closeMarkdownMedia()?.catch(() => {});
         const previous = content(); cleanupLease = undefined; content.set(null); source.set(false);
         if (previous) closeLease(previous.lease, true);
       }
-      if (!visible) { void gui?.close(true).catch(cause => { if (!disposed) error.set(String(cause)); }); void webPreview?.close().catch(cause => { if (!disposed) error.set(String(cause)); }); const lease = content()?.lease; if (lease) closeLease(lease); return; }
+      if (!visible) { void gui?.close(true).catch(cause => { if (!disposed) error.set(String(cause)); }); void webPreview?.close().catch(cause => { if (!disposed) error.set(String(cause)); }); void closeMarkdownMedia()?.catch(() => {}); const lease = content()?.lease; if (lease) closeLease(lease); return; }
       if (props.kind === 'file' && resourceWatchable(props.path)) watcher?.start();
       if (usesGuiPreview() && gui) {
         guiResolution.set('preparing');
@@ -461,6 +473,30 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     try { await webPreview.present({ directory: file.directory, ...(href === undefined ? { path: file.path } : { href }) }); }
     catch { if (current()) error.set(t('mobile.files.error.readUnavailable')); }
     finally { if (current()) busy.set(false); }
+  }
+  async function openMarkdownMedia(media: { path: string } | NativeMediaSource) {
+    if (!expectedHost || !active() || busy() || markdownMedia || sheetPresenter && !sheetPresenterReady()) return;
+    const pending: MarkdownMediaRead = { requestId: id() };
+    const current = () => active() && markdownMedia === pending && !pending.closing;
+    markdownMedia = pending;
+    busy.set(true);
+    try {
+      const result = await ('path' in media && !('kind' in media) ? readFile(media.path, pending.requestId)
+        : native<ResourceContent>('resources.read', { source: media, expectedHost, requestId: pending.requestId })) as ResourceContent;
+      if (!current()) { closeLease(result.lease, true); return; }
+      pending.lease = result.lease;
+      if (!['audio', 'video'].includes(result.kind) || !resourceCanPreview(result)) throw new Error('invalid_media');
+      await native('resources.present', { lease: result.lease, action: 'preview', ...(sheetPresenter ? { presentationOwner: sheetPresenter } : {}) }, { timeout: 0 });
+    } catch {
+      if (current()) speechNotice.set({ kind: 'error', title: t('mobile.files.error.readUnavailable') });
+    } finally {
+      if (markdownMedia === pending) {
+        await closeMarkdownMedia()?.catch(() => {
+          if (active()) speechNotice.set({ kind: 'error', title: t('mobile.files.error.readUnavailable') });
+        });
+        if (active() && !readID) busy.set(false);
+      }
+    }
   }
   async function chooseGUI() {
     if (!active() || !gui || !usesGuiPreview() || busy()) return;
@@ -546,9 +582,17 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         }
         if (!active() || contentSource !== sourceKey()) return <Text>{t('mobile.files.error.readUnavailable')}</Text>;
         return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.src) ? <Image class="w-full h-64" src={image.src} /> : <Text>{t('mobile.files.error.readUnavailable')}</Text>;
-      }} onLinkPress={event => {
+    }} onLinkPress={event => {
       const file = fs();
       if (!file || !active()) return;
+      const directory = resourceParent(file.path, resourcePath(file.directory)) ?? file.directory;
+      const link = expectedHost ? nativeMarkdownLink(event.url, { kind: 'session', directory, title: '', id: file.sessionId ?? '' }, expectedHost.hostID, app.connection()?.url) : null;
+      if (link?.kind === 'publicMedia' || link?.kind === 'inlineMedia') { void openMarkdownMedia(link); return; }
+      if (link?.kind === 'file' && ['audio', 'video'].includes(resourceKind(link.path)) && resourceWithin(link.path, resourcePath(file.directory))) {
+        if (file.onOpen) file.onOpen(link.path);
+        else void openMarkdownMedia({ path: link.path });
+        return;
+      }
       const path = resolveResourceLink(file.path, event.url, file.directory);
       if (path) file.onOpen?.(path);
       else if (resourceWebPreviewIntent({ directory: file.directory, href: event.url }).supported) void previewHTML(event.url);
@@ -582,7 +626,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   };
   return <View class="flex-1">
     <NativeToast testID="resource-speech-toast" active={active()} message={speechNotice()} />
-    <If when={!!sheetPresenter && playback()}>{() => {
+    <If when={!!sheetPresenter && (playback() || rich())}>{() => {
       sheetPresenterReady.set(false);
       return <ResourceHTMLPresentationAnchor config={{ owner: sheetPresenter!, expectedHost }} closing={false} closeAttempt={0}
         style={{ position: 'absolute', width: 0, height: 0 }} accessible={false} onReady={event => { if (event.owner === sheetPresenter) sheetPresenterReady.set(true); }} />;

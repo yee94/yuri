@@ -65,6 +65,8 @@ NativeImagePreview({
 
 - `items: { src, fullSrc?, label?, intrinsicSize?, renderImage? }[]`. An empty list reports
   `onOpenChange(false)` instead of leaving a dead dialog.
+- On Android the dialog draws behind the status bar so the preview and the conversation share the
+  same window origin for thumbnail transitions. The close and zoom controls stay in the safe area.
 - `sourceFrame` is the thumbnail's page frame when it was pressed; `measureSource(index)` is
   called when closing so the return animation lands on the _live_ source.
 - `active === false` (page backgrounded, surface inactive) and `current() === false` close
@@ -151,6 +153,9 @@ bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts \
 # Real UIKit scroll-view pull/paging (booted simulator required):
 NSH_IMAGE_PREVIEW_IOS=1 bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts \
   packages/nsh/native-image-preview-native.test.ts
+# Android window coverage, swipe dismissal and system Back (emulator or device):
+NSH_IMAGE_PREVIEW_ANDROID_DEVICE=emulator-5554 bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts \
+  packages/nsh/native-image-preview-native.test.ts -t 'Android:'
 ```
 
 Verified here:
@@ -172,6 +177,10 @@ Verified here:
 - `--target ios` on the booted iPhone 17 Pro Max simulator with `NSH_IMAGE_PREVIEW_IOS=1`: 6/6 —
   the same cases plus `drag(0, 260)` on the image dismissing the viewer, gallery paging, close and
   the retirement completion on UIKit.
+- `--target android` on an API 35 emulator: the preview now covers the full 390×844pt window
+  (previously 390×820pt). A short pull settles, a full pull dismisses, and system Back dismisses
+  after reopening. A recording of the message attachment fixture shows the 200% image shrinking
+  to its original thumbnail when closed.
 - The automatic simulator run cannot produce a double click: two `app.press` steps there are
   ~644ms apart and both report `clickCount 1`, so double-tap zoom is verified headless only.
 - `node scripts/build-ios.mjs` builds the full arm64 simulator app after this change; it was
@@ -184,7 +193,7 @@ Not verified (accurate边界):
 - Physical iOS/Android devices: rubber-band damping, pinch magnification, edge hand-off between
   a zoomed page and the pager, and Android's pull implementation.
 - Opening/returning frame-by-frame visual parity with the Web crop animation (geometry is unit
-  tested; the native animation was observed only as a state change).
+  tested, and Android's return was checked against the native thumbnail).
 - Desktop wheel zoom (not implemented; the Web viewer has it), keyboard shortcuts, VoiceOver /
   TalkBack order, and iOS `statusBar` styling (the capability is not granted).
 - Memory/scroll cost for very large galleries (all pages are mounted by design).
