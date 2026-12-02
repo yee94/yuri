@@ -101,6 +101,42 @@ async function open() {
   const chat = state.createChat(target); await chat.draftReady; await ticks(); return { state, chat };
 }
 
+it('keeps the last running projection across same-Host leases and clears it on a Host change', async () => {
+  const state = await import('./state');
+  const fallback = handler;
+  handler = (path, method, body) => path === '/api/session/active' ? { s: { type: 'running' } } : fallback(path, method, body);
+  await state.loadConnections(); state.runtimeLifecycle(); await ticks();
+  const emitWork = (scope: RuntimeScope | null, type: string, created?: number) => {
+    for (const listener of h.listeners.get('runtime.event') ?? []) listener({ key: 'global', expectedHost: scope, data: JSON.stringify({
+      type: 'yuri:session-work', properties: { type, directory: target.directory, created, properties: { sessionID: target.id } },
+    }) });
+  };
+  const oldScope = nativeScope, oldDisplay = state.app.hostDisplayRevision();
+  emitWork(oldScope, 'session.execution.started', 123); await ticks();
+  expect(state.sessionWork().authoritative).toBe(true);
+  expect(state.sessionWork().executionStartedAt.get(target.id)).toBe(123);
+
+  const active = deferred<unknown>();
+  handler = (path, method, body) => path === '/api/session/active' ? active.promise : fallback(path, method, body);
+  background();
+  expect(state.sessionWork().authoritative).toBe(false);
+  expect(state.sessionWork().running.has(target.id)).toBe(true);
+  foreground(); await ticks();
+  emitWork(oldScope, 'session.execution.succeeded'); await ticks();
+  expect(state.app.hostDisplayRevision()).toBe(oldDisplay);
+  expect(state.sessionWork().executionStartedAt.get(target.id)).toBe(123);
+  active.resolve({ s: { type: 'running' } }); await ticks();
+  expect(state.sessionWork().running.has(target.id)).toBe(true);
+
+  const other = deferred<unknown>();
+  handler = (path, method, body) => path === '/api/session/active' ? other.promise : fallback(path, method, body);
+  await state.switchConnection('B'); await ticks();
+  expect(state.app.hostDisplayRevision()).not.toBe(oldDisplay);
+  expect(state.sessionWork().running.size).toBe(0);
+  expect(state.sessionWork().executionStartedAt.size).toBe(0);
+  other.resolve({}); await ticks();
+});
+
 it('uses the same remote authority for history, prompts, interrupt and content events even when session and directory match', async () => {
   const state = await import('./state'); await state.loadConnections(); state.runtimeLifecycle(); await ticks();
   const remoteA = { hubId: 'hub', hostId: 'remote-a', instanceId: 'instance-a' };

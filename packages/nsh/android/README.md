@@ -26,7 +26,7 @@ bun run --cwd packages/nsh android:build
 `~/.android/debug.keystore`）。构建证据：`.nsh/out/android-evidence.json`。
 可用 `NSH_ANDROID_BUILD_OUTPUT` 指定独立的构建输出目录。
 脚本直接调用 SDK 工具，无 Gradle、无 Kotlin。
-使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.8.0 SDK 包含原生导航优化。系统返回手势拖动或两页 slide 合成期间，`Backdrop` 暂停采样导航硬件图层中的背景，恢复普通绘制后重新采样。
+使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.8.0 SDK 在原生层关闭背景模糊：`Mounter` 不再为任何 View 创建 `Backdrop`，TSX 中的 `backdropFilter` 在 Android 不生效。
 NSH 0.8.0 自带单图元透明度优化，半浮层的单色遮罩由 HWUI 直接应用淡入淡出的透明度，省去全屏离屏缓冲。
 同一 SDK 提供系统文件选择器的生命周期接线。`MainActivity` 将原生 `ForegroundHold` 同步传递给 `NshView`，选择器覆盖主 Activity 时保留原草稿和选择操作，退出选择器后沿用正常前后台管理。验证系统选择器时使用含此接线的 SDK 构建 APK。
 二维码解码使用已有的 `libs/zxing-core-3.5.3.jar`，构建脚本离线校验固定 SHA-256 后参与 javac/d8。Camera2 分别选择 `SurfaceHolder` 预览流和 YUV 解码流，预览固定相机缓冲区尺寸，按传感器和屏幕方向等比居中裁切。`QrZxingDecoder` 在设备端读取最新亮度帧，只识别 QR，不将二维码内容写入日志。
@@ -108,9 +108,9 @@ Passkey 的 RP 校验读取 manifest meta-data
 
 附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。系统文件选择器的结果与启动失败释放 presentation hold，取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
 
-会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮与独立搜索框使用当前主题纯色。Android 12 起，展开的 Select、输入候选和选择器半浮层使用半透明主题底和普通背景模糊。旧版 Android 使用主题实底。
+会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮、独立搜索框、Toast、展开的 Select、输入候选和选择器半浮层使用当前主题纯色，不使用背景模糊。
 
-模型、Agent 和新会话选择器的 72%／98% 档位由 NSH Sheet 原生手势驱动。拖动只平移面板，较低档遮住的空间在列表末尾或固定操作区预留，档位切换或键盘出现时更新。模型列表和供应商栏滚动期间暂停背景采样，惯性滚动结束后恢复毛玻璃。模型收藏图标在 SVG 内应用透明度，避免滚动时逐行创建离屏图层。
+模型、Agent 和新会话选择器的 72%／98% 档位由 NSH Sheet 原生手势驱动。拖动只平移面板，较低档遮住的空间在列表末尾或固定操作区预留，档位切换或键盘出现时更新。模型收藏图标在 SVG 内应用透明度，避免滚动时逐行创建离屏图层。
 
 左滑打开的会话切换器直接用原生动画插值绘制半透明遮罩，避免在拖动和滚动时为遮罩分配全屏离屏图层。共用任务行的项目标记底色、描边和分隔线也直接采用带透明度的主题色。
 

@@ -50,6 +50,7 @@ function notificationCatalogState(): NotificationCatalogState {
 export const app = {
   connections: signal<Connection[]>([]), connection: signal<Connection | null>(null),
   runtimeScope: signal<RuntimeScope | null>(null),
+  hostDisplayRevision: signal(0),
   notificationCatalog: notificationCatalogState,
   projects: signal<Project[]>([]), sessions: signal<Session[]>([]), bots: signal<Row[]>([]), tasks: signal<Row[]>([]),
   botsEnabled: signal(false),
@@ -176,6 +177,10 @@ export async function loadConnections(options: { forceReconnect?: boolean } = {}
   if (read !== connectionRead || lifecycle() !== 'active') return;
   adoptConnections(saved);
 }
+function resetHostDisplay() {
+  sessionWork.set(emptySessionWork);
+  app.hostDisplayRevision.set(app.hostDisplayRevision() + 1);
+}
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire();
@@ -188,7 +193,10 @@ function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
     reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear();
     runtimeReady.set(false); app.runtimeScope.set(null); app.online.set(false); app.loading.set(false);
     if (reason === 'host') {
+      resetHostDisplay();
       app.authExpired.set(false); app.relayAuthFailed.set(false); app.everConnectedForHost.set(false);
+    } else if (sessionWork().authoritative) {
+      sessionWork.set({ ...sessionWork(), authoritative: false });
     }
   });
 }
@@ -202,7 +210,10 @@ function adoptConnections(saved: ConnectionSnapshot) {
   batch(() => {
     if (authorityChanged) {
       rootErrorActions.retire();
-      if (!sameHostResume) { historyCache.clearMemory(); nativeCatalogCache.clear(); }
+      if (!sameHostResume) {
+        if (pendingRetirement !== 'host') resetHostDisplay();
+        historyCache.clearMemory(); nativeCatalogCache.clear();
+      }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
       else if (changed || authorizationChanged) chatAuthorityRetirements.forEach(retire => retire('host'));
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
@@ -439,7 +450,7 @@ export function runtimeLifecycle() {
     const captured = generation;
     let alive = true;
     const current = () => alive && runtimeReady() && captured === generation && sameRuntimeScope(scope, app.runtimeScope()) && !switching && lifecycle() === 'active';
-    const work = createSessionWork({ current, request: bindRequest(scope), publish: value => sessionWork.set(value) });
+    const work = createSessionWork({ current, request: bindRequest(scope), publish: value => sessionWork.set(value), previous: untracked(sessionWork) });
     effect(() => { const sessions = app.sessions(); untracked(() => work.setCatalog(sessions)); });
     void work.refresh();
     let transportOpened = false;
@@ -493,12 +504,12 @@ export function runtimeLifecycle() {
     const connectStream = async () => { if (!current()) return; await native('runtime.stream', { path: '/api/yuri/events', key: 'global', ...(scope ? { expectedHost: scope } : {}) }); };
     void connectStream().catch(failure => { if (current()) report(failure, { current, retry: connectStream }); });
     return () => {
-      alive = false; disconnected(); reconnected();
-      sessionWork.set(emptySessionWork);
+      alive = false; work.dispose(); disconnected(); reconnected();
       connectivityRevision++; app.online.set(false);
       void native('runtime.stop', { key: 'global', ...(scope ? { expectedHost: scope } : {}) }).catch(() => {});
     };
   });
+  cleanup(() => sessionWork.set(emptySessionWork));
 }
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };

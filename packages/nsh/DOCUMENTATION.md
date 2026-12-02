@@ -38,7 +38,7 @@ NSH 引擎的未处理错误由 iOS／Android 原生宿主接管，包括调用�
 | `connection-editor*.ts*` / `ios/connection-editor.swift` | 已保存连接提供一个编辑入口，同页显示名称和地址，使用导航栏保存和脏稿离页保护。改名仅写元数据，替换地址沿用原生重新授权和版本检查 |
 | `blocking.tsx` | 原生权限确认、条件表单、输入校验和答案提交 |
 | `Icon.tsx` | 将现有 Yuri 图标路径绘制为 NSH 原生 SVG 图片 |
-| `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件和 Tab 使用主题纯色与细描边，展开的选择面板使用普通毛玻璃。四 Tab 使用悬浮胶囊与共享 SVG 图标，iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
+| `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件、Tab 和展开的选择面板使用主题纯色与细描边。四 Tab 使用悬浮胶囊与共享 SVG 图标，iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
 | `state.ts` | 按 Host 与页面生命周期隔离的服务端快照、聊天同步、发送与重试 |
 | `notification-root-core.ts` / `notification-global-admission.ts` | 保留 APNs 原控制器的设置、live admission 与 launch 恢复；失败分别按 settings、live eventID、launch receipt 所有，成功只清自身失败。后台配置和投递失败留在控制器状态内，通知设置中的主动操作使用 Toast |
 | `model.ts` | OpenCode projection / contact / inbox / event 的纯数据适配 |
@@ -148,7 +148,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - Android 会话回合操作使用 24dp 按钮和 14dp 图标。展开的输入工具栏沿用移动 WebView 尺寸：附件和听写 24×36dp、Agent 和模型高 26dp、发送和停止为 32dp 按钮内的 24dp 圆盘。Agent、模型及发送区在按钮上下留出额外点击范围。
 - Android 收起的输入条使用 24dp 操作列。发送不可用且无需显示停止或提交进度时，草稿预览占用释放的空间。发送和停止的圆盘与展开态同为 24dp。
 - Android 历史 Changes 卡片使用 28dp 操作行和 32dp 文件行。标题和操作组在横向空间不足时可分两行，增删数字等宽显示。
-- Android 输入框对齐移动 WebView 的纯色材质。浅色使用主题背景，深色将主题前景色按 8% 混入主题背景。展开、收起、普通会话、新会话、Bot 和问一嘴复用该材质。浮动 Tab、项目卡片、顶栏按钮与菜单使用主题实底。展开的 Select、输入候选和模型／Agent／项目／分支选择面板参照移动 WebView，由容器绘制半透明主题底和 20pt 背景模糊，列表透明。Android 12 以下沿用主题实底。Android Host 根据原生滚动开始及最后一次滚动后 120 ms 发布状态变化，用于在滚动和页面切换时暂停循环状态动画。会话正文的 Android 闪光文字使用原生透明度脉冲。Android SDK 在预测性返回和滑动转场期间暂停背景采样。顶栏弹层复用 NSH Popover 的坐标与触摸遮罩，UIKit slot 使用 `navigation.anchor` 和原生触摸去重。
+- Android 输入框对齐移动 WebView 的纯色材质。浅色使用主题背景，深色将主题前景色按 8% 混入主题背景。展开、收起、普通会话、新会话、Bot 和问一嘴复用该材质。浮动 Tab、项目卡片、顶栏按钮、菜单、Toast、展开的 Select、输入候选和模型／Agent／项目／分支选择面板使用主题实底，列表透明。Android 不使用背景模糊和带模糊的 `filter` 阴影：背景模糊每帧重录背后内容并模糊整块区域，`filter` 阴影为每个 View 增加离屏模糊。共享 iOS 材质在 Android 用 `androidFloatingSurface()` 等实底覆盖，助理气泡的浅色阴影画在 SVG 内。`android-surface-cost.test.ts` 扫描生产源码，SDK 构建脚本在原生层关闭背景模糊。Android Host 根据原生滚动开始及最后一次滚动后 120 ms 发布状态变化，用于在滚动和页面切换时暂停循环状态动画。会话正文的 Android 闪光文字使用原生透明度脉冲。顶栏弹层复用 NSH Popover 的坐标与触摸遮罩，UIKit slot 使用 `navigation.anchor` 和原生触摸去重。
 - Android 会话页隐藏系统 Toolbar，由 `NativeChatHeader` 按 Web `MobileDetailNavigation` 布局绘制一层顶栏：16dp 边距、56dp 内容行、40dp 按钮、15dp 居中单行标题及单层渐隐。渐隐跟随已有会话滚动进度与顶栏一起收起，收起时释放触摸与无障碍焦点；返回仍走 `NavStack`。390dp 的 Android 35 模拟器已核对移动 Web 标题区域和按钮位置、深浅主题、菜单、上下文及返回。真实设备的帧时间、系统字体与 Web 字形的差异仍需设备侧核验。
 - Android 其他所有二级 `NavPage`（设置子页、Bot/任务编辑、项目详情、新会话、向导等）也在 `navigation-page.tsx` 统一隐藏系统 `Toolbar`，叠放共用同一套几何（16dp 边距、56dp 内容行、40dp `androidFloatingSurface()` 圆形悬浮按钮、15dp 居中标题与 `headerFadeStyle` 28dp 透明渐隐遮罩）的 `AndroidDetailHeader`。导航栏右侧图标按钮在 Android 采用 `bg-card border border-border/50` 与悬浮返回按钮材质统一。返回按钮在 `popOnBack !== false` 时通过 `NavigationBridge.java` 的 `navigation.back` 桥接调用 `NshView.handleBack()` 退栈，`popOnBack === false` 时直接走 `onBackPress` 保护未保存改动。可滚动页面传入 `overlayContent` 让正文穿过半透明渐隐遮罩，并通过 `navigation-inset.ts`（`androidNavigationHeaderTopInset`）自动叠加顶栏首屏留白；非滚动页由 `NavPage` 自动补齐 `paddingTop`；`NativeSheet` 内部通过 `AndroidNavigationSheetProvider` / `AndroidNavigationHeaderInsetProvider` 重置安全区与顶距，避免半浮层内嵌套 `Scroll` 或 `NavPage` 双重留白。
 - 工具组、reasoning 和 shell 输出的缩进竖线与 Web 同源，由 `nativeToolThemeTokens` 将 `tools.border`（缺省为 `interactive.border` 30%）再乘 40% 不透明度，Host 快照到达前回退为普通 `border` token。Activity 外层展开后直接排列正文和工具组。普通会话的 assistant 正文使用主题 `chat.assistantMessage`，缺省时使用 `surface.foreground`。reasoning 正文使用次要文字色。工具组标题、摘要和图标消费当前主题的工具色投影，耗时栏和工具展开箭头使用次要文字色，展开箭头叠加 70% 不透明度。Activity 与工具组按下时使用 Web 悬停同款的 6% 前景色底。
@@ -156,7 +156,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - 一级页加载态不用占竖向空间的原生刷新菊花：`OuterHeader` 的 `loading` 在标题行中央叠加一行小号 `common.loading` 文案（绝对定位、不增高、不拦触摸）。Projects 首页与助理目录的 `refreshing` 只由用户真实下拉驱动（各自 `pullRefreshing`），后台/定时刷新不再触发原生 RefreshControl 撑开内容；下拉松手后的原生菊花仍保留，刷新结束（或页面退役）即复位。
 - 四个首页 Tab 首次访问时挂载，随后切换只隐藏容器并隔离无障碍树。项目/工作树展开状态、目录显示条数、助理与设置搜索、计划筛选与当前历史分页随页面保留。`active` 由所选 Tab 和导航顶层共同控制，隐藏会退役 page-operation。连接 ID、URL 或授权身份变化时重建四个页面。
 - 首页和会话切换器的任务列表消费同一连接的 session-index、置顶顺序、live running/待处理请求和未读状态，并跟踪索引头成员与可选 `time.settled`。运行中成员在 `sessionWork` 权威时由事件驱动；页面自己的回退列表在权威期间同步为它的 `executing`，前台恢复或重连暂失权威时回退到最后一次权威结果，不会回到页面首次读取的 `/api/session/active` 快照，已完成的任务不会重新显示为运行中。普通项目目录分页不会把尾部旧会话变成活跃任务。任务按当前展示页的项目按需查轻量 Git 状态，保留已确认的分支直到新的权威结果；Worktree 行优先使用自己的分支元数据。未置顶任务优先显示待处理请求，其余按活动时间倒序，未读只影响标记和筛选。滚动进入视口的列表末尾自动展开下一页，关闭任务视图不再派生卡片。
-- 任务卡的运行状态由实时会话、后代和 Shell 决定。会话自身优先使用 Host 的 `session.execution.started` 事件时间，其次复用 WebView 远程任务的会话索引时间。只有后代或 Shell 在运行时，使用当前活跃工作中最早的可用 Host 时间。Host 没有起点时，显示客户端首次确认持续运行后的时长下限（`≥`），实时状态结束后清除该下限。会话覆盖任务页时保留运行状态。定时器仅在任务页可交互且应用在前台时运行，到达下一秒或分钟时更新同一个文本节点。
+- 外层任务状态由前台 Host 的单一 `sessionWork` owner 核验。完成事件立即更新运行成员。已有运行任务时，索引版本通知会合并触发一次权威回读，通知也缺失时按 15 秒间隔核验；会话读 `/api/session/active`，Shell 只核验已显示运行的目录。回读失败保留状态，成功的空结果清除已结束的工作。空闲和退到后台时取消定期核验，回读不刷新对话内容。
+- 任务卡的运行状态由实时会话、后代和 Shell 决定。会话自身优先使用 Host 的 `session.execution.started` 事件时间，其次复用 WebView 远程任务的会话索引时间。只有后代或 Shell 在运行时，使用当前活跃工作中最早的可用 Host 时间。Host 没有起点时，显示客户端首次确认持续运行后的时长下限（`≥`），实时状态结束后清除该下限。会话覆盖任务页或同一 Host 的应用切后台时保留最近已知状态与起点。后台退役读写和事件租约，回前台用新租约重新确认状态，成功的空快照移除对应的运行标记。切换 Host 或重新授权会清理保留状态。定时器仅在任务页可交互且应用在前台时运行，恢复后从原起点按实际时间计算，到达下一秒或分钟时更新同一个文本节点。
 - 项目首页「置顶」仅展示手动置顶的会话，列表为空时隐藏。运行中和未读状态在会话行显示，置顶区的计数和拖排范围按置顶成员计算。
 - 已归档筛选合并现有 `archived=true` 分页与 Host 索引明确提供的 settled 记录，以已加载记录的归档/settle 时间排序。仅筛选可见时读取；搜索覆盖或切换筛选保留已加载页、游标和失败状态。真实归档卡片复用 `createSettingsArchiveRestore`，按会话自身目录恢复；回读失败保留卡片并在原行显式重试，确认后只移除该卡片，不重置列表游标。
 - 任务列表沿用 Web 的全宽平面行、更多菜单和完成态插画。点击、长按和侧滑共用动作准入：运行、待回答或待授权任务不启动新归档，明确重试才进入已有确认流程；横滑只改变当前行，后一行打开时关闭前一行。分支未加载时显示占位，确认非 Git 才显示项目路径。
@@ -164,7 +165,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - 任务侧滑读态使用中性 `surface.muted`，归档独立使用 Web `solid-destructive`；全滑第一次越过阈值时由 `nsh/mobile` 给一次中等触感，操作仍在松手后触发。任务「更多」仅改本地内容分组和初始内容高度，继续由 `NativeSheet` 的真实 UIKit dismiss completion 放行已选动作及原目标授权复核。Active 权威空态（含只剩置顶）与 Web 共用插画，CTA 调用 ProjectsHome 已有新建入口。公开会话分享在 Web V2 同样关闭，不用原生单条消息分享替代。
 - 移动 WebView 和 NSH 的未读、已归档筛选确认无结果后，居中显示同一张任务清单插画和「没有符合条件的任务」。新建会话按钮只出现在进行中的空状态。
 - NSH 的项目首页和 Bot 首次创建引导沿用移动 WebView 的图标与文案。Bot 空对话使用该 Bot 的头像、名称和说明。计划页与单个计划的历史列表共用带历史图标的空状态。文件读取失败和插件应用列表沿用 Web 的预览插画，原有重试动作由各自页面处理。
-- 文件树和任务卡从同一份项目设置读取自定义或自动发现图标的版本，经 `resources.read` 的 `projectIcon` 来源提交项目 ID、版本和当前授权。iOS 和 Android 在原生侧构造固定 `GET /api/projects/:projectId/icon?v=…`，Direct 和 Relay 复用现有认证字节读取。只把 5 MiB 以内、MIME 受限的图片编码交给本地 NSH `Image`。每个授权的同一版本合并读取，使用有限内存缓存，和附件缩略图共用单并发队列。页面被会话覆盖或切到其他 Tab 时保留已显示的图标，取消该视图对未完成读取的订阅。缺少元数据、请求失败或解码失败时显示已有内置图标。授权或版本变化时切换图标绑定并忽略旧结果。
+- 文件树和任务卡从同一份项目设置读取自定义或自动发现图标的版本，经 `resources.read` 的 `projectIcon` 来源提交项目 ID、版本和当前授权。iOS 和 Android 在原生侧构造固定 `GET /api/projects/:projectId/icon?v=…`，Direct 和 Relay 复用现有认证字节读取。只把 5 MiB 以内、MIME 受限的图片编码交给本地 NSH `Image`。每个授权的同一版本合并读取，使用有限内存缓存，和附件缩略图共用单并发队列。页面被会话覆盖、切到其他 Tab 或同一 Host 的应用切后台时保留已显示的图标，取消该视图对未完成读取的订阅。回到前台仅以新租约继续缺失的图标读取。缺少元数据、请求失败或解码失败时显示已有内置图标。Host、授权或版本变化时切换图标绑定并忽略旧结果。
 - 索引持有的普通任务和 settled 卡片使用 `POST/DELETE …/settle`。索引快照省略 `supportsTaskSettle` 时沿用已知能力，初次连接可以通过现有接口执行任务归档。Host 明确返回 `false` 或接口返回 501 后收起任务归档动作。归档置顶任务时由同一 Host 事务解除置顶；卡片等权威索引回读再换分组。写入失败保留原行，重试先读索引；已确认的写入只重试读。真实归档完全独立，缺失的 `time.settled` 不作推断。
 - 首页的实例入口切换整个已保存连接，提交时核对当前页面仍有效且目标仍可用。合入主干后，`GET /api/hosts` 由 Host 的 remote-hosts gateway 提供，未启用 Hub 的 Host 返回 `supported: false`。跨 Host 路由需要携带目标 `instanceId` 并校验 Host 授权代际。现有 `runtime.request` 没有目标实例请求头，`ChatTarget` 也没有 Hub/Host 身份。
 - ProjectsHome 的外层无 padding View 只拥有可用宽度、452pt 上限与居中；内层 stretch View 唯一拥有固定 18pt 水平 inset、density 间距和原有 content 测量 ref。左右 safe-area 仍归 application，Scroll 的刷新、拖排租约和底部 Tab 内容 inset 不变。`projects-native.test.ts` 用真实 headless mount frames 覆盖四档 density、竖横屏和大屏；headless 原样布局本身对称。实际 UIKit 的 `7561343c` 快照仍观察到 toggle x18/w286、menu x304/w36，故该容器调整未通过 UIKit 验收；扁平 AX 没有 card/Scroll 祖先，不能由菜单右缘推断真实 card frame。下一步的独立原生对象几何、三种最小布局与原 NSH ref/onLayout 对照载体见 `tests/projects-insets-uikit/README.md`，不得将 headless 或构建通过替代实际 UIKit 左右 inset 验收。
@@ -429,6 +430,8 @@ iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为
 
 引用与文本由 `createChat.setDraftText` 原子编辑，`insertReference` 确认后才具有结构化语义。草稿和未知发送各持有独立的 scope/sidecar 快照；失败重试不得借用当前新草稿。Bot/Shell 不支持的引用在核心明确拒绝，不能静默丢弃。输入不触发网络读取；候选查询只在 picker 存在时运行。
 
+普通会话与新会话发送「@ 对话」时复用移动 WebView 的会话引用格式。正文保留 `@标题`，模型上下文携带会话 ID、标题和所属目录，供按需读取。提交仅使用草稿中已确认的引用，发送路径不读取被引用会话的历史。
+
 队列取消未获权威确认前，不允许将编辑项重新发送。草稿恢复失败与写入失败分开重试，保留当前输入。Git status 失败不等于干净仓库；展开刷新失败保留前次列表，关闭时不构造每文件行。
 
 原生凭据只存于当前设备 Keychain。与移动 Web 一致，主动扫码读到配对码或直连地址后立即发起连接，仅在 Host 要求密码时显示密码输入；粘贴链接仍需用户提交。首次启动收到配对深链时直接兑换，已有连接上的外部配对深链进入欢迎页的链接弹层确认。HTTP redirect 不转发 Authorization。配对兑换的一次性 secret 不写普通 Storage、日志或仓库。
@@ -493,7 +496,7 @@ Android 与 iOS 的有意差异：
 
 | 模块 | 职责 |
 | --- | --- |
-| `usage-ring-core.ts` / `usage-ring-grid.tsx` | 与 Web `UsageRingGrid` 对齐的 34pt SVG 环图、每账号最多两个主环、溢出窗口行和重置汇总。会话用量弹层保留 Host 的账号索引、供应商顺序和隐藏设置，账号之间使用随主题变化的 0.5pt 淡分割线。部分读取失败时保留已有用量，诊断文本仅留在数据状态。设置用量页仍提供详细状态。 |
+| `usage-ring-core.ts` / `usage-ring-grid.tsx` | 与 Web `UsageRingGrid` 对齐的 34pt SVG 环图、每账号最多两个主环、溢出窗口行和重置汇总。会话用量弹层保留 Host 的账号索引、供应商顺序和隐藏设置，账号之间使用随主题变化的 0.5pt 淡分割线。每次打开弹层时按会话目录请求 Host 刷新 Magpie 用量，同一在途刷新合并处理。刷新期间显示进度并保留已有账号和用量。部分读取失败时保留已有用量，诊断文本仅留在数据状态。设置用量页仍提供详细状态。 |
 | `chat-models-helpers.ts` | 在保留三导入隔离的前提下，通过 `pickerModels` 过滤已屏蔽的 `'opencode'`（保留 `'opencode-go'`），并对齐 `liftSelectedProvider`、`rankPickerSearchEntries` 与多词/解码 ID 匹配（`chat-models.tsx`、`features-model-picker.tsx`） |
 | `projects-worktree-branches.ts` / `projects-worktree-form.ts` | 复用共享 `rankBranchesForQuery`，补齐多词、子序列缩写、`currentBranch` 与 `branchRecency` 排序 |
 | `transcript-search.ts` / `transcript-search-bar.tsx` | 对话内搜索（`chat-header.tsx` 菜单 `search` 与 `mod+f`/`escape` 快捷键）：按时间顺序遍历已加载消息、保持倒序 `<List>` `scrollToIndex` 行映射、聚焦高亮与循环上下条导航 |

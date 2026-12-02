@@ -696,6 +696,31 @@ describe('native chat authority and lifecycle', () => {
     expect(posts[1].body).toMatchObject({ id: pending.id, text: pending.compiled?.text, skills: [{ id: 'old' }] });
     expect(second.referenceDocument()).toEqual(edited);
   });
+  it.each(['steer', 'queue'] as const)('retries a persisted session reference with %s delivery after failed prompt preparation', async delivery => {
+    let state = await import('./state'); await state.loadConnections();
+    const first = state.createChat(target); await first.draftReady;
+    first.setDraftText('Read ');
+    first.insertReference({ kind: 'session', value: 'prior', label: 'Previous', directory: '/other' });
+    const references = first.referenceDocument();
+    first.pendingSend.set({ id: 'msg_retry_reference', text: references.text, references, files: [], delivery, uncertain: false });
+    await first.flushDraft();
+
+    vi.resetModules(); state = await import('./state'); await state.loadConnections();
+    const restored = state.createChat(target); await restored.draftReady;
+    expect(restored.pendingSend()?.references).toEqual(references);
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path.startsWith('/api/session/prior/message')) throw new Error('Referenced history unavailable');
+      if (path.includes('/prompt?')) return { id: (body as Record<string, unknown>).id, sessionID: 's', payload: { text: (body as Record<string, unknown>).text } };
+      return normal(path, method, body);
+    };
+    expect(await restored.retrySend()).toBe(true);
+    expect(requests().filter(input => input.path.includes('/prompt?'))).toEqual([
+      expect.objectContaining({ body: expect.objectContaining({ id: 'msg_retry_reference', delivery, text: expect.stringContaining('Read @Previous') }) }),
+    ]);
+    expect(restored.pendingSend()).toBeNull();
+    expect(restored.draft()).toBe('');
+  });
   it('captures an isolated conversation quote in the durable prompt and reuses it after an ambiguous send', async () => {
     let state = await import('./state'); await state.loadConnections(); const first = state.createChat(target); await first.draftReady;
     const normal = handle;
@@ -1160,6 +1185,25 @@ describe('native chat authority and lifecycle', () => {
 
     emit('yuri:session-work-ready', {}, 'global'); await flush();
     expect(count('/api/session/active') - before).toBe(2);
+  });
+  it('clears a finished task when the index revision arrives without the live completion event', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const normal = handle;
+    let active: unknown = { data: { s: { type: 'running' } } };
+    handle = (path, method, body) => path === '/api/session/active' ? active : normal(path, method, body);
+    state.app.sessions.set([target]);
+    state.runtimeLifecycle(); await flush();
+    emit('yuri:event-stream-ready', { sessionWork: true }, 'global'); await flush();
+    expect(state.sessionWork().authoritative).toBe(true);
+    expect(state.sessionWork().running.has('s')).toBe(true);
+
+    active = { data: {} };
+    for (let index = 0; index < 10; index++) emit('yuri:session-index-changed', { revision: index }, 'global');
+    const reads = () => requests().filter(input => input.path === '/api/session/active').length;
+    const before = reads();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(state.sessionWork().running.has('s')).toBe(false);
+    expect(reads() - before).toBe(1);
   });
   it('recognizes a recovered Host before the scheduled task catalog finishes', async () => {
     const state = await import('./state'); await state.loadConnections();

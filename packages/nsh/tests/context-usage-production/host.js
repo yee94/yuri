@@ -165,7 +165,10 @@ export function createHost(player) {
         historyReads++; if (failHistory) { failHistory = false; return { status: 503, body: { error: 'Synthetic context history unavailable' } }; }
         return ok({ data: [assistant, user], complete: true });
       }
-      if (path === '/api/session/' + alternate.id + '/message') { route.expect('GET', ['directory', 'limit', 'order'], ['directory', 'limit', 'order']); return ok({ data: [], complete: true }); }
+      if (path === '/api/session/' + alternate.id + '/message') {
+        route.expect('GET', ['directory', 'limit', 'order'], ['directory', 'limit', 'order']);
+        return ok({ data: [{ ...user, id: 'alternate-user', sessionID: alternate.id, text: 'Message in the other conversation' }], complete: true });
+      }
       if ([sessionID, alternate.id].some(id => ['inbox', 'permission/request', 'form'].some(suffix => path === '/api/session/' + id + '/' + suffix))) { route.expect('GET', ['directory'], ['directory']); return ok([]); }
       throw new Error('Unexpected context production request: ' + input.path);
     } catch (failure) {
