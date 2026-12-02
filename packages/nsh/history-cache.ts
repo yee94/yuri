@@ -47,14 +47,10 @@ export const isSettledHistorySnapshot = (snapshot: Pick<Snapshot, 'messages' | '
   !snapshot.provisional?.length && snapshot.messages.every(isSettledHistoryMessage);
 
 /** Native Storage accounts its shared quota in UTF-8 bytes of keys and values. */
-function utf8Bytes(text: string): number {
-  let bytes = text.length;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code > 0x7f) bytes += code > 0x7ff && (code < 0xd800 || code > 0xdfff) ? 2 : 1;
-  }
-  return bytes;
-}
+const utf8 = new TextEncoder();
+// Inputs are JSON text, which escapes lone surrogates, so the native count is exact; a per-character
+// JS loop over a megabyte record cost tens of milliseconds on every history page commit.
+const utf8Bytes = (text: string): number => utf8.encode(text).length;
 
 /** A seed is never live: the reopened Chat restores no stream overlay from it. */
 function presentationRow(message: Message): Message {
@@ -129,7 +125,7 @@ function durableRowSize(message: Message): number {
 /** Presentation seeds only. createChat remains the sole message/stream/cursor authority. */
 // NSH Storage refuses writes past 5 MiB for the whole app; history leaves room for drafts and settings.
 const durableHistoryBytes = 3 * 1024 * 1024;
-export function createNativeHistoryCache(storage: Storage, limits: { sessions: number; bytes: number; durableSessions: number; durableBytes?: number } = { sessions: 12, bytes: 64 * 1024 * 1024, durableSessions: 150 }) {
+export function createNativeHistoryCache(storage: Storage, limits: { sessions: number; bytes: number; durableSessions: number; durableBytes?: number } = { sessions: 12, bytes: 64 * 1024 * 1024, durableSessions: 150 }, options: { durableDelay?: number } = {}) {
   const durableBytes = limits.durableBytes ?? Math.min(limits.bytes, durableHistoryBytes), durableEntryBytes = Math.floor(durableBytes / 2);
   const memory = new Map<string, { snapshot: Snapshot; bytes: number; validation?: Validation }>();
   // Settled turn diffs are immutable for a turn-changes signature. They live beside the snapshot
@@ -144,6 +140,24 @@ export function createNativeHistoryCache(storage: Storage, limits: { sessions: n
   let clearFlight: Promise<void> | undefined, clearVersion = 0;
   function serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = tail.catch(() => {}).then(work); tail = result; return result;
+  }
+  // Disk writes of one session wait for a quiet period, so an opening fill or a burst of commits
+  // serializes once after the transition instead of on every page. Memory is always immediate.
+  const durableGates = new Map<string, (flushed: boolean) => void>();
+  function durableGate(key: string, current: () => boolean): Promise<() => boolean> {
+    if (!options.durableDelay) return Promise.resolve(current);
+    // The superseded write runs at once and drops itself on the per-key revision.
+    durableGates.get(key)?.(false);
+    return new Promise(resolve => {
+      const release = (flushed: boolean) => {
+        clearTimeout(timer);
+        if (durableGates.get(key) === release) durableGates.delete(key);
+        // A flush runs before the runtime suspends or the Chat closes: it keeps the currency it has now.
+        resolve(flushed && current() ? () => true : current);
+      };
+      const timer = setTimeout(() => release(false), options.durableDelay);
+      durableGates.set(key, release);
+    });
   }
   async function readIndex(): Promise<Index> {
     const raw = await storage.getItem(indexKey);
@@ -325,13 +339,13 @@ export function createNativeHistoryCache(storage: Storage, limits: { sessions: n
         originalContentIDs: value.messages.filter(message => message.contextContent && message.contextContent === message.content).map(message => message.id), turnChanges: turns });
       const bytes = messages.reduce((sum, message) => sum + memoryRowSize(message), 256);
       retain(key, data, bytes, isSettledHistorySnapshot(snapshot) ? validation : undefined);
-      const work = serialize(async () => {
-        if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) return;
+      const work = durableGate(key, current).then(writable => serialize(async () => {
+        if (version !== clearVersion || isRetired(key) || !writable() || revisions.get(key) !== revision) return;
         // Only the newest queued revision serializes; a burst of page commits writes once.
         const durable = durableRecord(data, serializeRecord);
         if (!durable) return;
         const index = await readIndex(); await clean(index);
-        if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) return;
+        if (version !== clearVersion || isRetired(key) || !writable() || revisions.get(key) !== revision) return;
         const reserved = new Set([...index.entries.map(entry => entry.slot), ...index.garbage, ...(index.pending ? [index.pending] : [])]);
         let slot: string;
         do { slot = `${prefix}${Date.now().toString(36)}-${++nextSlot}-${Math.random().toString(36).slice(2)}`; } while (reserved.has(slot));
@@ -354,14 +368,18 @@ export function createNativeHistoryCache(storage: Storage, limits: { sessions: n
           await storage.setItem(indexKey, JSON.stringify(journal));
         }
         await storage.setItem(slot, durable.raw);
-        if (version !== clearVersion || isRetired(key) || !current() || revisions.get(key) !== revision) { await clean(journal); return; }
+        if (version !== clearVersion || isRetired(key) || !writable() || revisions.get(key) !== revision) { await clean(journal); return; }
         const { pending: _pending, ...committed } = journal;
         const next: Index = { ...committed, entries: [...kept, { key, slot, bytes: durable.bytes }],
           garbage: [...new Set([...committed.garbage, ...previous.map(entry => entry.slot)])], owners: { ...committed.owners, ...garbageOwners(index, previous) } };
         await storage.setItem(indexKey, JSON.stringify(next));
         if (next.garbage.length) await clean(next);
-      });
+      }));
       return work.finally(() => { if (revisions.get(key) === revision) revisions.delete(key); });
+    },
+    /** Writes the pending disk record now: before the runtime suspends and when a Chat closes. */
+    flushDurable(key?: string | null) {
+      for (const [pending, release] of [...durableGates]) if (key === undefined || pending === key) release(true);
     },
     peekTurnChanges(key: string | null, turn: string): readonly HistoricalChange[] | undefined {
       if (!key || isRetired(key)) return;

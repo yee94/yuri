@@ -412,7 +412,8 @@ export function runtimeLifecycle() {
   effect(() => {
     const active = lifecycle() === 'active';
     untracked(() => {
-      if (!active) { if (runtimeReady() || !reconnectPending) retireRuntimeAuthority('suspend'); return; }
+      // Pending history disk writes commit before suspension retires their runtime currency.
+      if (!active) { historyCache.flushDurable(); if (runtimeReady() || !reconnectPending) retireRuntimeAuthority('suspend'); return; }
       if (!runtimeReady()) {
         const resume = async () => {
           await loadConnections(); resumeChatOperations();
@@ -504,7 +505,7 @@ export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: Se
   onContactDispatch?: (messageID: string, text: string, draftRevision: number, files: ReturnType<typeof contactSendParts>) => void;
   onPromptDispatch?: (input: { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number; delivery: 'queue' | 'steer' }) => void };
 const chatOwners = signal<number[]>([]);
-const historyCache = createNativeHistoryCache(Storage);
+const historyCache = createNativeHistoryCache(Storage, undefined, { durableDelay: 1000 });
 export const clearHistoryCache = (): Promise<void> => historyCache.clear();
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const retireHistoryAuthorization = (connectionID: string, authorizationID: string) =>
@@ -1217,7 +1218,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       void load(false, selected);
     }, 120);
   }
-  let latestUserSearch: { activation: number; generation: number; found: boolean } | undefined;
+  let latestUserSearch: { activation: number; generation: number; found: boolean; pages: number } | undefined;
   const isAuthoredUser = (row: Message) => row.role === 'user' && row.projectionInfo?.nativeType === 'user'
     && !row.content?.some(part => part.type === 'subtask' || part.type === 'compaction')
     && (!row.content?.length || !row.content.every(part => part.synthetic === true));
@@ -1238,12 +1239,13 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const current = () => laneForeground(lane) && active() && started === activation && generation === historyGeneration();
     const canLoad = () => current() && messagesResolved() && !hasGap() && !historyRepairPending() && !!cursor && !historyError();
     if (!canLoad()) return;
-    const search = { activation: started, generation, found: visibleMessages().some(row => isAuthoredUser(row) && authorityMessageIDs.has(row.id)) };
+    const search = { activation: started, generation, found: visibleMessages().some(row => isAuthoredUser(row) && authorityMessageIDs.has(row.id)), pages: 0 };
     latestUserSearch = search;
     try {
       while (!search.found && canLoad()) {
         const before = cursor;
         await loadOlder(true, lane);
+        search.pages++;
         if (cursor === before) break;
       }
       if (search.found && current()) authoredHistoryGeneration.set(generation);
@@ -1341,9 +1343,13 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         }
       }) : Promise.resolve();
     const messageRead = readsMessages ? applyMessageRead(async () => {
+          // A long tool-only tail hides the latest turn: widen the automatic search pages (40, 80, 100)
+          // so the opening fill costs a few round trips instead of one per 20 rows.
+          const search = older && target.kind === 'session' && latestUserSearch?.activation === activation && !latestUserSearch.found ? latestUserSearch : undefined;
+          const pageLimit = target.kind === 'assistant' ? 30 : search ? Math.min(100, 40 * 2 ** search.pages) : 20;
           const path = target.kind === 'assistant'
             ? `${assistantPath(target.id, 'contact/messages')}?limit=30${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ''}`
-            : `${scoped('message')}&limit=20${older && cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=desc'}`;
+            : `${scoped('message')}&limit=${pageLimit}${older && cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=desc'}`;
           const initialGeneration = historyGeneration();
           // Make the Relay round trips concurrent. Publish only after the metadata fence, and
           // refetch if its revert boundary changed while this first page was in flight.
@@ -1367,7 +1373,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
           const historyAtStart = historyRevision;
           const prefetched = initialPage && initialGeneration === historyGeneration() ? await initialPage : undefined;
           if (prefetched && !prefetched.ok) throw prefetched.failure;
-           let page = messagesFrom(prefetched ? prefetched.value : await request(path), target.kind === 'assistant');
+           let page = messagesFrom(prefetched ? prefetched.value : await request(path), target.kind === 'assistant', pageLimit);
            if (!valid()) return;
           if (historyAtStart !== historyRevision) { queued = true; pendingRefresh.add('messages'); return; }
           if (page.generation !== undefined && contactGeneration !== undefined && page.generation < contactGeneration) return;
@@ -2367,6 +2373,6 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (queueEdit()) await recoverQueueEdit(initialOperationLane);
     if (laneCurrent(initialOperationLane) && pendingSend()) await recoverPendingSend();
   }).catch(fail);
-  cleanup(() => { rememberHistory(); historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
+  cleanup(() => { rememberHistory(); historyCache.flushDurable(cacheKey); historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
   return { title, captureOperation, initialHistoryPending, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
 }

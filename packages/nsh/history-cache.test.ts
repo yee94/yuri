@@ -503,3 +503,32 @@ it('keeps only the newest rows of a window beyond the whole memory budget, as a 
   expect(kept).toMatchObject({ cursor: null, complete: false, partial: true });
   expect(cache.validation('b')).toBeUndefined();
 });
+
+it('coalesces a burst of page writes into one delayed disk record, and a flush commits at once across suspension', async () => {
+  vi.useFakeTimers();
+  try {
+    const storage = storageFixture(), cache = createNativeHistoryCache(storage, undefined, { durableDelay: 1000 }), key = authorizationKey();
+    const records = () => [...storage.values.keys()].filter(name => name.startsWith('nsh:history-cache:v1:record:'));
+    const stored = async () => (await createNativeHistoryCache(storage).read(key))?.messages.map(row => row.id);
+    const writes = ['p1', 'p2', 'p3'].map(id => cache.write(key, snapshot(id), () => true));
+    expect(cache.peek(key)?.messages[0].id).toBe('p3');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(records()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1); await Promise.all(writes);
+    expect(records()).toHaveLength(1);
+    expect(storage.setItem.mock.calls.filter(([name]) => name.startsWith('nsh:history-cache:v1:record:'))).toHaveLength(1);
+    expect(await stored()).toEqual(['p3']);
+
+    // Suspension retires runtime currency right after the flush; the flushed record still commits.
+    let current = true;
+    const pending = cache.write(key, snapshot('left'), () => current);
+    cache.flushDurable(); current = false;
+    await pending;
+    expect(await stored()).toEqual(['left']);
+
+    // Without a flush, a write that lost its currency during the quiet period is dropped as before.
+    const stale = cache.write(key, snapshot('stale'), () => current);
+    await vi.advanceTimersByTimeAsync(1000); await stale;
+    expect(await stored()).toEqual(['left']);
+  } finally { vi.useRealTimers(); }
+});
