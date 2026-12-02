@@ -180,6 +180,10 @@ export const createNativeIosComposerSession = (
     rememberState(state: NativeIosComposerState): void {
       lastText = state.text;
     },
+    focus(): void {
+      if (retainCount === 0 || concealed) return;
+      void getPlugin().focus();
+    },
     /**
      * Visual hide now. The UITextView / glass view stay installed so a later
      * retain or cancelled back can show them again. Teardown is `release`.

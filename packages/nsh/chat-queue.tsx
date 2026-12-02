@@ -1,6 +1,7 @@
 import { cleanup, colorScheme, computed, createMotion, lifecycle, reduceMotion, Scroll, Text, token, View, type JSX, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
+import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
 import { nativeAppearance } from './appearance';
 import { nativeAttachmentImage, nativeAttachmentName } from './attachment-presentation';
 import { restoreAttachmentCitations } from './composer-attachments';
@@ -21,7 +22,9 @@ const previewStyle = { numberOfLines: 1, lineHeight: 20 } as const;
 function QueuePreview(props: { id: string; payload: unknown; onSource: (view: ViewRef | null) => void }) {
   const preview = computed(() => {
     const payload = record(props.payload);
-    const source = text(payload.text);
+    const rawSource = text(payload.text);
+    const quoted = splitQuotedConversationMessage(rawSource);
+    const source = quoted ? (quoted.body.trim() || quoted.quotes[0] || '') : rawSource;
     const newline = source.indexOf('\n');
     const line = newline < 0 ? source : source.slice(0, newline) + '...';
     const files = list(payload.files);

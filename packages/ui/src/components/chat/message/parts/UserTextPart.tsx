@@ -296,7 +296,7 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId, agentMenti
             )}
             {quotedConversation && quotedConversation.quotes.length > 0 ? (
                 <div
-                    className="mb-2 flex flex-col gap-1"
+                    className={cn('flex flex-col gap-1', textContent.trim().length > 0 && 'mb-2')}
                     data-conversation-quotes
                     aria-label={t('chat.message.conversationQuotesLabel')}
                 >
@@ -304,7 +304,7 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId, agentMenti
                         <p
                             key={`${part.id || messageId}-quote-${index}`}
                             data-conversation-quote
-                            className="m-0 whitespace-pre-wrap break-words border-l-2 border-border pl-3 typography-meta text-muted-foreground"
+                            className="m-0 whitespace-pre-wrap break-words border-l-2 border-[var(--markdown-blockquote-border,var(--interactive-border))] pl-3 typography-meta text-muted-foreground"
                         >
                             {quote}
                         </p>

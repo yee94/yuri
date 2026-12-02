@@ -566,6 +566,7 @@ export const useMobileComposerSwap = (args: {
     useEventListener('yuri:keyboard-intent', syncPin, windowTarget);
     useEventListener('yuri:keyboard-anim', syncPin, windowTarget);
     useEventListener('yuri:keyboard-settled', syncPin, windowTarget);
+    useEventListener('yuri:composer-expand', expandComposer, windowTarget);
 
     React.useEffect(() => {
         if (!args.enabled) {

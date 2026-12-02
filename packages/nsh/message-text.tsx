@@ -79,8 +79,8 @@ export function NativeMessageText(props: TextViewProps & { referenceContext?: Me
 export function NativeConversationMessageText(props: Parameters<typeof NativeMessageText>[0]) {
   const quoted = computed(() => splitQuotedConversationMessage(props.markdown ?? ''));
   return <If when={quoted()} else={<NativeMessageText {...props} />}>{value => <View onLayout={props.onLayout}>
-    <View class="mb-2 gap-1" accessibilityLabel={t('chat.message.conversationQuotesLabel')}>
-      <Each of={value().quotes}>{quote => <View class="border-l-2 border-border pl-3"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{quote()}</Text></View>}</Each>
+    <View testID="conversation-quotes" class={value().body.trim() ? 'mb-2 gap-1' : 'gap-1'} accessibilityLabel={t('chat.message.conversationQuotesLabel')}>
+      <Each of={value().quotes}>{(quote, index) => <View testID={`conversation-quote-${index()}`} class="border-l-2 border-border pl-3"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{quote()}</Text></View>}</Each>
     </View>
     <If when={!!value().body.trim()}><NativeMessageText {...props} markdown={value().body} onLayout={undefined} /></If>
   </View>}</If>;

@@ -100,8 +100,9 @@ function fixture(immediate = false) {
       return { read: () => {
         const keys = node.props.of as unknown[];
         for (const key of items.keys()) if (!keys.includes(key)) items.delete(key);
-        return keys.flatMap(key => {
-          if (!items.has(key)) items.set(key, mount((node.children[0]!() as (item: () => unknown) => unknown)(() => key)));
+        return keys.flatMap((key, position) => {
+          if (!items.has(key)) items.set(key, mount((node.children[0]!() as (item: () => unknown, index: () => number) => unknown)(() => key, () => keys.indexOf(key))));
+          void position;
           return items.get(key)!.read();
         });
       } };
@@ -123,6 +124,9 @@ describe('BTW real NativeSheet props and completion callback ownership', () => {
     const f = fixture(true);
     f.owner().addQuote('**source**');
     const find = (testID: string) => f.nodes().find(node => node.props.testID === testID)!;
+    expect(find('composer-quote-chip-0').props.class).toContain('bg-muted');
+    expect(find('composer-quote-bar-0').props.class).toContain('border-l-2');
+    expect(find('composer-quote-bar-0').props.class).toContain('border-border');
     const close = find('chat-btw-close');
     expect(close.props.accessibilityLabel).toBe('mobile.surface.closeAria');
     expect(f.nodes().some(node => node.type === 'Icon' && node.props.name === 'close')).toBe(true);

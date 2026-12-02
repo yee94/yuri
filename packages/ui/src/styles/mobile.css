@@ -4989,6 +4989,13 @@ html.yuri-barcode-scanner-active .yuri-barcode-scanner-chrome {
   pointer-events: none;
 }
 
+:root.yuri-native-ios-composer
+  .yuri-chat-composer-swap-scope[data-yuri-native-composer-dock="away"]
+  [data-native-composer-accessories]:has([data-native-composer-quotes="true"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 :root.yuri-native-ios-composer .yuri-mobile-composer-motion-viewport,
 :root.yuri-native-ios-composer .yuri-mobile-composer-compact-layer,
 :root.yuri-native-ios-composer .yuri-mobile-composer-full-chrome,

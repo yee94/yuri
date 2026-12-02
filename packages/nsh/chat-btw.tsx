@@ -34,10 +34,12 @@ type BtwContext = { speech?: NativeSpeech; model?: { providerID?: string; modelI
 const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent';
 
 export function NativeConversationQuoteChips(props: { quotes: readonly string[]; onRemove: (index: number) => void; disabled?: boolean }) {
-  return <If when={props.quotes.length > 0}><View class="gap-1 pt-2">
-    <Each of={props.quotes} key={quote => quote}>{(quote, index) => <View class="flex-row items-center gap-2 rounded-lg bg-accent/40 pl-2">
-      <Text class="flex-1 text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1 }}>{quote().replace(/\s+/g, ' ')}</Text>
-      <Button class="size-8 items-center justify-center rounded-full active:bg-accent" accessibilityLabel={t('chat.btw.removeQuoteAria')} disabled={props.disabled} onPress={() => props.onRemove(index())}><Icon name="close" size={14} /></Button>
+  return <If when={props.quotes.length > 0}><View testID="composer-quote-list" class="gap-1 pt-2">
+    <Each of={props.quotes} key={quote => quote}>{(quote, index) => <View testID={`composer-quote-chip-${index()}`} class="flex-row items-center gap-1.5 rounded-md bg-muted py-1 pl-2 pr-1">
+      <View testID={`composer-quote-bar-${index()}`} class="flex-1 min-w-0 border-l-2 border-border pl-2">
+        <Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('meta'), numberOfLines: 1 }}>{quote().replace(/\s+/g, ' ')}</Text>
+      </View>
+      <Button testID={`composer-quote-remove-${index()}`} class="size-6 items-center justify-center rounded-full active:bg-accent" hitSlop={4} accessibilityLabel={t('chat.btw.removeQuoteAria')} disabled={props.disabled} onPress={() => props.onRemove(index())}><Icon name="close" size={12} color={token('muted-foreground')} /></Button>
     </View>}</Each>
   </View></If>;
 }

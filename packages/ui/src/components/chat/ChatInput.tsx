@@ -8094,6 +8094,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     <SessionRecoveryNotice sessionId={currentSessionId} directory={sessionRecoveryDirectory} />
                 ) : null}
                 {queuedMessageSurface}
+                {nativeIosComposerActive && composerQuotes.length > 0 ? (
+                    <div
+                        data-native-composer-quotes="true"
+                        className="mb-1.5 rounded-2xl bg-[var(--surface-background)]/92 backdrop-blur-md pb-2 shadow-sm ring-1 ring-[var(--yuri-mobile-border,var(--interactive-border))]"
+                    >
+                        {composerInputHeader}
+                    </div>
+                ) : null}
                 </div>
                 </div>
                 <div
