@@ -9,8 +9,9 @@ const directory = path.dirname(fileURLToPath(import.meta.url));
 test('native header shows ordered account quotas through partial failures and preserves toolbar interactions', () => {
   const steps = [
     'await app.waitFor("id:chat-header-metadata");',
-    'await app.waitFor("text:13:05");',
+    'await app.waitFor("text:in 1 hour");',
     'await app.press("id:chat-header-metadata");',
+    'await app.waitFor("id:chat-quota-refreshing");',
     'await app.waitFor("text:feature/header");',
     'await app.waitFor("text:700/1.0K");',
     'await app.waitFor("text:70.0%");',
@@ -19,10 +20,18 @@ test('native header shows ordered account quotas through partial failures and pr
     'await app.waitFor("text:8%");',
     'await app.waitFor("text:Account Beta");',
     'await app.waitFor("text:Codex · Fixture");',
+    'expect(app.shows("id:chat-quota-refreshing")).toBe(false);',
     'const usage = app.texts();',
     'expect(usage.filter(value => ["Cursor · Fixture", "Account Alpha", "8%", "Account Beta", "31%", "16%", "Codex · Fixture"].includes(value))).toEqual(["Cursor · Fixture", "Account Alpha", "8%", "Account Beta", "31%", "16%", "Codex · Fixture"]);',
     'for (const hidden of ["Unable to read OpenCode credentials", "Magpie discovery is incomplete", "Account diagnostic", "Provider diagnostic", "Unlimited · Fixture"]) expect(usage.some(value => value.includes(hidden))).toBe(false);',
     'expect(app.shows("id:chat-metadata-refresh")).toBe(false);',
+    'await app.press("id:chat-header-metadata");',
+    'await app.press("id:chat-header-metadata");',
+    'await app.waitFor("id:chat-quota-refreshing");',
+    'expect(app.shows("text:Account Beta")).toBe(true);',
+    'expect(app.shows("text:16%")).toBe(true);',
+    'await app.waitFor("text:24%");',
+    'expect(app.shows("id:chat-quota-refreshing")).toBe(false);',
     'await app.press("id:chat-header-metadata");',
     'await app.press("id:request-count");',
     'const beforeTyping = app.texts().find(value => value.startsWith("Calls "));',
@@ -54,7 +63,7 @@ test('native header shows ordered account quotas through partial failures and pr
     'await app.press("id:chat-header-options");',
     'await app.waitFor("text:Anchor unavailable");',
   ];
-  const driver = prepareInteractionEngineDriver(directory, 'chat-header-test-app.tsx', 'tests/chat-header-host.js', steps);
+  const driver = prepareInteractionEngineDriver(directory, 'chat-header-test-app.tsx', 'tests/chat-header-host.js', steps, { cursorRequiresRefresh: true });
   try {
     const fixture = driver.bundleHost();
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 45000 });

@@ -11,9 +11,9 @@ const cursor = magpieProvider('cursor', 'Cursor · Fixture', {
     { name: 'Pro', user: 'Account Beta', windows: { '0:Weekly': beta, '1:Total': total }, error: 'Account diagnostic' },
   ],
 });
-export function createHost() {
+export function createHost({ cursorRequiresRefresh = false } = {}) {
   const saved = interactionConnection(`header-fixture-${Date.now()}-${Math.random().toString(36).slice(2)}`, 'synthetic-header-lease');
-  let requests = 0, failAnchor = false;
+  let requests = 0, refreshes = 0, failAnchor = false;
   return { call(name, input) {
     if (name === 'connection.list') return saved;
     if (name === 'navigation.anchor') {
@@ -37,11 +37,21 @@ export function createHost() {
     else if (path.startsWith('/api/git/status?')) body = { current: 'feature/header' };
     else if (path === '/api/config/settings') body = { usageProviderOrder: [cursor.providerId] };
     else if (path === '/api/quota/providers') return { status: 500, body: { error: 'Unable to read OpenCode credentials' } };
-    else if (path.startsWith('/api/quota/magpie?')) body = { incomplete: true, sources: [{ id: 'neutral', name: 'Fixture', results: [
-      magpieProvider('codex', 'Codex · Fixture', { windows: { weekly: quotaWindow('Weekly', 42) } }),
-      { ...cursor, ok: false, error: 'Provider diagnostic' },
-      magpieProvider('unlimited', 'Unlimited · Fixture', { windows: { limit: { valueLabel: '∞' } } }),
-    ] }] };
+    else if (path.startsWith('/api/quota/magpie?')) {
+      const refreshing = path.endsWith('&refresh=1');
+      if (refreshing) refreshes++;
+      const cursorResult = cursorRequiresRefresh && !refreshing
+        ? { ...cursor, usage: { windows: { 'Pro · Weekly': alpha }, accounts: cursor.usage.accounts.slice(0, 1) } }
+        : refreshes > 1
+          ? { ...cursor, usage: { ...cursor.usage, windows: { ...cursor.usage.windows, 'Pro · Weekly (2.1)': quotaWindow('Weekly', 24) } } }
+          : cursor;
+      body = { incomplete: true, sources: [{ id: 'neutral', name: 'Fixture', results: [
+        magpieProvider('codex', 'Codex · Fixture', { windows: { weekly: quotaWindow('Weekly', 42) } }),
+        { ...cursorResult, ok: false, error: 'Provider diagnostic' },
+        magpieProvider('unlimited', 'Unlimited · Fixture', { windows: { limit: { valueLabel: '∞' } } }),
+      ] }] };
+      if (cursorRequiresRefresh && refreshing) return new Promise(resolve => setTimeout(() => resolve({ status: 200, body }), 700));
+    }
     else throw new Error('Unexpected request');
     return { status: 200, body };
   } };

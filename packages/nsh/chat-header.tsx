@@ -120,7 +120,14 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
     const historyReady = props.history?.ready(), historySeeded = props.history?.seeded();
     if (!busy && (!props.history || historyReady || historySeeded)) untracked(() => { void controller?.refresh(); });
   });
-  function showMetadata(value: boolean) { if (current()) { open.set(value); if (value) { menu.set(false); void controller?.refresh(); void controller?.refreshQuotas(); } } }
+  function showMetadata(value: boolean) {
+    if (!current() || value === open()) return;
+    open.set(value);
+    if (!value) return;
+    menu.set(false);
+    void controller?.refresh();
+    void controller?.refreshQuotas(true);
+  }
   // iOS 26 cancels a touch that begins on a bar-item view before `onPress`; the native owner reports the tap instead.
   // Both routes toggle from the state at press-down and ignore each other within a press, so one tap toggles once.
   const downState: Record<string, { open: boolean; menu: boolean; at: number; claimed: boolean }> = {};

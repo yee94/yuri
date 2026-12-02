@@ -1,4 +1,4 @@
-import { locale, Text, View } from 'nsh';
+import { locale, reduceMotion, Text, token, View } from 'nsh';
 import { NativeProviderLogo } from './provider-logo';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
@@ -24,11 +24,17 @@ export function HeaderQuotaPanel(props: { snapshot?: HeaderQuotaSnapshot }) {
       return t('sessions.scheduledTasks.dialog.relativeTime.inDuration', { duration });
     });
   };
-  return <If when={groups().length > 0}><View testID="chat-quota-panel" class="pt-2.5">
+  return <If when={props.snapshot?.loading || groups().length > 0}><View testID="chat-quota-panel" class="pt-2.5">
     <View class="flex-row items-center gap-3 px-2.5 pb-1.5">
       <Icon name="timer" size={18} /><Text class="text-sm text-muted-foreground flex-1">{t('mobile.header.metadata.usage')}</Text>
-      <If when={props.snapshot?.loading}><View class="animate-spin"><Icon name="loader-4" size={14} /></View></If>
-      <Text class="text-sm text-muted-foreground">{t(props.snapshot?.displayMode === 'remaining' ? 'header.services.remaining' : 'header.services.used')}</Text>
+      <View class="flex-row items-center gap-1.5">
+        <If when={props.snapshot?.loading}>
+          <View testID="chat-quota-refreshing" accessible role="progressbar" accessibilityLabel={t('common.loading')} class={reduceMotion() ? undefined : 'animate-spin'}>
+            <Icon name="refresh" size={14} color={token('muted-foreground')} />
+          </View>
+        </If>
+        <Text class="text-sm text-muted-foreground">{t(props.snapshot?.displayMode === 'remaining' ? 'header.services.remaining' : 'header.services.used')}</Text>
+      </View>
     </View>
     <View class="gap-1.5"><Each of={groups()} key={group => group.id}>{group => <View class="rounded-xl bg-muted p-2.5 gap-2">
       <View class="flex-row items-center gap-2">
