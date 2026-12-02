@@ -35,21 +35,21 @@ export function AssistantWallpaper() {
   </View>;
 }
 
-export function AssistantIdentity(props: { bot: Row; active: boolean; onPress: () => void }) {
+export function AssistantIdentity(props: { bot: Row; active: boolean; pauseAvatar?: boolean; onPress: () => void }) {
   return <View testID="assistant-chat-identity" class="items-center gap-0.5" role="button" accessibilityLabel={t('assistants.conversation.openSettings')} onPress={props.onPress} style={{ maxWidth: '100%', alignSelf: 'center' }}>
-    <View testID="assistant-header-avatar" style={{ filter: colorScheme() === 'dark' ? `drop-shadow(0 3px 5px ${String(token('background')).slice(0, 7)}99)` : undefined }}><AssistantAvatar bot={props.bot} size={assistantAvatarSize} active={props.active} /></View>
+    <View testID="assistant-header-avatar" style={{ filter: colorScheme() === 'dark' ? `drop-shadow(0 3px 5px ${String(token('background')).slice(0, 7)}99)` : undefined }}><AssistantAvatar bot={props.bot} size={assistantAvatarSize} active={props.active} paused={props.pauseAvatar} /></View>
     <View class="rounded-full px-3.5 py-1" style={{ ...assistantPanelStyle(), maxWidth: '100%', borderWidth: 1, borderColor: String(token('border')) }}>
       <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{text(props.bot.name)}</Text>
     </View>
   </View>;
 }
 
-export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: boolean; bot: Row; active: boolean; queued?: boolean; date?: number; joinedBefore?: boolean; joinedAfter?: boolean; failed?: boolean; children?: JSX.Element }) {
+export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: boolean; bot: Row; active: boolean; pauseAvatar?: boolean; queued?: boolean; date?: number; joinedBefore?: boolean; joinedAfter?: boolean; failed?: boolean; children?: JSX.Element }) {
   const format = computed(() => createNativeContactDateFormatter(language() === 'system' ? locale() : language(), t('common.date.today'), t('common.date.yesterday'), new Date()));
   return <If when={props.enabled} else={props.children}><View style={{ paddingTop: props.date !== undefined ? 0 : props.joinedBefore ? 8 : props.outgoing ? 24 : 16 }}>
     <If when={props.date !== undefined}><View class="self-center py-4"><View class="px-3 py-1 rounded-full" style={assistantPanelStyle()}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{format()(props.date!)}</Text></View></View></If>
     <View class="flex-row items-end" style={{ paddingHorizontal: 8, gap: 10, justifyContent: props.outgoing ? 'flex-end' : props.failed ? 'center' : 'flex-start' }}>
-    <If when={!props.outgoing && !props.failed}><View class="items-center pb-0.5" style={{ width: 36, flexShrink: 0 }}><If when={!props.joinedAfter}><AssistantAvatar bot={props.bot} size={32} active={props.active} /></If></View></If>
+    <If when={!props.outgoing && !props.failed}><View class="items-center pb-0.5" style={{ width: 36, flexShrink: 0 }}><If when={!props.joinedAfter}><AssistantAvatar bot={props.bot} size={32} active={props.active} paused={props.pauseAvatar} /></If></View></If>
     <View class="min-w-0" style={{ maxWidth: props.failed ? '100%' : props.outgoing ? '82%' : '84%' }}>
       {props.children}
       <If when={props.outgoing && props.queued === true}><Text testID="assistant-contact-queued" class="self-end px-1 pt-0.5 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('assistants.contact.turn.queued')}</Text></If>
@@ -58,16 +58,16 @@ export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: bool
   </View></If>;
 }
 
-export function AssistantProcessing(props: { bot: Row; active: boolean }) {
+export function AssistantProcessing(props: { bot: Row; active: boolean; pauseAvatar?: boolean }) {
   return <View testID="assistant-contact-processing" accessible accessibilityLabel={t('assistants.contact.processing')} class="flex-row items-end gap-2 self-start px-2 pt-2">
-    <AssistantAvatar bot={props.bot} size={32} active={props.active} />
+    <AssistantAvatar bot={props.bot} size={32} active={props.active} paused={props.pauseAvatar} />
     <View class="h-9 flex-row items-center gap-1 px-4 rounded-full" style={assistantPanelStyle()}>
       <Each of={[-450, -220, 0]}>{delay => <View class="size-1.5 rounded-full bg-muted-foreground" style={{ animationName: reduceMotion() ? 'none' : 'pulse', animationDuration: 1400, animationDelay: delay(), animationIterationCount: 'infinite' }} />}</Each>
     </View>
   </View>;
 }
 
-export function AssistantConversationHeader(props: { bot: Row; active: boolean; onBack: () => void; onOpenSettings: () => void }) {
+export function AssistantConversationHeader(props: { bot: Row; active: boolean; pauseAvatar?: boolean; onBack: () => void; onOpenSettings: () => void }) {
   const layout = platform.os === 'android' ? androidChatHeaderLayout : chatHeaderLayout;
   const top = () => safeArea().top + assistantIdentityGap;
   const side = () => Math.max(safeArea().left, safeArea().right) + layout.edge + layout.button + assistantIdentityGap;
@@ -80,6 +80,6 @@ export function AssistantConversationHeader(props: { bot: Row; active: boolean; 
     <If when={platform.os !== 'ios'}><View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
       <ChatHeaderBack onPress={props.onBack} />
     </View></If>
-    <AssistantIdentity bot={props.bot} active={props.active} onPress={props.onOpenSettings} />
+    <AssistantIdentity bot={props.bot} active={props.active} pauseAvatar={props.pauseAvatar} onPress={props.onOpenSettings} />
   </View>;
 }

@@ -6,7 +6,7 @@ import { createNativeAssistantFrames } from './assistants-avatar-frame';
 import { text, type Row } from './model';
 import { app, epoch } from './state';
 
-export function AssistantAvatar(props: { bot: Row; size?: number; active?: boolean; greeting?: boolean; testID?: string }) {
+export function AssistantAvatar(props: { bot: Row; size?: number; active?: boolean; paused?: boolean; greeting?: boolean; testID?: string }) {
   const captured = epoch();
   const seed = () => text(props.bot.avatarSeed) || text(props.bot.id);
   const still = computed(() => 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(seed())));
@@ -36,13 +36,14 @@ export function AssistantAvatar(props: { bot: Row; size?: number; active?: boole
     const identity = text(props.bot.id), value = seed(), connectionID = app.connection()?.id;
     const eligible = props.active === true && lifecycle() === 'active' && !reduceMotion() && resolveAssistantAvatar(value).animate && captured === epoch();
     const working = props.bot.working === true || !!props.bot.activeContactTurn;
+    const paused = props.paused === true;
     const nextKey = JSON.stringify([captured, connectionID, identity, value]);
     untracked(() => {
       if (!eligible || key !== nextKey) { release(); frame.set(''); }
       key = nextKey;
       if (!eligible) return;
-      if (lease) lease.working(working);
-      else if (working) lease = nativeAssistantAvatarClock.subscribe(JSON.stringify([captured, connectionID]), identity, value, sample => {
+      if (lease) { lease.working(working); lease.pause(paused); }
+      else if (working && !paused) lease = nativeAssistantAvatarClock.subscribe(JSON.stringify([captured, connectionID]), identity, value, sample => {
         if (!alive || captured !== epoch()) return;
         frame.set(sample.uri);
         if (sample.settled) release();

@@ -58,3 +58,21 @@ it('all hidden/unmounted releases all timer work; foreground resumes without rep
   expect(s.frames).toHaveBeenCalledTimes(2); expect(s.sources[1].sample.mock.calls[0]).toEqual([0]);
   s.step(3000); expect(s.sources[1].sample.mock.calls[1]).toEqual([0.1]); next.release();
 });
+
+it('send suspension retains the painted frame and pauses sampling until a face resumes', () => {
+  const s = setup(), first = vi.fn(), second = vi.fn();
+  const a = s.clock.subscribe('host', 'bot', 'seed', first), b = s.clock.subscribe('host', 'bot', 'seed', second);
+  a.pause(true); s.step();
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(second).toHaveBeenCalledTimes(2);
+  b.pause(true);
+  expect(s.pending.size).toBe(0);
+  s.step(320);
+  expect(s.sources[0].sample).toHaveBeenCalledTimes(2);
+  a.pause(false); s.step();
+  expect(s.frames).toHaveBeenCalledTimes(1);
+  expect(s.sources[0].sample.mock.calls.at(-1)?.[0]).toBeCloseTo(1 / 30);
+  expect(first.mock.calls.at(-1)?.[0]).toEqual({ uri: 'seed:2', settled: false });
+  a.release(); b.release();
+  expect(s.pending.size).toBe(0);
+});

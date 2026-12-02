@@ -92,6 +92,7 @@ function SessionFlightFixture() {
   const target = { kind: 'session' as const, id: 'flight-session', directory: '/workspace/project', title: 'Session flight' };
   const draft = signal('试一下普通会话消息。这是一条需要自动换行的长消息，用来比较飞行动画与落地后文字的布局。发送完成后，AI 会再回复一条多段消息。'), stage = signal(0), flew = signal(false), samples = signal(0);
   const flight = createNativeSendFlight(false, undefined, { offset: id => motion.offset(id), observe: (id, listener) => motion.observe(id, listener) });
+  // @send-benchmark session
   const user = messageFrom({ id: 'flight-user', role: 'user', text: draft(), time: { created: Date.now() } })!;
   const prior = messageFrom({ id: 'prior-user', role: 'user', text: '上一条消息' })!;
   const longHistory = signal(false);
@@ -249,6 +250,7 @@ function Fixture() {
   } };
   const branches = createContactCardBranches(() => lane);
   const flight = createNativeSendFlight(true);
+  // @send-benchmark assistant
   const flew = signal(false);
   effect(() => { if (flight.moving()) flew.set(true); });
   let editor: InputRef | null = null;
@@ -289,7 +291,7 @@ function Fixture() {
         <AssistantAvatar bot={bot} active={false} /><View class="flex-1 gap-1"><Text class="font-semibold text-foreground">{bot.name}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>换个新头像，好了。看看合不合眼缘，不满意我再换。</Text></View>
       </AssistantSwipeRow>
     </View>}>
-      <View class="py-4"><AssistantIdentity bot={{ ...bot, working: sent() }} active={true} onPress={() => edited.set(true)} /></View>
+      <View class="py-4"><AssistantIdentity bot={{ ...bot, working: sent() }} active={true} pauseAvatar={!!flight.pending()} onPress={() => edited.set(true)} /></View>
       <List inverted class="flex-1" contentClass="px-6 gap-4 py-4" each={rows().map(row => row.key)} keyExtractor={key => key}>{key => {
         const row = () => rows().find(row => row.key === key())!;
         return <If when={row()}>{row => <NativeSendFlightRow flight={flight} id={row().head.id} render={measure => <View style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height)}><AssistantTranscriptRow
