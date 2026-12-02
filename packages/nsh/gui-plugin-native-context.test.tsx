@@ -54,14 +54,14 @@ describe('real native GUI presentation context', () => {
     expect(value.preferenceKey).toBe(guiPreferencesKey(value.runtimeKey));
     expect(Object.isFrozen(value)).toBe(true); expect(Object.isFrozen(value.labels)).toBe(true);
   });
-  it('preserves every actual Web generator declaration and canonical custom-theme slot, font stack and mode', async () => {
+  it('generates the complete palette from original theme colors, with the canonical font stack and mode', async () => {
     const custom = structuredClone(getThemeById('jetbrains-dark')!); custom.metadata.id = 'context-custom-dark';
     custom.config = { ...custom.config, transitions: { fast: '51ms', normal: '123ms', slow: '456ms' } };
     const load = vi.fn(async () => ({ themes: [custom] }));
     const appearance = await appearanceFromSettings({ ...settings, darkThemeId: custom.metadata.id }, load);
     const value = captureGuiPluginNativeContext({ expectedHost: scope, appearanceScope, appearance, systemMode: 'dark', locale: 'zh-Hant-TW', t: key => zhTW[key] });
     expect(value.locale).toBe('zh-TW'); expect(value.mode).toBe('dark');
-    const generated = new CSSVariableGenerator().generate(custom);
+    const generated = new CSSVariableGenerator().generate(custom, { applyBaseTextFloor: false });
     expect(value.themeCSS).toContain(generated);
     expect((generated.match(/--[a-z\d-]+:/g) ?? []).length).toBeGreaterThan(150);
     expect(value.themeCSS).toContain('--transition-fast: 51ms');
@@ -73,7 +73,8 @@ describe('real native GUI presentation context', () => {
     custom.colors.surface.background = '#112233';
     expect(value.themeCSS).not.toContain('--surface-background: #112233');
     const light = captureGuiPluginNativeContext({ expectedHost: scope, appearanceScope, appearance, systemMode: 'light', locale: 'en', t: key => en[key] });
-    expect(light.themeCSS).toContain(new CSSVariableGenerator().generate(getThemeById('jetbrains-light')!));
+    expect(light.themeCSS).toContain('--foreground: #000000 !important;');
+    expect(light.themeCSS).toContain('--chat-assistant-message: #000000;');
     expect(load).toHaveBeenCalledOnce(); // No per-preview network or catalog read.
   });
   it('uses fixed canonical mode even when system appearance differs, and fails closed without canonical appearance', async () => {
@@ -265,7 +266,7 @@ describe('real native GUI presentation context', () => {
       const capture = module.exports.captureGuiPluginNativeContext as typeof captureGuiPluginNativeContext;
       const appearance = await appearanceFromSettings(settings, noThemes);
       const context = capture({ expectedHost: scope, appearanceScope, appearance, systemMode: 'dark', locale: 'en', t: key => en[key] });
-      expect(context.themeCSS).toContain(new CSSVariableGenerator().generate(getThemeById('jetbrains-dark')!));
+      expect(context.themeCSS).toContain(new CSSVariableGenerator().generate(getThemeById('jetbrains-dark')!, { applyBaseTextFloor: false }));
       expect(source).not.toContain('NativeAppearanceSync');
       const makeApps = module.exports.createGuiAppsOwner as typeof createGuiAppsOwner;
       const call = vi.fn(async (name: string) => name === 'plugins.preview.present' ? { apps: [], enabledPluginCount: 1 } : true);

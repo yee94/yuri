@@ -18,7 +18,7 @@ export function captureGuiPluginNativeContext(input: {
   if (!scope || !input.appearance || !source || expected.hostID !== scope.hostID || source.hostID !== expected.hostID || source.generation !== expected.generation || source.url !== expected.url) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
   const mode = input.appearance.mode === 'system' ? input.systemMode : input.appearance.mode;
   const generator = new CSSVariableGenerator();
-  const themeCSS = nativeFullThemeCSS(input.appearance, mode, theme => generator.generate(theme));
+  const themeCSS = nativeFullThemeCSS(input.appearance, mode, theme => generator.generate(theme, { applyBaseTextFloor: false }));
   const runtimeKey = nativeGuiRuntimeKey(scope), preferenceKey = guiPreferencesKey(runtimeKey);
   const labels = Object.fromEntries(Object.entries(GUI_NATIVE_LABEL_KEYS).map(([name, key]) => [name, input.t(key)]));
   return validateGuiPluginNativeContext({ runtimeKey, preferenceKey, locale: guiNativeLocale(input.locale), mode, themeCSS, labels }, scope, preferenceKey);

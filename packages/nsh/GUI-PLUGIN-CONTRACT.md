@@ -6,10 +6,11 @@
 
 ### 网络租约与 Apps 文档
 
-- Bootstrap 的 `network` 可缺省，存在时必须恰为 `{ready:boolean}`。`ready=true` 后绝对 HTTP(S)/WS(S) 交给 WK，工作区和 Host fs URL 继续重写。外部 fetch 保留原请求的方法、正文与取消，强制省略浏览器凭据、拒绝重定向，移除认证头并继续拒绝 URL token。官方 SDK 原有认证 GET/RPC 走自己的窄桥。
+- Bootstrap 的 `network` 可缺省。iOS 使用 `{ready:boolean}`，就绪时由 WK 使用 Host 网络代理。Android 应用目录和页面使用 `{ready:true,mode:'direct'}`，WebView 使用设备可达的 HTTPS／WSS。工作区和 Host fs URL 继续按原范围重写。外部 fetch 保留原请求的方法、正文与取消，省略浏览器凭据、拒绝重定向和 URL token，并移除认证头。官方 SDK 的认证 GET/RPC 走现有窄桥。
 - Apps 同样采用真实 SDK 和原 `GuiPluginHost`。Catalog 在离屏文档运行插件 setup，收集 `snapshot.pages` 的 key/pluginId/title/icon 后结束；只查启用数量的 catalog 只读取 inventory 和偏好。Page 复用 `mountPage` 和 `yuri.pages`，租约未就绪时报告已有错误。`createGuiAppsOwner` 通过 exact owner close 串行化取代和取消，inventory 请求或校验失败会 reject。
 - iOS 使用同一独立 WK 文档和 scheme handler。库存模式离屏运行，只允许读取全局插件库存和当前 Host 的禁用偏好。完整目录持有具备代理的租约，原生通过确切主 frame 的 `catalog` 消息校验所有条目并回复 `true`，在退休 ticket 后以 `{apps,enabledPluginCount}` 结算。加载失败、非法结果和 30 秒超时均拒绝本次探测。缺省 `directory` 禁用 scoped workspace scheme 解析。
 - 页面挂载确认后复用文件的原生 modal。网络不可用或页面挂载失败时显示既有 Error/Retry。若启动时未取得租约，Retry 可在同一 ticket 重试获取；已有租约则继续使用该租约。页面关闭返回 `{closed:true}`，`plugins.preview.close` 等待确切 ticket 和租约退休。WK、Host 出口及设备验证的实际边界见 [GUI 对齐计划](./GUI-WEBVIEW-PARITY-PLAN.md#w4-swift-pagecatalog-桥)。
+- Android 使用独立 WebView 和每次加载随机生成的 HTTPS origin，消息端口只交给入口主文档。库存与目录在离屏 WebView 内完成，库存只读全局插件列表及当前 Host 的禁用偏好。页面挂载后才显示原生对话框。关闭、后台及 Host 变更销毁该次 WebView、端口和请求。插件库存、代码和 RPC 继续经同一已认证 Host 直连或 Relay。应用目录和页面的外部浏览流量使用设备网络，Host-only 域名及端口仍需要 Host 网络代理。Android 更新安装后根据 APK 内的 manifest 重新采用 GUI WebView 资源。
 
 NSH browser factory 使用已安装 `@yuriai/opencode-gui-client/dist/promise` 的 generated Promise client。浏览器适配器接收 `plugin.list` 和 `plugin.gui` 的响应 JSON，识别真实 Host 的 `{location, data}` 包装，也兼容直接返回的库存数组或 `{code, revision, options}`。解包后仍严格校验库存条目、代码、revision 和 options。错误响应不会计成空库存，合法空数组经真实 registry 得到 unmatched。独立 bundle 回归覆盖两种响应格式及库存计数、目录注册和页面挂载。iOS 模拟器通过一次性配对连接本机 Yuri 后，已验证 Projects 标题栏显示「应用」，目录列出 Runmark 和「需求跟进」，并打开已安装的 Runmark 查看实际总览。资源页的独立验收见 `tests/resource-page-uikit/README.md`。
 
@@ -215,7 +216,7 @@ bootstrap/context 数据桥已按本会话明确指令恢复并完成 GUI owning
 | preferenceKey | 实际 `guiPreferencesKey(runtimeKey)`；Swift 用同一 UTF-8/base64url 算法重算，并核对 storage 的 runtimeKey/preferenceKey |
 | locale | 与 NSH i18n 相同的十语归一化；不能是 system 或不支持的值 |
 | mode | canonical appearance 的 fixed mode，或捕获时 system colorScheme；只接受 light/dark |
-| themeCSS | 原 Themes 经真实 CSSVariableGenerator.generate 的全部声明，加 Web UI/mono 字体栈及 mobile semantic typography；UTF-8 ≤512 KiB、非空，拒绝 NUL 和 script/style 结束标签注入 |
+| themeCSS | 主题原始色值经 CSSVariableGenerator.generate 生成的全部声明，加 Web UI/mono 字体栈及 mobile semantic typography。NSH GUI 跳过基础文字亮度下限。UTF-8 ≤512 KiB、非空，拒绝 NUL 和 script/style 结束标签注入 |
 | labels | exact loading/failed/back/close/retry/source/preview 七项，每项非空且 UTF-8 ≤2048 bytes；来自原十语 t(keys)，不硬编码 English 或错误码 |
 
 labels key 映射：loading=`guiPlugins.preview.loadingTitle`，failed=`guiPlugins.error`，back=`filesView.editor.back`，close=`guiPlugins.close`，retry=`contextPanel.preview.actions.retry`，source=`guiPlugins.preview.viewSource`，preview=`filesView.editor.switchToPreviewMode`。

@@ -24,9 +24,10 @@ bun run --cwd packages/nsh android:build
 
 产物：`packages/nsh/.nsh/out/YuriNative.apk`（debug keystore 自动生成于
 `~/.android/debug.keystore`）。构建证据：`.nsh/out/android-evidence.json`。
+可用 `NSH_ANDROID_BUILD_OUTPUT` 指定独立的构建输出目录。
 脚本直接调用 SDK 工具，无 Gradle、无 Kotlin。
-使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.7.2 SDK 包含原生导航优化。系统返回手势拖动或两页 slide 合成期间，`Backdrop` 暂停采样导航硬件图层中的背景，恢复普通绘制后重新采样。
-半浮层的单色遮罩由 HWUI 直接应用淡入淡出的透明度，省去全屏离屏缓冲。带模糊、描边、阴影、前景或子内容的视图仍走原合成路径。
+使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.8.0 SDK 包含原生导航优化。系统返回手势拖动或两页 slide 合成期间，`Backdrop` 暂停采样导航硬件图层中的背景，恢复普通绘制后重新采样。
+NSH 0.8.0 自带单图元透明度优化，半浮层的单色遮罩由 HWUI 直接应用淡入淡出的透明度，省去全屏离屏缓冲。
 同一 SDK 提供系统文件选择器的生命周期接线。`MainActivity` 将原生 `ForegroundHold` 同步传递给 `NshView`，选择器覆盖主 Activity 时保留原草稿和选择操作，退出选择器后沿用正常前后台管理。验证系统选择器时使用含此接线的 SDK 构建 APK。
 二维码解码使用已有的 `libs/zxing-core-3.5.3.jar`，构建脚本离线校验固定 SHA-256 后参与 javac/d8。Camera2 分别选择 `SurfaceHolder` 预览流和 YUV 解码流，预览固定相机缓冲区尺寸，按传感器和屏幕方向等比居中裁切。`QrZxingDecoder` 在设备端读取最新亮度帧，只识别 QR，不将二维码内容写入日志。
 
@@ -65,6 +66,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | 组件 | Android 行为 |
 | --- | --- |
 | `yuri.datePicker` | `CalendarView` inline 单日期；严格 `yyyy-MM-dd`、周起始、min/max |
+| `yuri.switch` | Android 系统 `Switch`，用户选择交给 TSX 的 `checked` owner |
 | `yuri.newSession.inputAX` | 结构化定位唯一输入框并写 `contentDescription`；歧义时报 `failure` 事件 |
 | `yuri.input.metadata` | 校验同形快照，Android 无 AX identifier → 报 `unsupported` |
 | `yuri.composer.spellcheck` | 移植 lease/coordinator 生命周期；Android 无 per-editor spellcheck → `unsupported`，绝不写 |

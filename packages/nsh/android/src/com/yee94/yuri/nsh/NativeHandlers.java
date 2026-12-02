@@ -147,18 +147,16 @@ public final class NativeHandlers {
                 // assets, storage, context and labels exactly as before.
                 GuiPluginPreviewBridge.Capture io = runtime instanceof RuntimeBridge
                     ? ((RuntimeBridge) runtime).guiPluginPreviewCapture(expectedHost) : null;
-                GuiPluginPreviewBridge.Capture captured = guiResources.capture(expectedHost,
-                    expected -> {
-                        try {
-                            return runtime != null && ((HostLeaseProvider) runtime).capture(expectedHost.toLeaseScope()).isCurrent();
-                        } catch (Exception error) {
-                            return false;
-                        }
-                    },
-                    io == null ? ResourceWebPreviewBridge.transport(leases.capture(expectedHost.toLeaseScope())) : io.resource,
-                    io == null ? null : io.readGui);
-                if (io != null) captured.isHostResourceURL = io.isHostResourceURL;
-                return captured;
+                if (io == null) throw ResourceFailure.unavailable();
+                try {
+                    GuiPluginPreviewBridge.Capture captured = guiResources.capture(expectedHost, io.isCurrent, io.resource, io.readGui);
+                    captured.isHostResourceURL = io.isHostResourceURL;
+                    captured.retire = io.retire;
+                    return captured;
+                } catch (Exception failure) {
+                    io.retire.run();
+                    throw failure;
+                }
             });
         } catch (Exception error) {
             Log.w(TAG, "GUI plugin preview bundle unavailable", error);
@@ -168,10 +166,19 @@ public final class NativeHandlers {
         guiPreview.install();
     }
 
-    /** Extracts `assets/<name>` into `files/<name>` once; the bundle is trusted APK content. */
+    /** Stage the current APK's trusted browser assets before installing its bridge. */
     private java.io.File stagedGuiPreview() throws java.io.IOException {
         java.io.File target = new java.io.File(activity.getFilesDir(), "gui-plugin-preview");
-        if (new java.io.File(target, "manifest.json").isFile()) return target;
+        java.io.File manifest = new java.io.File(target, "manifest.json");
+        if (manifest.isFile()) {
+            try (java.io.InputStream packaged = activity.getAssets().open("gui-plugin-preview/manifest.json");
+                 java.io.InputStream installed = new java.io.FileInputStream(manifest)) {
+                if (java.util.Arrays.equals(GuiPluginPreviewBridge.readAll(packaged, 256 * 1024),
+                        GuiPluginPreviewBridge.readAll(installed, 256 * 1024))) return target;
+            } catch (Exception mismatch) {
+                // A missing or invalid extracted manifest must be staged again.
+            }
+        }
         java.io.File staging = new java.io.File(activity.getFilesDir(), "gui-plugin-preview.staging");
         delete(staging);
         copyAssetTree("gui-plugin-preview", staging);

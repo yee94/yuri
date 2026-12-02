@@ -27,7 +27,9 @@ export async function startGuiPluginPreview(input: {
     && (typeof owner !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(owner))) throw new Error('GUI_INVALID_BOOTSTRAP');
   const intent = readGuiPluginDocumentIntent(rawIntent);
   const network = bootstrap.network;
-  if (Object.hasOwn(bootstrap, 'network') && (!record(network) || Object.keys(network).length !== 1 || !Object.hasOwn(network, 'ready') || typeof network.ready !== 'boolean')) throw new Error('GUI_INVALID_BOOTSTRAP');
+  if (Object.hasOwn(bootstrap, 'network') && (!record(network) || Object.keys(network).some(key => key !== 'ready' && key !== 'mode')
+    || !Object.hasOwn(network, 'ready') || typeof network.ready !== 'boolean'
+    || (Object.hasOwn(network, 'mode') && (network.mode !== 'direct' || !network.ready)))) throw new Error('GUI_INVALID_BOOTSTRAP');
   const networkReady = record(network) && network.ready === true;
   const runtimeKey = text(bootstrap.runtimeKey), themeCSS = text(bootstrap.themeCSS), locale = text(bootstrap.locale), preferenceKey = text(bootstrap.preferenceKey);
   const mode = bootstrap.mode;
@@ -43,7 +45,8 @@ export async function startGuiPluginPreview(input: {
   const device = createGuiPluginDevice({ scope, window: input.window, port: input.port, isCurrent: () => current, prompt: input.storagePrompt });
   const file = 'path' in intent ? intent : undefined;
   const path = file?.path ?? (intent.directory === undefined ? undefined : intent.directory.replace(/\/$/, '') + '/');
-  const resources = installGuiPluginResourceURLs({ window: input.window, directory: intent.directory, path, networkReady });
+  const resources = installGuiPluginResourceURLs({ window: input.window, directory: intent.directory, path, networkReady,
+    directNetwork: record(network) && network.mode === 'direct' });
   const storage = createGuiPluginStorage({ scope, isCurrent, transact(expectedHost, operation) {
     const value = input.storagePrompt('yuri.gui.storage.v1', JSON.stringify({ expectedHost, operation }));
     if (value === null) throw new Error('GUI_STORAGE_UNAVAILABLE');

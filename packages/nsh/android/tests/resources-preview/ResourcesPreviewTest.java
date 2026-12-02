@@ -31,6 +31,7 @@ public final class ResourcesPreviewTest {
         contactAttachments();
         projectIcons();
         previewRequests();
+        guiAppsIntents();
         exportRequests();
         devicePolicy();
         System.out.println(passed + " assertions passed");
@@ -42,6 +43,40 @@ public final class ResourcesPreviewTest {
     }
 
     // ------------------------------------------------------------------- groups
+
+    private static void guiAppsIntents() throws Exception {
+        RuntimeHostScope scope = new RuntimeHostScope("fixture", "00000000-0000-4000-8000-000000000001");
+        Map<String, Object> catalog = Map.of("kind", "catalog", "inventoryOnly", true,
+                "owner", "apps-owner", "expectedHost", scope.publicValue());
+        check("Apps inventory intent round trips", GuiPluginPreviewBridge.Intent.parse(catalog).json().equals(catalog));
+        Map<String, Object> page = Map.of("kind", "page", "key", "[\"fixture\",\"已注册\"]",
+                "owner", "apps-owner", "expectedHost", scope.publicValue());
+        check("Apps page intent round trips", GuiPluginPreviewBridge.Intent.parse(page).json().equals(page));
+        for (Map<String, Object> patch : List.<Map<String, Object>>of(Map.of("key", "[\"fixture\", \"page\"]"),
+                Map.of("path", "file.html"), Map.of("kind", "catalog"), Map.of("directory", "https://example.invalid"))) {
+            Map<String, Object> invalid = new LinkedHashMap<>(page);
+            invalid.putAll(patch);
+            expectInvalid("invalid Apps page fields " + patch.keySet(), () -> GuiPluginPreviewBridge.Intent.parse(invalid));
+        }
+        Map<String, Object> full = new LinkedHashMap<>(catalog);
+        full.put("inventoryOnly", false);
+        GuiPluginPreviewBridge.Intent fullIntent = GuiPluginPreviewBridge.Intent.parse(full);
+        Map<String, Object> app = Map.of("key", page.get("key"), "pluginId", "fixture", "title", "Fixture app");
+        Map<String, Object> result = new LinkedHashMap<>(Map.of("name", "catalog", "expectedHost", scope.publicValue(),
+                "enabledPluginCount", 1, "apps", List.of(app)));
+        check("Apps catalog retains native metadata", GuiPluginPreviewBridge.readCatalog(result, fullIntent).get("apps").equals(List.of(app)));
+        expectInvalid("inventory-only does not accept pages", () -> GuiPluginPreviewBridge.readCatalog(result, GuiPluginPreviewBridge.Intent.parse(catalog)));
+        result.put("apps", List.of(app, app));
+        expectInvalid("Apps catalog rejects duplicate keys", () -> GuiPluginPreviewBridge.readCatalog(result, fullIntent));
+        result.put("apps", List.of(app));
+        result.put("enabledPluginCount", 0);
+        expectInvalid("Apps catalog rejects inconsistent count", () -> GuiPluginPreviewBridge.readCatalog(result, fullIntent));
+        result.put("enabledPluginCount", true);
+        expectInvalid("Apps catalog rejects a boolean count", () -> GuiPluginPreviewBridge.readCatalog(result, fullIntent));
+        check("Apps allows external HTTPS", GuiPluginPreviewScope.externalHttps("https://example.com/dashboard"));
+        check("Apps refuses HTTP and local or credential URLs", List.of("http://example.com/", "https://127.0.0.2/", "https://test.localhost/",
+                "https://owner.yuri-plugin.invalid/", "https://user@example.com/").stream().noneMatch(GuiPluginPreviewScope::externalHttps));
+    }
 
     private static void projectIcons() throws Exception {
         Map<String, Object> source = new LinkedHashMap<>(Map.of("kind", "projectIcon", "projectID", "é #?", "updatedAt", 123));

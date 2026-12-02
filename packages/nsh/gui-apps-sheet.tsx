@@ -1,4 +1,4 @@
-import { computed, reduceMotion, safeArea, Scroll, Text, token, View } from 'nsh';
+import { computed, platform, reduceMotion, safeArea, Scroll, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import type { GuiApp, GuiAppsController } from './gui-apps';
@@ -63,6 +63,7 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
       </If>
       <If when={phase() === 'error' || (phase() === 'ready' && cards().length === 0)}>
         <NativeFilePreviewUnavailable testID={phase() === 'error' ? 'gui-apps-error' : 'gui-apps-empty'} error={phase() === 'error'}
+          alignTop={platform.os === 'android'}
           message={t(phase() === 'error' ? 'guiPlugins.error' : 'guiPlugins.mobile.noApps')}
           retry={phase() === 'error' ? () => props.apps.retry(catalog) : undefined}
           retryTestID="gui-apps-retry" retryLabel={t('guiPlugins.mobile.retry')} />

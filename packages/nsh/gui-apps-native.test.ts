@@ -4,6 +4,42 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
+import { settingsNavigationCapabilities, withSettingsNavigationProductionFixture } from './tests/settings-navigation-production-runner.mjs';
+
+test('Android Projects uses the production Apps owner when the Host has enabled GUI plugins', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  withSettingsNavigationProductionFixture(root, ({ directory }) => {
+    writeFileSync(path.join(directory, 'nsh.json'), JSON.stringify({
+      name: 'Android Apps fixture', id: 'example.nsh.android-apps', version: '0.1.0', build: 1, theme: 'theme.json',
+      capabilities: { host: [...settingsNavigationCapabilities, 'plugins.preview.present', 'plugins.preview.close'] },
+    }));
+    writeFileSync(path.join(directory, 'apps-host.js'), `import { createHost as base } from './host.js';
+export function createHost() {
+  const host = base();
+  return { ...host, call(name, input) {
+    if (name === 'plugins.preview.close') return true;
+    if (name !== 'plugins.preview.present') return host.call(name, input);
+    if (input.kind !== 'catalog') throw Error('Unexpected GUI intent');
+    return { enabledPluginCount: 1, apps: input.inventoryOnly ? [] : [{key: '["fixture","page"]', pluginId: 'fixture', title: 'Registered app'}] };
+  }};
+}`);
+    const bundle = spawnSync('bun', ['build', 'apps-host.js', '--target=browser', '--outfile', 'apps-host.bundle.js'], { cwd: directory, encoding: 'utf8' });
+    expect(bundle.status, bundle.stderr).toBe(0);
+    writeFileSync(path.join(directory, 'AndroidApps.test.ts'), `import { open, test } from 'nsh/test';
+test('Android Projects displays Apps and lists registered pages', async () => {
+  const app = await open('./App.tsx', { platform: 'android', storage: {}, network: {}, modules: { nsh: { platform: { os: 'android', version: '15' } } } });
+  try {
+    await app.waitFor('id:projects-open-search');
+    await app.waitFor('id:projects-open-gui-apps');
+    await app.press('id:projects-open-gui-apps');
+    await app.waitFor('text:Registered app');
+  } finally { app.dispose(); }
+});`);
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', '--release', 'AndroidApps.test.ts', '--web-host', 'apps-host.bundle.js'], { cwd: directory, encoding: 'utf8', timeout: 30_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+}, 45_000);
 
 test('Apps catalog and page retirement use the real NSH engine', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));

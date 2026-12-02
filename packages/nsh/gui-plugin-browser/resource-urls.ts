@@ -2,8 +2,9 @@
  * never the official SDK lane or a phone-local HTTP connection. */
 const resourceFailure = (code: string) => Object.assign(new Error(code), { code });
 type FetchInput = { value: string; method?: string; headers?: Headers; signal?: AbortSignal; request?: Request };
-type ResourceScope = { origin: string; directory?: string; path?: string; networkReady?: boolean };
+type ResourceScope = { origin: string; directory?: string; path?: string; networkReady?: boolean; directNetwork?: boolean };
 const absoluteNetworkURL = /^[\u0000-\u0020]*(?:https?|wss?):\/\//i;
+const loopbackHosts = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'];
 function nativeGetter(prototype: object, key: string): (candidate: unknown) => unknown {
   for (let current: object | null = prototype; current; current = Object.getPrototypeOf(current)) {
     const getter = Object.getOwnPropertyDescriptor(current, key)?.get;
@@ -71,8 +72,8 @@ export function guiPluginResourceURL(value: string, input: ResourceScope): strin
     }
     throw resourceFailure('GUI_RESOURCE_ROUTE_UNSUPPORTED');
   }
-  if (input.directory !== undefined && ['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname)
-    && (!input.networkReady || url.pathname.startsWith('/api/fs/serve/'))) {
+  if (input.directory !== undefined && ['http:', 'https:'].includes(url.protocol) && loopbackHosts.includes(url.hostname)
+    && (!input.networkReady || input.directNetwork || url.pathname.startsWith('/api/fs/serve/'))) {
     const origin = btoa(url.origin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return input.origin + '/__gui/loopback/' + origin + url.pathname + url.search + url.hash;
   }
@@ -82,7 +83,8 @@ export function guiPluginResourceURL(value: string, input: ResourceScope): strin
     const encoded = btoa(url.origin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return input.origin + '/__gui/host/' + encoded + url.pathname + url.hash;
   }
-  if (input.networkReady && absoluteNetworkURL.test(value)) return value;
+  if (input.networkReady && absoluteNetworkURL.test(value) && (!input.directNetwork
+    || (url.protocol === 'https:' || url.protocol === 'wss:') && !loopbackHosts.includes(url.hostname))) return value;
   throw resourceFailure(['ws:', 'wss:'].includes(url.protocol) ? 'GUI_RESOURCE_WEBSOCKET_CORE_GAP' : 'GUI_RESOURCE_EXTERNAL_ORIGIN_CORE_GAP');
 }
 

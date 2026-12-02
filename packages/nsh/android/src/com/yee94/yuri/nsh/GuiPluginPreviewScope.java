@@ -1,13 +1,14 @@
 package com.yee94.yuri.nsh;
 
+import java.net.URI;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /** Scoped plugin document: scheme, entry, asset paths and response headers. */
 final class GuiPluginPreviewScope {
     static final String SCHEME = "yuri-plugin";
     static final String ENTRY = "/index.html";
-    static final String ORIGIN = "https://yuri-plugin.invalid";
     static final int LIMIT = ResourceWebPreviewScope.RESPONSE_LIMIT;
     static final int REPLY_LIMIT = GuiPluginRuntime.REPLY_LIMIT;
     static final int TOTAL_LIMIT = ResourceWebPreviewScope.TOTAL_LIMIT;
@@ -15,6 +16,10 @@ final class GuiPluginPreviewScope {
             + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
             + "connect-src 'self'; frame-src 'self' blob:; worker-src 'none'; object-src 'none'; "
             + "base-uri 'none'; form-action 'none'";
+    private static final String DIRECT_POLICY = "default-src 'none'; script-src 'self' blob: 'unsafe-eval' 'unsafe-inline'; "
+            + "style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' https: data:; "
+            + "connect-src 'self' https: wss:; frame-src 'self' https: blob:; media-src 'self' https: blob:; "
+            + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     // Resource documents execute scripts in an opaque sandbox origin: omitting
     // allow-same-origin keeps a same-origin child from reaching parent eval.
     static final String RESOURCE_POLICY = "default-src 'none'; sandbox allow-scripts allow-modals allow-downloads; "
@@ -24,10 +29,11 @@ final class GuiPluginPreviewScope {
 
     private GuiPluginPreviewScope() {}
 
-    static Map<String, String> responseHeaders(GuiPluginPreviewBridge.Response response, boolean applicationDocument) {
+    static Map<String, String> responseHeaders(GuiPluginPreviewBridge.Response response, boolean applicationDocument,
+            boolean directNetwork, String origin) {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Content-Type", response.mime);
-        headers.put("Content-Security-Policy", (applicationDocument ? POLICY : RESOURCE_POLICY)
+        headers.put("Content-Security-Policy", (applicationDocument ? (directNetwork ? DIRECT_POLICY : POLICY) : RESOURCE_POLICY.replace("yuri-plugin:", origin))
                 + (response.headers.containsKey("content-security-policy") ? ", " + response.headers.get("content-security-policy") : ""));
         headers.put("Cache-Control", "no-store");
         headers.put("Referrer-Policy", "no-referrer");
@@ -37,6 +43,19 @@ final class GuiPluginPreviewScope {
             headers.put("Cross-Origin-Resource-Policy", "cross-origin");
         }
         return headers;
+    }
+
+    static boolean externalHttps(String value) {
+        try {
+            URI url = URI.create(value);
+            String host = url.getHost();
+            if (!"https".equalsIgnoreCase(url.getScheme()) || host == null || url.getUserInfo() != null) return false;
+            host = host.toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
+            return !host.equals("localhost") && !host.endsWith(".localhost") && !host.endsWith(".invalid")
+                    && !host.startsWith("127.") && !host.equals("0.0.0.0") && !host.equals("[::1]");
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     static boolean assetPath(String path) {

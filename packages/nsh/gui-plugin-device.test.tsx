@@ -167,6 +167,14 @@ it('passes absolute HTTP and WebSocket URLs to WebKit only under the network lea
   expect(() => guiPluginResourceURL('wss://example.invalid/?yuri_url_token=fixture', input)).toThrow('GUI_RESOURCE_CREDENTIAL_URL');
 });
 
+it('allows Android Apps to use HTTPS without assigning the phone loopback to the Host', () => {
+  const input = { origin: 'https://owner.yuri-plugin.invalid', networkReady: true, directNetwork: true };
+  expect(guiPluginResourceURL('https://example.com/app', input)).toBe('https://example.com/app');
+  expect(() => guiPluginResourceURL('http://example.com/app', input)).toThrow('GUI_RESOURCE_EXTERNAL_ORIGIN_CORE_GAP');
+  expect(() => guiPluginResourceURL('https://localhost:8443/app', input)).toThrow('GUI_RESOURCE_EXTERNAL_ORIGIN_CORE_GAP');
+  expect(guiPluginResourceURL('http://localhost:3000/app', { ...input, directory: '/work' })).toMatch(/^https:\/\/owner\.yuri-plugin\.invalid\/__gui\/loopback\//);
+});
+
 it('preserves an external Request body and abort signal while omitting credentials under the lease', async () => {
   const original = window.fetch;
   const nativeFetch = vi.fn<typeof fetch>(async (input, init) => {

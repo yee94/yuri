@@ -579,18 +579,34 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             if (host == null || !expected.equals(host)) {
                 return ResourceWebPreviewScope.failedFuture(ResourceFailure.stale());
             }
-            if (readers.incrementAndGet() > GUI_READERS) {
-                readers.decrementAndGet();
-                return ResourceWebPreviewScope.failedFuture(ResourceFailure.busy());
-            }
-            try {
-                return CompletableFuture.completedFuture(
-                    guiPluginRead(request, connection, leaseGeneration, expected, limit));
-            } catch (Throwable failure) {
-                return ResourceWebPreviewScope.failedFuture(ResourceWebPreviewScope.asException(failure));
-            } finally {
-                readers.decrementAndGet();
-            }
+            CompletableFuture<GuiPluginPreviewBridge.Response> result = new CompletableFuture<>();
+            java.util.concurrent.atomic.AtomicReference<java.net.Socket> socket = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.Future<?> task = worker.submit(() -> {
+                if (readers.incrementAndGet() > GUI_READERS) {
+                    readers.decrementAndGet();
+                    result.completeExceptionally(ResourceFailure.busy());
+                    return;
+                }
+                try {
+                    if (result.isCancelled() || !lease.isCurrent()) throw ResourceFailure.stale();
+                    result.complete(guiPluginRead(request, connection, leaseGeneration, expected, limit, opened -> {
+                        socket.set(opened);
+                        if (result.isCancelled()) closeSocket(opened);
+                    }));
+                } catch (Exception failure) {
+                    result.completeExceptionally(failure);
+                } finally {
+                    socket.set(null);
+                    readers.decrementAndGet();
+                }
+            });
+            result.whenComplete((value, failure) -> {
+                if (result.isCancelled()) {
+                    task.cancel(true);
+                    closeSocket(socket.getAndSet(null));
+                }
+            });
+            return result;
         };
 
         GuiPluginPreviewBridge.Capture capture = new GuiPluginPreviewBridge.Capture(expected,
@@ -600,6 +616,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 throw ResourceFailure.unavailable();
             });
         capture.readGui = readGui;
+        capture.retire = () -> { leases.remove(lease); lease.retire(); };
         capture.isHostResourceURL = url -> {
             if (!lease.isCurrent()) return false;
             RuntimeHostUri.Parts parts = RuntimeHostUri.parse(url);
@@ -612,7 +629,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     }
 
     private GuiPluginPreviewBridge.Response guiPluginRead(GuiPluginPreviewBridge.Request input,
-            ConnectionEditorConnection connection, int leaseGeneration, RuntimeHostScope expected, int limit)
+            ConnectionEditorConnection connection, int leaseGeneration, RuntimeHostScope expected, int limit,
+            java.util.function.Consumer<java.net.Socket> onSocket)
             throws Exception {
         checkHost(connection, leaseGeneration, expected);
         Request wire = makeRequest(input.route, connection, input.method, null, false);
@@ -623,12 +641,12 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             }
         }
         applyHeaders(wire, input.headers);
-        wire.timeoutMs = 300000;
+        wire.timeoutMs = input.route.equals("/api/plugin") || input.route.startsWith("/api/plugin/gui?") ? 25_000 : 300_000;
         GuiPluginPreviewBridge.Response response;
         if (connection.relay != null) {
             final java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
             RelayTunnel.Response result = tunnelFor(connection.relay).stream(route(wire), wire.method,
-                wire.headers, wire.body, 300, (status, headers) -> {
+                wire.headers, wire.body, wire.timeoutMs / 1000, (status, headers) -> {
                     String declared = header(headers, "content-length");
                     if (declared != null) {
                         try {
@@ -647,13 +665,17 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 head.headers);
         } else {
             RuntimeBridgeHttp.Response result = RuntimeBridgeHttp.read(wire.url, wire.method, wire.headers,
-                wire.body, limit, CONNECT_TIMEOUT, (int) wire.timeoutMs);
+                wire.body, limit, CONNECT_TIMEOUT, (int) wire.timeoutMs, onSocket);
             GuiPluginRuntime.Head head = new GuiPluginRuntime.Head(result.status,
                 normalizeHeaders(result.headers));
             response = new GuiPluginPreviewBridge.Response(head.status, head.mime, result.data, head.headers);
         }
         checkHost(connection, leaseGeneration, expected);
         return response;
+    }
+
+    private static void closeSocket(java.net.Socket socket) {
+        if (socket != null) try { socket.close(); } catch (java.io.IOException ignored) { /* already closed */ }
     }
 
     private final class Lease implements HostLease, PasskeyTransportSource, NotificationHostScope.Authorization,
@@ -790,7 +812,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                     String route = "/api/fs/raw?path=" + ResourceWebPreviewScope.percentEncode(path) + (directoryQuery == null ? "" : directoryQuery);
                     result.complete(readBlocking(route, (int) (end - start + 1), "bytes=" + start + "-" + end, opened -> {
                         socket.set(opened);
-                        if (result.isCancelled()) closeMediaSocket(opened);
+                        if (result.isCancelled()) closeSocket(opened);
                     }, target));
                 } catch (Exception failure) {
                     result.completeExceptionally(failure);
@@ -799,13 +821,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 }
             });
             result.whenComplete((value, failure) -> {
-                if (result.isCancelled()) { task.cancel(true); closeMediaSocket(socket.getAndSet(null)); }
+                if (result.isCancelled()) { task.cancel(true); closeSocket(socket.getAndSet(null)); }
             });
             return result;
-        }
-
-        private void closeMediaSocket(java.net.Socket socket) {
-            if (socket != null) try { socket.close(); } catch (java.io.IOException ignored) { /* already closed */ }
         }
 
         private RawResponse readBlocking(String path, int limit, String range, java.util.function.Consumer<java.net.Socket> onSocket) throws Exception {

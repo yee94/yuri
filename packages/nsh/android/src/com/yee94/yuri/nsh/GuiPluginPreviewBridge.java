@@ -2,16 +2,17 @@ package com.yee94.yuri.nsh;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.Context;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -50,10 +51,8 @@ import java.util.function.Predicate;
  * Port of iOS `GuiPluginPreviewBridge` (with `GuiPluginPreviewScope`, intent,
  * assets, storage, context and the ownership gate).
  *
- * Android has no `WKScriptMessageHandlerWithReply`, so the plugin document gets a
- * narrow emulated port: a `window.webkit.messageHandlers.guiPluginPreview`
- * promise shim over one `addJavascriptInterface` object. Only the entry document
- * receives that shim; any other document is refused. Storage/device prompts use
+ * The entry document gets a native message port targeted to its exact WebView
+ * origin. A promise shim adapts it to the shared browser bundle. Storage/device prompts use
  * `onJsPrompt` exactly where iOS uses `runJavaScriptTextInputPanelWithPrompt`.
  *
  * The lossless pull lane (`openGui` / `chunk`) is not wired on Android yet: only
@@ -87,16 +86,27 @@ public final class GuiPluginPreviewBridge {
     interface CaptureProvider { Capture capture(RuntimeHostScope expectedHost) throws Exception; }
 
     static final class Intent {
+        enum Kind { FILE, CATALOG, PAGE }
+
         final String owner;
         final RuntimeHostScope expectedHost;
+        final Kind kind;
+        final boolean inventoryOnly;
+        final String key;
+        final boolean explicitKind;
         final String sessionID;
         final String directory;
         final String path;
         final Context context;
 
-        private Intent(String owner, RuntimeHostScope expectedHost, String sessionID, String directory, String path, Context context) {
+        private Intent(String owner, RuntimeHostScope expectedHost, Kind kind, boolean inventoryOnly, String key,
+                boolean explicitKind, String sessionID, String directory, String path, Context context) {
             this.owner = owner;
             this.expectedHost = expectedHost;
+            this.kind = kind;
+            this.inventoryOnly = inventoryOnly;
+            this.key = key;
+            this.explicitKind = explicitKind;
             this.sessionID = sessionID;
             this.directory = directory;
             this.path = path;
@@ -114,24 +124,49 @@ public final class GuiPluginPreviewBridge {
         static Intent parse(Object input) throws ResourceFailure {
             Map<String, Object> args = ResourceJson.object(input);
             String owner = identity(input)[1];
-            Set<String> required = new HashSet<>(Arrays.asList("directory", "path", "expectedHost", "owner"));
-            if (args == null || !args.keySet().containsAll(required) || !new HashSet<>(Arrays.asList(
-                    "directory", "path", "expectedHost", "owner", "sessionId", "context")).containsAll(args.keySet())) {
-                throw ResourceFailure.invalid();
-            }
+            Set<String> fields = new HashSet<>(args.keySet());
+            fields.removeAll(Set.of("directory", "expectedHost", "owner", "context", "kind"));
+            boolean explicitKind = args.containsKey("kind");
+            String mode = ResourceJson.text(args.getOrDefault("kind", "file"));
+            if (mode == null) throw ResourceFailure.invalid();
             String directory = ResourceJson.text(args.get("directory"));
-            String path = ResourceJson.text(args.get("path"));
-            if (directory == null || path == null || !valid(directory) || !valid(path)) throw ResourceFailure.invalid();
-            String sessionID = null;
-            if (args.containsKey("sessionId")) {
-                sessionID = ResourceJson.text(args.get("sessionId"));
-                if (sessionID == null || sessionID.isEmpty() || sessionID.length() > 1024 || RuntimeHostText.hasControl(sessionID)) {
+            if (args.containsKey("directory") && (directory == null || !valid(directory))) throw ResourceFailure.invalid();
+            Kind kind;
+            boolean inventoryOnly = false;
+            String path = null, sessionID = null, key = null;
+            switch (mode) {
+                case "file":
+                    kind = Kind.FILE;
+                    path = ResourceJson.text(args.get("path"));
+                    if (directory == null || path == null || !valid(path) || !Set.of("path", "sessionId").containsAll(fields)) {
+                        throw ResourceFailure.invalid();
+                    }
+                    if (args.containsKey("sessionId")) {
+                        sessionID = ResourceJson.text(args.get("sessionId"));
+                        if (sessionID == null || sessionID.isEmpty() || sessionID.length() > 1024 || RuntimeHostText.hasControl(sessionID)) {
+                            throw ResourceFailure.invalid();
+                        }
+                    }
+                    break;
+                case "catalog":
+                    kind = Kind.CATALOG;
+                    if (!fields.equals(Set.of("inventoryOnly")) || !(args.get("inventoryOnly") instanceof Boolean)) {
+                        throw ResourceFailure.invalid();
+                    }
+                    inventoryOnly = Boolean.TRUE.equals(args.get("inventoryOnly"));
+                    break;
+                case "page":
+                    kind = Kind.PAGE;
+                    if (!fields.equals(Set.of("key"))) throw ResourceFailure.invalid();
+                    key = ResourceJson.text(args.get("key"));
+                    appPluginId(key);
+                    break;
+                default:
                     throw ResourceFailure.invalid();
                 }
-            }
             RuntimeHostScope expected = ResourceBridge.scope(args.get("expectedHost"));
             Context context = args.containsKey("context") ? Context.parse(args.get("context"), expected) : null;
-            return new Intent(owner, expected, sessionID, directory, path, context);
+            return new Intent(owner, expected, kind, inventoryOnly, key, explicitKind, sessionID, directory, path, context);
         }
 
         private static boolean valid(String value) {
@@ -142,13 +177,51 @@ public final class GuiPluginPreviewBridge {
 
         Map<String, Object> json() {
             Map<String, Object> value = new LinkedHashMap<>();
-            value.put("directory", directory);
-            value.put("path", path);
             value.put("expectedHost", expectedHost.publicValue());
             value.put("owner", owner);
+            if (directory != null) value.put("directory", directory);
+            if (explicitKind) value.put("kind", kind.name().toLowerCase(java.util.Locale.ROOT));
+            if (kind == Kind.FILE) value.put("path", path);
+            if (kind == Kind.CATALOG) value.put("inventoryOnly", inventoryOnly);
+            if (kind == Kind.PAGE) value.put("key", key);
             if (sessionID != null) value.put("sessionId", sessionID);
             return value;
         }
+    }
+
+    private static String appPluginId(String key) throws ResourceFailure {
+        if (key == null || key.length() > 8192) throw ResourceFailure.invalid();
+        List<Object> pair = ResourceJson.array(ResourceJson.parse(key));
+        if (pair == null || pair.size() != 2 || !ResourceJson.stringify(pair, false).equals(key)) throw ResourceFailure.invalid();
+        String plugin = ResourceJson.text(pair.get(0)), page = ResourceJson.text(pair.get(1));
+        if (plugin == null || plugin.isEmpty() || plugin.length() > 1024 || RuntimeHostText.hasControl(plugin)
+                || page == null || page.length() > 128 || page.matches("[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*")) {
+            throw ResourceFailure.invalid();
+        }
+        return plugin;
+    }
+
+    static Map<String, Object> readCatalog(Map<String, Object> args, Intent intent) throws ResourceFailure {
+        List<Object> apps = ResourceJson.array(args.get("apps"));
+        Long count = ResourceJson.integer(args.get("enabledPluginCount"), 0, 9_007_199_254_740_991L);
+        if (intent.kind != Intent.Kind.CATALOG || !args.keySet().equals(Set.of("name", "expectedHost", "apps", "enabledPluginCount"))
+                || !"catalog".equals(args.get("name")) || !intent.expectedHost.equals(ResourceBridge.scope(args.get("expectedHost")))
+                || apps == null || count == null || intent.inventoryOnly && !apps.isEmpty()) throw ResourceFailure.invalid();
+        Set<String> keys = new HashSet<>(), plugins = new HashSet<>();
+        for (Object item : apps) {
+            Map<String, Object> app = ResourceJson.object(item);
+            if (app == null || !(app.keySet().equals(Set.of("key", "pluginId", "title"))
+                    || app.keySet().equals(Set.of("key", "pluginId", "title", "icon")))
+                    || !(app.get("title") instanceof String) || app.containsKey("icon") && !(app.get("icon") instanceof String)) {
+                throw ResourceFailure.invalid();
+            }
+            String key = ResourceJson.text(app.get("key"));
+            String plugin = appPluginId(key);
+            if (!plugin.equals(app.get("pluginId")) || !keys.add(key)) throw ResourceFailure.invalid();
+            plugins.add(plugin);
+        }
+        if (plugins.size() > count) throw ResourceFailure.invalid();
+        return Map.of("apps", apps, "enabledPluginCount", count);
     }
 
     static final class Labels {
@@ -403,7 +476,6 @@ public final class GuiPluginPreviewBridge {
             final Intent intent;
             final Capture captured;
             boolean closing = false;
-            final List<CompletableFuture<Void>> closed = new ArrayList<>();
 
             Ticket(Intent intent, Capture captured) {
                 this.intent = intent;
@@ -445,17 +517,22 @@ public final class GuiPluginPreviewBridge {
             if (requireContext && intent.context == null) throw ResourceFailure.unavailable();
             if (active != null) throw ResourceFailure.busy();
             Capture captured = provider.capture(intent.expectedHost);
-            if (!captured.expectedHost.equals(intent.expectedHost) || !captured.isCurrent.isCurrent(intent.expectedHost)
-                    || !captured.resource.isCurrent()) throw ResourceFailure.stale();
-            if (intent.context != null) captured = captured.applying(intent.context);
-            keepCurrentProof(intent.expectedHost);
-            Set<String> owners = closedOwners.get(key(intent.expectedHost));
-            if (overflowScopes.contains(key(intent.expectedHost)) || owners != null && owners.contains(intent.owner)) {
-                throw ResourceFailure.stale();
+            try {
+                if (!captured.expectedHost.equals(intent.expectedHost) || !captured.isCurrent.isCurrent(intent.expectedHost)
+                        || !captured.resource.isCurrent()) throw ResourceFailure.stale();
+                if (intent.context != null) captured = captured.applying(intent.context);
+                keepCurrentProof(intent.expectedHost);
+                Set<String> owners = closedOwners.get(key(intent.expectedHost));
+                if (overflowScopes.contains(key(intent.expectedHost)) || owners != null && owners.contains(intent.owner)) {
+                    throw ResourceFailure.stale();
+                }
+                Ticket ticket = new Ticket(intent, captured);
+                active = ticket;
+                return ticket;
+            } catch (Exception failure) {
+                captured.retire.run();
+                throw failure;
             }
-            Ticket ticket = new Ticket(intent, captured);
-            active = ticket;
-            return ticket;
         }
 
         synchronized boolean matches(Ticket ticket) { return active == ticket && !ticket.closing; }
@@ -470,17 +547,7 @@ public final class GuiPluginPreviewBridge {
         synchronized boolean retire(Ticket ticket) {
             if (active != ticket) return false;
             active = null;
-            List<CompletableFuture<Void>> pending = new ArrayList<>(ticket.closed);
-            ticket.closed.clear();
-            for (CompletableFuture<Void> waiter : pending) waiter.complete(null);
             return true;
-        }
-
-        synchronized CompletableFuture<Void> waitClosed(Ticket ticket) {
-            if (active != ticket) return CompletableFuture.completedFuture(null);
-            CompletableFuture<Void> waiter = new CompletableFuture<>();
-            ticket.closed.add(waiter);
-            return waiter;
         }
 
         synchronized Ticket closing(Object input, CaptureProvider provider) throws Exception {
@@ -491,11 +558,15 @@ public final class GuiPluginPreviewBridge {
             }
             RuntimeHostScope expected = ResourceBridge.scope(args.get("expectedHost"));
             if (active != null && active.intent.expectedHost.equals(expected) && active.intent.owner.equals(owner)) return active;
-            Capture captured = provider.capture(expected);
-            if (!captured.expectedHost.equals(expected) || !captured.isCurrent.isCurrent(expected) || !captured.resource.isCurrent()) {
-                throw ResourceFailure.stale();
-            }
             keepCurrentProof(expected);
+            Set<String> owners = closedOwners.get(key(expected));
+            if (owners != null && owners.contains(owner)) return null;
+            Capture captured = provider.capture(expected);
+            try {
+                if (!captured.expectedHost.equals(expected) || !captured.isCurrent.isCurrent(expected) || !captured.resource.isCurrent()) {
+                    throw ResourceFailure.stale();
+                }
+            } finally { captured.retire.run(); }
             remember(expected, owner);
             return null;
         }
@@ -512,6 +583,7 @@ public final class GuiPluginPreviewBridge {
         Storage storage;
         GuiReader readGui;
         Predicate<String> isHostResourceURL;
+        Runnable retire = () -> {};
 
         Capture(RuntimeHostScope expectedHost, Current isCurrent,
                 ResourceWebPreviewScope.ResourceWebPreviewTransport resource, AssetRead readAsset) {
@@ -530,6 +602,7 @@ public final class GuiPluginPreviewBridge {
             Capture next = new Capture(expectedHost, isCurrent, resource, readAsset);
             next.readGui = readGui;
             next.isHostResourceURL = isHostResourceURL;
+            next.retire = retire;
             next.storage = storage;
             next.labels = context.labels;
             next.bootstrap = context.bootstrap();
@@ -654,7 +727,7 @@ public final class GuiPluginPreviewBridge {
         final RuntimeHostScope expectedHost;
         private final Current isCurrent;
         private final GuiReader readGui;
-        boolean closed = false;
+        volatile boolean closed = false;
 
         Lease(ResourceWebPreviewScope.ResourceWebPreviewTransport transport, RuntimeHostScope expectedHost,
                 Current isCurrent, GuiReader readGui) {
@@ -668,67 +741,34 @@ public final class GuiPluginPreviewBridge {
             if (closed || !isCurrent.isCurrent(expectedHost) || !transport.isCurrent()) throw ResourceFailure.stale();
         }
 
-        Response read(Object input) throws Exception {
+        CompletableFuture<Response> read(Request request) throws ResourceFailure {
             check();
-            Request request = Request.parse(input);
-            Response result;
             String requestPath = request.route.split("\\?", 2)[0];
+            CompletableFuture<Response> source;
             if (request.method.equals("GET") && requestPath.equals("/api/fs/stat") && request.headers.isEmpty()) {
-                ResourceWebPreviewScope.ResourceWebPreviewResponse response = ResourceWebPreviewScope.checked(
-                        transport.readFile.read(request.route, GuiPluginPreviewScope.LIMIT)).get();
-                result = new Response(response.status, response.mime, response.data, null);
+                source = ResourceWebPreviewScope.checked(transport.readFile.read(request.route, GuiPluginPreviewScope.LIMIT))
+                        .thenApply(response -> new Response(response.status, response.mime, response.data, null));
             } else {
                 if (readGui == null) throw ResourceFailure.unsupported();
-                result = ResourceWebPreviewScope.checked(readGui.read(expectedHost, request, REPLY_LIMIT)).get();
+                source = readGui.read(expectedHost, request, REPLY_LIMIT);
             }
-            check();
-            if (result.status < 200 || result.status > 599 || result.status >= 300 && result.status < 400
-                    || result.data.length > REPLY_LIMIT || result.mime.indexOf('\r') >= 0 || result.mime.indexOf('\n') >= 0) {
-                throw ResourceFailure.response();
-            }
-            return new Response(result.status, result.mime, result.data, GuiPluginRuntime.checkedHeaders(result.headers));
+            CompletableFuture<Response> read = source.thenApply(result -> {
+                try {
+                    check();
+                    if (result.status < 200 || result.status > 599 || result.status >= 300 && result.status < 400
+                            || result.data.length > REPLY_LIMIT || result.mime.indexOf('\r') >= 0 || result.mime.indexOf('\n') >= 0) {
+                        throw ResourceFailure.response();
+                    }
+                    return new Response(result.status, result.mime, result.data, GuiPluginRuntime.checkedHeaders(result.headers));
+                } catch (ResourceFailure failure) {
+                    throw ResourceWebPreviewScope.unchecked(failure);
+                }
+            });
+            read.whenComplete((result, error) -> { if (read.isCancelled()) source.cancel(true); });
+            return read;
         }
 
         void close() { closed = true; }
-    }
-
-    /** Gate that keeps the native file surface usable until the registry reports. */
-    static final class Match {
-        private CompletableFuture<Boolean> gate;
-        private Boolean result;
-        private Throwable terminal;
-
-        CompletableFuture<Boolean> waitFor() {
-            synchronized (this) {
-                if (result != null) return CompletableFuture.completedFuture(result);
-                if (terminal != null) return ResourceWebPreviewScope.failedFuture(terminal);
-                if (gate != null) return ResourceWebPreviewScope.failedFuture(ResourceFailure.busy());
-                gate = new CompletableFuture<>();
-                return gate;
-            }
-        }
-
-        void finish(Boolean matched) {
-            CompletableFuture<Boolean> waiting;
-            synchronized (this) {
-                if (result != null) return;
-                result = matched;
-                waiting = gate;
-                gate = null;
-            }
-            if (waiting != null) waiting.complete(matched);
-        }
-
-        void fail(Throwable error) {
-            CompletableFuture<Boolean> waiting;
-            synchronized (this) {
-                if (result != null) return;
-                terminal = terminal == null ? error : terminal;
-                waiting = gate;
-                gate = null;
-            }
-            if (waiting != null) waiting.completeExceptionally(error);
-        }
     }
 
     private final Activity activity;
@@ -744,9 +784,11 @@ public final class GuiPluginPreviewBridge {
     private CaptureProvider provider = expectedHost -> {
         throw ResourceFailure.unavailable();
     };
-    private CompletableFuture<Object> completion;
+    private boolean foreground = true;
+    private NshHostReply completion;
     private Dialog dialog;
     private Surface surface;
+    private Runnable deadline;
 
     public GuiPluginPreviewBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -758,25 +800,28 @@ public final class GuiPluginPreviewBridge {
     public void setCaptureProvider(CaptureProvider provider) { this.provider = provider; }
 
     public void install() {
-        view.handle("plugins.preview.present", (data, reply) -> present(data, reply));
-        view.handle("plugins.preview.close", (data, reply) -> {
-            CompletableFuture<Void> closed;
+        view.handle("plugins.preview.present", (data, reply) -> onMain(() -> present(data, reply)));
+        view.handle("plugins.preview.close", (data, reply) -> onMain(() -> {
             try {
-                closed = close(data);
+                Ownership.Ticket ticket = ownership.closing(data, provider);
+                if (ticket != null) dismiss(ticket);
+                reply.resolve(true);
             } catch (Exception failure) {
                 reply.reject(ResourceBridge.messageOf(failure));
-                return;
             }
-            closed.whenComplete((value, error) -> {
-                if (error == null) reply.resolve(true);
-                else reply.reject(ResourceBridge.messageOf(error));
-            });
-        });
+        }));
+    }
+
+    private void onMain(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action.run();
+        else main.post(action);
     }
 
     public void invalidate() {
-        Ownership.Ticket ticket = ownership.active;
-        if (ticket != null) terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("stale")));
+        onMain(() -> {
+            Ownership.Ticket ticket = ownership.active;
+            if (ticket != null) terminate(ticket, null, ResourceFailure.stale());
+        });
     }
 
     public void shutdown() {
@@ -784,154 +829,137 @@ public final class GuiPluginPreviewBridge {
     }
 
     void setForeground(boolean foreground) {
-        if (!foreground && ownership.active != null) {
-            terminate(ownership.active, ResourceWebPreviewScope.unchecked(new ResourceFailure("stale")));
-        }
+        onMain(() -> {
+            this.foreground = foreground;
+            if (!foreground) invalidate();
+        });
     }
 
     private void present(Object data, NshHostReply reply) {
         Ownership.Ticket ticket;
         try {
-            if (executor.isShutdown() || activity.isFinishing() || activity.isDestroyed()) throw ResourceFailure.stale();
+            if (!foreground || executor.isShutdown() || activity.isFinishing() || activity.isDestroyed()) throw ResourceFailure.stale();
             ticket = ownership.begin(data, provider, true);
         } catch (Exception failure) {
             reply.reject(ResourceBridge.messageOf(failure));
             return;
         }
-        CompletableFuture.runAsync(() -> {
+        completion = reply;
+        deadline = () -> terminate(ticket, null, ResourceFailure.response());
+        main.postDelayed(deadline, ticket.intent.kind == Intent.Kind.FILE ? 120_000L : 30_000L);
+        executor.execute(() -> {
             try {
-                Object result = prepareAndPresent(ticket);
-                reply.resolve(result);
+                Response entry = ticket.captured.readAsset.read(ENTRY, GuiPluginPreviewScope.LIMIT);
+                ResourceWebPreviewScope.validate(new ResourceWebPreviewScope.ResourceWebPreviewResponse(entry.status, entry.mime, entry.data), true);
+                main.post(() -> prepare(ticket, entry));
             } catch (Exception failure) {
-                if (ownership.matches(ticket)) terminate(ticket, failure);
-                reply.reject(ResourceBridge.messageOf(failure));
+                main.post(() -> terminate(ticket, null, failure));
             }
-        }, executor);
+        });
     }
 
-    private Object prepareAndPresent(Ownership.Ticket ticket) throws Exception {
-        if (!ownership.matches(ticket)) throw ResourceFailure.busy();
+    private void prepare(Ownership.Ticket ticket, Response entry) {
+        if (!ownership.matches(ticket)) return;
         Capture captured = ticket.captured;
-        if (captured.readGui == null) throw ResourceFailure.unsupported();
-        if (captured.bootstrap == null || captured.storage == null || captured.labels == null
-                || captured.labels.source == null || captured.labels.preview == null) throw ResourceFailure.unavailable();
-        final Intent intent = ticket.intent;
-        Lease lease = new Lease(captured.resource, intent.expectedHost, captured.isCurrent, captured.readGui);
-        Current current = expected -> ownership.matches(ticket) && captured.isCurrent.isCurrent(intent.expectedHost)
-                && captured.resource.isCurrent() && !activity.isFinishing();
-        lease.check();
-        Response entry = captured.readAsset.read(ENTRY, GuiPluginPreviewScope.LIMIT);
-        if (!current.isCurrent(intent.expectedHost)) throw ResourceFailure.stale();
-        ResourceWebPreviewScope.ResourceWebPreviewResponse document =
-                new ResourceWebPreviewScope.ResourceWebPreviewResponse(entry.status, entry.mime, entry.data);
-        ResourceWebPreviewScope.validate(document, true);
-        Surface created = new Surface(intent, captured, captured.labels, lease, entry, current);
-        CompletableFuture<Boolean> matchedFuture = created.prepare();
-        CompletableFuture<Object> pending = new CompletableFuture<>();
-        main.post(() -> {
-            if (!ownership.matches(ticket) || completion != null) {
-                pending.completeExceptionally(ResourceFailure.busy());
-                return;
-            }
-            completion = pending;
-            surface = created;
-            Dialog sheet = new Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        Current current = expected -> ownership.matches(ticket) && captured.isCurrent.isCurrent(expected)
+                && captured.resource.isCurrent();
+        try {
+            if (!current.isCurrent(ticket.intent.expectedHost)) throw ResourceFailure.stale();
+            if (captured.readGui == null) throw ResourceFailure.unsupported();
+            surface = new Surface(ticket, entry, current);
+            surface.load();
+        } catch (Exception failure) {
+            terminate(ticket, null, failure);
+        }
+    }
+
+    private void show(Ownership.Ticket ticket, Surface mounted) {
+        if (!ownership.matches(ticket) || dialog != null) return;
+        if (deadline != null) main.removeCallbacks(deadline);
+        deadline = null;
+        try {
+            Dialog page = new Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen);
             LinearLayout column = new LinearLayout(activity);
             column.setOrientation(LinearLayout.VERTICAL);
-            column.addView(created, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            sheet.setContentView(column);
-            sheet.setOnCancelListener(ignored -> terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled"))));
-            created.onClose = () -> terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled")));
-            dialog = sheet;
-            sheet.show();
-        });
-        Boolean matched;
-        try {
-            // The bundle reports `mounted`/`unmatched`; a blank modal is never left open.
-            matched = matchedFuture.get(120, java.util.concurrent.TimeUnit.SECONDS);
-        } catch (Exception failure) {
-            terminate(ticket, ResourceWebPreviewScope.asException(failure));
-            throw ResourceWebPreviewScope.asException(failure);
+            Button back = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+            back.setText(ticket.captured.labels.back);
+            back.setOnClickListener(ignored -> dismiss(ticket));
+            LinearLayout.LayoutParams backLayout = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            backLayout.gravity = Gravity.START;
+            column.addView(back, backLayout);
+            column.addView(mounted, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            page.setContentView(column);
+            page.setOnCancelListener(ignored -> dismiss(ticket));
+            dialog = page;
+            page.show();
+        } catch (RuntimeException failure) {
+            terminate(ticket, null, ResourceFailure.unavailable());
         }
-        if (!Boolean.TRUE.equals(matched)) {
-            terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled")));
-            return closedResult(false);
-        }
-        if (!current.isCurrent(intent.expectedHost)) {
-            terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("stale")));
-            throw ResourceFailure.stale();
-        }
-        try {
-            pending.get();
-        } catch (java.util.concurrent.ExecutionException failure) {
-            Throwable cause = ResourceWebPreviewScope.unwrap(failure);
-            // A native close/back/cancel is a normal closed result, not a host failure.
-            if (cause instanceof ResourceFailure && ((ResourceFailure) cause).code.equals("cancelled")) return closedResult(true);
-            if (cause instanceof ResourceFailure) throw (ResourceFailure) cause;
-            throw ResourceWebPreviewScope.asException(cause);
-        }
-        return closedResult(true);
     }
 
-    private static Map<String, Object> closedResult(boolean matched) {
-        Map<String, Object> value = new LinkedHashMap<>();
-        value.put("closed", true);
-        value.put("matched", matched);
-        return value;
+    private void dismiss(Ownership.Ticket ticket) {
+        if (!ownership.matches(ticket)) return;
+        if (ticket.intent.kind == Intent.Kind.CATALOG || dialog == null) {
+            terminate(ticket, null, new ResourceFailure("cancelled"));
+            return;
+        }
+        Object result = ticket.intent.kind == Intent.Kind.PAGE ? Map.of("closed", true) : Map.of("closed", true, "matched", true);
+        terminate(ticket, result, null);
     }
 
-    private CompletableFuture<Void> close(Object data) throws Exception {
-        Ownership.Ticket ticket = ownership.closing(data, provider);
-        if (ticket == null) return CompletableFuture.completedFuture(null);
-        terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled")));
-        return ownership.waitClosed(ticket);
-    }
-
-    private void terminate(Ownership.Ticket ticket, Throwable failure) {
+    private void terminate(Ownership.Ticket ticket, Object result, Throwable failure) {
         if (!ownership.startClosing(ticket)) return;
+        if (deadline != null) main.removeCallbacks(deadline);
+        deadline = null;
         Surface closingSurface = surface;
         surface = null;
         Dialog closingDialog = dialog;
         dialog = null;
-        CompletableFuture<Object> pending = completion;
+        NshHostReply pending = completion;
         completion = null;
         if (closingSurface != null) closingSurface.stop();
         if (closingDialog != null) closingDialog.dismiss();
+        ticket.captured.retire.run();
         ownership.retire(ticket);
-        if (pending != null) pending.completeExceptionally(failure);
+        if (pending != null) {
+            if (failure == null) pending.resolve(result);
+            else pending.reject(ResourceBridge.messageOf(failure));
+        }
     }
 
     // ------------------------------------------------------------------ surface
 
     /** The isolated plugin document: one WebView, one shim, no application bridge. */
     private final class Surface extends FrameLayout {
+        private final Ownership.Ticket ticket;
         private final Capture captured;
         private final Labels labels;
         private final Lease lease;
         private final Response initial;
         private final Current current;
         private final Intent intent;
-        private final Match match = new Match();
         private final ProgressBar spinner;
         private final TextView failureLabel;
         private final Button retry;
         private final LinearLayout status;
-        private WebView web;
-        private String owner = UUID.randomUUID().toString().toLowerCase(java.util.Locale.ROOT);
+        private volatile WebView web;
+        private WebMessagePort port;
+        private String entryURL;
         private GuiPluginResourceResolver resolver;
         private GuiPluginDeviceBridge device;
         private int bytes = 0;
         private int requests = 0;
-        private boolean stopped = false;
-        private final Map<String, GuiPluginRuntime.StreamLease> streams = new HashMap<>();
-        Runnable onClose;
+        private final Map<String, CompletableFuture<Response>> reads = new HashMap<>();
 
-        Surface(Intent intent, Capture captured, Labels labels, Lease lease, Response initial, Current current) {
+        Surface(Ownership.Ticket ticket, Response initial, Current current) throws ResourceFailure {
             super(activity);
-            this.intent = intent;
-            this.captured = captured;
-            this.labels = labels;
-            this.lease = lease;
+            this.ticket = ticket;
+            intent = ticket.intent;
+            captured = ticket.captured;
+            labels = captured.labels;
+            if (captured.bootstrap == null || captured.storage == null || labels == null
+                    || labels.source == null || labels.preview == null) throw ResourceFailure.unavailable();
+            lease = new Lease(captured.resource, intent.expectedHost, captured.isCurrent, captured.readGui);
             this.initial = initial;
             this.current = current;
             setBackgroundColor(0xff111111);
@@ -950,26 +978,26 @@ public final class GuiPluginPreviewBridge {
             LayoutParams params = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             params.gravity = Gravity.CENTER;
             addView(status, params);
-            retry.setOnClickListener(ignored -> reload());
+            retry.setOnClickListener(ignored -> load());
         }
 
-        CompletableFuture<Boolean> prepare() {
-            reload();
-            return match.waitFor();
-        }
+        private boolean directNetwork() { return intent.kind != Intent.Kind.FILE && !intent.inventoryOnly; }
 
-        private void reload() {
-            if (stopped || !current.isCurrent(intent.expectedHost)) {
-                match.fail(ResourceFailure.stale());
+        void load() {
+            if (!current.isCurrent(intent.expectedHost)) {
+                terminate(ticket, null, ResourceFailure.stale());
                 return;
             }
-            cancelAll();
-            bytes = 0;
-            requests = 0;
-            owner = UUID.randomUUID().toString().toLowerCase(java.util.Locale.ROOT);
+            stopDocument();
+            synchronized (this) { bytes = 0; requests = 0; }
+            String owner = UUID.randomUUID().toString();
+            String origin = "https://" + owner + ".yuri-plugin.invalid";
+            String handshake = UUID.randomUUID().toString();
+            entryURL = origin + ENTRY;
             status.setVisibility(android.view.View.VISIBLE);
             spinner.setVisibility(android.view.View.VISIBLE);
             failureLabel.setVisibility(android.view.View.GONE);
+            retry.setVisibility(android.view.View.GONE);
             WebView created = new WebView(getContext());
             WebSettings settings = created.getSettings();
             settings.setJavaScriptEnabled(true);
@@ -982,7 +1010,6 @@ public final class GuiPluginPreviewBridge {
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setMediaPlaybackRequiresUserGesture(true);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-            created.addJavascriptInterface(new Channel(this), "yuriGuiPreview");
             created.setWebChromeClient(new WebChromeClient() {
                 @Override public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
                     result.confirm(prompt(view, url, message, defaultValue));
@@ -996,76 +1023,102 @@ public final class GuiPluginPreviewBridge {
             });
             created.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                    return !permittedNavigation(request.getUrl().toString());
+                    String url = request.getUrl().toString();
+                    if (request.isForMainFrame()) return !url.equals(entryURL);
+                    return !permittedFrame(url, origin);
                 }
 
                 @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    return intercept(request);
+                    return intercept(view, request, origin, owner, handshake);
                 }
 
                 @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
-                    if (request.isForMainFrame()) failed();
+                    if (view == web && request.isForMainFrame()) failed();
+                }
+
+                @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                    if (view == web) terminate(ticket, null, ResourceFailure.response());
+                    return true;
                 }
 
                 @Override public void onPageFinished(WebView view, String url) {
-                    // The bundle reports its own state; a plain finish keeps the spinner.
+                    if (view != web || !url.equals(entryURL) || port != null || !current.isCurrent(intent.expectedHost)) return;
+                    WebMessagePort[] channel = view.createWebMessageChannel();
+                    port = channel[0];
+                    port.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                        @Override public void onMessage(WebMessagePort sender, WebMessage message) {
+                            if (sender == port) receive(sender, message.getData());
+                        }
+                    }, main);
+                    view.postWebMessage(new WebMessage(handshake, new WebMessagePort[] {channel[1]}), Uri.parse(origin));
                 }
             });
             web = created;
             addView(created, 0, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             status.bringToFront();
-            String html = new String(initial.data, StandardCharsets.UTF_8);
-            created.loadDataWithBaseURL(GuiPluginPreviewScope.ORIGIN + "/" + owner + ENTRY, shim() + html,
-                    "text/html", "utf-8", null);
+            created.loadUrl(entryURL);
         }
 
-        private boolean permittedNavigation(String url) {
-            if (stopped || !current.isCurrent(intent.expectedHost)) return false;
-            if (url.equals("about:blank") || url.startsWith("about:srcdoc") || url.startsWith("blob:")) return true;
-            String entry = GuiPluginPreviewScope.ORIGIN + "/" + owner + ENTRY;
-            if (url.equals(entry)) return true;
-            String prefix = GuiPluginPreviewScope.ORIGIN + "/" + owner;
-            if (!url.startsWith(prefix)) return false;
-            String path = url.substring(prefix.length());
-            return path.startsWith("/__gui/") || path.startsWith("/api/preview/proxy/");
+        private boolean permittedFrame(String url, String origin) {
+            if (!current.isCurrent(intent.expectedHost) || intent.inventoryOnly) return false;
+            if (url.equals("about:blank") || url.equals("about:srcdoc") || url.startsWith("blob:")) return true;
+            if (url.startsWith(origin + "/")) return scopedResource(url.substring(origin.length()));
+            return directNetwork() && GuiPluginPreviewScope.externalHttps(url);
         }
 
-        private WebResourceResponse intercept(WebResourceRequest request) {
-            if (stopped || !current.isCurrent(intent.expectedHost)) return refused("invalid");
-            if (!"GET".equals(request.getMethod())) return refused("invalid");
-            if (requests >= 256) return refused("limit");
+        private boolean scopedResource(String path) {
+            return intent.directory != null && (path.startsWith("/__gui/") || path.startsWith("/api/preview/proxy/"));
+        }
+
+        private WebResourceResponse intercept(WebView target, WebResourceRequest request, String origin, String owner, String handshake) {
+            if (target != web || !current.isCurrent(intent.expectedHost)) return refused("invalid");
             String url = request.getUrl().toString();
-            String prefix = GuiPluginPreviewScope.ORIGIN + "/" + owner;
-            if (!url.startsWith(prefix)) return refused("invalid");
-            String path = url.substring(prefix.length());
+            if (!url.startsWith(origin + "/")) {
+                return directNetwork() && !request.isForMainFrame() && GuiPluginPreviewScope.externalHttps(url) ? null : refused("invalid");
+            }
+            if (!"GET".equals(request.getMethod())) return refused("invalid");
+            synchronized (this) {
+                if (target != web || requests >= 256) return refused("limit");
+                requests++;
+            }
+            String path = url.substring(origin.length());
             int queryAt = path.indexOf('?');
             String route = queryAt >= 0 ? path.substring(0, queryAt) : path;
-            requests += 1;
             try {
                 Response response;
                 boolean document = route.equals(ENTRY);
+                if (request.isForMainFrame() != document || document && !path.equals(ENTRY)) return refused("invalid");
                 if (document) response = initial;
-                else if (route.startsWith("/assets/") || route.equals(ENTRY)) response = captured.readAsset.read(route, GuiPluginPreviewScope.LIMIT);
+                else if (route.startsWith("/assets/")) response = captured.readAsset.read(route, GuiPluginPreviewScope.LIMIT);
                 else {
+                    if (!scopedResource(route)) return refused("invalid");
+                    GuiPluginResourceResolver activeResolver;
                     synchronized (this) {
+                        if (target != web) return refused("stale");
                         if (resolver == null) {
                             resolver = new GuiPluginResourceResolver(intent.directory, captured.resource, captured.isHostResourceURL);
                         }
+                        activeResolver = resolver;
                     }
-                    ResourceWebPreviewScope.ResourceWebPreviewResponse resolved = ResourceWebPreviewScope.checked(resolver.read(
+                    ResourceWebPreviewScope.ResourceWebPreviewResponse resolved = ResourceWebPreviewScope.checked(activeResolver.read(
                             GuiPluginPreviewScope.SCHEME + "://" + owner + path, owner)).get();
-                    response = new Response(resolved.status, resolved.mime, resolved.data, null);
+                    response = new Response(resolved.status, resolved.mime, resolved.data, resolved.contentSecurityPolicy == null
+                            ? null : Map.of("content-security-policy", resolved.contentSecurityPolicy));
                 }
-                if (!current.isCurrent(intent.expectedHost) || stopped) return refused("stale");
+                if (!current.isCurrent(intent.expectedHost)) return refused("stale");
                 ResourceWebPreviewScope.validate(
                         new ResourceWebPreviewScope.ResourceWebPreviewResponse(response.status, response.mime, response.data), document);
-                if (response.data.length > GuiPluginPreviewScope.TOTAL_LIMIT - bytes) return refused("limit");
-                bytes += response.data.length;
-                Map<String, String> headers = GuiPluginPreviewScope.responseHeaders(response, document);
-                byte[] data = document ? (shim() + new String(response.data, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8) : response.data;
-                return new WebResourceResponse(response.mime, null, response.status, "OK", headers, new ByteArrayInputStream(data));
+                synchronized (this) {
+                    if (target != web || response.data.length > GuiPluginPreviewScope.TOTAL_LIMIT - bytes) return refused("limit");
+                    bytes += response.data.length;
+                }
+                Map<String, String> headers = GuiPluginPreviewScope.responseHeaders(response, document, directNetwork(), origin);
+                byte[] data = document ? injectShim(response.data, handshake) : response.data;
+                String[] contentType = response.mime.split(";", 2);
+                return new WebResourceResponse(contentType[0], contentType.length == 2 && contentType[1].contains("utf-8") ? "UTF-8" : null,
+                        response.status, "OK", headers, new ByteArrayInputStream(data));
             } catch (Exception failure) {
-                if (route.equals(ENTRY)) failed();
+                if (route.equals(ENTRY)) main.post(() -> { if (target == web) failed(); });
                 return refused("response");
             }
         }
@@ -1077,22 +1130,26 @@ public final class GuiPluginPreviewBridge {
             return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", headers, new ByteArrayInputStream(new byte[0]));
         }
 
-        private String shim() {
-            return "<script>(function(){var serial=0,pending={};"
-                    + "window.__yuriGuiReply=function(id,ok,json,error){var entry=pending[id];if(!entry)return;delete pending[id];"
-                    + "var value=json===null||json===undefined?null:JSON.parse(json);"
-                    + "if(ok)entry.resolve(value);else entry.reject(new Error(error||'GUI_PLUGIN_FAILED'));};"
-                    + "window.webkit=window.webkit||{};window.webkit.messageHandlers=window.webkit.messageHandlers||{};"
-                    + "if(!window.webkit.messageHandlers.guiPluginPreview){window.webkit.messageHandlers.guiPluginPreview={"
-                    + "postMessage:function(body){return new Promise(function(resolve,reject){"
-                    + "var id=String(++serial);pending[id]={resolve:resolve,reject:reject};"
-                    + "try{window.yuriGuiPreview.send(JSON.stringify(body===undefined?null:body),id);}"
-                    + "catch(error){delete pending[id];reject(error);}});}};}})();</script>";
+        private byte[] injectShim(byte[] entry, String handshake) throws ResourceFailure {
+            String html = new String(entry, StandardCharsets.UTF_8);
+            int head = html.indexOf("<head>");
+            if (head == -1) throw ResourceFailure.response();
+            int insert = head + "<head>".length();
+            String shim = "<script>(()=>{let serial=0;const pending=new Map();"
+                    + "const ready=new Promise(resolve=>{function connect(event){if(event.data!=='" + handshake + "'||event.ports.length!==1)return;"
+                    + "removeEventListener('message',connect);const port=event.ports[0];"
+                    + "port.onmessage=({data})=>{const {id,ok,value}=JSON.parse(data),entry=pending.get(id);if(!entry)return;pending.delete(id);"
+                    + "ok?entry.resolve(value):entry.reject(new Error(value));};resolve(port);}"
+                    + "addEventListener('message',connect);});"
+                    + "window.webkit={messageHandlers:{guiPluginPreview:{async postMessage(body){const port=await ready;"
+                    + "return new Promise((resolve,reject)=>{const id=String(++serial);pending.set(id,{resolve,reject});"
+                    + "try{port.postMessage(JSON.stringify({id,body}));}catch(error){pending.delete(id);reject(error);}});}}}};})();</script>";
+            return (html.substring(0, insert) + shim + html.substring(insert)).getBytes(StandardCharsets.UTF_8);
         }
 
         String prompt(WebView view, String url, String message, String defaultValue) {
             if (!(message.equals("yuri.gui.storage.v1") || message.equals("yuri.gui.device.v1"))) return null;
-            if (stopped || !current.isCurrent(intent.expectedHost) || view != web || defaultValue == null) return null;
+            if (!current.isCurrent(intent.expectedHost) || view != web || !entryURL.equals(url) || defaultValue == null) return null;
             Map<String, Object> request = ResourceJson.object(ResourceJson.parse(defaultValue));
             if (request == null) return null;
             try {
@@ -1100,7 +1157,7 @@ public final class GuiPluginPreviewBridge {
                 if (!expected.equals(lease.expectedHost)) throw ResourceFailure.stale();
                 lease.check();
                 if (message.equals("yuri.gui.device.v1")) {
-                    if (!request.keySet().equals(new HashSet<>(Arrays.asList("expectedHost", "method", "input")))) {
+                    if (intent.inventoryOnly || !request.keySet().equals(Set.of("expectedHost", "method", "input"))) {
                         throw new ResourceFailure(GuiPluginDeviceBridge.INVALID);
                     }
                     String method = ResourceJson.text(request.get("method"));
@@ -1114,6 +1171,9 @@ public final class GuiPluginPreviewBridge {
                     }
                 }
                 Map<String, Object> operation = ResourceJson.object(request.get("operation"));
+                if (!request.keySet().equals(Set.of("expectedHost", "operation")) || operation == null) throw ResourceFailure.invalid();
+                if (intent.inventoryOnly && !(operation.keySet().equals(Set.of("method", "key")) && "get".equals(operation.get("method"))
+                        && captured.bootstrap.preferenceKey.equals(operation.get("key")))) throw ResourceFailure.unsupported();
                 Object value = captured.storage.transact(operation);
                 Map<String, Object> reply = new LinkedHashMap<>();
                 reply.put("ok", true);
@@ -1126,7 +1186,7 @@ public final class GuiPluginPreviewBridge {
 
         private synchronized GuiPluginDeviceBridge device() {
             if (device == null) {
-                device = new GuiPluginDeviceBridge(activity, () -> !stopped && current.isCurrent(intent.expectedHost),
+                device = new GuiPluginDeviceBridge(activity, () -> current.isCurrent(intent.expectedHost),
                         event -> handleProgress(event));
             }
             return device;
@@ -1134,181 +1194,185 @@ public final class GuiPluginPreviewBridge {
 
         private void handleProgress(Map<String, Object> event) {
             WebView target = web;
-            if (target == null || stopped) return;
+            if (target == null || !current.isCurrent(intent.expectedHost)) return;
             target.evaluateJavascript("window.dispatchEvent(new CustomEvent('yuri.gui.device.progress',"
                     + "{detail:" + ResourceJson.stringify(event, false) + "}))", null);
         }
 
         /** One main-frame message: same names, payloads and bounds as the iOS channel. */
-        void receive(String body, String id) {
-            if (stopped || !current.isCurrent(intent.expectedHost)) {
-                reply(id, false, "stale");
-                return;
-            }
-            Map<String, Object> args = ResourceJson.object(ResourceJson.parse(body));
-            if (args == null) {
-                reply(id, false, "stale");
-                return;
-            }
+        void receive(WebMessagePort sender, String body) {
+            if (body == null || body.length() > REPLY_LIMIT + 32_768) return;
+            Map<String, Object> envelope = ResourceJson.object(ResourceJson.parse(body));
+            if (envelope == null || !envelope.keySet().equals(Set.of("id", "body"))) return;
+            String id = ResourceJson.text(envelope.get("id"));
+            if (id == null || !id.matches("[1-9][0-9]{0,15}")) return;
+            Map<String, Object> args = ResourceJson.object(envelope.get("body"));
+            if (!current.isCurrent(intent.expectedHost) || args == null) { reply(sender, id, false, "stale"); return; }
             String name = ResourceJson.text(args.get("name"));
             if (name == null) {
-                reply(id, false, "stale");
+                reply(sender, id, false, "invalid");
                 return;
             }
-            if (name.equals("intent")) {
-                reply(id, true, intent.json());
+            if (name.equals("intent") || name.equals("bootstrap")) {
+                if (!args.keySet().equals(Set.of("name"))) { reply(sender, id, false, "invalid"); return; }
+                reply(sender, id, true, name.equals("intent") ? intent.json() : bootstrap());
                 return;
             }
-            if (name.equals("bootstrap")) {
-                if (captured.bootstrap == null || captured.storage == null || captured.bootstrap.runtimeKey.isEmpty()
-                        || !(captured.bootstrap.mode.equals("light") || captured.bootstrap.mode.equals("dark"))
-                        || captured.bootstrap.locale.isEmpty() || captured.bootstrap.themeCSS.isEmpty()
-                        || labels.source == null || labels.preview == null) {
-                    reply(id, false, "unavailable");
-                    return;
-                }
-                Map<String, Object> value = captured.bootstrap.json();
-                value.put("intent", intent.json());
-                Map<String, Object> labelsValue = new LinkedHashMap<>();
-                labelsValue.put("loading", labels.loading);
-                labelsValue.put("failed", labels.failed);
-                labelsValue.put("retry", labels.retry);
-                labelsValue.put("source", labels.source);
-                labelsValue.put("preview", labels.preview);
-                value.put("labels", labelsValue);
-                reply(id, true, value);
-                return;
-            }
-            RuntimeHostScope expected;
             try {
-                expected = ResourceBridge.scope(args.get("expectedHost"));
+                if (!intent.expectedHost.equals(ResourceBridge.scope(args.get("expectedHost")))) throw ResourceFailure.stale();
+                switch (name) {
+                    case "catalog":
+                        Map<String, Object> catalog = readCatalog(args, intent);
+                        reply(sender, id, true, true);
+                        terminate(ticket, catalog, null);
+                        break;
+                    case "state":
+                        if (!args.keySet().equals(Set.of("name", "expectedHost", "phase"))) throw ResourceFailure.invalid();
+                        String phase = ResourceJson.text(args.get("phase"));
+                        if (phase == null || !Set.of("loading", "mounted", "source", "unmatched", "error", "closed").contains(phase)) {
+                            throw ResourceFailure.invalid();
+                        }
+                        reply(sender, id, true, true);
+                        updateState(phase);
+                        break;
+                    case "cancel":
+                        if (!args.keySet().equals(Set.of("name", "expectedHost", "id")) || !(args.get("id") instanceof String)) {
+                            throw ResourceFailure.invalid();
+                        }
+                        CompletableFuture<Response> cancelled = reads.remove(args.get("id"));
+                        if (cancelled != null) cancelled.cancel(true);
+                        reply(sender, id, true, true);
+                        break;
+                    case "device":
+                        handleDevice(sender, id, args);
+                        break;
+                    case "request":
+                        startRead(sender, id, args);
+                        break;
+                    default:
+                        throw ResourceFailure.unsupported();
+                }
             } catch (ResourceFailure failure) {
-                reply(id, false, "stale");
-                return;
-            }
-            if (!expected.equals(lease.expectedHost)) {
-                reply(id, false, "stale");
-                return;
-            }
-            if (name.equals("state")) {
-                String phase = ResourceJson.text(args.get("phase"));
-                if (phase == null || !Arrays.asList("loading", "mounted", "source", "unmatched", "error", "closed").contains(phase)) {
-                    reply(id, false, "invalid");
-                    return;
-                }
-                if (phase.equals("mounted")) {
-                    match.finish(true);
-                    spinner.setVisibility(android.view.View.GONE);
-                } else if (phase.equals("unmatched")) {
-                    match.finish(false);
-                    failed();
-                } else if (phase.equals("closed")) {
-                    match.fail(ResourceFailure.stale());
-                } else if (phase.equals("error")) {
-                    failed();
-                }
-                reply(id, true, true);
-                return;
-            }
-            if (name.equals("cancel")) {
-                String requestID = ResourceJson.text(args.get("id"));
-                if (requestID == null) {
-                    reply(id, false, "invalid");
-                    return;
-                }
-                synchronized (this) {
-                    GuiPluginRuntime.StreamLease stream = streams.remove(requestID);
-                    if (stream != null) stream.stop();
-                }
-                reply(id, true, true);
-                return;
-            }
-            if (name.equals("device")) {
-                if (!args.keySet().equals(new HashSet<>(Arrays.asList("name", "expectedHost", "method", "input")))) {
-                    reply(id, false, "invalid");
-                    return;
-                }
-                String method = ResourceJson.text(args.get("method"));
-                Map<String, Object> payload = ResourceJson.object(args.get("input"));
-                if (method == null || payload == null) {
-                    reply(id, false, "invalid");
-                    return;
-                }
-                try {
-                    lease.check();
-                    reply(id, true, device().request(method, payload));
-                } catch (ResourceFailure failure) {
-                    reply(id, false, failure.code);
-                } catch (Exception failure) {
-                    reply(id, false, "GUI_PLUGIN_FAILED");
-                }
-                return;
-            }
-            if (name.equals("chunk")) {
-                // The lossless pull lane is not wired on Android; never fake a chunk.
-                reply(id, false, "unsupported");
-                return;
-            }
-            if (!name.equals("request")) {
-                reply(id, false, "unsupported");
-                return;
-            }
-            try {
-                lease.check();
-                Response result = lease.read(args.get("input"));
-                Map<String, Object> value = new LinkedHashMap<>();
-                value.put("status", result.status);
-                value.put("mime", result.mime);
-                value.put("headers", result.headers);
-                value.put("base64", Base64.getEncoder().encodeToString(result.data));
-                reply(id, true, value);
-            } catch (Exception failure) {
-                reply(id, false, "response");
+                reply(sender, id, false, failure.code);
+                if (name.equals("catalog") && intent.kind == Intent.Kind.CATALOG) failed();
             }
         }
 
-        private void reply(String id, boolean ok, Object value) {
-            main.post(() -> {
-                WebView target = web;
-                if (target == null || stopped) return;
-                String script = "window.__yuriGuiReply(" + ResourceJson.stringify(id, false) + ","
-                        + (ok ? "true" : "false") + ","
-                        + ResourceJson.stringify(ok ? value : null, false) + ","
-                        + ResourceJson.stringify(ok ? null : String.valueOf(value), false) + ")";
-                target.evaluateJavascript(script, null);
+        private Map<String, Object> bootstrap() {
+            Map<String, Object> value = captured.bootstrap.json();
+            value.put("intent", intent.json());
+            value.put("labels", Map.of("loading", labels.loading, "failed", labels.failed, "retry", labels.retry,
+                    "source", labels.source, "preview", labels.preview));
+            if (directNetwork()) value.put("network", Map.of("ready", true, "mode", "direct"));
+            return value;
+        }
+
+        private void updateState(String phase) {
+            switch (phase) {
+                case "mounted":
+                    if (intent.kind == Intent.Kind.CATALOG) break;
+                    status.setVisibility(View.GONE);
+                    show(ticket, this);
+                    break;
+                case "unmatched":
+                    if (intent.kind == Intent.Kind.FILE) {
+                        terminate(ticket, Map.of("closed", true, "matched", false), null);
+                        break;
+                    }
+                    failed();
+                    break;
+                case "error":
+                    failed();
+                    break;
+                case "closed":
+                    if (dialog == null) failed();
+                    else dismiss(ticket);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        private void handleDevice(WebMessagePort sender, String id, Map<String, Object> args) throws ResourceFailure {
+            if (intent.inventoryOnly || !args.keySet().equals(Set.of("name", "expectedHost", "method", "input"))) throw ResourceFailure.invalid();
+            String method = ResourceJson.text(args.get("method"));
+            Map<String, Object> payload = ResourceJson.object(args.get("input"));
+            if (method == null || payload == null) throw ResourceFailure.invalid();
+            GuiPluginDeviceBridge bridge = device();
+            executor.execute(() -> {
+                try {
+                    lease.check();
+                    reply(sender, id, true, bridge.request(method, payload));
+                } catch (ResourceFailure failure) {
+                    reply(sender, id, false, failure.code);
+                } catch (Exception failure) {
+                    reply(sender, id, false, "GUI_PLUGIN_FAILED");
+                }
+            });
+        }
+
+        private void startRead(WebMessagePort sender, String id, Map<String, Object> args) throws ResourceFailure {
+            // The lossless pull lane is not wired on Android; never fake a chunk.
+            String requestId = ResourceJson.text(args.get("id"));
+            if (!args.keySet().equals(Set.of("name", "expectedHost", "id", "input")) || requestId == null
+                    || !requestId.matches("[1-9][0-9]{0,15}") || reads.containsKey(requestId)) throw ResourceFailure.invalid();
+            if (reads.size() >= 8) throw ResourceFailure.limit();
+            Request request = Request.parse(args.get("input"));
+            if (intent.inventoryOnly && !(request.method.equals("GET") && request.route.equals("/api/plugin"))) throw ResourceFailure.unsupported();
+            CompletableFuture<Response> read = lease.read(request);
+            reads.put(requestId, read);
+            read.whenComplete((result, error) -> {
+                Map<String, Object> value = error == null ? Map.of("status", result.status, "mime", result.mime,
+                        "headers", result.headers, "base64", Base64.getEncoder().encodeToString(result.data)) : null;
+                main.post(() -> {
+                    if (!reads.remove(requestId, read)) return;
+                    Throwable failure = error == null ? null : ResourceWebPreviewScope.unwrap(error);
+                    reply(sender, id, failure == null, failure == null ? value
+                            : failure instanceof ResourceFailure ? ((ResourceFailure) failure).code : "response");
+                });
+            });
+        }
+
+        private void reply(WebMessagePort sender, String id, boolean ok, Object value) {
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("id", id);
+            response.put("ok", ok);
+            response.put("value", value);
+            String message = ResourceJson.stringify(response, false);
+            onMain(() -> {
+                if (sender == port && current.isCurrent(intent.expectedHost)) sender.postMessage(new WebMessage(message));
             });
         }
 
         private void failed() {
-            match.fail(ResourceFailure.response());
+            if (dialog == null) {
+                terminate(ticket, null, ResourceFailure.response());
+                return;
+            }
+            status.setVisibility(View.VISIBLE);
             spinner.setVisibility(android.view.View.GONE);
             failureLabel.setVisibility(android.view.View.VISIBLE);
             retry.setVisibility(android.view.View.VISIBLE);
         }
 
-        synchronized void cancelAll() {
-            if (resolver != null) {
-                resolver.stop();
-                resolver = null;
-            }
-            if (device != null) {
-                device.stop();
-                device = null;
-            }
-            for (GuiPluginRuntime.StreamLease stream : streams.values()) stream.stop();
-            streams.clear();
-        }
-
-        void stop() {
-            if (stopped) return;
-            stopped = true;
-            lease.close();
-            cancelAll();
-            match.fail(ResourceFailure.stale());
+        private void stopDocument() {
             WebView closing = web;
             web = null;
+            if (port != null) port.close();
+            port = null;
+            for (CompletableFuture<Response> read : reads.values()) read.cancel(true);
+            reads.clear();
+            synchronized (this) {
+                if (resolver != null) {
+                    resolver.stop();
+                    resolver = null;
+                }
+                if (device != null) {
+                    device.stop();
+                    device = null;
+                }
+            }
             if (closing != null) {
-                closing.removeJavascriptInterface("yuriGuiPreview");
                 closing.stopLoading();
                 closing.setWebViewClient(new WebViewClient());
                 closing.setWebChromeClient(null);
@@ -1316,33 +1380,28 @@ public final class GuiPluginPreviewBridge {
                 closing.destroy();
             }
         }
-    }
 
-    /** The only object JS can reach; it never exposes Host bytes or credentials. */
-    public final class Channel {
-        private final Surface surface;
-
-        Channel(Surface surface) { this.surface = surface; }
-
-        @JavascriptInterface
-        public void send(String body, String id) {
-            CompletableFuture.runAsync(() -> surface.receive(body, id), executor);
+        void stop() {
+            lease.close();
+            stopDocument();
         }
     }
 
     static byte[] readAll(File file, int limit) throws Exception {
         try (FileInputStream input = new FileInputStream(file)) {
-            byte[] data = new byte[limit + 1];
-            int total = 0;
-            while (total < data.length) {
-                int count = input.read(data, total, data.length - total);
-                if (count < 0) break;
-                total += count;
-            }
-            if (total > limit) throw ResourceFailure.limit();
-            byte[] result = new byte[total];
-            System.arraycopy(data, 0, result, 0, total);
-            return result;
+            return readAll(input, limit);
         }
+    }
+
+    static byte[] readAll(java.io.InputStream input, int limit) throws Exception {
+        byte[] data = new byte[limit + 1];
+        int total = 0;
+        while (total < data.length) {
+            int count = input.read(data, total, data.length - total);
+            if (count < 0) break;
+            total += count;
+        }
+        if (total > limit) throw ResourceFailure.limit();
+        return Arrays.copyOf(data, total);
     }
 }

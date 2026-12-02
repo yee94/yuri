@@ -194,8 +194,8 @@ describe('actual offline GUI browser artifact', () => {
     expect(f.states).toContain('error');
     expect(f.states).not.toContain('mounted');
   });
-  it('dispatches yuri.pages.open within the presented document and replaces the first page mount', async () => {
-    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","overview"]' }, network: { ready: true } });
+  it.each([{ ready: true }, { ready: true, mode: 'direct' }])('dispatches yuri.pages.open within the presented document for %j', async network => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","overview"]' }, network });
     const first = f.root.querySelector('output');
     first?.dispatchEvent(new MouseEvent('click'));
     await settle();
@@ -204,7 +204,7 @@ describe('actual offline GUI browser artifact', () => {
     expect(f.root.querySelectorAll('output')).toHaveLength(1);
     expect(f.root.textContent).toBe('Details page');
   });
-  it.each([null, { ready: 'true' }, { ready: true, extra: true }, {}])('rejects malformed network bootstrap %j', async network => {
+  it.each([null, { ready: 'true' }, { ready: true, extra: true }, {}, { ready: false, mode: 'direct' }, { ready: true, mode: 'unknown' }])('rejects malformed network bootstrap %j', async network => {
     await expect(launch(false, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: true }, network })).rejects.toThrow('GUI_INVALID_BOOTSTRAP');
   });
   it('accepts a raw empty inventory as actual unmatched without downloading a bundle', async () => {
