@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 
-test('production Chat opens and dismisses reference suggestions and sends the captured file sidecar', () => {
+test.each(['file', 'session'] as const)('production Chat sends a confirmed %s reference through the current session', kind => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const temporary = mkdtempSync(path.join(tmpdir(), 'nsh-chat-references-'));
   try {
@@ -17,18 +17,29 @@ test('production Chat opens and dismisses reference suggestions and sends the ca
       'await app.press("text:Native conversation");',
       'await app.waitFor("id:composer");',
       'expect(app.shows("id:reference-picker")).toBe(false);',
-      'await app.type("id:composer", "Read @src");',
-      'await app.waitFor("id:reference-result-file-src/native.ts");',
-      'await app.keyboard.press("escape");',
-      'expect(app.shows("id:reference-picker")).toBe(false);',
-      'await app.type("id:composer", "/native");',
-      'await app.waitFor("id:reference-result-file-src/native.ts");',
-      'await app.press("id:reference-result-file-src/native.ts");',
-      'expect(app.value("id:composer")).toContain("@src/native.ts");',
+      ...(kind === 'session' ? [
+        'await app.type("id:composer", "Read @Previous");',
+        'await app.waitFor("id:reference-result-session-ses_reference");',
+        'await app.press("id:reference-result-session-ses_reference");',
+        'expect(app.value("id:composer")).toContain("@Previous conversation");',
+      ] : [
+        'await app.type("id:composer", "Read @src");',
+        'await app.waitFor("id:reference-result-file-src/native.ts");',
+        'await app.keyboard.press("escape");',
+        'expect(app.shows("id:reference-picker")).toBe(false);',
+        'await app.type("id:composer", "/native");',
+        'await app.waitFor("id:reference-result-file-src/native.ts");',
+        'await app.press("id:reference-result-file-src/native.ts");',
+        'expect(app.value("id:composer")).toContain("@src/native.ts");',
+      ]),
       'expect(app.shows("id:reference-picker")).toBe(false);',
       'await app.press("id:send");',
       'await app.waitFor("text:Message accepted by native transport");',
       'expect(app.value("id:composer")).toBe("");',
+      ...(kind === 'session' ? [
+        'await app.waitFor("text:Read @Previous conversation");',
+        'expect(app.texts().some(text => text.includes("The user referenced these OpenCode sessions"))).toBe(false);',
+      ] : []),
     ].join('\n');
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'App.tsx', '--web-host', fixture], { cwd: directory, input: steps, encoding: 'utf8', timeout: 60_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();

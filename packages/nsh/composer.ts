@@ -2,7 +2,7 @@ import { nativeMagicDefaults } from './settings-magic-defaults';
 import { parseMagicOverrides } from './settings-magic-state';
 import { slashCommand, type Attachment, type CompiledSubmission } from './model';
 import { contactDescriptor } from './attachments';
-import { compileNativeReferences, hydrateNativeReferenceSessions, sameReferenceScope, type NativeSessionReferenceContext, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
+import { compileNativeReferences, sameReferenceScope, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 
 export const magicCommands = [
   { name: 'explore', prompt: 'session.explore' },
@@ -32,22 +32,20 @@ export async function compileNativePrompt(
 ): Promise<CompiledSubmission> {
   const scope = input.scope && { ...input.scope };
   const references = input.references && { ...input.references, scope: { ...input.references.scope }, references: input.references.references.map(reference => ({ ...reference, ...(reference.scope ? { scope: { ...reference.scope } } : {}) })) };
-  let contexts: NativeSessionReferenceContext[] | undefined;
   const finish = (compiledText?: string): CompiledSubmission => {
     if (input.isCurrentScope && !input.isCurrentScope()) throw new Error('native-reference-scope-changed');
     if (references && (!scope || references.text !== input.text || !sameReferenceScope(references.scope, scope))) throw new Error('native-reference-snapshot-mismatch');
     if (!references?.references.length) return { text: compiledText ?? input.text, files: input.files };
     if (!scope) throw new Error('native-reference-snapshot-mismatch');
-    const compiled = compileNativeReferences(references, scope, compiledText, contexts);
+    const compiled = compileNativeReferences(references, scope, compiledText);
     const files = [...input.files, ...(compiled.files ?? [])];
     const key = (file: NonNullable<CompiledSubmission['files']>[number]) => file.kind === 'contact' ? JSON.stringify([file.hostID, file.assistantID, contactDescriptor(file)]) : file.uri;
     return { ...compiled, files: files.filter((file, index) => files.findIndex(other => key(other) === key(file)) === index) };
   };
-  // Validate before any network read; a cross-Host draft must never reach admission.
-  if (references) finish();
-  if (references && scope) contexts = await hydrateNativeReferenceSessions(references, scope, send, input.isCurrentScope);
   const command = magicCommand(input.text);
   if (!command) return finish();
+  // Validate before any network read; a cross-Host draft must never reach admission.
+  if (references) finish();
   if (input.isCurrentScope && !input.isCurrentScope()) throw new Error('native-reference-scope-changed');
   // Unlike silently substituting defaults after a network error, a failed read
   // leaves the original draft intact so a saved custom prompt cannot be lost.

@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { compileNativePrompt } from './composer';
-import { compileNativeReferences, createReferenceSearch, editNativeReferences, hydrateNativeReferenceSessions, insertNativeReference, nativeReferenceTrigger, referenceCandidates, referenceRoute, type ReferenceCandidate, type ReferenceDocument, type ReferenceSearchState } from './composer-references';
+import { compileNativeReferences, createReferenceSearch, editNativeReferences, insertNativeReference, nativeReferenceTrigger, referenceCandidates, referenceRoute, type ReferenceCandidate, type ReferenceDocument, type ReferenceSearchState } from './composer-references';
 
 const scope = { host: 'host-a', draft: 'session-a', directory: '/workspace' };
 const candidate = (kind: ReferenceCandidate['kind'], value: string, label = value): ReferenceCandidate => ({ kind, value, label });
@@ -18,7 +18,7 @@ test('confirmed five-domain references compile SDK wire, never bare @ text', () 
   expect(result.agents).toEqual([{ name: 'reviewer' }]);
   expect(result.skills).toEqual([{ id: '绘画' }]);
   expect(result.text).toContain('[skill:绘画]');
-  expect(result.text).toContain('"id":"session-b","title":"Prior work","directory":"/another","messages":[]');
+  expect(JSON.parse(result.text.split('\n').at(-1)!)).toEqual([{ id: 'session-b', title: 'Prior work', directory: '/another', messages: [] }]);
   expect(result.text).toContain('session_message');
   expect(compileNativeReferences({ text: '@scope/pkg @src/a.ts @reviewer @Paint @Prior work', references: [], scope }, scope)).toEqual({ text: '@scope/pkg @src/a.ts @reviewer @Paint @Prior work' });
 });
@@ -134,36 +134,21 @@ test('compiler merges upload attachments, references and existing magic syntheti
   expect(result.text).not.toContain('yuriSyntheticParts');
 });
 
-test('selected sessions hydrate opaque cursor pages in chronological order and exclude synthetic reasoning/tools', async () => {
-  const doc = document(candidate('session', 's', 'Previous'));
-  const send = vi.fn(async (path: string) => path.includes('cursor=') ? { data: [{ id: 'm1', type: 'user', text: 'Earlier' }], cursor: {} } : {
-    data: [{ id: 'm2', type: 'assistant', content: [{ type: 'text', text: 'Answer' }, { type: 'reasoning', text: 'Hidden' }, { type: 'text', text: 'Synthetic', synthetic: true }] }], cursor: { next: 'opaque/next+' },
-  });
-  const contexts = await hydrateNativeReferenceSessions(doc, scope, send);
-  expect(contexts[0].messages).toEqual([{ role: 'user', text: 'Earlier' }, { role: 'assistant', text: 'Answer' }]);
-  expect(send.mock.calls[1][0]).toBe('/api/session/s/message?limit=20&order=desc&cursor=opaque%2Fnext%2B');
-  expect(compileNativeReferences(doc, scope, undefined, contexts).text).toContain('Earlier');
-});
-
-test('hydration failures retain draft semantics, stale scope stops and repeated cursors fail', async () => {
-  const doc = document(candidate('session', 's'));
-  await expect(hydrateNativeReferenceSessions(doc, scope, async () => { throw new Error('offline'); })).rejects.toThrow('offline');
-  let valid = true;
-  await expect(hydrateNativeReferenceSessions(doc, scope, async () => { valid = false; return { data: [], cursor: {} }; }, () => valid)).rejects.toThrow('scope-changed');
-  const send = vi.fn(async () => ({ data: [], cursor: { next: 'loop' } }));
-  await expect(hydrateNativeReferenceSessions(doc, scope, send)).rejects.toThrow('cursor-repeated');
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(doc.references).toHaveLength(1);
-});
-
-test('session hydration has hard page and character bounds; delivered JSON is bounded', async () => {
-  const doc = document(candidate('session', 's'));
-  let page = 0;
-  const contexts = await hydrateNativeReferenceSessions(doc, scope, async () => ({ data: [{ id: `m${page++}`, type: 'user', text: 'x'.repeat(100_000) }], cursor: { next: String(page) } }));
-  expect(page).toBe(2);
-  const result = compileNativeReferences(doc, scope, undefined, contexts);
-  expect(result.text.length).toBeLessThan(36_100);
-  page = 0;
-  await hydrateNativeReferenceSessions(doc, scope, async () => ({ data: [], cursor: { next: String(page++) } }));
-  expect(page).toBe(50);
+test('session references deduplicate lookup entries and compile without any Host reads', async () => {
+  const prior = { ...candidate('session', 's', 'Previous conversation'), directory: '/other' };
+  const doc = document(prior, prior, candidate('session', 'another', 'Another conversation'));
+  const send = vi.fn(async () => { throw new Error('offline'); });
+  const input = { text: doc.text, files: [], references: doc, scope };
+  const result = await compileNativePrompt(input, send);
+  expect(result.text.startsWith(doc.text + '\n')).toBe(true);
+  const context = JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1));
+  expect(context).toEqual([
+    { id: 's', title: 'Previous conversation', directory: '/other', messages: [] },
+    { id: 'another', title: 'Another conversation', directory: '/workspace', messages: [] },
+  ]);
+  expect(result).toMatchObject({ files: [] });
+  expect(result.agents).toBeUndefined();
+  expect(result.skills).toBeUndefined();
+  await expect(compileNativePrompt({ ...input, isCurrentScope: () => false }, send)).rejects.toThrow('scope-changed');
+  expect(send).not.toHaveBeenCalled();
 });

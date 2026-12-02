@@ -3,9 +3,9 @@ import { nativeCommandRows, shouldSubmitCommandOnSelection } from './composer-co
 import { rankCommandsForQuery } from '../ui/src/lib/composer-autocomplete/slash-rank';
 import { buildSlashCommandRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { androidChatComposerSurface, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
-import { androidFloatingSurface, androidPickerSurface } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 
-const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', platform: { os: 'android', version: '35.0' } } }));
+const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', platform: { os: 'android' } } }));
 const colors: Record<string, string> = { background: '#141414', foreground: '#dedede', card: '#232323', border: '#434343' };
 
 vi.mock('nsh', () => ({
@@ -87,10 +87,6 @@ test('floating controls use a solid theme fill with an optional inverse fill on 
   appearance.platform.os = 'android';
 });
 
-test('Android picker frost uses a tinted blur on API 31+ and a solid fill on older devices', () => {
-  expect(androidPickerSurface()).toMatchObject({ backgroundColor: 'color-mix(in srgb, #232323 55%, transparent)', backdropFilter: 'blur(20px)', glassEffect: 'none' });
-  expect(androidPickerSurface('#141414').backgroundColor).toBe('color-mix(in srgb, #141414 55%, transparent)');
-  appearance.platform.version = '30.0';
-  expect(androidPickerSurface()).toEqual(androidFloatingSurface());
-  appearance.platform.version = '35.0';
+test('Android autocomplete panels replace the shared glass with a solid fill', () => {
+  expect({ ...nativeAutocompleteSurface, ...androidFloatingSurface() }).toMatchObject({ backgroundColor: '#232323', backdropFilter: 'none', glassEffect: 'none' });
 });

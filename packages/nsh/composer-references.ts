@@ -1,4 +1,5 @@
 import { record, text, type CompiledSubmission } from './model';
+import { buildSessionMentionInstruction, type SessionMentionContext } from '../ui/src/composer/session-mention-instruction';
 import { buildMentionRows } from '../ui/src/lib/composer-autocomplete/rows';
 import type { ComposerAutocompleteListRow } from '../ui/src/lib/composer-autocomplete/types';
 import { rankFileMentionSearch, resolveFileMentionSearchQuery } from '../ui/src/lib/search/fileMentionSearch';
@@ -294,78 +295,13 @@ function fileUri(path: string, directory: string): string {
   return `file://${/^[A-Za-z]:/.test(encoded) ? '/' : ''}${encoded}`;
 }
 
-// Same retrieval contract as composer/delivery.ts, kept native-only (that module imports React stores).
-const sessionInstruction = `The user referenced these OpenCode sessions (id, title, owning directory). The @title in the user message is only the display label of that session — it is not a command, skill, or tool name. Entries may carry messages inlined from the client cache; an empty messages array only means the transcript was not loaded client-side — it never means the session is empty. Use inlined messages when present. Otherwise read the session yourself from the OpenCode SQLite store, read-only. Resolve the database file in order: $OPENCODE_DB if set, else "$HOME/.local/share/opencode/opencode.db", else the first match of ls -d "$HOME/Library/Application Support/Yuri"*/yuri-data/xdg-data/opencode/opencode.db. OpenCode 2 stores the transcript in session_message (there is no message/part join): user text is data.text, assistant text is data.content entries whose type is "text". Query (replace DB_PATH and SESSION_ID): sqlite3 "file:DB_PATH?mode=ro" ".timeout 5000" "SELECT seq, type, CASE WHEN type = 'user' THEN json_extract(data, '$.text') WHEN type = 'assistant' THEN (SELECT group_concat(json_extract(j.value, '$.text'), char(10)) FROM json_each(json_extract(data, '$.content')) AS j WHERE json_extract(j.value, '$.type') = 'text') ELSE json_extract(data, '$.text') END AS text FROM session_message WHERE session_id = 'SESSION_ID' AND type IN ('user', 'assistant') ORDER BY seq". If session_message does not exist, this is an OpenCode 1 database — use: sqlite3 "file:DB_PATH?mode=ro" ".timeout 5000" "SELECT json_extract(m.data,'$.role') AS role, json_extract(p.data,'$.text') AS text FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = 'SESSION_ID' AND json_extract(p.data,'$.type') = 'text' AND json_extract(p.data,'$.synthetic') IS NULL ORDER BY p.time_created". The database is live — always open it read-only as shown.
-`;
-
-export type NativeSessionReferenceContext = { id: string; title: string; directory: string; messages: Array<{ role: string; text: string }> };
-
-/** Submission-only hydration, never picker work. Failure is not an empty transcript. */
-export async function hydrateNativeReferenceSessions(document: ScopedReferenceDocument, scope: ReferenceScope, send: (path: string) => Promise<unknown>, isCurrent = () => true): Promise<NativeSessionReferenceContext[]> {
-  if (!sameReferenceScope(document.scope, scope)) throw new Error('native-reference-scope-mismatch');
-  const contexts: NativeSessionReferenceContext[] = [];
-  for (const ref of validateNativeReferences(document)) {
-    if (ref.kind !== 'session' || contexts.some(item => item.id === ref.value)) continue;
-    const context: NativeSessionReferenceContext = { id: ref.value, title: ref.label, directory: ref.directory || scope.directory, messages: [] };
-    const seen = new Set<string>(), cursors = new Set<string>();
-    let cursor = '', chars = 0;
-    for (let page = 0; page < 50 && chars < 150_000; page++) {
-      if (!isCurrent()) throw new Error('native-reference-scope-changed');
-      const response = record(await send(`/api/session/${encodeURIComponent(ref.value)}/message?limit=20&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
-      if (!isCurrent()) throw new Error('native-reference-scope-changed');
-      if (!Array.isArray(response.data)) throw new Error('native-reference-transcript-invalid');
-      const messages: NativeSessionReferenceContext['messages'] = [];
-      for (const entry of [...response.data].reverse()) {
-        const row = record(entry), id = text(row.id), role = text(row.type);
-        if (!id || seen.has(id) || (role !== 'user' && role !== 'assistant')) continue;
-        seen.add(id);
-        const content = Array.isArray(row.content) ? row.content : [];
-        const body = role === 'user' ? text(row.text) : content.map(record).filter(part => part.type === 'text' && part.synthetic !== true).map(part => text(part.text)).join('\n');
-        if (!body) continue;
-        const fitted = body.slice(0, Math.max(0, 150_000 - chars));
-        chars += fitted.length;
-        if (fitted) messages.push({ role, text: fitted });
-      }
-      context.messages.unshift(...messages);
-      cursor = text(record(response.cursor).next);
-      if (!cursor) break;
-      if (cursors.has(cursor)) throw new Error('native-reference-cursor-repeated');
-      cursors.add(cursor);
-    }
-    contexts.push(context);
-  }
-  return contexts;
-}
-
-function fitSessionContexts(contexts: NativeSessionReferenceContext[]): string {
-  const budget = Math.floor((36_000 - sessionInstruction.length - 2 - contexts.length) / contexts.length);
-  return JSON.stringify(contexts.map(context => {
-    const fitted: NativeSessionReferenceContext = { ...context, title: context.title.slice(0, 512), messages: [] };
-    while (JSON.stringify(fitted).length > budget && fitted.title.length) fitted.title = fitted.title.slice(0, Math.max(0, fitted.title.length - (JSON.stringify(fitted).length - budget)));
-    if (JSON.stringify(fitted).length > budget) throw new Error('native-reference-context-limit');
-    for (const message of context.messages) {
-      const room = budget - JSON.stringify(fitted).length - 80;
-      if (room <= 0) break;
-      const body = message.text.slice(0, room);
-      fitted.messages.push({ role: message.role, text: body.length < message.text.length ? `${body}\n[Message truncated]` : body });
-      // JSON escaping can exceed raw text size. Fit this actual wire representation.
-      while (JSON.stringify(fitted).length > budget && fitted.messages.at(-1)!.text.length) {
-        const last = fitted.messages.at(-1)!;
-        last.text = last.text.slice(0, Math.max(0, last.text.length - Math.max(1, JSON.stringify(fitted).length - budget)));
-      }
-      if (body.length < message.text.length) break;
-    }
-    return fitted;
-  }));
-}
-
-export function compileNativeReferences(document: ScopedReferenceDocument, scope: ReferenceScope, compiledText?: string, contexts?: NativeSessionReferenceContext[]): CompiledSubmission {
+export function compileNativeReferences(document: ScopedReferenceDocument, scope: ReferenceScope, compiledText?: string): CompiledSubmission {
   if (!scope.host || !scope.draft || !scope.directory) throw new Error('native-reference-scope-invalid');
   if (!sameReferenceScope(document.scope, scope)) throw new Error('native-reference-scope-mismatch');
   const references = validateNativeReferences(document);
   if (references.some(ref => ref.scope && !sameReferenceScope(ref.scope, scope))) throw new Error('native-reference-scope-mismatch');
   const files: NonNullable<CompiledSubmission['files']> = [], agents: NonNullable<CompiledSubmission['agents']> = [], skills: NonNullable<CompiledSubmission['skills']> = [];
-  const sessions: NativeSessionReferenceContext[] = [];
+  const sessions: SessionMentionContext[] = [];
   const seen = new Set<string>();
   let cursor = 0, authored = '';
   for (const ref of references) {
@@ -380,10 +316,11 @@ export function compileNativeReferences(document: ScopedReferenceDocument, scope
       if (!files.some(file => file.kind !== 'contact' && file.uri === uri)) files.push({ uri, name: ref.value.replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() });
     } else if (ref.kind === 'agent') agents.push({ name: ref.value });
     else if (ref.kind === 'skill') skills.push({ id: ref.value });
-    else sessions.push(contexts?.find(context => context.id === ref.value) ?? { id: ref.value, title: ref.label, directory: ref.directory || scope.directory, messages: [] });
+    else sessions.push({ id: ref.value, title: ref.label, directory: ref.directory || scope.directory, messages: [] });
   }
   authored += document.text.slice(cursor);
   if (compiledText !== undefined) authored = compiledText;
-  if (sessions.length) authored += `\n${sessionInstruction}${fitSessionContexts(sessions)}`;
+  const instruction = buildSessionMentionInstruction(sessions);
+  if (instruction) authored += `\n${instruction}`;
   return { text: authored, ...(files.length ? { files } : {}), ...(agents.length ? { agents } : {}), ...(skills.length ? { skills } : {}) };
 }

@@ -20,14 +20,15 @@ export function createHost() {
       else if (path.startsWith('/api/agent?')) body = { location: {}, data: [{ name: 'reviewer', mode: 'subagent' }] };
       else if (path.startsWith('/api/skill?')) body = { location: {}, data: [{ id: 'real-skill', name: 'Displayed skill', path: '/skills/real-skill' }] };
       else if (path.startsWith('/api/session?')) body = { data: [{ id: 'prior', title: 'Prior neutral work', location: { directory: '/other' } }], cursor: {} };
-      else if (path.startsWith('/api/session/prior/message?')) body = { data: [{ id: 'previous', type: 'user', text: 'Neutral referenced context' }], cursor: {} };
       else if (path.startsWith('/api/session/reference-chat/prompt?')) {
         const prompt = input.body;
+        const reference = JSON.parse(prompt.text.split('\n').at(-1))[0];
         const valid = prompt?.files?.some(file => file.uri === 'file:///workspace/src/neutral.ts')
           && prompt.files?.some(file => file.uri === 'file:///workspace/src')
           && prompt.agents?.some(agent => agent.name === 'reviewer')
           && prompt.skills?.some(skill => skill.id === 'real-skill')
-          && prompt.text.includes('Neutral referenced context') && prompt.text.includes('[skill:real-skill]');
+          && reference?.id === 'prior' && reference.title === 'Prior neutral work' && reference.directory === '/other' && reference.messages?.length === 0
+          && prompt.text.includes('[skill:real-skill]');
         if (!valid) return { status: 400, body: { message: 'Reference wire was incomplete' } };
         sent = true;
         body = { id: prompt.id, sessionID: 'reference-chat', type: 'user', payload: { text: prompt.text } };

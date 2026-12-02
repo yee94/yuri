@@ -10,7 +10,7 @@ import { referenceDescriptionStyle, referenceHighlightColor, referencePanelMetri
 import type { NativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import type { ReferenceKeyboardOwner } from './composer-reference-keyboard';
 import { nativeAutocompleteSurface } from './composer-surface';
-import { androidPickerSurface } from './glass-surface';
+import { androidFloatingSurface } from './glass-surface';
 
 export function NativeAutocompleteRowIcon(props: { row: ComposerAutocompleteListRow }) {
   return <View class="items-center justify-center" style={{ width: referenceRowDensity.iconWell, height: referenceRowDensity.iconWell }}>
@@ -72,7 +72,7 @@ export function NativeReferencePicker(props: {
     search.update(scope, props.query || '', props.open, props.currentSessionID);
   });
   return <If when={props.open}>
-    <View testID="reference-picker" style={{ ...nativeAutocompleteSurface, ...androidPickerSurface(), paddingVertical: referenceRowDensity.panelPadding }}>
+    <View testID="reference-picker" style={{ ...nativeAutocompleteSurface, ...androidFloatingSurface(), paddingVertical: referenceRowDensity.panelPadding }}>
       <If when={state().busy && !state().rows.length}><Text class="px-3 py-2 text-xs text-muted-foreground">{t('common.loading')}</Text></If>
       <If when={state().failed}><Button testID="reference-retry" class="min-h-8 px-3 py-1" onPress={() => retry.set(retry() + 1)}><Text class="text-xs text-destructive">{t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={!!state().rows.length}>

@@ -5,6 +5,8 @@ The subsequent `ensureSessionMentionTranscripts` historical prefetch runs only
 outside mobile layouts, Capacitor and hosted mobile surfaces. Mobile sends use
 the loaded transcript plus the existing read-only session lookup instructions;
 manual history loading and send admission reconciliation remain available.
+`session-mention-instruction.ts` owns the shared retrieval card used by Web and
+NSH. NSH sends the confirmed session metadata without fetching referenced history.
 
 ## Native composer cleanup
 
