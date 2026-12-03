@@ -1,0 +1,234 @@
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as plan from './send-flight-plan';
+
+function animated(value: (progress: number) => number) {
+  return {
+    value,
+    interpolate({ inputRange: [start, end], outputRange: [from, to] }: { inputRange: number[]; outputRange: number[] }) {
+      return animated(progress => from + (to - from) * Math.max(0, Math.min(1, (value(progress) - start) / (end - start))));
+    },
+    add(offset: ReturnType<typeof animated>) { return animated(progress => value(progress) + offset.value(progress)); },
+  };
+}
+
+type RenderedView = { style?: { transform?: { translateY: ReturnType<typeof animated> }[] } };
+
+const native = {
+  batch: (apply: () => void) => apply(),
+  cleanup: () => {},
+  computed: (read: () => unknown) => read,
+  effect: (apply: () => void) => apply(),
+  nativeComponent: () => () => null,
+  platform: { os: 'ios' },
+  reduceMotion: () => false,
+  windowSize: () => ({ width: 390, height: 800 }),
+  signal<T>(initial: T) {
+    let value = initial;
+    return Object.assign(() => value, { set(next: T) { value = next; } });
+  },
+  createAnimatedValue: () => animated(progress => progress),
+  Animated: { timing: () => ({ start: () => new Promise(() => {}), stop: () => {} }) },
+};
+
+const source = readFileSync(new URL('./assistants-send-flight.tsx', import.meta.url), 'utf8');
+const compiled = ts.transpileModule(source, { compilerOptions: {
+  target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,
+} }).outputText;
+const { createNativeSendFlight, NativeSendFlightRow }: typeof import('./assistants-send-flight') = new Function('require', 'exports', 'React', 'If', `${compiled}\nreturn exports;`)(
+  (id: string) => {
+    if (id === 'nsh') return native;
+    if (id === './send-flight-plan') return plan;
+    if (id === './appearance') return { nativeChatTextStyle: () => ({ fontSize: 15, lineHeight: 22 }) };
+    throw new Error(`Unexpected import ${id}`);
+  }, {}, { createElement: (_type: unknown, props: unknown) => props }, undefined,
+);
+const replySource = readFileSync(new URL('./session-reply-motion.tsx', import.meta.url), 'utf8');
+const compiledReply = ts.transpileModule(replySource, { compilerOptions: {
+  target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,
+} }).outputText;
+const { SessionReplyMotionRow }: typeof import('./session-reply-motion') = new Function('require', 'exports', 'React', `${compiledReply}\nreturn exports;`)(
+  (id: string) => id === 'nsh' ? native : plan, {}, {
+    createElement: (type: unknown, props: unknown) => typeof type === 'function' ? type(props) : props,
+  },
+);
+
+type View = Parameters<ReturnType<typeof createNativeSendFlight>['destination']>[1];
+type Measurement = NonNullable<Awaited<ReturnType<View['measure']>>>;
+const rect = (x: number, y: number, width: number, height: number): Measurement => ({
+  pagePosition: { x, y }, bounds: { origin: { x, y }, size: { width, height } },
+});
+const view = (measure: View['measure']): View => ({ measure, focus() {}, blur() {}, clearSelection() {}, selectAll() {}, reveal() {}, animateLayout() {} });
+const id = 'outgoing';
+const held = { id, text: 'sent draft' };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 16));
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+function stage(contact: boolean, followToEnd = false) {
+  const flight = createNativeSendFlight(contact, () => 280, undefined, () => ({ contentHeight: 860, viewportHeight: 800 }), () => 60);
+  flight.transcriptRef(view(async () => rect(0, 0, 390, 800)));
+  flight.begin(id, Promise.resolve(rect(20, 535, 320, 140)), { reserveRow: true, followToEnd });
+  return flight;
+}
+
+describe('the native send handoff', () => {
+  it.each([false, true])('retains the submitted draft until an oversized bubble is revealed (contact=%s)', async (contact) => {
+    const flight = stage(contact);
+    expect(flight.composerSnapshot(held.text, true, held)).toBe(held.text);
+    expect(flight.composerSnapshot('', false, held)).toBe(held.text); // Host acknowledgment before native paint.
+    expect(flight.hidesBubble(id)).toBe(true);
+    expect(flight.rowHeight(id)).toBe(1);
+    const measure = vi.fn(async () => rect(65, 390, 300, 680));
+    flight.measureRow(id, 700);
+    flight.destination(id, view(measure));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(measure).toHaveBeenCalledOnce();
+    expect(flight.rowHeight(id)).toBeUndefined();
+    expect(flight.hidesBubble(id)).toBe(false);
+    expect(flight.composerSnapshot('', false, held)).toBe(held.text);
+    flight.confirmReveal(id, view(measure));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(flight.composerSnapshot('', false, held)).toBe('');
+    expect(flight.moving()).toBe(false);
+  });
+
+  it('holds the draft across the List commit and clears only when the laid-out bubble is visible', async () => {
+    const flight = stage(false);
+    let finishMeasurement!: (value: Measurement) => void;
+    const measure = vi.fn<View['measure']>()
+      .mockResolvedValueOnce(rect(65, 380, 300, 66))
+      .mockImplementationOnce(() => new Promise(resolve => { finishMeasurement = resolve; }));
+    flight.measureRow(id, 90);
+    flight.destination(id, view(measure));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flight.rowHeight(id)).toBeUndefined();
+    expect(flight.hidesBubble(id)).toBe(true);
+    expect(flight.composerSnapshot('', false, held)).toBe(held.text);
+    expect(flight.composerSnapshot('new draft', false, held)).toBe('');
+    finishMeasurement(rect(65, 291, 300, 66));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flight.moving()).toBe(true);
+    expect(flight.hidesBubble(id)).toBe(false);
+    expect(flight.composerSnapshot(held.text, true, held)).toBe(held.text);
+    flight.confirmReveal(id, view(measure));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(flight.composerSnapshot(held.text, true, held)).toBe('');
+  });
+
+  it('reveals the row and clears the held draft after 150ms when no child layout is reported', async () => {
+    const flight = stage(false);
+    flight.measureRow(id, 176);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(flight.hidesBubble(id)).toBe(true);
+    expect(flight.composerSnapshot('', false, held)).toBe(held.text);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(flight.hidesBubble(id)).toBe(false);
+    expect(flight.rowHeight(id)).toBeUndefined();
+    flight.confirmReveal(id, view(async () => null));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(flight.composerSnapshot('', false, held)).toBe('');
+  });
+
+  it('finishes the handoff even if the List does not report the reveal layout', async () => {
+    const flight = stage(true);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(flight.hidesBubble(id)).toBe(false);
+    await vi.advanceTimersByTimeAsync(48);
+    expect(flight.pending()).toBeNull();
+    expect(flight.composerSnapshot('', false, held)).toBe('');
+  });
+
+  it('keeps the draft while the revealed row is still below the viewport and anchors the followed list', async () => {
+    const flight = stage(true, true);
+    const scrollToEnd = vi.fn();
+    const list = { ...view(async () => rect(0, 0, 390, 800)), scrollToEnd };
+    flight.transcriptRef(list);
+    flight.measureRow(id, 700);
+    flight.destination(id, view(async () => rect(65, 390, 300, 680)));
+    await vi.advanceTimersByTimeAsync(0);
+    const marker = vi.fn<View['measure']>()
+      .mockResolvedValueOnce(rect(0, 620, 1, 1))
+      .mockResolvedValue(rect(0, 490, 1, 1));
+    flight.confirmReveal(id, view(marker));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    expect(flight.composerSnapshot('', false, held)).toBe(held.text);
+    await vi.advanceTimersByTimeAsync(32);
+    expect(flight.composerSnapshot('', false, held)).toBe('');
+  });
+
+  it('reuses the decoded part layout when a same-ID echo changes only the Markdown link target', async () => {
+    const flight = stage(false);
+    const gate = plan.createSendFlightLayoutGate();
+    const original = { id, key: 'outgoing:text:0', markdown: '[Click here](https://example.com/old)' };
+    const echo = { ...original, markdown: '[Click here](https://example.com/new)' };
+    gate.markReady(original.key);
+    expect(gate.ready(echo.key, true)).toBe(true);
+    const destination = view(async () => rect(65, 290, 125, 36));
+    flight.measureRow(echo.id, 70);
+    if (gate.ready(echo.key, true)) flight.destination(echo.id, destination);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flight.moving()).toBe(true);
+    expect(flight.hidesBubble(id)).toBe(false);
+  });
+});
+
+describe('attachment flight row', () => {
+  const rowTransform = (flight: ReturnType<typeof createNativeSendFlight>) => {
+    const row = NativeSendFlightRow({ flight, id, hasAttachments: true, render: () => null }) as unknown as RenderedView;
+    return row.style?.transform?.[0]?.translateY;
+  };
+
+  async function mediaFlight({ captured = true, committedBottom = 520, replyOffset = 0, height = 180 } = {}) {
+    const follow = { offset: () => animated(() => replyOffset), observe: () => () => {} };
+    const flight = createNativeSendFlight(false, () => 280, follow, () => ({ contentHeight: 100, viewportHeight: 800 }), () => 60);
+    const list = view(async () => rect(0, 0, 390, 800));
+    flight.transcriptRef(list);
+    flight.begin(id, Promise.resolve(rect(20, 535, 320, 36)), { reserveRow: true, media: true });
+    flight.measureRow(id, height);
+    const target = rect(50, 200, 290, height);
+    flight.destination(id, view(async () => target));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(flight.capture()).not.toBeNull();
+    list.measure = async () => rect(0, 0, 390, flight.rowHeight(id) === 1 ? 800 : committedBottom + 280);
+    flight.captured(flight.capture()!, captured ? { width: 290, height } : undefined);
+    await vi.advanceTimersByTimeAsync(32);
+    return { flight, transform: rowTransform(flight), bottom: 200 + height };
+  }
+
+  it('keeps the rendered snapshot above the Composer when reply motion adds 10pt', async () => {
+    const { flight, transform, bottom } = await mediaFlight({ replyOffset: 10 });
+    const motion = {
+      active: () => true, register: () => ({ translateY: animated(() => 10) }), remove: () => {},
+    } as unknown as Parameters<typeof SessionReplyMotionRow>[0]['motion'];
+    const rowProps = { motion, rowKey: id, entering: false, track: false, gap: 0 };
+    const replyRow = (translationPaused: boolean) => SessionReplyMotionRow({ ...rowProps, translationPaused }) as unknown as RenderedView;
+    expect(flight.pose()?.snapshot).toBe(true);
+    expect(replyRow(false).style?.transform?.[0].translateY.value(0)).toBe(10);
+    expect(replyRow(flight.media(id)).style?.transform).toBeUndefined();
+    expect(bottom + transform!.value(0)).toBe(520);
+    for (const progress of [0.25, 0.5, 0.75, 1]) expect(bottom + transform!.value(progress)).toBeLessThanOrEqual(520);
+  });
+
+  it.each([true, false])('remeasures the List after committing the media footprint (captured=%s)', async captured => {
+    const { flight, transform, bottom } = await mediaFlight({ captured, committedBottom: 490 });
+    expect(flight.pose()?.snapshot).toBe(captured);
+    expect(bottom + transform!.value(0)).toBe(490);
+  });
+
+  it.each([true, false])('reveals the row when committed bounds leave no room to fly (captured=%s)', async captured => {
+    // The first row extends beyond the new bottom. The second fits exactly and has zero travel.
+    for (const height of [300, 290]) {
+      const { flight, transform } = await mediaFlight({ captured, committedBottom: 490, height });
+      expect(flight.naturalRevealed(id)).toBe(true);
+      expect(flight.moving()).toBe(false);
+      expect(transform).toBeUndefined();
+    }
+  });
+});

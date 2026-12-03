@@ -12,7 +12,7 @@ import { nativeBodyRows } from './transcript-body-model';
 import { messageFrom } from './model';
 import { language, t } from './i18n';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
-import { NativeSendFlight, NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
+import { NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
 import { createNativeReplyStatusPresentation, NativeSessionReplyFooter, NativeSessionReplyStatus, NativeTurnHeader } from './transcript-tools-turn';
 import { nativeSessionReplyStatus, nativeTurnHeaderMessage } from './transcript-tools-turn-model';
 import { createNativeHistoryList } from './history-list';
@@ -58,13 +58,13 @@ function MediaFlightFixture(props: { contact: boolean }) {
     const body = draft();
     const source = await (strip ?? editor).measure();
     const message = messageFrom({ messageID: 'media-outgoing', role: 'user', createdAt: 1700000001000, parts: [{ type: 'text', text: body }, file, ...(!props.contact ? [photo] : [])] })!;
-    batch(() => { flight.begin(message.id, body, Promise.resolve(source), { reserveRow: true, media: true }); outgoing.set(message); draft.set(''); sent.set(true); });
+    batch(() => { flight.begin(message.id, Promise.resolve(source), { reserveRow: true, media: true }); outgoing.set(message); draft.set(''); sent.set(true); });
   }
   const button = <NativeComposerSend disabled={sent()} inFlight={false} onPress={send} />;
   return <NavPage headerVisible={false} class="flex-1 bg-background">
     <Text style={{ position: 'absolute', top: 70, opacity: 0 }}>{`Editor ${focused() ? 'focused' : 'blurred'} ${Math.round(keyboardFrame().height)}`}</Text>
     <Button testID="media-replace-during-send" onPress={() => replaceDuringSend.set(true)}><Text>Replace during send</Text></Button>
-    <List testID="media-transcript" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" each={history.keys()} keyExtractor={key => key}
+    <List testID="media-transcript" ref={flight.transcriptRef} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" each={history.keys()} keyExtractor={key => key}
       onScroll={event => { if (event.contentSize.height > 0 && event.size.height > 0) listMetrics = { contentHeight: event.contentSize.height, viewportHeight: event.size.height }; }}
       footer={() => <View testID="media-inset" style={{ height: flight.composerInset() + 16 }} />}>
       {key => {
@@ -94,12 +94,15 @@ function MediaFlightFixture(props: { contact: boolean }) {
 function SessionFlightFixture() {
   const target = { kind: 'session' as const, id: 'flight-session', directory: '/workspace/project', title: 'Session flight' };
   const draft = signal('试一下普通会话消息。这是一条需要自动换行的长消息，用来比较飞行动画与落地后文字的布局。发送完成后，AI 会再回复一条多段消息。'), stage = signal(0), flew = signal(false), samples = signal(0);
+  const longDraft = Array.from({ length: 10 }, (_, index) => `${index + 1}_SuperLongBubbleLineForClippingAndMorphVerification_0123456789_ABCDEFGH`).join('  \n');
+  const collapsed = signal(false), sentText = signal(draft());
   let listMetrics: { contentHeight: number; viewportHeight: number } | null = null;
   let viewportHeight = 0;
   const readMetrics = () => listMetrics ?? (viewportHeight > 0 ? { contentHeight: longHistory() ? viewportHeight + 1200 : 120, viewportHeight } : null);
-  const flight = createNativeSendFlight(false, undefined, { offset: id => motion.offset(id), observe: (id, listener) => motion.observe(id, listener) }, readMetrics);
+  const flight = createNativeSendFlight(false, undefined, { observe: (id, listener) => motion.observe(id, listener) }, readMetrics);
   // @send-benchmark session
-  const user = messageFrom({ id: 'flight-user', role: 'user', text: draft(), time: { created: Date.now() } })!;
+  const userID = 'flight-user', createdAt = Date.now();
+  const user = computed(() => messageFrom({ id: userID, role: 'user', text: sentText(), time: { created: createdAt } })!);
   const prior = messageFrom({ id: 'prior-user', role: 'user', text: '上一条消息' })!;
   const longHistory = signal(false);
   const earlier = Array.from({ length: 60 }, (_, index) => messageFrom({ id: `earlier-${index}`, role: 'user', text: `更早的消息 ${index + 1}` })!);
@@ -113,9 +116,9 @@ function SessionFlightFixture() {
     if (spacing && toolPhase()) content.push({ type: 'tool', id: 'spacing-tool', tool: 'question', state: { status: toolPhase(), input: {} } });
     if (spacing && growReply()) content.push({ type: 'text', id: 'spacing-text', text: '这是回复的第二段。\n\n第三段。' });
     if (!finish && tool()) content.push({ type: 'tool', id: 'status-tool', tool: tool(), state: { status: 'running', input: {} } });
-    return messageFrom({ id: 'flight-reply', role: 'assistant', parentID: user.id, finish, content })!;
+    return messageFrom({ id: 'flight-reply', role: 'assistant', parentID: userID, finish, content })!;
   };
-  const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]));
+  const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user()] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]));
   const history = createNativeHistoryList(rows);
   const motion = createSessionReplyMotion(() => true, history.indexOf, readMetrics);
   const replySamples = signal('');
@@ -132,7 +135,7 @@ function SessionFlightFixture() {
     requestAnimationFrame(() => { void sample(); });
   }
   const status = createNativeReplyStatusPresentation(() => nativeSessionReplyStatus(rows().at(-1), {
-    sending: false, pendingID: stage() ? user.id : undefined, live: stage() === 2, sessionID: target.id, translate: t,
+    sending: false, pendingID: stage() ? userID : undefined, live: stage() === 2, sessionID: target.id, translate: t,
   }), () => true);
   const statusSamples = signal('');
   const pendingHeader = () => measureSpacing() && stage() === 1;
@@ -160,7 +163,7 @@ function SessionFlightFixture() {
     if (replyDuringSend()) firstPacket();
   });
   const heights = new Set<number>();
-  effect(() => { const height = flight.rowHeight(user.id); if (height !== undefined && height > 1) { heights.add(height); samples.set(heights.size); } });
+  effect(() => { const height = flight.rowHeight(userID); if (height !== undefined && height > 1) { heights.add(height); samples.set(heights.size); } });
   return <NavPage headerVisible={false} class="flex-1 bg-background">
     <View class="flex-row pt-16 px-4 gap-3">
       <Button testID="session-flight-first-packet" onPress={firstPacket}><Text>First packet</Text></Button>
@@ -169,6 +172,7 @@ function SessionFlightFixture() {
       <Text>Send layout samples {samples()}</Text>
     </View>
     <Button testID="session-flight-reply-during-send" onPress={() => replyDuringSend.set(true)}><Text>Reply during send</Text></Button>
+    <Button testID="session-flight-collapse-draft" style={{ position: 'absolute', top: 36, right: 12 }} onPress={() => { collapsed.set(true); draft.set(longDraft); }}><Text>Collapsed draft</Text></Button>
     <Button testID="session-flight-change-status" onPress={sampleStatusChange}><Text>Change status</Text></Button>
     <Button testID="session-flight-measure-spacing" onPress={() => measureSpacing.set(true)}><Text>Measure spacing</Text></Button>
     <If when={measureSpacing()}><View class="flex-row gap-3">
@@ -177,7 +181,7 @@ function SessionFlightFixture() {
       <Button testID="session-flight-grow-reply" onPress={() => growReply.set(true)}><Text>Grow reply</Text></Button>
     </View></If>
     <If when={!!statusSamples()}><Text style={{ position: 'absolute', left: 0, top: 0, height: 1, opacity: 0 }}>{statusSamples()}</Text></If>
-    <List initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}
+    <List ref={flight.transcriptRef} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}
       onLayout={event => { if (event.bounds.size.height > 0) viewportHeight = event.bounds.size.height; }}
       onScroll={event => { if (event.contentSize.height > 0 && event.size.height > 0) listMetrics = { contentHeight: event.contentSize.height, viewportHeight: event.size.height }; }}
       footer={() => <SessionReplyMotionTail motion={motion} enabled gap={headerStatus() ? 32 : 0}>
@@ -191,8 +195,9 @@ function SessionFlightFixture() {
             <SessionReplyMotionRow motion={motion} rowKey={id()} track={(history.indexOf(id()) ?? -1) >= history.keys().length - 2 && !flight.locksRow(id())} entering={id() === 'flight-reply'} gap={gap(row())} testID={`session-flight-row-${id()}`}>
               <View class={row().head.role === 'user' ? 'pt-2' : ''} style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height + gap(row()))}>
                 <If when={row().head.role === 'assistant'}><NativeTurnHeader message={nativeTurnHeaderMessage(row())} modelName="Fixture" /></If>
-                <View style={{ backgroundColor: row().head.id === user.id ? '#ff00bb' : undefined }}>
+                <View style={{ backgroundColor: row().head.id === userID && !collapsed() ? '#ff00bb' : undefined }}>
                   <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} live={stage() === 2}
+                    collapsibleUserMessages={collapsed()}
                     hasTurnHeader={row().head.role === 'assistant'} trailingReplyChrome={row().head.role === 'assistant' && (!!status.displayed() || stage() === 3)} />
                 </View>
                 <If when={measureSpacing() && row().head.role === 'user'}><View testID={`session-flight-user-actions-${row().head.id}`} class="h-6 justify-center"><Text>User actions</Text></View></If>
@@ -210,11 +215,10 @@ function SessionFlightFixture() {
       <Button testID="session-flight-send" onPress={() => {
         if (!editor) return;
         const source = editor.measure();
-        batch(() => { draft.set(''); flight.begin(user.id, user.text, source, { reserveRow: true }); stage.set(1); });
+        batch(() => { sentText.set(draft()); draft.set(''); flight.begin(userID, source, { reserveRow: true }); stage.set(1); });
       }}><Text>Send</Text></Button>
     </View>
     <If when={flew()}><View testID="session-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
-    <If when={!!flight.pending()}><NativeSendFlight flight={flight} /></If>
     <If when={!!replySamples()}><Text style={{ position: 'absolute', opacity: 0 }}>{replySamples()}</Text></If>
   </NavPage>;
 }
@@ -307,7 +311,7 @@ function Fixture() {
       </AssistantSwipeRow>
     </View>}>
       <View class="py-4"><AssistantIdentity bot={{ ...bot, working: sent() }} active={true} pauseAvatar={!!flight.pending()} onPress={() => edited.set(true)} /></View>
-      <List initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentClass="px-6 gap-4 py-4" each={rows().map(row => row.key)} keyExtractor={key => key}>{key => {
+       <List ref={flight.transcriptRef} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentClass="px-6 gap-4 py-4" each={rows().map(row => row.key)} keyExtractor={key => key}>{key => {
         const row = () => rows().find(row => row.key === key())!;
         return <If when={row()}>{row => <NativeSendFlightRow flight={flight} id={row().head.id} render={measure => <View style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height)}><AssistantTranscriptRow
         enabled outgoing={row().head.role === 'user'} bot={bot} active={false} queued={queuedAssistantMessage(queue(), row().head, bot.id)} date={row().contact?.date}>
@@ -315,10 +319,9 @@ function Fixture() {
       </AssistantTranscriptRow></View>} />}</If>;
       }}</List>
       <View class="flex-row px-6 pb-6 items-center gap-2"><Input testID="workspace-draft" ref={value => { editor = value; }} class="flex-1" value={draft()} onChange={event => draft.set(event.value)} />
-        <Button testID="workspace-send" onPress={() => { if (!editor) return; const source = editor.measure(); batch(() => { flight.begin('sent', draft(), source, { reserveRow: true }); draft.set(''); sent.set(true); }); }}><Text>Send</Text></Button>
+        <Button testID="workspace-send" onPress={() => { if (!editor) return; const source = editor.measure(); batch(() => { flight.begin('sent', source, { reserveRow: true }); draft.set(''); sent.set(true); }); }}><Text>Send</Text></Button>
       </View>
       <If when={flew()}><View testID="workspace-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
-      <NativeSendFlight flight={flight} seed={bot.avatarSeed} />
     </If>
     <If when={edited()}><Text testID="workspace-edited">Settings opened</Text><Scroll testID="workspace-card-scroll" class="max-h-56" contentClass="px-6 gap-2">
       <AssistantContactCard card={{ cardType: 'session', title: 'Session receipt', sessionID: 'receipt', directory: '/workspace/project', status: 'complete', summary: { additions: 2, deletions: 1 } }} branches={branches} operation={() => lane} disabled={false} onOpen={() => {}} />

@@ -21,6 +21,8 @@ export function NativeSessionComposer(props: {
   decorate: boolean;
   resized?: boolean;
   value: string;
+  submittedPreview?: JSX.Element;
+  showingSubmittedPreview?: boolean;
   decorationText: string;
   references: readonly NativeReference[];
   attachments?: readonly Attachment[];
@@ -46,6 +48,7 @@ export function NativeSessionComposer(props: {
   children?: JSX.Element;
 }) {
   const glassReady = signal(false);
+  let editorHeight: number | undefined;
   const glassID = `${props.inputID}-glass`, editorID = `${props.inputID}-editor`;
   const resizedClass = () => props.resized ? 'flex-1 min-h-0' : undefined;
   return <View class={resizedClass()}>
@@ -58,9 +61,11 @@ export function NativeSessionComposer(props: {
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />
       <NativeComposerSpellcheck ownerID={glassID} inputID={props.inputID} />
-      <View testID={editorID} class={resizedClass()}>
+      <View testID={editorID} class={resizedClass()} style={{ minHeight: props.showingSubmittedPreview ? editorHeight : undefined }}
+        onLayout={({ bounds }) => { if (bounds.size.height > 0) editorHeight = bounds.size.height; }}>
+        {props.submittedPreview}
         <NativeComposerInlineChips ownerID={editorID} inputID={props.inputID} textLength={props.value.length} text={props.decorationText} attachments={props.attachments} references={props.references} active={props.decorate} />
-        <Input testID={props.inputID} accessibilityLabel={props.label} placeholder={props.placeholder}
+        <Input testID={props.inputID} accessibilityLabel={props.label} placeholder={props.showingSubmittedPreview ? '' : props.placeholder}
           class={`text-foreground android:placeholder:text-foreground/70 ${props.resized ? 'flex-1 min-h-0 py-[10px]' : 'min-h-[52px] max-h-36 py-[10px]'}`}
           style={{ ...nativeChatTextStyle('composer'), ...(props.resized ? {} : nativeDensity().chat.input), backgroundColor: 'transparent', borderWidth: 0 }}
           multiline readonly={props.readonly} value={props.value} ref={node => { props.editorRef?.(node); props.keyboard.ref(node); }}

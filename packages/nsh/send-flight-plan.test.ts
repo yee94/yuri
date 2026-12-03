@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSendFlightPlan, sendFlightComposerOffset } from './send-flight-plan';
+import { createSendFlightPlan, sendFlightDuration, sendFlightEase, sendFlightPreviousRowOffset } from './send-flight-plan';
 
 const source = { x: 20, y: 640, width: 260, height: 38 };
 const target = { x: 100, y: 580, width: 260, height: 124 };
@@ -7,10 +7,9 @@ const sample = { target, rowHeight: 140, composerHeight: 60 };
 const config = { composerHeight: 120, reserveRow: true, capture: false, requireUpward: false, sourceInset: 8, textPadding: { x: 12, y: 6 } };
 
 describe('send flight placement', () => {
-  it('waits for the full row and combines its growth with the composer shrink in one commit', () => {
+  it('takes off on the first complete text measurement and commits row growth with composer shrink', () => {
     const plan = createSendFlightPlan(config);
     expect(plan.measure(source, { ...sample, rowHeight: 1 })).toEqual({ kind: 'wait' });
-    expect(plan.measure(source, sample)).toEqual({ kind: 'wait' });
     expect(plan.measure(source, sample)).toMatchObject({ kind: 'animate', landing: {
       x: 100, y: 501, width: 260, height: 124, rowHeight: 140,
       composerHeight: 60, displacement: 79, dx: -92, dy: 141,
@@ -26,7 +25,6 @@ describe('send flight placement', () => {
   ])('places the flight for $name', ({ contentHeight, y, displacement }) => {
     const plan = createSendFlightPlan(config);
     const measured = { ...sample, target: { ...target, y }, viewport: { contentHeight, viewportHeight: 720 } };
-    expect(plan.measure(source, measured).kind).toBe('wait');
     expect(plan.measure(source, measured)).toMatchObject({ kind: 'animate', landing: {
       y: y - displacement, dy: 642 - y + displacement, displacement,
       viewport: { contentHeight: contentHeight + 79, viewportHeight: 720 },
@@ -53,24 +51,8 @@ describe('send flight placement', () => {
   it('uses the final viewport when the footprint changes during snapshot flight', () => {
     const plan = createSendFlightPlan(config);
     const measured = { ...sample, viewport: { contentHeight: 500, viewportHeight: 720 } };
-    expect(plan.measure(source, measured).kind).toBe('wait');
     expect(plan.measure(source, measured).kind).toBe('animate');
     expect(plan.finish(90, { contentHeight: 750, viewportHeight: 720 })).toBe(-30);
-  });
-
-  it('aligns the bottom of a multi-line bubble and detects when it outgrows the source', () => {
-    const plan = createSendFlightPlan({ ...config, lineHeight: 22 });
-    plan.measure(source, sample);
-    // Text bottoms: input 640 + 8 + 22 = 670, bubble 501 + 124 - 6 = 619.
-    expect(plan.measure(source, sample)).toMatchObject({ kind: 'animate', landing: { dy: 51, multiline: true, exceedsSource: true } });
-    const fitting = createSendFlightPlan({ ...config, lineHeight: 22 });
-    const tallSource = { ...source, height: 128 };
-    fitting.measure(tallSource, sample);
-    expect(fitting.measure(tallSource, sample)).toMatchObject({ kind: 'animate', landing: { dy: 141, multiline: true, exceedsSource: false } });
-    const single = createSendFlightPlan({ ...config, lineHeight: 22 });
-    const line = { ...sample, target: { ...target, height: 34 } };
-    single.measure(source, line);
-    expect(single.measure(source, line)).toMatchObject({ kind: 'animate', landing: { dy: 141, multiline: false, exceedsSource: false } });
   });
 
   it('uses the new position after keyboard or scroll movement during a one-time snapshot', () => {
@@ -124,7 +106,6 @@ describe('send flight placement', () => {
     const next = createSendFlightPlan(config);
     expect(cancelled.captureFinished(target)).toBe(false);
     expect(cancelled.measure(source, sample).kind).toBe('wait');
-    expect(next.measure(source, sample).kind).toBe('wait');
     expect(next.measure(source, sample).kind).toBe('animate');
   });
 
@@ -134,27 +115,127 @@ describe('send flight placement', () => {
     expect(plan.measure(source, offscreen).kind).toBe('wait');
     expect(plan.measure(source, offscreen).kind).toBe('wait');
     const visible = { ...sample, rowHeight: 0 };
-    expect(plan.measure(source, visible).kind).toBe('wait');
     expect(plan.measure(source, visible)).toMatchObject({ kind: 'animate', landing: { y: 580, displacement: 0 } });
   });
 
   it('returns one signed correction for content changed during flight', () => {
     const plan = createSendFlightPlan(config);
-    plan.measure(source, sample);
     expect(plan.measure(source, sample).kind).toBe('animate');
     expect(plan.finish(90)).toBe(-50);
     expect(plan.finish(190)).toBeUndefined();
   });
 });
 
-describe('composer changes during flight', () => {
+describe('text flight geometry', () => {
+  const surface = { x: 0, y: 48, width: 390, height: 652 };
+  const textPlan = (lineHeight: number) => createSendFlightPlan({ ...config, lineHeight, reserveRow: false });
+
   it.each([
-    { contentHeight: 500, composerDelta: 30, replyDelta: 0, replyScroll: 0, offset: 0 },
-    { contentHeight: 695, composerDelta: 20, replyDelta: 20, replyScroll: 0, offset: -15 },
-    { contentHeight: 700, composerDelta: -20, replyDelta: 40, replyScroll: 20, offset: 20 },
-    { contentHeight: 730, composerDelta: -50, replyDelta: 0, replyScroll: 0, offset: 10 },
-    { contentHeight: 900, composerDelta: 30, replyDelta: 40, replyScroll: 40, offset: -30 },
-  ])('computes the remaining displacement at content height $contentHeight', ({ contentHeight, composerDelta, replyDelta, replyScroll, offset }) => {
-    expect(sendFlightComposerOffset(composerDelta, { netDelta: replyDelta, scrollDelta: replyScroll }, { contentHeight, viewportHeight: 720 })).toBe(offset);
+    { font: 'session', lineHeight: 22, padding: 6 },
+    { font: 'contact', lineHeight: 24.75, padding: 5 },
+  ])('smoothly switches from top to bottom alignment at the $font line boundary', ({ lineHeight, padding }) => {
+    const editor = { ...source, height: 16 + lineHeight };
+    const landing = (bodyHeight: number) => {
+      const plan = createSendFlightPlan({ ...config, lineHeight, textPadding: { x: 12, y: padding }, reserveRow: false });
+      return plan.measure(editor, { ...sample, target: { ...target, height: bodyHeight + 2 * padding } });
+    };
+    const dy = (bodyHeight: number) => {
+      const result = landing(bodyHeight);
+      if (result.kind !== 'animate') throw new Error('Expected flight');
+      return result.landing.dy;
+    };
+    const top = editor.y + 8 - target.y - padding;
+    expect(dy(lineHeight)).toBe(top);
+    expect(dy(2 * lineHeight)).toBe(top - lineHeight);
+    expect(dy(1.5 * lineHeight - .01) - dy(1.5 * lineHeight + .01)).toBeCloseTo(.02);
+  });
+
+  it.each([
+    { name: 'two wrapped lines', height: 56, y: 530 },
+    { name: 'ten-line collapsed preview with disclosure control', height: 260, y: 320 },
+    { name: 'unfolded long text which fits the transcript', height: 530, y: 70 },
+  ])('keeps the measured $name inside the transcript throughout a 230ms flight', ({ height, y }) => {
+    const landing = { ...target, y, height };
+    const visible = { ...surface, height: surface.height - sample.composerHeight };
+    const { dx, dy } = textPlan(22).flightOffset(source, landing, visible);
+    expect(dx).toBeLessThan(0);
+    expect(dy).toBeGreaterThan(0);
+    expect(sendFlightDuration).toBe(230);
+    const [, y1, , y2] = sendFlightEase;
+    let previous = Infinity;
+    for (let frame = 0; frame <= 14; frame += 1) {
+      const t = frame / 14;
+      const eased = 3 * (1 - t) ** 2 * t * y1 + 3 * (1 - t) * t ** 2 * y2 + t ** 3;
+      const remaining = 1 - eased;
+      const left = landing.x + dx * remaining;
+      const top = landing.y + dy * remaining;
+      expect(left).toBeGreaterThanOrEqual(surface.x);
+      expect(left + landing.width).toBeLessThanOrEqual(surface.x + surface.width);
+      expect(top).toBeGreaterThanOrEqual(surface.y);
+      expect(top + landing.height).toBeLessThanOrEqual(surface.y + surface.height - sample.composerHeight);
+      expect(top).toBeLessThan(previous);
+      previous = top;
+    }
+    expect(previous).toBe(y);
+  });
+
+  it('leaves an over-viewport message at its full natural height for scrolling', () => {
+    const height = 4_400;
+    const y = 600 - height;
+    const bubble = { ...target, y, height };
+    const plan = textPlan(22);
+    expect(plan.measure(source, { ...sample, target: bubble })).toMatchObject({ kind: 'animate', landing: bubble });
+    expect(plan.flightOffset(source, bubble, surface)).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it('bounds the flight from the native position after the List adopts its new footprint', () => {
+    const plan = textPlan(22);
+    const visible = { ...surface, height: surface.height - sample.composerHeight };
+    const measured = { ...target, y: 370, height: 260 };
+    expect(plan.flightOffset(source, measured, visible).dy).toBe(10);
+    expect(plan.flightOffset(source, { ...measured, y: 395 }, visible)).toEqual({ dx: 0, dy: 0 });
+    expect(plan.flightOffset(source, { ...measured, y: 35 }, visible)).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it.each([true, false])('keeps an attachment inside the composer boundary when capture succeeds=%s', (captured) => {
+    const plan = createSendFlightPlan({ ...config, reserveRow: false, media: true, capture: true, textPadding: { x: 0, y: 0 } });
+    const origin = { ...source, y: 535 };
+    const attachment = { ...target, y: 200, height: 180 };
+    const surface = { x: 0, y: 60, width: 390, height: 460 };
+    const sample = { target: attachment, composerHeight: 0, rowHeight: 180, surface };
+    expect(plan.measure(origin, sample).kind).toBe('wait');
+    expect(plan.measure(origin, sample).kind).toBe('capture');
+    plan.captureFinished(captured ? attachment : undefined);
+    const placed = plan.measure(origin, sample);
+    expect(placed).toMatchObject({ kind: 'animate', landing: { dy: 140 } });
+    if (placed.kind === 'animate') expect(placed.landing.y + placed.landing.dy + placed.landing.height).toBe(520);
+  });
+
+  it.each([false, true])('reveals from the first measurement if the native content exceeds the surface (media=%s)', (media) => {
+    const plan = createSendFlightPlan({ ...config, media, capture: media });
+    expect(plan.measure(source, { ...sample, target: { ...target, height: 540 }, surface }).kind).toBe(media ? 'wait' : 'animate');
+    const oversized = createSendFlightPlan({ ...config, media, capture: media });
+    expect(oversized.measure(source, { ...sample, target: { ...target, height: 700 }, surface })).toEqual({ kind: 'reveal' });
+  });
+
+  it('keeps a previous reply above the bubble when the long draft leaves little room for the push', () => {
+    const before = sendFlightPreviousRowOffset(300, 60);
+    expect(before).toBe(60);
+    expect(sendFlightPreviousRowOffset(before, 13)).toBe(13);
+    expect(sendFlightPreviousRowOffset(before, 0)).toBe(0);
+    expect(sendFlightPreviousRowOffset(before, 70)).toBe(before);
+    expect(sendFlightPreviousRowOffset(-12, 5)).toBe(-12);
+  });
+
+  it('stops the take-off above the transcript when a starter button was higher up', () => {
+    const y = 53;
+    const starter = { ...source, y: 0 };
+    expect(textPlan(22).flightOffset(starter, { ...target, y, height: 34 }, surface)).toMatchObject({ dy: -5 });
+  });
+
+  it('keeps the contact bubble tail inside the right edge when launching from a right-aligned source', () => {
+    const plan = createSendFlightPlan({ ...config, lineHeight: 24, tailOutset: 8 });
+    const bubble = { x: 290, y: 530, width: 88, height: 36 };
+    expect(plan.flightOffset({ ...source, x: 315 }, bubble, surface).dx).toBe(4);
   });
 });

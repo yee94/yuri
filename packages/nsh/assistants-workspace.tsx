@@ -2,7 +2,7 @@ import { colorScheme, computed, Image, locale, platform, reduceMotion, safeArea,
 import pattern from './assets/assistant-wallpaper/telegram-pattern.svg';
 import { nativeAgentPaletteTokens, nativeChatTextStyle } from './appearance';
 import { assistantPanelColor } from './assistants-presentation';
-import { AssistantAvatar } from './assistants-avatar-live';
+import { AssistantAvatar, StaticAssistantAvatar } from './assistants-avatar-live';
 import { language, t } from './i18n';
 import { text, type Row } from './model';
 import { createNativeContactDateFormatter } from './transcript-time-core';
@@ -49,7 +49,7 @@ export function AssistantTranscriptRow(props: { enabled: boolean; outgoing: bool
   return <If when={props.enabled} else={props.children}><View style={{ paddingTop: props.date !== undefined ? 0 : props.joinedBefore ? 8 : props.outgoing ? 24 : 16 }}>
     <If when={props.date !== undefined}><View class="self-center py-4"><View class="px-3 py-1 rounded-full" style={assistantPanelStyle()}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 16 }}>{format()(props.date!)}</Text></View></View></If>
     <View class="flex-row items-end" style={{ paddingHorizontal: 8, gap: 10, justifyContent: props.outgoing ? 'flex-end' : props.failed ? 'center' : 'flex-start' }}>
-    <If when={!props.outgoing && !props.failed}><View class="items-center pb-0.5" style={{ width: 36, flexShrink: 0 }}><If when={!props.joinedAfter}><AssistantAvatar bot={props.bot} size={32} active={props.active} paused={props.pauseAvatar} /></If></View></If>
+    <If when={!props.outgoing && !props.failed}><View class="items-center pb-0.5" style={{ width: 36, flexShrink: 0 }}><If when={!props.joinedAfter}><StaticAssistantAvatar bot={props.bot} size={32} /></If></View></If>
     <View class="min-w-0" style={{ maxWidth: props.failed ? '100%' : props.outgoing ? '82%' : '84%' }}>
       {props.children}
       <If when={props.outgoing && props.queued === true}><Text testID="assistant-contact-queued" class="self-end px-1 pt-0.5 text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('assistants.contact.turn.queued')}</Text></If>

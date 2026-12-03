@@ -102,11 +102,12 @@ function fixture() {
     chrome: { expand, atLatest: () => true }, transcriptRef: () => ({ scrollToIndex: scroll, scrollToEnd: scroll }),
     remote: undefined, sessionProject: () => undefined, showChatError: (key: string) => error.set(key), contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
     selectionBar: () => false, composerComposing: () => false, conversationQuotes: () => [], EMPTY_COMPOSER_QUOTES: [], sessionFollowing: signal(false), contactFollowing: signal(false),
+    submittedComposer: signal(null), sendDispatch: signal(null),
     focusState: () => null, messageFocus: { focus }, history: { props: historyProps, sessionActions, sessionReceipt: signal<unknown>(null) },
     NativeChatTimeline: 'NativeChatTimeline', h, openChat,
     messageSpeech: undefined, btwModel: () => undefined, openSessionFileLink: vi.fn(),
   };
-  const names = ['modelPicker', 'timelineOpen', 'btw', 'btwOnTop', 'btwRouteActive', 'btwOperations', 'btwOperation', 'btwPresentation', 'commandContext', 'commandRouter', 'referenceKeyboard', 'hasComposerContent', 'btwDraft'];
+  const names = ['displayingSubmittedDraft', 'displayedDraft', 'modelPicker', 'timelineOpen', 'btw', 'btwOnTop', 'btwRouteActive', 'btwOperations', 'btwOperation', 'btwPresentation', 'commandContext', 'commandRouter', 'referenceKeyboard', 'hasComposerContent', 'btwDraft'];
   const functions = ['openSelection', 'openNewSessionDraft', 'sendDraft', 'sendDisabled', 'resumeLatest', 'runLocalCommand'];
   const statements = chatNode.body!.statements;
   const selected = statements.filter((node, index) => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && names.includes(declaration.name.text))

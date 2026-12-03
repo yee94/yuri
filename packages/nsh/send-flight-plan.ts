@@ -1,12 +1,28 @@
 export type SendFlightRect = { x: number; y: number; width: number; height: number };
 
 export type TranscriptViewport = { contentHeight: number; viewportHeight: number };
-type Sample = { target: SendFlightRect; composerHeight: number; rowHeight: number; viewport?: TranscriptViewport | null };
-type Landing = SendFlightRect & { composerHeight: number; rowHeight: number; displacement: number; dx: number; dy: number; multiline: boolean; exceedsSource: boolean; viewport?: TranscriptViewport };
+type Sample = { target: SendFlightRect; composerHeight: number; rowHeight: number; viewport?: TranscriptViewport | null; surface?: SendFlightRect };
+type Landing = SendFlightRect & { composerHeight: number; rowHeight: number; displacement: number; dx: number; dy: number; viewport?: TranscriptViewport };
 type Decision = { kind: 'wait' | 'capture' | 'reveal' } | { kind: 'animate'; landing: Landing };
 
 export const initialSendRowHeight = 1;
+export const sendFlightLayoutDeadline = 150;
+export const sendFlightDuration = 230;
+export const sendFlightEase: [number, number, number, number] = [.22, .3, .34, 1];
 const tolerance = .5;
+
+export function createSendFlightLayoutGate() {
+  let readyPart: string | undefined;
+  return {
+    markReady(part: string) { readyPart = part; },
+    ready(part: string, waitsForChild: boolean) { return !waitsForChild || readyPart === part; },
+  };
+}
+
+/** The preceding rows can only borrow the space the incoming bubble leaves below them. */
+export function sendFlightPreviousRowOffset(displacement: number, bubbleOffset: number) {
+  return Math.min(displacement, Math.max(0, bubbleOffset));
+}
 
 /** Upward movement of a top edge above a footprint change while the List follows the bottom. */
 export function bottomScrollDelta(delta: number, viewport?: TranscriptViewport | null) {
@@ -15,24 +31,49 @@ export function bottomScrollDelta(delta: number, viewport?: TranscriptViewport |
   return Math.max(0, overflow + delta) - Math.max(0, overflow);
 }
 
-/** The landing already follows the reply motion. Add only the remaining composer displacement. */
-export function sendFlightComposerOffset(composerDelta: number, reply: { netDelta: number; scrollDelta: number }, viewport?: TranscriptViewport) {
-  if (!viewport) return -composerDelta;
-  return reply.scrollDelta - bottomScrollDelta(reply.netDelta + composerDelta, viewport);
+function visibleOffset(desired: number, start: number, end: number, min: number, max: number) {
+  if (start < min || end > max) return 0;
+  return Math.min(max - end, Math.max(min - start, desired));
 }
 
 /** A single send's geometry and capture handshake. All positions are untransformed layout coordinates. */
-export function createSendFlightPlan(options: { composerHeight: number; reserveRow: boolean; capture: boolean; requireUpward: boolean; sourceInset: number; textPadding: { x: number; y: number }; lineHeight?: number }) {
+export function createSendFlightPlan(options: { composerHeight: number; reserveRow: boolean; media?: boolean; capture: boolean; requireUpward: boolean; sourceInset: number; textPadding: { x: number; y: number }; lineHeight?: number; tailOutset?: number }) {
+  const media = options.media || options.capture;
   let previous: Landing | undefined;
   let phase: 'measuring' | 'capturing' | 'captured' | 'moving' | 'settled' = 'measuring';
   let snapshotSize: { width: number; height: number } | undefined;
   let committedRowHeight = 0;
   let committedViewport: TranscriptViewport | undefined;
 
+  function textOrigin(source: SendFlightRect, target: SendFlightRect) {
+    const dx = source.x - target.x - options.textPadding.x;
+    const top = source.y + options.sourceInset - target.y - options.textPadding.y;
+    // Blend the two anchors as the actual bubble grows from one line to two.
+    const bodyHeight = target.height - 2 * options.textPadding.y;
+    const lowerAnchor = options.lineHeight && source.height > 2 * options.sourceInset
+      ? Math.max(0, Math.min(1, (bodyHeight - options.lineHeight) / options.lineHeight)) : 0;
+    const dy = top + lowerAnchor * (lowerAnchor ? source.height - 2 * options.sourceInset - bodyHeight : 0);
+    return { dx, dy };
+  }
+
+  function flightOffset(source: SendFlightRect, target: SendFlightRect, surface: SendFlightRect) {
+    const bottom = surface.y + surface.height;
+    const right = surface.x + surface.width;
+    const paintedRight = target.x + target.width + (media ? 0 : options.tailOutset ?? 0);
+    if (target.y < surface.y || target.y + target.height > bottom || target.x < surface.x || paintedRight > right) return { dx: 0, dy: 0 };
+    const { dx, dy } = textOrigin(source, target);
+    if ((media || options.requireUpward) && dy <= 0) return { dx: 0, dy: 0 };
+    return {
+      dx: media ? 0 : visibleOffset(dx, target.x, paintedRight, surface.x, right),
+      dy: visibleOffset(dy, target.y, target.y + target.height, surface.y, bottom),
+    };
+  }
+
   return {
+    flightOffset,
     measure(source: SendFlightRect, sample: Sample): Decision {
       if (phase === 'capturing' || phase === 'moving' || phase === 'settled') return { kind: 'wait' };
-      const { target, composerHeight, rowHeight, viewport } = sample;
+      const { target, composerHeight, rowHeight, viewport, surface } = sample;
       const values = [source.x, source.y, target.x, target.y, target.width, target.height, composerHeight, rowHeight];
       if (!values.every(Number.isFinite) || target.width <= 0 || target.height <= 0 || (options.reserveRow && rowHeight <= initialSendRowHeight)) {
         previous = undefined;
@@ -45,23 +86,26 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
       const footprintDelta = options.reserveRow ? fullRowHeight - initialSendRowHeight + composerHeight - options.composerHeight : 0;
       const displacement = bottomScrollDelta(footprintDelta, viewport);
       const y = target.y - displacement;
-      // The input and the bubble can wrap at different widths. Align the bottom for multi-line text so the last
-      // visible line remains the reference even when the input has scrolled.
-      const multiline = !options.capture && !!options.lineHeight && target.height - 2 * options.textPadding.y > options.lineHeight * 1.5;
-      const sourceText = Number.isFinite(source.height) ? source.height - 2 * options.sourceInset : 0;
-      const top = source.y + options.sourceInset - y - options.textPadding.y;
-      const bottom = source.y + options.sourceInset + sourceText - (y + target.height - options.textPadding.y);
-      const landing = { ...target, y, rowHeight: fullRowHeight, composerHeight, displacement,
-        dx: source.x - target.x - options.textPadding.x,
-        dy: multiline && sourceText > 0 ? bottom : top,
-        multiline, exceedsSource: multiline && sourceText > 0 && target.height - 2 * options.textPadding.y > sourceText + tolerance,
+      const placed = { ...target, y, height: target.height + heightDifference };
+      if (surface && (placed.height > surface.height || placed.width + (media ? 0 : options.tailOutset ?? 0) > surface.width)) {
+        phase = 'settled';
+        return { kind: 'reveal' };
+      }
+      const origin = textOrigin(source, placed);
+      if (options.requireUpward && origin.dy < 0) { previous = undefined; return { kind: 'wait' }; }
+
+      // Keep the captured footer and row footprint until the snapshot lands.
+      const landing = { ...placed, rowHeight: fullRowHeight, composerHeight, displacement,
+        ...(surface ? flightOffset(source, placed, surface) : origin),
         viewport: viewport ? { contentHeight: viewport.contentHeight + footprintDelta, viewportHeight: viewport.viewportHeight } : undefined };
-      const stable = previous && Math.abs(previous.x - landing.x) <= tolerance && Math.abs(previous.y - y) <= tolerance
-        && previous.width === target.width && previous.height === target.height
-        && previous.rowHeight === fullRowHeight && previous.composerHeight === composerHeight
-        && Math.abs(previous.displacement - displacement) <= tolerance;
-      previous = landing;
-      if (!stable || (options.requireUpward && landing.dy < 0)) return { kind: 'wait' };
+      if (media) {
+        const stable = previous && Math.abs(previous.x - landing.x) <= tolerance && Math.abs(previous.y - y) <= tolerance
+          && previous.width === target.width && previous.height === target.height
+          && previous.rowHeight === fullRowHeight && previous.composerHeight === composerHeight
+          && Math.abs(previous.displacement - displacement) <= tolerance;
+        previous = { ...landing, height: target.height };
+        if (!stable) return { kind: 'wait' };
+      }
 
       if (options.capture && phase === 'measuring') {
         phase = 'capturing';
@@ -71,8 +115,6 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
         phase = 'settled';
         return { kind: 'reveal' };
       }
-      // Keep the captured footer and row footprint until the snapshot lands.
-      landing.height += heightDifference;
       phase = 'moving';
       committedRowHeight = landing.rowHeight;
       committedViewport = landing.viewport;

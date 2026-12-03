@@ -1,4 +1,4 @@
-import { colorScheme, computed, Image, locale, platform, signal, Text, token, View, type JSX, type ViewRef } from 'nsh';
+import { colorScheme, computed, Image, locale, platform, signal, Text, token, View, type JSX, type ViewRef, type ViewStyle } from 'nsh';
 import { assistantAvatarMessageColors } from '../ui/src/lib/assistant-avatar/palette';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { nativeChatTextStyle } from './appearance';
@@ -16,7 +16,10 @@ type AssistantBubbleShape = { outgoing?: boolean; joinedBefore?: boolean; joined
 /** Measurement paints the silhouette only; it never changes layout or scroll. */
 export function AssistantBubbleSurface(props: AssistantBubbleShape & { variant?: 'bubble' | 'card'; fill?: string }) {
   const size = signal({ width: 0, height: 0 });
+  const loaded = signal('');
   const fill = () => props.fill ?? assistantPanelStyle().backgroundColor;
+  // Outgoing text is light. Preserve its contrast while Android decodes the silhouette.
+  const keepFillUntilLoaded = () => platform.os === 'android' && props.outgoing && props.variant !== 'card';
   const shadow = () => colorScheme() === 'dark' ? undefined : String(token('foreground')).slice(0, 7);
   // A filter shadow blurs every bubble offscreen on Android, so the same edge is part of the picture there.
   const edge = () => platform.os === 'android' && shadow() ? 1 : 0;
@@ -28,15 +31,17 @@ export function AssistantBubbleSurface(props: AssistantBubbleShape & { variant?:
       : `<path fill="${color}" d="${assistantBubblePath(width, height, props.outgoing ?? false, props.joinedBefore, props.joinedAfter)}"/>`;
     return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width + 16}" height="${height + edge()}" viewBox="0 0 ${width + 16} ${height + edge()}">${edge() ? `<g transform="translate(0 1)" opacity="0.16">${shape(shadow()!)}</g>` : ''}${shape(fill())}</svg>`);
   });
-  return <View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none', overflow: 'visible', borderRadius: assistantBubbleRadius, backgroundColor: outline() ? 'transparent' : fill() }} onLayout={event => {
+  return <View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none', overflow: 'visible', borderRadius: assistantBubbleRadius, backgroundColor: outline() && (!keepFillUntilLoaded() || loaded() === outline()) ? 'transparent' : fill() }} onLayout={event => {
     const next = event.bounds.size;
     if (next.width !== size().width || next.height !== size().height) size.set(next);
   }}>
-    <If when={!!outline()}><Image src={outline()} accessible={false} style={{ position: 'absolute', left: -8, top: 0, width: size().width + 16, height: size().height + edge(), objectFit: 'fill', pointerEvents: 'none', filter: platform.os !== 'android' && shadow() ? `drop-shadow(0 1px 1px ${shadow()}29)` : undefined }} /></If>
+    <If when={!!outline()}><Image src={outline()} accessible={false} fadeDuration={keepFillUntilLoaded() ? 0 : undefined}
+      onLoad={keepFillUntilLoaded() ? () => loaded.set(outline()) : undefined}
+      style={{ position: 'absolute', left: -8, top: 0, width: size().width + 16, height: size().height + edge(), objectFit: 'fill', pointerEvents: 'none', filter: platform.os !== 'android' && shadow() ? `drop-shadow(0 1px 1px ${shadow()}29)` : undefined }} /></If>
   </View>;
 }
 
-export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; children?: JSX.Element }) {
+export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; flightTranslation?: ViewStyle['transform']; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; children?: JSX.Element }) {
   let view: ViewRef | null = null;
   const time = computed(() => {
     if (props.media || props.createdAt === undefined) return '';
@@ -47,7 +52,7 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
     }).format(date);
   });
   const type = () => assistantContactTextStyle(props.outgoing, props.seed);
-  return <View testID="assistant-text-bubble" ref={node => { view = node; }} accessibilityElementsHidden={props.hidden} style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : 10, paddingTop: props.media ? 0 : 5, paddingBottom: props.media ? 0 : time() && props.plainText === undefined ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : 1 }} onLayout={() => {
+  return <View testID="assistant-text-bubble" ref={node => { view = node; }} accessibilityElementsHidden={props.hidden} style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : 10, paddingTop: props.media ? 0 : 5, paddingBottom: props.media ? 0 : time() && props.plainText === undefined ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : 1, transform: props.flightTranslation }} onLayout={() => {
     if (view && props.hidden) props.onFlightLayout?.(view);
   }}>
     <If when={!props.media}><AssistantBubbleSurface outgoing={props.outgoing} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter}

@@ -6,7 +6,7 @@ const replySpring = { stiffness: 320, damping: 34, mass: 1 } as const;
 /** The reply status is in the footer, after every transcript row. */
 const tailKey = '\u0000session-reply-tail';
 
-type Row = { key: string; value: ReturnType<typeof createAnimatedValue>; bias: number };
+type Row = { key: string; value: ReturnType<typeof createAnimatedValue>; bias: number; translationPaused?: () => boolean };
 type LayoutChange = { netDelta: number; scrollDelta: number };
 
 /**
@@ -74,6 +74,7 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
       for (const [, { apply }] of updates) apply();
       if (!compensate) return;
       for (const row of rows.values()) {
+        if (row.translationPaused?.()) continue;
         const delta = upward(row.key);
         if (Math.abs(delta) >= .5) shift(row, delta);
       }
@@ -111,8 +112,8 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
       return row && active() ? row.value.getValue() : 0;
     },
     /** Registers a mounted box; its values stay bound for its lifetime. */
-    register(key: string) {
-      const row = { key, value: createAnimatedValue(0), bias: 0 };
+    register(key: string, translationPaused?: () => boolean) {
+      const row = { key, value: createAnimatedValue(0), bias: 0, translationPaused };
       rows.set(key, row);
       return {
         translateY: row.value,
@@ -140,18 +141,20 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
 type SessionReplyMotion = ReturnType<typeof createSessionReplyMotion>;
 
 /** Commits the measured footprint once, with no per-frame height or clipping on the content. */
-function MotionBox(props: { motion: SessionReplyMotion; rowKey: string; track: boolean; entering: boolean; gap: number; children?: JSX.Element; testID?: string }) {
+type MotionBoxProps = { motion: SessionReplyMotion; rowKey: string; track: boolean; entering: boolean; gap: number; translationPaused?: boolean; children?: JSX.Element; testID?: string };
+
+function MotionBox(props: MotionBoxProps) {
   // A recycled List cell needs a nonzero footprint to mount and measure its contents.
   const height = signal<number | undefined>(props.entering && props.motion.active() ? 1 : undefined);
   let natural: { width: number; height: number } | undefined;
-  const row = props.motion.register(props.rowKey);
+  const row = props.motion.register(props.rowKey, () => props.translationPaused === true);
   effect(() => {
     if (props.track && props.motion.active()) { if (natural) height.set(natural.height); }
     else { props.motion.remove(props.rowKey); height.set(undefined); }
   });
   cleanup(() => { props.motion.remove(props.rowKey); row.dispose(); });
   // Translations sit on views whose style never follows the height lock: restyling a view rebinds its translation a frame late.
-  return <View style={{ transform: props.motion.active() ? [{ translateY: row.translateY }] : undefined }}>
+  return <View style={{ transform: props.motion.active() && !props.translationPaused ? [{ translateY: row.translateY }] : undefined }}>
     <View testID={props.testID} style={{ height: height(), opacity: height() === 1 && props.entering ? 0 : undefined }}>
       <View style={{ flexShrink: 0, paddingBottom: props.gap }} onLayout={event => {
         const { width: nextWidth, height: next } = event.bounds.size;
@@ -172,7 +175,7 @@ function MotionBox(props: { motion: SessionReplyMotion; rowKey: string; track: b
   </View>;
 }
 
-export function SessionReplyMotionRow(props: { motion: SessionReplyMotion; rowKey: string; track: boolean; entering: boolean; gap: number; children?: JSX.Element; testID?: string }) {
+export function SessionReplyMotionRow(props: MotionBoxProps) {
   return <MotionBox {...props} />;
 }
 

@@ -6,10 +6,37 @@ import { createNativeAssistantFrames } from './assistants-avatar-frame';
 import { text, type Row } from './model';
 import { app, epoch } from './state';
 
+const maxStillAvatarUris = 64;
+const stillAvatarUris = new Map<string, string>();
+
+function cachedStillAvatarUri(seed: string): string {
+  const existing = stillAvatarUris.get(seed);
+  if (existing) {
+    stillAvatarUris.delete(seed);
+    stillAvatarUris.set(seed, existing);
+    return existing;
+  }
+  const uri = 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(seed));
+  stillAvatarUris.set(seed, uri);
+  if (stillAvatarUris.size > maxStillAvatarUris) {
+    const oldest = stillAvatarUris.keys().next().value;
+    if (oldest !== undefined) stillAvatarUris.delete(oldest);
+  }
+  return uri;
+}
+
+/** Single-Image static avatar for historical transcript bubbles: avoids double-buffered live frames and LRU thrashing. */
+export function StaticAssistantAvatar(props: { bot: Row; size?: number; testID?: string }) {
+  const seed = () => text(props.bot.avatarSeed) || text(props.bot.id);
+  const still = computed(() => cachedStillAvatarUri(seed()));
+  const size = () => props.size ?? 44;
+  return <Image testID={props.testID} src={still()} fadeDuration={0} accessible={false} style={{ width: size(), height: size() }} />;
+}
+
 export function AssistantAvatar(props: { bot: Row; size?: number; active?: boolean; paused?: boolean; greeting?: boolean; testID?: string }) {
   const captured = epoch();
   const seed = () => text(props.bot.avatarSeed) || text(props.bot.id);
-  const still = computed(() => 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(seed())));
+  const still = computed(() => cachedStillAvatarUri(seed()));
   const frame = signal('');
   const images = [signal(''), signal(untracked(still))] as const;
   const visible = signal<0 | 1>(1);

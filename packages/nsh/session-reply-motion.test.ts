@@ -134,4 +134,19 @@ describe('reply motion in reading order', () => {
     tick();
     expect(await motion.displacement('reply')).toBe(20);
   });
+
+  it('keeps the media row free of reply displacement while applying it to earlier rows', async () => {
+    const { motion } = setup(900);
+    let paused = true;
+    motion.register('reply', () => paused);
+    motion.schedule('later', 10, () => {});
+    tick();
+    expect(await motion.displacement('old')).toBe(10);
+    expect(await motion.displacement('reply')).toBe(0);
+    tick();
+    paused = false;
+    motion.schedule('later', 10, () => {});
+    tick();
+    expect(await motion.displacement('reply')).toBe(10);
+  });
 });
