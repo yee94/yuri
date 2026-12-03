@@ -471,7 +471,11 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
       ?? (checkoutDirectory !== normalizedGroupDirectory ? liveBranch : null);
   const secondaryBranchLabel = checkoutBranch === 'HEAD'
     ? null
-    : worktreeFooterLabel ?? liveBranch ?? (worktree === node.worktree ? secondaryMeta?.branchLabel : null);
+    // The group's branch only describes sessions in the group's own checkout.
+    : worktreeFooterLabel ?? liveBranch
+      ?? (worktree === node.worktree && (worktree || !checkoutDirectory || checkoutDirectory === normalizedGroupDirectory)
+        ? secondaryMeta?.branchLabel
+        : null);
   // A sidebar row is a lightweight consumer. Creating/subscribing to the child
   // store lets routed live events update status and permissions, but must not
   // start the directory's full config/path/session bootstrap. The active chat

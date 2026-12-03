@@ -62,6 +62,7 @@ it('isolates 50 parent/catalog updates while retaining queue lifecycle and enabl
     expect(effects.queue.mock.calls.length).toBe(0);
     expect(effects.reconcile.mock.calls.length).toBe(0);
     expect(effects.start).toHaveBeenCalledOnce();
+    expect(effects.topology).toHaveBeenCalledOnce();
     await act(async () => render(51, false));
     expect(effects.queue).toHaveBeenLastCalledWith(false);
     expect(effects.start).toHaveBeenCalledOnce();

@@ -222,19 +222,17 @@ session or Assistant contact consumers.
 # Desktop picker dialogs
 
 Desktop compact search/list surfaces use `DialogContent presentation="picker"`.
-This opt-in owns the global-search glass recipe, shared transparent backdrop, top-offset
+This opt-in owns the global-search glass recipe, shared lightweight scrim, top-offset
 position, radius and viewport bound. Ordinary `DialogContent` remains unchanged
 for confirmations, editors, Settings forms, permission flows and content viewers.
 Do not apply picker geometry globally or remove warnings needed to decide safely.
 
-`picker-dialog.css` owns `yuri-picker-backdrop`: it uses a transparent background
-and a 180ms fade (disabled under reduced motion). The thin glass fill must sample
-the page itself, not the ordinary modal's black scrim, which turns light picker
-surfaces gray and overwhelms dark ones. All desktop pickers, including global
-search and directory selection, share this backdrop; it remains the full-window
-dismissal target. Ordinary dialogs keep `DialogOverlay`'s black translucent scrim
-(`bg-black/50 dark:bg-black/75`), and mobile sheet/page backdrops retain their
-existing recipes.
+`picker-dialog.css` owns `yuri-picker-backdrop`. Its 20% black scrim dims the
+page lightly in both themes, and its 180ms fade is disabled under reduced
+motion. All desktop pickers, including global search and directory selection,
+share this full-window dismissal target. Ordinary dialogs use `DialogOverlay`'s
+stronger scrim (`bg-black/50 dark:bg-black/75`). Mobile sheets and pages own
+their own backdrops.
 
 When the system requests reduced transparency, desktop pickers use the opaque
 `surface.elevated` fill and disable backdrop blur in both light and dark themes.
@@ -706,7 +704,7 @@ Canonical look is the bordered shared `Input` style, not a flat bottom divider.
 - Wrapper padding for the search row is `p-1.5 pb-1`.
 - Dense picker search fields are typically `h-8` with a leading search icon.
 - Keep the ring treatment: inset `ring-border/60`, hover subtle surface, focus `interactive-focus-ring`.
-- Shared searchable pickers retain their bordered input and search icon. Desktop `CommandPalette` is the intentional global-search exception: its locally scoped `command-palette.css` presents a plain text input and a surface-level focus border. The rounded popup uses shared translucent overlay glass; its backdrop is transparent in both themes so only the panel blurs the page. Dedicated mobile uses `MobileGlobalSearchHost` inside `DedicatedMobileAppProvider`: search is an independent opaque push page with `MobileDetailNavigation`, a pinned search input, and full-height scrollable results, never a Dialog or sheet. The existing UI-store open flag owns presence; the host retains the originating screen inert beneath it and registers both surfaces with `mobileBackNavigation` for header, system, browser-history, and gesture Back. While searching, the native composer and native tab bar are covered. `CommandPalette`'s page presentation shares all search data and selection behavior with desktop. Shared `CommandInput` styling stays unchanged.
+- Shared searchable pickers retain their bordered input and search icon. Desktop `CommandPalette` is the intentional global-search exception: its locally scoped `command-palette.css` presents a plain text input and a surface-level focus border. The rounded popup uses shared translucent overlay glass and the desktop picker scrim. Dedicated mobile uses `MobileGlobalSearchHost` inside `DedicatedMobileAppProvider`: search is an independent opaque push page with `MobileDetailNavigation`, a pinned search input, and full-height scrollable results, never a Dialog or sheet. The existing UI-store open flag owns presence; the host retains the originating screen inert beneath it and registers both surfaces with `mobileBackNavigation` for header, system, browser-history, and gesture Back. While searching, the native composer and native tab bar are covered. `CommandPalette`'s page presentation shares all search data and selection behavior with desktop. Shared `CommandInput` styling stays unchanged.
 - Do not reintroduce the old `border-b border-border/40` search divider as the primary search-field affordance.
 - The mobile global-search page uses `CommandInput variant="mobileGlass"`: the same neutral glass fill, outside shadow, and 40px capsule height as its back control, without the default input's themed border/focus ring. Its empty query loads the latest 30 instance-wide sessions, showing available cached sessions immediately while that request runs; entering a query switches to title matches.
 - Keep search placeholders localized through `locale-ui-patterns`.

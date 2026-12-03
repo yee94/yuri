@@ -1671,6 +1671,7 @@ export const dict = {
   'header.services.closeAria': 'Close instance switcher',
   'header.services.rateLimits': 'Rate limits',
   'header.services.refreshRateLimitsAria': 'Refresh rate limits',
+  'header.services.lastUpdated': 'Updated {time}',
   'header.services.noRateLimits': 'No rate limits available.',
   'header.services.noRateLimitsReported': 'No rate limits reported.',
   'header.services.remoteUpdate.title': 'Remote instance update',

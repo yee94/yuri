@@ -1636,6 +1636,7 @@ export const dict: Record<I18nKey, string> = {
   'header.services.closeAria': '关闭实例切换',
   'header.services.rateLimits': '速率限制',
   'header.services.refreshRateLimitsAria': '刷新速率限制',
+  'header.services.lastUpdated': '更新于 {time}',
   'header.services.noRateLimits': '没有可用的速率限制。',
   'header.services.noRateLimitsReported': '未上报速率限制。',
   'header.services.remoteUpdate.title': '远程实例更新',

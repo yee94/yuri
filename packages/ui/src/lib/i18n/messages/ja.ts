@@ -1666,6 +1666,7 @@ export const dict: Record<I18nKey, string> = {
   'header.services.closeAria': 'インスタンス切り替えを閉じる',
   'header.services.rateLimits': 'レート制限',
   'header.services.refreshRateLimitsAria': 'レート制限を更新',
+  'header.services.lastUpdated': '更新 {time}',
   'header.services.noRateLimits': 'レート制限は利用できません。',
   'header.services.noRateLimitsReported': 'レート制限は報告されていません。',
   'header.services.remoteUpdate.title': 'リモートインスタンスの更新',
