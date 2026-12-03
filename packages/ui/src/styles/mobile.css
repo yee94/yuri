@@ -2927,9 +2927,12 @@ button.yuri-mobile-schedule-assistant::before {
   .yuri-mobile-floating-action,
   .yuri-mobile-glass-control,
   .yuri-composer-autocomplete-surface,
+  .dark .yuri-composer-autocomplete-surface,
   .yuri-popup-surface .model-picker-section-header.sticky,
   .yuri-mobile-overlay-surface.yuri-popup-surface,
-  .yuri-mobile-overlay-surface {
+  .yuri-mobile-overlay-surface,
+  .dark .yuri-mobile-overlay-surface,
+  .dark .yuri-mobile-overlay-surface--translucent {
     background: var(--surface-elevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;

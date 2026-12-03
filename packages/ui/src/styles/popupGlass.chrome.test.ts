@@ -7,6 +7,47 @@ import { dropdownMenuPopupClass } from '../components/ui/dropdown-menu.styles';
 import { statusBarPopoverHeaderClassName, statusBarPopoverListClassName } from '../components/chat/statusBarPopover';
 import { bundleUiModule, compileProductionCssAsync, evidenceRoot, keepEvidence, openChromeSession, openPageSession } from '../components/ui/chromeCdpHarness';
 
+test('desktop picker glass uses an opaque reduced-transparency fallback in both themes', async () => {
+  const root = evidenceRoot();
+  const chrome = await openChromeSession();
+  try {
+    const source = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const css = await compileProductionCssAsync(source);
+    const html = join(root, 'picker-transparency.html');
+    writeFileSync(html, `<!doctype html><style>${css}
+      :root { --surface-elevated: white; }
+      :root.dark { --surface-elevated: black; }
+      </style>
+      <div id="elevated" style="background:var(--surface-elevated)"></div>
+      <div class="yuri-mobile-overlay-surface" data-overlay></div>
+      <div class="yuri-mobile-overlay-surface yuri-mobile-overlay-surface--translucent" data-overlay></div>
+      <div class="yuri-picker-dialog yuri-mobile-overlay-surface yuri-mobile-overlay-surface--translucent yuri-composer-autocomplete-surface" data-overlay></div>`);
+    const page = await openPageSession(chrome, { width: 800, height: 600, standalone: false });
+    await page.navigateFile(html);
+    for (const dark of [false, true]) {
+      await page.evaluate(`document.documentElement.classList.toggle('dark', ${dark})`);
+      for (const value of ['no-preference', 'reduce']) {
+        await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value }] });
+        const overlays = await page.evaluate<Array<{ opaque: boolean; blur: string }>>(`(() => {
+          const elevated = getComputedStyle(document.getElementById('elevated'));
+          return Array.from(document.querySelectorAll('[data-overlay]'), element => {
+            const style = getComputedStyle(element);
+            return { opaque: style.backgroundColor === elevated.backgroundColor, blur: style.backdropFilter };
+          });
+        })()`);
+        for (const { opaque, blur } of overlays) {
+          expect(opaque, `${dark ? 'dark' : 'light'} / ${value}`).toBe(value === 'reduce');
+          if (value === 'reduce') expect(blur).toBe('none');
+          else expect(blur).toContain('blur(20px)');
+        }
+      }
+    }
+  } finally {
+    await chrome.close();
+    if (!keepEvidence()) rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test.skip('popup glass has a readable theme fill, real menu blur and an opaque accessibility fallback', async () => {
   const root = evidenceRoot();
   const chrome = await openChromeSession({ width: 1000, height: 800 });

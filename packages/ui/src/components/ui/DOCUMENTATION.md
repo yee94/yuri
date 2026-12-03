@@ -236,6 +236,9 @@ dismissal target. Ordinary dialogs keep `DialogOverlay`'s black translucent scri
 (`bg-black/50 dark:bg-black/75`), and mobile sheet/page backdrops retain their
 existing recipes.
 
+When the system requests reduced transparency, desktop pickers use the opaque
+`surface.elevated` fill and disable backdrop blur in both light and dark themes.
+
 The workspace-directory editor opens above Settings, whose black scrim and
 dimmed popup would gray the thin glass fill, so `DirectoryExplorerSurface`'s
 `stacked` option gives that picker the solid `surface.elevated` fill; edge,
