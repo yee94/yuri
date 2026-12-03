@@ -10,6 +10,10 @@ site; serve `dist/` with any static server. Only referenced public resources
 and vendor licenses are copied to `dist/`; source, tests and deployment state are
 not published or committed as build output.
 
+Set `SITE_STATS_URL` to the public HTTPS board URL to enable the live stats link
+in both homepage headers. The `Website` workflow reads `SITE_STATS_URL` from
+repository variables and uses it for both deployment targets.
+
 ## Visual direction and sequence
 
 The page is a continuous dark canvas, not a feature-card grid. Large, restrained

@@ -25,8 +25,14 @@
   --yuri-mobile-glass-highlight: rgb(255 255 255 / 0.6);
   --yuri-mobile-glass-blur: 20px;
   --yuri-mobile-glass-saturate: 1.25;
-  --yuri-overlay-translucent-fill: color-mix(in srgb, var(--surface-elevated) 22%, transparent);
-  --yuri-popup-fill: color-mix(in srgb, var(--surface-elevated) 50%, transparent);
+  --yuri-overlay-fill: var(--surface-elevated);
+  --yuri-overlay-panel-fill: var(--surface-elevated);
+  --yuri-overlay-translucent-fill: var(--surface-elevated);
+  --yuri-popup-fill: var(--surface-elevated);
+  --yuri-overlay-backdrop-filter: none;
+  --yuri-toast-background: var(--surface-elevated, var(--card));
+  --yuri-toast-background-rear: var(--yuri-toast-background);
+  --yuri-toast-reflection: none;
   --yuri-popup-edge: color-mix(in srgb, var(--surface-foreground) 12%, transparent);
   --yuri-popup-divider: color-mix(in srgb, var(--surface-foreground) 6%, transparent);
   --yuri-popup-divider-width: 0.5px;
@@ -41,6 +47,26 @@
     0 8px 20px -6px rgb(0 0 0 / 0.12),
     inset 0 1px 0 var(--yuri-mobile-glass-highlight),
     inset 0 0 0 0.5px var(--yuri-mobile-glass-highlight);
+}
+
+/* Keep fill and frost in the same capability gate so a theme or a surface
+   variant cannot keep the translucent fill when the filter is disabled. */
+@supports (color: color-mix(in srgb, white, transparent)) and
+  ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media not (prefers-reduced-transparency: reduce) {
+    :root {
+      --yuri-overlay-fill: color-mix(in srgb, var(--surface-elevated) 95%, transparent);
+      --yuri-overlay-panel-fill: color-mix(in srgb, var(--surface-elevated) 48%, transparent);
+      --yuri-overlay-translucent-fill: color-mix(in srgb, var(--surface-elevated) 22%, transparent);
+      --yuri-popup-fill: color-mix(in srgb, var(--surface-elevated) 50%, transparent);
+      --yuri-overlay-backdrop-filter: blur(var(--yuri-mobile-glass-blur)) saturate(var(--yuri-mobile-glass-saturate));
+      --yuri-toast-background: color-mix(in srgb, var(--yuri-mobile-glass-fill) 70%, transparent);
+      --yuri-toast-background-rear: var(--yuri-mobile-glass-fill);
+      --yuri-toast-reflection: linear-gradient(155deg,
+        color-mix(in srgb, var(--yuri-mobile-glass-highlight) 24%, transparent),
+        transparent 55%);
+    }
+  }
 }
 
 /* Android WebViews can reserve layout width for the global desktop scrollbar.
@@ -447,26 +473,21 @@
 /* Floating overlay (metadata popover, overflow menu): frosted glass with
    STRONG elevation — the panel must clearly float above the content layer.
    NOTE: fixed-position overlays can't backdrop-filter content in a
-   different stacking context, so we use a semi-opaque fill as the base
-   and keep backdrop-filter as progressive enhancement. */
+   different stacking context, so the glass variant uses a strong fill
+   even when backdrop filtering is available. */
 .yuri-mobile-overlay-surface {
   border: 0;
-  background: color-mix(in srgb, var(--surface-elevated) 95%, transparent);
+  background: var(--yuri-overlay-fill);
   box-shadow:
     0 0 0 1px rgb(0 0 0 / 0.04),
     0 8px 24px -4px rgb(0 0 0 / 0.16),
     0 20px 48px -12px rgb(0 0 0 / 0.18),
     inset 0 1px 0 rgb(255 255 255 / 0.8);
-  -webkit-backdrop-filter:
-    blur(var(--yuri-mobile-glass-blur))
-    saturate(var(--yuri-mobile-glass-saturate));
-  backdrop-filter:
-    blur(var(--yuri-mobile-glass-blur))
-    saturate(var(--yuri-mobile-glass-saturate));
+  -webkit-backdrop-filter: var(--yuri-overlay-backdrop-filter);
+  backdrop-filter: var(--yuri-overlay-backdrop-filter);
 }
 
 .dark .yuri-mobile-overlay-surface {
-  background: color-mix(in srgb, var(--surface-elevated) 95%, transparent);
   box-shadow:
     0 0 0 1px rgb(0 0 0 / 0.2),
     0 8px 24px -4px rgb(0 0 0 / 0.4),
@@ -477,20 +498,12 @@
 /* Translucent variant for panels that sit inside the same stacking context
    as their backdrop (e.g. phone metadata sheet). */
 .yuri-mobile-overlay-surface--translucent {
-  background: color-mix(in srgb, var(--surface-elevated) 48%, transparent);
-}
-
-.dark .yuri-mobile-overlay-surface--translucent {
-  background: color-mix(in srgb, var(--surface-elevated) 48%, transparent);
+  background: var(--yuri-overlay-panel-fill);
 }
 
 /* Composer `/` `@` `#` catalogs: keep overlay elevation/blur, but a much
    thinner fill than --translucent (48%). A heavy wash hides the frost. */
 .yuri-composer-autocomplete-surface {
-  background: var(--yuri-overlay-translucent-fill);
-}
-
-.dark .yuri-composer-autocomplete-surface {
   background: var(--yuri-overlay-translucent-fill);
 }
 
@@ -520,8 +533,8 @@
 
 .yuri-popup-surface .model-picker-section-header.sticky {
   background: var(--yuri-popup-fill);
-  -webkit-backdrop-filter: blur(var(--yuri-mobile-glass-blur)) saturate(var(--yuri-mobile-glass-saturate));
-  backdrop-filter: blur(var(--yuri-mobile-glass-blur)) saturate(var(--yuri-mobile-glass-saturate));
+  -webkit-backdrop-filter: var(--yuri-overlay-backdrop-filter);
+  backdrop-filter: var(--yuri-overlay-backdrop-filter);
   margin-inline: -0.25rem;
   width: calc(100% + 0.5rem);
   padding-inline: 0.75rem;
@@ -2679,13 +2692,10 @@ button.yuri-mobile-schedule-assistant::before {
    the glass fill and a shorter contact shadow; Sonner's 5% scale /
    0.5rem offset separates the stack. */
 :root {
-  --yuri-toast-background: color-mix(in srgb, var(--yuri-mobile-glass-fill) 70%, transparent);
   --yuri-toast-radius: 0.875rem;
   --yuri-toast-padding-x: 0.75rem;
   --yuri-toast-padding-y: 0.625rem;
   --yuri-toast-gap: 0.625rem;
-  --yuri-toast-background-rear-near: var(--yuri-mobile-glass-fill);
-  --yuri-toast-background-rear-far: var(--yuri-mobile-glass-fill);
   --yuri-toast-shadow:
     inset 0 1px 0 var(--yuri-mobile-glass-highlight),
     inset 0 0 0 0.5px var(--yuri-mobile-glass-highlight),
@@ -2755,15 +2765,9 @@ button.yuri-mobile-schedule-assistant::before {
   border-radius: var(--yuri-toast-radius) !important;
   background: var(--yuri-toast-background) !important;
   background-color: var(--yuri-toast-background) !important;
-  background-image: linear-gradient(155deg,
-    color-mix(in srgb, var(--yuri-mobile-glass-highlight) 24%, transparent),
-    transparent 55%) !important;
-  -webkit-backdrop-filter:
-    blur(var(--yuri-mobile-glass-blur))
-    saturate(var(--yuri-mobile-glass-saturate));
-  backdrop-filter:
-    blur(var(--yuri-mobile-glass-blur))
-    saturate(var(--yuri-mobile-glass-saturate));
+  background-image: var(--yuri-toast-reflection) !important;
+  -webkit-backdrop-filter: var(--yuri-overlay-backdrop-filter);
+  backdrop-filter: var(--yuri-overlay-backdrop-filter);
 }
 
 /* translateY(0) is still a transform. Resting front cards drop it so
@@ -2805,7 +2809,7 @@ button.yuri-mobile-schedule-assistant::before {
 :root
   [data-sonner-toast][data-expanded="false"][data-front="false"][data-index="1"] {
   --yuri-toast-shadow: var(--yuri-toast-shadow-rear-near);
-  background: var(--yuri-toast-background-rear-near) !important;
+  background: var(--yuri-toast-background-rear) !important;
 }
 
 :root
@@ -2813,7 +2817,7 @@ button.yuri-mobile-schedule-assistant::before {
     [data-index="1"]
   ) {
   --yuri-toast-shadow: var(--yuri-toast-shadow-rear-far);
-  background: var(--yuri-toast-background-rear-far) !important;
+  background: var(--yuri-toast-background-rear) !important;
 }
 
 :root
@@ -2919,11 +2923,7 @@ button.yuri-mobile-schedule-assistant::before {
   .yuri-mobile-floating-surface,
   .yuri-mobile-floating-bottom-bar,
   .yuri-mobile-floating-action,
-  .yuri-mobile-glass-control,
-  .yuri-composer-autocomplete-surface,
-  .yuri-popup-surface .model-picker-section-header.sticky,
-  .yuri-mobile-overlay-surface.yuri-popup-surface,
-  .yuri-mobile-overlay-surface {
+  .yuri-mobile-glass-control {
     background: var(--surface-elevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -2944,13 +2944,6 @@ button.yuri-mobile-schedule-assistant::before {
 
   .yuri-mobile-glass-control--clear {
     background: var(--surface-elevated);
-  }
-
-  :root
-    [data-sonner-toast] {
-    background: var(--surface-elevated, var(--card)) !important;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 
   /* Composer glass is defined near the keyboard block; reduced-transparency

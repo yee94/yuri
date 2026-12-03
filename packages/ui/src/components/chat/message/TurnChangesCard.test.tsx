@@ -73,7 +73,7 @@ const SIX_DIFFS = [
     { file: '.agents/skills/langfuse-daily-insight/SKILL.md', status: 'modified', additions: 3, deletions: 3, patch: '@@' },
     { file: '.agents/skills/langfuse-daily-insight/references/PLAN.md', status: 'modified', additions: 5, deletions: 5, patch: '@@' },
     { file: 'docs/langfuse-insight-ledger.json', status: 'modified', additions: 1, deletions: 1, patch: '@@' },
-    { file: 'src/d.ts', status: 'modified', additions: 6, deletions: 0, patch: '@@' },
+    { file: 'src/d.tsx', status: 'modified', additions: 6, deletions: 0, patch: '@@' },
     { file: 'src/e.ts', status: 'added', additions: 8, deletions: 0, patch: '@@' },
     { file: 'src/f.ts', status: 'modified', additions: 5, deletions: 0, patch: '@@' },
 ];
@@ -161,6 +161,8 @@ describe('TurnChangesCard', () => {
 
         // Default shows first 3 files + expand button for remaining 3
         expect(container.querySelectorAll('[data-turn-change-file="true"]')).toHaveLength(3);
+        expect(container.querySelectorAll('[data-turn-change-file="true"] use[href="#markdown"]')).toHaveLength(2);
+        expect(container.querySelector('[aria-label="Open docs/langfuse-insight-ledger.json"] use[href="#json"]')).not.toBeNull();
         const toggleButton = container.querySelector('[data-turn-changes-toggle="true"]') as HTMLButtonElement;
         expect(toggleButton).toBeTruthy();
         expect(toggleButton.textContent).toContain('Show 3 more files');
@@ -170,6 +172,8 @@ describe('TurnChangesCard', () => {
             toggleButton.click();
         });
         expect(container.querySelectorAll('[data-turn-change-file="true"]')).toHaveLength(6);
+        expect(container.querySelectorAll('[data-turn-change-file="true"] use[href="#typescript"]')).toHaveLength(2);
+        expect(container.querySelector('[aria-label="Open src/d.tsx"] use[href="#react_ts"]')).not.toBeNull();
         expect(toggleButton.textContent).toContain('Show less');
         expect(onContentChange).toHaveBeenCalledWith('structural');
 

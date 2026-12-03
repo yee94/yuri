@@ -1674,6 +1674,7 @@ export const dict: Record<I18nKey, string> = {
   "header.services.closeAria": "Cerrar el selector de instancia",
   "header.services.rateLimits": "Límites de tasa",
   "header.services.refreshRateLimitsAria": "Actualizar límites de tasa",
+  "header.services.lastUpdated": "Actualizado {time}",
   "header.services.noRateLimits": "No hay límites de tasa disponibles.",
   "header.services.noRateLimitsReported": "No se reportaron límites de tasa.",
   "header.services.remoteUpdate.title": "Actualización de instancia remota",

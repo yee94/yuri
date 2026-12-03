@@ -1689,6 +1689,7 @@ export const dict: Record<I18nKey, string> = {
   'header.services.closeAria': '인스턴스 전환 닫기',
   'header.services.rateLimits': '레이트 리밋',
   'header.services.refreshRateLimitsAria': '레이트 리밋 새로고침',
+  'header.services.lastUpdated': '업데이트 {time}',
   'header.services.noRateLimits': '사용 가능한 레이트 리밋이 없습니다.',
   'header.services.noRateLimitsReported': '보고된 레이트 리밋이 없습니다.',
   'header.services.remoteUpdate.title': '원격 인스턴스 업데이트',

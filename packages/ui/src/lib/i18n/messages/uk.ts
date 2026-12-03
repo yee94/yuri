@@ -1674,6 +1674,7 @@ export const dict: Record<I18nKey, string> = {
   "header.services.closeAria": "Закрити перемикач екземпляра",
   "header.services.rateLimits": "Ліміти запитів",
   "header.services.refreshRateLimitsAria": "Оновити ліміти запитів",
+  "header.services.lastUpdated": "Оновлено {time}",
   "header.services.noRateLimits": "Ліміти запитів недоступні.",
   "header.services.noRateLimitsReported": "Ліміти запитів не надходять.",
   "header.services.remoteUpdate.title": "Оновлення віддаленого інстанса",

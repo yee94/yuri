@@ -91,7 +91,7 @@ describe('desktop picker presentation', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
   });
 
-  test.each(['light', 'dark'] as const)('picker glass does not sample the ordinary modal dimming scrim (%s)', async (theme) => {
+  test.each(['light', 'dark'] as const)('picker backdrop uses a lighter scrim than an ordinary modal (%s)', async (theme) => {
     const style = document.createElement('style');
     style.textContent = `
       .bg-black\\/50 { background-color: rgba(0, 0, 0, 0.5); }
@@ -107,7 +107,7 @@ describe('desktop picker presentation', () => {
         const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]')!;
         const background = getComputedStyle(backdrop).backgroundColor;
         if (presentation === 'picker') {
-          expect(['transparent', 'rgba(0, 0, 0, 0)']).toContain(background);
+          expect(background).toBe('rgba(0, 0, 0, 0.2)');
         } else {
           expect(background).toBe(`rgba(0, 0, 0, ${theme === 'dark' ? '0.75' : '0.5'})`);
         }

@@ -503,6 +503,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   // Viewing + running sessions stay in the visible window of already-loaded
   // lists (does not fetch more sessions from the server).
   const alwaysVisibleSessionIds = useAlwaysVisibleSessionIds({ enabled: isVisible });
+  // The top in-progress group recomputes from the live index once the sidebar is visible again.
   const runningSessionIds = useRunningSessionIds({ enabled: isVisible });
   const isVSCode = React.useMemo(() => isVSCodeRuntime(), []);
   const globalSessionsStatus = useGlobalSessionsStore((state) => state.status);

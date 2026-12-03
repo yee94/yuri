@@ -314,6 +314,28 @@ export const expandImageAttachmentCitations = (
     return expanded;
 };
 
+/**
+ * Inverse of expandImageAttachmentCitations: `[/host/prompt-attachments/…/hash.png]`
+ * back to `[image-1.png]` so a restored composer links the chip to its attachment.
+ */
+export const collapseImageAttachmentCitations = (
+    text: string,
+    attachments: readonly ImageCitationPath[],
+): string => {
+    let collapsed = text;
+    for (const attachment of attachments) {
+        const filename = attachment.filename.trim();
+        const path = attachment.path.trim();
+        if (!filename || !path || filename === path || isAbsoluteCitationPath(filename)) continue;
+        collapsed = collapsed
+            .split(attachmentCitationDisplay(path))
+            .join(`[${filename}]`)
+            .split(`[${path}]`)
+            .join(`[${filename}]`);
+    }
+    return collapsed;
+};
+
 export const expandCodeSelectionCitations = (
     text: string,
     attachments: CodeSelectionCitationCandidate[] | undefined,

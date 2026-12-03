@@ -4,6 +4,8 @@
  */
 import { materializeComposerReferenceTokens } from '@/composer/document'
 import { stripSessionMentionInstruction } from '@/composer/delivery'
+import { collapseImageAttachmentCitations, type ImageCitationPath } from '@/components/chat/attachmentCitations'
+import { pathFromPromptAttachmentFileUrl } from '@/lib/prompt-attachment-upload'
 import { isSyntheticPart } from '@/lib/messages/synthetic'
 import { stripSystemReminders } from '@/lib/systemReminder'
 import { createUuid } from '@/lib/uuid'
@@ -164,6 +166,28 @@ const agentTokenFromPart = (part: Record<string, unknown>): AgentToken | null =>
   return { token: `@${name}`, name }
 }
 
+const IMAGE_FILENAME_PATTERN = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i
+
+/**
+ * Sent text carries `[/host/prompt-attachments/…/hash.png]` for pasted images
+ * while the file part keeps `image-1.png`; map the path back so the restored
+ * chip and its attachment share one filename.
+ */
+export const collapseSentImageCitations = (text: string, fileParts: readonly Record<string, unknown>[]): string => {
+  const images: ImageCitationPath[] = []
+  for (const part of fileParts) {
+    if (part.type !== 'file' || part.slim === true || isSyntheticPart(part as never)) continue
+    const filename = typeof part.filename === 'string' ? part.filename.trim() : ''
+    const url = typeof part.url === 'string' ? part.url : ''
+    if (!filename || !url.toLowerCase().startsWith('file://')) continue
+    const mime = typeof part.mime === 'string' ? part.mime : ''
+    if (!mime.startsWith('image/') && !IMAGE_FILENAME_PATTERN.test(filename)) continue
+    const path = pathFromPromptAttachmentFileUrl(url).trim()
+    if (path) images.push({ filename, path })
+  }
+  return images.length > 0 ? collapseImageAttachmentCitations(text, images) : text
+}
+
 /**
  * Restores a complete Composer payload from authored message parts.
  * Filters synthetic parts; materializes skill/command/session tokens;
@@ -184,6 +208,7 @@ export const buildSentMessageComposerRestoration = async (
 
   // Preserve leading/trailing whitespace from authored text parts; join multi-part with \n.
   let text = textParts.map((part) => stripSystemReminders(stripSessionMentionInstruction(partText(part)))).filter((value) => value.trim().length > 0).join('\n')
+  text = collapseSentImageCitations(text, fileParts)
   const agents: AgentToken[] = []
   for (const part of agentParts) {
     const agent = agentTokenFromPart(part)

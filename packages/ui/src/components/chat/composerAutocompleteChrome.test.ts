@@ -40,9 +40,6 @@ describe('composerAutocompleteChrome', () => {
     expect(catalog).not.toContain('var(--yuri-mobile-glass-fill)');
     expect(mobileStyles).toContain('.yuri-composer-autocomplete-row:active {');
     expect(mobileStyles).toContain('background: var(--yuri-mobile-press-fill)');
-    expect(mobileStyles).toMatch(
-      /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*\.yuri-mobile-overlay-surface/,
-    );
     expect(layerSource).toContain('createPortal');
     expect(layerSource).toContain('document.body');
     expect(layerSource).toContain('fixed inset-0');

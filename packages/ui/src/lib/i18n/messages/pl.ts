@@ -2804,6 +2804,7 @@ export const dict: Record<I18nKey, string> = {
   'header.services.openWithCurrent': 'Przełącz instancję (bieżąca: {current})',
   'header.services.rateLimits': 'Limity użycia',
   'header.services.refreshRateLimitsAria': 'Odśwież limity użycia',
+  'header.services.lastUpdated': 'Aktualizacja {time}',
   'header.services.remaining': 'Pozostało',
   'header.services.resetsAt': 'Reset: {when}',
   'header.services.arrangeProvider': 'Zmień kolejność: {name} · przeciągnij lub Alt+↑/↓',

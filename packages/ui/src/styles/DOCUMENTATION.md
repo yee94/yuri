@@ -348,7 +348,7 @@ Legitimate glass fallbacks:
 | Gate | Behavior |
 |---|---|
 | `@media (prefers-reduced-transparency: reduce)` | Opaque elevated fill, `backdrop-filter: none` |
-| Unsupported WebView / no filter | Browser ignores `backdrop-filter`; translucent fill + shadow still read as elevation |
+| Unsupported WebView / no filter | Shared overlays, pickers and toasts use an opaque elevated fill |
 | Settings detail canvas | `.yuri-mobile-settings-detail-card` stays transparent (group cards own material) |
 
 Android System WebView should be Chromium **111+** for `color-mix()` and reliable translucency (`packages/mobile/HANDOFF.md`).
@@ -374,8 +374,10 @@ Internal header/row/menu lines use `--yuri-popup-divider` (6% light / 8% dark
 theme foreground) at `--yuri-popup-divider-width` (0.5px), softer than the rim.
 Virtual rows paint that same hairline as an inset shadow to preserve measurement.
 See `components/ui/DOCUMENTATION.md#anchored-popup-surfaces` for consumers and
-boundaries. The compound modifier is included in reduced-transparency rules so
-its specificity cannot defeat the opaque-fill/no-filter fallback.
+boundaries. The shared fill and filter tokens enable translucency together when
+the browser supports backdrop filtering and the system allows transparency.
+Pickers, composer catalogs, anchored popups and their sticky headers, and both
+front and stacked toasts resolve to opaque fills without blur otherwise.
 
 Model-picker section headers and the search input (including hover) stay
 transparent inside anchored popups, so the outer popup is their only material

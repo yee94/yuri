@@ -272,7 +272,8 @@ export const startWorktreeTopologySync = (): (() => void) => {
   if (!singleton) {
     singleton = createWorktreeTopologyCoordinator({
       isVSCode: isVSCodeRuntime,
-      getProjects: () => useProjectsStore.getState().projects,
+      // Remote Host projects own their catalog; a local listing would not describe them.
+      getProjects: () => useProjectsStore.getState().projects.filter((project) => !project.hostId),
       getCatalog: () => useSessionUIStore.getState().availableWorktreesByProject,
       getActiveDirectories: () => {
         const state = useGlobalSessionsStore.getState();

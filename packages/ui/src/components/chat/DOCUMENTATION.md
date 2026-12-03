@@ -11,6 +11,11 @@ popover opens; it lists no other branches, switches nothing and does not change
 the draft's working directory. Ordinary single-directory projects retain their
 branch picker.
 
+An explicit branch or worktree selection can use a checkout discovered by the
+picker before the shared worktree catalog lists it. The draft keeps that directory
+until the shared catalog recognizes it. Later catalog removal can then restore the
+project root as usual. An explicit selection of another directory still takes effect.
+
 ## BTW user messages
 
 `BtwPanel` renders questions through the same `UserMessageBubble` and `UserTextPart` as primary session messages, including `--chat-user-message-bg`, radius, Markdown, references and long-message disclosure. `formatSessionBtwUserTurn` supplies the canonical quote prefix for both display and prompt replay, so BTW questions beginning with `/` retain their quotes without gaining primary-command semantics. Remote BTW wraps this shared renderer in its existing `HostRuntimeProvider`, keeping Skill lookups and file actions on the owning Host.

@@ -1439,6 +1439,7 @@ export const dict = {
   'header.services.closeAria': 'Fermer le sélecteur d\'instance',
   'header.services.rateLimits': 'Limites de taux',
   'header.services.refreshRateLimitsAria': 'Limites du taux de rafraîchissement',
+  'header.services.lastUpdated': 'Actualisé {time}',
   'header.services.noRateLimits': 'Aucune limite de taux disponible.',
   'header.services.noRateLimitsReported': 'Aucune limite de taux signalée.',
   'header.services.used': 'Utilisé',

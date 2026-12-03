@@ -9,14 +9,14 @@
 <link rel="icon" href="{{base}}assets/brand/icon-512.webp">
 <link rel="alternate" hreflang="zh-CN" href="{{base}}"><link rel="alternate" hreflang="en" href="{{base}}en/">
 <link rel="stylesheet" href="{{base}}assets/site.css">
+<link rel="stylesheet" href="{{base}}assets/header.css">
 </head>
 <body>
 {{icons}}
 <a class="skip" href="#connect">{{t:page.skip}}</a>
-<header class="nav"><div class="nav-row wrap">
-  <a class="brand" href="#top" aria-label="Yuri"><img src="{{base}}assets/brand/icon-512.webp" alt="" width="40" height="40"><img class="nav-wordmark" src="{{base}}assets/brand/yuri-wordmark-white.svg" alt="" width="64" height="30"></a>
-  <nav aria-label="{{attr:page.sections}}"><a href="#connect">{{t:page.connect}}</a><a href="#projects">{{t:projects.nav}}</a><a href="#assistant">{{t:nav.assistant}}</a><a href="#mobile">{{t:page.mobile}}</a><a href="#customize">{{t:nav.themes}}</a></nav>
-  <a class="nav-docs" href="{{docsHref}}">{{t:nav.docs}}</a><a class="language" href="{{switchHref}}" aria-label="{{attr:nav.lang}}">{{t:nav.langShort}}</a><a class="nav-github" href="https://github.com/yee94/yuri">{{icon:github}} GitHub</a>
+<header class="yuri-site-header"><div class="yuri-site-header-row">
+  <a class="yuri-site-brand" href="#top" aria-label="Yuri"><img src="{{base}}assets/brand/icon-512.webp" alt="" width="40" height="40"><img src="{{base}}assets/brand/yuri-wordmark-white.svg" alt="" width="64" height="30"></a>
+  <nav class="yuri-site-menu" aria-label="{{attr:page.sections}}">{{statsNav}}<a href="{{docsHref}}">{{t:nav.docs}}</a><a class="yuri-site-language" href="{{switchHref}}" aria-label="{{attr:nav.lang}}">{{t:nav.langShort}}</a><a class="yuri-site-github" href="https://github.com/yee94/yuri" aria-label="GitHub">{{icon:github}}<span>GitHub</span></a></nav>
 </div></header>
 <main id="top">
   <section class="hero" aria-labelledby="hero-title">

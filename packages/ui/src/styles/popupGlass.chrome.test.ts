@@ -7,6 +7,65 @@ import { dropdownMenuPopupClass } from '../components/ui/dropdown-menu.styles';
 import { statusBarPopoverHeaderClassName, statusBarPopoverListClassName } from '../components/chat/statusBarPopover';
 import { bundleUiModule, compileProductionCssAsync, evidenceRoot, keepEvidence, openChromeSession, openPageSession } from '../components/ui/chromeCdpHarness';
 
+test('shared glass overlays use an opaque reduced-transparency fallback in both themes', async () => {
+  const root = evidenceRoot();
+  const chrome = await openChromeSession();
+  try {
+    const source = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const css = await compileProductionCssAsync(source);
+    const html = join(root, 'picker-transparency.html');
+    writeFileSync(html, `<!doctype html><style>${css}
+      :root { --surface-elevated: white; }
+      :root.dark { --surface-elevated: black; }
+      </style>
+      <div id="elevated" style="background:var(--surface-elevated)"></div>
+      <div class="yuri-mobile-overlay-surface" data-overlay="base"></div>
+      <div class="yuri-mobile-overlay-surface yuri-mobile-overlay-surface--translucent" data-overlay="translucent panel"></div>
+      <div class="yuri-mobile-overlay-surface yuri-composer-autocomplete-surface" data-overlay="composer catalog"></div>
+      <div class="yuri-picker-dialog yuri-mobile-overlay-surface yuri-mobile-overlay-surface--translucent yuri-composer-autocomplete-surface" data-overlay="picker"></div>
+      <div class="yuri-mobile-overlay-surface yuri-popup-surface" data-overlay="anchored popup">
+        <div class="model-picker-section-header sticky" data-overlay="sticky header"></div>
+      </div>
+      <div data-sonner-toast data-overlay="front toast"></div>
+      <div data-sonner-toast data-expanded="false" data-front="false" data-index="1" data-overlay="first rear toast"></div>
+      <div data-sonner-toast data-expanded="false" data-front="false" data-index="2" data-overlay="second rear toast"></div>`);
+    const page = await openPageSession(chrome, { width: 800, height: 600, standalone: false });
+    await page.navigateFile(html);
+    for (const { label, value, opaque: expectOpaque } of [
+      { label: 'glass enabled', value: 'no-preference', opaque: false },
+      { label: 'reduced transparency', value: 'reduce', opaque: true },
+      { label: 'without browser support', value: 'no-preference', opaque: true },
+    ]) {
+      if (label === 'without browser support') {
+        await page.evaluate(`(() => {
+          const sheet = document.styleSheets[0];
+          const index = Array.from(sheet.cssRules).findIndex(rule => rule instanceof CSSSupportsRule && rule.cssText.includes('--yuri-overlay-backdrop-filter'));
+          sheet.deleteRule(index);
+        })()`);
+      }
+      await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value }] });
+      for (const dark of [false, true]) {
+        await page.evaluate(`document.documentElement.classList.toggle('dark', ${dark})`);
+        const overlays = await page.evaluate<Array<{ name: string; opaque: boolean; blur: string }>>(`(() => {
+          const elevated = getComputedStyle(document.getElementById('elevated'));
+          return Array.from(document.querySelectorAll('[data-overlay]'), element => {
+            const style = getComputedStyle(element);
+            return { name: element.dataset.overlay, opaque: style.backgroundColor === elevated.backgroundColor, blur: style.backdropFilter };
+          });
+        })()`);
+        for (const { name, opaque, blur } of overlays) {
+          expect(opaque, `${name} / ${dark ? 'dark' : 'light'} / ${label}`).toBe(expectOpaque);
+          if (expectOpaque) expect(blur).toBe('none');
+          else expect(blur).toContain('blur(20px)');
+        }
+      }
+    }
+  } finally {
+    await chrome.close();
+    if (!keepEvidence()) rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test.skip('popup glass has a readable theme fill, real menu blur and an opaque accessibility fallback', async () => {
   const root = evidenceRoot();
   const chrome = await openChromeSession({ width: 1000, height: 800 });

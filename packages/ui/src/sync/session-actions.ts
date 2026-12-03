@@ -35,6 +35,7 @@ import { getAllSyncSessionMap } from "./sync-refs"
 import { sessionDraftKey, type DraftKey } from "./input-draft-types"
 import {
   buildSentMessageComposerRestoration,
+  collapseSentImageCitations,
   commitComposerRestoration,
   rollbackComposerRestoration,
   type ComposerRestorationPayload,
@@ -3304,6 +3305,7 @@ export async function forkSession(sessionId: string, operationId: number, messag
     .join("\n")
     .trim()
   const fileParts = parts.filter((p) => p.type === "file" && !isSyntheticPart(p)) as Array<Record<string, unknown>>
+  messageText = collapseSentImageCitations(messageText, fileParts)
 
   activeForkCopy = {
     operationId,

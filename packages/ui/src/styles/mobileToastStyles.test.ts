@@ -16,18 +16,17 @@ describe('shared toast visual contract', () => {
     );
     expect(mobileCss).toContain('inset 0 1px 0 var(--yuri-mobile-glass-highlight)');
     expect(mobileCss).toContain('--yuri-toast-background: color-mix(in srgb, var(--yuri-mobile-glass-fill) 70%, transparent);');
-    expect(mobileCss).toContain('--yuri-toast-background-rear-near: var(--yuri-mobile-glass-fill);');
-    expect(mobileCss).toContain('--yuri-toast-background-rear-far: var(--yuri-mobile-glass-fill);');
+    expect(mobileCss).toContain('--yuri-toast-background-rear: var(--yuri-mobile-glass-fill);');
     expect(mobileCss).toContain('--yuri-toast-shadow-rear-near: 0 3px 7px -5px');
     expect(mobileCss).toContain('--yuri-toast-shadow-rear-far: 0 2px 5px -4px');
     expect(mobileCss).toMatch(
       /:root\.dark\s*\{[\s\S]*?--yuri-toast-shadow-rear-near:\s*0 3px 7px -5px[\s\S]*?\) 62%[\s\S]*?--yuri-toast-shadow-rear-far:\s*0 2px 5px -4px[\s\S]*?\) 48%/,
     );
     expect(mobileCss).toMatch(
-      /data-front="false"\]\[data-index="1"\][^{]*\{[\s\S]*?--yuri-toast-shadow: var\(--yuri-toast-shadow-rear-near\);[\s\S]*?background: var\(--yuri-toast-background-rear-near\) !important;/,
+      /data-front="false"\]\[data-index="1"\][^{]*\{[\s\S]*?--yuri-toast-shadow: var\(--yuri-toast-shadow-rear-near\);[\s\S]*?background: var\(--yuri-toast-background-rear\) !important;/,
     );
     expect(mobileCss).toMatch(
-      /data-front="false"\]\[data-index\]:not\([\s\S]*?\) \{[\s\S]*?--yuri-toast-shadow: var\(--yuri-toast-shadow-rear-far\);[\s\S]*?background: var\(--yuri-toast-background-rear-far\) !important;/,
+      /data-front="false"\]\[data-index\]:not\([\s\S]*?\) \{[\s\S]*?--yuri-toast-shadow: var\(--yuri-toast-shadow-rear-far\);[\s\S]*?background: var\(--yuri-toast-background-rear\) !important;/,
     );
 
     const rearStackChrome = mobileCss.slice(
@@ -50,7 +49,7 @@ describe('shared toast visual contract', () => {
       /data-sonner-toaster\]\[data-x-position="center"\][^{]*\{[\s\S]*?transform: none !important;/,
     );
     expect(mobileCss).toMatch(
-      /\[data-sonner-toast\] \{\s*border: 0 !important;[\s\S]*?background-color: var\(--yuri-toast-background\) !important;[\s\S]*?-webkit-backdrop-filter:[\s\S]*?backdrop-filter:\s*blur\(var\(--yuri-mobile-glass-blur\)\)\s*saturate\(var\(--yuri-mobile-glass-saturate\)\);/,
+      /\[data-sonner-toast\] \{\s*border: 0 !important;[\s\S]*?background-color: var\(--yuri-toast-background\) !important;[\s\S]*?backdrop-filter: var\(--yuri-overlay-backdrop-filter\);/,
     );
     expect(mobileCss).toMatch(
       /\[data-sonner-toast\]\[data-mounted="true"\]\[data-front="true"\]:not\(\s*\[data-swiping="true"\]\s*\):not\(\[data-removed="true"\]\):not\(\[data-swipe-out="true"\]\) \{[\s\S]*?transform: none !important;/,
@@ -61,7 +60,6 @@ describe('shared toast visual contract', () => {
     expect(sharedToastCss).toMatch(/\[data-button\]:hover\s*\{\s*background: var\(--interactive-hover\) !important;/);
     expect(sharedToastCss).toMatch(/\[data-button\]:active\s*\{\s*background: var\(--interactive-active\) !important;/);
     expect(mobileCss).toMatch(/\.session-mutation-undo-action \{[\s\S]*?min-height: 0 !important;/);
-    expect(mobileCss).toMatch(/prefers-reduced-transparency:[\s\S]*?\[data-sonner-toast\] \{[\s\S]*?background: var\(--surface-elevated, var\(--card\)\) !important;/);
   });
 
   test('uses one consistent Lucide outline family including the loading indicator', () => {

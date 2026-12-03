@@ -22,6 +22,7 @@ const zh = {
   'page.mobile': '移动与语音',
   'nav.themes': '主题与定时',
   'nav.docs': '文档',
+  'nav.stats': '项目实况',
   'nav.lang': 'English',
   'nav.langShort': 'EN',
 
@@ -163,6 +164,7 @@ const en = {
   'page.mobile': 'Mobile & Voice',
   'nav.themes': 'Themes & Schedules',
   'nav.docs': 'Docs',
+  'nav.stats': 'Live stats',
   'nav.lang': '简体中文',
   'nav.langShort': '中文',
 
