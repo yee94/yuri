@@ -210,9 +210,9 @@ describe('real NativeSheet decoration and presentation', () => {
     expect(sheet.props.footer).toBe(footer);
     expect(sheet.props.onOpen).toBe(onOpen); expect(sheet.props.onClose).toBe(onClose);
     const [surfaceStyle, callerStyle, edgeReset, revealStyle] = sheet.props.popupStyle as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, unknown];
-    expect(surfaceStyle).toMatchObject({ borderTopLeftRadius: 28, borderTopRightRadius: 28, borderCurve: 'continuous', borderTopWidth: 0.5 });
-    expect(Array.isArray(surfaceStyle.boxShadow)).toBe(true);
-    expect((surfaceStyle.boxShadow as unknown[]).length).toBeGreaterThanOrEqual(2);
+    expect(surfaceStyle).toMatchObject({ borderTopLeftRadius: 28, borderTopRightRadius: 28, borderTopWidth: 0.5 });
+    expect(surfaceStyle.borderCurve).toBeUndefined();
+    expect(surfaceStyle.boxShadow).toBeUndefined();
     expect(callerStyle).toEqual({ opacity: .7 });
     expect(edgeReset).toEqual({ borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0 });
     expect(revealStyle).toEqual(reduced ? undefined : { opacity: 0, pointerEvents: 'none' });

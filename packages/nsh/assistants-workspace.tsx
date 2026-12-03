@@ -14,7 +14,7 @@ const assistantIdentityGap = 8;
 export const assistantTranscriptTopInset = (safeTop: number) => Math.max(10, safeTop) + 112;
 
 export const assistantPanelStyle = () => ({ backgroundColor: assistantPanelColor(String(token('background')), colorScheme() === 'dark') });
-export const assistantPanelShadow = () => colorScheme() === 'dark' ? 'none' : `0 4px 12px ${String(token('foreground')).slice(0, 7)}1f`;
+export const assistantPanelShadow = () => platform.os === 'android' || colorScheme() === 'dark' ? 'none' : `0 4px 12px ${String(token('foreground')).slice(0, 7)}1f`;
 
 /** Viewport-only tiles: no scroll listener, network request or animation clock. */
 export function AssistantWallpaper() {

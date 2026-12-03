@@ -199,7 +199,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
             onComposition={event => composing.set(event.composing && active())} onSubmit={submitSearch} />
         </If>
         <If when={!nativeReady()}><View class="flex-row items-center"
-          style={{ height: 44, borderRadius: 20, paddingHorizontal: 8, gap: 6, boxShadow: settingsSearchShadows[colorScheme()], ...(focused() ? { outlineColor: token('ring'), outlineWidth: 2 } : {}) }}>
+          style={{ height: 44, borderRadius: 20, paddingHorizontal: 8, gap: 6, ...(platform.os === 'android' ? { borderWidth: 0.5, borderColor: `color-mix(in srgb, ${token('border')} 60%, transparent)` } : { boxShadow: settingsSearchShadows[colorScheme()] }), ...(focused() ? { outlineColor: token('ring'), outlineWidth: 2 } : {}) }}>
           <View accessible={false} class="absolute inset-0 bg-card opacity-70 android:opacity-100" style={{ borderRadius: 20, pointerEvents: 'none' }} />
           <Icon name="search" size={16} color={token('muted-foreground')} />
           <Input ref={node => { input = node; }} testID="settings-search" class="flex-1 min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70"

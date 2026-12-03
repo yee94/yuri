@@ -47,6 +47,5 @@ export function androidMenuSurface(): ViewStyle {
   return {
     ...androidFloatingSurface(fill),
     borderColor: `color-mix(in srgb, ${foreground} ${dark ? 16 : 10}%, transparent)`,
-    boxShadow: [{ x: 0, y: 3, blur: 10, spread: -2, color: dark ? 'rgb(0 0 0 / 0.28)' : `color-mix(in srgb, ${foreground} 11%, transparent)` }],
   };
 }

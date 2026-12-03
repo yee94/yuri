@@ -223,7 +223,7 @@ export function SettingsSwitch(props: SettingsSwitchProps) {
   const select = (value: boolean) => { if (!props.disabled && !selected(value)) props.onChange(value); };
   const pill = () => ({
     backgroundColor: dark() ? settingsMix(token('accent-foreground'), .16, token('card')) : token('card'),
-    boxShadow: [{ x: 0, y: 1, blur: dark() ? 3 : 2, color: dark() ? '#00000073' : settingsMix(token('foreground'), .08) }],
+    ...(platform.os === 'android' ? {} : { boxShadow: [{ x: 0, y: 1, blur: dark() ? 3 : 2, color: dark() ? '#00000073' : settingsMix(token('foreground'), .08) }] }),
   });
   const track = () => ({ ...nativeDensity().settings.switchTrack, backgroundColor: settingsMix(token('foreground'), .05, token('muted')), opacity: props.disabled ? .5 : 1 });
   const option = (value: boolean) => ({ ...nativeDensity().settings.switchOption, ...(selected(value) ? pill() : {}) });

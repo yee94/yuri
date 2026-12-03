@@ -27,18 +27,8 @@ function androidSheetSurfaceStyle(): ViewStyle {
   return {
     borderTopLeftRadius: androidSheetCornerRadius,
     borderTopRightRadius: androidSheetCornerRadius,
-    borderCurve: 'continuous',
     borderTopWidth: 0.5,
     borderTopColor: dark ? 'rgb(255 255 255 / 0.10)' : `color-mix(in srgb, ${foreground} 10%, transparent)`,
-    boxShadow: dark
-      ? [
-        { x: 0, y: -1, blur: 4, color: 'rgb(0 0 0 / 0.40)' },
-        { x: 0, y: -8, blur: 28, color: 'rgb(0 0 0 / 0.56)' },
-      ]
-      : [
-        { x: 0, y: -1, blur: 4, color: 'rgb(0 0 0 / 0.06)' },
-        { x: 0, y: -6, blur: 24, color: 'rgb(0 0 0 / 0.14)' },
-      ],
   };
 }
 
