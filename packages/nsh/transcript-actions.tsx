@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, token, View, type Signal } from 'nsh';
+import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, Storage, Text, token, View, type Signal, type ViewStyle } from 'nsh';
 import { AlertDialog, Button } from 'nsh/base';
 import { t } from './i18n';
 import { record, type Attachment, type ChatTarget, type Message } from './model';
@@ -46,7 +46,7 @@ export async function confirmNativeHistoryRevert() {
 }
 
 /** Keep mounted with the chat (not inside the hidden reverted tail) to retain redo. */
-export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; speech?: NativeSpeech }) {
+export function NativeMessageActions(props: { history: ReturnType<typeof createNativeTranscriptHistory>; message: () => Message; tps?: string; duration?: string; speech?: NativeSpeech; provisional?: boolean; class?: string; style?: ViewStyle }) {
   const binding = computed(() => {
     const options = props.history.props(props.message);
     return { options, scope: options.scope, actions: createTranscriptActions(options) };
@@ -76,7 +76,9 @@ export function NativeMessageActions(props: { history: ReturnType<typeof createN
     const selectedID = message().id;
     if (await confirmNativeHistoryRevert() && captured.scope.current() && message().id === selectedID && message().role === 'user') await perform(() => captured.actions.revert(true), captured);
   }
-  return <View class="gap-2">
+  return <View class={props.class ? `gap-2 ${props.class}` : 'gap-2'}
+    accessibilityElementsHidden={props.provisional}
+    style={props.provisional || props.style ? { ...props.style, ...(props.provisional ? { opacity: 0, pointerEvents: 'none' as const } : undefined) } : undefined}>
     <View testID={`history-actions-${message().id}-${message().role}`} class={message().role === 'user' ? 'flex-row items-center justify-end gap-2' : 'flex-row items-center gap-2'}>
       <If when={options().target.kind === 'session' && message().role === 'user' && !!message().time?.created}><NativeUserTimestamp created={message().time!.created!} /></If>
       <If when={message().role !== 'user' && !!(message().text || message().error)}>

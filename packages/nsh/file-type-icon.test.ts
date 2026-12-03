@@ -27,4 +27,35 @@ describe('NativeFileTypeIcon', () => {
     expect(svg).not.toContain('currentColor');
     expect(svg).toContain('fill="#667788"');
   });
+
+  it('normalizes unknown icon fallbacks and bounds the cached SVG entries', () => {
+    const exports: Record<string, (props: Record<string, unknown>) => Element> = {};
+    const h = (type: unknown, props: Record<string, unknown> | null) => ({ type, props: props ?? {} });
+    const js = ts.transpileModule(readFileSync(path.join(root, 'file-type-icon.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
+    let currentIcon = 'unknown-a';
+    let currentColor = '#112233';
+    const sizes: number[] = [];
+    const TrackedMap = class<K, V> extends Map<K, V> {
+      override set(k: K, v: V) {
+        super.set(k, v);
+        sizes.push(this.size);
+        return this;
+      }
+    };
+    vm.runInNewContext(js, { exports, h, Map: TrackedMap, Object, String, encodeURIComponent, require: (id: string) => {
+      if (id === 'nsh') return { colorScheme: () => 'light', computed: (work: () => unknown) => work, Image: 'Image', token: () => currentColor };
+      if (id === '../ui/src/lib/fileTypeIconResolution') return { getFileTypeIconHref: () => `#${currentIcon}` };
+      if (id === './assets/file-type-icons.json') return { default: { document: '<svg><path fill="currentColor"/></svg>' } };
+      throw new Error(`Unexpected module ${id}`);
+    } });
+    exports.NativeFileTypeIcon({ path: 'a.foo' });
+    currentIcon = 'unknown-b';
+    exports.NativeFileTypeIcon({ path: 'b.bar' });
+    expect(sizes).toEqual([1, 1]);
+    for (let index = 0; index < 300; index++) {
+      currentColor = `#${index.toString(16).padStart(6, '0')}`;
+      exports.NativeFileTypeIcon({ path: 'c.baz' });
+    }
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(257);
+  });
 });

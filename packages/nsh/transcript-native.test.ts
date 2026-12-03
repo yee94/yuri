@@ -24,12 +24,12 @@ afterAll(() => {
   if (temporary) rmSync(temporary, { recursive: true, force: true });
   if (engineDirectory) rmSync(engineDirectory, { recursive: true, force: true });
 });
-function run(steps: string[], host = fixture) {
+function run(steps: string[], host = fixture, manualClock = false) {
   const engineTest = path.join(engineDirectory, 'transcript-engine.test.tsx');
   writeFileSync(engineTest, [
     'import { expect, open, test } from "nsh/test";',
     'test("production transcript callbacks on the headless non-iOS surface", async () => {',
-    `const app = await open(${JSON.stringify(path.join(directory, 'App.tsx'))}, { platform: 'macos', storage: {}, network: {} });`,
+    `const app = await open(${JSON.stringify(path.join(directory, 'App.tsx'))}, { platform: 'macos', storage: {}, network: {}${manualClock ? ', clock: {}' : ''} });`,
     'try {',
     'await app.waitFor("text:Native conversation");', 'await app.press("text:Native conversation");', 'await app.waitFor("id:history-edit-history-user");',
     ...steps,
@@ -262,11 +262,48 @@ test('production session clears the composer during dispatch, keeps sending feed
   ]);
 }, 75_000);
 
-test('production transcript status follows reasoning, tool, retry, resumed text and settlement', () => {
+function liveStatusHost(sessionReadDelay = 0) {
   const entry = path.join(temporary, 'live-status-host.ts'), host = path.join(temporary, 'live-status-host.js');
-  writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};\nexport const createHost = player => createTranscriptHost({ liveStatus: true }, player);\n`);
+  writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};
+export function createHost(player) {
+  const base = createTranscriptHost({ liveStatus: true }, player);
+  let initialRead = true, dispatched = false;
+  return { call(name, input) {
+    if (${sessionReadDelay} && name === 'runtime.request') {
+      if (input.method === 'POST' && input.path.startsWith('/api/session/ses_1/prompt?')) dispatched = true;
+      if (input.method === 'GET' && input.path.startsWith('/api/session/ses_1?')) {
+        if (!initialRead && !dispatched) return new Promise(resolve => setTimeout(() => resolve(base.call(name, input)), ${sessionReadDelay}));
+        initialRead = false;
+      }
+    }
+    return base.call(name, input);
+  } };
+}
+`);
   const build = spawnSync('bun', ['build', entry, '--target=browser', '--outfile', host], { encoding: 'utf8' });
   expect(build.status, build.stdout + build.stderr).toBe(0);
+  return host;
+}
+
+test('production Composer accepts the next draft during the outgoing bubble handoff', () => {
+  run([
+    'await app.type("id:composer", "HandoffOldAudit");',
+    'await app.press("id:send");',
+    'expect(app.value("id:composer")).toBe("");',
+    'expect(app.shows("id:composer-editor >> text:HandoffOldAudit")).toBe(true);',
+    'expect(app.shows("id:transcript >> text:HandoffOldAudit")).toBe(false);',
+    // Hardware keys keep the current focus. app.type would focus the editor again.
+    ...['shift+n', 'e', 'w', 'shift+a', 'u', 'd', 'i', 't'].map(key => `await app.keyboard.press(${JSON.stringify(key)});`),
+    'expect(app.value("id:composer")).toBe("NewAudit");',
+    'expect(app.shows("id:transcript >> text:HandoffOldAudit")).toBe(false);',
+    'await app.clock.runFor(12000);',
+    'await app.waitFor("text:The final reply");',
+    'expect(app.texts().filter(text => text === "HandoffOldAudit").length).toBe(1);',
+    'expect(app.value("id:composer")).toBe("NewAudit");',
+  ], liveStatusHost(12000), true);
+}, 75_000);
+
+test('production transcript status follows reasoning, tool, retry, resumed text and settlement', () => {
   run([
     'await app.type("id:composer", "Follow the fixture status");',
     'await app.press("id:send");',
@@ -276,7 +313,7 @@ test('production transcript status follows reasoning, tool, retry, resumed text 
     'await app.waitFor("text:Composing");',
     'await app.waitFor("text:The final reply");',
     'expect(app.shows("id:session-reply-status")).toBe(false);',
-  ], host);
+  ], liveStatusHost());
 }, 75_000);
 
 test('opening a production session with an assistant-only tail automatically loads its user message', () => {

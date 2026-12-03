@@ -46,10 +46,9 @@ test('a long activity mounts near the viewport and keeps group and tool disclosu
     'await app.press("id:tool-expand-call-0");',
     'await app.waitFor("text:OUTPUT 0");',
     'await app.press("id:end");',
-    'await app.waitFor("text:FINAL TEXT");',
-    'await app.waitUntil(() => !app.shows("text:OUTPUT 0"));',
-    'expect(steps()).toBeLessThan(60);',
-    'await app.press("id:start");',
+    'await app.waitFor("text:filler-39");',
+    'await app.waitUntil(() => steps() === 0);',
+    'await app.press("id:turn");',
     'await app.waitFor("text:OUTPUT 0");',
     'expect(app.shows("id:tool-expand-call-0")).toBe(true);',
   ]);

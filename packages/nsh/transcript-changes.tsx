@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, platform, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, platform, signal, Text, token, untracked, View, type Signal } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
@@ -29,10 +29,12 @@ export function NativeTurnChangesCard(props: {
   onOpen: (source: Extract<ChangesSource, { kind: 'turn' }>) => void;
   onRevert?: (messageID: string) => Promise<void>;
   revertDisabled: boolean;
+  /** Held by the chat so a card rebuilt by the List keeps its disclosure. */
+  disclosure?: Signal<boolean>;
 }) {
   const android = platform.os === 'android';
   const actionLabel = android ? { fontSize: 11, numberOfLines: 1 } : undefined;
-  const expanded = signal(false), reverting = signal(false);
+  const expanded = untracked(() => props.disclosure) ?? signal(false), reverting = signal(false);
   const readNeeded = computed(() => needsTurnChangesRead(props.turn));
   const signature = computed(() => turnChangesSignature(props.turn));
   const cacheKey = computed(() => turnChangesCacheKey(props.turn));

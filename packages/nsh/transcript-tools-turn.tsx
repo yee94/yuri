@@ -209,8 +209,8 @@ export function NativeSessionReplyStatus(props: { presentation: ReturnType<typeo
 }
 
 export function NativeSessionReplyFooter(props: { followsChanges?: boolean; children?: JSX.Element }) {
-  return <View class={`${props.followsChanges ? 'pt-1.5' : 'pt-0.5'} pb-2`}>
-    <View class="min-h-6 justify-center">{props.children}</View>
+  return <View class={`${props.followsChanges ? 'pt-1.5' : 'pt-0.5'} pb-2 justify-center`} style={{ minHeight: props.followsChanges ? 38 : 34 }}>
+    {props.children}
   </View>;
 }
 
