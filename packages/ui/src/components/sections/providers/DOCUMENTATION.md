@@ -4,6 +4,11 @@ The setup tour can pass `initialConnectionId` when opening the existing Provider
 editor. This seeds the add-connection form on its first render; validation waits
 for a successful native integration catalog before falling back to the chooser.
 Connected providers still use the ordinary selected-provider detail path.
+The tour's featured providers reuse the same authentication handlers in an inline
+presentation. Codex starts the first advertised OAuth method when opened, while
+DeepSeek shows only the advertised key form. The optional connection callback
+returns the provider ID after the existing credential flow succeeds so the tour
+can verify that provider's model catalog before advancing.
 
 `ProvidersPage` preserves the shared Settings presentation. The runtime generation
 and selected directory key its content lifetime, including credential drafts.

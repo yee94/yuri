@@ -16,6 +16,17 @@ picker before the shared worktree catalog lists it. The draft keeps that directo
 until the shared catalog recognizes it. Later catalog removal can then restore the
 project root as usual. An explicit selection of another directory still takes effect.
 
+## New Chat history import
+
+The active, writable local New Chat welcome exposes **Import history** beside the
+composer. The welcome owns the entry in both layouts, with no composer subscription.
+`openNewChatHistoryImport()` requests the same dialog for an already-open draft.
+The request captures the draft ID, target directory and runtime transport generation.
+Leaving the welcome or changing scope closes the dialog and discards its request.
+The shared history step loads on demand and uses its own form for explicit confirmation.
+An accepted Host job continues when the dialog closes or the user chooses to continue
+in the background. Import leaves the New Chat draft open.
+
 ## BTW user messages
 
 `BtwPanel` renders questions through the same `UserMessageBubble` and `UserTextPart` as primary session messages, including `--chat-user-message-bg`, radius, Markdown, references and long-message disclosure. `formatSessionBtwUserTurn` supplies the canonical quote prefix for both display and prompt replay, so BTW questions beginning with `/` retain their quotes without gaining primary-command semantics. Remote BTW wraps this shared renderer in its existing `HostRuntimeProvider`, keeping Skill lookups and file actions on the owning Host.
@@ -75,7 +86,11 @@ and mounted only for a visible, writable child. The disabled path keeps the
 parent-presence selector and does not start composer draft, catalog, inbox, or
 request-card work. Panel pickers and timeline are local to
 the panel; it does not register as the main composer's global shortcut target
-or follow its expanded state. The panel's Enter/Send follows the queue/steer
+or follow its expanded state. Tab and Shift+Tab cycle the focused composer's
+Agent. Timeline, picker, thinking variant, favorite model, focus-input and
+compact shortcuts use the visible panel composer when the key event originates
+in the panel. A panel without a writable composer leaves the main conversation
+untouched. The panel's Enter/Send follows the queue/steer
 preference, and Ctrl/Cmd+Enter steers a running child directly.
 
 The native bridge is keyed by the complete DraftKey, not raw session/directory.

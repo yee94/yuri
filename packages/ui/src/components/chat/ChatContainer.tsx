@@ -37,6 +37,7 @@ import { useInputStore } from '@/sync/input-store';
 import { useUIStore } from '@/stores/useUIStore';
 import { Skeleton } from '@/components/ui/skeleton';
 import ChatEmptyState from './ChatEmptyState';
+import { NewChatHistoryImportEntry } from './NewChatHistoryImportEntry';
 import { useGlobalSyncStore } from '@/sync/global-sync-store';
 import { refreshSessionForms, useSessionFormStore } from '@/sync/session-form-store';
 import { isQuestionFormMetadata } from '@/sync/v2-runtime';
@@ -1221,6 +1222,10 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 			);
 		}
 
+		const showHistoryImport = active && !readOnly && !hostedFeatures && !isVSCode
+			&& chatSurfaceMode !== 'mini-chat' && !isDesktopExpandedInput
+			&& newSessionDraft.draftID && !newSessionDraft.parentID && !newSessionDraft.pendingWorktreeRequestId;
+
 		return (
 			<ChatSessionFrame shell={shell} swap={false}>
 				{useCompactDraftLayout && !isDesktopExpandedInput ? (
@@ -1237,6 +1242,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 							onSubmit={(text) => useInputStore.getState().requestPresetSubmit(text)}
 							className="yuri-draft-starters mt-8 max-w-md"
 						/>
+						{showHistoryImport && <div className="mt-4"><NewChatHistoryImportEntry /></div>}
 					</div>
 				) : null}
 				<ChatSessionFoot
@@ -1246,7 +1252,8 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 					overlay={false}
 					className={cn('flex min-h-0', !isDesktopExpandedInput && (
 						useCompactDraftLayout ? 'px-0' : 'flex-1 items-center justify-center px-0 pb-[6vh]'
-					))}
+					), showHistoryImport && !useCompactDraftLayout && 'flex-col')}
+					afterComposer={showHistoryImport && !useCompactDraftLayout ? <NewChatHistoryImportEntry /> : null}
 				>
                         {promptSurface}
 				</ChatSessionFoot>

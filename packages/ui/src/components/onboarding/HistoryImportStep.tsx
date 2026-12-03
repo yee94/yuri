@@ -17,9 +17,11 @@ import './history-import.css';
 
 const logos = { claude: claudeLogo, codex: codexLogo, cursor: cursorLogo, dsh: deepseekLogo, opencode: opencodeLogo };
 
-export function HistoryImportStep({ onBusy, directory = null, onPrimaryChange, onComplete }: {
+export function HistoryImportStep({ onBusy, directory = null, formId = 'yuri-tour-import', isCurrent, onPrimaryChange, onComplete }: {
   onBusy: (busy: boolean) => void;
   directory?: string | null;
+  formId?: string;
+  isCurrent?: () => boolean;
   onPrimaryChange?: (action: { disabled: boolean; background?: boolean }) => void;
   onComplete?: () => void;
 }) {
@@ -75,9 +77,9 @@ export function HistoryImportStep({ onBusy, directory = null, onPrimaryChange, o
   const finished = Boolean(accepted.current && job.data?.id === accepted.current && isImportJobFinished(job.data));
   const disabled = busy || (!running && !finished && (scan.isFetching || !scan.data || scan.isError || job.isError));
   React.useEffect(() => { notifyPrimary({ disabled, background: running }); }, [disabled, running, notifyPrimary]);
-  const current = () => !controller.current?.signal.aborted && transport === getRuntimeTransportIdentity() && generation === getRuntimeGeneration();
+  const current = () => !controller.current?.signal.aborted && (isCurrent?.() ?? true) && transport === getRuntimeTransportIdentity() && generation === getRuntimeGeneration();
   const operation = async (run: (signal: AbortSignal) => Promise<void>) => {
-    if (flight.current || !controller.current) return;
+    if (flight.current || !controller.current || !current()) return;
     flight.current = true; setBusy(true); notifyBusy(true); setError(null);
     try { await run(controller.current.signal); }
     catch (cause) { if (current()) setError(cause instanceof Error && /^[a-z_]+$/.test(cause.message) ? cause.message : 'import_failed'); }
@@ -107,7 +109,7 @@ export function HistoryImportStep({ onBusy, directory = null, onPrimaryChange, o
       {scan.isFetching ? <Icon name="loader-4" className="size-3 animate-spin" aria-label={t('historyImport.scanning')} /> : `${count?.approximate ? '≈ ' : ''}${formatted}`}
     </span>;
   };
-  return <form id="yuri-tour-import" className="yuri-history-import" data-history-import onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+  return <form id={formId} className="yuri-history-import" data-history-import onSubmit={(event) => { event.preventDefault(); void submit(); }}>
     <h2 ref={heading} className="yuri-import-heading">{t('historyImport.heading')}</h2>
     <p className="yuri-import-subtitle">{t('historyImport.deduplication')}</p>
     {job.data && !isImportJobFinished(job.data) && (running || accepted.current === job.data.id) && <div className="yuri-import-job" role="status">
@@ -125,7 +127,7 @@ export function HistoryImportStep({ onBusy, directory = null, onPrimaryChange, o
       <div className="yuri-import-ai-header">
         <Icon name="ai-generate-2" className="yuri-import-ai-icon" />
         <h3 id="yuri-import-ai-heading">{t('historyImport.ai.title')}</h3>
-        <span className="yuri-tour-recommended">{t('tour.recommended')}</span>
+        <span className="yuri-import-recommended">{t('tour.recommended')}</span>
       </div>
       <p className="yuri-import-ai-description">{t('historyImport.ai.description')}</p>
       <div className="yuri-import-ai-example">
@@ -155,10 +157,10 @@ export function HistoryImportStep({ onBusy, directory = null, onPrimaryChange, o
       })}
     </div>
 
-    {failed && <div role="alert" className="yuri-tour-feedback"><p>{t(failed === 'history_import_unsupported' ? 'historyImport.unsupported' : 'historyImport.failed')} <code>{failed}</code></p>
+    {failed && <div role="alert" className="yuri-import-feedback"><p>{t(failed === 'history_import_unsupported' ? 'historyImport.unsupported' : 'historyImport.failed')} <code>{failed}</code></p>
       {(scan.isError || job.isError) && <Button variant="ghost" size="xs" disabled={scan.isFetching || job.isFetching} onClick={() => { void Promise.all([scan.refetch(), job.refetch()]); }}>{t('settings.plugins.status.retry')}</Button>}
     </div>}
-    {scan.data && !scan.isFetching && !scan.isError && !scan.data.sessions.length && !scan.data.errors.length && <p className="yuri-tour-feedback">{t('historyImport.empty')}</p>}
+    {scan.data && !scan.isFetching && !scan.isError && !scan.data.sessions.length && !scan.data.errors.length && <p className="yuri-import-feedback">{t('historyImport.empty')}</p>}
     {previewGroups.length > 0 && <section aria-label={t('historyImport.sessions')}>
       <div className="yuri-import-list-heading">{t('historyImport.sessions')}</div>
       <div className="yuri-import-preview-groups">{previewGroups.map((group) => <section key={group.id} aria-label={group.name} data-source-selected={sources.includes(group.id)}>

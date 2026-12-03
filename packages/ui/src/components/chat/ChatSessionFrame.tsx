@@ -43,11 +43,13 @@ export const ChatSessionFoot: React.FC<{
     overlay?: boolean;
     className?: string;
     scrollControls?: React.ReactNode;
+    afterComposer?: React.ReactNode;
     children: React.ReactNode;
-}> = ({ isMobile, expanded, overlay, className, scrollControls, children }) => (
+}> = ({ isMobile, expanded, overlay, className, scrollControls, afterComposer, children }) => (
     <ComposerFoot isMobile={isMobile} expanded={expanded} overlay={overlay} className={className}>
         {scrollControls ? <React.Fragment key="scroll-controls">{scrollControls}</React.Fragment> : null}
         <React.Fragment key="composer">{children}</React.Fragment>
+        {afterComposer ? <React.Fragment key="after-composer">{afterComposer}</React.Fragment> : null}
     </ComposerFoot>
 );
 

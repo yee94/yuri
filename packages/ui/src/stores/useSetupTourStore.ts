@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import { createInstanceScopedJSONStorage } from '@/lib/instanceScopedStorage';
 import { isRuntimeInstanceChange, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 
-export type SetupTourStep = 0 | 1 | 2 | 3;
+export type SetupTourStep = 0 | 1 | 2 | 3 | 4;
 type SetupTourProgress = { step: SetupTourStep; dismissed: boolean };
 type SetupTourStore = {
   progress: Record<string, SetupTourProgress>;
@@ -11,6 +11,26 @@ type SetupTourStore = {
   open: (runtime: string) => void;
   move: (runtime: string, step: SetupTourStep) => void;
   dismiss: (runtime: string) => void;
+};
+
+const VALID_STEPS: readonly SetupTourStep[] = [0, 1, 2, 3, 4];
+
+const isSetupTourStep = (step: unknown): step is SetupTourStep =>
+  typeof step === 'number' && VALID_STEPS.includes(step as SetupTourStep);
+
+const migrateStep = (step: unknown, version: number): unknown => {
+  if (version === 0) {
+    if (step === 0) return 1;
+    if (step === 1 || step === 2) return 2;
+    return -1;
+  }
+  if (version === 1) {
+    if (step === 0) return 1;
+    if (step === 1 || step === 3) return 2;
+    if (step === 2) return 4;
+    return -1;
+  }
+  return step;
 };
 
 export const useSetupTourStore = create<SetupTourStore>()(persist((set) => ({
@@ -29,21 +49,33 @@ export const useSetupTourStore = create<SetupTourStore>()(persist((set) => ({
   })),
 }), {
   name: 'yuri-setup-tour',
-  version: 1,
-  migrate: (persisted) => {
-    const value = persisted as { progress?: Record<string, SetupTourProgress> } | undefined;
-    return { progress: Object.fromEntries(Object.entries(value?.progress ?? {}).map(([runtime, entry]) => [runtime,
-      entry && typeof entry === 'object' ? { ...entry, step: entry.step === 2 ? 3 : entry.step } : entry,
-    ])) };
+  version: 2,
+  migrate: (persisted, version) => {
+    const value = persisted as { progress?: unknown } | undefined;
+    if (!value?.progress || typeof value.progress !== 'object' || Array.isArray(value.progress)) {
+      return { progress: {} };
+    }
+    return {
+      progress: Object.fromEntries(
+        Object.entries(value.progress).map(([runtime, entry]) => [
+          runtime,
+          entry && typeof entry === 'object' && !Array.isArray(entry)
+            ? { ...entry, step: migrateStep((entry as { step?: unknown }).step, version) }
+            : entry,
+        ]),
+      ),
+    };
   },
   storage: createInstanceScopedJSONStorage(),
   partialize: (state) => ({ progress: state.progress }),
   merge: (persisted, current) => {
     const value = persisted as { progress?: unknown } | undefined;
     const progress: Record<string, SetupTourProgress> = {};
-    if (value?.progress && typeof value.progress === 'object') {
-      for (const [runtime, entry] of Object.entries(value.progress)) {
-        if (entry && [0, 1, 2, 3].includes(entry.step) && typeof entry.dismissed === 'boolean') {
+    if (value?.progress && typeof value.progress === 'object' && !Array.isArray(value.progress)) {
+      for (const [runtime, rawEntry] of Object.entries(value.progress)) {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+        const entry = rawEntry as { step?: unknown; dismissed?: unknown };
+        if (isSetupTourStep(entry.step) && typeof entry.dismissed === 'boolean') {
           progress[runtime] = { step: entry.step, dismissed: entry.dismissed };
         }
       }

@@ -3851,7 +3851,7 @@ export function MobileApp({ apis }: MobileAppProps) {
               <Toaster position="top-center" offset="calc(var(--yuri-safe-area-top, 0px) + 16px)" />
               {isInitialized ? <ConfigUpdateOverlay /> : null}
               {isInitialized ? <ContentIndexOnboarding /> : null}
-              {isInitialized ? <SetupTourHost autoStart={false} /> : null}
+              {isInitialized ? <SetupTourHost autoStart={false} showConnectionStep={false} /> : null}
             </div>
           </TooltipProvider>
           </GuiPluginsProvider>

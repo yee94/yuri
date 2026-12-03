@@ -4,10 +4,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { SetupTourHost } from './SetupTourHost';
 import { useSetupTourStore } from '@/stores/useSetupTourStore';
+import { openNewSessionDraftForActiveLayout } from '@/mobile/useMobileNavigationStore';
 
 const fixture = vi.hoisted(() => ({
   runtime: 'tour-host-a', generation: 1, vscode: false, ready: true, initialized: true, directory: null as string | null,
   hydrate: null as Promise<boolean> | null, fetch: vi.fn(),
+  nativeStartup: false, takeStartupHandoff: vi.fn(), openNative: vi.fn(),
 }));
 vi.mock('@/lib/runtime-switch', () => ({
   getRuntimeKey: () => fixture.runtime,
@@ -17,7 +19,17 @@ vi.mock('@/lib/runtime-switch', () => ({
   isRuntimeInstanceChange: () => false,
   subscribeRuntimeEndpointChanged: () => () => {},
 }));
-vi.mock('@/lib/desktop', () => ({ isDesktopShell: () => false, isDesktopLocalOriginActive: () => false }));
+vi.mock('@/lib/desktop', () => ({
+  isDesktopShell: () => false,
+  isDesktopLocalOriginActive: () => false,
+  getDesktopSetupTourBridge: () => fixture.nativeStartup ? {
+    surface: 'workspace', takeStartupHandoff: fixture.takeStartupHandoff, open: fixture.openNative,
+  } : undefined,
+}));
+vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/mobile/useMobileNavigationStore', () => ({ openNewSessionDraftForActiveLayout: vi.fn() }));
+vi.mock('@/components/chat/newChatHistoryImport', () => ({ openNewChatHistoryImport: vi.fn() }));
+vi.mock('@/stores/useUIStore', () => ({ useUIStore: { getState: () => ({ setActiveMainTab: vi.fn(), setSessionSwitcherOpen: vi.fn() }) } }));
 vi.mock('@/hooks/useRuntimeAPIs', () => ({ useIsVSCodeRuntime: () => fixture.vscode }));
 vi.mock('@/lib/settingsStartup', () => ({ getSettingsHydrationPromise: () => fixture.hydrate }));
 vi.mock('@/stores/useDirectoryStore', () => ({ useDirectoryStore: (select: (state: unknown) => unknown) => select({ isHomeReady: fixture.ready, currentDirectory: fixture.directory }) }));
@@ -42,6 +54,10 @@ beforeEach(async () => {
   fixture.runtime = 'tour-host-a'; fixture.generation = 1; fixture.vscode = false;
   fixture.ready = true; fixture.initialized = true; fixture.hydrate = null; fixture.directory = null;
   fixture.fetch.mockReset().mockResolvedValue({ projects: [] });
+  fixture.nativeStartup = false;
+  fixture.takeStartupHandoff.mockReset();
+  fixture.openNative.mockReset();
+  vi.mocked(openNewSessionDraftForActiveLayout).mockClear();
   useSetupTourStore.setState({ progress: {}, openedRuntime: null });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
@@ -125,4 +141,21 @@ test('a dismissed tour does no requests across 50 unrelated parent renders', asy
   for (let i = 0; i < 50; i++) await render();
   expect(fixture.fetch).not.toHaveBeenCalled();
   expect(container.querySelector('[data-tour]')).toBeNull();
+});
+
+test('the native workspace takes the first-run draft once after it is ready', async () => {
+  fixture.nativeStartup = true;
+  fixture.runtime = 'url:default';
+  fixture.initialized = false;
+  fixture.takeStartupHandoff.mockResolvedValue({ kind: 'chat', initialPrompt: 'Import my project' });
+  await render();
+  expect(fixture.takeStartupHandoff).not.toHaveBeenCalled();
+
+  fixture.initialized = true;
+  await render();
+  await render();
+  expect(fixture.takeStartupHandoff).toHaveBeenCalledOnce();
+  expect(openNewSessionDraftForActiveLayout).toHaveBeenCalledWith({ directoryOverride: null, initialPrompt: 'Import my project' });
+  expect(fixture.openNative).not.toHaveBeenCalled();
+  expect(fixture.fetch).not.toHaveBeenCalled();
 });

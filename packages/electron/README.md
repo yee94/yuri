@@ -15,6 +15,17 @@ window's splash-to-app transition in HMR and bundled modes.
 
 ## How It Runs
 
+On the first launch of a fresh macOS profile, Electron presents the native
+setup window before creating a workspace. The guide owns OpenCode setup and the
+five-act tour. Main verifies that the local OpenCode service is ready and saves
+the Host choice before opening the workspace. A remote Host can be selected in
+the OpenCode setup screen and uses the existing connection and authentication
+flow. Closing an unfinished guide leaves the setup pending for the next launch.
+The workspace takes the completed local guide's chat action once it is ready.
+When the command palette opens the guide later, Main binds it to that window's
+Host, closes it on owner navigation or Host changes, and returns a chat action
+only to that owner. This feature requires an updated desktop installer.
+
 Remote Projects use `remote-hosts.mjs` as a process-local Host adapter injected
 into the in-process backend. Its catalog belongs to this computer and is
 independent of every window's active runtime. SSH initialization reuses the native
@@ -75,6 +86,17 @@ The preload bridge exposes desktop-only APIs to the web UI through `window.__YUR
 The local-only `desktop_is_directory_path` command lets transcript links identify
 directories before opening them in the system file manager. It requires an updated
 desktop installer; remote instances cannot inspect local paths through this command.
+
+The GitHub Star prompt is available in primary Electron windows connected to the
+local runtime. After five distinct successful turns in the focused conversation,
+the renderer waits for a quiet window and checks whether the local GitHub CLI
+account has already starred `yee94/yuri`. The click runs the fixed Star request
+or opens the repository in the system browser, including when the CLI fails.
+An existing star, a successful action, or “Don’t show again” closes the prompt
+persistently in that desktop UI profile. Main gates the bridge to the local
+application frame, and actions require a focused window. The capability needs
+an updated desktop installer. Older installers and browser, mobile, and VS Code
+clients do not offer the prompt.
 
 Startup uses the transparent `icons/source/yuri-mark-black.svg` silhouette, matching the web startup SVG at 120 × 120 CSS pixels centered in the viewport. The web progress indicator is positioned below the logo without participating in centering, so showing progress does not move the mark. Restoring a remote window shows a localized connecting-to-remote-instance status below the mark, both on the native splash and while the web UI initializes. Keep the native and web splash geometry and default theme colors aligned.
 

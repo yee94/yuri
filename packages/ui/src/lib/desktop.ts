@@ -245,9 +245,29 @@ export type DesktopSessionLinksBridge = {
   handleProbe(handler: (sessionId: string) => Promise<DesktopSessionLinkProbeResult>): () => void;
 };
 
+type DesktopGitHubStarBridge = {
+  check(): Promise<'starred' | 'cli' | 'browser'>;
+  star(useCli: boolean): Promise<'starred' | 'opened'>;
+};
+
+type SetupTourHandoff = { kind: 'chat'; initialPrompt?: string; importHistory?: boolean };
+export type SetupTourRemoteHost = { url: string; label: string; redeemUrl?: string };
+type DesktopSetupTourBridge = {
+  surface: 'workspace';
+  open(input: { directory: string | null; runtimeKey: string }): Promise<SetupTourHandoff | null>;
+  takeStartupHandoff?(): Promise<SetupTourHandoff | null>;
+} | {
+  surface: 'guide';
+  context(): Promise<{ directory: string | null; runtimeKey: string; firstRun?: boolean }>;
+  ready(): Promise<void>;
+  finish(handoff?: SetupTourHandoff | { kind: 'unavailable' } | ({ kind: 'remote' } & SetupTourRemoteHost)): Promise<void>;
+};
+
 type DesktopBridgeGlobal = {
   isDocumentRestricted?: () => boolean;
+  githubStar?: DesktopGitHubStarBridge;
   sessionLinks?: DesktopSessionLinksBridge;
+  setupTour?: DesktopSetupTourBridge;
   menuShortcuts?: DesktopMenuShortcutsBridge;
   viewExport?: DesktopViewExportBridge;
   guiPlugins?: NativeGuiBridge;
@@ -351,6 +371,15 @@ export const getDesktopMenuShortcutsBridge = (): DesktopMenuShortcutsBridge | un
 /** Optional installer-owned window capability; absent on other runtimes and old shells. */
 export const getDesktopSessionLinksBridge = (): DesktopSessionLinksBridge | undefined =>
   isElectronShell() ? getDesktopBridge()?.sessionLinks : undefined;
+
+export const getDesktopSetupTourBridge = (): DesktopSetupTourBridge | undefined =>
+  isElectronShell() ? getDesktopBridge()?.setupTour : undefined;
+
+export const getDesktopGitHubStarBridge = (): DesktopGitHubStarBridge | undefined => {
+  if (!isElectronShell() || !isDesktopLocalOriginActive()) return undefined;
+  const bridge = getDesktopBridge();
+  return bridge?.isDocumentRestricted?.() === true ? undefined : bridge?.githubStar;
+};
 
 export const invokeDesktop = async <T = unknown>(command: string, args?: Record<string, unknown>): Promise<T | null> => {
   const bridge = getDesktopBridge();

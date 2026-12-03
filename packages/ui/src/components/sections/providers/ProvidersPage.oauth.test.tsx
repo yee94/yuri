@@ -69,8 +69,8 @@ async function deleteProvider() {
   expect(confirm).toBeTruthy();
   await act(async () => confirm.click());
 }
-async function mount(withSidebar = false, initialConnectionId?: string) {
-  await act(async () => root.render(<QueryClientProvider client={cache}>{withSidebar && <ProvidersSidebar />}<ProvidersPage initialConnectionId={initialConnectionId} /></QueryClientProvider>));
+async function mount(withSidebar = false, initialConnectionId?: string, inlineConnection?: 'oauth' | 'key', onConnected?: (id: string) => void) {
+  await act(async () => root.render(<QueryClientProvider client={cache}>{withSidebar && <ProvidersSidebar />}<ProvidersPage initialConnectionId={initialConnectionId} inlineConnection={inlineConnection} onConnected={onConnected} /></QueryClientProvider>));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 async function start() {
@@ -90,6 +90,41 @@ it('opens a tour provider choice directly and preserves it while the integration
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(host.querySelector('[data-settings-item="providers.auth"]')?.textContent).toContain('Anthropic');
   expect(host.querySelector('[data-custom-provider-form]')).toBeNull();
+});
+
+it('starts inline OAuth as soon as the method is known and reports the connected provider', async () => {
+  const onConnected = vi.fn();
+  await mount(false, 'openai', 'oauth', onConnected);
+  expect(state.connect).toHaveBeenCalledOnce();
+  expect(state.open).toHaveBeenCalledWith('https://example.com/authorize');
+  expect(host.querySelector('input[type="password"]')).toBeNull();
+  expect(host.textContent).toContain('settings.providers.page.auth.waiting');
+  expect(onConnected).not.toHaveBeenCalled();
+  state.status.mockResolvedValueOnce({ data: { status: 'complete' } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(onConnected).toHaveBeenCalledExactlyOnceWith('openai');
+});
+
+it('uses only the key form for inline DeepSeek and reports its resolved provider ID', async () => {
+  const onConnected = vi.fn();
+  state.integrations.mockResolvedValue({ data: [{ id: 'deepseek', methods: [{ type: 'key' }], connections: [] }] });
+  state.list.mockResolvedValue({ data: [{ id: 'deepseek-active', integrationID: 'deepseek' }] });
+  await mount(false, 'deepseek', 'key', onConnected);
+  await fill('input[type="password"]', 'fixture-key');
+  await click('settings.providers.page.actions.saveKey');
+  expect(state.key).toHaveBeenCalledWith(expect.objectContaining({ integrationID: 'deepseek' }), expect.anything());
+  expect(state.connect).not.toHaveBeenCalled();
+  expect(onConnected).toHaveBeenCalledExactlyOnceWith('deepseek-active');
+});
+
+it('shows a retryable error for a malformed integration catalog', async () => {
+  state.integrations.mockResolvedValueOnce({ data: null });
+  await mount(false, 'openai', 'oauth');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('settings.providers.page.state.unableToLoadProviderList');
+  expect(state.connect).not.toHaveBeenCalled();
+  await click('settings.voice.volcengine.retry');
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(state.connect).toHaveBeenCalledOnce();
 });
 async function fill(selector: string, value: string) {
   if (selector === 'input[type="password"]' && !host.querySelector(selector)) await click('settings.providers.page.auth.apiKeyLabel');

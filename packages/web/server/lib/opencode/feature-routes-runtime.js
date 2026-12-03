@@ -27,6 +27,7 @@ import { registerCustomizationSessionSkill, createCustomizationSkillInstaller } 
 import { readSharedServiceRegistration, resolveSharedServiceRegistrationPath } from './shared-service.js';
 import { registerConversationRoutes } from '../conversations/routes.js';
 import { registerHistoryImportRoutes } from '../history-import/routes.js';
+import { registerOnboardingRoutes } from '../onboarding/routes.js';
 import { registerSessionTurnPageRoutes } from '../session-turn-pages/routes.js';
 import { registerAssistantRoutes } from '../assistants/routes.js';
 import { createProjectRegistry } from '../projects/registry.js';
@@ -370,6 +371,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
       registerProject: (input) => projectRegistry.register(input),
       onImported: (session) => sessionIndexService?.upsert(session),
     });
+    registerOnboardingRoutes(app, { uiAuthController });
     const registerAssistantProject = async (input) => {
       const result = await projectRegistry.register(input);
       await refreshAssistantAllowedRoots();
