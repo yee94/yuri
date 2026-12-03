@@ -1,14 +1,15 @@
 export type SendFlightRect = { x: number; y: number; width: number; height: number };
+export type SendFlightSurface = SendFlightRect & { launchBottom?: number };
 
 export type TranscriptViewport = { contentHeight: number; viewportHeight: number };
-type Sample = { target: SendFlightRect; composerHeight: number; rowHeight: number; viewport?: TranscriptViewport | null; surface?: SendFlightRect };
+type Sample = { target: SendFlightRect; composerHeight: number; rowHeight: number; viewport?: TranscriptViewport | null; surface?: SendFlightSurface };
 type Landing = SendFlightRect & { composerHeight: number; rowHeight: number; displacement: number; dx: number; dy: number; viewport?: TranscriptViewport };
 type Decision = { kind: 'wait' | 'capture' | 'reveal' } | { kind: 'animate'; landing: Landing };
 
 export const initialSendRowHeight = 1;
 export const sendFlightLayoutDeadline = 150;
 export const sendFlightDuration = 230;
-export const sendFlightEase: [number, number, number, number] = [.22, .3, .34, 1];
+export const sendFlightEase: [number, number, number, number] = [.46, .04, .22, 1];
 const tolerance = .5;
 
 export function createSendFlightLayoutGate() {
@@ -46,7 +47,7 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
   let committedViewport: TranscriptViewport | undefined;
 
   function textOrigin(source: SendFlightRect, target: SendFlightRect) {
-    const dx = source.x - target.x - options.textPadding.x;
+    const dx = source.x + source.width / 2 - (target.x + target.width / 2);
     const top = source.y + options.sourceInset - target.y - options.textPadding.y;
     // Blend the two anchors as the actual bubble grows from one line to two.
     const bodyHeight = target.height - 2 * options.textPadding.y;
@@ -56,16 +57,17 @@ export function createSendFlightPlan(options: { composerHeight: number; reserveR
     return { dx, dy };
   }
 
-  function flightOffset(source: SendFlightRect, target: SendFlightRect, surface: SendFlightRect) {
+  function flightOffset(source: SendFlightRect, target: SendFlightRect, surface: SendFlightSurface) {
     const bottom = surface.y + surface.height;
     const right = surface.x + surface.width;
     const paintedRight = target.x + target.width + (media ? 0 : options.tailOutset ?? 0);
     if (target.y < surface.y || target.y + target.height > bottom || target.x < surface.x || paintedRight > right) return { dx: 0, dy: 0 };
     const { dx, dy } = textOrigin(source, target);
     if ((media || options.requireUpward) && dy <= 0) return { dx: 0, dy: 0 };
+    const maxBottom = !media && surface.launchBottom !== undefined ? Math.max(bottom, surface.launchBottom) : bottom;
     return {
       dx: media ? 0 : visibleOffset(dx, target.x, paintedRight, surface.x, right),
-      dy: visibleOffset(dy, target.y, target.y + target.height, surface.y, bottom),
+      dy: visibleOffset(dy, target.y, target.y + target.height, surface.y, maxBottom),
     };
   }
 

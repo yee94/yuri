@@ -12,7 +12,7 @@ describe('send flight placement', () => {
     expect(plan.measure(source, { ...sample, rowHeight: 1 })).toEqual({ kind: 'wait' });
     expect(plan.measure(source, sample)).toMatchObject({ kind: 'animate', landing: {
       x: 100, y: 501, width: 260, height: 124, rowHeight: 140,
-      composerHeight: 60, displacement: 79, dx: -92, dy: 141,
+      composerHeight: 60, displacement: 79, dx: -80, dy: 141,
     } });
     expect(plan.measure(source, sample)).toEqual({ kind: 'wait' });
   });
@@ -237,5 +237,32 @@ describe('text flight geometry', () => {
     const plan = createSendFlightPlan({ ...config, lineHeight: 24, tailOutset: 8 });
     const bubble = { x: 290, y: 530, width: 88, height: 36 };
     expect(plan.flightOffset({ ...source, x: 315 }, bubble, surface).dx).toBe(4);
+  });
+
+  it('launches text bubbles from the real composer center while capping at launchBottom above the keyboard', () => {
+    const plan = textPlan(22);
+    const keyboardSurface = { x: 0, y: 116, width: 402, height: 289, launchBottom: 539 };
+    const editor = { x: 24, y: 437, width: 354, height: 52 };
+    const bubble = { x: 263, y: 212, width: 127, height: 34 };
+    const offset = plan.flightOffset(editor, bubble, keyboardSurface);
+    expect(offset).toEqual({ dx: -125.5, dy: 227 });
+    expect(bubble.x + offset.dx + bubble.width / 2).toBe(editor.x + editor.width / 2);
+    expect(bubble.y + offset.dy).toBe(439);
+    expect(bubble.y + bubble.height + offset.dy).toBeLessThanOrEqual(539);
+
+    // Tall bubble whose bottom would cross the keyboard top is clamped at launchBottom.
+    const tallBubble = { x: 80, y: 120, width: 290, height: 260 };
+    const tallEditor = { x: 24, y: 480, width: 354, height: 50 };
+    const clamped = plan.flightOffset(tallEditor, tallBubble, keyboardSurface);
+    expect(tallBubble.y + tallBubble.height + clamped.dy).toBeLessThanOrEqual(539);
+  });
+
+  it('keeps media flights bounded by the composer top even when launchBottom extends below it', () => {
+    const plan = createSendFlightPlan({ ...config, reserveRow: false, media: true, capture: false, textPadding: { x: 0, y: 0 } });
+    const origin = { ...source, y: 535 };
+    const attachment = { ...target, y: 200, height: 180 };
+    const extendedSurface = { x: 0, y: 60, width: 390, height: 460, launchBottom: 800 };
+    const offset = plan.flightOffset(origin, attachment, extendedSurface);
+    expect(attachment.y + offset.dy + attachment.height).toBe(520);
   });
 });

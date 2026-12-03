@@ -1,6 +1,6 @@
-import { Animated, batch, cleanup, computed, createAnimatedValue, effect, nativeComponent, platform, reduceMotion, signal, Text, View, windowSize, type AnimatedNode, type CompositeAnimation, type JSX, type ListRef, type ViewRef, type ViewStyle } from 'nsh';
+import { Animated, batch, cleanup, computed, createAnimatedValue, effect, keyboardFrame, nativeComponent, platform, reduceMotion, signal, Text, View, windowSize, type AnimatedNode, type CompositeAnimation, type JSX, type ListRef, type ViewRef, type ViewStyle } from 'nsh';
 import { nativeChatSurfaceStyle, nativeChatTextStyle } from './appearance';
-import { createSendFlightPlan, initialSendRowHeight, sendFlightDuration, sendFlightEase, sendFlightLayoutDeadline, sendFlightPreviousRowOffset, type TranscriptViewport } from './send-flight-plan';
+import { createSendFlightPlan, initialSendRowHeight, sendFlightDuration, sendFlightEase, sendFlightLayoutDeadline, sendFlightPreviousRowOffset, type SendFlightSurface, type TranscriptViewport } from './send-flight-plan';
 
 type Measurement = NonNullable<Awaited<ReturnType<ViewRef['measure']>>>;
 export type NativeSendFlightSource = Promise<Measurement | null>;
@@ -125,7 +125,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
       const confirm = async () => {
         if (pending() !== flight) return;
         const list = transcript;
-        if (flight.followToEnd && list) {
+        if (flight.followToEnd && revealed() && list) {
           const [row, bounds] = await Promise.all([node.measure(), list.measure()]).catch(() => [null, null]);
           if (pending() !== flight) return;
           const top = bounds && Math.max(bounds.pagePosition.y, headerBottom());
@@ -193,10 +193,14 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
         if (pending() !== flight || revealed()) return;
         if (!target || !bounds) { frame = requestAnimationFrame(sample); return; }
         const origin = { ...source.pagePosition, ...source.bounds.size };
-        const surface = ({ pagePosition, bounds: { size } }: Measurement) => {
+        const surface = ({ pagePosition, bounds: { size } }: Measurement): SendFlightSurface => {
           const top = Math.max(pagePosition.y, headerBottom());
-          const bottom = pagePosition.y + size.height - composerHeight();
-          return { x: pagePosition.x, y: top, width: size.width, height: bottom - top };
+          const listBottom = pagePosition.y + size.height;
+          const composer = composerHeight();
+          const bottom = listBottom - composer;
+          const keyboardTop = windowSize().height - keyboardFrame().height;
+          const launchBottom = Math.max(bottom, composer > 0 ? Math.min(listBottom, keyboardTop) : keyboardTop);
+          return { x: pagePosition.x, y: top, width: size.width, height: bottom - top, launchBottom };
         };
         const decision = flight.plan.measure(origin, {
           target: { ...target.pagePosition, ...target.bounds.size }, composerHeight: composerHeight(), rowHeight: naturalHeight,

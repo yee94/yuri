@@ -15,6 +15,8 @@ function animated(value: (progress: number) => number) {
 
 type RenderedView = { style?: { transform?: { translateY: ReturnType<typeof animated> }[] } };
 
+let mockKeyboardHeight = 0;
+
 const native = {
   batch: (apply: () => void) => apply(),
   cleanup: () => {},
@@ -25,6 +27,7 @@ const native = {
   platform: { os: 'ios' },
   reduceMotion: () => false,
   windowSize: () => ({ width: 390, height: 800 }),
+  keyboardFrame: () => ({ x: 0, y: 800 - mockKeyboardHeight, width: 390, height: mockKeyboardHeight }),
   signal<T>(initial: T) {
     let value = initial;
     return Object.assign(() => value, { set(next: T) { value = next; } });
@@ -65,6 +68,7 @@ const id = 'outgoing';
 const held = { id, text: 'sent draft' };
 
 beforeEach(() => {
+  mockKeyboardHeight = 0;
   vi.useFakeTimers();
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 16));
   vi.stubGlobal('cancelAnimationFrame', clearTimeout);
@@ -177,6 +181,29 @@ describe('the native send handoff', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(flight.moving()).toBe(true);
     expect(flight.hidesBubble(id)).toBe(false);
+  });
+
+  it('launches a text bubble from the editor position above the keyboard and clears the held draft on the first presented frame', async () => {
+    mockKeyboardHeight = 300;
+    const flight = createNativeSendFlight(false, () => 410, undefined, () => ({ contentHeight: 860, viewportHeight: 800 }), () => 60);
+    flight.transcriptRef(view(async () => rect(0, 0, 390, 800)));
+    flight.begin(id, Promise.resolve(rect(24, 415, 342, 52)), { sourceInset: 10, reserveRow: true, followToEnd: true });
+    const target = rect(240, 210, 126, 34);
+    flight.measureRow(id, 60);
+    flight.destination(id, view(async () => target));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flight.moving()).toBe(true);
+    const transforms = flight.textTranslation(id) as Array<{ translateX?: ReturnType<typeof animated>; translateY?: ReturnType<typeof animated> }> | undefined;
+    const startX = transforms?.find(item => item.translateX)?.translateX?.value(0);
+    const startY = transforms?.find(item => item.translateY)?.translateY?.value(0);
+    // Launches horizontally centered on the editor and vertically aligned with its text origin, staying above the keyboard (500).
+    expect(startX).toBe(24 + 342 / 2 - (240 + 126 / 2));
+    expect(startY).toBe(415 + 10 - 210 - 6);
+    expect(target.pagePosition.y + target.bounds.size.height + startY!).toBeLessThanOrEqual(500);
+    // Once posed inside the viewport, confirmReveal clears the held composer snapshot on the next frame instead of waiting for extra followToEnd polls.
+    flight.confirmReveal(id, view(async () => rect(0, 246, 1, 1)));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(flight.composerSnapshot('', false, held)).toBe('');
   });
 });
 

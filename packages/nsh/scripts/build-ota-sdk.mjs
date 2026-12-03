@@ -51,6 +51,38 @@ edit('crates/nsh-core/src/runtime/updater.rs', `    pub(super) async fn check_pa
         _: Option<String>,
     ) -> Result<Option<PackageUpdate>, JsError> {`);
 
+edit('crates/nsh-core/src/core/list.rs', `        if threshold != self.follow_end {
+            self.follow_end = threshold;
+            self.anchored_end = f32::NAN;
+            self.dirty = true;
+        }`, `        if threshold != self.follow_end {
+            let enabling = self.follow_end.is_none() && threshold.is_some();
+            self.follow_end = threshold;
+            self.anchored_end = if enabling && !self.inverted && self.viewport > 0.0 {
+                self.own_end()
+            } else {
+                f32::NAN
+            };
+            self.dirty = true;
+        }`);
+edit('crates/nsh-core/src/core/list.rs', `            if bottom && !self.anchored_end.is_nan() && self.last_row_being_measured() {
+                // One scroll, to where the row really ends: scrolling by
+                // its estimate first would overshoot and be clamped back.
+                self.anchored_end += kept;
+                return 0.0;
+            }`, `            if !self.anchored_end.is_nan() && self.last_row_being_measured() {
+                // One scroll, to where the row really ends: scrolling by
+                // its estimate first would overshoot and be clamped back.
+                self.anchored_end += kept;
+                return 0.0;
+            }`);
+edit('crates/nsh-core/src/core/list.rs', `            let delta = end - self.offset;
+            if self.follow_end_animated && self.follow_end.is_some() && !opening {`, `            let delta = end - self.offset;
+            if !opening && delta <= 0.0 {
+                return 0.0;
+            }
+            if self.follow_end_animated && self.follow_end.is_some() && !opening {`);
+
 if (platform === 'ios') {
   edit('crates/nsh-platform-ios/src/embed.rs', `        let bundle = read.map_err(|err| format!("cannot read bundle {}: {err}", path.display()))?;
         app.view.set_asset_base(
