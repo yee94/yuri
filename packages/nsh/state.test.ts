@@ -586,6 +586,25 @@ describe('native chat authority and lifecycle', () => {
     expect(chat.draft()).toBe('new draft');
     expect(requests().filter(input => input.method === 'POST')).toEqual([expect.objectContaining({ path: '/api/session/s/prompt?directory=%2Frepo', body: expect.objectContaining({ text: 'visible\ninstructions' }) })]);
   });
+  it('captures the submitted revision and files before the next draft can edit them', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const chat = state.createChat(target); await chat.draftReady; await flush();
+    const original = { uri: 'file:///repo/original.txt', name: 'original.txt', mime: 'text/plain' };
+    const next = { uri: 'file:///repo/next.txt', name: 'next.txt', mime: 'text/plain' };
+    const originalText = 'The same text in both drafts';
+    chat.setDraftText(originalText); chat.attachments.set([original]);
+    const revision = chat.draftRevision(), normal = handle;
+    handle = (path, method, body) => path.includes('/prompt?') ? { id: (body as { id: string }).id, sessionID: 's', type: 'user' } : normal(path, method, body);
+    const capture = vi.fn();
+    const sending = chat.send({ onDraftCaptured: capture });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(revision, originalText);
+    chat.setDraftText(''); chat.setDraftText(originalText); chat.attachments.set([original, next]);
+    const admitted = await sending;
+    expect(admitted, chat.error()).toBe(true);
+    expect(chat.draft()).toBe(originalText);
+    expect(chat.attachments()).toEqual([next]);
+    expect(requests().find(input => input.path.includes('/prompt?'))?.body).toMatchObject({ text: originalText, files: [expect.objectContaining({ uri: original.uri })] });
+  });
   it.each(['confirmed', 'rejected', 'queued'] as const)('handles a send straight after selecting a model (%s)', async outcome => {
     const state = await import('./state'); await state.loadConnections();
     const modelWrite = deferred<boolean>(), normal = handle;

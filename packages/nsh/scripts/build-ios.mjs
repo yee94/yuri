@@ -143,6 +143,7 @@ const plist = {
   CFBundlePackageType: 'APPL', CFBundleShortVersionString: release.version.split('-')[0], CFBundleVersion: String(release.build),
   CFBundleSupportedPlatforms: [device ? 'iPhoneOS' : 'iPhoneSimulator'], MinimumOSVersion: '15.0',
   LSRequiresIPhoneOS: true, UIDeviceFamily: [1, 2], UILaunchStoryboardName: 'LaunchScreen',
+  CADisableMinimumFrameDurationOnPhone: true,
   UIAppFonts: fontNames,
   UISupportedInterfaceOrientations: ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
   NSCameraUsageDescription: '扫描 Yuri Host 配对二维码，扫描后由你确认连接。',

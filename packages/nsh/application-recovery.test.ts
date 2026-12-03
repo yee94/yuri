@@ -362,6 +362,7 @@ describe('application stable display and replaceable operation owners (no engine
       createNativeReadingHold: () => ({ prepare: async () => () => {}, cancel: () => {} }),
       createSessionReplyMotion: () => ({ active: () => false, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
       nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
+      createNativeRetainedState: () => (_key: string, create: () => unknown) => create(),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),
       createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, state: () => ({}) }), mountedChats: new WeakMap(), nav, retainedChatRoute: () => route,
       nativeAppearance: { current: () => null }, deviceChatPreferences: () => null, createNativeHistoryFooterController, createChatChromeState, createNativeChatChrome: chromeFactory,

@@ -514,6 +514,7 @@ export function runtimeLifecycle() {
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };
 export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot; quotes?: readonly string[];
+  onDraftCaptured?: (revision: number, text: string) => void;
   onContactDispatch?: (messageID: string, text: string, draftRevision: number, files: ReturnType<typeof contactSendParts>) => void;
   onPromptDispatch?: (input: { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number; delivery: 'queue' | 'steer' }) => void };
 const chatOwners = signal<number[]>([]);
@@ -1790,6 +1791,10 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     const quotes = target.kind === 'session' && options.inputMode !== 'shell' ? options.quotes ?? [] : [];
     const pendingModelWrite = remote ? undefined : dependencies.pendingModelWrite?.();
     try {
+      const capturedDraft = options.onDraftCaptured && durable.status() === 'ready' && !retryPending && !pendingSend()
+        ? { revision: durable.draftRevision(), document: referenceSnapshot(), files: attachments().map(file => ({ ...file })) }
+        : undefined;
+      if (capturedDraft) options.onDraftCaptured?.(capturedDraft.revision, capturedDraft.document.text);
       await durable.whenReady();
       if (!current()) return false;
       if (queueEdit()) { error.set('队列编辑尚未确认取消，不能重复发送'); return false; }
@@ -1800,7 +1805,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         pendingSend.set(null);
         submission = null;
       }
-      if (remote && (goalAction || options.inputMode === 'shell' || options.prepare || durable.references().length
+      if (remote && (goalAction || options.inputMode === 'shell' || options.prepare || (capturedDraft?.document.references ?? durable.references()).length
         || submission && (submission.command || submission.inputMode === 'shell' || submission.references?.references.length))) {
         error.set('remote_chat_action_unavailable');
         return false;
@@ -1808,13 +1813,13 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       newInput = !submission;
       if (newInput && !await admitNewInput(lane)) return false;
       if (goalAction && submission) { error.set('上一条发送尚未确认，请先确认其结果'); return false; }
-      if (!goalAction && !submission && !draft().trim() && !attachments().length && !quotes.length) return false;
+      if (!goalAction && !submission && !(capturedDraft?.document.text ?? draft()).trim() && !(capturedDraft?.files ?? attachments()).length && !quotes.length) return false;
       if (submission && !retryPending && !durable.matches(submission.text, submission.files, submission.references?.references)) { error.set('上一条发送结果未知，请先重试确认后再发送新草稿'); return false; }
-      const draftAtStart = durable.draftRevision();
+      const draftAtStart = capturedDraft?.revision ?? durable.draftRevision();
       if (!submission) {
         submission = goalAction
           ? { id: id(), text: '', files: [], delivery: 'steer', uncertain: false, inputMode: 'normal', references: { text: '', references: [], scope: { ...durable.scope } }, command: { name: 'goal', text: goalAction } }
-          : { id: id(), text: draft(), files: attachments().map(file => ({ ...file })), delivery: (busy() || compactionBarrier()) && dependencies.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer', uncertain: false, inputMode: options.inputMode ?? 'normal', references: referenceSnapshot() };
+          : { id: id(), text: capturedDraft?.document.text ?? draft(), files: capturedDraft?.files ?? attachments().map(file => ({ ...file })), delivery: (busy() || compactionBarrier()) && dependencies.followUpBehavior?.() !== 'steer' ? 'queue' : 'steer', uncertain: false, inputMode: options.inputMode ?? 'normal', references: capturedDraft?.document ?? referenceSnapshot() };
         const literal = submission.text.replace(/^(\s*)\/\u2003/, '$1/');
         const invocation = slashCommand(literal);
         const tokenEnd = /^\s*\/\u2003?[^\s]+/.exec(submission.text)?.[0].length ?? 0;

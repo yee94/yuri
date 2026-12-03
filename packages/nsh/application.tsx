@@ -146,7 +146,7 @@ import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model'
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { collectTurnWorkspaceToolChanges } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
-import { createNativeCompactionDisclosure, NativeTranscriptBody } from './transcript-body';
+import { createNativeCompactionDisclosure, createNativeRetainedState, NativeTranscriptBody } from './transcript-body';
 import type { TranscriptViewport } from './send-flight-plan';
 import { createNativeHistoryRows } from './history-rows';
 import { createNativeHistoryList } from './history-list';
@@ -172,7 +172,7 @@ import { AssistantAvatar } from './assistants-avatar-live';
 import { AssistantConversationHeader, AssistantProcessing, AssistantTranscriptRow, AssistantWallpaper, assistantTranscriptTopInset } from './assistants-workspace';
 import { AssistantComposerField } from './assistants-composer-field';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
-import { NativeSendFlight, NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
+import { NativeSendFlightRow, NativeSubmittedComposerText, createNativeSendFlight } from './assistants-send-flight';
 import { sameAttachment } from './drafts';
 import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { SETTINGS_ENTRIES, SettingsHome, SettingsPage, type SettingsRoute, type SettingsCallbacks } from './settings';
@@ -1265,14 +1265,15 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   };
   // Session rows hand later layout changes to the reply motion created with the history list below.
   const sendFlight = createNativeSendFlight(props.target.kind === 'assistant', composerHeight, props.target.kind === 'assistant' ? undefined : {
-    offset: id => replyMotion.offset(id), observe: (id, listener) => replyMotion.observe(id, listener) }, readTranscriptMetrics);
+    observe: (id, listener) => replyMotion.observe(id, listener) }, readTranscriptMetrics, () => headerBottom());
   const contactFlight = props.target.kind === 'assistant' ? sendFlight : undefined;
+  const submittedComposer = signal<{ id?: string; revision: number; text: string } | null>(null);
   const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[]; quotes?: readonly string[] } | null>(null);
   const queueFlightSources = new Map<string, { view: ViewRef; list: () => ViewRef | null }>();
   const heldQueueSource = signal<{ item: Row; index: number } | null>(null);
   let queueEntranceID: string | undefined;
   let dispatchTimeout: ReturnType<typeof setTimeout> | undefined;
-  function clearDispatch() { clearTimeout(dispatchTimeout); sendDispatch.set(null); }
+  function clearDispatch() { clearTimeout(dispatchTimeout); batch(() => { submittedComposer.set(null); sendDispatch.set(null); }); }
   function keepDispatchUntilEcho() {
     clearTimeout(dispatchTimeout);
     dispatchTimeout = setTimeout(clearDispatch, 3500);
@@ -1300,11 +1301,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       const [row, viewport] = await Promise.all([visibleSource?.view.measure(), visibleSource?.list()?.measure()]);
       if (!row || !viewport) return null;
       const top = row.pagePosition.y, clipTop = viewport.pagePosition.y;
-      return top < clipTop + viewport.bounds.size.height && top + row.bounds.size.height > clipTop ? row : null;
+      return top >= clipTop - .5 && top + row.bounds.size.height <= clipTop + viewport.bounds.size.height + .5 ? row : null;
     }).catch(() => null).finally(() => {
       if (heldQueueSource() === hold) heldQueueSource.set(null);
     });
-    sendFlight.begin(id, text(payload.text), measurement, { reserveRow: true, media: list(payload.files).length > 0, requireUpward: true });
+    sendFlight.begin(id, measurement, { reserveRow: true, media: list(payload.files).length > 0, requireUpward: true });
   }
   function presentFirstSend(input: Parameters<NonNullable<SendOptions['onPromptDispatch']>>[0]) {
     const presentation = firstSend;
@@ -1319,7 +1320,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     if (!message) return;
     const media = input.files.length > 0;
     batch(() => {
-      if (source) sendFlight.begin(input.id, original?.text ?? input.text, source, { sourceInset: media ? 0 : presentation.sourceInset, reserveRow: true, media });
+      if (source) sendFlight.begin(input.id, source, { sourceInset: media ? 0 : presentation.sourceInset, reserveRow: true, media });
+      if (source && original?.text === chat.draft()) submittedComposer.set({ id: input.id, revision: input.draftRevision, text: original.text });
       sendDispatch.set({ message, draftRevision: original?.text === chat.draft() ? input.draftRevision : undefined, attachments });
     });
   }
@@ -1356,8 +1358,18 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const reply = rows.findIndex(row => row.projectionInfo?.parentID === pending.id);
     return reply < 0 ? [...rows, pending] : [...rows.slice(0, reply), pending, ...rows.slice(reply)];
   });
-  const displayingSubmittedDraft = () => sendDispatch()?.draftRevision === chat.draftRevision();
+  const displayingSubmittedDraft = () => (submittedComposer()?.revision ?? sendDispatch()?.draftRevision) === chat.draftRevision();
   const displayedDraft = () => displayingSubmittedDraft() ? '' : chat.draft();
+  const submittedText = () => sendFlight.composerSnapshot(chat.draft(), displayingSubmittedDraft(), submittedComposer());
+  const setComposerText = (value: string) => {
+    const replacesSubmittedDraft = displayingSubmittedDraft();
+    batch(() => {
+      submittedComposer.set(null);
+      // Advance the revision even if the first paste repeats the submitted text verbatim.
+      if (replacesSubmittedDraft) chat.setDraftText('');
+      chat.setDraftText(value);
+    });
+  };
   const displayedAttachments = computed(() => {
     const attachments = chat.attachments(), submitted = sendDispatch()?.attachments;
     return submitted?.length ? attachments.filter(file => !submitted.includes(file)) : attachments;
@@ -1372,7 +1384,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   operations.onRetire(() => { firstSend = undefined; queueEntranceID = undefined; heldQueueSource.set(null); sendFlight.cancel(); clearDispatch(); });
   cleanup(clearDispatch);
   if (contactFlight) effect(() => {
-    if (sendDispatch() && !chat.sending() && !optimisticMessage()) clearDispatch();
+    const dispatch = sendDispatch();
+    if (dispatch && !sendFlight.awaitsReveal(dispatch.message.id) && !chat.sending() && !optimisticMessage()) clearDispatch();
   });
   let priorContactTail: string | undefined;
   let enteringContactRows = new Set<string>();
@@ -1491,7 +1504,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     <NativeSessionReplyStatus presentation={replyStatusPresentation!} current={statusCurrent} />
   </View>;
   if (!contactFlight) effect(() => {
-    if (sendDispatch() && !chat.sending() && !optimisticMessage() && !replyStatus()?.label) clearDispatch();
+    const dispatch = sendDispatch();
+    if (dispatch && !sendFlight.awaitsReveal(dispatch.message.id) && !chat.sending() && !optimisticMessage() && !replyStatus()?.label) clearDispatch();
   });
   const pendingHeaders = computed(() => projectPendingHeaders(bodyRows(), chat.busy() || !!sendDispatch() && !!replyStatus()?.label, chat.streamingMessageIDs().size > 0));
   const pendingTailHeader = computed(() => {
@@ -1499,6 +1513,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     return row && pendingHeaders().has(row.head.id) ? row : undefined;
   });
   const activityChoices = signal<Record<string, boolean>>({});
+  const rowDisclosures = createNativeRetainedState();
   const compactionScope = computed(() => JSON.stringify([app.connection()?.id, props.target.directory, props.target.id]));
   const compactionDisclosure = computed(() => { compactionScope(); return createNativeCompactionDisclosure(); });
   const headerSelection = signal<Row>({});
@@ -1781,12 +1796,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const composerDragTop = signal<number | null>(null);
   const composerAccessoriesHeight = signal(0);
   const resizedComposer = computed(() => fullscreenComposer() || composerDragTop() !== null);
-  const canExpandComposer = computed(() => props.target.kind === 'session' && displayedDraft().length > 0);
+  const canExpandComposer = computed(() => props.target.kind === 'session' && (displayedDraft().length > 0 || !!submittedText()));
   const suggestionsAnchor = () => resizedComposer() ? composerActionsAnchor() : composerAnchor();
   const referenceKeyboard = createNativeReferenceKeyboard({
     active: () => !remote && !readOnlyPrompt() && props.target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !recording(),
-    scope: () => chat.referenceScope, text: chat.draft, references: chat.references,
-    editAttachmentCitations: chat.editAttachmentCitations,
+    scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(),
+    editAttachmentCitations: value => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(value),
     insert: (candidate, start, end) => chat.insertReference(candidate, start, end),
     chooseCommand: commandRouter.choose,
     commandOwner: operations.operation,
@@ -1840,6 +1855,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     // Measured while the draft still shows: once it is hidden the editor shrinks to one line.
     const pressedEditor = !contactFlight && chromeState().dock >= 1 ? compactEditor : editor;
     const editorSource = pressedEditor?.measure().catch(() => null);
+    let capturedRevision: number | undefined;
     let dispatchedID: string | undefined, enqueuedID: string | undefined;
     function stage(messageID: string, body: string, draftRevision: number, files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>) {
       if (!lane?.current()) return;
@@ -1851,13 +1867,16 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       const sourceView = !contactFlight && dock >= 1 ? compactEditor : editor;
       const stripSource = files.length > 0 && dock < 1 && keyboardFrame().height === pressedKeyboardHeight ? attachmentSource : undefined;
       const pressedSource = sourceView === pressedEditor && keyboardFrame().height === pressedKeyboardHeight ? editorSource : undefined;
-      const source = draftRevision === sourceRevision && draftRevision === chat.draftRevision() ? stripSource ?? pressedSource ?? sourceView?.measure().catch(() => null) : undefined;
+      const isCurrentDraft = draftRevision === chat.draftRevision();
+      const source = draftRevision === sourceRevision ? stripSource ?? pressedSource ?? (isCurrentDraft ? sourceView?.measure().catch(() => null) : undefined) : undefined;
       const reserveRow = chrome.atLatest() && (!contactFlight || contactFollowing());
       if (contactFlight && !contactFollowing()) transcriptRef()?.scrollToEnd({ animated: true });
       if (!contactFlight && chromeState().dock > 0) resumeLatest();
       else chrome.expand();
       batch(() => {
-        if (source) sendFlight.begin(messageID, contactFlight ? body : chat.draft().trim(), source, { sourceInset: !contactFlight && !media && dock < 1 ? 10 : 0, reserveRow, media });
+        if (source) sendFlight.begin(messageID, source, { sourceInset: !contactFlight && !media && dock < 1 ? 10 : 0, reserveRow, media, followToEnd: reserveRow || !!contactFlight || dock > 0 });
+        const held = submittedComposer();
+        submittedComposer.set(source && isCurrentDraft ? { id: messageID, revision: draftRevision, text: held?.text ?? chat.draft() } : null);
         if (contactFlight) contactFollowing.set(true);
         sendDispatch.set({ message, draftRevision, attachments: files.length ? sourceAttachments : [], quotes: sourceQuotes });
       });
@@ -1865,6 +1884,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     void chat.send({
       inputMode: inputMode(),
       quotes: sourceQuotes,
+      onDraftCaptured: (revision, text) => {
+        capturedRevision = revision;
+        submittedComposer.set({ revision, text });
+      },
       ...(contactFlight ? { onContactDispatch: stage } : { onPromptDispatch: input => {
         if (input.delivery === 'queue') {
           if (lane.current() && current() && chromeState().dock < 1) queueEntranceID = enqueuedID = input.id;
@@ -1872,6 +1895,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       } }),
       ...(!remote && props.target.kind === 'session' && inputMode() === 'normal' && (magicCommand(chat.draft()) || chat.references().length) ? { prepare: input => compileNativePrompt(input, lane.request) } : {}),
     }).then(success => {
+      const held = submittedComposer();
+      if (held && !held.id && held.revision === capturedRevision) submittedComposer.set(null);
       if (!success && enqueuedID === queueEntranceID) queueEntranceID = undefined;
       if (!success && lane.current() && chat.active() && chat.error() && chat.draftStatus() !== 'error') {
         if (uncertainGoal()) showChatError('chat.goal.toast.actionFailed');
@@ -1880,7 +1905,6 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       if (!lane.current() || !dispatchedID || sendDispatch()?.message.id !== dispatchedID) return;
       if (!success) { sendFlight.cancel(); clearDispatch(); }
       else if (!contactFlight) keepDispatchUntilEcho();
-      else if (chat.visibleMessages().some(message => message.id === dispatchedID)) clearDispatch();
     });
   }
   const selectionAllowed = () => props.target.kind === 'session' && operations.current() && statusCurrent() && nav.routes().at(-1) === props.route && !readOnlyPrompt() && !resizedComposer() && !btw()?.state().open && !recording();
@@ -2314,7 +2338,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         testID="transcript"
         scrollable={!sessionSheet.tracking()}
         accessibilityElementsHidden={resizedComposer()}
-        ref={value => transcriptRef.set(value)}
+        ref={value => { transcriptRef.set(value); sendFlight.transcriptRef(value); }}
         class="flex-1"
         onLayout={event => { if (event.bounds.size.height > 0) transcriptViewportHeight = event.bounds.size.height; }}
         contentStyle={session ? { ...nativeDensity().chat.transcript, gap: 0 } : {
@@ -2373,11 +2397,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           const followedByStatus = () => latestRowKey() === row().key && statusBelowRows();
           const provisionalActions = () => item().role === 'user' && (sendFlight.hidden(item().id) || optimisticMessage()?.id === item().id);
           const cardTurn = () => session && !remote && nativeAppearance.current()?.showTurnChangedFiles !== false && presentation()?.changes ? row().turn : undefined;
-          const renderActions = () => (
+          const renderActions = (footer?: { followsChanges: boolean }) => (
             /* A sent message holds its footer's footprint from the start; the actions stay inert until the Host echo. */
-            <View accessibilityElementsHidden={provisionalActions()} style={{ opacity: provisionalActions() ? 0 : undefined, pointerEvents: provisionalActions() ? 'none' : undefined }}>
-              <NativeMessageActions history={history} message={item} speech={messageSpeech} tps={presentation()?.tps} duration={presentation()?.duration} />
-            </View>
+            <NativeMessageActions history={history} message={item} speech={messageSpeech} tps={presentation()?.tps} duration={presentation()?.duration}
+              provisional={provisionalActions()}
+              class={footer ? (footer.followsChanges ? 'pt-1.5 pb-2 justify-center' : 'pt-0.5 pb-2 justify-center') : undefined}
+              style={footer ? { minHeight: footer.followsChanges ? 38 : 34 } : undefined} />
           );
           const searchFocused = () => searchOpen() && activeSearchHit()?.rowKey === row().key;
           const sender = () => {
@@ -2395,7 +2420,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
               hasTurnHeader={hasTurnHeader()} trailingReplyChrome={session && row().head.role === 'assistant' && (followedByStatus() || hasReplyFooter() && !cardTurn())}
               speech={remote ? undefined : messageSpeech} speechFollow={remote ? undefined : speechFollow}
               onQuoteSelection={session ? onQuoteSelection : undefined}
-              compactionDisclosure={compactionDisclosure()} activityChoice={activityChoices()[row().turn?.turnId ?? row().key]} onToggleActivity={(turnID, expanded) => {
+              retained={rowDisclosures} compactionDisclosure={compactionDisclosure()} activityChoice={activityChoices()[row().turn?.turnId ?? row().key]} onToggleActivity={(turnID, expanded) => {
                 const present = new Set(bodyRows().map(entry => entry.turn?.turnId ?? entry.key));
                 activityChoices.set({ ...Object.fromEntries(Object.entries(activityChoices()).filter(([key]) => present.has(key))), [turnID]: expanded });
               }}
@@ -2417,7 +2442,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
             <Each of={cardTurn() ? [cardTurn()!] : []} key={turn => `${turn.turnId}:${turnChangesSignature(turn)}`}>{turn => {
               const signature = turnChangesSignature(turn());
-              return <View class={row().head.role === 'assistant' ? 'mt-2' : ''}><NativeTurnChangesCard turn={turn()} target={props.target} directories={workspaceDirectories()} operation={operations.operation}
+              return <View class={row().head.role === 'assistant' ? 'mt-2' : ''}><NativeTurnChangesCard turn={turn()} disclosure={rowDisclosures(`changes:${turn().turnId}`, () => signal(false))} target={props.target} directories={workspaceDirectories()} operation={operations.operation}
                 onOpen={source => openTurnChanges(source, row())}
                 onRevert={readOnlyPrompt() ? undefined : messageID => revertTurnChanges(messageID, () => {
                   const visible = cardTurn();
@@ -2425,7 +2450,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
                 })} revertDisabled={chat.busy() || chat.sending() || chat.historyBusy()} /></View>;
             }}</Each>
             <If when={session && followedByStatus() && row().head.role === 'assistant'}>{renderReplyStatus()}</If>
-            <If when={hasReplyFooter()}><NativeSessionReplyFooter followsChanges={!!cardTurn()}>{renderActions()}</NativeSessionReplyFooter></If>
+            <If when={hasReplyFooter()}>{renderActions({ followsChanges: !!cardTurn() })}</If>
           </View>
           );
           const renderFlightRow = (render: typeof renderContent) => <NativeSendFlightRow flight={sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={render} />;
@@ -2444,14 +2469,15 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
               const id = rowID();
               const entering = enteringSessionReply === id;
               if (entering) enteringSessionReply = undefined;
-              return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id} track={track(id) && !sendFlight.locksRow(id)} entering={entering} gap={gap()}>
+              return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id} track={track(id) && !sendFlight.locksRow(id)}
+                translationPaused={sendFlight.media(id)} entering={entering} gap={gap()}>
                 {renderContent(height => measure(height + gap()))}
               </SessionReplyMotionRow>);
             }}</Each>;
           }
           return <Each of={[row().key]} key={id => id}>{id => {
             const entering = enteringContactRows.has(id());
-            return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id()} entering={entering} gap={0}
+            return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id()} entering={entering} gap={0} translationPaused={sendFlight.media(id())}
               track={entering || row().head.role === 'assistant' && latestRowKey() === id()}>{renderContent(measure)}</SessionReplyMotionRow>);
           }}</Each>;
         }}</If>;
@@ -2468,7 +2494,6 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         <If when={focusState()?.status === 'error'}><Button testID="history-focus-retry" class={quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       </View></If>
       <If when={!session && !voiceOverlayVisible()}><AssistantConversationHeader bot={contactBot()} active={chat.active()} pauseAvatar={!!contactFlight?.pending()} onBack={goBack} onOpenSettings={openSelection} /></If>
-      <NativeSendFlight flight={sendFlight} seed={session ? undefined : text(contactBot().avatarSeed) || props.target.id} />
       <If when={statusCurrent() && chromeState().swap.phase === 'rest' && speechFollow.visible()}>
         <View class="absolute" style={{ right: safeArea().right + 16, bottom: composerHeight() + 8, pointerEvents: 'box-none' }}>
           <NativeSpeechFollowButton speech={messageSpeech} resume={speechFollow.resume} />
@@ -2488,11 +2513,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           <NativeChatQueue chat={chat} />
           <If when={displayedAttachments().length > 0}><View ref={bindComposerAttachmentStrip} class="flex-row flex-wrap gap-2"><Each of={displayedAttachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={props.target} compact current={statusCurrent} removeDisabled={chat.sending()}
             onOpen={() => { const file = attachment(); if (file.kind === 'contact') previewAttachment(file); else previewMessageAttachment(file); }} onRemove={() => chat.removeAttachment(attachment())} />}</Each></View></If>
-          <AssistantComposerField value={composerText()} placeholder={composerPlaceholder()} editorRef={node => { editor = node; }}
+          <AssistantComposerField value={composerText()} submittedText={submittedText()} placeholder={composerPlaceholder()} editorRef={node => { editor = node; }}
             attachment={merged => <NativeComposerAttachmentMenu glass={merged() ? 'grouped' : 'standalone'} testID="composer-attach" disabled={!statusCurrent() || attaching()} onSelect={chooseAttachment} />}
             readonly={voiceReadonly() || !chat.canSend()}
             onFocusChange={focused => editorFocused.set(focused)} onCompositionChange={composing => contactComposing.set(composing)}
-            onChange={chat.setDraftText} onSubmit={() => { if (!sendDisabled()) sendDraft(); }}
+            onChange={setComposerText} onSubmit={() => { if (!sendDisabled()) sendDraft(); }}
             holdToTalk={<If when={voiceTouchVisible()}><NativeHoldToTalkTouch owner={holdToTalk} testID="composer-voice-hold" /></If>}>
             <If when={voiceEnabled()}><Button testID="bot-composer-dictation" class="size-9 rounded-full items-center justify-center active:bg-accent"
               accessibilityLabel={t(recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={pressDictation}>
@@ -2542,16 +2567,18 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         <NativeSessionComposer inputID="composer" attachID="composer-attach" dictationID="composer-dictation" resized={resizedComposer()}
           surfaceRef={view => composerAnchor.set(view)} actionsRef={view => composerActionsAnchor.set(view)} editorRef={bindSessionEditor}
           keyboard={referenceKeyboard} active={chat.active() && lifecycle() === 'active'} decorate={!displayingSubmittedDraft() && chat.active() && lifecycle() === 'active'}
-          value={composerText()} decorationText={displayedDraft()} references={chat.references()} attachments={inputMode() === 'normal' ? displayedAttachments() : undefined}
+          value={composerText()} showingSubmittedPreview={!!submittedText()}
+          submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />}
+          decorationText={displayedDraft()} references={chat.references()} attachments={inputMode() === 'normal' ? displayedAttachments() : undefined}
           label={t(inputMode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')}
           placeholder={sessionComposerPlaceholder()} readonly={selectionBar() || voiceReadonly() || !canEditDraft()}
           onFocus={() => { editorFocused.set(true); chrome.pin(true); }} onBlur={() => editorFocused.set(false)}
           onChange={e => {
             if (readOnlyPrompt()) return;
             const value = referenceKeyboard.beforeChange(e.value);
-            if (!remote && props.target.kind === 'session' && inputMode() === 'normal' && !chat.draft() && value.startsWith('!')) {
-              inputMode.set('shell'); chat.setDraftText(value.slice(1));
-            } else chat.setDraftText(value);
+            if (!remote && props.target.kind === 'session' && inputMode() === 'normal' && !displayedDraft() && value.startsWith('!')) {
+              inputMode.set('shell'); setComposerText(value.slice(1));
+            } else setComposerText(value);
             referenceKeyboard.refresh();
           }}
           onAttach={chooseAttachment} attachDisabled={!statusCurrent() || attaching() || inputMode() === 'shell' || chromeState().swap.progress >= .5}
