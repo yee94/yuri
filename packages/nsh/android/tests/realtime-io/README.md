@@ -22,6 +22,11 @@ sh packages/nsh/android/tests/realtime-io/run.sh
 `stub/com/longbridge/nsh` holds compile-only signatures of the `nsh.aar` API used when the
 distribution is not built locally; it is never packaged.
 
+`bash packages/nsh/android/tests/realtime-io/run-relay-cancellation.sh` uses Bun and
+the existing loopback Relay fixture. It verifies that cancelling a live response
+wakes the JVM waiter, delivers one `StreamAbort` to the fixture, and preserves
+the shared carrier for another HTTP request.
+
 Not covered here because it needs the AAR/device: `WebView` document admission, `AudioRecord`
 permission and capture, `TextToSpeech`/`MediaPlayer` playback, `BitmapFactory` frame decoding,
 `ConnectivityManager` reachability, and every Host exchange.

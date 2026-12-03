@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -209,6 +210,7 @@ public final class RelayTunnel {
     private RelayTunnelCrypto crypto;
     private Thread keepalive;
     private long generation;
+    private java.net.Socket dialingSocket;
     private boolean ready;
     private boolean closed;
     private boolean connecting;
@@ -229,11 +231,13 @@ public final class RelayTunnel {
         final byte[] requestBody;
         final boolean acceptsGzip;
         Integer streamID;
+        long generation;
         int headStatus = -1;
         Map<String, String> headHeaders;
         final ByteArrayOutputStream responseBody = new ByteArrayOutputStream();
         boolean gzip;
         boolean done;
+        private volatile boolean cancellationRequested;
         RelayTunnelFailure failure;
         Response response;
         OnData onData;
@@ -243,6 +247,18 @@ public final class RelayTunnel {
             this.token = token;
             this.requestBody = requestBody;
             this.acceptsGzip = acceptsGzip;
+        }
+
+        synchronized void requestCancellation() {
+            if (done) return;
+            cancellationRequested = true;
+            notifyAll();
+        }
+
+        void checkCancellation() throws RelayTunnelFailure {
+            if (cancellationRequested || Thread.currentThread().isInterrupted()) {
+                throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
+            }
         }
     }
 
@@ -269,17 +285,23 @@ public final class RelayTunnel {
 
     public Response request(String path, String method, Map<String, String> headers, byte[] body, long timeoutSeconds)
             throws RelayTunnelFailure {
-        return perform(path, method, headers, body, timeoutSeconds, null, null);
+        return perform(path, method, headers, body, timeoutSeconds, null, null, null);
     }
 
     /** Callbacks run on the carrier reader thread in wire order, giving natural backpressure. */
     public Response stream(String path, String method, Map<String, String> headers, byte[] body, long timeoutSeconds,
                            OnResponse onResponse, OnData onData) throws RelayTunnelFailure {
+        return stream(path, method, headers, body, timeoutSeconds, onResponse, onData, null);
+    }
+
+    /** The cancellation hook wakes the request thread, which sends StreamAbort in wire order. */
+    Response stream(String path, String method, Map<String, String> headers, byte[] body, long timeoutSeconds,
+                    OnResponse onResponse, OnData onData, Consumer<Runnable> register) throws RelayTunnelFailure {
         Map<String, String> streamHeaders = new LinkedHashMap<>(headers == null ? new LinkedHashMap<>() : headers);
         boolean hasAccept = false;
         for (String key : streamHeaders.keySet()) if ("accept".equalsIgnoreCase(key)) hasAccept = true;
         if (!hasAccept) streamHeaders.put("Accept", "text/event-stream");
-        return perform(path, method, streamHeaders, body, timeoutSeconds, onResponse, onData);
+        return perform(path, method, streamHeaders, body, timeoutSeconds, onResponse, onData, register);
     }
 
     public static boolean allowsWebSocketPath(String path) {
@@ -395,7 +417,7 @@ public final class RelayTunnel {
     }
 
     private Response perform(String path, String method, Map<String, String> headers, byte[] body, long timeoutSeconds,
-                             OnResponse onResponse, OnData onData) throws RelayTunnelFailure {
+                             OnResponse onResponse, OnData onData, Consumer<Runnable> register) throws RelayTunnelFailure {
         synchronized (lock) {
             if (closed) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
             if (terminalError != null) throw terminalError;
@@ -443,39 +465,47 @@ public final class RelayTunnel {
         }
         if (headBytes.length > MAX_PAYLOAD) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
 
-        ensureConnection(timeoutSeconds * 1000);
-
         Pending item = new Pending(UUID.randomUUID(), body, acceptsGzip);
         item.onResponse = onResponse;
         item.onData = onData;
+        if (register != null) register.accept(item::requestCancellation);
+        item.checkCancellation();
+        ensureConnection(timeoutSeconds * 1000);
+
+        final int id;
         synchronized (lock) {
+            item.checkCancellation();
+            if (!ready || closed) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
+            if (nextStream > 0xffffffffL || pending.size() + sockets.size() >= MAX_STREAMS
+                    || inputBytes + bodyLength > TOTAL_BODY_BUDGET) {
+                throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
+            }
+            id = (int) nextStream;
+            nextStream += 2;
+            item.streamID = id;
+            item.generation = generation;
+            streams.put(id, item.token);
             pending.put(item.token, item);
             inputBytes += bodyLength;
         }
         long deadline = System.currentTimeMillis() + timeoutSeconds * 1000;
         try {
-            final int id;
-            synchronized (lock) {
-                if (nextStream > 0xffffffffL) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
-                id = (int) nextStream;
-                nextStream += 2;
-                item.streamID = id;
-                streams.put(id, item.token);
-            }
-            send(1, id, headBytes);
+            send(1, id, headBytes, item.generation);
             if (bodyLength > 0) {
                 int offset = 0;
                 while (offset < bodyLength) {
+                    item.checkCancellation();
                     int end = Math.min(offset + MAX_PAYLOAD, bodyLength);
                     byte[] chunk = new byte[end - offset];
                     System.arraycopy(body, offset, chunk, 0, chunk.length);
-                    send(2, id, chunk);
+                    send(2, id, chunk, item.generation);
                     offset = end;
                 }
             }
-            send(4, id, new byte[0]);
+            send(4, id, new byte[0], item.generation);
             synchronized (item) {
                 while (!item.done) {
+                    item.checkCancellation();
                     long remaining = deadline - System.currentTimeMillis();
                     if (remaining <= 0) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.TIMEOUT);
                     try { item.wait(remaining); } catch (InterruptedException error) {
@@ -588,15 +618,26 @@ public final class RelayTunnel {
         };
         RuntimeBridgeWebSocket wire;
         try {
-            wire = RuntimeBridgeWebSocket.connect(endpoint, null, 20000, MAX_PLAINTEXT + 29, listener);
+            wire = RuntimeBridgeWebSocket.connect(endpoint, null, 20000, MAX_PLAINTEXT + 29, listener, false, raw -> {
+                synchronized (lock) {
+                    if (generation == current && !closed) { dialingSocket = raw; return; }
+                }
+                closeDial(raw);
+            });
         } catch (RuntimeBridgeWebSocket.HandshakeException failure) {
             throw new RelayTunnelFailure(failure.status == 401 || failure.status == 403
                 ? RelayTunnelFailure.Kind.AUTHENTICATION
                 : RelayTunnelFailure.Kind.DISCONNECTED);
         } catch (Exception failure) {
             throw new RelayTunnelFailure(RelayTunnelFailure.Kind.DISCONNECTED);
+        } finally {
+            synchronized (lock) { if (generation == current) dialingSocket = null; }
         }
         synchronized (lock) {
+            if (generation != current || closed) {
+                wire.abort();
+                throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
+            }
             socket = wire;
             crypto = channel;
         }
@@ -641,7 +682,7 @@ public final class RelayTunnel {
             }
             keepalive.start();
         } catch (RelayTunnelFailure failure) {
-            try { wire.close(); } catch (Exception ignored) { /* closed */ }
+            wire.abort();
             synchronized (lock) {
                 if (generation == current) {
                     socket = null;
@@ -877,34 +918,44 @@ public final class RelayTunnel {
     }
 
     private void send(int type, int streamID, byte[] payload) throws RelayTunnelFailure {
+        send(type, streamID, payload, -1);
+    }
+
+    private void send(int type, int streamID, byte[] payload, long expectedGeneration) throws RelayTunnelFailure {
         if (payload.length > MAX_PAYLOAD) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
         if (payload.length + 5 > QUEUE_BUDGET) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
         RuntimeBridgeWebSocket wire;
         RelayTunnelCrypto channel;
+        long atGeneration;
         synchronized (lock) {
+            if (expectedGeneration >= 0 && expectedGeneration != generation) {
+                throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
+            }
             if (!ready || socket == null || crypto == null) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.DISCONNECTED);
             wire = socket;
             channel = crypto;
+            atGeneration = generation;
         }
         byte[] frame = RelayTunnelFrame.encode(type, streamID, payload);
         synchronized (sendLock) {
+            if (!stillCurrent(atGeneration)) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
             byte[] encrypted = channel.encrypt(frame);
             try {
                 wire.sendBinary(encrypted);
             } catch (Exception failure) {
                 RelayTunnelFailure reported = new RelayTunnelFailure(RelayTunnelFailure.Kind.DISCONNECTED);
-                failConnection(reported);
+                failConnection(reported, atGeneration);
                 throw reported;
             }
-            synchronized (lock) { lastSent = System.currentTimeMillis(); }
+            synchronized (lock) { if (atGeneration == generation) lastSent = System.currentTimeMillis(); }
         }
     }
 
-    private void finish(UUID token, Response response, RelayTunnelFailure failure) {
+    private Pending finish(UUID token, Response response, RelayTunnelFailure failure) {
         Pending item;
         synchronized (lock) {
             item = pending.remove(token);
-            if (item == null) return;
+            if (item == null) return null;
             if (item.streamID != null) streams.remove(item.streamID);
             inputBytes -= item.requestBody == null ? 0 : item.requestBody.length;
             responseBytes -= item.responseBody.size();
@@ -915,22 +966,15 @@ public final class RelayTunnel {
             item.done = true;
             item.notifyAll();
         }
+        return item;
     }
 
     private void cancelRequest(UUID token, RelayTunnelFailure error) {
-        Pending item;
-        Integer id;
-        synchronized (lock) {
-            item = pending.get(token);
-            id = item == null ? null : item.streamID;
-        }
-        finish(token, null, error);
-        if (id == null || !isReady()) return;
+        Pending item = finish(token, null, error);
+        if (item == null || item.streamID == null) return;
         try {
-            send(5, id, "{\"reason\":\"cancelled\"}".getBytes(StandardCharsets.UTF_8));
-        } catch (RelayTunnelFailure failure) {
-            failConnection(failure);
-        }
+            send(5, item.streamID, "{\"reason\":\"cancelled\"}".getBytes(StandardCharsets.UTF_8), item.generation);
+        } catch (RelayTunnelFailure failure) { /* Carrier send handles its own generation. */ }
     }
 
     /** Permanently closes this instance: handshake, pending requests, SSE and sockets. */
@@ -957,6 +1001,7 @@ public final class RelayTunnel {
         List<Pending> failed;
         List<Inbox> failedSockets;
         RuntimeBridgeWebSocket wire;
+        java.net.Socket dial;
         synchronized (lock) {
             if (atGeneration != generation) return;
             generation += 1;
@@ -964,6 +1009,8 @@ public final class RelayTunnel {
             ready = false;
             connecting = false;
             wire = socket;
+            dial = dialingSocket;
+            dialingSocket = null;
             socket = null;
             crypto = null;
             probeStarted = null;
@@ -976,14 +1023,17 @@ public final class RelayTunnel {
             responseBytes = 0;
             lock.notifyAll();
         }
-        if (wire != null) {
-            try { wire.close(); } catch (Exception ignored) { /* closed */ }
-        }
+        closeDial(dial);
+        if (wire != null) wire.abort();
         for (Pending item : failed) {
             item.failure = error;
             synchronized (item) { item.done = true; item.notifyAll(); }
         }
         for (Inbox inbox : failedSockets) inbox.fail(error);
+    }
+
+    private static void closeDial(java.net.Socket socket) {
+        if (socket != null) try { socket.close(); } catch (IOException ignored) { /* closed */ }
     }
 
     private static String percentEncode(String value) {

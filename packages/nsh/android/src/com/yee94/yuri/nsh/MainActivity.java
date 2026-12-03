@@ -5,13 +5,18 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
+import android.view.View;
 import android.view.ViewTreeObserver;
+import android.view.Window;
+import android.view.WindowManager;
 
 import com.longbridge.nsh.NshView;
 import org.json.JSONArray;
@@ -39,6 +44,22 @@ public final class MainActivity extends Activity {
     private String pendingLink;
     private boolean visible;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private DisplayManager displayManager;
+    private boolean displayVoting;
+    private final Runnable updateDisplayMode = this::voteForDisplayMode;
+    private final View.OnAttachStateChangeListener displayAttachListener = new View.OnAttachStateChangeListener() {
+        @Override public void onViewAttachedToWindow(View view) { scheduleDisplayModeUpdate(); }
+        @Override public void onViewDetachedFromWindow(View view) {}
+    };
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+
+        @Override public void onDisplayChanged(int displayId) {
+            Display display = getWindow().getDecorView().getDisplay();
+            if (display == null || display.getDisplayId() == displayId) scheduleDisplayModeUpdate();
+        }
+    };
     private static final long SCROLL_SETTLE_MS = 120;
     private long lastScroll;
     private boolean scrolling;
@@ -101,6 +122,54 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(configuration);
         if (nsh != null) applyTextDensity(configuration);
         if (handlers != null) handlers.onConfigurationChanged();
+        scheduleDisplayModeUpdate();
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean inMultiWindowMode, Configuration configuration) {
+        super.onMultiWindowModeChanged(inMultiWindowMode, configuration);
+        scheduleDisplayModeUpdate();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPictureInPictureMode, Configuration configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, configuration);
+        scheduleDisplayModeUpdate();
+    }
+
+    private void scheduleDisplayModeUpdate() {
+        if (!displayVoting) return;
+        main.removeCallbacks(updateDisplayMode);
+        main.post(updateDisplayMode);
+    }
+
+    private void voteForDisplayMode() {
+        if (!displayVoting) return;
+        Display display = getWindow().getDecorView().getDisplay();
+        boolean multiWindow = isInMultiWindowMode();
+        boolean pictureInPicture = isInPictureInPictureMode();
+        if (display == null || multiWindow || pictureInPicture) {
+            setDisplayMode(0);
+            return;
+        }
+        Display.Mode current = display.getMode();
+        Display.Mode[] supported = display.getSupportedModes();
+        DisplayModePolicy.Mode[] candidates = new DisplayModePolicy.Mode[supported.length];
+        for (int i = 0; i < supported.length; i++) {
+            Display.Mode mode = supported[i];
+            candidates[i] = new DisplayModePolicy.Mode(mode.getModeId(), mode.getPhysicalWidth(),
+                mode.getPhysicalHeight(), mode.getRefreshRate());
+        }
+        setDisplayMode(DisplayModePolicy.selectPreferredModeId(current.getPhysicalWidth(), current.getPhysicalHeight(),
+            candidates, multiWindow, pictureInPicture));
+    }
+
+    private void setDisplayMode(int modeId) {
+        Window window = getWindow();
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        if (attributes.preferredDisplayModeId == modeId) return;
+        attributes.preferredDisplayModeId = modeId;
+        window.setAttributes(attributes);
     }
 
     private void applyTextDensity(Configuration configuration) {
@@ -124,6 +193,16 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        displayVoting = true;
+        getWindow().getDecorView().addOnAttachStateChangeListener(displayAttachListener);
+        displayManager = getSystemService(DisplayManager.class);
+        if (displayManager != null) displayManager.registerDisplayListener(displayListener, main);
+        scheduleDisplayModeUpdate();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (runtimeFailure != null) return;
@@ -131,7 +210,7 @@ public final class MainActivity extends Activity {
         if (handlers != null) handlers.setForeground(true);
         if (runtime != null) {
             runtime.setForeground(true);
-            new Thread(runtime::retryAuthorizationRetirements, "yuri-retirement").start();
+            runtime.retryAuthorizationRetirements();
         }
         confirmLinkIfReady();
     }
@@ -150,6 +229,12 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        displayVoting = false;
+        getWindow().getDecorView().removeOnAttachStateChangeListener(displayAttachListener);
+        if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
+        displayManager = null;
+        main.removeCallbacks(updateDisplayMode);
+        setDisplayMode(0);
         QrScanner.cancel(this);
         super.onStop();
     }
@@ -166,7 +251,7 @@ public final class MainActivity extends Activity {
         if (runtimeFailure != null) runtimeFailure.dismiss();
         if (nsh != null) nsh.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
         if (handlers != null) handlers.shutdown();
-        if (runtime != null) runtime.stop();
+        if (runtime != null) runtime.shutdown();
         if (nsh != null) nsh.destroy();
         super.onDestroy();
     }

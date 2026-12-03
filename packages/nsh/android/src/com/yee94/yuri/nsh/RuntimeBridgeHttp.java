@@ -85,7 +85,7 @@ public final class RuntimeBridgeHttp {
         return open(url, method, headers, body, connectTimeoutMs, readTimeoutMs, null);
     }
 
-    private static Stream open(String url, String method, Map<String, String> headers, byte[] body,
+    static Stream open(String url, String method, Map<String, String> headers, byte[] body,
                                int connectTimeoutMs, int readTimeoutMs, java.util.function.Consumer<Socket> onSocket) throws IOException {
         RuntimeHostUri.Parts parts = RuntimeHostUri.parse(url);
         if (parts == null || parts.scheme == null || parts.host == null || !parts.authority) {

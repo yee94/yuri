@@ -2,6 +2,8 @@ package com.yee94.yuri.nsh;
 
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Session-only authenticated socket. RuntimeBridge supplies the admitted same-origin
@@ -16,30 +18,42 @@ public final class SessionMessageStreamDirect {
 
     public static SessionMessageStream.Socket open(String url, Map<String, String> headers, int connectTimeoutMs)
             throws Exception {
+        return open(url, headers, connectTimeoutMs, ignored -> {});
+    }
+
+    static SessionMessageStream.Socket open(String url, Map<String, String> headers, int connectTimeoutMs,
+                                            Consumer<Runnable> register)
+            throws Exception {
         final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>(2);
+        final AtomicBoolean closed = new AtomicBoolean();
         RuntimeBridgeWebSocket client = RuntimeBridgeWebSocket.connect(url, headers, connectTimeoutMs, 1024 * 1024,
             new RuntimeBridgeWebSocket.Listener() {
                 @Override public void onOpen() { /* frames follow */ }
 
                 @Override public void onText(String text) {
-                    try { queue.put(text); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+                    enqueue(text);
                 }
 
                 @Override public void onBinary(byte[] data) {
-                    try { queue.put(INVALID); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+                    enqueue(INVALID);
                 }
 
                 @Override public void onClosed(int code, String reason, Throwable failure) {
-                    try { queue.put(failure == null ? CLOSED : failure); } catch (InterruptedException error) {
-                        Thread.currentThread().interrupt();
-                    }
+                    enqueue(failure == null ? CLOSED : failure);
                 }
-            });
+                private void enqueue(Object value) {
+                    if (closed.get()) return;
+                    try { queue.put(value); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+                }
+            }, false, socket -> register.accept(() -> {
+                closed.set(true);
+                queue.clear();
+                queue.offer(CLOSED);
+                try { socket.close(); } catch (java.io.IOException ignored) { /* closed */ }
+            }));
         return new SessionMessageStream.Socket() {
-            private boolean closed;
-
             @Override public String receive() throws Exception {
-                if (closed) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
+                if (closed.get()) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
                 Object value = queue.take();
                 if (value == INVALID) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
                 if (value == CLOSED) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.WEB_SOCKET_CLOSED);
@@ -48,9 +62,10 @@ public final class SessionMessageStreamDirect {
             }
 
             @Override public void close() {
-                if (closed) return;
-                closed = true;
-                client.close();
+                closed.set(true);
+                queue.clear();
+                queue.offer(CLOSED);
+                client.abort();
             }
         };
     }

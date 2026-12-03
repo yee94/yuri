@@ -46,6 +46,7 @@ public final class SessionMessageStream {
         boolean relay();
         boolean current();
         Socket open(String cursor) throws Exception;
+        default Socket open(String cursor, Consumer<Runnable> register) throws Exception { return open(cursor); }
         /** Blocking SSE read until EOF, cancellation or failure; registers its abort hook. */
         void sse(String cursor, Ready ready, Event event, Consumer<Runnable> register) throws Exception;
     }
@@ -178,12 +179,14 @@ public final class SessionMessageStream {
     private final Transport transport;
     private final Output output;
     private volatile boolean cancelled;
+    private volatile Attempt activeAttempt;
+    private Thread controllerThread;
     private volatile long activity;
     private volatile long readyAt;
     private volatile boolean ready;
     private volatile String cursor;
     private volatile long fallbackUntil;
-    private int failures;
+    private volatile int failures;
 
     public SessionMessageStream(Transport transport, Output output) {
         this.transport = transport;
@@ -192,9 +195,31 @@ public final class SessionMessageStream {
 
     public String cursor() { return cursor; }
 
-    public void cancel() { cancelled = true; }
+    public void cancel() {
+        Attempt attempt;
+        Thread controller;
+        synchronized (this) {
+            cancelled = true;
+            attempt = activeAttempt;
+            controller = controllerThread;
+        }
+        if (controller != null && controller != Thread.currentThread()) controller.interrupt();
+        if (attempt != null) attempt.cancel();
+    }
 
     public void run(Mode mode) {
+        synchronized (this) {
+            if (cancelled) return;
+            controllerThread = Thread.currentThread();
+        }
+        try {
+            runAttempts(mode);
+        } finally {
+            synchronized (this) { controllerThread = null; }
+        }
+    }
+
+    private void runAttempts(Mode mode) {
         while (!cancelled && transport.current()) {
             boolean webSocket = mode == Mode.WS
                 || (mode == Mode.AUTO && !transport.relay() && now() >= fallbackUntil);
@@ -202,19 +227,19 @@ public final class SessionMessageStream {
             readyAt = 0;
             activity = now();
             Attempt attempt = new Attempt(webSocket);
-            Thread worker = new Thread(attempt, "yuri-nsh-session-stream");
-            worker.setDaemon(true);
+            synchronized (this) {
+                if (cancelled) return;
+                activeAttempt = attempt;
+            }
+            Thread worker = attempt.worker;
             worker.start();
             while (worker.isAlive()) {
-                sleep(250);
-                if (cancelled) break;
+                if (!sleep(250) || cancelled || !transport.current()) break;
                 long budget = ready ? 30000 : (webSocket ? (transport.relay() ? 8000 : 2000) : 30000);
-                if (now() - activity > budget) {
-                    attempt.cancel();
-                    break;
-                }
+                if (now() - activity > budget) break;
             }
             attempt.cancel();
+            activeAttempt = null;
             try { worker.join(3000); } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
                 return;
@@ -243,10 +268,6 @@ public final class SessionMessageStream {
 
     private static long now() { return System.nanoTime() / 1_000_000L; }
 
-    private void check() throws RelayTunnelFailure {
-        if (cancelled || !transport.current()) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
-    }
-
     private void connected() {
         ready = true;
         readyAt = now();
@@ -254,8 +275,7 @@ public final class SessionMessageStream {
         output.emit(OutputKind.READY, null);
     }
 
-    private void delivered(String data, String id) throws Exception {
-        check();
+    private static void validateEvent(String data, String id) throws Exception {
         if (!validCursor(id)) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
         if (data != null && !data.isEmpty()) {
             Map<String, Object> value = RuntimeBridgeJson.object(RuntimeBridgeJson.parse(data));
@@ -266,12 +286,7 @@ public final class SessionMessageStream {
             if (!(type instanceof String) || ((String) type).isEmpty()) {
                 throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_FRAME);
             }
-            output.emit(OutputKind.EVENT, data);
         }
-        // An empty SSE id explicitly resets Last-Event-ID; a missing id invents nothing.
-        if (id != null) cursor = id.isEmpty() ? null : id;
-        activity = now();
-        if (ready && activity - readyAt >= 2000) failures = 0;
     }
 
     private static final class Frame {
@@ -329,42 +344,74 @@ public final class SessionMessageStream {
 
     private final class Attempt implements Runnable {
         private final boolean webSocket;
-        private volatile boolean cancelled;
+        private final Thread worker;
+        private boolean retired;
         private volatile boolean permanentFailure;
-        private volatile Socket socket;
-        private volatile Runnable abort;
+        private Runnable abort;
 
-        Attempt(boolean webSocket) { this.webSocket = webSocket; }
+        Attempt(boolean webSocket) {
+            this.webSocket = webSocket;
+            worker = new Thread(this, "yuri-nsh-session-stream");
+            worker.setDaemon(true);
+        }
 
         void cancel() {
-            cancelled = true;
-            Runnable hook = abort;
+            finish(true);
+        }
+
+        private void finish(boolean interrupt) {
+            Runnable hook;
+            synchronized (this) {
+                if (retired) return;
+                retired = true;
+                hook = abort;
+                abort = null;
+            }
+            if (interrupt) worker.interrupt();
             if (hook != null) hook.run();
-            Socket current = socket;
-            if (current != null) current.close();
+        }
+
+        private void registerAbort(Runnable hook) {
+            synchronized (this) {
+                if (!retired) {
+                    abort = hook;
+                    return;
+                }
+            }
+            hook.run();
+        }
+
+        private boolean current() {
+            return !retired && !cancelled && activeAttempt == this && transport.current();
+        }
+
+        private synchronized void check() throws RelayTunnelFailure {
+            if (!current()) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
+        }
+
+        private synchronized void markReady() {
+            if (!current()) return;
+            if (ready) activity = now();
+            else connected();
         }
 
         @Override public void run() {
+            Socket socket = null;
             try {
                 check();
                 if (webSocket) {
-                    Socket value = transport.open(cursor);
-                    socket = value;
+                    socket = transport.open(cursor, this::registerAbort);
                     check();
-                    while (!cancelled) {
-                        String text = value.receive();
+                    while (true) {
+                        String text = socket.receive();
                         check();
                         Frame frame = decode(text);
-                        if (frame.kind == 1) delivered(frame.data, frame.id);
-                        else if (frame.kind == 0) connected();
-                        else activity = now();
+                        if (frame.kind == 1) deliver(frame.data, frame.id);
+                        else if (frame.kind == 0) markReady();
+                        else touch();
                     }
                 } else {
-                    transport.sse(cursor,
-                        () -> { if (!cancelled && transport.current()) connected(); },
-                        this::deliver,
-                        hook -> abort = hook);
-                    throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
+                    transport.sse(cursor, this::markReady, this::deliver, this::registerAbort);
                 }
             } catch (HttpFailure rejection) {
                 permanentFailure = rejection.status >= 400 && rejection.status < 500
@@ -376,14 +423,26 @@ public final class SessionMessageStream {
                     permanentFailure = status >= 400 && status < 500 && status != 408 && status != 429;
                 }
             } finally {
-                Socket current = socket;
-                if (current != null) current.close();
-                socket = null;
+                finish(false);
+                if (socket != null) socket.close();
             }
         }
 
+        private synchronized void touch() {
+            if (current()) activity = now();
+        }
+
         private void deliver(String data, String id) throws Exception {
-            delivered(data, id);
+            check();
+            validateEvent(data, id);
+            synchronized (this) {
+                check();
+                if (data != null && !data.isEmpty()) output.emit(OutputKind.EVENT, data);
+                // An empty SSE id explicitly resets Last-Event-ID; a missing id invents nothing.
+                if (id != null) cursor = id.isEmpty() ? null : id;
+                activity = now();
+                if (ready && activity - readyAt >= 2000) failures = 0;
+            }
         }
     }
 }

@@ -65,6 +65,12 @@ public final class RuntimeBridgeWebSocket {
 
     public static RuntimeBridgeWebSocket connect(String url, Map<String, String> headers, int connectTimeoutMs,
                                                  int maxMessageBytes, Listener listener, boolean verifyEndpoint) throws IOException {
+        return connect(url, headers, connectTimeoutMs, maxMessageBytes, listener, verifyEndpoint, null);
+    }
+
+    static RuntimeBridgeWebSocket connect(String url, Map<String, String> headers, int connectTimeoutMs,
+                                          int maxMessageBytes, Listener listener, boolean verifyEndpoint,
+                                          java.util.function.Consumer<Socket> onSocket) throws IOException {
         RuntimeHostUri.Parts parts = RuntimeHostUri.parse(url);
         if (parts == null || parts.scheme == null || !parts.authority || parts.host == null) {
             throw new IOException("invalid websocket url");
@@ -77,12 +83,13 @@ public final class RuntimeBridgeWebSocket {
 
         Socket socket = secure && !verifyEndpoint ? SSLSocketFactory.getDefault().createSocket() : new Socket();
         try {
+            if (onSocket != null) onSocket.accept(socket);
             socket.connect(new InetSocketAddress(host, port), Math.max(1, connectTimeoutMs));
             if (secure && verifyEndpoint) {
                 // Preserve the DNS peer name for SNI and TLS endpoint verification.
                 socket = ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(socket, host, port, true);
             }
-            socket.setSoTimeout(verifyEndpoint ? connectTimeoutMs : 0);
+            socket.setSoTimeout(verifyEndpoint || onSocket != null ? connectTimeoutMs : 0);
             if (secure) {
                 SSLSocket tls = (SSLSocket) socket;
                 if (verifyEndpoint) {
