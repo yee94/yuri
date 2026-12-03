@@ -52,8 +52,15 @@ public final class ResourcesPreviewTest {
         Map<String, Object> page = Map.of("kind", "page", "key", "[\"fixture\",\"已注册\"]",
                 "owner", "apps-owner", "expectedHost", scope.publicValue());
         check("Apps page intent round trips", GuiPluginPreviewBridge.Intent.parse(page).json().equals(page));
+        Map<String, Object> inline = new LinkedHashMap<>(Map.of("path", "/work/report.eficy", "directory", "/work",
+                "owner", "preview-owner", "expectedHost", scope.publicValue(), "inlineOwner", "resource-owner"));
+        GuiPluginPreviewBridge.Intent file = GuiPluginPreviewBridge.Intent.parse(inline);
+        check("File preview binds the exact resource owner", "resource-owner".equals(file.inlineOwner));
+        check("Resource owner stays out of the plugin document", !file.json().containsKey("inlineOwner"));
+        inline.put("inlineOwner", "invalid/owner");
+        expectInvalid("file preview rejects invalid resource owner", () -> GuiPluginPreviewBridge.Intent.parse(inline));
         for (Map<String, Object> patch : List.<Map<String, Object>>of(Map.of("key", "[\"fixture\", \"page\"]"),
-                Map.of("path", "file.html"), Map.of("kind", "catalog"), Map.of("directory", "https://example.invalid"))) {
+                Map.of("path", "file.html"), Map.of("kind", "catalog"), Map.of("directory", "https://example.invalid"), Map.of("inlineOwner", "resource-owner"))) {
             Map<String, Object> invalid = new LinkedHashMap<>(page);
             invalid.putAll(patch);
             expectInvalid("invalid Apps page fields " + patch.keySet(), () -> GuiPluginPreviewBridge.Intent.parse(invalid));

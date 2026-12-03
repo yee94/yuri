@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, lifecycle, signal, token, untracked, colorScheme, locale, platform, safeArea, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, host, lifecycle, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ListRef, type ScrollRef } from 'nsh';
 import { Button, Editor, Input } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
@@ -27,10 +27,11 @@ import type { ResourceHtmlDialog, ResourceHtmlGui, ResourceHtmlInput, ResourceHt
 import { t, language } from './i18n';
 import { nativeChatTextStyle, nativeAppearance, nativeCodeTextViewStyles } from './appearance';
 import { bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
+import { AndroidGuiPreviewContent } from './gui-apps-sheet';
 import { createResourceGuiFile, type ResourceGuiState } from './resources-gui';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import type { ResourceRetirementOwner } from './resource-retirement';
-import { id, type ContactAttachment } from './model';
+import { id, record, type ContactAttachment } from './model';
 import { resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, resourceKind, resourceName, resourceParent, resourcePath, resourceSearchEntries, resourceWatchable, resourceWithin, type ResourceContent, type ResourceEntry } from './resources-model';
 
 const browserIconAction = 'size-10 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
@@ -228,7 +229,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
           onChange={event => { if (event.value !== search()) { resetListing(); search.set(event.value); } }} />
         <View class="absolute left-3 top-[18px]" style={{ pointerEvents: 'none' }}><Icon name="search" size={16} color={browserIconColor()} /></View>
       </View>
-      <If when={entries().length > 0}><List testID="resource-list" class="flex-1" contentClass="px-4 pb-3" contentInset={props.sheetClose ? { bottom: safeArea().bottom } : undefined}
+      <If when={entries().length > 0}><List testID="resource-list" class="flex-1" contentClass="px-4 pb-3"
         keyboardShouldPersistTaps="handled" each={entries()} keyExtractor={entry => entry.path}>{(entry, index) => {
           const first = () => index() === 0;
           const last = () => index() === entries().length - 1;
@@ -340,6 +341,15 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
   const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown() && targetLine() === undefined
     && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()));
+  const inlineOwner = platform.os === 'android' && fs() && sheetClose ? viewerOwner : undefined;
+  const waitingForGui = signal(!!inlineOwner && usesGuiPreview());
+  const inlineTicket = signal<string | null>(null);
+  if (inlineOwner) cleanup(host.on('plugins.preview.sheet', value => {
+    const event = record(value);
+    if (event.inlineOwner !== inlineOwner || typeof event.ticket !== 'string') return;
+    if (event.open === true && active() && waitingForGui()) inlineTicket.set(event.ticket);
+    else if (event.open === false && inlineTicket() === event.ticket) inlineTicket.set(null);
+  }));
   const gui = fs() ? createResourceGuiFile({ expectedHost, active, changed: value => {
     if (disposed) return;
     guiState.set(value);
@@ -349,7 +359,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   }, unmatched: () => { if (!disposed) guiResolution.set('unmatched'); }, capture: scope => {
     if (!appearanceScope) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
     return bindNativeGuiPluginPreview({ expectedHost: scope, appearanceScope, appearance: nativeAppearance.current(), systemMode: colorScheme(),
-      locale: language() === 'system' ? locale() : language(), t, call: native, identify: id, isCurrent: active });
+      locale: language() === 'system' ? locale() : language(), t, identify: id, isCurrent: active, inlineOwner,
+      call: (method, args) => native(method, args, platform.os === 'android' && method === 'plugins.preview.present' ? { timeout: 0 } : undefined) });
   } }) : undefined;
   const guiIntent = () => { const file = fs(); if (!file) throw new Error('resource_path_required'); return { directory: file.directory, path: file.path, ...(file.sessionId === undefined ? {} : { sessionId: file.sessionId }) }; };
   let readID: string | undefined, loadedScope = '', guiCycle = 0;
@@ -371,7 +382,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       .catch(cause => { media.closing = undefined; throw cause; });
     return media.closing;
   }
-  const watcher = props.kind === 'file' ? createResourceWatcher({ current: active, identity: sourceKey, available: () => !busy(),
+  const watcher = props.kind === 'file' ? createResourceWatcher({ current: active, identity: sourceKey, available: () => !busy() && !waitingForGui(),
     stat: () => statFile(props.path), read: readContent, failed: cause => error.set(String(cause)) }) : undefined;
   function retire(): Promise<void> {
     if (retired) return Promise.resolve();
@@ -411,11 +422,39 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const load = () => watcher ? watcher.refresh() : readContent().catch(() => {});
   const htmlInput = (): ResourceHtmlInput => ({ identity: JSON.stringify([expectedHost, fs()?.directory, fs()?.path]), active: active(),
     htmlFile: html() && content()?.kind === 'text' && contentSource === sourceKey(), targetLine: targetLine(), gui: usesGuiPreview() ? guiResolution() : 'bypassed' });
+  async function openGUI(manual = false) {
+    if (!gui) return;
+    const cycle = guiCycle, identity = sourceKey();
+    const current = () => cycle === guiCycle && active() && sourceKey() === identity;
+    guiResolution.set('preparing');
+    try {
+      await htmlController?.update(htmlInput()); await htmlController?.waitRetired();
+      if (!current()) return;
+      if (inlineOwner) waitingForGui.set(true);
+      await gui.open(guiIntent(), { manual });
+      if (!current()) return;
+      if (inlineOwner && guiState().matched) {
+        if (props.onClose) await back();
+        else sheetClose?.();
+        return;
+      }
+      if (sheetClose && html() && guiState().failed) {
+        await gui.close();
+        if (current()) guiResolution.set('bypassed');
+      }
+    } catch (cause) {
+      if (current()) { guiResolution.set('failed'); error.set(String(cause)); }
+    }
+    if (inlineOwner && current()) {
+      waitingForGui.set(false);
+      if (!content()) void load();
+    }
+  }
   effect(() => {
     if (disposed || !readAuthority) return;
     const scope = JSON.stringify([app.connection()?.id, app.runtimeScope(), epoch(), sourceKey()]), visible = active();
     untracked(() => {
-      const cycle = ++guiCycle, identity = sourceKey();
+      guiCycle++;
       watcher?.pause(); fence.cancel(); cancelRead(); busy.set(false);
       if (scope !== loadedScope && visible) {
         loadedScope = scope;
@@ -427,22 +466,12 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       if (!visible) { void gui?.close(true).catch(cause => { if (!disposed) error.set(String(cause)); }); void webPreview?.close().catch(cause => { if (!disposed) error.set(String(cause)); }); void closeMarkdownMedia()?.catch(() => {}); const lease = content()?.lease; if (lease) closeLease(lease); return; }
       if (props.kind === 'file' && resourceWatchable(props.path)) watcher?.start();
       if (usesGuiPreview() && gui) {
-        guiResolution.set('preparing');
-        void (async () => {
-          try {
-            await htmlController?.update(htmlInput()); await htmlController?.waitRetired();
-            if (cycle !== guiCycle || !active() || sourceKey() !== identity) return;
-            await gui.open(guiIntent());
-            if (sheetClose && html() && guiState().failed && cycle === guiCycle && active()) {
-              await gui.close();
-              if (cycle === guiCycle && active() && sourceKey() === identity) guiResolution.set('bypassed');
-            }
-          } catch (cause) { if (cycle === guiCycle && active()) { guiResolution.set('failed'); error.set(String(cause)); } }
-        })();
-      } else if (guiState().preparing || guiState().matched || guiState().failed) {
-        void gui?.close(true).catch(() => {});
+        void openGUI();
+      } else {
+        waitingForGui.set(false);
+        if (guiState().preparing || guiState().matched || guiState().failed) void gui?.close(true).catch(() => {});
       }
-      if (!content()) void load();
+      if (!waitingForGui() && !content()) void load();
     });
   });
   async function perform(action: string, owner?: ResourceHtmlDialog) {
@@ -502,11 +531,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (!active() || !gui || !usesGuiPreview() || busy()) return;
     try {
       if (guiState().preparing) { await gui.close(); if (active()) guiResolution.set('bypassed'); return; }
-      guiResolution.set('preparing');
-      await htmlController?.update(htmlInput());
-      await htmlController?.waitRetired();
-      if (!active()) return;
-      await gui.open(guiIntent(), { manual: true });
+      await openGUI(true);
     } catch (cause) { if (!disposed) { guiResolution.set('failed'); error.set(String(cause)); } }
   }
   async function back() {
@@ -562,10 +587,10 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     <If when={rich()} else={<Editor testID="resource-source-editor" class="flex-1 bg-background"
       value={content()?.text ?? ''} language={name()} readOnly lineNumbers softWrap
       folding={false} activeLine={false} indentGuides={false} completion={false}
-      scrollBeyondLastLine={sheetClose ? Math.ceil(safeArea().bottom / codeLineHeight()) : false}
+      scrollBeyondLastLine={false}
       fontFamily={codeStyle().fontFamily} fontSize={codeStyle().fontSize} lineHeight={codeLineHeight()}
       classes={{ content: 'p-0', gutter: 'py-0', lineNumber: 'text-muted-foreground' }}
-      accessibilityLabel={name()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4" contentStyle={sheetClose ? { paddingBottom: 16 + safeArea().bottom } : undefined}
+      accessibilityLabel={name()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4"
     ref={speechFollow ? value => speechScroll.set(value) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause}
     onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
     <NativeMessageText selectable links="report" current={active} styles={{ ...nativeCodeTextViewStyles(), ...nativeMarkdownTableStyles() }} markdown={markdownBody()}
@@ -596,11 +621,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       const path = resolveResourceLink(file.path, event.url, file.directory);
       if (path) file.onOpen?.(path);
       else if (resourceWebPreviewIntent({ directory: file.directory, href: event.url }).supported) void previewHTML(event.url);
-    }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4" style={sheetClose ? { bottom: 16 + safeArea().bottom } : undefined}>
+    }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4">
       {speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}
     </View></If></View></If>}>
       <If when={targetIndex() < 0}><Text class="text-muted-foreground">{t('diffView.actions.openFileAtFirstChangedLine')} · {t('common.unavailable')}</Text></If>
-      <List testID="resource-source-lines" class="flex-1" ref={value => { lineList = value; }} contentInset={sheetClose ? { bottom: safeArea().bottom } : undefined} each={lines()} keyExtractor={(_, index) => String(index)} initialScrollIndex={Math.max(0, targetIndex())} onLayout={revealLine}>{(line, index) => <View selectable testID={`resource-line-${index() + 1}`} class={index() === targetIndex() ? 'flex-row gap-3 px-2 py-0.5 bg-accent' : 'flex-row gap-3 px-2 py-0.5'}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('code'), width: 48 }}>{index() + 1}</Text><Text class="flex-1 text-foreground" style={nativeChatTextStyle('code')}>{line() || ' '}</Text></View>}</List>
+      <List testID="resource-source-lines" class="flex-1" ref={value => { lineList = value; }} each={lines()} keyExtractor={(_, index) => String(index)} initialScrollIndex={Math.max(0, targetIndex())} onLayout={revealLine}>{(line, index) => <View selectable testID={`resource-line-${index() + 1}`} class={index() === targetIndex() ? 'flex-row gap-3 px-2 py-0.5 bg-accent' : 'flex-row gap-3 px-2 py-0.5'}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('code'), width: 48 }}>{index() + 1}</Text><Text class="flex-1 text-foreground" style={nativeChatTextStyle('code')}>{line() || ' '}</Text></View>}</List>
     </If> : null;
   const previewUnavailable = () => {
     const value = content();
@@ -619,12 +644,13 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   });
   const renderRaster = () => {
     const value = content();
-    const width = sheetClose ? Math.max(1, windowSize().width - safeArea().left - safeArea().right - 32) : undefined;
+    const width = sheetClose ? Math.max(1, windowSize().width - 32) : undefined;
     return <NativeContentImage testID="resource-raster-thumbnail" src={value?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active}
       width={value?.width} height={value?.height} frameWidth={width} frameHeight={width && value?.width && value.height ? width * value.height / value.width : undefined}
       renderImage={rasterRenderer()} retirementOwner={owner => { imageViewer = owner; }} />;
   };
   return <View class="flex-1">
+    <If when={!waitingForGui()}>
     <NativeToast testID="resource-speech-toast" active={active()} message={speechNotice()} />
     <If when={!!sheetPresenter && (playback() || rich())}>{() => {
       sheetPresenterReady.set(false);
@@ -649,7 +675,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
           const config = Object.freeze({ owner: mount.owner, expectedHost, directory: file.directory, path: file.path, lease: original.lease, ...(key ? { presentationOwner: key } : {}) });
           return <ResourceHTMLView testID="resource-html-native" class="flex-1" config={config} onFailed={event => htmlController?.previewFailed(event.owner)} />;
         }} />
-    {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4" contentStyle={{ paddingBottom: 16 + safeArea().bottom }}>{renderRaster()}</Scroll> : renderRaster() : null}
+    {content()?.kind === 'image' ? sheetClose ? <Scroll class="flex-1" contentClass="p-4">{renderRaster()}</Scroll> : renderRaster() : null}
     {content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
     <If when={playback() && canSystemPreview()}><View class="flex-1 items-center justify-center">
       <Button testID="resource-media-preview" class="size-14 rounded-full items-center justify-center bg-secondary active:bg-accent disabled:opacity-40"
@@ -658,6 +684,16 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error"
       message={sheetClose ? t('mobile.files.error.readUnavailable') : error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>
     {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}><Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text></View> : null}
+    </If>
+    <If when={waitingForGui()}>
+      <Each of={inlineTicket() ? [inlineTicket()!] : []}>{ticket =>
+        <AndroidGuiPreviewContent testID="resource-gui-inline" ticket={ticket()} class="flex-1" />
+      }</Each>
+      <If when={!inlineTicket()}>
+        {previewHeader(null)}
+        <View class="flex-1 items-center justify-center"><Text class="text-muted-foreground">{t('guiPlugins.preview.loadingTitle')}</Text></View>
+      </If>
+    </If>
   </View>;
 }
 

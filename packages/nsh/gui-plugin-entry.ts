@@ -6,6 +6,7 @@ import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import { readGuiPluginDocumentIntent } from './gui-plugin-preview';
 import { createGuiPluginDevice } from './gui-plugin-browser/device';
 import { installGuiPluginResourceURLs } from './gui-plugin-browser/resource-urls';
+import { iconSpriteData } from '../ui/src/components/icon/sprite';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): string => { if (typeof value !== 'string' || !value) throw new Error('GUI_INVALID_BOOTSTRAP'); return value; };
@@ -20,7 +21,7 @@ export async function startGuiPluginPreview(input: {
   const bootstrap = await input.port.postMessage({ name: 'bootstrap' });
   if (!record(bootstrap) || !record(bootstrap.intent) || !record(bootstrap.labels)
     || Object.keys(bootstrap).some(key => !['intent', 'labels', 'runtimeKey', 'themeCSS', 'locale', 'preferenceKey', 'mode', 'network'].includes(key))
-    || Object.keys(bootstrap.labels).some(key => !['loading', 'failed', 'retry', 'source', 'preview'].includes(key))) throw new Error('GUI_INVALID_BOOTSTRAP');
+    || Object.keys(bootstrap.labels).some(key => !['loading', 'failed', 'retry', 'source', 'preview', 'close'].includes(key))) throw new Error('GUI_INVALID_BOOTSTRAP');
   const { expectedHost, owner, ...rawIntent } = bootstrap.intent;
   const scope = runtimeScopeFrom(expectedHost);
   if (!scope || (Object.hasOwn(bootstrap.intent, 'owner') || Object.hasOwn(rawIntent, 'kind'))
@@ -54,14 +55,30 @@ export async function startGuiPluginPreview(input: {
     if (!record(response) || response.ok !== true || !Object.hasOwn(response, 'value')) throw new Error('GUI_STORAGE_WRITE_FAILED');
     return response.value;
   } });
-  const toolbar = document.createElement('div'), actions = document.createElement('div');
+  const toolbar = document.createElement('header'), actions = document.createElement('div');
   const content = document.createElement('section'), source = document.createElement('pre'), status = document.createElement('p');
   const retry = document.createElement('button'), toggle = document.createElement('button');
   toolbar.className = 'gui-toolbar'; content.className = 'gui-content'; source.className = 'gui-source';
   actions.className = 'gui-actions'; status.className = 'gui-status'; status.setAttribute('role', 'status');
-  retry.textContent = labels.retry; toggle.textContent = labels.source; status.textContent = labels.loading;
-  source.hidden = true; retry.hidden = true; toolbar.append(actions, toggle, retry);
-  if (file) root.append(toolbar, status, source, content);
+  retry.textContent = labels.retry; status.textContent = labels.loading;
+  source.hidden = true; retry.hidden = true;
+  if (file) {
+    const title = document.createElement('span');
+    title.className = 'gui-title';
+    toggle.type = 'button'; toggle.className = 'gui-mode-toggle';
+    setModeAction(false);
+    toolbar.append(title, actions, toggle, retry);
+    if (Object.hasOwn(bootstrap.labels, 'close')) {
+      title.textContent = file.path.split(/[\\/]/).at(-1) ?? file.path;
+      const closeButton = document.createElement('button');
+      closeButton.type = 'button'; closeButton.className = 'gui-close';
+      closeButton.setAttribute('aria-label', text(bootstrap.labels.close));
+      closeButton.textContent = '×';
+      closeButton.onclick = () => { void channel.state('closed').catch(close); };
+      toolbar.append(closeButton);
+    }
+    root.append(toolbar, status, source, content);
+  }
   else if (intent.kind === 'page') root.append(content);
   let factory: ReturnType<typeof captureGuiPluginFactory> | undefined;
   let sourceMode = false, revision = 0;
@@ -88,11 +105,18 @@ export async function startGuiPluginPreview(input: {
     current = false; revision++; input.window.removeEventListener('pagehide', close);
     try { composition?.close(); } finally { resources.close(); device.close(); channel.close(); root?.replaceChildren(); }
   }
+  function setModeAction(showingSource: boolean) {
+    const label = showingSource ? labels.preview : labels.source;
+    const artwork = showingSource ? iconSpriteData.eye : iconSpriteData['file-code'];
+    toggle.setAttribute('aria-label', label);
+    toggle.title = label;
+    toggle.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`;
+  }
   retry.onclick = () => { factory?.readPreferences(); void surface.refresh(); };
   if (file) toggle.onclick = () => {
     sourceMode = !sourceMode; const attempt = ++revision;
     surface.source(sourceMode); source.hidden = !sourceMode; content.hidden = sourceMode;
-    toggle.textContent = sourceMode ? labels.preview : labels.source;
+    setModeAction(sourceMode);
     if (!sourceMode) return;
     source.textContent = labels.loading;
     void factory?.files.readFile?.(file.path, { directory: file.directory }).then(value => {

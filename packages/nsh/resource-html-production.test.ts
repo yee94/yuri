@@ -105,6 +105,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     '../ui/src/lib/filePreviewUnavailableArtwork': { filePreviewUnavailableArtwork },
     './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './resources-gui': { createResourceGuiFile },
     './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: () => ({ present: guiPresent, close: guiClose }) },
+    './gui-apps-sheet': { AndroidGuiPreviewContent: 'AndroidGuiPreviewContent' },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './model': { id: () => `fixture-${++serial}` },
     './appearance': { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}) },
   };

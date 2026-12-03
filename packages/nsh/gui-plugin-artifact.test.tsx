@@ -47,9 +47,12 @@ module.exports.default=G.Plugin.define({setup(ctx){
   const node=document.createElement('output'); node.textContent='Details page'; return node;
  }});
  ctx.add(G.LinkHandler,{match:l=>l.href.endsWith('.report.json'),open(l){ctx.layout.open(ctx.id+':'+l.href,ctx.sessions.current())}});
- ctx.add(G.Panel,{id:'report',region:'side',mobile:{title:'Reports',kind:'menu'},list:i=>i.open.map(p=>({id:p,title:p,file:p})),render(props){
-  counts.render++; counts.options=G.usePlugin().options.message==='synthetic-in-memory';
-  const node=document.createElement('output');
+  ctx.add(G.Panel,{id:'report',region:'side',mobile:{title:'Reports',kind:'menu'},list:i=>i.open.map(p=>({id:p,title:p,file:p})),render(props){
+   counts.render++; counts.options=G.usePlugin().options.message==='synthetic-in-memory';
+   const node=document.createElement('output');
+   ctx.use(G.Contract.define('yuri.previewActions'))().value.register({element:node,capture:async()=>({}),render(){
+     const button=document.createElement('button');button.textContent='Plugin action';return button;
+   }});
   S.createEffect(()=>{const file=props.screen.file.get(props.tab.file); if(file?.loaded)node.textContent=file.content.content});
   void props.screen.file.sync(props.tab.file).catch(()=>{});
   void props.screen.file.search('report').then(rows=>counts.search=rows[0]);
@@ -58,7 +61,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown }) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown; closeLabel?: string }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -75,7 +78,8 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
   const result: unknown = await exports.startGuiPluginPreview({ window,
     port: { async postMessage(input: Record<string, unknown>) {
       if (input.name === 'bootstrap') return { runtimeKey: 'synthetic-device', preferenceKey, locale: 'en', mode: 'dark', themeCSS: ':root { --foreground: rgb(222,222,222); }',
-        labels: { loading: 'Synthetic loading', failed: 'Synthetic error', retry: 'Synthetic retry', source: 'Synthetic source', preview: 'Synthetic preview' },
+        labels: { loading: 'Synthetic loading', failed: 'Synthetic error', retry: 'Synthetic retry', source: 'Synthetic source', preview: 'Synthetic preview',
+          ...(documentMode?.closeLabel ? { close: documentMode.closeLabel } : {}) },
         ...(documentMode && Object.hasOwn(documentMode, 'network') ? { network: documentMode.network } : {}),
         intent: documentMode ? { expectedHost: scope, owner: 'synthetic-owner', ...documentMode.intent } : { expectedHost: scope, sessionId: 's', directory: '/work', path: '/work/a.report.json' } };
       expect(input.expectedHost).toEqual(scope);
@@ -147,6 +151,34 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
 }
 
 describe('actual offline GUI browser artifact', () => {
+  it('starts in preview and keeps file operations in the same header across source switching', async () => {
+    const { root, states } = await launch(false, false, undefined, undefined, {}, {
+      intent: { directory: '/work', path: '/work/a.report.json', sessionId: 's' }, closeLabel: 'Close report',
+    });
+    const header = root.querySelector('header')!;
+    expect(header.textContent).toContain('a.report.json');
+    expect(Array.from(header.querySelectorAll('button'), button => button.textContent)).toContain('Plugin action');
+    const toggle = header.querySelector<HTMLButtonElement>('button[aria-label="Synthetic source"]')!;
+    const close = header.querySelector<HTMLButtonElement>('button[aria-label="Close report"]')!;
+    expect(toggle.textContent?.trim()).toBe('');
+    const sourceIcon = toggle.querySelector('svg')!.innerHTML;
+    expect(sourceIcon).toBeTruthy();
+    expect(root.querySelector('section')?.hidden).toBe(false);
+    expect(root.querySelector('pre')?.hidden).toBe(true);
+    toggle.click(); await settle();
+    expect(root.querySelector('section')?.hidden).toBe(true);
+    expect(root.querySelector('pre')?.textContent).toBe('synthetic file');
+    expect(toggle.getAttribute('aria-label')).toBe('Synthetic preview');
+    expect(toggle.textContent?.trim()).toBe('');
+    expect(toggle.querySelector('svg')!.innerHTML).not.toBe(sourceIcon);
+    expect(header.textContent).not.toContain('Plugin action');
+    toggle.click(); await settle();
+    expect(root.querySelector('section')?.hidden).toBe(false);
+    expect(toggle.getAttribute('aria-label')).toBe('Synthetic source');
+    expect(header.textContent).toContain('Plugin action');
+    close.click(); await settle();
+    expect(states.at(-1)).toBe('closed');
+  });
   it('counts, lists, and mounts plugins served in the Host location envelope', async () => {
     const response = { locationEnvelope: true };
     const inventory = await launch(false, false, undefined, undefined, response, { intent: { kind: 'catalog', inventoryOnly: true } });
@@ -265,7 +297,7 @@ describe('actual offline GUI browser artifact', () => {
     expect([...f.storage.values()].join(' ')).not.toContain('synthetic-in-memory');
     expect(f.calls.some(call => call.route === '/api/plugin/gui?id=synthetic-plugin')).toBe(true);
     expect(f.calls.find(call => call.route === '/api/rpc/synthetic.contract/read')?.body).toBe('{"input":{"exact":true}}');
-    const toggle = [...f.root.querySelectorAll('button')].find(button => button.textContent === 'Synthetic source');
+    const toggle = f.root.querySelector<HTMLButtonElement>('button[aria-label="Synthetic source"]');
     toggle?.click(); await settle(); expect(f.counts.unmount).toBe(1);
     expect(f.root.querySelector('pre')?.textContent).toBe('synthetic file');
     toggle?.click(); await settle(); expect(f.counts.render).toBe(2);

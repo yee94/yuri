@@ -50,9 +50,12 @@ test('Android Projects displays Apps and lists registered pages', async () => {
 test('Android GUI preview reports the exact sheet completion', async () => {
   const app = await open('./Preview.tsx', { platform: 'android', host: { handlers: { 'plugins.preview.sheetClosed': true } } });
   try {
+    await app.host.send('plugins.preview.sheet', { ticket: 'inline-preview', open: true, inlineOwner: 'resource-owner' });
+    expect(app.shows('id:gui-preview-sheet')).toBe(false);
     await app.host.send('plugins.preview.sheet', { ticket: 'first-preview', open: true });
     await app.waitFor('id:gui-preview-close');
     await app.host.send('plugins.preview.sheet', { ticket: 'previous-preview', open: false });
+    await app.host.send('plugins.preview.sheet', { ticket: 'inline-preview', open: false, inlineOwner: 'resource-owner' });
     expect(app.shows('id:gui-preview-close')).toBe(true);
     await app.back(); await app.waitFor('id:gui-preview-close', { state: 'gone' });
     await app.waitUntil(() => app.host.calls().some(call => call.name === 'plugins.preview.sheetClosed' && call.data.ticket === 'first-preview'));

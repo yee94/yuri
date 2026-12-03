@@ -897,6 +897,7 @@ import NativeShell
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
     override func loadView() {
+        edgesForExtendedLayout = [.bottom]
         view = content
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
     }

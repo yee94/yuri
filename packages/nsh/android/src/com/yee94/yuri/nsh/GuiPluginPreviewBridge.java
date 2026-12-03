@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JsPromptResult;
@@ -100,9 +101,10 @@ public final class GuiPluginPreviewBridge {
         final String directory;
         final String path;
         final Context context;
+        final String inlineOwner;
 
         private Intent(String owner, RuntimeHostScope expectedHost, Kind kind, boolean inventoryOnly, String key,
-                boolean explicitKind, String sessionID, String directory, String path, Context context) {
+                boolean explicitKind, String sessionID, String directory, String path, Context context, String inlineOwner) {
             this.owner = owner;
             this.expectedHost = expectedHost;
             this.kind = kind;
@@ -113,6 +115,7 @@ public final class GuiPluginPreviewBridge {
             this.directory = directory;
             this.path = path;
             this.context = context;
+            this.inlineOwner = inlineOwner;
         }
 
         static String[] identity(Object input) throws ResourceFailure {
@@ -140,7 +143,7 @@ public final class GuiPluginPreviewBridge {
                 case "file":
                     kind = Kind.FILE;
                     path = ResourceJson.text(args.get("path"));
-                    if (directory == null || path == null || !valid(path) || !Set.of("path", "sessionId").containsAll(fields)) {
+                    if (directory == null || path == null || !valid(path) || !Set.of("path", "sessionId", "inlineOwner").containsAll(fields)) {
                         throw ResourceFailure.invalid();
                     }
                     if (args.containsKey("sessionId")) {
@@ -168,7 +171,9 @@ public final class GuiPluginPreviewBridge {
                 }
             RuntimeHostScope expected = ResourceBridge.scope(args.get("expectedHost"));
             Context context = args.containsKey("context") ? Context.parse(args.get("context"), expected) : null;
-            return new Intent(owner, expected, kind, inventoryOnly, key, explicitKind, sessionID, directory, path, context);
+            String inlineOwner = ResourceJson.text(args.get("inlineOwner"));
+            if (args.containsKey("inlineOwner") && (inlineOwner == null || !inlineOwner.matches("[a-zA-Z0-9_-]{1,128}"))) throw ResourceFailure.invalid();
+            return new Intent(owner, expected, kind, inventoryOnly, key, explicitKind, sessionID, directory, path, context, inlineOwner);
         }
 
         private static boolean valid(String value) {
@@ -1001,6 +1006,12 @@ public final class GuiPluginPreviewBridge {
         Consumer<Throwable> finishClose;
 
         Sheet(Ownership.Ticket ticket) { this.ticket = ticket; }
+
+        Map<String, Object> event(boolean open) {
+            String inlineOwner = ticket.intent.inlineOwner;
+            return inlineOwner != null ? Map.of("ticket", id, "open", open, "inlineOwner", inlineOwner)
+                    : Map.of("ticket", id, "open", open, "file", ticket.intent.kind == Intent.Kind.FILE);
+        }
     }
 
     public GuiPluginPreviewBridge(Activity activity, HostLeaseProvider leases, NshView view) {
@@ -1035,7 +1046,7 @@ public final class GuiPluginPreviewBridge {
                 return;
             }
             Sheet closed = sheet;
-            if (closed != null && closed.id.equals(id)) {
+            if (closed != null && closed.ticket.intent.inlineOwner == null && closed.id.equals(id)) {
                 sheet = null;
                 if (closed.finishClose != null) closed.finishClose.accept(null);
                 else terminate(closed.ticket, closedResult(closed.ticket), null);
@@ -1123,7 +1134,7 @@ public final class GuiPluginPreviewBridge {
         Sheet requested = new Sheet(ticket);
         sheet = requested;
         clearDeadline();
-        if (view.send("plugins.preview.sheet", Map.of("ticket", requested.id, "open", true))) {
+        if (view.send("plugins.preview.sheet", requested.event(true))) {
             deadline = () -> terminate(ticket, null, ResourceFailure.unavailable());
             main.postDelayed(deadline, 5_000L);
         } else {
@@ -1204,9 +1215,12 @@ public final class GuiPluginPreviewBridge {
         };
         if (closingSheet == null) {
             finish.accept(null);
+        } else if (ticket.intent.inlineOwner != null) {
+            view.send("plugins.preview.sheet", closingSheet.event(false));
+            finish.accept(null);
         } else {
             closingSheet.finishClose = finish;
-            if (view.send("plugins.preview.sheet", Map.of("ticket", closingSheet.id, "open", false))) {
+            if (view.send("plugins.preview.sheet", closingSheet.event(false))) {
                 deadline = () -> finish.accept(ResourceFailure.unavailable());
                 main.postDelayed(deadline, 5_000L);
             } else finish.accept(ResourceFailure.unavailable());
@@ -1284,7 +1298,16 @@ public final class GuiPluginPreviewBridge {
             spinner.setVisibility(android.view.View.VISIBLE);
             failureLabel.setVisibility(android.view.View.GONE);
             retry.setVisibility(android.view.View.GONE);
-            WebView created = new WebView(getContext());
+            WebView created = new WebView(getContext()) {
+                @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                    // WebView can scroll an inner document even when its native scroll offset stays zero.
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN && getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    return super.dispatchTouchEvent(event);
+                }
+            };
+            created.setOverScrollMode(View.OVER_SCROLL_NEVER);
             WebSettings settings = created.getSettings();
             settings.setJavaScriptEnabled(true);
             settings.setAllowFileAccess(false);
@@ -1555,7 +1578,7 @@ public final class GuiPluginPreviewBridge {
             Map<String, Object> value = captured.bootstrap.json();
             value.put("intent", intent.json());
             value.put("labels", Map.of("loading", labels.loading, "failed", labels.failed, "retry", labels.retry,
-                    "source", labels.source, "preview", labels.preview));
+                    "source", labels.source, "preview", labels.preview, "close", labels.close));
             if (directNetwork()) value.put("network", Map.of("ready", true, "mode", "direct"));
             return value;
         }

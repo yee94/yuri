@@ -291,13 +291,15 @@ export async function presentGuiPluginPreview(
   isCurrent: (expectedHost: RuntimeScope) => boolean,
   owner: string,
   context?: GuiPluginNativeContext,
+  inlineOwner?: string,
 ): Promise<GuiPluginPresentationResult> {
   const expectedHost = runtimeScopeFrom(scope);
   if (!expectedHost) throw new Error('scope_required');
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(owner)) throw new Error('GUI_PLUGIN_INVALID_OWNER');
   if (!isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
   const presentation = context === undefined ? undefined : validateGuiPluginNativeContext(context, expectedHost);
-  const result = await call('plugins.preview.present', { ...validateGuiPluginPreviewIntent(intent), expectedHost, owner, ...(presentation ? { context: presentation } : {}) });
+  const result = await call('plugins.preview.present', { ...validateGuiPluginPreviewIntent(intent), expectedHost, owner,
+    ...(presentation ? { context: presentation } : {}), ...(inlineOwner ? { inlineOwner } : {}) });
   if (!isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
   if (!result || typeof result !== 'object' || !('closed' in result) || result.closed !== true) throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
   if ('matched' in result && typeof result.matched !== 'boolean') throw new Error('GUI_PLUGIN_INVALID_OUTPUT');
@@ -312,6 +314,7 @@ export function bindGuiPluginPreview(
   identify: () => string,
   isCurrent: (expectedHost: RuntimeScope) => boolean,
   context?: GuiPluginNativeContext,
+  inlineOwner?: string,
 ) {
   const expectedHost = runtimeScopeFrom(scope);
   if (!expectedHost) throw new Error('scope_required');
@@ -336,7 +339,7 @@ export function bindGuiPluginPreview(
       const owner = identify();
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(owner) || used.has(owner)) throw new Error('GUI_PLUGIN_INVALID_OWNER');
       used.add(owner); pending.add(owner);
-      try { return await presentGuiPluginPreview(call, intent, expectedHost, isCurrent, owner, presentation); }
+      try { return await presentGuiPluginPreview(call, intent, expectedHost, isCurrent, owner, presentation, inlineOwner); }
       finally { if (pending.has(owner)) await closeOwner(owner).catch(() => {}); }
     },
   };

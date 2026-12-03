@@ -13,7 +13,6 @@ import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 
 import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -24,7 +23,7 @@ import java.util.concurrent.TimeoutException;
  * `ResourceWebPreviewMountView`) on top of `android.webkit.WebView`.
  *
  * WKURLSchemeHandler has no Android counterpart. The entry document is loaded
- * with `loadDataWithBaseURL` against a fixed in-app https origin, and every
+ * from a fixed in-app https origin, and every
  * document/subresource request is served from, or rejected by,
  * `shouldInterceptRequest` under the same owner, GET, limit, MIME and total-byte
  * rules as iOS. No request reaches the network: anything outside the captured
@@ -114,18 +113,8 @@ final class ResourceWebPreviewView extends FrameLayout {
         });
         web = created;
         addView(created, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        String html = new String(prepared.initial.data, StandardCharsets.UTF_8);
-        // Base URL keeps relative subresources inside the captured owner and entry directory.
-        created.loadDataWithBaseURL(ORIGIN + "/" + prepared.owner + basePath(prepared.entryPath), html, "text/html", "utf-8", null);
-    }
-
-    private static String basePath(String entryPath) {
-        int stop = entryPath.length();
-        for (int index = 0; index < entryPath.length(); index++) {
-            char character = entryPath.charAt(index);
-            if (character == '?' || character == '#') { stop = index; break; }
-        }
-        return entryPath.substring(0, stop);
+        // The entry URL keeps relative subresources inside the captured owner and entry directory.
+        created.loadUrl(ORIGIN + "/" + prepared.owner + prepared.entryPath);
     }
 
     private String logicalRoute(String url) {
@@ -176,9 +165,10 @@ final class ResourceWebPreviewView extends FrameLayout {
             bytes += response.data.length;
             prepared.diagnostic.report("response.deliver", null, null);
             Map<String, String> headers = response.webHeaders(true);
+            String mime = response.mime.split(";", 2)[0].trim();
             WebResourceResponse result = new WebResourceResponse(
-                    response.mime.isEmpty() ? "application/octet-stream" : response.mime,
-                    null, response.status, "OK", headers, new ByteArrayInputStream(response.data));
+                    mime.isEmpty() ? "application/octet-stream" : mime,
+                    document ? "utf-8" : null, response.status, "OK", headers, new ByteArrayInputStream(response.data));
             return result;
         } catch (Exception failure) {
             prepared.diagnostic.report("response.validate", domainOf(failure), 0);

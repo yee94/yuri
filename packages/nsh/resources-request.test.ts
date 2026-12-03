@@ -11,6 +11,7 @@ import type { ContactAttachment } from './model';
 import * as scopeModule from './runtime-scope';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import { createResourceGuiFile } from './resources-gui';
+import type { bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
 
 const scope = (hostID = 'A', suffix = '1') => ({ hostID, lease: `00000000-0000-4000-8000-${suffix.padStart(12, '0')}` });
 beforeEach(() => vi.useFakeTimers());
@@ -29,7 +30,7 @@ test('resource reader retains a copied constructor receipt and never upgrades nu
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 /** Execute production component constructors/event handlers with declaration-only
  * JSX/signals, not an NSH engine. Native calls are an in-memory spy. */
-function fixture(preloaded?: Record<string, unknown>) {
+function fixture(preloaded?: Record<string, unknown>, os = 'ios') {
   let receipt: scopeModule.RuntimeScope | null = scope(), generation = 1, activeLifecycle = 'active';
   const cleanups: Array<() => void> = [], effects: Array<() => void> = [];
   let resolve!: (value: unknown) => void, reject!: (cause: Error) => void;
@@ -46,13 +47,13 @@ function fixture(preloaded?: Record<string, unknown>) {
     resourcePath: (value: string) => value, resourceName: (value: string) => value.split('/').pop(), resourceWithin: () => true,
     resourceFence: (epoch: () => number) => { let turn = 0; return { cancel: () => { turn++; }, begin: () => { const token = ++turn, at = epoch(); return () => token === turn && at === epoch(); } }; },
   };
-  const guiFactory = vi.fn((_input: Record<string, unknown>) => { throw new Error('Canonical GUI appearance is not supplied by this native-resource fixture'); });
+  const guiFactory = vi.fn<typeof bindNativeGuiPluginPreview>(() => { throw new Error('Canonical GUI appearance is not supplied by this native-resource fixture'); });
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'resources.tsx'), 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } }).outputText;
   const exports: Record<string, (props: Record<string, unknown>) => Node> = {};
   const modules: Record<string, unknown> = {
     nsh: { signal, computed: (fn: () => unknown) => fn, cleanup: (fn: () => void) => cleanups.push(fn), effect: (fn: () => void) => effects.push(fn), untracked: (fn: () => void) => fn(), lifecycle: () => activeLifecycle, colorScheme: () => 'dark', locale: () => 'ja', token: () => '#888888',
-      platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
+      host: { on: () => () => {} }, platform: { os }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
       View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() } },
     'nsh/base': { Button: 'Button', Editor: 'Editor', Input: 'Input', TextView: 'TextView' },
     '../ui/src/lib/formatFileSize': { formatFileSize: (size: number) => `${size} B` },
@@ -79,7 +80,8 @@ function fixture(preloaded?: Record<string, unknown>) {
     './resource-html-native': { ResourceHTMLView: 'HTMLNative', ResourceHTMLPresentationAnchor: 'HTMLPresentationAnchor' },
     './i18n': { t: (key: string) => key, language: () => 'system' }, './appearance': { nativeChatTextStyle: () => ({}), nativeCodeTextViewStyles: () => ({}), nativeAppearance: { current: () => null } },
     './resources-gui': { createResourceGuiFile }, './gui-plugin-native-context-factory': { bindNativeGuiPluginPreview: guiFactory },
-    './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './model': { id: () => 'fixture-read-id' },
+    './gui-apps-sheet': { AndroidGuiPreviewContent: 'AndroidGuiPreviewContent' },
+    './resource-web-preview': { bindResourceWebPreview, resourceWebPreviewIntent }, './model': { id: () => 'fixture-read-id', record: (value: unknown) => value },
   };
   const render = (type: string | ((props: Record<string, unknown>) => Node), props: Record<string, unknown> | null, ...children: unknown[]): Node => {
     if (typeof type === 'function') return type({ ...props, children: children.length === 1 ? children[0] : children });
@@ -113,6 +115,27 @@ function fixture(preloaded?: Record<string, unknown>) {
   };
 }
 const flush = async () => { for (let index = 0; index < 8; index++) await Promise.resolve(); };
+test.each([true, false])('Android resource sheet requests an embedded GUI before reading source, registry match=%s', async matched => {
+  const f = fixture(undefined, 'android'), sheetClose = vi.fn();
+  let finish!: (result: { closed: true; matched: boolean }) => void;
+  const waiting = new Promise<{ closed: true; matched: boolean }>(resolve => { finish = resolve; });
+  f.call.mockImplementationOnce(() => waiting);
+  f.guiFactory.mockImplementation(input => ({
+    present: async intent => {
+      await input.call('plugins.preview.present', intent);
+      return waiting;
+    },
+    close: async () => {},
+  }));
+  f.mount({ path: '/fixture/report.eficy', sheetClose });
+  f.effects.forEach(effect => effect()); await flush();
+  expect(f.guiFactory.mock.calls[0][0].inlineOwner).toEqual(expect.any(String));
+  expect(f.call.mock.calls).toEqual([['plugins.preview.present', { directory: '/fixture', path: '/fixture/report.eficy' }, { timeout: 0 }]]);
+  finish({ closed: true, matched });
+  for (let turn = 0; turn < 4; turn++) await flush();
+  expect(sheetClose).toHaveBeenCalledTimes(matched ? 1 : 0);
+  expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(matched ? 0 : 1);
+});
 test('production ResourcePreview binds at construction; stale A-B-A cannot borrow a new lease', async () => {
   const f = fixture(), node = f.mount(), refresh = f.refresh(node);
   refresh(); expect(f.call.mock.calls[0]).toEqual(['resources.read', { path: '/fixture/file', requestId: 'fixture-read-id', expectedHost: scope() }]);

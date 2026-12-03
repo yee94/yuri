@@ -27,12 +27,12 @@ export function captureGuiPluginNativeContext(input: {
 /** File-entry owner integration: capture once, never read latest appearance or
  * Host while an asynchronous present/close is completing. Context is mandatory. */
 export function bindNativeGuiPluginPreview(input: Parameters<typeof captureGuiPluginNativeContext>[0] & {
-  call: Parameters<typeof bindGuiPluginPreview>[1]; identify: () => string; isCurrent: (expectedHost: RuntimeScope) => boolean;
+  call: Parameters<typeof bindGuiPluginPreview>[1]; identify: () => string; isCurrent: (expectedHost: RuntimeScope) => boolean; inlineOwner?: string;
 }) {
   const scope = runtimeScopeFrom(input.expectedHost);
   if (!scope || !input.isCurrent(scope)) throw new Error('runtime_host_scope_stale');
   const context = captureGuiPluginNativeContext({ ...input, expectedHost: scope });
-  return bindGuiPluginPreview(scope, input.call, input.identify, input.isCurrent, context);
+  return bindGuiPluginPreview(scope, input.call, input.identify, input.isCurrent, context, input.inlineOwner);
 }
 
 export function createGuiAppsOwner(input: Parameters<typeof bindNativeGuiPluginPreview>[0] & { directory?: string }) {

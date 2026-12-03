@@ -82,15 +82,17 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
   }}</Each>;
 }
 
-const AndroidGuiPreviewContent = nativeComponent<{ ticket: string }>('yuri.gui.previewContent', { props: ['ticket'] });
+export const AndroidGuiPreviewContent = nativeComponent<{ ticket: string }>('yuri.gui.previewContent', { props: ['ticket'] });
 
 export function AndroidGuiPreviewSheet() {
   const ticket = signal<string | null>(null);
   const open = signal(false);
+  const file = signal(false);
   cleanup(host.on('plugins.preview.sheet', value => {
     const event = record(value), id = event.ticket;
-    if (typeof id !== 'string') return;
+    if (typeof id !== 'string' || typeof event.inlineOwner === 'string') return;
     if (event.open === true) {
+      file.set(event.file === true);
       ticket.set(id);
       open.set(true);
     } else if (event.open === false && ticket() === id) open.set(false);
@@ -106,12 +108,12 @@ export function AndroidGuiPreviewSheet() {
         if (ticket() === id) { open.set(false); ticket.set(null); }
         void native('plugins.preview.sheetClosed', { ticket: id }).catch(() => {});
       }}>
-      <View class="flex-1" style={{ paddingBottom: safeArea().bottom }}>
-        <View class="flex-row justify-end px-3">
+      <View class="flex-1" style={file() ? undefined : { paddingBottom: safeArea().bottom }}>
+        <If when={!file()}><View class="flex-row justify-end px-3">
           <Button testID="gui-preview-close" class="min-h-11 min-w-11 items-center justify-center" accessibilityLabel={t('guiPlugins.close')} onPress={close}>
             <Icon name="close" size={18} />
           </Button>
-        </View>
+        </View></If>
         <AndroidGuiPreviewContent ticket={id} class="flex-1" />
       </View>
     </NativeSheet>;

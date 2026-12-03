@@ -50,6 +50,7 @@ import Network
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.allowsAirPlayForMediaPlayback = false
         let web = WKWebView(frame: bounds, configuration: configuration); self.web = web
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         web.navigationDelegate = self; addSubview(web)
         web.load(URLRequest(url: prepared.entry))
     }
