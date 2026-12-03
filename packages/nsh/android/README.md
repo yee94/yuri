@@ -117,7 +117,7 @@ Passkey 的 RP 校验读取 manifest meta-data
 
 会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮、独立搜索框、Toast、展开的 Select、输入候选和选择器半浮层使用当前主题纯色，不使用背景模糊。
 
-模型、Agent 和新会话选择器的 72%／98% 档位由 NSH Sheet 原生手势驱动。拖动只平移面板，面板样式不使用 `borderCurve: 'continuous'` 和模糊 `boxShadow` 以避免多遍离屏圆角裁剪与阴影重绘。固定操作区用 `ModelPickerFooter` 放进 Sheet 的 `footer`，由原生动画贴住可见底部。低档底部遮挡由 SDK `sheet.rs` 在落位后设置 `settled_bottom_inset` 消化（`model-picker-presentation.tsx` `clippedBottom()` 恒返回 `0`），拖动与弹簧动画期间零重排，98% 档滚到底无额外空白。`detent` 和 `onDetentChange` 需作为独立属性传入，展开函数调用结果只读取一次，面板会弹回初始档位。模型收藏图标在 SVG 内应用透明度，避免滚动时逐行创建离屏图层。
+模型、Agent 和新会话选择器的 72%／98% 档位由 NSH Sheet 原生手势驱动。拖动只平移面板，面板样式不使用 `borderCurve: 'continuous'` 和模糊 `boxShadow` 以避免多遍离屏圆角裁剪与阴影重绘。固定操作区用 `ModelPickerFooter` 放进 Sheet 的 `footer`，由原生动画贴住可见底部。低档底部遮挡由 Android SDK `ScrollBox` 原生 `sheetPadding`（利用 `clipToPadding(false)` 仅扩展滚动范围而不裁短内容视口，落位防抖或触碰滚动时同步，`model-picker-presentation.tsx` `clippedBottom()` 恒返回 `0`）处理，开屏、拖动与弹簧动画期间零重排且全程无底部空白带，98% 档滚到底无额外空白；`ModalHost` 弹出时收起宿主键盘且 `NshView` 在 Modal 显示期间仅上报 Modal 自身键盘高度，避免宿主软键盘异步退出残留 IME 把 72% 面板误抬至 98% 再回弹。`detent` 和 `onDetentChange` 需作为独立属性传入，展开函数调用结果只读取一次，面板会弹回初始档位。模型收藏图标在 SVG 内应用透明度，避免滚动时逐行创建离屏图层。
 
 左滑打开的会话切换器直接用原生动画插值绘制半透明遮罩，避免在拖动和滚动时为遮罩分配全屏离屏图层。共用任务行的项目标记底色、描边和分隔线也直接采用带透明度的主题色。
 

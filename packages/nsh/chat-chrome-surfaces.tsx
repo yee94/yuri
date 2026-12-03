@@ -47,6 +47,7 @@ export function NativeComposerResizeHandle(props: {
   }
   return <View testID="composer-resize-handle" focusable={platform.desktop ? false : undefined} class="w-20 h-2.5 self-center items-center justify-center" hitSlop={{ top: 6 }}
     accessible role="adjustable" accessibilityLabel={t('textarea.resizeHandleAria')}
+    accessibilityState={{ disabled: !props.active }}
     accessibilityValue={{ min: 0, max: 1, now: props.fullscreen ? 1 : 0 }}
     accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
     onAccessibilityAction={event => { if (props.active && (event.actionName === 'increment' || event.actionName === 'decrement')) props.onSnap(event.actionName === 'increment'); }}

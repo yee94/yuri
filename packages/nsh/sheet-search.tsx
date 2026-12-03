@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { nativeDensity } from './appearance';
 
 /** Decoration only: the NSH Input still owns focus, selection, IME and editing. */
-export function NativeSheetSearch(props: InputProps & { onClear: () => void; clearTestID?: string; registration?: JSX.Element; compact?: boolean }) {
+export function NativeSheetSearch(props: InputProps & { onClear?: () => void; clearTestID?: string; registration?: JSX.Element; compact?: boolean }) {
   const inputProps: InputProps = {};
   for (const key of Object.keys(props)) {
     if (key === 'onClear' || key === 'clearTestID' || key === 'registration' || key === 'compact') continue;
@@ -17,6 +17,6 @@ export function NativeSheetSearch(props: InputProps & { onClear: () => void; cle
     <Input {...inputProps} class={`${props.class ?? 'flex-1 bg-transparent text-foreground'} android:placeholder:text-foreground/70`} style={[{ minHeight: minHeight(), fontSize: 17, placeholderColor: platform.os === 'android' ? undefined : token('muted-foreground'), paddingHorizontal: 0, borderWidth: 0 }, props.style]}
       returnKeyType={props.returnKeyType ?? 'search'} autoCapitalize={props.autoCapitalize ?? 'none'} autoCorrect={props.autoCorrect ?? false} />
     {props.registration}
-    <If when={props.value}><Button testID={props.clearTestID} class="items-center justify-center" style={{ width: 44, height: 44 }} accessibilityLabel={t('chat.modelControls.clearSearch')} onPress={props.onClear}><Icon name="close-circle" size={18} color={token('muted-foreground')} /></Button></If>
+    <If when={props.value && props.onClear}><Button testID={props.clearTestID} class="items-center justify-center" style={{ width: 44, height: 44 }} accessibilityLabel={t('chat.modelControls.clearSearch')} onPress={props.onClear}><Icon name="close-circle" size={18} color={token('muted-foreground')} /></Button></If>
   </View>;
 }

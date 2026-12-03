@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, platform, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, host, Keyboard, platform, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -173,6 +173,7 @@ export function NativeComposerSelection(props: {
   const modelUnavailable = () => !ready() || !catalog()?.providersReady() || !catalog()?.preferencesReady();
   function open(mode: 'model' | 'agent') {
     if (!current()) return;
+    Keyboard.dismiss();
     if (sheet.native) sheet.reset();
     chatPressFeedback();
     if (!ready() && !selectionLoading()) void load();

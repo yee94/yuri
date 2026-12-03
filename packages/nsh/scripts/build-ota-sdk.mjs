@@ -274,148 +274,371 @@ if (platform === 'ios') {
                 binds.push((slot as u32, i));
             }
         }`);
-  // Adapt detent bottom-sheet body bottom padding once settled (zero relayout during drag/spring,
-  // zero wrapper for non-detent sheets), eliminating the empty bottom band at the 98% detent while
-  // keeping the last item reachable above the visible edge or lifted footer at the 72% detent.
-  edit('crates/nsh-base/src/sheet.rs', `                .child(when(move || props.grabber.get(), move || detents.grabber()))
-                .child(props.children)
-                .child(when(`, `                .child(when(move || props.grabber.get(), move || detents.grabber()));
-            panel = if footer_stop.is_some() {
-                panel.child(
-                    view()
-                        .flex_1()
-                        .min_h(Points::ZERO)
-                        .style_with(move |s| {
-                            let pad = detents.settled_bottom_inset();
-                            if pad > Points::ZERO { s.pb(pad) } else { s }
-                        })
-                        .child(props.children),
-                )
-            } else {
-                panel.child(props.children)
-            };
-            panel = panel.child(when(`);
-  edit('crates/nsh-base/src/sheet.rs', `    /// A finger moves it.
+  // Keep ScrollView content unclipped while adding bottom scroll room for settled detent bottom sheets
+  // (scroller already sets clipToPadding(false), so content renders edge-to-edge with zero white band
+  // during opening, dragging, and springing).
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    '    private int insetTop, insetRight, insetBottom, insetLeft, keyboardPadding;',
+    '    private int insetTop, insetRight, insetBottom, insetLeft, keyboardPadding, sheetPadding;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    '        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);\n        scroller.setClipToPadding(false);',
+    '        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);\n        scroller.setClipToPadding(false);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    `    /** Room below the content (keyboard avoidance), under \`contentInset\`. */
+    void setContentPaddingBottom(int px) {
+        keyboardPadding = px;
+        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);
+    }`,
+    `    /** Room below the content (keyboard avoidance), under \`contentInset\`. */
+    void setContentPaddingBottom(int px) {
+        keyboardPadding = px;
+        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);
+    }
+
+    /** Extra bottom scroll room when inside a detent bottom sheet clipped below the screen edge. */
+    void setSheetPaddingBottom(int px) {
+        int next = Math.max(0, px);
+        if (sheetPadding == next) return;
+        boolean shrank = next < sheetPadding;
+        sheetPadding = next;
+        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);
+        if (shrank && !horizontal && !(scroller instanceof ZScroll)) {
+            int maxY = Math.max(0, content.getHeight() + scroller.getPaddingTop() + scroller.getPaddingBottom() - scroller.getHeight());
+            if (scroller.getScrollY() > maxY) {
+                scroller.scrollTo(scroller.getScrollX(), maxY);
+            }
+        }
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);',
+    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    `        int end = horizontal ? barRight : barBottom + keyboardPadding;
+        // How far to move the bar across, towards the content: the horizontal bar sits at the bottom, the vertical
+        // one on the side the platform puts it (the left in a right-to-left layout).
+        int shift;
+        if (horizontal) {
+            shift = v.getPaddingBottom() - (barBottom + keyboardPadding);`,
+    `        int end = horizontal ? barRight : barBottom + keyboardPadding + sheetPadding;
+        // How far to move the bar across, towards the content: the horizontal bar sits at the bottom, the vertical
+        // one on the side the platform puts it (the left in a right-to-left layout).
+        int shift;
+        if (horizontal) {
+            shift = v.getPaddingBottom() - (barBottom + keyboardPadding + sheetPadding);`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    `        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            return enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (!enabled || jsBlocked || gateBlocked) return false;
+            boolean up = beforeTouch(e);
+            boolean handled = super.onTouchEvent(e);
+            if (up) released();
+            return handled;
+        }
+
+        @Override
+        public void fling(int velocity) {
+            if (ScrollBox.this.fling(velocity) || getChildCount() == 0) return;
+            int height = getHeight() - getPaddingBottom() - getPaddingTop();`,
+    `        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);
+            return enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (!enabled || jsBlocked || gateBlocked) return false;
+            boolean up = beforeTouch(e);
+            boolean handled = super.onTouchEvent(e);
+            if (up) released();
+            return handled;
+        }
+
+        @Override
+        public void fling(int velocity) {
+            if (ScrollBox.this.fling(velocity) || getChildCount() == 0) return;
+            int height = getHeight() - getPaddingBottom() - getPaddingTop();`);
+  // Dismiss host keyboard on modal show, ignore dying host IME insets when no modal editor has focus,
+  // and prevent host IME exit insets from lifting a newly shown modal sheet to its largest detent (98%)
+  // and snapping back to 72%.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    `        away = false;
+        awayFocus = null;
+        present();`,
+    `        away = false;
+        awayFocus = null;
+        mounter.hideKeyboardIn(mounter.host);
+        present();`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    '            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);',
+    '            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    '        mounter.hideKeyboardIn(container);\n        // The inset this window reported goes back to the activity, which\n        // learns about its own keyboard again the next time it shows one.\n        mounter.host.keyboardFromModal(0);',
+    '        mounter.hideKeyboardIn(container);\n        container.keyboard = 0;\n        // The inset this window reported goes back to the activity, which\n        // learns about its own keyboard again the next time it shows one.\n        mounter.host.keyboardFromModal(0);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    `        @Override
+        public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+            int ime = keyboardHeight(insets);
+            if (ime != keyboard) {`,
+    `        @Override
+        public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+            int rawIme = keyboardHeight(insets);
+            View focus = findFocus();
+            int ime = (rawIme > 0 && focus != null && focus.onCheckIsTextEditor()) ? rawIme : 0;
+            if (ime != keyboard) {`);
+  // Ignore an already-open host keyboard when a bottom sheet starts presenting (it is being dismissed
+  // by the modal) so detent sheets open directly at their initial detent (e.g. 72%) without jumping
+  // to the largest detent (98%) and snapping back once the host IME finishes hiding.
+  edit('crates/nsh-base/src/sheet.rs',
+    `    // Detents make their own translation and fade, only while the sheet
+    // shows with some (\`Detents::graph\`): a sheet without them makes no
+    // more of the graph than the nodes above.
+    let detents = Detents::new(&props, cx, motion);`,
+    `    let ignore_host_keyboard = signal(false);
+    let was_shown = stored(false);
+    effect(move || {
+        let shown = motion.shown.get();
+        let lifted = keyboard_lift() > Points::ZERO;
+        if shown && !was_shown.replace(true) {
+            if lifted {
+                ignore_host_keyboard.set(true);
+                dismiss_keyboard();
+            } else if ignore_host_keyboard.get_untracked() {
+                ignore_host_keyboard.set(false);
+            }
+        } else if !shown {
+            was_shown.replace(false);
+            if ignore_host_keyboard.get_untracked() {
+                ignore_host_keyboard.set(false);
+            }
+        } else if !lifted && ignore_host_keyboard.get_untracked() {
+            ignore_host_keyboard.set(false);
+        }
+    });
+    // Detents make their own translation and fade, only while the sheet
+    // shows with some (\`Detents::graph\`): a sheet without them makes no
+    // more of the graph than the nodes above.
+    let detents = Detents::new(&props, cx, motion, ignore_host_keyboard);`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `                    let lift = keyboard_lift();
+                    let above = Length::from(lift);`,
+    `                    let lift = sheet_keyboard_lift(motion.shown, ignore_host_keyboard);
+                    let above = Length::from(lift);`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `                .inline_style(move || {
+                    let style = props.popup_style.get();
+                    let lift = keyboard_lift();
+                    if props.side.get() != Placement::Bottom || lift <= Points::ZERO {`,
+    `                .inline_style(move || {
+                    let style = props.popup_style.get();
+                    let lift = sheet_keyboard_lift(motion.shown, ignore_host_keyboard);
+                    if props.side.get() != Placement::Bottom || lift <= Points::ZERO {`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `    /// A finger moves it.
     dragging: Stored<bool>,
-    owner: Owner,`, `    /// A finger moves it.
+    owner: Owner,
+}
+
+impl Detents {
+    fn new(props: &SheetProps, cx: Scope<SheetEvent>, motion: SheetMotion) -> Self {`,
+    `    /// A finger moves it.
     dragging: Stored<bool>,
-    /// Bottom inset applied once settled at a smaller detent (0 while dragging or at the largest detent).
-    settled_inset: Signal<Points>,
-    /// Cancels a pending settled-inset commit if another drag or detent move starts.
-    inset_generation: Stored<u64>,
-    owner: Owner,`);
-  edit('crates/nsh-base/src/sheet.rs', `            aimed: stored(None),
+    ignore_host_keyboard: Signal<bool>,
+    owner: Owner,
+}
+
+fn sheet_keyboard_lift(shown: Signal<bool>, ignore_host_keyboard: Signal<bool>) -> Points {
+    if !shown.get() || ignore_host_keyboard.get() {
+        Points::ZERO
+    } else {
+        keyboard_lift()
+    }
+}
+
+impl Detents {
+    fn new(
+        props: &SheetProps,
+        cx: Scope<SheetEvent>,
+        motion: SheetMotion,
+        ignore_host_keyboard: Signal<bool>,
+    ) -> Self {`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `        let resting = computed(move || {
+            if keyboard_lift() > Points::ZERO {`,
+    `        let resting = computed(move || {
+            if sheet_keyboard_lift(motion.shown, ignore_host_keyboard) > Points::ZERO {`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `            aimed: stored(None),
             dragging: stored(false),
-            owner: Owner::current(),`, `            aimed: stored(None),
+            owner: Owner::current(),`,
+    `            aimed: stored(None),
             dragging: stored(false),
-            settled_inset: signal(Points::ZERO),
-            inset_generation: stored(0),
+            ignore_host_keyboard,
             owner: Owner::current(),`);
-  edit('crates/nsh-base/src/sheet.rs', `    /// The panel's height: its largest detent's (tracked).
-    fn largest(self) -> Option<Points> {
-        self.heights
-            .with(|h| h.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)))
-    }`, `    /// The panel's height: its largest detent's (tracked).
-    fn largest(self) -> Option<Points> {
-        self.heights
-            .with(|h| h.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)))
+  edit('crates/nsh-base/src/sheet.rs',
+    `        let footer = if keyboard_lift() > Points::ZERO {`,
+    `        let footer = if sheet_keyboard_lift(self.motion.shown, self.ignore_host_keyboard) > Points::ZERO {`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java',
+    '        float reported = modalKeyboard > 0 ? modalKeyboard : ime;',
+    '        float reported = mounter.hasShownModal() ? modalKeyboard : ime;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java',
+    `    void keyboardFromModal(int px) {
+        if (modalKeyboard == px) return;
+        modalKeyboard = px;
+        publishEnvironment(getRootWindowInsets());
+    }`,
+    `    void keyboardFromModal(int px) {
+        if (modalKeyboard == px) return;
+        modalKeyboard = px;
+        publishEnvironment(getRootWindowInsets());
     }
 
-    /// Bottom inset of the visible viewport when settled at a smaller detent.
-    fn settled_bottom_inset(self) -> Points {
-        if keyboard_lift() > Points::ZERO {
-            return Points::ZERO;
+    /** Re-publish keyboard environment immediately when modals enter or leave the screen. */
+    void refreshKeyboardForModals() {
+        publishEnvironment(getRootWindowInsets());
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    `        if (modal != null) {
+            modal.dismiss();
+            // The batch's end updates the back button without it.
+            shownModals.remove(modal);
+            modals.remove(id);
+            touchTrackers.remove(modal.touches());
+        }`,
+    `        if (modal != null) {
+            boolean hadModal = !shownModals.isEmpty();
+            modal.dismiss();
+            // The batch's end updates the back button without it.
+            shownModals.remove(modal);
+            modals.remove(id);
+            touchTrackers.remove(modal.touches());
+            if (hadModal && shownModals.isEmpty()) host.refreshKeyboardForModals();
+        }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    '                case 2: v.setTranslationY(value * density); break;',
+    '                case 2: v.setTranslationY(value * density); if (!shownModals.isEmpty() && v.getRootView() != host.getRootView()) scheduleModalScrollInsets(); break;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    `        for (int id : dirtyModals) {
+            ModalHost modal = modals.get(id);
+            if (modal == null) continue;
+            if (hosts.get(id, -1) >= 0) {
+                modal.show();
+                shownModals.remove(modal);
+                shownModals.add(modal);
+                modal.statusBar(Math.max(barStyle, 0), barHidden, night());
+            } else {
+                modal.dismiss();
+                shownModals.remove(modal);
+            }
         }
-        self.settled_inset.get()
+        dirtyModals.clear();`,
+    `        boolean hadModals = !shownModals.isEmpty();
+        for (int id : dirtyModals) {
+            ModalHost modal = modals.get(id);
+            if (modal == null) continue;
+            if (hosts.get(id, -1) >= 0) {
+                modal.show();
+                shownModals.remove(modal);
+                shownModals.add(modal);
+                modal.statusBar(Math.max(barStyle, 0), barHidden, night());
+            } else {
+                modal.dismiss();
+                shownModals.remove(modal);
+            }
+        }
+        dirtyModals.clear();
+        if (hadModals != !shownModals.isEmpty()) host.refreshKeyboardForModals();
+        if (!shownModals.isEmpty()) scheduleModalScrollInsets();`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    `    /** A modal closed itself (\`closeOnEscape\`): the back button no longer goes to it. */
+    void modalClosed(ModalHost modal) {
+        shownModals.remove(modal);
+        updateBack();
+    }`,
+    `    /** A modal closed itself (\`closeOnEscape\`): the back button no longer goes to it. */
+    void modalClosed(ModalHost modal) {
+        boolean hadModal = !shownModals.isEmpty();
+        shownModals.remove(modal);
+        updateBack();
+        if (hadModal && shownModals.isEmpty()) host.refreshKeyboardForModals();
     }
 
-    fn commit_settled_inset(self, target: f32, end: Option<nsh_core::element::AnimationEnd>) {
-        let next = Points(target.max(0.0));
-        let generation = self.inset_generation.get().wrapping_add(1);
-        self.inset_generation.replace(generation);
-        if end.is_none() || (self.settled_inset.get_untracked().0 - next.0).abs() < 0.5 {
-            if self.settled_inset.get_untracked() != next {
-                self.settled_inset.set(next);
-            }
-            return;
+    private final Runnable syncModalScrollInsetsTask = this::syncAllModalScrollInsets;
+
+    private void scheduleModalScrollInsets() {
+        host.removeCallbacks(syncModalScrollInsetsTask);
+        host.postDelayed(syncModalScrollInsetsTask, 80);
+    }
+
+    private void syncAllModalScrollInsets() {
+        for (ModalHost modal : shownModals) {
+            if (!modal.shown()) continue;
+            syncModalScrollSubtree(modal.root, modal.root, 0f, false);
         }
-        let commit = move || {
-            if self.inset_generation.get() == generation
-                && !self.dragging.get()
-                && self.settled_inset.get_untracked() != next
-            {
-                self.settled_inset.set(next);
+    }
+
+    private void syncModalScrollSubtree(View view, Box modalRoot, float accumulatedTy, boolean bottomDocked) {
+        float ty = accumulatedTy + (view == modalRoot ? 0f : view.getTranslationY());
+        boolean docked = bottomDocked;
+        int rootHeight = modalRoot.getHeight();
+        if (!docked && view.getParent() == modalRoot && view.getTranslationY() > 0.5f && rootHeight > 0 && view.getBottom() >= rootHeight - 2) {
+            docked = true;
+        }
+        if (view instanceof ScrollBox) {
+            applyModalSheetInset((ScrollBox) view, modalRoot, ty, docked);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                syncModalScrollSubtree(group.getChildAt(i), modalRoot, ty, docked);
             }
-        };
-        let Some(end) = end else { return };
-        // Wait for the spring to finish (with a cap for platforms that do not report completion)
-        // so zero relayout happens during the 60/90Hz transition.
-        self.owner.run(|| {
-            spawn(async move {
-                if end.await {
-                    commit();
+        }
+    }
+
+    void syncSheetScrollInset(ScrollBox scroll) {
+        if (shownModals.isEmpty() || scroll.getRootView() == host.getRootView()) return;
+        ModalHost owner = null;
+        for (ModalHost modal : shownModals) {
+            if (!modal.shown()) continue;
+            for (android.view.ViewParent p = scroll.getParent(); p instanceof View; p = p.getParent()) {
+                if (p == modal.root) {
+                    owner = modal;
+                    break;
                 }
-            });
-            set_timeout(std::time::Duration::from_millis(650), commit);
-        });
-    }`);
-  edit('crates/nsh-base/src/sheet.rs', `                } else if self.aimed.replace(None).is_some_and(|y| y != 0.0) {
-                    // The detents went while it rested lower: back to
-                    // where a sheet without them rests.
-                    self.motion.come_in();
-                }`, `                } else if self.aimed.replace(None).is_some_and(|y| y != 0.0) {
-                    // The detents went while it rested lower: back to
-                    // where a sheet without them rests.
-                    self.commit_settled_inset(0.0, None);
-                    self.motion.come_in();
-                }`);
-  edit('crates/nsh-base/src/sheet.rs', `    fn laid_out(self, height: Points) {
-        if self.laid.get_untracked() != height {
-            self.laid.set(height);
+            }
+            if (owner != null) break;
         }
-        let target = self.target_untracked();
-        self.motion.rest_at(target.unwrap_or(0.0));
-    }`, `    fn laid_out(self, height: Points) {
-        if self.laid.get_untracked() != height {
-            self.laid.set(height);
+        if (owner == null) return;
+        float ty = 0f;
+        boolean docked = false;
+        int rootHeight = owner.root.getHeight();
+        for (android.view.ViewParent p = scroll.getParent(); p instanceof View && p != owner.root; p = p.getParent()) {
+            View pv = (View) p;
+            ty += pv.getTranslationY();
+            if (pv.getParent() == owner.root && pv.getTranslationY() > 0.5f && rootHeight > 0 && pv.getBottom() >= rootHeight - 2) {
+                docked = true;
+            }
         }
-        let target = self.target_untracked();
-        self.motion.rest_at(target.unwrap_or(0.0));
-        if !self.dragging.get() && !self.motion.settled.get_untracked() {
-            self.commit_settled_inset(target.unwrap_or(0.0), None);
-        }
-    }`);
-  edit('crates/nsh-base/src/sheet.rs', `    fn go_to(self, y: f32, velocity: Option<f32>) {
-        self.aimed.replace(Some(y));
-        if reduce_motion() {
-            self.motion.drag_y.set(y);
+        applyModalSheetInset(scroll, owner.root, ty, docked);
+    }
+
+    private void applyModalSheetInset(ScrollBox scroll, Box modalRoot, float ty, boolean docked) {
+        int rootHeight = modalRoot.getHeight();
+        if (!docked || ty <= 0.5f || rootHeight <= 0) {
+            scroll.setSheetPaddingBottom(0);
             return;
         }
-        let mut spring = Spring::new(DETENT_SPRING_MS).damping_ratio(DETENT_DAMPING);
-        spring.velocity = velocity;
-        self.motion.drag_y.spring(y, spring);
-    }`, `    fn go_to(self, y: f32, velocity: Option<f32>) {
-        self.aimed.replace(Some(y));
-        if reduce_motion() {
-            self.motion.drag_y.set(y);
-            self.commit_settled_inset(y, None);
-            return;
-        }
-        let mut spring = Spring::new(DETENT_SPRING_MS).damping_ratio(DETENT_DAMPING);
-        spring.velocity = velocity;
-        let end = self.motion.drag_y.spring(y, spring);
-        self.commit_settled_inset(y, Some(end));
-    }`);
-  edit('crates/nsh-base/src/sheet.rs', `    /// A finger took the panel.
-    fn grab(self) {
-        self.dragging.replace(true);
-        self.aimed.replace(None);
-    }`, `    /// A finger took the panel.
-    fn grab(self) {
-        self.dragging.replace(true);
-        self.aimed.replace(None);
-        let generation = self.inset_generation.get().wrapping_add(1);
-        self.inset_generation.replace(generation);
+        // Ignore entrance/dismissal off-screen translations.
+        if (ty >= rootHeight * 0.65f) return;
+        int maxInset = Math.max(0, scroll.getHeight() - px(48));
+        scroll.setSheetPaddingBottom(Math.min(Math.round(ty), maxInset));
     }`);
 }
 

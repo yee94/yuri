@@ -25,8 +25,8 @@ export function createModelPickerSheet(onClose: () => void, native = false) {
       if (native && typeof detent === 'object' && 'fraction' in detent) expanded.set(detent.fraction > (lower + upper) / 2);
     }) as NonNullable<SheetProps['onDetentChange']>,
     footer,
-    // Native detent sheets apply settled bottom inset inside Sheet itself (zero relayout while
-    // dragging/springing, zero bottom blank at 98%, and no double padding at 72%).
+    // Android ScrollBox applies unclipped bottom scroll padding (`clipToPadding=false`) when
+    // settled inside a lower-detent sheet, so dragging and opening never expose a blank bottom band.
     clippedBottom() { return 0; },
     reset() { expanded.set(false); dragging.set(null); },
     start(time = Date.now()) { start = height(); samples.length = 0; sampleHeight(samples, start, time); },
