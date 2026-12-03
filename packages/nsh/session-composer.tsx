@@ -43,6 +43,7 @@ export function NativeSessionComposer(props: {
   recording: boolean;
   onDictation: () => void;
   accessories?: JSX.Element;
+  resizeHandle?: JSX.Element;
   voiceTouch?: JSX.Element;
   modeControl?: JSX.Element;
   children?: JSX.Element;
@@ -51,13 +52,22 @@ export function NativeSessionComposer(props: {
   let editorHeight: number | undefined;
   const glassID = `${props.inputID}-glass`, editorID = `${props.inputID}-editor`;
   const resizedClass = () => props.resized ? 'flex-1 min-h-0' : undefined;
+  const surfaceStyle = () => {
+    const spacing = nativeDensity().chat.composerSurface;
+    return {
+      ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
+      ...spacing,
+      paddingTop: props.resizeHandle ? Math.max(spacing.paddingTop, 10) : spacing.paddingTop,
+    };
+  };
   return <View class={resizedClass()}>
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
     <View testID={glassID} ref={props.surfaceRef}
       class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'}
-      style={{ ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface), ...nativeDensity().chat.composerSurface }}>
+      style={surfaceStyle()}>
+      {props.resizeHandle}
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />
       <NativeComposerSpellcheck ownerID={glassID} inputID={props.inputID} />

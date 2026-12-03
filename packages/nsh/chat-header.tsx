@@ -130,6 +130,7 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   }
   // iOS 26 cancels a touch that begins on a bar-item view before `onPress`; the native owner reports the tap instead.
   // Both routes toggle from the state at press-down and ignore each other within a press, so one tap toggles once.
+  // The open panel's overlay reports that same press-down as an outside press and closes before `onPress` arrives.
   const downState: Record<string, { open: boolean; menu: boolean; at: number; claimed: boolean }> = {};
   const noteDown = (id: string) => { downState[id] = { open: open(), menu: menu(), at: Date.now(), claimed: false }; };
   // One press-down is answered once, by whichever route arrives first.
@@ -143,6 +144,9 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   function nativePress(id: string) {
     if (systemMenu && id === 'chat-header-options') return;
     if (id !== 'chat-header-metadata' && id !== 'chat-header-options' || !acceptPress(id)) return;
+    togglePressed(id);
+  }
+  function togglePressed(id: 'chat-header-metadata' | 'chat-header-options') {
     const down = downState[id], fresh = !!down && Date.now() - down.at < 1500;
     if (id === 'chat-header-metadata') showMetadata(!(fresh ? down.open : open()));
     else if (id === 'chat-header-options') setMenu(!(fresh ? down.menu : menu()));
@@ -179,7 +183,7 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   return <View class="flex-row items-center shrink-0" style={{ gap: chatHeaderLayout.actionGap, height: size() }}>
     <If when={props.native && platform.os === 'ios'}><NativeChatHeaderPress onPress={event => { if ('id' in event) nativePress(event.id); }} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
     <If when={props.target.kind === 'session' && !props.target.remote}><ChatHeaderPopup native={props.native} anchorID="chat-header-metadata" current={current} onError={error => props.onError?.(error)} open={open()} placement="bottom" align="end" offset={panel().offset} margin={panel().margin} popupClass={android ? 'rounded-[20px] p-2' : 'bg-card rounded-[20px] p-2'} popupStyle={{ width: panel().width, maxHeight: panel().maxHeight, ...(android ? androidMenuSurface() : { backdropFilter: 'blur(20px)' }) }}
-      onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (acceptPress('chat-header-metadata')) onPress?.(); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} compact={android} /></Button>}>
+      onOpenChange={event => showMetadata(event.open)} trigger={onPress => <Button onPressDown={() => noteDown('chat-header-metadata')} onPress={() => { if (acceptPress('chat-header-metadata') && onPress) togglePressed('chat-header-metadata'); }} testID="chat-header-metadata" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.header.openMetadataAria')}><ContextRing metadata={metadata()} compact={android} /></Button>}>
       <Scroll testID="chat-metadata-panel" style={{ maxHeight: panel().scrollMaxHeight }} contentClass="gap-1">
       <View class="flex-row items-center gap-3 px-3 py-3"><Icon name="git-branch" size={18} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.branch')}</Text><Text class="text-sm font-semibold text-foreground flex-1 text-right" style={{ numberOfLines: 1 }}>{metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : 'common.unavailable')}</Text></View>
       <View class="flex-row items-center gap-3 px-3 py-3"><ContextRing metadata={metadata()} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.context')}</Text><View class="flex-row flex-1 items-baseline justify-end gap-2"><Text class="text-sm font-semibold" style={{ color: contextColor(metadata().contextStale || metadata().pending || metadata().tokens === undefined || metadata().limit === undefined ? undefined : metadata().tokens! / metadata().limit!) }}>{percentage()}</Text><Text testID="chat-metadata-context" class="text-sm text-muted-foreground">{contextLabel()}</Text></View></View>
@@ -199,7 +203,7 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
         select(item.id);
       }}><Icon name="more-2" size={20} /></MenuButton> :
     <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={error => props.onError?.(error)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass={android ? 'rounded-2xl' : 'bg-card rounded-2xl border border-border'} popupStyle={{ width: 220, ...(android ? androidMenuSurface() : { backdropFilter: 'blur(20px)' }) }} onOpenChange={event => { if (current()) { menu.set(event.open); if (event.open) open.set(false); } }}
-      trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (acceptPress('chat-header-options')) onPress?.(); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
+      trigger={onPress => <Button onPressDown={() => noteDown('chat-header-options')} onPress={() => { if (acceptPress('chat-header-options') && onPress) togglePressed('chat-header-options'); }} testID="chat-header-options" class={buttonClass()} style={buttonSize()} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
       <Each of={workspaceItems()} key={item => item.id}>{(item, index) => <WorkspaceAction id={item().id} first={index() === 0} label={item().label} icon={item().icon}
         dirty={item().id === 'changes' && metadata().dirty} selected={item().id === 'auto-read' && props.autoRead?.preferred}
         disabled={item().id === 'auto-read' && !props.autoRead?.available} select={select} />}</Each>
