@@ -27,7 +27,7 @@ const logos: Record<string, typeof gpt> = { gpt, openai: gpt, claude, anthropic:
 /** Same pure brand matching and original artwork as ModelLogo, without React/glob. */
 export function NativeModelLogo(props: { modelID?: string | null; providerID?: string | null; size?: number }) {
   const source = computed(() => getModelBrandLogoCandidates(resolveModelBrand(props.modelID, props.providerID)).map(candidate => logos[candidate]).find(Boolean));
-  return <If when={source()} else={<Icon name="brain-ai-3" size={props.size ?? 16} />}><Image src={source()!} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, objectFit: 'contain', tintColor: token('foreground') }} /></If>;
+  return <If when={source()} else={<Icon name="brain-ai-3" size={props.size ?? 16} />}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, objectFit: 'contain', tintColor: token('foreground') }} /></If>;
 }
 
 export function nativeAgentAccent(name?: string) {
@@ -38,5 +38,5 @@ export function nativeAgentAccent(name?: string) {
 export function NativeAgentAvatar(props: { name?: string; size?: number }) {
   const source = computed(() => nativeAgentAvatarDataUri(props.name, nativeAgentPaletteTokens()));
   // Every seed keeps its own generated face rather than falling back to a different Agent.
-  return <View style={{ width: props.size ?? 16, height: props.size ?? 16 }}><If when={source()}><Image src={source()!} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, objectFit: 'contain', borderRadius: 2 }} /></If></View>;
+  return <View style={{ width: props.size ?? 16, height: props.size ?? 16 }}><If when={source()}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, objectFit: 'contain', borderRadius: 2 }} /></If></View>;
 }

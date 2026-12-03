@@ -29,5 +29,5 @@ export function NativeFileTypeIcon(props: { path: string; isDirectory?: boolean;
     }
     return result;
   });
-  return <Image src={source()} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, flexShrink: 0 }} />;
+  return <Image src={source()} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, flexShrink: 0 }} />;
 }

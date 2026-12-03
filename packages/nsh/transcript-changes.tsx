@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, platform, signal, Text, token, untracked, View, type Signal } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
+import { androidMotionInFlight } from './glass-surface';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { NativeVirtualRows } from './virtual-rows';
 import { t } from './i18n';
@@ -34,13 +35,28 @@ export function NativeTurnChangesCard(props: {
 }) {
   const android = platform.os === 'android';
   const actionLabel = android ? { fontSize: 11, numberOfLines: 1 } : undefined;
-  const expanded = untracked(() => props.disclosure) ?? signal(false), reverting = signal(false);
+  const fallbackExpanded = signal(false);
+  const disclosure = computed(() => props.disclosure ?? fallbackExpanded);
+  const expanded = () => disclosure()();
+  const setExpanded = (value: boolean) => disclosure().set(value);
+  const revertingKey = signal<string | null>(null);
+  const reverting = () => revertingKey() === cacheKey();
   const readNeeded = computed(() => needsTurnChangesRead(props.turn));
   const signature = computed(() => turnChangesSignature(props.turn));
   const cacheKey = computed(() => turnChangesCacheKey(props.turn));
   // Seed synchronously: a remounted row, older-page insertion or session re-entry presents the
   // settled card in its final form instead of reading the Host again.
-  const loadedFiles = signal<readonly TurnChangeFile[] | undefined>(untracked(() => readNeeded() ? cachedTurnChanges(props.target, cacheKey()) : undefined));
+  const loadedState = signal<{ key: string; files: readonly TurnChangeFile[] } | undefined>(
+    untracked(() => {
+      if (!readNeeded()) return undefined;
+      const key = cacheKey(), cached = cachedTurnChanges(props.target, key);
+      return cached ? { key, files: cached } : undefined;
+    }),
+  );
+  const loadedFiles = () => {
+    const state = loadedState();
+    return state?.key === cacheKey() ? state.files : undefined;
+  };
   let readAttempt = 0, alive = true;
   cleanup(() => { alive = false; readAttempt++; });
   async function load(operation: PageOperation, key: string) {
@@ -49,19 +65,20 @@ export function NativeTurnChangesCard(props: {
     const turn = props.turn;
     try {
       const files = await loadTurnChanges(props.target, key, () => readTurnChanges(operation.request, props.target, turn));
-      if (current()) loadedFiles.set(files);
+      if (current()) loadedState.set({ key, files });
     } catch {
       // Keep the projected file list when the historical diff is unavailable.
     }
   }
   effect(() => {
     const operation = props.operation(), needed = readNeeded(), key = cacheKey();
+    const scrolling = androidMotionInFlight();
     untracked(() => {
       readAttempt++;
       if (!needed) return;
       const cached = cachedTurnChanges(props.target, key);
-      if (cached) { if (loadedFiles() !== cached) loadedFiles.set(cached); return; }
-      if (operation?.current() && !loadedFiles()) void load(operation, key);
+      if (cached) { if (loadedFiles() !== cached) loadedState.set({ key, files: cached }); return; }
+      if (!scrolling && operation?.current() && !loadedFiles()) void load(operation, key);
     });
   });
   const files = computed(() => turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? loadedFiles() : undefined));
@@ -82,9 +99,10 @@ export function NativeTurnChangesCard(props: {
   }
   async function revert() {
     if (!props.onRevert || props.revertDisabled || reverting() || !props.operation()?.current()) return;
-    reverting.set(true);
+    const key = cacheKey();
+    revertingKey.set(key);
     try { await props.onRevert(messageID()); }
-    finally { if (alive) reverting.set(false); }
+    finally { if (alive && revertingKey() === key) revertingKey.set(null); }
   }
   return <If when={count() > 0}>
     <View testID={`turn-changes-${props.turn.turnId}`} class="rounded-2xl p-1.5 android:p-1" style={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 5.5%, ${token('background')})` }}>
@@ -113,7 +131,7 @@ export function NativeTurnChangesCard(props: {
           </Button>;
         }}</NativeVirtualRows>
       </View></If>
-      <If when={hidden() > 0}><Button testID="turn-changes-expand" class="min-h-9 android:min-h-7 px-2 flex-row items-center gap-1.5" onPress={() => expanded.set(!expanded())}><Text class="text-xs font-medium text-muted-foreground" style={actionLabel}>{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
+      <If when={hidden() > 0}><Button testID="turn-changes-expand" class="min-h-9 android:min-h-7 px-2 flex-row items-center gap-1.5" onPress={() => setExpanded(!expanded())}><Text class="text-xs font-medium text-muted-foreground" style={actionLabel}>{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
     </View>
   </If>;
 }

@@ -141,7 +141,7 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
       }
       if (platform.os === 'ios' || platform.os === 'android') return <MenuButton testID={testID()} class={triggerClass} style={triggerStyle} accessibilityLabel={label()}
         items={items()} onSelect={({ id }) => select(id)}>{icon()}</MenuButton>;
-      return <Menu placement="top" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-md"
+      return <Menu placement="top" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1 shadow-md android:shadow-none"
         trigger={<View testID={testID()} role="button" focusable class={triggerClass} style={triggerStyle} hitSlop={10} accessibilityLabel={label()}>{icon()}</View>}>
         <Each of={items()} key={item => item.id}>{item => <MenuItem class="min-h-11 justify-center rounded-lg px-3 hover:bg-accent active:bg-accent" onSelect={() => select(item().id)}>
           <Text class="text-sm text-card-foreground">{item().label}</Text>

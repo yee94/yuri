@@ -135,7 +135,8 @@ function DiffTotals(props: { added: number; removed: number }) {
 }
 function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   const create = () => signal(false);
-  const expanded = untracked(() => props.body.retained?.(`group:${props.node.key}`, create) ?? create());
+  const expandedSignal = computed(() => props.body.retained?.(`group:${props.node.key}`, create) ?? create());
+  const expanded = () => expandedSignal()();
   const palette = nativeToolPaletteTokens;
   const skill = () => props.node.kind === 'skill';
   const description = () => {
@@ -152,7 +153,7 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
   return <View>
     <Button testID={`body-${props.node.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(skill() ? expanded() ? 'chat.skillGroup.collapseAria' : 'chat.skillGroup.expandAria' : expanded() ? 'chat.usedGroup.collapseAria' : 'chat.usedGroup.expandAria')}
-      onPress={() => { if (props.body.current()) { chatPressFeedback(); expanded.set(!expanded()); } }}>
+      onPress={() => { if (props.body.current()) { chatPressFeedback(); expandedSignal().set(!expanded()); } }}>
       <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={props.node.active} else={<Icon name={skill() ? 'book' : 'search'} size={13} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
       <NativeShimmerText testID={`body-${props.node.key}-${props.node.active ? 'active' : 'settled'}`} class="text-muted-foreground font-medium" active={props.node.active}
         text={t(skill() ? 'chat.tools.display.skill' : props.node.active ? 'chat.usedGroup.running' : 'chat.usedGroup.used')} style={{ ...nativeToolLabelStyle(), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
@@ -173,8 +174,8 @@ function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
     await props.body.activityMaterialization?.request([messageID]);
     return props.body.row.messages.find(message => message.id === messageID)?.content?.find(part => part.id === partID && part.slim !== true);
   }
-  const disclosure = untracked(() => props.body.retained?.(`tool:${props.part.key}`, () => signal(false)));
-  return <NativeToolRow disclosure={disclosure} tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
+  const disclosure = computed(() => props.body.retained?.(`tool:${props.part.key}`, () => signal(false)));
+  return <NativeToolRow disclosure={disclosure()} tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
     onOpenReadImageFile={props.body.onOpenReadImageFile} materializeReadImage={props.body.activityMaterialization ? materializeReadImage : undefined}
     onOpenLink={props.body.onOpenLink}
@@ -196,23 +197,23 @@ function CollapsibleReasoning(props: { part: NativeBodyPart; body: BodyProps; co
   const preview = computed(() => getReasoningSummary(content()));
   const streaming = () => nativeAppearance.current()?.chatRenderMode === 'live' && props.body.streaming === true && props.part.messageID === props.body.row.tail.id && typeof record(props.part.source.time).end !== 'number';
   const create = () => signal<{ key: string; expansion: ReasoningExpansionState }>({ key: props.part.key, expansion: initialReasoningExpansion(undefined, streaming()) });
-  const choice = untracked(() => props.body.retained?.(`reasoning:${props.part.key}`, create) ?? create());
+  const choiceSignal = computed(() => props.body.retained?.(`reasoning:${props.part.key}`, create) ?? create());
   effect(() => {
-    const key = props.part.key, active = streaming();
+    const key = props.part.key, active = streaming(), choice = choiceSignal();
     untracked(() => {
       const previous = choice();
       const next = previous.key === key ? reconcileReasoningExpansion(previous.expansion, active) : initialReasoningExpansion(undefined, active);
       if (previous.key !== key || previous.expansion !== next) choice.set({ key, expansion: next });
     });
   });
-  const expanded = () => choice().key === props.part.key && choice().expansion.expanded;
+  const expanded = () => choiceSignal()().key === props.part.key && choiceSignal()().expansion.expanded;
   const body = () => <NativeMessageText testID={`body-part-${props.part.key}`} markdown={content()} selectable links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body)}
     current={props.body.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />}
     class="text-muted-foreground" style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant', false, token('muted-foreground'))} codeBlockActions={[{ id: 'copy' }]} />;
   return <If when={!!content()}><View class="py-1">
     <Button testID={`body-reasoning-${props.part.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
       accessibilityLabel={t(expanded() ? 'chat.reasoningTrace.collapseAria' : 'chat.reasoningTrace.expandAria')}
-      onPress={() => { if (props.body.current()) { chatPressFeedback(); choice.set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); } }}>
+      onPress={() => { if (props.body.current()) { chatPressFeedback(); choiceSignal().set({ key: props.part.key, expansion: { expanded: !expanded(), source: 'user' } }); } }}>
       <Icon name={expanded() ? 'arrow-down-s' : 'brain-ai-3'} size={14} color={palette()?.icon ?? token('muted-foreground')} />
       <NativeShimmerText class="text-muted-foreground font-medium" active={streaming()} text={t(streaming() || expanded() ? 'chat.reasoningTrace.thinking' : 'chat.reasoningTrace.thought')} style={{ ...nativeToolLabelStyle(), color: palette()?.title, flexShrink: 0 }} current={props.body.current} />
       <If when={!streaming() && !expanded()}><Text class="text-muted-foreground flex-1" style={{ ...nativeToolLabelStyle(), color: palette()?.description, opacity: 0.8, minWidth: 0, numberOfLines: 1 }}>{preview()}</Text></If>
@@ -258,13 +259,13 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
         onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? path => { if (!props.body.target.remote) props.body.onOpenFile?.(path, props.body.target); } : undefined}
         current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} />}
         class="text-foreground" style={{ ...nativeChatTextStyle('user'), flexShrink: 0 }} styles={nativeTranscriptMarkdownStyles('user', clamped())}
-        onLayout={event => {
+        onLayout={props.enabled || props.onFlightReady ? event => {
           const height = event.bounds.size.height;
           if (!(height > 0)) return;
           const key = props.part.key;
           measured.set({ key, height });
           if (!preview()) props.onFlightReady?.(key);
-        }}
+        } : undefined}
         codeBlockActions={[{ id: 'copy' }]} />
       <If when={preview()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', bottom: 0, left: 0, right: 0,
         height: nativeChatTextStyle('user').lineHeight, pointerEvents: 'none',
@@ -342,7 +343,7 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   let flightView: ViewRef | null = null;
   const layoutGate = createSendFlightLayoutGate();
   function landFlight() {
-    if (!flightView) return;
+    if (!flightView || !flightHidden()) return;
     // A collapsed message's footprint is final only after its disclosure control has laid out.
     if (!layoutGate.ready(props.part.key, props.part.source.type === 'text' && collapsePreference(props.body) === true)) return;
     props.body.sendFlight?.destination(props.part.messageID, flightView);
@@ -370,7 +371,7 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
             class="text-foreground"
             style={nativeChatTextStyle('markdown')} styles={nativeTranscriptMarkdownStyles('assistant')} codeBlockActions={[{ id: 'copy' }]} />}>
             <UserText part={props.part} body={props.body} enabled={collapsePreference(props.body) === true} current={props.body.current} onClamp={props.onClamp}
-              onFlightReady={key => { layoutGate.markReady(key); landFlight(); }} />
+              onFlightReady={flightHidden() ? key => { layoutGate.markReady(key); landFlight(); } : undefined} />
           </If>
         </View>
       </View>
@@ -396,8 +397,8 @@ function Part(props: { part: NativeBodyPart; body: BodyProps; inActivity: boolea
   </View>;
 }
 function CompactionSeparator(props: { part: SessionCompactionPart; body: BodyProps }) {
-  const local = signal(false);
-  const expanded = computed(() => props.body.compactionDisclosure?.expanded(props.part.id) ?? local());
+  const local = signal<{ id: string; expanded: boolean } | null>(null);
+  const expanded = computed(() => props.body.compactionDisclosure?.expanded(props.part.id) ?? (local()?.id === props.part.id && local()!.expanded));
   const failed = () => props.part.status === 'failed';
   const running = () => props.part.status === 'running';
   const label = () => t(failed() ? 'chat.activity.compactionFailed' : running() ? 'chat.activity.compacting' : 'chat.activity.compactionCompleted');
@@ -413,7 +414,7 @@ function CompactionSeparator(props: { part: SessionCompactionPart; body: BodyPro
             if (!props.body.current()) return;
             chatPressFeedback();
             if (props.body.compactionDisclosure) props.body.compactionDisclosure.toggle(props.part.id);
-            else local.set(!local());
+            else local.set({ id: props.part.id, expanded: !expanded() });
           }}>
           <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{label()}</Text>
           <View accessible={false} style={{ transform: [{ rotate: expanded() ? 180 : 0 }] }}>
@@ -454,7 +455,15 @@ function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: b
 /** One body owner per real assistant run; content order and source identities remain authoritative. */
 export function NativeTranscriptBody(props: BodyProps) {
   const galleries = new Map<string, NativeMessageImageGallery>();
+  let galleryRowKey = untracked(() => props.row.key);
+  const syncGalleryRow = (rowKey: string) => {
+    if (galleryRowKey === rowKey) return;
+    galleries.clear();
+    galleryRowKey = rowKey;
+  };
+  effect(() => { syncGalleryRow(props.row.key); });
   const imageGallery = (messageID: string) => {
+    syncGalleryRow(untracked(() => props.row.key));
     const existing = galleries.get(messageID);
     if (existing) return existing;
     const gallery: NativeMessageImageGallery = new Set();
