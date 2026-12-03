@@ -142,6 +142,7 @@ import { confirmNativeHistoryRevert, createNativeTranscriptHistory, NativeMessag
 import { createTranscriptActions } from './transcript-actions-core';
 import { NativeTurnChangesCard } from './transcript-changes';
 import { turnChangesSignature, workspaceTurnChange } from './transcript-changes-model';
+import { isRestartNotice } from '../ui/src/components/chat/message/assistantErrorPresentation';
 import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
@@ -155,7 +156,7 @@ import { createNativeReadingHold } from './history-reading-hold';
 import { NativeHistoryLoading } from './history-loading';
 import { createNativeHistoryFocus, type NativeHistoryFocusState } from './history-focus';
 import { createNativeHistoryFooterController } from './history-footer-controller';
-import { createNativePendingHeaders, nativeRowTurnPresentation, nativeSessionReplyStatus, nativeTurnHeaderMessage, nativeUserActionsVisible } from './transcript-tools-turn-model';
+import { createNativePendingHeaders, nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnHeaderMessage, nativeUserActionsVisible } from './transcript-tools-turn-model';
 import { createNativeReplyStatusPresentation, createNativeTurnModelNames, NativeSessionReplyFooter, NativeSessionReplyStatus, NativeTurnError, NativeTurnHeader } from './transcript-tools-turn';
 import { ProjectsHome, ProjectDetail, type ProjectsNavigation } from './projects';
 import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-sheet';
@@ -2410,8 +2411,9 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             const message = row().head.contextRaw, peerID = message?.role === 'peer' ? text(message.fromAssistantID) : '';
             return peerID ? app.bots().find(bot => bot.id === peerID) ?? { id: peerID, name: text(message?.fromAssistantName) } : contactBot();
           };
+          const isRestart = () => isRestartNotice(nativeMessageEntry(row().head).info);
           const renderContent = (measure: (height: number) => void) => (
-          <View class={(!session ? '' : item().role === 'user' ? 'pt-2' : row().head.role === 'assistant' ? '' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={{ flexShrink: 0, minHeight: streaming() && floor() > 0 ? floor() : undefined }}
+          <View class={(!session ? '' : item().role === 'user' && !isRestart() ? 'pt-2' : row().head.role === 'assistant' || isRestart() ? '' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={{ flexShrink: 0, minHeight: streaming() && floor() > 0 ? floor() : undefined }}
             onLayout={event => { const height = event.bounds.size.height; measure(height); const current = untracked(floor), next = nextStreamingHeightFloor(current, height, untracked(streaming)); if (next !== current) floor.set(next); }}>
             <If when={hasTurnHeader()}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></If>
             <AssistantTranscriptRow enabled={props.target.kind === 'assistant'} outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'} bot={sender()} active={chat.active()} pauseAvatar={!!contactFlight?.pending()} queued={chat.queuedAssistantTurn?.(row().head)}
@@ -2455,11 +2457,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           );
           const renderFlightRow = (render: typeof renderContent) => <NativeSendFlightRow flight={sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={render} />;
           if (session) {
-            // Keep Web mobile turn cadence: user actions sit right under the bubble (0pt) with 28pt to the reply header (matching Web mobile sticky `h-9` + `pt-4` = 52px from bubble bottom, 28px from 24px actions); completed turns keep 32pt before the next user row (`pb-2` 8pt footer + 32pt + user `pt-2` 8pt = 48pt).
             const gap = () => {
-              if (followedByStatus() && statusInListFooter() && !pendingTailHeader()) return 0;
-              if (row().head.role === 'user') return 28;
-              return 32;
+              const rows = bodyRows(), index = historyList.indexOf(row().key);
+              if (index === undefined) return 0;
+              return nativeSessionRowGap(rows, index, { suppressTailGap: followedByStatus() && statusInListFooter() && !pendingTailHeader() });
             };
             const track = (id: string) => {
               const count = historyList.keys().length;

@@ -8,7 +8,7 @@ import { isUserShellMessage } from '../ui/src/components/chat/lib/shellBridge';
 import { readUserMessageHeaderIdentity, resolveAssistantHeaderModel, shouldShowPendingAssistantHeader } from '../ui/src/components/chat/lib/pendingAssistantHeader';
 import { normalizeUserDisplayParts } from '../ui/src/components/chat/message/normalizeUserDisplayParts';
 import { getProviderModelDisplayName, type DisplayProvider } from '../ui/src/lib/modelDisplay';
-import { resolveAssistantErrorPresentation } from '../ui/src/components/chat/message/assistantErrorPresentation';
+import { isRestartNotice, resolveAssistantErrorPresentation } from '../ui/src/components/chat/message/assistantErrorPresentation';
 import { isAssistantMessageCompleted } from '../ui/src/components/chat/lib/visibleSortedAssistants';
 import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 import { hasConfirmedTerminalStop } from '../ui/src/components/chat/lib/turns/assistantMessageLifecycle';
@@ -63,6 +63,17 @@ export function nativeTurnModelName(message: Pick<Message, 'modelID' | 'provider
 }
 export function nativeUserActionsVisible(row: NativeBodyRow) {
   return nativeMessageRole(row.head) === 'user' && nativeMessageEntry(row.head).info.nativeType !== 'synthetic' && normalizeUserDisplayParts(nativeMessageEntry(row.head).parts).length > 0;
+}
+/** Matches Web mobile turn cadence: 0pt between rows within the same turn (split by restart notices / auto-compaction checkpoints), 28pt after a user message row, 32pt after a completed turn. */
+export function nativeSessionRowGap(rows: readonly NativeBodyRow[], index: number, options?: { suppressTailGap?: boolean }): number {
+  const row = rows[index];
+  if (!row) return 0;
+  if (options?.suppressTailGap && index === rows.length - 1) return 0;
+  const restart = isRestartNotice(nativeMessageEntry(row.head).info);
+  if (row.head.role === 'user' && !restart) return 28;
+  const next = rows[index + 1];
+  if (next && (next.turn && next.turn === row.turn || isRestartNotice(nativeMessageEntry(next.head).info))) return 0;
+  return 32;
 }
 export function nativeTurnErrorPresentation(row: NativeBodyRow, translate: Parameters<typeof resolveAssistantErrorPresentation>[1], executionError?: string) {
   const last = row.turn?.assistantMessageIds.at(-1);

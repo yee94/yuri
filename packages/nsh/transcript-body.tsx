@@ -565,9 +565,9 @@ function SessionBody(props: BodyProps) {
     if (inline) return isMarkdown(inline) ? 4 : 0;
     return fillVisible() || activityNodes().length > 0 || activityHeader() ? 0 : 4;
   };
-  return <View testID={`turn-body-${props.row.key}`} class={props.row.head.role === 'assistant' ? '' : 'gap-2'}
+  return <View testID={`turn-body-${props.row.key}`} class={props.row.head.role === 'assistant' || restart() ? '' : 'gap-2'}
     style={{ paddingTop: firstMarkdown() ? 6 : 0, paddingBottom: replyChromeInset() }}>
-    <If when={restart()}><View class={`flex-row items-center gap-2${props.row.head.role === 'assistant' ? ' mb-2' : ''}`}><Icon name="restart" size={14} /><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.response.continuingAfterRestart')}</Text></View></If>
+    <If when={restart()}><View testID={`restart-notice-${props.row.key}`} class="py-1.5 flex-row items-center gap-1.5"><View class="h-5 items-center justify-center"><Icon name="restart" size={14} color={token('muted-foreground')} /></View><Text class="text-muted-foreground shrink min-w-0" style={{ ...nativeChatTextStyle('meta'), lineHeight: Math.max(20, nativeChatTextStyle('meta').fontSize ?? 13), numberOfLines: 1 }}>{t('chat.response.continuingAfterRestart')}</Text></View></If>
     <If when={plan().hasActivity}>
       <If when={activityHeader()}><Button testID={`body-activity-${props.row.key}`} class="my-1 min-h-6 py-0.5 -mx-2 px-2 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
         accessibilityLabel={t(expanded() ? 'chat.activity.collapseAria' : 'chat.activity.expandAria')}

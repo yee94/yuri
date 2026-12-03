@@ -8,13 +8,14 @@ import { assistantQueueFrom, queuedAssistantMessage } from './assistants-present
 import { AssistantSwipeRow } from './assistants-swipe';
 import { AssistantAvatar } from './assistants-avatar-live';
 import { NativeTranscriptBody } from './transcript-body';
-import { nativeBodyRows } from './transcript-body-model';
+import { isRestartNotice } from '../ui/src/components/chat/message/assistantErrorPresentation';
+import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 import { messageFrom } from './model';
 import { language, t } from './i18n';
 import { AssistantContactCard, createContactCardBranches } from './assistants-contact-card';
 import { NativeSendFlightRow, createNativeSendFlight } from './assistants-send-flight';
 import { createNativeReplyStatusPresentation, NativeSessionReplyFooter, NativeSessionReplyStatus, NativeTurnHeader } from './transcript-tools-turn';
-import { nativeSessionReplyStatus, nativeTurnHeaderMessage } from './transcript-tools-turn-model';
+import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnHeaderMessage } from './transcript-tools-turn-model';
 import { createNativeHistoryList } from './history-list';
 import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { NativeComposerSend } from './composer-send';
@@ -108,6 +109,7 @@ function SessionFlightFixture() {
   const earlier = Array.from({ length: 60 }, (_, index) => messageFrom({ id: `earlier-${index}`, role: 'user', text: `更早的消息 ${index + 1}` })!);
   const tool = signal('');
   const measureSpacing = signal(false), growReply = signal(false), toolPhase = signal<'running' | 'completed' | undefined>(undefined), toolFirst = signal(false);
+  const restartMode = signal<'none' | 'tools' | 'markdown'>('none');
   const assistant = (finish?: string) => {
     const spacing = measureSpacing();
     const content: unknown[] = spacing && toolFirst()
@@ -116,9 +118,22 @@ function SessionFlightFixture() {
     if (spacing && toolPhase()) content.push({ type: 'tool', id: 'spacing-tool', tool: 'question', state: { status: toolPhase(), input: {} } });
     if (spacing && growReply()) content.push({ type: 'text', id: 'spacing-text', text: '这是回复的第二段。\n\n第三段。' });
     if (!finish && tool()) content.push({ type: 'tool', id: 'status-tool', tool: tool(), state: { status: 'running', input: {} } });
-    return messageFrom({ id: 'flight-reply', role: 'assistant', parentID: userID, finish, content })!;
+    return messageFrom({ id: 'flight-reply', role: 'assistant', parentID: userID, finish: restartMode() === 'none' ? finish : undefined, content })!;
   };
-  const rows = computed(() => nativeBodyRows([...(longHistory() ? earlier : []), prior, ...(stage() > 0 ? [user()] : []), ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : [])]));
+  const restartNotice = messageFrom({ id: 'spacing-restart', type: 'synthetic', description: 'Continuing after restart', time: { created: createdAt + 1500 } })!;
+  const assistantAfterRestart = (finish?: string) => messageFrom({
+    id: 'flight-reply-after-restart', role: 'assistant', parentID: userID, finish,
+    content: restartMode() === 'tools'
+      ? [{ type: 'tool', id: 'spacing-after-tool', tool: 'question', state: { status: 'completed', input: {} } }]
+      : [{ type: 'text', id: 'spacing-after-text', text: '重启后继续的正文。' }],
+  })!;
+  const rows = computed(() => nativeBodyRows([
+    ...(longHistory() ? earlier : []),
+    prior,
+    ...(stage() > 0 ? [user()] : []),
+    ...(stage() > 1 ? [assistant(stage() === 3 ? 'stop' : undefined)] : []),
+    ...(stage() > 1 && restartMode() !== 'none' ? [restartNotice, assistantAfterRestart(stage() === 3 ? 'stop' : undefined)] : []),
+  ]));
   const history = createNativeHistoryList(rows);
   const motion = createSessionReplyMotion(() => true, history.indexOf, readMetrics);
   const replySamples = signal('');
@@ -141,8 +156,9 @@ function SessionFlightFixture() {
   const pendingHeader = () => measureSpacing() && stage() === 1;
   const headerStatus = () => !!status.displayed() && stage() === 1;
   const gap = (row: ReturnType<typeof rows>[number]) => {
-    if (headerStatus() && rows().at(-1)?.key === row.key && !pendingHeader()) return 0;
-    return row.head.role === 'user' ? 28 : 32;
+    const list = rows(), index = list.findIndex(entry => entry.key === row.key);
+    if (index < 0) return 0;
+    return nativeSessionRowGap(list, index, { suppressTailGap: headerStatus() && index === list.length - 1 && !pendingHeader() });
   };
   function sampleStatusChange() {
     tool.set('bash');
@@ -179,6 +195,7 @@ function SessionFlightFixture() {
       <Button testID="session-flight-tool-first" onPress={() => toolFirst.set(!toolFirst())}><Text>Tool first</Text></Button>
       <Button testID="session-flight-tool" onPress={() => toolPhase.set(toolPhase() === 'completed' ? undefined : toolPhase() ? 'completed' : 'running')}><Text>Update tool</Text></Button>
       <Button testID="session-flight-grow-reply" onPress={() => growReply.set(true)}><Text>Grow reply</Text></Button>
+      <Button testID="session-flight-restart" onPress={() => restartMode.set(restartMode() === 'none' ? 'tools' : restartMode() === 'tools' ? 'markdown' : 'none')}><Text>Restart</Text></Button>
     </View></If>
     <If when={!!statusSamples()}><Text style={{ position: 'absolute', left: 0, top: 0, height: 1, opacity: 0 }}>{statusSamples()}</Text></If>
     <List ref={flight.transcriptRef} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 40 }} class="flex-1" contentStyle={{ paddingHorizontal: 12 }} each={history.keys()} keyExtractor={key => key}
@@ -190,24 +207,27 @@ function SessionFlightFixture() {
       </SessionReplyMotionTail>}>
       {key => {
         const observed = history.observe(key);
-        return <If when={observed()}>{row => <Each of={[key()]} key={id => id}>{id =>
-          <NativeSendFlightRow flight={flight} id={row().head.id} render={measure =>
+        return <If when={observed()}>{row => <Each of={[key()]} key={id => id}>{id => {
+          const isRestart = () => isRestartNotice(nativeMessageEntry(row().head).info);
+          const hasHeader = () => row().head.role === 'assistant' && nativeRowTurnPresentation(row(), stage() === 2)?.header === true;
+          const isLastRow = () => rows().at(-1)?.key === row().key;
+          return <NativeSendFlightRow flight={flight} id={row().head.id} render={measure =>
             <SessionReplyMotionRow motion={motion} rowKey={id()} track={(history.indexOf(id()) ?? -1) >= history.keys().length - 2 && !flight.locksRow(id())} entering={id() === 'flight-reply'} gap={gap(row())} testID={`session-flight-row-${id()}`}>
-              <View class={row().head.role === 'user' ? 'pt-2' : ''} style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height + gap(row()))}>
-                <If when={row().head.role === 'assistant'}><NativeTurnHeader message={nativeTurnHeaderMessage(row())} modelName="Fixture" /></If>
+              <View class={row().head.role === 'user' && !isRestart() ? 'pt-2' : ''} style={{ flexShrink: 0 }} onLayout={event => measure(event.bounds.size.height + gap(row()))}>
+                <If when={hasHeader()}><NativeTurnHeader message={nativeTurnHeaderMessage(row())} modelName="Fixture" /></If>
                 <View style={{ backgroundColor: row().head.id === userID && !collapsed() ? '#ff00bb' : undefined }}>
                   <NativeTranscriptBody row={row()} sendFlight={flight} target={target} current={() => true} renderCard={() => null} live={stage() === 2}
                     collapsibleUserMessages={collapsed()}
-                    hasTurnHeader={row().head.role === 'assistant'} trailingReplyChrome={row().head.role === 'assistant' && (!!status.displayed() || stage() === 3)} />
+                    hasTurnHeader={hasHeader()} trailingReplyChrome={row().head.role === 'assistant' && isLastRow() && (!!status.displayed() || stage() === 3)} />
                 </View>
-                <If when={measureSpacing() && row().head.role === 'user'}><View testID={`session-flight-user-actions-${row().head.id}`} class="h-6 justify-center"><Text>User actions</Text></View></If>
-                <If when={row().head.role === 'assistant' && !!status.displayed()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
-                <If when={row().head.role === 'assistant' && stage() === 3}><NativeSessionReplyFooter>
+                <If when={measureSpacing() && row().head.role === 'user' && !isRestart()}><View testID={`session-flight-user-actions-${row().head.id}`} class="h-6 justify-center"><Text>User actions</Text></View></If>
+                <If when={row().head.role === 'assistant' && isLastRow() && !!status.displayed()}><NativeSessionReplyStatus presentation={status} current={() => true} /></If>
+                <If when={row().head.role === 'assistant' && isLastRow() && stage() === 3}><NativeSessionReplyFooter>
                   <View testID="session-flight-footer" class="h-6 justify-center"><Text>Reply actions</Text></View>
                 </NativeSessionReplyFooter></If>
               </View>
-            </SessionReplyMotionRow>} />
-        }</Each>}</If>;
+            </SessionReplyMotionRow>} />;
+        }}</Each>}</If>;
       }}
     </List>
     <View class="flex-row items-center px-4 pb-12 gap-2">

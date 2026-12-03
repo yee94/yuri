@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applySessionContent, messageFrom, messagesFrom, type Message } from './model';
-import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeTurnPresentation } from './transcript-tools-turn-model';
+import { nativeRowTurnPresentation, nativeSessionReplyStatus, nativeSessionRowGap, nativeTurnPresentation } from './transcript-tools-turn-model';
 import { createNativePendingHeaders, nativeTurnHeaderMessage, nativePendingHeader, nativeUserActionsVisible, nativeTurnModelName, nativeTurnErrorPresentation } from './transcript-tools-turn-model';
 import { nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 import { createHost } from './tests/transcript-host.js';
@@ -184,5 +184,21 @@ describe('authoritative native turn identity and settle metadata', () => {
     const rows = nativeBodyRows([failed, notice, final]);
     expect(nativeTurnErrorPresentation(rows[0]!, key => key)).toBeUndefined();
     expect(nativeTurnErrorPresentation(nativeBodyRows([failed])[0]!, key => key)).toMatchObject({ text: 'chat.response.auth', rawMessage: 'Provider diagnostic', detail: 'provider.auth · 401', variant: 'error' });
+  });
+  it('stacks rows split inside the same turn with 0pt while preserving 28pt user and 32pt turn cadence', () => {
+    const u1 = message({ id: 'u1', type: 'user', text: 'First question' });
+    const a1 = message({ id: 'a1', type: 'assistant', parentID: 'u1', content: [{ type: 'text', text: 'Step 1' }] });
+    const restart = message({ id: 'r1', type: 'synthetic', description: 'Continuing after restart' });
+    const a2 = message({ id: 'a2', type: 'assistant', parentID: 'u1', content: [{ type: 'text', text: 'Step 2' }], finish: 'stop' });
+    const u2 = message({ id: 'u2', type: 'user', text: 'Second question' });
+    const splitByRestart = nativeBodyRows([u1, a1, restart, a2, u2]);
+    expect(splitByRestart.map((_, index) => nativeSessionRowGap(splitByRestart, index))).toEqual([28, 0, 0, 32, 28]);
+    const restartAtTurnEnd = nativeBodyRows([u1, a1, restart, u2]);
+    expect(restartAtTurnEnd.map((_, index) => nativeSessionRowGap(restartAtTurnEnd, index))).toEqual([28, 0, 32, 28]);
+    const restartLiveTail = nativeBodyRows([u1, a1, restart]);
+    expect(nativeSessionRowGap(restartLiveTail, 2, { suppressTailGap: true })).toBe(0);
+    const compaction = message({ id: 'c1', role: 'compaction', content: [{ type: 'compaction', status: 'completed', reason: 'auto' }] });
+    const splitByCompaction = nativeBodyRows([u1, a1, compaction, a2, u2]);
+    expect(splitByCompaction.map((_, index) => nativeSessionRowGap(splitByCompaction, index))).toEqual([28, 0, 0, 32, 28]);
   });
 });
