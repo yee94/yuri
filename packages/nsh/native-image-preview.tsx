@@ -756,6 +756,12 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const frameWidth = (): number => Math.max(1, props.frameWidth ?? (compact() ? COMPACT_FRAME : DEFAULT_FRAME_WIDTH));
   // A message frame is fixed at 160pt like the Web contentFrame: late metadata never resizes it.
   const frameHeight = (): number => Math.max(1, props.frameHeight ?? (compact() ? COMPACT_FRAME : DEFAULT_FRAME_HEIGHT));
+  // A left-aligned message picture keeps the fixed height; its frame narrows to the decoded aspect.
+  const fittedSize = () => props.thumbnailPosition === 'left' && !compact() && !failed() ? loadedSize() ?? intrinsicSize() : undefined;
+  const displayWidth = (): number => {
+    const size = fittedSize();
+    return size ? Math.max(1, Math.min(frameWidth(), frameHeight() * size.width / size.height)) : frameWidth();
+  };
   const imageLabel = (): string => props.label || t('filesView.editor.imageAltFallback');
   const renderable = (): boolean => Boolean(props.src) || Boolean(props.renderImage);
   const stillActive = (): boolean => props.active !== false && (props.current?.() ?? true);
@@ -902,8 +908,8 @@ export function NativeContentImage(props: NativeContentImageProps) {
     accessibilityLabel={imageLabel()}
     onPress={openViewer}
     activeStyle={{ opacity: 0.88 }}
-    class={`overflow-hidden ${props.frameClass ?? 'bg-secondary'}`}
-    style={{ width: frameWidth(), height: frameHeight(), maxWidth: '100%', borderRadius: props.radius ?? (compact() ? 8 : 16) }}>
+    class={`overflow-hidden ${props.frameClass ?? (fittedSize() ? '' : 'bg-secondary')}`}
+    style={{ width: displayWidth(), height: frameHeight(), maxWidth: '100%', borderRadius: props.radius ?? (compact() ? 8 : 16) }}>
     <If when={customThumbnail()}>
       <View style={{ width: '100%', height: '100%' }}>{props.renderImage ? props.renderImage(false) : null}</View>
     </If>
