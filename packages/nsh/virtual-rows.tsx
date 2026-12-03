@@ -18,7 +18,7 @@ export function NativeVirtualRows<T>(props: {
   const virtualized = computed(() => props.each.length > nativeVirtualRowsThreshold);
   return <If when={virtualized()} else={<Each of={props.each} key={item => props.rowKey(item)}>{item => props.children(item)}</Each>}>
     <List viewport="parent" each={props.each} keyExtractor={item => props.rowKey(item)} estimatedItemSize={props.estimatedHeight} contentStyle={props.gap ? { gap: props.gap } : undefined}>
-      {item => <Each of={[item()]} key={value => props.rowKey(value)}>{value => props.children(value)}</Each>}
+      {item => props.children(item)}
     </List>
   </If>;
 }

@@ -27,7 +27,7 @@ export function createNativeHistoryList(rows: Accessor<readonly NativeBodyRow[]>
     } else {
       for (const [key, subscribers] of listeners) {
         const row = untracked(() => read(key));
-        subscribers.forEach(value => value.set(row));
+        subscribers.forEach(value => { if (untracked(value) !== row) value.set(row); });
       }
     }
     previousRows = next;

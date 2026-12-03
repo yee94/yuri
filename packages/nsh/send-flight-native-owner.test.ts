@@ -20,6 +20,7 @@ const native = {
   cleanup: () => {},
   computed: (read: () => unknown) => read,
   effect: (apply: () => void) => apply(),
+  untracked: <T>(read: () => T) => read(),
   nativeComponent: () => () => null,
   platform: { os: 'ios' },
   reduceMotion: () => false,

@@ -83,8 +83,10 @@ function unguardedBlurs(file: string, code: string) {
         && (!hasBlur(value.whenFalse) || excludesAndroid(value, value.whenFalse, source));
       if (!inline && !guarded(node)) found.push(node.getText(source));
     }
-    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) && /(?:^|\s)(?:backdrop-blur|blur|drop-shadow)(?:-|\s|$)/.test(node.text)
-      && ts.findAncestor(node, ts.isJsxAttribute)?.name.getText(source).toLowerCase().endsWith('class')) found.push(node.text);
+    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node))
+      && /(?:^|\s)(?:backdrop-blur|blur|drop-shadow)(?:-|\s|$)/.test(node.text)
+      && ts.findAncestor(node, ts.isJsxAttribute)?.name.getText(source).toLowerCase().endsWith('class')
+      && !guarded(node)) found.push(node.text);
     ts.forEachChild(node, visit);
   };
   visit(source);
@@ -95,6 +97,89 @@ test('no Android surface draws a backdrop blur or a blurred filter shadow', () =
   const found = Object.fromEntries(productionSources().flatMap(file => {
     const blurs = unguardedBlurs(file, readFileSync(path.join(root, file), 'utf8'));
     return blurs.length && blurs.length !== iosMaterials[file] ? [[file, blurs]] : [];
+  }));
+  expect(found).toEqual({});
+});
+
+/** Tailwind blurred shadow utilities reachable on Android (`shadow`, `shadow-xs`..`2xl`, `shadow-inner`, `shadow-[...]`, `inset-shadow-*`). */
+function hasTailwindBlurredShadow(text: string): boolean {
+  const tokens = text.trim().split(/\s+/).filter(Boolean);
+  if (tokens.includes('android:shadow-none')) return false;
+  return tokens.some(token => {
+    const parts = token.split(':');
+    const variants = parts.slice(0, -1);
+    if (variants.some(variant => ['ios', 'web', 'macos', 'windows', 'linux'].includes(variant))) return false;
+    const utility = parts.at(-1) ?? '';
+    const base = utility.startsWith('shadow-[') || utility.startsWith('inset-shadow-[')
+      ? utility
+      : utility.split('/')[0] ?? '';
+    return /^(?:shadow|shadow-(?:xs|sm|md|lg|xl|2xl|inner)|shadow-\[.+\]|inset-shadow-(?:xs|sm)|inset-shadow-\[.+\])$/.test(base);
+  });
+}
+
+function templateCancelsAndroidShadow(node: ts.Node): boolean {
+  const template = ts.findAncestor(node, ts.isTemplateExpression);
+  if (!template) return false;
+  const parts = [template.head.text, ...template.templateSpans.map(span => span.literal.text)];
+  return parts.some(part => part.trim().split(/\s+/).includes('android:shadow-none'));
+}
+
+/** Continuous corners (`Box.drawInCorners` multi-pass layer replay) or blurred `boxShadow` / Tailwind `shadow-*` reachable on Android. */
+function unguardedAndroidHeavyDecor(file: string, code: string) {
+  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const found: string[] = [];
+  const classIdentifiers = new Set<string>();
+  const collectClassIdentifiers = (node: ts.Node) => {
+    if (ts.isJsxAttribute(node) && node.name.getText(source).toLowerCase().endsWith('class') && node.initializer) {
+      const scanAttr = (child: ts.Node) => {
+        if (ts.isIdentifier(child) && !(ts.isPropertyAccessExpression(child.parent) && child.parent.name === child)) {
+          classIdentifiers.add(child.text);
+        }
+        ts.forEachChild(child, scanAttr);
+      };
+      scanAttr(node.initializer);
+    }
+    ts.forEachChild(node, collectClassIdentifiers);
+  };
+  collectClassIdentifiers(source);
+
+  const inClassContext = (node: ts.Node) => {
+    if (ts.findAncestor(node, ts.isJsxAttribute)?.name.getText(source).toLowerCase().endsWith('class')) return true;
+    const declaration = ts.findAncestor(node, ts.isVariableDeclaration);
+    return !!declaration && ts.isIdentifier(declaration.name) && classIdentifiers.has(declaration.name.text);
+  };
+
+  const guarded = (node: ts.Node) => {
+    for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+      if (ts.isConditionalExpression(parent) && child !== parent.condition && excludesAndroid(parent, child, source)) return true;
+    }
+    return false;
+  };
+  const visit = (node: ts.Node) => {
+    if (ts.isPropertyAssignment(node)) {
+      const name = node.name.getText(source);
+      const valueText = node.initializer.getText(source);
+      if (name === 'borderCurve' && /continuous/.test(valueText) && !guarded(node)) found.push(node.getText(source));
+      if (name === 'boxShadow' && valueText !== 'assistantPanelShadow()' && !guarded(node)) found.push(node.getText(source));
+    }
+    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node))
+      && hasTailwindBlurredShadow(node.text)
+      && !templateCancelsAndroidShadow(node)
+      && inClassContext(node)
+      && !guarded(node)) {
+      found.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+test('no Android surface uses continuous corner clipping or blurred boxShadow', () => {
+  const iosOnlyHeavyDecor: Record<string, number> = { 'projects-presentation.ts': 2 };
+  const found = Object.fromEntries(productionSources().flatMap(file => {
+    const heavy = unguardedAndroidHeavyDecor(file, readFileSync(path.join(root, file), 'utf8'));
+    return heavy.length && heavy.length !== iosOnlyHeavyDecor[file] ? [[file, heavy]] : [];
   }));
   expect(found).toEqual({});
 });
@@ -114,4 +199,23 @@ test('the scan reports blurs without an Android branch and accepts guarded ones'
   expect(scan(`const a = { filter: platform.os !== 'android' || enabled ? 'blur(20px)' : undefined }`)).toBe(1);
   expect(scan(`const a = { filter: platform.os === 'android' && enabled ? undefined : 'blur(20px)' }`)).toBe(1);
   expect(scan(`const a = { filter: !android && dark ? 'drop-shadow(0 1px 1px #000)' : undefined }`)).toBe(0);
+});
+
+test('the scan reports unguarded Tailwind shadow classes and accepts guarded or non-blur ones', () => {
+  const scan = (code: string) => unguardedAndroidHeavyDecor('sample.tsx', code).length;
+  expect(scan(`const a = <View class="rounded-xl bg-card shadow-sm" />`)).toBe(1);
+  expect(scan(`const a = <View popupClass="rounded-xl shadow-md" />`)).toBe(1);
+  expect(scan(`const a = <View class="rounded-xl shadow-lg" />`)).toBe(1);
+  expect(scan(`const a = <View class="rounded-xl shadow-xl" />`)).toBe(1);
+  expect(scan(`const a = <View class="rounded-xl shadow-2xl" />`)).toBe(1);
+  expect(scan(`const a = <View class="rounded-xl shadow-[0_4px_12px_rgba(0,0,0,0.2)]" />`)).toBe(1);
+  expect(scan(`const a = <View class="rounded-xl shadow" />`)).toBe(1);
+  expect(scan(`const card = 'rounded-xl shadow-sm'; const a = <View class={\`\${card} p-3\`} />`)).toBe(1);
+  expect(scan(`const a = <View class="rounded-xl shadow-none" />`)).toBe(0);
+  expect(scan(`const a = <View class="rounded-xl ios:shadow-sm" />`)).toBe(0);
+  expect(scan(`const a = <View class="rounded-xl shadow-sm android:shadow-none" />`)).toBe(0);
+  expect(scan(`const a = <View popupClass={platform.os === 'android' ? 'rounded-2xl' : 'rounded-xl shadow-md'} />`)).toBe(0);
+  expect(scan(`const card = () => platform.os === 'android' ? 'rounded-xl' : 'rounded-xl shadow-sm'; const a = <View class={\`\${card()} p-3\`} />`)).toBe(0);
+  expect(scan(`const a = <View class="rounded-xl drop-shadow-md" />`)).toBe(0);
+  expect(scan(`const a = <View class="rounded-xl focus-visible:ring-2 focus-visible:ring-ring" />`)).toBe(0);
 });

@@ -147,16 +147,63 @@ function MotionBox(props: MotionBoxProps) {
   // A recycled List cell needs a nonzero footprint to mount and measure its contents.
   const height = signal<number | undefined>(props.entering && props.motion.active() ? 1 : undefined);
   let natural: { width: number; height: number } | undefined;
-  const row = props.motion.register(props.rowKey, () => props.translationPaused === true);
+  let bound: ReturnType<SessionReplyMotion['register']> | undefined;
+  let boundKey: string | undefined;
+  const ensureBound = (key: string) => {
+    if (bound && boundKey !== key) {
+      bound.dispose();
+      bound = undefined;
+    }
+    if (!bound) {
+      boundKey = key;
+      bound = props.motion.register(key, () => props.translationPaused === true);
+    }
+    return bound;
+  };
+  const detachBound = () => {
+    if (!bound) return;
+    const old = bound;
+    bound = undefined;
+    boundKey = undefined;
+    old.dispose();
+  };
+  const registered = signal(false);
+  let previousKey: string | undefined;
   effect(() => {
-    if (props.track && props.motion.active()) { if (natural) height.set(natural.height); }
-    else { props.motion.remove(props.rowKey); height.set(undefined); }
+    const active = props.motion.active();
+    const key = props.rowKey;
+    if (previousKey !== undefined && previousKey !== key) {
+      untracked(() => {
+        props.motion.remove(previousKey!);
+        natural = undefined;
+        height.set(props.entering && active ? 1 : undefined);
+      });
+    }
+    previousKey = key;
+    if (active) {
+      untracked(() => {
+        ensureBound(key);
+        registered.set(true);
+      });
+    } else {
+      untracked(() => {
+        props.motion.remove(key);
+        detachBound();
+        registered.set(false);
+      });
+    }
+    if (props.track && active) { if (natural) height.set(natural.height); }
+    else { props.motion.remove(key); height.set(undefined); }
   });
-  cleanup(() => { props.motion.remove(props.rowKey); row.dispose(); });
+  cleanup(() => { props.motion.remove(boundKey ?? props.rowKey); detachBound(); });
   // Translations sit on views whose style never follows the height lock: restyling a view rebinds its translation a frame late.
-  return <View style={{ transform: props.motion.active() && !props.translationPaused ? [{ translateY: row.translateY }] : undefined }}>
+  const activeTransform = () => registered() && props.motion.active() && !props.translationPaused && bound
+    ? [{ translateY: bound.translateY }]
+    : undefined;
+  const needsLayout = () => props.motion.active() || props.track || props.entering;
+  return <View style={{ transform: activeTransform() }}>
     <View testID={props.testID} style={{ height: height(), opacity: height() === 1 && props.entering ? 0 : undefined }}>
-      <View style={{ flexShrink: 0, paddingBottom: props.gap }} onLayout={event => {
+      <View style={{ flexShrink: 0, paddingBottom: props.gap }} onLayout={needsLayout() ? event => {
         const { width: nextWidth, height: next } = event.bounds.size;
         if (nextWidth <= 0) return;
         const shown = height();
@@ -170,7 +217,7 @@ function MotionBox(props: MotionBoxProps) {
         } else if (next !== shown) {
           props.motion.schedule(props.rowKey, next - shown, () => height.set(next));
         } else props.motion.remove(props.rowKey);
-      }}>{props.children}</View>
+      } : undefined}>{props.children}</View>
     </View>
   </View>;
 }
