@@ -513,10 +513,12 @@ export function runtimeLifecycle() {
 }
 
 export type SendPreparationInput = { text: string; files: Attachment[]; references: ScopedReferenceDocument; scope: ReferenceScope; isCurrentScope: () => boolean };
+type NativePromptDispatch = { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number; delivery: 'queue' | 'steer' };
 export type SendOptions = { inputMode?: 'normal' | 'shell'; prepare?: (input: SendPreparationInput) => Promise<CompiledSubmission>; goalArm?: GoalArmSnapshot; quotes?: readonly string[];
   onDraftCaptured?: (revision: number, text: string) => void;
   onContactDispatch?: (messageID: string, text: string, draftRevision: number, files: ReturnType<typeof contactSendParts>) => void;
-  onPromptDispatch?: (input: { id: string; text: string; files: ReturnType<typeof sessionFiles>; draftRevision: number; delivery: 'queue' | 'steer' }) => void };
+  onPromptPreview?: (input: NativePromptDispatch) => void;
+  onPromptDispatch?: (input: NativePromptDispatch) => void };
 const chatOwners = signal<number[]>([]);
 const historyCache = createNativeHistoryCache(Storage, undefined, { durableDelay: 1000 });
 export const clearHistoryCache = (): Promise<void> => historyCache.clear();
@@ -1856,6 +1858,17 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
       }
       if (submission.inputMode === 'shell' && references.references.length) throw new Error('Shell references are not supported by this client');
       if (submission.uncertain && (submission.command || submission.inputMode === 'shell')) { error.set('命令结果未知；服务端不支持命令幂等重试，请先核对会话状态'); return false; }
+      if (options.onPromptPreview && target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell'
+        && !submission.command && !submission.uncertain && (newInput || retryPending) && foreground()) {
+        const files = submission.compiled?.files ?? submission.files;
+        if (!files.some(file => file.kind !== 'contact' && localAttachmentURI(file.uri))) {
+          try {
+            const body = deliverAttachmentCitations(submission.compiled?.text ?? submission.text, submission.files);
+            options.onPromptPreview({ id: submission.id, text: messageWithComposerQuotes(submission.quotes ?? [], body),
+              files: sessionFiles(files), draftRevision: draftAtStart, delivery: submission.delivery });
+          } catch { /* Presentation cannot prevent send preparation. */ }
+        }
+      }
       if (pendingModelWrite && newInput && !goalPanel && submission.delivery === 'steer' && submission.inputMode === 'normal') {
         if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
         if (!current() || !foreground()) return false;

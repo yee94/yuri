@@ -58,11 +58,11 @@ async function fixture(text = 'Admit the captured first message') {
   const receipt = (await page.owner.submit())!, handoff = page.transfer(receipt);
   await page.disposePage();
   const chat = state.createChat(receipt.target); await chat.draftReady; await flush();
-  const states: NewSessionAdmissionState[] = [], send = vi.fn(api.sendNewSessionHandoff), onPromptDispatch = vi.fn();
+  const states: NewSessionAdmissionState[] = [], send = vi.fn(api.sendNewSessionHandoff), onPromptDispatch = vi.fn(), onPromptPreview = vi.fn();
   const complete = vi.spyOn(handoff.owner, 'complete'), close = vi.spyOn(handoff.owner, 'close');
   const { createNewSessionAdmission } = await import('./new-session-admission');
-  const admission = createNewSessionAdmission({ chat, handoff, send, onPromptDispatch, current: () => state.isCurrentHostScope(receipt.generation, receipt.hostID) && chat.active(), changed: value => states.push(value) });
-  return { page, receipt, handoff, chat, admission, states, send, complete, close, onPromptDispatch };
+  const admission = createNewSessionAdmission({ chat, handoff, send, onPromptPreview, onPromptDispatch, current: () => state.isCurrentHostScope(receipt.generation, receipt.hostID) && chat.active(), changed: value => states.push(value) });
+  return { page, receipt, handoff, chat, admission, states, send, complete, close, onPromptPreview, onPromptDispatch };
 }
 
 function productionRetry(f: Awaited<ReturnType<typeof fixture>>) {
@@ -181,6 +181,8 @@ describe('navigation-owned new-session admission', () => {
     expect(f.states).toEqual(['sending']); expect(f.complete).not.toHaveBeenCalled(); expect(f.handoff.released()).toBe(false);
     const request = posts('/prompt')[0]!; gate.resolve(original(request)); await first;
     expect(f.onPromptDispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: f.receipt.inputID, delivery: 'steer', text: 'Admit the captured first message' }));
+    expect(f.onPromptPreview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: request.body?.id }));
+    expect(f.onPromptPreview).toHaveBeenCalledBefore(f.onPromptDispatch);
     expect(f.states).toEqual(['sending', 'complete']); expect(f.complete).toHaveBeenCalledTimes(1); expect(f.close).toHaveBeenCalledTimes(1);
     expect(f.page.owner.phase()).toBe('draft'); expect(f.handoff.released()).toBe(true);
     await f.admission.run(); expect(f.send).toHaveBeenCalledTimes(1); expect(posts('/session')).toHaveLength(1); expect(posts('/prompt')).toHaveLength(1);
@@ -200,6 +202,7 @@ describe('navigation-owned new-session admission', () => {
     dispatch = input => input.method === 'GET' && input.path.includes('/inbox?') ? { status: 200, body: { data: [{ id: f.receipt.inputID, sessionID: f.receipt.target.id }] } } : beforeConfirm(input);
     await f.admission.reconcile(); expect(f.states.at(-1)).toBe('complete'); expect(f.chat.draft()).toBe('A newer unsent Chat draft');
     expect(posts('/prompt')).toHaveLength(1);
+    expect(f.onPromptPreview).toHaveBeenCalledTimes(1);
     expect(f.onPromptDispatch).toHaveBeenCalledTimes(1);
     expect(f.complete).toHaveBeenCalledTimes(1); expect(posts('/session')).toHaveLength(1);
   });

@@ -198,7 +198,7 @@ import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { hasUIKitNavigation, NavPage } from './navigation-page';
 import { NativeNewSessionPage, type NativeFirstSendPresentation } from './new-session-page';
 import { NativeForkProgress, type NativeForkStage } from './fork-progress';
-import type { NativeNewSessionPageHandoff } from './new-session';
+import type { NativeNewSessionPageHandoff, NativeNewSessionSelection } from './new-session';
 import { createNewSessionAdmission, type NewSessionAdmissionState } from './new-session-admission';
 import { NativeGoalChip, NativeGoalObjectiveCounter, NativeGoalRow } from './chat-goal';
 import { createNativeChatStatusPopovers, NativeComposerTasks } from './chat-tasks';
@@ -1317,7 +1317,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const attachments = chat.attachments().filter(file => original?.files.some(sent => sameAttachment(sent, file)));
     const { width, height } = windowSize();
     const source = width === presentation.viewport.width && height === presentation.viewport.height ? presentation.source : undefined;
-    const message = outgoingMessage(input.id, input.text, input.files, attachments);
+    const selection = handoff.owner.selection();
+    const message = outgoingMessage(input.id, input.text, input.files, attachments, selection);
     if (!message) return;
     const media = input.files.length > 0;
     batch(() => {
@@ -1327,7 +1328,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     });
   }
   const admission = props.handoff ? createNewSessionAdmission({ chat, handoff: props.handoff,
-    operation: operations.operation, current: () => current() && chat.active() && lifecycle() === 'active', onPromptDispatch: presentFirstSend,
+    operation: operations.operation, current: () => current() && chat.active() && lifecycle() === 'active', onPromptPreview: presentFirstSend, onPromptDispatch: presentFirstSend,
     changed: value => {
       admissionState.set(value);
       if (value === 'sending' || sendDispatch()?.message.id !== props.handoff?.receipt.inputID) return;
@@ -1673,7 +1674,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const modelPicker = signal<'model' | 'agent' | null>(null);
   const timelineOpen = signal(false);
   const btw = signal<(ReturnType<typeof createNativeBtwOwner> & { operation: NonNullable<ReturnType<typeof operations.operation>> }) | null>(null);
-  const selectedQuote = signal<{ source: TextViewRef; text: string } | null>(null);
+  const selectedQuote = signal<{ source: TextViewRef; text: string; markdown?: string } | null>(null);
   const btwModel = computed(() => {
     const { preferredProviderID: providerID, preferredModelID: modelID } = changesGenerationContext();
     return modelID ? { providerID, modelID, label: turnModelName({ providerID, modelID }) || modelID } : undefined;
@@ -1820,7 +1821,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const referenceTrigger = referenceKeyboard.trigger;
   const dismissReferences = referenceKeyboard.dismiss;
   effect(() => {
-    if (fullscreenComposer() && (readOnlyPrompt() || !canExpandComposer())) fullscreenComposer.set(false);
+    if (readOnlyPrompt() || !canExpandComposer()) {
+      fullscreenComposer.set(false);
+      composerDragTop.set(null);
+    }
   });
   effect(() => {
     const pinned = resizedComposer() || editorFocused() || keyboardFrame().height > 0 || tapRecording() || attaching() || !!modelPicker() || goalPanel() || !!changesSource() || mcpPanel() || timelineOpen() || btw()?.state().open === true;
@@ -1844,9 +1848,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   }
   let composerAttachmentStrip: ViewRef | null = null;
   const bindComposerAttachmentStrip = (view: ViewRef | null) => { composerAttachmentStrip = view; };
-  function outgoingMessage(messageID: string, body: string, files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>, sourceAttachments: readonly Attachment[]) {
+  function outgoingMessage(messageID: string, body: string, files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>, sourceAttachments: readonly Attachment[], selection?: NativeNewSessionSelection) {
     const createdAt = Date.now();
     return messageFrom({ messageID, role: 'user', createdAt, time: { created: createdAt },
+      model: selection?.model, agent: selection?.agent,
       parts: [...(contactFlight || body.trim() ? [{ type: 'text', text: body }] : []), ...files.map(file => {
         if ('attachmentID' in file) return file;
         const attachment = sourceAttachments.find(item => item.kind !== 'contact' && (item.uri === file.uri || item.name === file.name));
@@ -1866,12 +1871,13 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const pressedEditor = !contactFlight && chromeState().dock >= 1 ? compactEditor : editor;
     const editorSource = pressedEditor?.measure().catch(() => null);
     let capturedRevision: number | undefined;
-    let dispatchedID: string | undefined, enqueuedID: string | undefined;
+    let presentedID: string | undefined, enqueuedID: string | undefined;
     function stage(messageID: string, body: string, draftRevision: number, files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>) {
-      if (!lane?.current()) return;
+      if (!lane?.current() || presentedID === messageID) return;
       const message = outgoingMessage(messageID, body, files, sourceAttachments);
       if (!message) return;
-      dispatchedID = messageID;
+      presentedID = messageID;
+      clearTimeout(dispatchTimeout);
       const dock = chromeState().dock;
       const media = files.length > 0 || sourceQuotes.length > 0;
       const sourceView = !contactFlight && dock >= 1 ? compactEditor : editor;
@@ -1898,11 +1904,14 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         capturedRevision = revision;
         submittedComposer.set({ revision, text });
       },
-      ...(contactFlight ? { onContactDispatch: stage } : { onPromptDispatch: input => {
-        if (input.delivery === 'queue') {
-          if (lane.current() && current() && chromeState().dock < 1) queueEntranceID = enqueuedID = input.id;
-        } else stage(input.id, input.text, input.draftRevision, input.files);
-      } }),
+      ...(contactFlight ? { onContactDispatch: stage } : {
+        onPromptPreview: input => stage(input.id, input.text, input.draftRevision, input.files),
+        onPromptDispatch: input => {
+          if (input.delivery === 'queue') {
+            if (lane.current() && current() && chromeState().dock < 1) queueEntranceID = enqueuedID = input.id;
+          } else stage(input.id, input.text, input.draftRevision, input.files);
+        },
+      }),
       ...(!remote && props.target.kind === 'session' && inputMode() === 'normal' && (magicCommand(chat.draft()) || chat.references().length) ? { prepare: input => compileNativePrompt(input, lane.request) } : {}),
     }).then(success => {
       const held = submittedComposer();
@@ -1912,14 +1921,44 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         if (uncertainGoal()) showChatError('chat.goal.toast.actionFailed');
         else if (!chat.pendingSend()) showChatError(props.target.kind === 'session' ? 'chat.chatInput.toast.messageSendFailed' : 'assistants.contact.sendFailed');
       }
-      if (!lane.current() || !dispatchedID || sendDispatch()?.message.id !== dispatchedID) return;
+      if (!lane.current() || !presentedID || sendDispatch()?.message.id !== presentedID) return;
       if (!success) { sendFlight.cancel(); clearDispatch(); }
       else if (!contactFlight) keepDispatchUntilEcho();
     });
   }
   const selectionAllowed = () => props.target.kind === 'session' && operations.current() && statusCurrent() && nav.routes().at(-1) === props.route && !readOnlyPrompt() && !resizedComposer() && !btw()?.state().open && !recording();
   const selectionBar = computed(() => selectionAllowed() && !!selectedQuote());
+  let selectionClearTimer: ReturnType<typeof setTimeout> | undefined;
+  let selectionBarReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let selectionBarPressed = false;
+  let selectionClearedWhilePressed = false;
+  function cancelSelectionBarTimers() {
+    clearTimeout(selectionClearTimer);
+    selectionClearTimer = undefined;
+    clearTimeout(selectionBarReleaseTimer);
+    selectionBarReleaseTimer = undefined;
+  }
+  function holdSelectionBarPress() {
+    selectionBarPressed = true;
+    selectionClearedWhilePressed = false;
+    cancelSelectionBarTimers();
+  }
+  function releaseSelectionBarPress() {
+    clearTimeout(selectionBarReleaseTimer);
+    selectionBarReleaseTimer = setTimeout(() => {
+      selectionBarReleaseTimer = undefined;
+      selectionBarPressed = false;
+      if (selectionClearedWhilePressed) {
+        selectionClearedWhilePressed = false;
+        selectedQuote.set(null);
+      }
+    }, 120);
+  }
+  cleanup(() => { selectionBarPressed = false; selectionClearedWhilePressed = false; cancelSelectionBarTimers(); });
   function clearQuoteSelection() {
+    selectionBarPressed = false;
+    selectionClearedWhilePressed = false;
+    cancelSelectionBarTimers();
     const selected = selectedQuote();
     if (!selected) return;
     selectedQuote.set(null);
@@ -1928,23 +1967,42 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   function onQuoteSelection(source: TextViewRef, text: string) {
     const previous = selectedQuote();
     if (!text.trim()) {
-      if (previous?.source === source) selectedQuote.set(null);
+      if (previous?.source !== source) return;
+      if (selectionBarPressed) {
+        selectionClearedWhilePressed = true;
+        return;
+      }
+      clearTimeout(selectionClearTimer);
+      selectionClearTimer = setTimeout(() => {
+        selectionClearTimer = undefined;
+        if (!selectionBarPressed && selectedQuote() === previous) selectedQuote.set(null);
+      }, 80);
       return;
     }
+    selectionClearedWhilePressed = false;
+    clearTimeout(selectionClearTimer);
+    selectionClearTimer = undefined;
     if (!selectionAllowed() || previous?.source === source && previous.text === text) return;
-    selectedQuote.set({ source, text });
+    const entry: { source: TextViewRef; text: string; markdown?: string } = { source, text };
+    selectedQuote.set(entry);
+    void source.selectedText({ format: 'markdown' }).then(markdown => {
+      if (selectedQuote() === entry && markdown.trim()) entry.markdown = markdown.trim();
+    }).catch(() => {});
     if (previous && previous.source !== source) previous.source.node.clearSelection();
     if (editorFocused()) Keyboard.dismiss();
   }
   effect(() => { if (!selectionAllowed()) untracked(clearQuoteSelection); });
   effect(() => { app.runtimeScope(); untracked(() => conversationQuotes.set(EMPTY_COMPOSER_QUOTES)); });
   async function quoteSelection(toBtw: boolean) {
+    selectionBarPressed = false;
+    selectionClearedWhilePressed = false;
+    cancelSelectionBarTimers();
     const selected = selectedQuote(), operation = operations.operation(), btwOp = btwOperations.operation(), binding = btw();
     if (!selected || !operation?.current() || !selectionAllowed()) return;
     if (toBtw ? !btwOp?.current() || !binding?.owner.isCurrent() : chat.sending() || inputMode() !== 'normal' || !chat.canSend()) return;
     const markdown = await selected.source.selectedText({ format: 'markdown' }).catch(() => '');
     if (selectedQuote() !== selected || !operation.current() || !selectionAllowed()) return;
-    const quote = markdown.trim() || selected.text.trim();
+    const quote = markdown.trim() || selected.markdown || selected.text.trim();
     if (toBtw) {
       if (binding?.operation !== btwOp || !btwOp.current() || !binding.owner.addQuote(quote)) return;
       clearQuoteSelection();
@@ -2611,7 +2669,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           voiceTouch={<If when={voiceTouchVisible()}><NativeHoldToTalkTouch owner={holdToTalk} testID="composer-voice-hold" /></If>}
           modeControl={<If when={inputMode() === 'shell'}><Button testID="composer-normal-mode" class={quiet} accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => inputMode.set('normal')}><Text class="text-foreground text-xs">! ×</Text></Button></If>}
           accessories={<>
-          <If when={canExpandComposer()}><NativeComposerResizeHandle active={current() && chat.active() && lifecycle() === 'active'} fullscreen={fullscreenComposer()}
+           <If when={editorFocused() || canExpandComposer()}><NativeComposerResizeHandle active={canExpandComposer() && current() && chat.active() && lifecycle() === 'active'} fullscreen={fullscreenComposer()}
             top={headerBottom()} restingTop={Math.max(headerBottom(), windowSize().height - composerHeight() + composerAccessoriesHeight())}
             onDrag={composerDragTop.set} onSnap={fullscreenComposer.set} /></If>
           <NativeQueueEditRecovery chat={chat} />
@@ -2654,9 +2712,10 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       </View>
       </NativeComposerChrome>
       </If>
-      <If when={selectionBar()}><View testID="chat-selection-actions" class="absolute inset-x-0 bottom-0 flex-row items-center justify-center gap-2 bg-background" style={{ minHeight: Math.max(64 + safeArea().bottom, chromeState().dock >= 1 ? 0 : composerHeight()), paddingTop: 12, paddingLeft: Math.max(16, safeArea().left), paddingRight: Math.max(16, safeArea().right), paddingBottom: Math.max(12, safeArea().bottom), zIndex: 2 }}>
-        <Button testID="chat-selection-quote" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent disabled:opacity-40" style={{ maxWidth: 176 }} disabled={chat.sending() || !chat.canSend() || inputMode() !== 'normal'} onPress={() => { void quoteSelection(false); }}><Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{t('chat.textSelection.actions.addToChat')}</Text></Button>
-        <If when={!remote && btw()?.owner.isCurrent()}><Button testID="chat-selection-btw" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent" style={{ maxWidth: 176 }} onPress={() => { void quoteSelection(true); }}><Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{t('chat.textSelection.actions.addToSideChat')}</Text></Button></If>
+      <If when={selectionBar()}><View testID="chat-selection-actions" class="absolute inset-x-0 bottom-0 flex-row items-center justify-center gap-2 bg-background" style={{ minHeight: Math.max(64 + safeArea().bottom, chromeState().dock >= 1 ? 0 : composerHeight()), paddingTop: 12, paddingLeft: Math.max(16, safeArea().left), paddingRight: Math.max(16, safeArea().right), paddingBottom: Math.max(12, safeArea().bottom), zIndex: 2 }}
+        onTouchStartCapture={holdSelectionBarPress} onTouchEndCapture={releaseSelectionBarPress} onTouchCancelCapture={releaseSelectionBarPress}>
+        <Button testID="chat-selection-quote" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent disabled:opacity-40" style={{ maxWidth: 176 }} disabled={chat.sending() || !chat.canSend() || inputMode() !== 'normal'} onPressDown={holdSelectionBarPress} onPress={() => { void quoteSelection(false); }}><Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{t('chat.textSelection.actions.addToChat')}</Text></Button>
+        <If when={!remote && btw()?.owner.isCurrent()}><Button testID="chat-selection-btw" class="min-h-9 rounded-lg bg-secondary px-3 items-center justify-center active:bg-accent" style={{ maxWidth: 176 }} onPressDown={holdSelectionBarPress} onPress={() => { void quoteSelection(true); }}><Text class="text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1 }}>{t('chat.textSelection.actions.addToSideChat')}</Text></Button></If>
       </View></If>
        <If when={androidSession && !voiceOverlayVisible()}>{renderHeader()}</If>
       <If when={props.target.kind === 'session'}><NativeChatTimeline open={timelineOpen()} operation={operations.operation()} onOpenChange={value => timelineOpen.set(value)} messages={chat.messages} messagesResolved={chat.messagesResolved} focusedMessageID={() => focusState()?.messageID ?? props.messageID ?? null} more={chat.more} olderLoading={chat.olderLoading} historyError={chat.historyError} loadOlder={chat.loadOlder} focusMessage={messageFocus.focus} resumeLatest={resumeLatest} messageOptions={history.props} /></If>

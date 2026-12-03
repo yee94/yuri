@@ -24,12 +24,12 @@ afterAll(() => {
   if (temporary) rmSync(temporary, { recursive: true, force: true });
   if (engineDirectory) rmSync(engineDirectory, { recursive: true, force: true });
 });
-function run(steps: string[], host = fixture, manualClock = false) {
+function run(steps: string[], host = fixture, manualClock = false, platform = 'macos') {
   const engineTest = path.join(engineDirectory, 'transcript-engine.test.tsx');
   writeFileSync(engineTest, [
     'import { expect, open, test } from "nsh/test";',
     'test("production transcript callbacks on the headless non-iOS surface", async () => {',
-    `const app = await open(${JSON.stringify(path.join(directory, 'App.tsx'))}, { platform: 'macos', storage: {}, network: {}${manualClock ? ', clock: {}' : ''} });`,
+    `const app = await open(${JSON.stringify(path.join(directory, 'App.tsx'))}, { platform: ${JSON.stringify(platform)}, storage: {}, network: {}${manualClock ? ', clock: {}' : ''} });`,
     'try {',
     'await app.waitFor("text:Native conversation");', 'await app.press("text:Native conversation");', 'await app.waitFor("id:history-edit-history-user");',
     ...steps,
@@ -262,18 +262,20 @@ test('production session clears the composer during dispatch, keeps sending feed
   ]);
 }, 75_000);
 
-function liveStatusHost(sessionReadDelay = 0) {
+function liveStatusHost(sessionReadDelay = 0, rejectPrompt = false) {
   const entry = path.join(temporary, 'live-status-host.ts'), host = path.join(temporary, 'live-status-host.js');
   writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};
 export function createHost(player) {
   const base = createTranscriptHost({ liveStatus: true }, player);
-  let initialRead = true, dispatched = false;
+  let initialReads = 2, dispatched = false;
   return { call(name, input) {
+    if (${rejectPrompt} && name === 'runtime.request' && input.method === 'POST' && input.path.startsWith('/api/session/ses_1/prompt?')) {
+      return new Promise(resolve => setTimeout(() => resolve({ status: 422, body: { error: 'Fixture rejected prompt' } }), 1200));
+    }
     if (${sessionReadDelay} && name === 'runtime.request') {
       if (input.method === 'POST' && input.path.startsWith('/api/session/ses_1/prompt?')) dispatched = true;
       if (input.method === 'GET' && input.path.startsWith('/api/session/ses_1?')) {
-        if (!initialRead && !dispatched) return new Promise(resolve => setTimeout(() => resolve(base.call(name, input)), ${sessionReadDelay}));
-        initialRead = false;
+        if (initialReads-- <= 0 && !dispatched) return new Promise(resolve => setTimeout(() => resolve(base.call(name, input)), ${sessionReadDelay}));
       }
     }
     return base.call(name, input);
@@ -285,17 +287,50 @@ export function createHost(player) {
   return host;
 }
 
+test.each(['macos', 'android'])('production Composer moves the outgoing bubble into chat while send preflight is still pending (%s)', platform => {
+  run([
+    'await app.type("id:composer", "Show this before preflight completes");',
+    'await app.press("id:send");',
+    'expect(app.value("id:composer")).toBe("");',
+    'await app.clock.runFor(750);',
+    'const outgoing = "id:session-user-text-bubble >> text:Show this before preflight completes";',
+    'expect(app.shows(outgoing)).toBe(true);',
+    'const model = "id:transcript >> text:Different current model";',
+    'const status = "id:session-reply-status-label";',
+    'expect(app.texts()).toContain("Sending message");',
+    'expect(app.layout(model).y).toBeLessThan(app.layout(status).y);',
+    'await app.clock.runFor(18000);',
+    'await app.waitFor("text:The final reply");',
+    'expect(app.texts().filter(text => text === "Show this before preflight completes").length).toBe(1);',
+    'expect(app.shows(status)).toBe(false);',
+  ], liveStatusHost(12000), true, platform);
+}, 75_000);
+
+test('production transcript rolls back the optimistic bubble and restores the unedited draft on rejection', () => {
+  run([
+    'const body = "Restore this rejected draft";',
+    'await app.type("id:composer", body);',
+    'await app.press("id:send");',
+    'await app.clock.runFor(750);',
+    'expect(app.shows("id:transcript >> text:" + body)).toBe(true);',
+    'expect(app.value("id:composer")).toBe("");',
+    'await app.clock.runFor(1200);',
+    'expect(app.shows("id:transcript >> text:" + body)).toBe(false);',
+    'expect(app.value("id:composer")).toBe(body);',
+    'expect(app.shows("id:session-reply-status-label")).toBe(false);',
+  ], liveStatusHost(0, true), true);
+}, 75_000);
+
 test('production Composer accepts the next draft during the outgoing bubble handoff', () => {
   run([
     'await app.type("id:composer", "HandoffOldAudit");',
     'await app.press("id:send");',
     'expect(app.value("id:composer")).toBe("");',
-    'expect(app.shows("id:composer-editor >> text:HandoffOldAudit")).toBe(true);',
-    'expect(app.shows("id:transcript >> text:HandoffOldAudit")).toBe(false);',
+    'expect(app.texts().filter(text => text === "HandoffOldAudit").length).toBe(1);',
     // Hardware keys keep the current focus. app.type would focus the editor again.
     ...['shift+n', 'e', 'w', 'shift+a', 'u', 'd', 'i', 't'].map(key => `await app.keyboard.press(${JSON.stringify(key)});`),
     'expect(app.value("id:composer")).toBe("NewAudit");',
-    'expect(app.shows("id:transcript >> text:HandoffOldAudit")).toBe(false);',
+    'expect(app.shows("id:composer-editor >> text:HandoffOldAudit")).toBe(false);',
     'await app.clock.runFor(12000);',
     'await app.waitFor("text:The final reply");',
     'expect(app.texts().filter(text => text === "HandoffOldAudit").length).toBe(1);',

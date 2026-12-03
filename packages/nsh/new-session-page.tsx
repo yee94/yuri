@@ -190,16 +190,18 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   async function submit(presetText?: string, starter?: ViewRef | null) {
     if (!current() || owner.submitting() || ownership.transferred() || branchBusy() || keyboard.composing()) return;
     if (owner.phase() === 'draft' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && commandRouter.submit() !== 'pass') return;
-    const starterSource = starter?.measure().catch(() => null);
-    const starterViewport = starter ? windowSize() : undefined;
+    const pressedFiles = owner.durable.pendingSend()?.files ?? owner.durable.attachments();
+    const pressedSource = pressedFiles.length ? attachmentStrip : starter ?? editor;
+    const pressedViewport = windowSize();
+    const pressedMeasurement = pressedSource?.measure().catch(() => null);
     await perform(async () => {
       const receipt = await owner.submit({ inputMode: mode(), ...(presetText !== undefined ? { presetText } : {}) });
       if (!receipt || !current()) return;
       const pending = owner.durable.pendingSend();
-      const source = pending?.files.length ? attachmentStrip : editor;
-      const useStarter = !pending?.files.length && !!starterSource;
-      const viewport = (useStarter ? starterViewport : undefined) ?? windowSize();
-      const measurement = await (useStarter ? starterSource : source?.measure().catch(() => null));
+      const useStarter = !pending?.files.length && !!starter;
+      const source = pending?.files.length ? attachmentStrip : starter ?? editor;
+      const viewport = source === pressedSource ? pressedViewport : windowSize();
+      const measurement = await (source === pressedSource ? pressedMeasurement : source?.measure().catch(() => null));
       if (!current()) return;
       const mobile = platform.os === 'ios' || platform.os === 'android';
       const focus = editorFocused && (!mobile || keyboardFrame().height > 0);
