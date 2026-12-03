@@ -3,6 +3,20 @@ import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
 import type { GitMergeInProgress, GitRebaseInProgress } from '@/lib/api/types';
 import { useI18n } from '@/lib/i18n';
+import { cn } from '@/lib/utils';
+
+const TONE_STYLES = {
+  info: {
+    card: 'border-[color-mix(in_srgb,var(--status-info)_16%,var(--border))] bg-[color-mix(in_srgb,var(--status-info)_9%,var(--background))]',
+    badge:
+      'bg-[color-mix(in_srgb,var(--status-info)_16%,var(--background))] text-[color-mix(in_srgb,var(--status-info)_78%,var(--foreground))] ring-1 ring-inset ring-[color-mix(in_srgb,var(--status-info)_20%,transparent)]',
+  },
+  warning: {
+    card: 'border-[color-mix(in_srgb,var(--status-warning)_28%,var(--border))] bg-[color-mix(in_srgb,var(--status-warning)_14%,var(--background))]',
+    badge:
+      'bg-[color-mix(in_srgb,var(--status-warning)_28%,var(--background))] text-[color-mix(in_srgb,var(--status-warning)_45%,var(--foreground))] ring-1 ring-inset ring-[color-mix(in_srgb,var(--status-warning)_32%,transparent)]',
+  },
+} as const;
 
 interface InProgressOperationBannerProps {
   mergeInProgress: GitMergeInProgress | null | undefined;
@@ -70,76 +84,91 @@ export const InProgressOperationBanner: React.FC<InProgressOperationBannerProps>
       : t('gitView.operation.rebaseInProgress');
   }
 
+  const tone = hasUnresolvedConflicts ? TONE_STYLES.warning : TONE_STYLES.info;
+
   return (
-    <div className="bg-[var(--status-warning-bg)] border border-[var(--status-warning)] rounded-lg p-3 mx-3 mt-3">
-      <div className="flex flex-col gap-3">
-        <div className="flex items-start gap-2 min-w-0">
-          <Icon name={operationIconName} className="size-4 text-[var(--status-warning)] shrink-0" />
-          <div className="min-w-0">
-            <p className="typography-label text-[var(--status-warning)]">
-              {t('gitView.operation.inProgressTitle', { operation: operationLabel })}
-            </p>
-            {description && (
-              <p className="typography-micro text-muted-foreground truncate">
-                {description}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {hasUnresolvedConflicts && onResolveWithAI && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onResolveWithAI}
-              disabled={isProcessing || isLoading}
-              className="gap-1.5"
-            >
-              <Icon name="sparkling" className="size-4" />
-              {t('gitView.operation.resolveWithAi')}
-            </Button>
+    <div
+      className={cn(
+        'shrink-0 mx-2 mt-1.5 mb-0.5 rounded-lg border px-2.5 py-1.5',
+        tone.card,
+      )}
+    >
+      <div className="flex items-start gap-2 min-w-0">
+        <span
+          className={cn(
+            'mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md',
+            tone.badge,
           )}
+        >
+          <Icon name={operationIconName} className="size-3.5" />
+        </span>
 
-          {processingAction !== 'continue' && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleAbort}
-              disabled={isProcessing || isLoading}
-              className="gap-1.5"
-            >
-              {processingAction === 'abort' ? (
-                <Icon name="loader-4" className="size-4 animate-spin" />
-              ) : (
-                <Icon name="close" className="size-4" />
-              )}
-              {t('gitView.operation.abort')}
-            </Button>
-          )}
-
-          {!hasUnresolvedConflicts && (
-            <Button
-              variant="default"
-              size="sm"
-              onClick={handleContinue}
-              disabled={isProcessing || isLoading}
-              className="gap-1.5"
-            >
-              {processingAction === 'continue' ? (
-                <Icon name="loader-4" className="size-4 animate-spin" />
-              ) : (
-                <Icon name="check" className="size-4" />
-              )}
-              {t('gitView.operation.continue')}
-            </Button>
-          )}
-        </div>
-
-        {hasUnresolvedConflicts && (
-          <p className="typography-micro text-[var(--status-warning)]">
-            {t('gitView.operation.resolveConflictsHint')}
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-medium leading-4 text-foreground truncate">
+            {t('gitView.operation.inProgressTitle', { operation: operationLabel })}
           </p>
+          {description && (
+            <p
+              className="mt-0.5 text-[11px] leading-[15px] text-muted-foreground truncate"
+              title={description}
+            >
+              {description}
+            </p>
+          )}
+          {hasUnresolvedConflicts && (
+            <p className="mt-1 text-[11px] leading-[15px] text-foreground">
+              {t('gitView.operation.resolveConflictsHint')}
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-1.5 gap-y-1">
+        {processingAction !== 'continue' && (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={handleAbort}
+            disabled={isProcessing || isLoading}
+            className="text-xs text-muted-foreground hover:text-foreground"
+          >
+            {processingAction === 'abort' ? (
+              <Icon name="loader-4" className="size-3.5 animate-spin" />
+            ) : (
+              <Icon name="close" className="size-3.5" />
+            )}
+            {t('gitView.operation.abort')}
+          </Button>
+        )}
+
+        {hasUnresolvedConflicts && onResolveWithAI && (
+          <Button
+            variant="default"
+            size="xs"
+            onClick={onResolveWithAI}
+            disabled={isProcessing || isLoading}
+            className="text-xs"
+          >
+            <Icon name="sparkling" className="size-3.5" />
+            {t('gitView.operation.resolveWithAi')}
+          </Button>
+        )}
+
+        {!hasUnresolvedConflicts && (
+          <Button
+            variant="default"
+            size="xs"
+            onClick={handleContinue}
+            disabled={isProcessing || isLoading}
+            className="text-xs"
+          >
+            {processingAction === 'continue' ? (
+              <Icon name="loader-4" className="size-3.5 animate-spin" />
+            ) : (
+              <Icon name="check" className="size-3.5" />
+            )}
+            {t('gitView.operation.continue')}
+          </Button>
         )}
       </div>
     </div>
