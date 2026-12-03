@@ -231,6 +231,8 @@ public final class ResourceSVGImageComponent implements NshComponent {
         if ("config".equals(name)) view.update(value);
     }
 
+    @Override public void destroy() { view.stop(); }
+
     /** Registers {@code yuri.resource.svgImage}; inline Files and fullscreen share it. */
     public static void install(NshView surface, Resolve resolve) {
         Context context = surface.getContext();
@@ -256,6 +258,7 @@ public final class ResourceSVGImageComponent implements NshComponent {
         private Asset asset;
         private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         private Runnable deadline;
+        private Runnable pendingProbe;
 
         View(Context context, Resolve resolve) {
             super(context);
@@ -429,7 +432,10 @@ public final class ResourceSVGImageComponent implements NshComponent {
 
         /** A data URI decodes within a frame or two; bounded retries replace `await image.decode()`. */
         private void probeDecode(WebView target, int ticket, int attemptsLeft) {
-            target.evaluateJavascript(PROBE, value -> main.post(() -> {
+            pendingProbe = null;
+            if (web != target || !lifetime.accepts(ticket)) return;
+            if (!current()) { expire(); return; }
+            target.evaluateJavascript(PROBE, value -> {
                 if (web != target || !lifetime.accepts(ticket)) return;
                 if (!current()) { expire(); return; }
                 if ("true".equals(value)) {
@@ -437,9 +443,10 @@ public final class ResourceSVGImageComponent implements NshComponent {
                     if (presentation.decoded(ticket, true)) renderStatus();
                     return;
                 }
-                if (attemptsLeft > 0) main.postDelayed(() -> probeDecode(target, ticket, attemptsLeft - 1), 100L);
-                else fail(ticket);
-            }));
+                if (attemptsLeft == 0) { fail(ticket); return; }
+                pendingProbe = () -> probeDecode(target, ticket, attemptsLeft - 1);
+                main.postDelayed(pendingProbe, 100L);
+            });
         }
 
         private boolean current() {
@@ -488,6 +495,8 @@ public final class ResourceSVGImageComponent implements NshComponent {
         }
 
         private void removeWeb() {
+            if (pendingProbe != null) main.removeCallbacks(pendingProbe);
+            pendingProbe = null;
             if (web == null) return;
             WebView removing = web;
             web = null;

@@ -23,7 +23,10 @@ final class SendRowSnapshotBridge {
         private final NshComponentContext context;
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final Rect frame = new Rect();
+        private final Runnable captureFrame = this::capture;
         private boolean attempted;
+        private boolean destroyed;
+        private boolean submittedToCanvas;
         private Bitmap bitmap;
 
         Snapshot(Context context, NshComponentContext component) {
@@ -37,11 +40,11 @@ final class SendRowSnapshotBridge {
 
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            postOnAnimation(this::capture);
+            if (!attempted && !destroyed) postOnAnimation(captureFrame);
         }
 
         private void capture() {
-            if (attempted || !isAttachedToWindow()) return;
+            if (attempted || destroyed || !isAttachedToWindow()) return;
             attempted = true;
             // NSH renders the source and snapshot as the only two children of the flight row.
             View host = NativeHandlers.hostOf(this);
@@ -56,13 +59,19 @@ final class SendRowSnapshotBridge {
                 return;
             }
             double scale = Math.min(1, Math.sqrt(2_000_000d / ((double) width * height)));
-            Bitmap snapshot = Bitmap.createBitmap(Math.max(1, (int) (width * scale)), Math.max(1, (int) (height * scale)), Bitmap.Config.ARGB_8888);
+            Bitmap snapshot = null;
             try {
+                snapshot = Bitmap.createBitmap(Math.max(1, (int) (width * scale)), Math.max(1, (int) (height * scale)), Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(snapshot);
                 canvas.scale((float) scale, (float) scale);
                 source.draw(canvas);
-            } catch (RuntimeException unavailable) {
+            } catch (RuntimeException | OutOfMemoryError unavailable) {
+                if (snapshot != null) snapshot.recycle();
                 context.emit("unavailable", Map.of());
+                return;
+            }
+            if (destroyed || !isAttachedToWindow()) {
+                snapshot.recycle();
                 return;
             }
             bitmap = snapshot;
@@ -73,12 +82,27 @@ final class SendRowSnapshotBridge {
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            if (bitmap != null) canvas.drawBitmap(bitmap, null, frame, paint);
+            if (bitmap == null) return;
+            // A hardware Canvas can retain the bitmap in its display list after this call.
+            submittedToCanvas = true;
+            canvas.drawBitmap(bitmap, null, frame, paint);
         }
 
         @Override protected void onDetachedFromWindow() {
-            bitmap = null;
+            releaseCapture();
             super.onDetachedFromWindow();
+        }
+
+        @Override public void destroy() {
+            destroyed = true;
+            releaseCapture();
+        }
+
+        private void releaseCapture() {
+            removeCallbacks(captureFrame);
+            Bitmap retired = bitmap;
+            bitmap = null;
+            if (retired != null && !submittedToCanvas) retired.recycle();
         }
     }
 }

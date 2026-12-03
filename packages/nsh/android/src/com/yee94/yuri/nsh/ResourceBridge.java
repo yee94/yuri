@@ -420,10 +420,12 @@ public final class ResourceBridge {
     private void suspend() {
         generation += 1;
         for (CompletableFuture<?> read : new ArrayList<>(reads.values())) read.cancel(true);
+        List<String> observed;
         synchronized (this) {
             for (Lease lease : held.values()) cancelTransfer(lease);
+            observed = new ArrayList<>(leaseObservers.keySet());
         }
-        for (String key : new ArrayList<>(leaseObservers.keySet())) retireLeaseObservers(key);
+        for (String key : observed) retireLeaseObservers(key);
         closePresentation();
     }
 
@@ -944,13 +946,18 @@ public final class ResourceBridge {
 
     void release(String key) {
         cancelExport(key);
-        retireLeaseObservers(key);
-        if (key.equals(presented)) {
-            pendingRelease.add(key);
-            return;
-        }
         Lease lease;
-        synchronized (this) { lease = held.remove(key); }
+        Map<String, Runnable> observers;
+        synchronized (this) {
+            if (key.equals(presented)) {
+                pendingRelease.add(key);
+                lease = null;
+            } else {
+                lease = held.remove(key);
+            }
+            observers = leaseObservers.remove(key);
+        }
+        notifyLeaseObservers(observers);
         if (lease == null) return;
         deleteTree(lease.file.getParentFile());
     }
@@ -996,29 +1003,38 @@ public final class ResourceBridge {
     }
 
     Runnable observeLease(String key, Runnable retire) {
+        final String ticket = UUID.randomUUID().toString();
         final Map<String, Runnable> observers;
         synchronized (this) {
-            Map<String, Runnable> existing = leaseObservers.get(key);
-            if (existing == null) {
-                existing = new HashMap<>();
-                leaseObservers.put(key, existing);
+            if (held.containsKey(key) && !pendingRelease.contains(key)) {
+                observers = leaseObservers.computeIfAbsent(key, ignored -> new HashMap<>());
+                observers.put(ticket, retire);
+            } else {
+                observers = null;
             }
-            observers = existing;
         }
-        final String ticket = UUID.randomUUID().toString();
-        synchronized (observers) { observers.put(ticket, retire); }
+        if (observers == null) {
+            retire.run();
+            return () -> {};
+        }
         return () -> {
-            synchronized (observers) { observers.remove(ticket); }
+            synchronized (this) {
+                if (leaseObservers.get(key) != observers) return;
+                observers.remove(ticket);
+                if (observers.isEmpty()) leaseObservers.remove(key);
+            }
         };
     }
 
     private void retireLeaseObservers(String key) {
         Map<String, Runnable> observers;
         synchronized (this) { observers = leaseObservers.remove(key); }
+        notifyLeaseObservers(observers);
+    }
+
+    private static void notifyLeaseObservers(Map<String, Runnable> observers) {
         if (observers == null) return;
-        List<Runnable> copy;
-        synchronized (observers) { copy = new ArrayList<>(observers.values()); }
-        for (Runnable retire : copy) retire.run();
+        for (Runnable retire : observers.values()) retire.run();
     }
 
     /** Original bounded read for the inline HTML document; no reload of the file. */

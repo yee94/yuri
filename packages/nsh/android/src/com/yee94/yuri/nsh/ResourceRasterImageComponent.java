@@ -19,6 +19,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 /**
  * Android port of iOS `ResourceRasterImage`/`ResourceSVGImageComponent` raster mode.
@@ -111,6 +112,10 @@ public final class ResourceRasterImageComponent implements NshComponent {
 
     /** Bounded background decode of the private original; never a full-size decode. */
     static Decoded decode(File file) throws IOException {
+        return decode(file, () -> false);
+    }
+
+    private static Decoded decode(File file, BooleanSupplier cancelled) throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
@@ -127,9 +132,20 @@ public final class ResourceRasterImageComponent implements NshComponent {
         options.inSampleSize = sample;
         options.inPreferredConfig = Bitmap.Config.ARGB_8888;
         options.inScaled = false;
+        if (cancelled.getAsBoolean()) return null;
         Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), options);
         if (bitmap == null) throw new IOException("image_decode_failed");
-        Bitmap oriented = applyOrientation(bitmap, sourceOrientation);
+        if (cancelled.getAsBoolean()) {
+            bitmap.recycle();
+            return null;
+        }
+        Bitmap oriented;
+        try {
+            oriented = applyOrientation(bitmap, sourceOrientation);
+        } catch (RuntimeException | OutOfMemoryError failure) {
+            bitmap.recycle();
+            throw failure;
+        }
         return new Decoded(oriented, display[0], display[1]);
     }
 
@@ -213,8 +229,8 @@ public final class ResourceRasterImageComponent implements NshComponent {
         private final Handler main = new Handler(Looper.getMainLooper());
         private Runnable unsubscribe;
         private Runnable deadline;
+        private DecodeTask decodeTask;
         private Asset asset;
-        private Bitmap bitmap;
 
         View(Context context, Resolve resolve, Emitter emit) {
             super(context);
@@ -301,21 +317,67 @@ public final class ResourceRasterImageComponent implements NshComponent {
             });
             if (lifetime.retired || !resolved.current()) { expire(); return; }
             scheduleDeadline(ticket);
-            CompletableFuture.supplyAsync(() -> {
+            DecodeTask task = new DecodeTask(resolved.file, ticket);
+            decodeTask = task;
+            CompletableFuture.runAsync(task::decodeInBackground);
+        }
+
+        /** BitmapFactory can finish after cancellation; the task owns rejected pixels until adoption. */
+        private final class DecodeTask {
+            private final File file;
+            private final int ticket;
+            private final Runnable apply = this::applyResult;
+            private volatile boolean cancelled;
+            private Decoded result;
+
+            DecodeTask(File file, int ticket) {
+                this.file = file;
+                this.ticket = ticket;
+            }
+
+            void decodeInBackground() {
+                if (cancelled) return;
+                Decoded decoded = null;
                 try {
-                    return decode(resolved.file);
-                } catch (Exception failure) {
-                    return null;
+                    decoded = decode(file, () -> cancelled);
+                } catch (Exception | OutOfMemoryError failure) { /* Report through the existing decode error. */ }
+                synchronized (this) {
+                    if (cancelled || !main.post(apply)) {
+                        if (decoded != null) decoded.bitmap.recycle();
+                        return;
+                    }
+                    result = decoded;
                 }
-            }).thenAccept(decoded -> main.post(() -> {
-                if (!lifetime.accepts(ticket)) return;
-                if (decoded == null) { fail(ticket); return; }
-                if (!current()) { expire(); return; }
-                cancelDeadline();
-                if (!presentation.loaded(ticket)) return;
-                show(decoded);
-                emit(decoded, ticket);
-            }));
+            }
+
+            synchronized void cancel() {
+                cancelled = true;
+                main.removeCallbacks(apply);
+                if (result != null) result.bitmap.recycle();
+                result = null;
+            }
+
+            private void applyResult() {
+                Decoded decoded;
+                synchronized (this) {
+                    decoded = result;
+                    result = null;
+                }
+                boolean published = false;
+                try {
+                    if (decodeTask != this || !lifetime.accepts(ticket)) return;
+                    decodeTask = null;
+                    if (!current()) { expire(); return; }
+                    if (decoded == null) { fail(ticket); return; }
+                    if (!presentation.loaded(ticket)) return;
+                    cancelDeadline();
+                    published = true;
+                    show(decoded);
+                    emit(decoded, ticket);
+                } finally {
+                    if (!published && decoded != null) decoded.bitmap.recycle();
+                }
+            }
         }
 
         private void emit(Decoded decoded, int ticket) {
@@ -354,6 +416,9 @@ public final class ResourceRasterImageComponent implements NshComponent {
 
         private void clearWork() {
             lifetime.stop();
+            DecodeTask task = decodeTask;
+            decodeTask = null;
+            if (task != null) task.cancel();
             cancelDeadline();
             Runnable cancel = unsubscribe;
             unsubscribe = null;
@@ -379,18 +444,14 @@ public final class ResourceRasterImageComponent implements NshComponent {
             emit.emit("error", body);
         }
 
-        /** The view owns the decoded bitmap; release it when replaced or retired. */
+        /** Only unpublished decode results can be recycled explicitly. */
         private void show(Decoded decoded) {
-            clearBitmap();
-            bitmap = decoded.bitmap;
-            image.setImageBitmap(bitmap);
+            image.setImageBitmap(decoded.bitmap);
         }
 
         private void clearBitmap() {
+            // HWUI can still reference the old drawable's bitmap after the view drops it.
             image.setImageDrawable(null);
-            Bitmap retired = bitmap;
-            bitmap = null;
-            if (retired != null) retired.recycle();
         }
 
         private void cancelDeadline() {

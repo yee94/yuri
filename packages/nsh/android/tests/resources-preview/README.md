@@ -27,7 +27,7 @@ javac --release 17 -d "$OUT/test" -cp "$OUT/classes:$ANDROID_JAR" \
 java -cp "$OUT/test:$OUT/classes:$ANDROID_JAR" com.yee94.yuri.nsh.ResourcesPreviewTest
 ```
 
-Current result: **153 assertions passed**.
+Current result: **204 JVM assertions passed**.
 
 Covered: media-kind policy, canonical path/scope routing (`yuri-resource://`),
 loopback and preview-proxy admission, response/MIME/size validation, JSON reader
@@ -40,6 +40,20 @@ bounds, and the GUI device policy.
 Not covered here (needs a device, Host or `nsh.aar`): WebView interception,
 `PdfRenderer` previews, `MediaExtractor` probes, thumbnails, toast rendering,
 the JavaScript message-channel shim, SAF save/share, and any real Host request.
+
+## Bitmap ownership on Android
+
+From the repository root, use a connected Android 29+ device or emulator and
+the standard Android debug keystore:
+
+```sh
+NSH_DIST=/path/to/nsh sh packages/nsh/android/tests/resources-preview/run-bitmap-ownership.sh <adb-serial>
+```
+
+The isolated test APK exercises actual Android `Bitmap` and `ImageView` methods
+and records a snapshot into a hardware `RenderNode` display list. It checks
+explicit recycling for unpublished results and safe reference release after
+publication. The runner removes the test APK from the device after the run.
 
 ## MainActivity wiring this agent does not own
 
