@@ -7,6 +7,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,6 +18,7 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
+import android.window.SplashScreenView;
 
 import com.longbridge.nsh.NshView;
 import org.json.JSONArray;
@@ -69,8 +71,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(Color.TRANSPARENT);
-        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        configureLaunchWindow();
         nsh = new NshView(this);
         retainPickerPresentation();
         applyTextDensity(getResources().getConfiguration());
@@ -93,6 +94,29 @@ public final class MainActivity extends Activity {
         }
         if (!loadApplicationBundle()) showFailure();
         receive(getIntent());
+    }
+
+    @SuppressWarnings("deprecation")
+    private void configureLaunchWindow() {
+        Window window = getWindow();
+        // NSH consumes the insets itself. On older Android versions opt into the same
+        // full-window coordinate space the system splash and Android 15 already use.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false);
+            } else {
+                View decor = window.getDecorView();
+                decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Hand off the centered mark on the first app frame without shifting the window.
+            getSplashScreen().setOnExitAnimationListener(SplashScreenView::remove);
+        }
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
     }
 
     private void retainPickerPresentation() {

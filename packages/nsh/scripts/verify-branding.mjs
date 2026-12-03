@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const app = path.join(root, '.nsh/out/YuriNative.app');
-const evidence = path.join(root, '.nsh/out/branding-evidence');
+const output = process.env.NSH_IOS_BUILD_OUTPUT ?? path.join(root, '.nsh/out');
+const app = path.join(output, 'YuriNative.app');
+const evidence = path.join(output, 'branding-evidence');
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' });
   if (result.error) throw result.error;
@@ -28,9 +29,15 @@ for (const idiom of ['phone', 'pad']) {
     assert(icons.some(icon => icon.Idiom === idiom && (icon.Appearance === 'UIAppearanceDark') === dark && icon.Opaque === true && icon.PixelWidth === 1024));
   }
 }
-for (const name of ['YuriMark', 'YuriWordmark', 'YuriLaunchBackground']) {
+for (const name of ['YuriMark', 'YuriLaunchBackground']) {
   assert(assets.some(asset => asset.Name === name && asset.Appearance === 'UIAppearanceDark'));
   assert(assets.some(asset => asset.Name === name && !asset.Appearance));
+}
+for (const scale of [1, 2, 3]) {
+  for (const dark of [false, true]) {
+    assert(assets.some(asset => asset.Name === 'YuriMark' && (asset.Appearance === 'UIAppearanceDark') === dark
+      && asset.PixelWidth === 120 * scale && asset.PixelHeight === 120 * scale));
+  }
 }
 run('codesign', ['--verify', '--strict', app]);
 const sectionDump = run('xcrun', ['llvm-objdump', '--macho', '--section=__TEXT,__entitlements', path.join(app, 'YuriNative')]);

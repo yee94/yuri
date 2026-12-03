@@ -80,10 +80,11 @@ for (const [name, checksum] of Object.entries(fontManifest.sha256)) {
   if (name.endsWith('.ttf')) fontNames.push(`fonts/jetbrains-mono/${name}`);
 }
 await cp(path.join(fontRoot, 'manifest.json'), path.join(fontOutput, 'manifest.json'));
-const brandCatalog = path.join(packageRoot, '.nsh/branding/YuriBrand.xcassets');
+const brandCatalog = path.join(staging, 'YuriBrand.xcassets');
 run('xcrun', ['swift', path.join(packageRoot, 'scripts/generate-branding.swift'), workspaceRoot, brandCatalog]);
 const iconInfo = path.join(output, 'assetcatalog-info.plist');
 run('xcrun', ['actool', brandCatalog, '--compile', staging, '--platform', sdkName, '--minimum-deployment-target', '15.0', '--target-device', 'iphone', '--target-device', 'ipad', '--app-icon', 'AppIcon', '--output-partial-info-plist', iconInfo, '--output-format', 'human-readable-text', '--warnings', '--notices']);
+await rm(brandCatalog, { recursive: true });
 run('xcrun', ['ibtool', '--compile', path.join(staging, 'LaunchScreen.storyboardc'), path.join(packageRoot, 'ios/LaunchScreen.storyboard'), '--minimum-deployment-target', '15.0', '--target-device', 'iphone', '--target-device', 'ipad', '--module', 'YuriNative', '--errors', '--warnings', '--notices']);
 const sources = (await readdir(path.join(packageRoot, 'ios'))).filter(name => name.endsWith('.swift')).sort().map(name => path.join(packageRoot, 'ios', name));
 sources.push(path.join(workspaceRoot, 'packages/mobile/ios/App/App/YuriViewExportRenderer.swift'));

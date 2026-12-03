@@ -63,9 +63,10 @@ function loadWelcome() {
   };
   const imports: Record<string, unknown> = {
     nsh,
-    'nsh/base': { Button: component('Button'), Input: component('Input'), NavPage: component('NavPage') },
+    'nsh/base': { Button: component('Button'), Input: component('Input'), MenuButton: component('MenuButton'), NavPage: component('NavPage') },
     './navigation-page': { NavPage: component('NavPage'), hasUIKitNavigation: () => false },
     './Icon': { Icon: component('Icon') },
+    './native-sheet': { NativeSheet: component('NativeSheet') },
     './branding': { YuriMark: component('YuriMark'), YuriWordmark: component('YuriWordmark') },
     './i18n': { t: (key: string, params?: Record<string, string | number>) => params ? `${key}:${JSON.stringify(params)}` : key },
     './mobile-init-model': model,
@@ -77,11 +78,12 @@ function loadWelcome() {
     const exports = {};
     const source = readFileSync(new URL(file, import.meta.url), 'utf8');
     const output = ts.transpileModule(source, {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' },
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' },
     }).outputText;
     vm.runInNewContext(output, {
       exports,
       queueMicrotask,
+      Fragment: (props: { children?: unknown }) => props.children,
       require(name: string) {
         if (!(name in imports)) throw new Error(`Unmocked welcome dependency ${name}`);
         return imports[name];
@@ -185,7 +187,9 @@ describe('MobileConnectionWelcome & WelcomeHistoryPage parity', () => {
     mocks.keyframes.mockClear();
     tree = resolveTree(StartupConnectionSplash({ surface: { phase: 'splash', recovery: 'network', connectingLabel: 'Saved host' }, onCancel }));
     expect(findByTestId(tree, 'startup-splash-status')).toBeUndefined();
-    expect(findByTestId(tree, 'startup-recovery-logo')?.props.pixelSize).toBe(120);
+    expect(findByTestId(tree, 'startup-splash-logo')?.props.pixelSize).toBe(120);
+    expect(findByTestId(tree, 'startup-recovery')?.props.style).toMatchObject({ position: 'absolute', top: '50%', marginTop: 84 });
+    expect(findByTestId(findByTestId(tree, 'startup-recovery')!.children, 'startup-splash-logo')).toBeUndefined();
     expect(collectText(findByTestId(tree, 'startup-recovery'))).toContain('sessionAuth.error.networkTitle');
     (findByTestId(tree, 'startup-recovery-switch')?.props.onPress as () => void)();
     expect(onCancel).toHaveBeenCalledOnce();

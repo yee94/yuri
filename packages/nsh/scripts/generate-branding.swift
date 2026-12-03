@@ -78,31 +78,30 @@ for appearance in ["light", "dark"] {
 }
 try json(["images": icons, "info": info], at: iconDirectory.appendingPathComponent("Contents.json"))
 
-for (name, basename, width) in [("YuriMark", "yuri-b-mark", 96), ("YuriWordmark", "yuri-wordmark", 112)] {
-    let directory = catalog.appendingPathComponent("\(name).imageset", isDirectory: true)
-    try files.createDirectory(at: directory, withIntermediateDirectories: true)
-    var images: [[String: Any]] = []
-    for (appearance, ink) in [("light", "black"), ("dark", "white")] {
-        let source = try image(brand.appendingPathComponent("\(basename)-\(ink)\(name == "YuriMark" ? "-1024" : "").png"))
-        for scale in 1...3 {
-            let filename = "\(name)-\(appearance)@\(scale)x.png"
-            let height = Int((Double(width) * Double(source.height) / Double(source.width)).rounded())
-            try png(width: width * scale, height: height * scale, at: directory.appendingPathComponent(filename)) { context in
-                context.draw(source, in: CGRect(x: 0, y: 0, width: width * scale, height: height * scale))
-            }
-            var entry: [String: Any] = ["filename": filename, "idiom": "universal", "scale": "\(scale)x"]
-            if appearance == "dark" { entry["appearances"] = [["appearance": "luminosity", "value": "dark"]] }
-            images.append(entry)
+let launchMarkDirectory = catalog.appendingPathComponent("YuriMark.imageset", isDirectory: true)
+try files.createDirectory(at: launchMarkDirectory, withIntermediateDirectories: true)
+var launchMarks: [[String: Any]] = []
+for (appearance, ink) in [("light", "black"), ("dark", "white")] {
+    let source = try image(brand.appendingPathComponent("yuri-b-mark-\(ink)-1024.png"))
+    for scale in 1...3 {
+        let filename = "YuriMark-\(appearance)@\(scale)x.png"
+        let size = 120 * scale
+        try png(width: size, height: size, at: launchMarkDirectory.appendingPathComponent(filename)) { context in
+            context.draw(source, in: CGRect(x: 0, y: 0, width: size, height: size))
         }
+        var entry: [String: Any] = ["filename": filename, "idiom": "universal", "scale": "\(scale)x"]
+        if appearance == "dark" { entry["appearances"] = [["appearance": "luminosity", "value": "dark"]] }
+        launchMarks.append(entry)
     }
-    try json(["images": images, "info": info], at: directory.appendingPathComponent("Contents.json"))
 }
+try json(["images": launchMarks, "info": info], at: launchMarkDirectory.appendingPathComponent("Contents.json"))
 
-let theme = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("packages/nsh/theme.json"))) as! [String: Any]
-let variables = theme["cssVars"] as! [String: Any]
 var colors: [[String: Any]] = []
-for appearance in ["light", "dark"] {
-    let value = try color((variables[appearance] as! [String: Any])["background"] as! String)
+for (appearance, themeID) in [("light", "carbonfox-light"), ("dark", "cursor-dark")] {
+    let theme = root.appendingPathComponent("packages/ui/src/lib/theme/themes/\(themeID).json")
+    let data = try JSONSerialization.jsonObject(with: Data(contentsOf: theme)) as! [String: Any]
+    let palette = data["colors"] as! [String: Any]
+    let value = try color((palette["surface"] as! [String: Any])["background"] as! String)
     let channels = value.components!
     var entry: [String: Any] = ["idiom": "universal", "color": ["color-space": "srgb", "components": ["red": String(format: "%.8f", channels[0]), "green": String(format: "%.8f", channels[1]), "blue": String(format: "%.8f", channels[2]), "alpha": "1.000"]]]
     if appearance == "dark" { entry["appearances"] = [["appearance": "luminosity", "value": "dark"]] }

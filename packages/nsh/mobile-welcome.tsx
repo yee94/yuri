@@ -187,26 +187,24 @@ export function StartupConnectionSplash(props: {
   });
   return (
     <View testID="startup-splash" class="flex-1 items-center justify-center" style={{ backgroundColor: p().background, position: 'relative' }}>
-      <If when={recovery() === 'none'}>
-        <View style={{ opacity }}><YuriMark pixelSize={120} testID="startup-splash-logo" /></View>
-        <If when={!!label()}>
-          <View testID="startup-splash-status" style={{ position: 'absolute', left: 0, right: 0, top: '50%', marginTop: 84, paddingHorizontal: 24, alignItems: 'center', gap: 2 }}>
-            <Text style={{ color: p()['muted-foreground'], fontSize: 12, textAlign: 'center' }}>{t('mobile.connect.splash.connectingTo')}</Text>
-            <View class="flex-row justify-center items-baseline" accessible accessibilityLabel={label()}>
-              <Text accessibilityElementsHidden style={{ color: p().foreground, fontSize: 12, textAlign: 'center', flexShrink: 1 }}>{label()}</Text>
-              <View accessibilityElementsHidden class="flex-row" style={{ marginLeft: 3 }}>
-                <StartupBusyDot color={p().foreground} delay={0} />
-                <StartupBusyDot color={p().foreground} delay={200} />
-                <StartupBusyDot color={p().foreground} delay={400} />
-              </View>
+      <View style={{ opacity }}><YuriMark pixelSize={120} testID="startup-splash-logo" /></View>
+      <If when={recovery() === 'none' && !!label()}>
+        <View testID="startup-splash-status" style={{ position: 'absolute', left: 0, right: 0, top: '50%', marginTop: 84, paddingHorizontal: 24, alignItems: 'center', gap: 2 }}>
+          <Text style={{ color: p()['muted-foreground'], fontSize: 12, textAlign: 'center' }}>{t('mobile.connect.splash.connectingTo')}</Text>
+          <View class="flex-row justify-center items-baseline" accessible accessibilityLabel={label()}>
+            <Text accessibilityElementsHidden style={{ color: p().foreground, fontSize: 12, textAlign: 'center', flexShrink: 1 }}>{label()}</Text>
+            <View accessibilityElementsHidden class="flex-row" style={{ marginLeft: 3 }}>
+              <StartupBusyDot color={p().foreground} delay={0} />
+              <StartupBusyDot color={p().foreground} delay={200} />
+              <StartupBusyDot color={p().foreground} delay={400} />
             </View>
           </View>
-        </If>
+        </View>
       </If>
       <If when={recovery() !== 'none'}>
-        <View testID="startup-recovery" style={{ width: '100%', maxWidth: 384, paddingHorizontal: 24, alignItems: 'center', gap: 16 }}>
-          <YuriMark pixelSize={120} testID="startup-recovery-logo" />
-          <View class="w-full items-center gap-2">
+        <Scroll testID="startup-recovery" style={{ position: 'absolute', left: 0, right: 0, top: '50%', bottom: 0, marginTop: 84 }}
+          contentStyle={{ paddingHorizontal: 24, paddingBottom: safeArea().bottom + 12, alignItems: 'center', gap: 16 }}>
+          <View class="w-full items-center gap-2" style={{ maxWidth: 336 }}>
             <Text style={{ color: p().foreground, fontSize: 16, fontWeight: '600', textAlign: 'center' }}>
               {t('sessionAuth.error.networkTitle')}
             </Text>
@@ -219,7 +217,7 @@ export function StartupConnectionSplash(props: {
             onPress={() => props.onCancel?.()}>
             <Text style={{ color: p().foreground, fontSize: 13, fontWeight: '500' }}>{t('mobile.connect.cancelPassword')}</Text>
           </Button>
-        </View>
+        </Scroll>
       </If>
     </View>
   );

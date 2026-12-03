@@ -34,13 +34,14 @@ NPM or Python image dependency. It derives the iOS icon from the approved
 `assets/brand/yuri/yuri-b-icon-{light,dark}.svg` gradient colors and the matching
 1024px B mark alpha. The artwork retains its approved proportions, but has no
 desktop exterior margin, shadow or pre-rounded mask: SpringBoard owns that mask.
-The generated catalog is `.nsh/branding/YuriBrand.xcassets`. `actool` compiles both
+The build generates the catalog in its temporary staging directory. `actool` compiles both
 icon appearances, and its primary-icon plist is merged into the app Info.plist
 before signing. The Keychain Mach-O simulator entitlements are unchanged.
 
-`LaunchScreen.storyboard` uses adaptive `YuriMark`, `YuriWordmark` and the native
-theme's background color. All images have 1x/2x/3x variants and use the existing
-brand PNG exports. `ibtool` compiles the launch screen into the app.
+`LaunchScreen.storyboard` centers the 120×120pt adaptive `YuriMark` on the full
+window, matching the NSH loading view and the mobile WebView splash. The mark
+uses the existing brand PNG exports at 1x/2x/3x, with the mobile fallback theme's
+background. `ibtool` compiles the launch screen into the app.
 
 TSX consumers import `YuriMark`, `YuriWordmark` and `yuriBrandSizes` from
 `../branding` (adjust the relative path for the caller). Both components accept

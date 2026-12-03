@@ -15,31 +15,19 @@
                         <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                         <subviews>
-                            <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" alignment="center" spacing="20" translatesAutoresizingMaskIntoConstraints="NO" id="YuriLaunchStack">
-                                <rect key="frame" x="140.5" y="343" width="112" height="166"/>
-                                <subviews>
-                                    <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="YuriMark" translatesAutoresizingMaskIntoConstraints="NO" id="YuriLaunchMark">
-                                        <rect key="frame" x="8" y="0.0" width="96" height="96"/>
-                                        <constraints>
-                                            <constraint firstAttribute="width" constant="96" id="YuriMarkWidth"/>
-                                            <constraint firstAttribute="height" constant="96" id="YuriMarkHeight"/>
-                                        </constraints>
-                                    </imageView>
-                                    <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="YuriWordmark" translatesAutoresizingMaskIntoConstraints="NO" id="YuriLaunchWordmark">
-                                        <rect key="frame" x="0.0" y="116" width="112" height="50"/>
-                                        <constraints>
-                                            <constraint firstAttribute="width" constant="112" id="YuriWordmarkWidth"/>
-                                            <constraint firstAttribute="height" constant="50" id="YuriWordmarkHeight"/>
-                                        </constraints>
-                                    </imageView>
-                                </subviews>
-                            </stackView>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="YuriMark" translatesAutoresizingMaskIntoConstraints="NO" id="YuriLaunchMark">
+                                <rect key="frame" x="136.5" y="366" width="120" height="120"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="120" id="YuriMarkWidth"/>
+                                    <constraint firstAttribute="height" constant="120" id="YuriMarkHeight"/>
+                                </constraints>
+                            </imageView>
                         </subviews>
                         <viewLayoutGuide key="safeArea" id="YuriLaunchSafeArea"/>
                         <color key="backgroundColor" name="YuriLaunchBackground"/>
                         <constraints>
-                            <constraint firstItem="YuriLaunchStack" firstAttribute="centerX" secondItem="YuriLaunchView" secondAttribute="centerX" id="YuriBrandCenterX"/>
-                            <constraint firstItem="YuriLaunchStack" firstAttribute="centerY" secondItem="YuriLaunchView" secondAttribute="centerY" id="YuriBrandCenterY"/>
+                            <constraint firstItem="YuriLaunchMark" firstAttribute="centerX" secondItem="YuriLaunchView" secondAttribute="centerX" id="YuriBrandCenterX"/>
+                            <constraint firstItem="YuriLaunchMark" firstAttribute="centerY" secondItem="YuriLaunchView" secondAttribute="centerY" id="YuriBrandCenterY"/>
                         </constraints>
                     </view>
                 </viewController>
@@ -48,10 +36,9 @@
         </scene>
     </scenes>
     <resources>
-        <image name="YuriMark" width="96" height="96"/>
-        <image name="YuriWordmark" width="112" height="50"/>
+        <image name="YuriMark" width="120" height="120"/>
         <namedColor name="YuriLaunchBackground">
-            <color red="0.9725490196" green="0.9725490196" blue="0.9725490196" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
         </namedColor>
     </resources>
 </document>
