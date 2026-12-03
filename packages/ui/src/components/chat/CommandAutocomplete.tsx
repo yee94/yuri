@@ -106,6 +106,7 @@ interface CommandAutocompleteProps {
   commandPolicy?: (command: CommandInfo) => boolean;
   /** Explicit command availability context; when omitted, no session-scoped commands are eligible. */
   commandContext?: CommandAutocompleteContext;
+  antigravityCommands?: ReadonlyArray<{ name: string; description: string }>;
   onRowsChange?: (rows: ComposerAutocompleteVisibleRows) => void;
 }
 
@@ -117,6 +118,7 @@ export const CommandAutocomplete = React.forwardRef<CommandAutocompleteHandle, C
   style,
   commandPolicy,
   commandContext,
+  antigravityCommands,
   onRowsChange,
 }, ref) => {
   const { t } = useI18n();
@@ -148,7 +150,7 @@ export const CommandAutocomplete = React.forwardRef<CommandAutocompleteHandle, C
 
   const [commands, setCommands] = React.useState<CommandInfo[]>([]);
   const [loading, setLoading] = React.useState(false);
-  const commandsQuery = useCommandsQuery({ directory });
+  const commandsQuery = useCommandsQuery({ directory, enabled: !antigravityCommands });
   const commandsWithMetadata = React.useMemo(() => commandsQuery.data ?? [], [commandsQuery.data]);
   const isCommandsFetching = commandsQuery.isFetching;
   const [selectedIndex, setSelectedIndex] = React.useState(0);
@@ -183,6 +185,21 @@ export const CommandAutocomplete = React.forwardRef<CommandAutocompleteHandle, C
     const loadCommands = async () => {
       setLoading(isCommandsFetching);
       try {
+        if (antigravityCommands) {
+          const local: CommandInfo[] = [
+            { id: 'yuri:new', name: 'new', source: 'yuri', description: t('chat.commandAutocomplete.command.newDescription'), isBuiltIn: true },
+            { id: 'yuri:model', name: 'model', source: 'yuri', description: t('chat.commandAutocomplete.command.modelDescription'), isBuiltIn: true },
+            ...(hasSession ? [{ id: 'yuri:timeline', name: 'timeline', source: 'yuri' as const,
+              description: t('chat.commandAutocomplete.command.timelineDescription'), isBuiltIn: true }] : []),
+          ];
+          const reserved = new Set(['new', 'model', 'timeline', 'fork', 'branch']);
+          const commands: CommandInfo[] = antigravityCommands.filter(({ name }) => !reserved.has(name)).map(({ name, description }) => ({
+            id: `antigravity:${name}`, name, description, source: 'opencode', isBuiltIn: true,
+          }));
+          const ranked = rankCommandsForQuery([...local, ...commands].filter((command) => commandPolicy?.(command) ?? true), searchQuery);
+          setCommands((previous) => sameCommandList(previous, ranked) ? previous : ranked);
+          return;
+        }
         const customCommands: CommandInfo[] = commandsWithMetadata.flatMap((cmd, index) => {
           if (cmd.source === 'skill') return [];
           return [{
@@ -321,7 +338,7 @@ export const CommandAutocomplete = React.forwardRef<CommandAutocompleteHandle, C
     };
 
     loadCommands();
-  }, [searchQuery, hasMessagesInCurrentSession, hasSession, canStartSessionCommand, commandsWithMetadata, isCommandsFetching, t, commandPolicy]);
+  }, [searchQuery, hasMessagesInCurrentSession, hasSession, canStartSessionCommand, commandsWithMetadata, isCommandsFetching, t, commandPolicy, antigravityCommands]);
 
   React.useEffect(() => {
     setSelectedIndex(0);

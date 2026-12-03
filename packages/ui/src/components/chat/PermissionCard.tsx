@@ -322,7 +322,7 @@ export const PermissionCard: React.FC<PermissionCardProps> = ({
       footer={(
         <>
           <div className="grid w-full grid-cols-1 gap-1.5 sm:flex sm:items-center sm:flex-wrap">
-            <Button
+            {(!permission.responses || permission.responses.includes('once')) && <Button
               type="button"
               variant="ghost"
               size="sm"
@@ -332,9 +332,9 @@ export const PermissionCard: React.FC<PermissionCardProps> = ({
             >
               <Icon name="check" className="size-3.5 shrink-0 text-[var(--status-success)] sm:size-3" />
               <span className="truncate">{t('chat.permissionCard.allowOnce')}</span>
-            </Button>
+            </Button>}
 
-            <Button
+            {(!permission.responses || permission.responses.includes('always')) && <Button
               type="button"
               variant="ghost"
               size="sm"
@@ -344,9 +344,9 @@ export const PermissionCard: React.FC<PermissionCardProps> = ({
             >
               <Icon name="arrow-right" className="size-3.5 shrink-0 text-[var(--status-success)] sm:size-3" />
               <span className="truncate">{t('chat.permissionCard.alwaysAgree')}</span>
-            </Button>
+            </Button>}
 
-            <Button
+            {(!permission.responses || permission.responses.includes('reject')) && <Button
               type="button"
               variant="ghost"
               size="sm"
@@ -356,7 +356,7 @@ export const PermissionCard: React.FC<PermissionCardProps> = ({
             >
               <Icon name="close" className="size-3.5 shrink-0 sm:size-3" />
               <span className="truncate">{t('chat.permissionToast.actions.deny')}</span>
-            </Button>
+            </Button>}
           </div>
 
           {isResponding ? (

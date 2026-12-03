@@ -2150,6 +2150,62 @@ describe('useGlobalSessionsStore', () => {
     }
   });
 
+  test('pages Antigravity independently and retains its tail across OpenCode index revisions', async () => {
+    const directory = '/repo/app';
+    const agy = (number: number) => buildSession('', {
+      id: `agy_${String(number).padStart(32, '0')}`, directory,
+    });
+    const openCodePage = buildSession('', { id: 'ses_old', directory, time: { created: 0, updated: 1 } });
+    restoreGetSdkClient = installSdkList(async () => ({ data: [openCodePage], cursor: {} }));
+    let epoch = 'before-restart';
+    let indexRevision = 1;
+    let antigravityRevision = 1;
+    let pageAvailable = false;
+    const snapshot = () => ({
+      available: true, epoch, revision: indexRevision, antigravityIndex: true, antigravityRevision,
+      sync: { active: false, completed: 0, total: 0, pendingDirectories: [], completedDirectories: [], failedDirectories: [] },
+      directories: [{ directory, cursor: 2, hasMore: true, antigravityCursor: 'agy-page', sessions: [agy(1)] }],
+    });
+    const originalFetch = globalThis.fetch;
+    restoreFetch = () => { globalThis.fetch = originalFetch; };
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname === '/api/yuri/session-index/sync') return Response.json(snapshot(), { status: 202 });
+      expect(url.pathname).toBe('/api/yuri/antigravity/sessions');
+      expect(url.searchParams.get('directory')).toBe(directory);
+      expect(url.searchParams.get('cursor')).toBe('agy-page');
+      return pageAvailable ? Response.json({ sessions: [agy(2)], nextCursor: null }) : new Response(null, { status: 503 });
+    };
+
+    const store = useGlobalSessionsStore.getState();
+    await store.syncSessionsForDirectories([directory]);
+    await store.loadMoreSessionsForDirectory(directory);
+    expect(useGlobalSessionsStore.getState().activeSessions.map((session) => session.id)).toContain(openCodePage.id);
+    expect(useGlobalSessionsStore.getState().activePaginationByDirectory.get(directory)).toMatchObject({
+      hasMore: false, antigravityCursor: 'agy-page', loadingMore: false,
+    });
+
+    pageAvailable = true;
+    await store.loadMoreSessionsForDirectory(directory);
+    indexRevision += 1;
+    await store.syncSessionsForDirectories([directory]);
+    expect(useGlobalSessionsStore.getState().activeSessions.map((session) => session.id)).toContain(agy(2).id);
+    expect(useGlobalSessionsStore.getState().activePaginationByDirectory.get(directory)?.antigravityCursor).toBeNull();
+
+    indexRevision += 1;
+    antigravityRevision += 1;
+    await store.syncSessionsForDirectories([directory]);
+    expect(useGlobalSessionsStore.getState().activeSessions.map((session) => session.id)).toEqual([agy(1).id]);
+    expect(useGlobalSessionsStore.getState().activePaginationByDirectory.get(directory)?.antigravityCursor).toBe('agy-page');
+
+    await store.loadMoreSessionsForDirectory(directory);
+    epoch = 'after-restart';
+    indexRevision = 0;
+    await store.syncSessionsForDirectories([directory]);
+    expect(useGlobalSessionsStore.getState().activeSessions.map((session) => session.id)).toEqual([agy(1).id]);
+    expect(useGlobalSessionsStore.getState().activePaginationByDirectory.get(directory)?.antigravityCursor).toBe('agy-page');
+  });
+
   test('authoritative complete snapshot clears loadMore tail and resets pagination', async () => {
     const originalWindow = globalThis.window;
     const originalFetch = globalThis.fetch;

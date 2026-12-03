@@ -6,6 +6,7 @@ import { createConfigSyncReceiver } from '../config-sync/receiver.js';
 import { createCredentialSync } from '../config-sync/credentials.js';
 import { currentClient } from './auth.js';
 import { registerHostUpdateRoutes } from '../host-update/routes.js';
+import { registerAntigravityRoutes } from '../antigravity/routes.js';
 
 export const registerYuriRoutes = (app, dependencies) => {
   const {
@@ -13,6 +14,7 @@ export const registerYuriRoutes = (app, dependencies) => {
     getCachedZenModels,
     sessionIndexService,
     sessionIndexSyncRuntime,
+    antigravityRuntime,
     /** Production: committed Host metadata for archive-aware snapshot/lookup. */
     getCommittedHostMetadata = null,
     transcriptCacheService,
@@ -23,7 +25,14 @@ export const registerYuriRoutes = (app, dependencies) => {
     sessionIndexService,
     sessionIndexSyncRuntime,
     getCommittedHostMetadata,
+    antigravityRuntime,
   });
+  if (antigravityRuntime) {
+    registerAntigravityRoutes(app, antigravityRuntime);
+  } else {
+    app.get('/api/yuri/antigravity/capability', (_req, res) => res.json({ available: false }));
+    app.use('/api/yuri/antigravity', (_req, res) => res.status(503).json({ code: 'antigravity_unavailable' }));
+  }
   registerTranscriptCacheRoutes(app, { transcriptCacheService });
   registerContentSearchRoutes(app, { contentSearch: dependencies.contentSearch, uiAuthController: dependencies.uiAuthController });
   // config-sync is installer-owned under desktop backend OTA, so its own `auth.js`

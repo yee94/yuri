@@ -1215,6 +1215,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                                 <MessageHeader
                                     isUser={isUser}
                                     isMobile={isMobile}
+                                    sessionId={sessionId}
                                     providerID={headerProviderID}
                                     modelID={headerModelID}
                                     agentName={headerAgentName}

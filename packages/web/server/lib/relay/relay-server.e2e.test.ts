@@ -41,6 +41,8 @@ import { createWebFilesAPI } from '../../../src/api/files.ts';
 import { createEventPipeline } from '../../../../ui/src/sync/event-pipeline.ts';
 import { uploadAssistantAttachment } from '../../../../ui/src/lib/assistant-attachment-upload.ts';
 import { registerAssistantRoutes } from '../assistants/routes.js';
+import { registerAntigravityRoutes } from '../antigravity/routes.js';
+import { createAntigravityRuntime } from '../antigravity/runtime.js';
 import { registerCommonRequestMiddleware } from '../opencode/core-routes.js';
 
 // Web's source aliases are not exported Node package subpaths. Forward them to
@@ -171,8 +173,8 @@ const readBody = async (req: http.IncomingMessage) => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
-const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
-  const mediaDirectory = await mkdtemp(path.join(os.tmpdir(), 'relay-video-'));
+const startOrigin = async (options: { recoveryEvents?: boolean; antigravity?: boolean } = {}) => {
+  const mediaDirectory = await fsPromises.realpath(await mkdtemp(path.join(os.tmpdir(), 'relay-video-')));
   const videoPath = path.join(mediaDirectory, 'clip.mp4');
   await fsPromises.writeFile(videoPath, Buffer.from('0123456789'));
   const previewPath = path.join(mediaDirectory, '中文 预览.preview');
@@ -221,6 +223,23 @@ const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
   speech.use(express.json());
   registerTtsRoutes(speech, { sayTTSCapability: null });
   const broadcast = createGlobalUiEventBroadcaster({ sseClients: new Set(), wsClients: new Set(), writeSseEvent() {} });
+  const antigravity = express();
+  const fixture = fileURLToPath(new URL('../antigravity/fixtures/agy.mjs', import.meta.url));
+  const antigravityRuntime = options.antigravity ? createAntigravityRuntime({
+    dbPath: path.join(mediaDirectory, 'antigravity.sqlite'),
+    authorizeDirectory: async (directory: string) => directory === mediaDirectory ? directory : null,
+    resolveBinary: () => fixture,
+    spawnAgent: (_binary: string, args: string[], options: Parameters<typeof spawn>[2]) => spawn(process.execPath, [fixture, ...args], options),
+    shellConfig: {
+      candidates: () => [process.platform === 'win32' ? process.env.ComSpec : '/bin/sh'],
+      environment: () => process.env,
+    },
+    onSessionChanged: (properties: object) => broadcast({ type: 'yuri:antigravity-session-changed', properties }),
+  }) : null;
+  if (antigravityRuntime) {
+    registerCommonRequestMiddleware(antigravity, { express });
+    registerAntigravityRoutes(antigravity, antigravityRuntime);
+  }
   let hostSubscriptions = 0;
   let recoveryRevision = 0;
   registerOpenCodeProxy(proxy, {
@@ -283,6 +302,10 @@ const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
       }
       if (pathname.startsWith('/api/yuri/assistants/')) {
         await uiAuth.requireAuth(req, res, () => assistants(req, rawRes));
+        return;
+      }
+      if (antigravityRuntime && pathname.startsWith('/api/yuri/antigravity/')) {
+        await uiAuth.requireAuth(req, res, () => antigravity(req, rawRes));
         return;
       }
       if (pathname === '/api/e2e/initialization' && req.method === 'GET') {
@@ -374,9 +397,10 @@ const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
   const port = (server.address() as net.AddressInfo).port;
   return {
     authorizeRequest: uiAuth.authorizeRelayRequest,
-    port, videoPath, previewPath, previewContent, guiBundle, pluginInventory, guiRequests, bearerRequests, observedOrigins, attachmentAssistant, getHostSubscriptions: () => hostSubscriptions,
+    port, mediaDirectory, videoPath, previewPath, previewContent, guiBundle, pluginInventory, guiRequests, bearerRequests, observedOrigins, attachmentAssistant, getHostSubscriptions: () => hostSubscriptions,
     advanceRecoveryRevision: () => { recoveryRevision += 1; return `ses_recovery_${recoveryRevision}`; },
     stop: async () => {
+      await antigravityRuntime?.stop();
       assistantRuntime.close();
       dictation.stop();
       for (const client of wss.clients) client.terminate();
@@ -725,7 +749,7 @@ describe('private relay compiled-process boundary', () => {
     if (compileExitCode !== 0) throw new Error(`relay compilation failed with code ${compileExitCode}: ${compileStderr}`);
     const port = await freePort();
     relay = await startCompiledRelay(binary, port);
-    origin = await startOrigin();
+    origin = await startOrigin({ antigravity: true });
     const identity = await buildIdentity();
     host = startRelayHost({ authorizeRequest: origin.authorizeRequest, relayUrl: relay.url, identity, getLocalPort: () => origin.port, onStatus: () => {}, logger: { warn: () => {}, info: () => {} } });
     let receivedBytes = 0;
@@ -782,6 +806,29 @@ describe('private relay compiled-process boundary', () => {
     const httpResponse = await client.fetch('/api/e2e/http', { method: 'POST', headers: { authorization: 'Bearer client-token' }, body, duplex: 'half' } as RequestInit);
     expect(httpResponse.status).toBe(200);
     expect(await httpResponse.json()).toEqual({ body: 'stream-body', hasRelayConnection: true });
+
+    const sessionRoute = '/api/yuri/antigravity/sessions';
+    const relayJson = { authorization: 'Bearer client-token', 'content-type': 'application/json' };
+    const createdSession = await client.fetch(sessionRoute, {
+      method: 'POST', headers: relayJson, body: JSON.stringify({ directory: origin.mediaDirectory }),
+    });
+    const creation = await createdSession.json() as { session: { id: string } };
+    expect(createdSession.status, JSON.stringify(creation)).toBe(201);
+    const { session } = creation;
+    const shellRoute = `${sessionRoute}/${session.id}/shell`;
+    const command = process.platform === 'win32' ? 'echo relay-shell' : 'printf relay-shell';
+    const shellBody = JSON.stringify({ messageId: 'relay-shell', command });
+    const deniedShell = await client.fetch(shellRoute, { method: 'POST', headers: { 'content-type': 'application/json' }, body: shellBody });
+    expect(deniedShell.status).toBe(403);
+    const acceptedShell = await client.fetch(shellRoute, { method: 'POST', headers: relayJson, body: shellBody });
+    expect(acceptedShell.status).toBe(202);
+    await eventually(async () => {
+      const response = await client!.fetch(`${sessionRoute}/${session.id}`, { headers: relayJson });
+      const snapshot = await response.json();
+      if (snapshot.phase !== 'idle') return false;
+      expect(snapshot.turns).toMatchObject([{ mode: 'shell', status: 'completed', blocks: [{ exitCode: 0, text: expect.stringContaining('relay-shell') }] }]);
+      return true;
+    }, 'authenticated Relay did not return the saved shell result');
 
     const beforeSnapshot = receivedBytes;
     const compressed = await client.fetch('/api/e2e/initialization', { headers: { authorization: 'Bearer client-token' } });

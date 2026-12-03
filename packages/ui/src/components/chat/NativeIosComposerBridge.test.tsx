@@ -3,12 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NativeIosComposerBridge, type UseNativeIosComposerArgs } from './useNativeIosComposer';
 import { nativeIosComposerSession } from '@/lib/native-ios-composer-session';
+import antigravityMark from '@/assets/antigravity-mark.png';
 
 const mocks = vi.hoisted(() => ({
     bind: vi.fn(), retain: vi.fn(), release: vi.fn(), update: vi.fn(async (_value: { text?: string }) => {}),
     present: vi.fn(async () => {}), hide: vi.fn(async () => {}), dismiss: vi.fn(async () => {}),
     listeners: new Map<string, (payload: Record<string, unknown>) => void>(),
     deferLogo: false, logos: [] as Array<(value: string) => void>,
+    rasterize: vi.fn(),
     palette: { background: '#808080', foreground: '#ffffff' },
 }));
 vi.mock('@/lib/iosNativeUi', () => ({ useIosNativeUiEnabled: () => true }));
@@ -25,7 +27,10 @@ vi.mock('@/lib/native-ios-composer', async (original) => ({
             return { remove: async () => { if (mocks.listeners.get(name) === callback) mocks.listeners.delete(name); } };
         },
     }),
-    rasterizeLogoPngBase64: () => mocks.deferLogo ? new Promise<string>((resolve) => { mocks.logos.push(resolve); }) : Promise.resolve(''),
+    rasterizeLogoPngBase64: (src: string) => {
+        mocks.rasterize(src);
+        return mocks.deferLogo ? new Promise<string>((resolve) => { mocks.logos.push(resolve); }) : Promise.resolve('');
+    },
 }));
 
 const root = createRoot(document.createElement('div'));
@@ -69,6 +74,16 @@ it('sets native chrome before parent layout and retains once across text and dra
     await act(async () => root.render(null));
     expect(mocks.hide).toHaveBeenCalledTimes(1);
     expect(document.documentElement.classList.contains('yuri-native-ios-composer')).toBe(false);
+});
+
+it('rasterizes the bundled Agent mark once when typing with the icon-only native control', async () => {
+    const args = { ...composerArgs(), agentName: 'Antigravity', agentIconSrc: antigravityMark, agentLabel: '', agentAria: 'Antigravity' };
+    await act(async () => root.render(<NativeIosComposerBridge {...args} />));
+    expect(mocks.present).toHaveBeenCalledWith(expect.objectContaining({ agentLabel: '', agentAria: 'Antigravity' }));
+    for (let index = 0; index < 50; index++) {
+        await act(async () => root.render(<NativeIosComposerBridge {...args} text={`edit ${index}`} />));
+    }
+    expect(mocks.rasterize).toHaveBeenCalledExactlyOnceWith(antigravityMark);
 });
 
 it('inactive mounted bridge cannot steal handlers, update chrome or hide the successor', async () => {

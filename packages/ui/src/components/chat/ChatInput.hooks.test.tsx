@@ -17,12 +17,13 @@ import * as mobileNavigation from '@/mobile/useMobileNavigationStore';
 import { createChatInputControllerWiring } from './chatInputSurfaceWiring';
 import type { ChatInputSurface } from './chatInputSurface';
 import { materializeComposerDocument, serializeComposerDocument } from '@/composer/document';
+import { draftKeyString } from '@/sync/input-draft-types';
 import { useComposerTextareaAutosize } from './useComposerTextareaAutosize';
 import { resolveComposerVisibleAgents } from './chatComposerCatalog';
 import { parseSlashCommandInvocation } from '@/composer/inline-visual';
 import { getLocalChatCommand, preservesComposerResources } from './localCommandClassifier';
 import { stripLeadingSlashCommandSlot } from './typedSlashChipPromotion';
-import { shouldRouteComposerThroughQueue, assistantQueueAdmissionAvailable } from './queueAdmission';
+import { shouldRouteComposerThroughQueue, assistantQueueAdmissionAvailable, isQueueAdmissionRuntimeCurrent } from './queueAdmission';
 import { resolveComposerActionAvailability } from './chatPromptAvailability';
 import { composerSendPhase } from '@/sync/composer-send-manager';
 
@@ -111,7 +112,7 @@ function goalAdmissionScope(text: string, options: { armed?: boolean; running?: 
     const snapshot = { message: text, document: { text, references: [] }, hasContent: true };
     return {
         surface: { active: true, kind: 'primary', deliveryTarget: { kind: 'primary' } },
-        hostRuntime: null,
+        hostRuntime: null, antigravitySelected: false,
         submissionBlocked: false, inputMode: 'normal', currentSessionId: 'session', currentDirectory: '/repo',
         getCurrentInputSnapshot: () => snapshot, submitBtwCommand: () => false, composerMentions: [],
         useSessionBtwStore: { getState: () => ({ ask: vi.fn() }) },
@@ -140,6 +141,9 @@ it.each([
     const flush = vi.fn(async () => undefined);
     const end = vi.fn();
     const clear = vi.fn();
+    const restore = vi.fn();
+    const runtime = { transportIdentity: 'transport', generation: 1 };
+    const capture = { runtime, text: 'remote text' };
     const consumeSynthetic = vi.fn();
     const removeInline = vi.fn();
     const synthetic = { partID: 'part-1', text: 'Synthetic context', synthetic: true, attachments: [] };
@@ -153,16 +157,17 @@ it.each([
         surface: { active: true, kind: 'secondary', surfaceID: 'remote-surface', sessionID: 'remote-session',
             transportIdentity: 'transport', runtimeGeneration: 1, deliveryTarget: { kind: 'primary' },
             commands: { hasNewDraft }, selection: { value: { providerID: 'remote-provider', modelID: 'model' }, flush }, backend: { send } },
-        draftKey: { transportIdentity: 'transport', owner: { kind: 'session', ownerID: 'remote-owner' } },
+        draftKey: { transportIdentity: 'transport', owner: { kind: 'session' as const, ownerID: 'remote-owner' } },
         availableSkills: [], agents: [], confirmedFileMentions: [], composerQuoteScope: null,
         compileChatComposerDelivery: ({ plan }: { plan: { chunks: Array<{ text: string }> } }) => ({ text: plan.chunks.map((chunk) => chunk.text).join(''), attachments: [], semantics: [] }),
         dedupeDeliveryAttachments: (files: unknown[]) => files, sanitizeAttachmentsForSend: (files: unknown[]) => files,
         messageWithComposerQuotes: (_quotes: unknown, text: string) => text,
         appendInlineComments: (text: string) => `${text}\nInline comment`,
         buildSyntheticDeliveryParts: (parts: unknown[]) => parts,
-        useInputStore: { getState: () => ({ getDraftAttachmentViews: () => [], consumeDraftSyntheticParts: consumeSynthetic }) },
+        useInputStore: { getState: () => ({ getDraftAttachmentViews: () => [], consumeDraftSyntheticParts: consumeSynthetic, captureDraftRuntime: () => runtime }) },
         surfaceResources: { inlineDrafts: [{ id: 'comment-1', createdAt: 1 }], removeInlineDraft: removeInline, getDraft: () => ({ syntheticParts: [synthetic] }) },
-        endSubmissionFlight: end, replacePlainDocument: clear,
+        endSubmissionFlight: end, replacePlainDocument: clear.mockReturnValue({ revision: 1 }),
+        captureSubmission: () => capture, recoverSubmission: restore, isQueueAdmissionRuntimeCurrent, draftKeyString,
         scrollToBottom: vi.fn(),
     };
     const submit = admissionHandler('handleSubmit', 'const quotesAtSubmit', scope);
@@ -173,14 +178,15 @@ it.each([
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ providerID: 'remote-provider', modelID: 'model', sessionID: hasNewDraft ? null : 'remote-session', directory: 'C:\\repo', text: 'remote text\nInline comment', parts: [synthetic], options: { delivery: 'queue', messageID: 'pending-message' } }));
     expect(scope.queueMessageFromEvent).not.toHaveBeenCalled();
     expect(end).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledExactlyOnceWith('');
     if (fails) {
-        expect(clear).not.toHaveBeenCalled();
+        expect(restore).toHaveBeenCalledExactlyOnceWith({ ...capture, key: scope.draftKey, keyID: draftKeyString(scope.draftKey) });
         expect(removeInline).not.toHaveBeenCalled();
         expect(consumeSynthetic).not.toHaveBeenCalled();
         expect(scope.toast.error).toHaveBeenCalled();
         return;
     }
-    expect(clear).toHaveBeenCalledWith('');
+    expect(restore).not.toHaveBeenCalled();
     expect(removeInline).toHaveBeenCalledWith('comment-1');
     expect(consumeSynthetic).toHaveBeenCalledOnce();
     const retain = consumeSynthetic.mock.calls[0][1];
@@ -205,6 +211,31 @@ it('remote production /timeline opens the local dialog before admission or resou
     expect(send).not.toHaveBeenCalled();
     expect(scope.beginSubmissionFlight).not.toHaveBeenCalled();
     expect(clear).toHaveBeenCalledWith('');
+});
+
+it.each([
+    { input: 'Read @notes.md', text: 'Read @notes.md', shell: false },
+    { input: '!printf test', text: 'printf test', shell: true },
+])('routes an Antigravity draft through ACP before OpenCode admission: $input', async ({ input, text, shell }) => {
+    const scope = goalAdmissionScope(input);
+    const document = scope.getCurrentInputSnapshot().document;
+    const getDocument = vi.fn(() => document);
+    const replacePlainDocument = vi.fn();
+    const endSubmissionFlight = vi.fn();
+    const submit = vi.fn(async ({ onAccepted }: { onAccepted: () => void }) => { onAccepted(); return null; });
+    const run = admissionHandler('handleSubmit', 'const quotesAtSubmit', {
+        ...scope, antigravitySelected: true, antigravityDraft: { submit }, composerQuotes: [],
+        getDocument, replacePlainDocument, endSubmissionFlight, setInputMode: vi.fn(), scrollToBottom: vi.fn(),
+    });
+    await run();
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ text, shell, onAccepted: expect.any(Function) });
+    expect(replacePlainDocument).toHaveBeenCalledExactlyOnceWith('');
+    expect(endSubmissionFlight).toHaveBeenCalledOnce();
+    expect(scope.queueMessageFromEvent).not.toHaveBeenCalled();
+    replacePlainDocument.mockClear();
+    getDocument.mockReturnValue({ ...document, text: 'New draft text' });
+    await run();
+    expect(replacePlainDocument).not.toHaveBeenCalled();
 });
 
 it.each(['/goal ship the fix', '/goal pause', '/GOAL resume', '/\u2003goal clear', 'Implement plan'])('Goal submit bypasses ordinary queue admission: %s', async (text) => {
@@ -595,7 +626,7 @@ it('keeps pasted Markdown literal without a highlight overlay across repeated dr
 
 it('keeps model-control Hooks asleep through 50 draft edits and delivers the latest selection callback', async () => {
     let evaluations = 0;
-    let latest: { onChange: (selection: object) => Promise<void>; catalog: { providers: unknown[] } };
+    let latest: { onChange: (selection: object) => Promise<void>; catalog: { providers: unknown[] }; antigravity: { selected: boolean } };
     const MemoModelControls = React.memo((props: { selectionAdapter: typeof latest }) => {
         evaluations++;
         latest = props.selectionAdapter;
@@ -613,18 +644,25 @@ it('keeps model-control Hooks asleep through 50 draft edits and delivers the lat
         const selectionChange = props.onChange;
         const surface = { active: props.active };
         const panelModelPicker = undefined;
+        const antigravitySelectable = true;
+        const antigravitySelected = false;
+        const antigravityCatalog = undefined, antigravityModelId = undefined, antigravityModelError = undefined, antigravityFixed = false;
+        const selectOpenCodeAgent = useEvent(async () => {});
+        ${declarations.get('controlSelection')}
         ${declarations.get('handleModelControlsSelectionChange') ?? ''}
         ${declarations.get('modelControlsSelectionAdapter')}
         return ${modelControls};
-    `, { MemoModelControls, agents: [], variants: [], textareaRef: { current: null } });
+    `, { MemoModelControls, agents: [], variants: [], textareaRef: { current: null }, selectAntigravity: vi.fn() });
     const providers = Array.from({ length: 300 }, (_, id) => ({ id: String(id) }));
     let received = -1;
     await act(async () => root.render(<Surface providers={providers} active onChange={() => { received = 0; }} />));
     const initialEvaluations = evaluations;
+    const antigravity = latest!.antigravity;
     for (let i = 1; i <= 50; i++) {
         await act(async () => root.render(<Surface providers={providers} active onChange={() => { received = i; }} />));
     }
     expect(evaluations).toBe(initialEvaluations);
+    expect(latest!.antigravity).toBe(antigravity);
     await latest!.onChange({ providerID: 'provider', modelID: 'other', agent: 'build' });
     expect(received).toBe(50);
     const updated = [...providers, { id: 'new' }];
@@ -684,13 +722,16 @@ it('isolates mobile controls at their production JSX boundary and keeps event ca
         ${declarations.get('agents')}
         ${declarations.get('handleMobileCycleAgent')}
         ${declarations.get('handleOpenModelPanel')}
+        const controlSelection = surface.selection.value;
+        ${declarations.get('mobileProviders')}
+        ${declarations.get('mobileProviderId')}
         ${declarations.get('mobileSelectedProvider')}
         ${declarations.get('mobileComposerControls')}
         return mobileComposerControls;
     `, {
         MemoMobileAgentButton, MemoMobileModelButton, resolveComposerVisibleAgents,
         surface: { kind: 'primary', selection: { value: { providerID: '299', modelID: 'model', agent: 'build' } } },
-        providers, isMobile: true, mobileAgentControlsDisabled: false,
+        providers, isMobile: true, mobileAgentControlsDisabled: false, antigravitySelected: false,
         markComposerActionGesture: vi.fn(), handleOpenMobilePanel: open, handleOpenAgentPanel: vi.fn(),
     });
     let received = -1;
@@ -749,7 +790,7 @@ it('measures once per browser edit through the production commit callback and au
         capture(commitBrowserTextChange);
         return null;
     `, {
-        textareaRef, useComposerTextareaAutosize, supersedeSelectionRestore, inputMode: 'normal', knownSlashNames: new Set(),
+        textareaRef, useComposerTextareaAutosize, supersedeSelectionRestore, inputMode: 'normal', knownSlashNames: new Set(), antigravitySelected: false,
         nativeCompositionActiveRef: { current: false }, updateAutocompleteState: vi.fn(),
         requestAnimationFrame: (callback: FrameRequestCallback) => frames.push(callback),
         shouldApplyComposerDomCorrection: (correct: boolean) => correct,

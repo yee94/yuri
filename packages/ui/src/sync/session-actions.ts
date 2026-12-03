@@ -24,6 +24,9 @@ import { useInputStore } from "./input-store"
 import type { ChildStoreManager } from "./child-store"
 import { computeSubtreeIds } from "./scoped-blocking-requests"
 import { opencodeClient } from "@/lib/opencode/client"
+import { answerAntigravityPermission, antigravitySessionOptions, deleteAntigravitySession, getAntigravityScope, renameAntigravitySession } from "@/lib/antigravity/api"
+import { queryClient } from "@/lib/queryRuntime"
+import { isAntigravitySessionId } from "@/lib/antigravity/identity"
 import { getSessionActivityUpdatedAt } from "@/lib/sessionActivity"
 import { createUuid } from "@/lib/uuid"
 import { mergeSessionDirectoryMetadata, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
@@ -1116,6 +1119,7 @@ type PendingDeleteEntry = {
   listSnapshots: SessionListSnapshot[]
   globalSnapshot: Session | null
   wasCurrent: boolean
+  antigravityTransport?: RuntimeTransportCapture
 }
 
 type PendingDeleteBatch = {
@@ -1139,6 +1143,7 @@ function clearArchivedTimestamp(session: Session): Session {
 }
 
 function restorePendingDeleteEntry(entry: PendingDeleteEntry): void {
+  if (entry.antigravityTransport && !isCurrentRuntimeTransport(entry.antigravityTransport)) return
   useGlobalSessionsStore.getState().clearSessionsPendingDeletion([entry.sessionId])
   restoreSessionListSnapshots(entry.listSnapshots)
   restoreGlobalSessionSnapshot(entry.globalSnapshot)
@@ -1148,6 +1153,7 @@ function restorePendingDeleteEntry(entry: PendingDeleteEntry): void {
 }
 
 function optimisticallyRemoveSessionForDelete(sessionId: string, directory?: string): PendingDeleteEntry {
+  const antigravityTransport = isAntigravitySessionId(sessionId) ? captureRuntimeTransport() : undefined
   const sessionDirectory = directory ?? getSessionDirectory(sessionId)
   useGlobalSessionsStore.getState().markSessionsPendingDeletion([sessionId])
   const listSnapshots = optimisticRemoveSession(sessionId, sessionDirectory)
@@ -1164,11 +1170,25 @@ function optimisticallyRemoveSessionForDelete(sessionId: string, directory?: str
     listSnapshots,
     globalSnapshot,
     wasCurrent,
+    antigravityTransport,
   }
 }
 
 /** Commit a delete that has already been optimistically removed from local stores. */
-async function commitRemovedSessionDelete(sessionId: string, directory?: string): Promise<boolean> {
+async function commitRemovedSessionDelete({ sessionId, directory, antigravityTransport }: PendingDeleteEntry): Promise<boolean> {
+  if (antigravityTransport) {
+    if (!isCurrentRuntimeTransport(antigravityTransport)) return false
+    try {
+      await deleteAntigravitySession(sessionId)
+    } catch (error) {
+      if ((error as { status?: number })?.status !== 404) return false
+    }
+    if (isCurrentRuntimeTransport(antigravityTransport)) {
+      useGlobalSessionsStore.getState().removeSessions([sessionId])
+      useGlobalSessionsStore.getState().clearSessionsPendingDeletion([sessionId])
+    }
+    return true
+  }
   try {
     const deleted = await opencodeClient.deleteSession(sessionId, directory)
     if (deleted !== true) {
@@ -1197,7 +1217,7 @@ async function commitRemovedSessionDelete(sessionId: string, directory?: string)
 
 export async function deleteSession(sessionId: string, _options?: Record<string, unknown>): Promise<boolean> {
   const entry = optimisticallyRemoveSessionForDelete(sessionId)
-  const ok = await commitRemovedSessionDelete(sessionId, entry.directory)
+  const ok = await commitRemovedSessionDelete(entry)
   if (ok) return true
   restorePendingDeleteEntry(entry)
   return false
@@ -1207,7 +1227,7 @@ export async function deleteSession(sessionId: string, _options?: Record<string,
 export async function deleteSessionInDirectory(sessionId: string, directory: string): Promise<boolean> {
   if (!_childStores) return false
   const entry = optimisticallyRemoveSessionForDelete(sessionId, directory)
-  const ok = await commitRemovedSessionDelete(sessionId, directory)
+  const ok = await commitRemovedSessionDelete(entry)
   if (ok) return true
   restorePendingDeleteEntry(entry)
   return false
@@ -1243,7 +1263,7 @@ export function scheduleSessionDeletes(
       const deletedIds: string[] = []
       const failedIds: string[] = []
       for (const entry of batch.entries) {
-        const ok = await commitRemovedSessionDelete(entry.sessionId, entry.directory)
+        const ok = await commitRemovedSessionDelete(entry)
         if (ok) {
           deletedIds.push(entry.sessionId)
         } else {
@@ -1289,6 +1309,7 @@ export function clearScheduledSessionDeletesForTests(): void {
 }
 
 export async function archiveSession(sessionId: string): Promise<boolean> {
+  if (isAntigravitySessionId(sessionId)) return false
   const sessionDirectory = getSessionDirectory(sessionId)
   const snapshots = optimisticRemoveSession(sessionId, sessionDirectory)
   const globalSnapshot = getGlobalSessionSnapshot(sessionId)
@@ -1328,6 +1349,7 @@ export async function archiveSession(sessionId: string): Promise<boolean> {
 
 /** Restore an archived session to the active list (`time.archived = 0`). */
 export async function unarchiveSession(sessionId: string): Promise<boolean> {
+  if (isAntigravitySessionId(sessionId)) return false
   const sessionDirectory = getSessionDirectory(sessionId)
   const globalSnapshot = getGlobalSessionSnapshot(sessionId)
   const optimistic = globalSnapshot ? clearArchivedTimestamp(globalSnapshot) : null
@@ -1395,6 +1417,12 @@ export function unarchiveSessionOnSend(sessionId: string): void {
 }
 
 export async function updateSessionTitle(sessionId: string, title: string): Promise<void> {
+  if (isAntigravitySessionId(sessionId)) {
+    const transport = captureRuntimeTransport()
+    const { session } = await renameAntigravitySession(sessionId, title)
+    if (isCurrentRuntimeTransport(transport)) useGlobalSessionsStore.getState().upsertSession(session)
+    return
+  }
   const sessionDirectory = getSessionDirectory(sessionId)
   const current = getGlobalSessionSnapshot(sessionId)
   const activityUpdatedAt = current ? getSessionActivityUpdatedAt(current) : 0
@@ -2330,6 +2358,16 @@ export async function respondToPermission(
   requestId: string,
   response: "once" | "always" | "reject",
 ): Promise<void> {
+  if (isAntigravitySessionId(sessionId)) {
+    const scope = getAntigravityScope()
+    const snapshot = queryClient.getQueryData(antigravitySessionOptions(scope, sessionId).queryKey)
+    const kind = response === "once" ? "allow_once" : response === "reject" ? "reject_once" : null
+    const permission = snapshot?.phase === "running" && snapshot.permissions.find((item) => item.id === requestId)
+    const option = permission && permission.options.find((item) => item.kind === kind)
+    if (!option) throw new Error("antigravity_permission_unavailable")
+    await answerAntigravityPermission(scope, sessionId, requestId, option.id)
+    return
+  }
   await waitForConnectionOrThrow()
   const directory = resolveDirectoryForBlockingRequest("permission", sessionId, requestId)
     || getSessionDirectory(sessionId)
@@ -2346,16 +2384,7 @@ export async function dismissPermission(
   sessionId: string,
   requestId: string,
 ): Promise<void> {
-  await waitForConnectionOrThrow()
-  const directory = resolveDirectoryForBlockingRequest("permission", sessionId, requestId)
-    || getSessionDirectory(sessionId)
-    || dir()
-  await postSessionPermissionReply({
-    sessionID: sessionId,
-    requestID: requestId,
-    reply: "reject",
-    directory,
-  })
+  return respondToPermission(sessionId, requestId, "reject")
 }
 
 // ---------------------------------------------------------------------------
@@ -3246,6 +3275,7 @@ export async function unrevertSession(sessionId: string, directoryOverride?: str
  * 5. Restore pending input only while still viewing the fork
  */
 export async function forkSession(sessionId: string, operationId: number, messageId?: string, directoryOverride?: string): Promise<boolean> {
+  if (isAntigravitySessionId(sessionId)) return false
   const forkRuntimeKey = getRuntimeKey()
   const forkTransport = captureRuntimeTransport()
   const { store, directory } = dirStoreForSession(sessionId, directoryOverride)
@@ -3475,6 +3505,7 @@ export async function fetchMessagesForSession(
   sessionID: string,
   directory?: string | null,
 ): Promise<void> {
+  if (isAntigravitySessionId(sessionID)) return
   const resolvedDir = movedSessionDirectory(sessionID) ?? directory ?? dir()
   if (!resolvedDir) return
 
@@ -3512,6 +3543,7 @@ const SESSION_PREFETCH_INFLIGHT = new Set<string>()
  * viewed state and project/directory switching stay with setCurrentSession.
  */
 export function prefetchSessionTranscript(sessionID: string, directory?: string | null): void {
+  if (isAntigravitySessionId(sessionID)) return
   const resolvedDir = movedSessionDirectory(sessionID) ?? directory ?? null
   if (!resolvedDir || !_sdk || !_childStores) return
   const repository = getTranscriptRepository()

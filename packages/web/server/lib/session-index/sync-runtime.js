@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isVisibleSession } from './service.js';
 
 const SESSION_LIMIT = 20;
@@ -91,6 +92,7 @@ export const createSessionIndexSyncRuntime = ({
 } = {}) => {
   if (!sessionIndexService) return null;
 
+  const epoch = randomUUID();
   let revision = 0;
   let stopped = false;
   let running = false;
@@ -122,6 +124,7 @@ export const createSessionIndexSyncRuntime = ({
   });
 
   const snapshot = () => ({
+    epoch,
     revision,
     sync: syncState(),
     ...sessionIndexService.snapshot(),

@@ -15,6 +15,46 @@ branch picker.
 
 `BtwPanel` renders questions through the same `UserMessageBubble` and `UserTextPart` as primary session messages, including `--chat-user-message-bg`, radius, Markdown, references and long-message disclosure. `formatSessionBtwUserTurn` supplies the canonical quote prefix for both display and prompt replay, so BTW questions beginning with `/` retain their quotes without gaining primary-command semantics. Remote BTW wraps this shared renderer in its existing `HostRuntimeProvider`, keeping Skill lookups and file actions on the owning Host.
 
+## Antigravity sessions
+
+`AntigravityProvider` supplies session capabilities and the composer adapter to
+the shared chat. OpenCode remains the default and uses its usual controller and
+catalog. A new draft on a configured project can select Antigravity in the same
+Agent menu when its Host advertises availability. The editor keeps the same
+draft across Agent choices. The first send captures the draft, workspace and
+Host generation, creates the session and sends the text or shell command before
+opening its `agy_` ID through standard navigation. A failed send can be retried
+with the same session and message ID. That ID fixes the session's engine.
+
+Antigravity uses the same model picker with the Host's ACP model catalog. The
+draft model is applied on creation, and model changes on a saved session go to
+that session's Host. The slash picker combines `/new`, `/model` and `/timeline`
+with the reported session commands. `/new` opens a fresh Antigravity session in
+the same directory. Manually entering `/fork` or `/branch` explains the ACP
+capability limit. The existing file picker inserts workspace-relative `@path`
+references and quotes paths that contain spaces. The Host resolves them before
+sending ACP resource links. The permission card offers the supported once and
+reject options. Shell output, exit status and truncation use the shared shell
+card, and Stop uses the same control as prompt cancellation.
+
+The Agent menu pairs the Antigravity mark with its searchable name. Composer
+triggers, session rows, message headers and model-picker provider labels use the
+same bundled translucent mark with an accessible name. The native iOS composer
+uses the mark through its existing Agent PNG bridge and keeps its label collapsed.
+
+The transcript fetcher projects ACP turns to the common `Message` and `Part`
+records. The shared `TranscriptRepository` owns initial load, pagination and
+reconciliation. The Host's turn sequence is carried in the projected message
+keys so page merges preserve chronological order and stable render identity.
+The active view refreshes on matching Yuri event tips and reconnect. Tips during
+a read coalesce into a trailing refresh, and failed refreshes preserve cached
+history. The existing viewport owns scroll anchoring. Markdown, reasoning and
+tool diffs use the shared renderers with external Markdown resources disabled.
+
+Connected Web, Electron and mobile surfaces use the same runtime transport over
+direct and Relay connections. Standalone VS Code and sessions aggregated from
+another Host display an unavailable state.
+
 ## Remote Project primary chat
 
 Remote session autocomplete selects from the **same Host summaries Query** as the

@@ -9,6 +9,8 @@ import { MobileSwipeActionRail } from '@/components/ui/MobileSwipeActionRail';
 import { useMobileSwipeActions } from '@/components/ui/useMobileSwipeActions';
 import { SessionRowDragContext } from '@/components/session/sidebar/sessionDragState';
 import { useI18n } from '@/lib/i18n';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
 import { cn } from '@/lib/utils';
 
 import {
@@ -70,11 +72,12 @@ function MobileSessionRowImpl({
 }: MobileSessionRowProps) {
   const { t } = useI18n();
   const reorderDragging = React.useContext(SessionRowDragContext);
+  const antigravity = isAntigravitySessionId(session.id);
   const running = indicator === 'running' || indicator === 'question' || indicator === 'permission';
   const handleArchive = () => {
     if (!running) onArchive(session);
   };
-  const swipe = useMobileSwipeActions(session.id, () => onSelect(session), reorderDragging, !running && !session.archived ? handleArchive : undefined);
+  const swipe = useMobileSwipeActions(session.id, () => onSelect(session), reorderDragging, !antigravity && !running && !session.archived ? handleArchive : undefined);
   const { offset, dragging, handleSelect, handlePointerDown, handlePointerMove,
     finishGesture, handlePointerCancel, handleContextMenu } = swipe;
 
@@ -128,10 +131,10 @@ function MobileSessionRowImpl({
     <div className={cn('yuri-mobile-session-row relative isolate', className)}>
       {/* iOS-style trailing rail: it stays fixed underneath while the complete
           session foreground follows the finger to the left. */}
-      <MobileSwipeActionRail swipe={swipe} actions={[
+      {!antigravity ? <MobileSwipeActionRail swipe={swipe} actions={[
         { label: pinLabel, icon: session.pinned ? 'unpin' : 'pushpin', onClick: () => onPin(session) },
         ...(!running ? [{ label: t('sessions.sidebar.bulkActions.archive'), icon: 'archive' as const, destructive: true, variant: 'destructiveSolid' as const, fullSwipe: !session.archived, onClick: handleArchive }] : []),
-      ]} />
+      ]} /> : null}
 
       {/* The entire solid foreground translates as one slab, including time
           and overflow menu, matching the native iOS swipe model. */}
@@ -216,6 +219,7 @@ function MobileSessionRowImpl({
               <span className={cn('yuri-mobile-session-title truncate', session.unread ? 'font-semibold' : 'font-medium')}>
                 {highlightQuery ? renderHighlightedText(session.title, highlightQuery) : session.title}
               </span>
+              {antigravity ? <AntigravityMark className="size-3.5" /> : null}
               {session.changes ? (
                 <span className="yuri-mobile-session-changes shrink-0 tabular-nums text-muted-foreground">
                   {session.changes}

@@ -64,6 +64,21 @@ describe('MessageHeader', () => {
     expect(fallback?.getAttribute('style')).not.toContain('color:');
   });
 
+  test('uses the accessible brand mark only for Antigravity sessions, including history without a model', () => {
+    const renderSession = (sessionId: string) => {
+      const container = document.createElement('div');
+      container.innerHTML = renderToStaticMarkup(
+        <MessageHeader isUser={false} isMobile sessionId={sessionId} providerID={null} agentName="Antigravity" modelName={undefined} />,
+      );
+      return container;
+    };
+
+    const antigravity = renderSession(`agy_${'1'.repeat(32)}`);
+    expect(antigravity.querySelector('img[alt="Antigravity"]')?.getAttribute('src')).toContain('antigravity-mark.png');
+    expect(antigravity.textContent).not.toContain('Antigravity');
+    expect(renderSession('ses_opencode').querySelector('.agent-badge')?.textContent).toBe('Antigravity');
+  });
+
   test('keeps the agent badge content-sized next to the model name on the left', () => {
     const html = renderHeader(false);
     expect(html).toContain('GLM-5.3');

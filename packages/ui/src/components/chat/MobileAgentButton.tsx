@@ -7,6 +7,7 @@ import { AgentCycleLabel } from '@/components/chat/AgentCycleLabel';
 import { useAgentCycleLabelReveal } from '@/components/chat/useAgentCycleLabelReveal';
 import { getAgentColor } from '@/lib/agentColors';
 import { COMPOSER_ICON_HOVER_CLASS } from '@/components/chat/message/parts/toolRowChrome';
+import { ANTIGRAVITY_NAME } from '@/lib/antigravity/identity';
 
 interface MobileAgentButtonProps {
     onCycleAgent: () => void;
@@ -15,14 +16,15 @@ interface MobileAgentButtonProps {
     agentName?: string | null;
     agents?: Agent[];
     disabled?: boolean;
+    antigravity?: boolean;
 }
 
 
 // NOTE: Use pointer events instead of onClick to keep soft keyboard open on mobile
-export const MobileAgentButton: React.FC<MobileAgentButtonProps> = ({ onCycleAgent, onOpenAgentPanel, className, agentName, agents = [], disabled = false }) => {
+export const MobileAgentButton: React.FC<MobileAgentButtonProps> = ({ onCycleAgent, onOpenAgentPanel, className, agentName, agents = [], disabled = false, antigravity = false }) => {
     const normalizedAgentName = agentName ?? undefined;
-    const agentLabel = getAgentDisplayName(agents, normalizedAgentName);
-    const showAgentCycleLabel = useAgentCycleLabelReveal(normalizedAgentName);
+    const agentLabel = antigravity ? ANTIGRAVITY_NAME : getAgentDisplayName(agents, normalizedAgentName);
+    const showAgentCycleLabel = useAgentCycleLabelReveal(antigravity ? ANTIGRAVITY_NAME : normalizedAgentName);
     const agentColor = getAgentColor(normalizedAgentName);
 
     const longPressTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -89,6 +91,7 @@ export const MobileAgentButton: React.FC<MobileAgentButtonProps> = ({ onCycleAge
                 name={normalizedAgentName}
                 label={agentLabel}
                 revealed={showAgentCycleLabel}
+                antigravity={antigravity}
                 avatarSize={16}
                 slotClassName="h-[26px] w-6"
                 labelGapClassName="pl-1 pr-0.5"

@@ -105,6 +105,7 @@ export type UseNativeIosComposerArgs = {
   stopAria: string;
   modelAria: string;
   agentName: string;
+  agentIconSrc?: string;
   agentLabel: string;
   agentAria: string;
   showScrollToBottom: boolean;
@@ -284,11 +285,12 @@ function useNativeIosComposer(args: UseNativeIosComposerArgs): boolean {
       nativeIosComposerSession.updateOwner(owner, { agentIcon });
     };
     publish('');
-    void rasterizeLogoPngBase64(generatedAvatarDataUri('agent', args.agentName || undefined, false, agentPalette)).then((base64) => {
+    const src = args.agentIconSrc ?? generatedAvatarDataUri('agent', args.agentName || undefined, false, agentPalette);
+    void rasterizeLogoPngBase64(src).then((base64) => {
       if (!cancelled) publish(base64 ?? '');
     });
     return () => { cancelled = true; };
-  }, [available, owner, args.agentName, agentPalette]);
+  }, [available, owner, args.agentIconSrc, args.agentName, agentPalette]);
 
   useEffect(() => {
     if (!available) return;

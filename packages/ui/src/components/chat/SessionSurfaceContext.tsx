@@ -9,6 +9,7 @@ export interface SessionSurfaceCapabilities {
     navigateNestedSession: boolean;
     textSelectionActions: boolean;
     forkSession: boolean;
+    externalMarkdownContent?: boolean;
 }
 
 export type SessionSurfaceKind = 'primary' | 'panel' | 'embedded';
@@ -26,6 +27,7 @@ export interface SessionSurfaceContextValue {
     directory: string | null;
     active: boolean;
     capabilities: SessionSurfaceCapabilities;
+    modelCatalog?: readonly { id: string; models: { id: string; name?: string }[] }[];
     navigateSession?: (sessionId: string, directory: string) => void;
     /** Hosted surfaces (Assistant) restore into their own draft partition. */
     onRevertMessage?: (messageId: string) => Promise<void>;

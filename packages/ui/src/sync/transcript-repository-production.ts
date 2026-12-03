@@ -18,6 +18,9 @@ import {
 import { opencodeClient } from "@/lib/opencode/client"
 import type { HostRuntimeEntry } from "@/lib/remote-projects/registry"
 import { locationSessionKey } from "@/lib/remote-projects/location"
+import { antigravitySessionOptions, getAntigravityScope } from "@/lib/antigravity/api"
+import { isAntigravitySessionId } from "@/lib/antigravity/identity"
+import { projectAntigravityTranscript } from "@/lib/antigravity/transcript"
 
 import {
   createTranscriptActiveScopeRegistry,
@@ -125,6 +128,14 @@ export async function fetchProductionTranscriptTransportPage(input: {
   signal: AbortSignal
   purpose?: SessionMessagePagePurpose
 }): Promise<TranscriptTransportPage> {
+  if (!input.scope && isAntigravitySessionId(input.sessionID)) {
+    input.signal.throwIfAborted()
+    const scope = getAntigravityScope()
+    const cursor = input.before === undefined ? undefined : Number(input.before)
+    const snapshot = await defaultQueryClient.fetchQuery(antigravitySessionOptions(scope, input.sessionID, cursor))
+    input.signal.throwIfAborted()
+    return projectAntigravityTranscript(snapshot)
+  }
   const controller = new AbortController()
   const abort = () => controller.abort(input.signal.reason)
   if (input.signal.aborted) abort()

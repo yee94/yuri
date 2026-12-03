@@ -1,6 +1,8 @@
 import React from 'react';
 import { useEvent, useTimeoutFn } from '@reactuses/core';
 import type { Session } from '@/lib/opencode/v2-types';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
 import { isSessionSharingAvailable } from '@/sync/session-sharing-availability';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { dropdownMenuItemClass, dropdownMenuPopupClass, dropdownMenuSeparatorClass, dropdownMenuSubTriggerClass } from '@/components/ui/dropdown-menu.styles';
@@ -445,6 +447,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
   const renameInputRef = React.useRef<HTMLInputElement>(null);
 
   const session = node.session;
+  const antigravity = isAntigravitySessionId(session.id);
   // Batched live-session lookup. `liveSessionById` is built once per
   // Sidebar render from the same `useAllLiveSessions` selector that
   // `useSession` would have iterated per child-store, so a Map.get
@@ -1158,7 +1161,18 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     Sub: React.ElementType;
     SubTrigger: React.ElementType;
     SubContent: React.ElementType;
-  }) => (
+  }) => antigravity ? (
+    <>
+      <Item onClick={() => { pendingRenameRef.current = { id: session.id, title: sessionTitle }; }} className="[&>svg]:mr-1">
+        <Icon name="pencil-ai" className="mr-1 h-4 w-4" />
+        {t('sessions.sidebar.session.menu.rename')}
+      </Item>
+      <Item className="text-destructive/80 focus:text-destructive/80 [&>svg]:mr-1" onClick={() => handleDeleteSession(session, { hardDelete: true })}>
+        <Icon name="delete-bin" className="mr-1 h-4 w-4 text-inherit" />
+        {t('sessions.sidebar.bulkActions.delete')}
+      </Item>
+    </>
+  ) : (
     <>
       <Item onClick={() => togglePinnedSession(session.id)} className="[&>svg]:mr-1">
         {isPinnedSession ? <Icon name="unpin" className="mr-1 h-4 w-4" /> : <Icon name="pushpin" className="mr-1 h-4 w-4" />}
@@ -1431,6 +1445,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                       >
                         {renderHighlightedText(sessionTitle, normalizedSessionSearchQuery)}
                       </div>
+                      {antigravity ? <AntigravityMark className="size-3.5" /> : null}
                       {sessionChangeCounts ? (
                         <span className="shrink-0 typography-micro tabular-nums text-muted-foreground">
                           {sessionChangeCounts}
@@ -1592,7 +1607,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
             isCardRow && 'top-1.5 translate-y-0',
           )}>
             {/* No fade veil — title button reserves pr on hover so icons own their space. */}
-            {showQuickPinAction ? (
+            {showQuickPinAction && !antigravity ? (
               <QuickSessionAction
                 tooltip={actionTooltipsArmed}
                 pinned={isPinnedSession}
@@ -1604,7 +1619,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                 onPin={handleQuickPinClick}
               />
             ) : null}
-            {showQuickUnpinAction ? (
+            {showQuickUnpinAction && !antigravity ? (
               <RowActionTooltip enabled={actionTooltipsArmed} label={t('sessions.sidebar.session.actions.pinned')}>
                   <button
                     type="button"
@@ -1622,7 +1637,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                   </button>
               </RowActionTooltip>
             ) : null}
-            {showOpenInEditorAction ? (
+            {showOpenInEditorAction && !antigravity ? (
               <RowActionTooltip enabled={actionTooltipsArmed} label={t('sessions.sidebar.session.actions.openInEditor')}>
                   <button
                     type="button"
@@ -1645,7 +1660,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
               archiveLabel={t(archiveSettlesInPlace && isSettledSession ? 'sessions.sidebar.session.menu.unsettle' : 'sessions.sidebar.bulkActions.archive')}
               restore={archiveSettlesInPlace && isSettledSession}
               deleteLabel={t('sessions.sidebar.bulkActions.delete')}
-              deleteOnly={archivedBucket === true}
+              deleteOnly={antigravity || archivedBucket === true}
               buttonSizeClass={actionButtonSizeClass}
               iconSizeClass={actionIconSizeClass}
               revealClassName={

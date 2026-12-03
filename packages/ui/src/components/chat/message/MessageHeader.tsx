@@ -5,10 +5,13 @@ import { AgentAvatar } from '@/components/chat/AgentAvatar';
 import { formatEffortLabel } from '@/components/chat/mobileControlsUtils';
 import { Icon } from "@/components/icon/Icon";
 import { ModelLogo } from '@/components/ui/ModelLogo';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 
 interface MessageHeaderProps {
     isUser: boolean;
     isMobile: boolean;
+    sessionId?: string;
     providerID: string | null;
     /** 模型 ID：优先按模型名匹配品牌图标，聚合 Provider 不再误显示渠道 logo */
     modelID?: string | null;
@@ -25,10 +28,11 @@ const resolveVariantSuffix = (variant?: string) => {
     return formatEffortLabel(trimmed);
 };
 
-const MessageHeader: React.FC<MessageHeaderProps> = ({ isUser, providerID, modelID, agentName, modelName, variant }) => {
+const MessageHeader: React.FC<MessageHeaderProps> = ({ isUser, sessionId, providerID, modelID, agentName, modelName, variant }) => {
     // Persisted message variants are available across devices and layouts.
     const variantSuffix = !isUser ? resolveVariantSuffix(variant) : null;
     const displayModelName = modelName || 'Assistant';
+    const showAntigravityMark = !isUser && isAntigravitySessionId(sessionId);
 
     return (
         <div className={cn('mb-1.5')}>
@@ -63,7 +67,9 @@ const MessageHeader: React.FC<MessageHeaderProps> = ({ isUser, providerID, model
                                 </span>
                             ) : null}
                         </h3>
-                        {!isUser && agentName && (
+                        {showAntigravityMark ? (
+                            <AntigravityMark className="size-3.5" />
+                        ) : !isUser && agentName && (
                             <div
                                 className={cn(
                                     'agent-badge inline-flex shrink-0 items-center gap-1 cursor-default rounded px-1.5 py-0 font-normal leading-none text-[10px]',

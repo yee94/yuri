@@ -106,6 +106,8 @@ import {
 } from '@/mobile/chat/mobileContextUsage';
 import { ContextProgressIcon } from '@/mobile/chat/ContextProgressIcon';
 import { useMobileTranscriptSyncHint } from '@/mobile/chat/useMobileTranscriptSyncHint';
+import { refreshTranscriptFromAuthority } from '@/sync/transcript-repository-runtime';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 import { useMobileNavigationStore } from '@/mobile/useMobileNavigationStore';
 import { mobileBackNavigationCoordinator, useMobileNavigationDriver } from '@/mobile/mobileBackNavigation';
 import { DedicatedMobileAppProvider, type MobileAppActions } from './mobileAppContext';
@@ -2499,7 +2501,10 @@ const MobileShell: React.FC<{
     setIsTranscriptRefreshing(true);
     void (async () => {
       try {
-        if (remoteScope.enabled) await remoteScope.refresh();
+        if (isAntigravitySessionId(sessionID) && !remoteScope.enabled) {
+          if (!directory) throw new Error('transcript_directory_unavailable');
+          await refreshTranscriptFromAuthority(directory, sessionID);
+        } else if (remoteScope.enabled) await remoteScope.refresh();
         else await sync.refreshSessionTranscript(sessionID, { directory });
         if (flight === transcriptRefreshFlight.current) toast.success(t('sessions.sidebar.session.menu.refreshTranscriptSuccess'));
       } catch {

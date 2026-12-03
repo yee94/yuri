@@ -7,6 +7,9 @@ import {
     useUnmount,
 } from '@reactuses/core';
 import type { Message, Part } from '@/lib/opencode/v2-types';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
+import { AntigravityProvider } from './antigravity/AntigravityProvider';
+import { useAntigravityTranscript } from './antigravity/antigravityContext';
 
 import { ChatInput } from './ChatInput';
 import { RemoteChatContainer } from './RemoteChatContainer';
@@ -284,17 +287,19 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     const sync = useSync();
     const syncDirectory = useSyncDirectory();
     const effectiveSessionDirectory = currentSessionDirectory ?? syncDirectory;
+    const antigravity = isAntigravitySessionId(currentSessionId);
+    const antigravityTranscript = useAntigravityTranscript();
     // Hosted surfaces (Assistant) never call setCurrentSession, so without this
     // orphaned SSE part events fall back to the primary chat directory and the
     // assistant store never receives user text parts. Layout-phase so routing is
     // ready before paint/event delivery (same contract as timeline DOM sync).
     useIsomorphicLayoutEffect(() => {
-        if (!active || !currentSessionId || !effectiveSessionDirectory) return;
+        if (antigravity || !active || !currentSessionId || !effectiveSessionDirectory) return;
         setActiveSession(effectiveSessionDirectory, currentSessionId);
         return () => releaseActiveSession(effectiveSessionDirectory, currentSessionId);
-    }, [active, currentSessionId, effectiveSessionDirectory]);
+    }, [active, antigravity, currentSessionId, effectiveSessionDirectory]);
     const ensureSessionRenderable = useEvent(
-        (sessionId: string) => sync.ensureSessionRenderable(sessionId, { directory: effectiveSessionDirectory }),
+        (sessionId: string) => antigravity ? undefined : sync.ensureSessionRenderable(sessionId, { directory: effectiveSessionDirectory }),
     );
 
     // UI store
@@ -330,7 +335,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     // Global/live fallback covers sessions whose directory list row is lagging
     // or lives under another selected workspace while messages already load.
     const liveSessionEntity = useCurrentSessionEntity(currentSessionId);
-    const currentSessionEntity = directorySessionEntity ?? liveSessionEntity;
+    const currentSessionEntity = antigravityTranscript?.session ?? directorySessionEntity ?? liveSessionEntity;
     // Primary chat blocks send only while identity is still unproven. A missing
     // directory list row must not permanently disable the composer once the
     // session is materializable (or known via live/global entity). Hosted
@@ -431,7 +436,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
         void (async () => {
             try {
                 await retryTranscriptInitial(directory, sessionId);
-                await sync.ensureSessionRenderable(sessionId, { directory });
+                if (!antigravity) await sync.ensureSessionRenderable(sessionId, { directory });
                 try {
                     const refreshDiffAfter = tryCaptureTranscriptCanonicalSnapshot(() => {
                         const repository = getTranscriptRepository();
@@ -495,7 +500,8 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     });
 
     // Session status from sync system
-    const resolvedSessionStatus = useSessionStatus(currentSessionId ?? '', effectiveSessionDirectory);
+    const openCodeStatus = useSessionStatus(antigravity ? '' : currentSessionId ?? '', effectiveSessionDirectory);
+    const resolvedSessionStatus = antigravityTranscript?.session?.metadata.yuri.sessionStatus ?? openCodeStatus;
     const sessionStatusObservedAt = useSessionStatusObservedAt(currentSessionId ?? '', effectiveSessionDirectory);
     const sessionStatusSnapshotAt = useSessionStatusSnapshotAt(effectiveSessionDirectory);
     const sessionStatusForCurrent = resolvedSessionStatus ?? IDLE_SESSION_STATUS;
@@ -503,8 +509,9 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     // Scoped blocking requests — only subscribe to permissions/questions for
     // the current session + descendant subagent sessions, not all sessions in
     // the directory.
-    const sessionPermissions = useScopedBlockingPermissions(currentSessionId, effectiveSessionDirectory);
-    const sessionQuestions = useScopedBlockingQuestions(currentSessionId, effectiveSessionDirectory);
+    const openCodePermissions = useScopedBlockingPermissions(antigravity ? null : currentSessionId, effectiveSessionDirectory);
+    const sessionPermissions = antigravityTranscript?.permissions ?? openCodePermissions;
+    const sessionQuestions = useScopedBlockingQuestions(antigravity ? null : currentSessionId, effectiveSessionDirectory);
     // useSyncExternalStore requires a stable snapshot. When the store has no
     // forms entry for this session yet, `?? []` would mint a fresh empty array
     // per read, trip React's "getSnapshot should be cached" loop, and crash
@@ -519,16 +526,16 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
         [storedSessionForms],
     );
     React.useEffect(() => {
-        if (!currentSessionId) return;
+        if (antigravity || !currentSessionId) return;
         void refreshSessionForms({
             sessionID: currentSessionId,
             directory: effectiveSessionDirectory,
         }).catch((error) => {
             console.error('[ChatContainer] Failed to list session forms:', error);
         });
-    }, [currentSessionId, effectiveSessionDirectory]);
+    }, [antigravity, currentSessionId, effectiveSessionDirectory]);
     useRecoverPendingQuestions(
-        currentSessionId,
+        antigravity ? null : currentSessionId,
         effectiveSessionDirectory,
         sessionMessages,
         sessionQuestions.length,
@@ -746,7 +753,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     const promptAvailability = resolveChatPromptAvailability({
         readOnly,
         sessionIdentityPending,
-        isSubagentSession: Boolean(currentSessionEntity?.parentID) || Boolean(nextSubagentBannerLatch),
+        isSubagentSession: Boolean(currentSessionEntity && 'parentID' in currentSessionEntity && currentSessionEntity.parentID) || Boolean(nextSubagentBannerLatch),
         allowPromptingSubagentSessions,
     });
     const bannerModelName = bannerExecution.modelId === sessionExecution.modelId
@@ -1050,7 +1057,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
     }, [sessionIdentityEnsureKey]);
 
     React.useEffect(() => {
-        if (!active || !currentSessionId || sessionIdentityEnsureRetry.key !== sessionIdentityEnsureKey || !shouldEnsureChatSessionRenderable({
+        if (antigravity || !active || !currentSessionId || sessionIdentityEnsureRetry.key !== sessionIdentityEnsureKey || !shouldEnsureChatSessionRenderable({
             sessionId: currentSessionId,
             hasRenderableSessionSnapshot,
             hasCurrentSessionEntity: Boolean(currentSessionEntity),
@@ -1071,6 +1078,7 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
         return () => window.clearTimeout(timer);
     }, [
         active,
+        antigravity,
         currentSessionEntity,
         currentSessionId,
         effectiveSessionDirectory,
@@ -1437,7 +1445,16 @@ const ChatContainerContent: React.FC<ChatContainerContentProps> = ({
 	);
 };
 
-const MemoizedChatContainerContent = React.memo(ChatContainerContent);
+const MemoizedChatContainerContent = React.memo(function SessionChatContent(props: ChatContainerContentProps) {
+    const content = <ChatContainerContent {...props} />;
+    if (props.sessionId && !isAntigravitySessionId(props.sessionId) || props.composerSurface?.kind === 'secondary') return content;
+    return (
+        <AntigravityProvider sessionId={props.sessionId} directory={props.sessionDirectory}
+            active={props.active ?? true} readOnly={props.readOnly ?? false}>
+            {content}
+        </AntigravityProvider>
+    );
+});
 MemoizedChatContainerContent.displayName = 'MemoizedChatContainerContent';
 
 const SessionViewLoadingPlaceholder: React.FC = () => (

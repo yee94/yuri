@@ -10,6 +10,7 @@ test('overflow refresh uses the authoritative user transcript path', async () =>
 
   expect(source).not.toContain('useGlobalSessionStatus(currentSessionId')
   expect(source).toContain('const refreshCurrentTranscript = useEvent(() => {')
+  expect(source).toContain('await transcriptQueryClient.fetchQuery(antigravitySessionOptions(getAntigravityScope(), sessionID))')
   expect(source).toContain('await sync.refreshSessionTranscript(sessionID, { directory })')
    expect(source).toContain('if (!sessionID || isTranscriptRefreshing) return')
   expect(source).toContain("key: 'refresh-transcript'")

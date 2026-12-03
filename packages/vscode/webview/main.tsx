@@ -598,6 +598,10 @@ const handleLocalApiRequest = async (input: RequestInfo | URL, url: URL, init: R
     return jsonResponse({ code: 'history_import_unsupported' }, 501);
   }
 
+  if (normalizedPathname.startsWith('/api/yuri/antigravity/')) {
+    return jsonResponse({ code: 'antigravity_unsupported' }, 501);
+  }
+
   if (normalizedPathname === '/api/voice/settings' || normalizedPathname === '/api/voice/volcengine' || ((normalizedPathname === '/api/voice/session' || normalizedPathname === '/api/tts/speak' || normalizedPathname === '/api/tts/say/speak' || normalizedPathname === '/api/stt/transcribe') && method === 'POST')) {
     return new Response(JSON.stringify({ error: 'Speech endpoints are not available in VS Code runtime' }), {
       status: 501,

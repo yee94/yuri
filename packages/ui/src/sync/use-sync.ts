@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react"
 import { useEvent } from "@reactuses/core"
 import type { Message, Part, Session } from '@/lib/opencode/v2-types'
+import { isAntigravitySessionId } from '@/lib/antigravity/identity'
 
 import { Binary } from "./binary"
 import { retry } from "./retry"
@@ -352,6 +353,7 @@ export function useSync() {
   // Sync a session (load if not cached) — Ticket 09: transcript via Query ensure.
   const syncSession = useCallback(
     async (sessionID: string, options?: boolean | { force?: boolean; directory?: string }) => {
+      if (isAntigravitySessionId(sessionID)) return
       await waitForSessionStartupBarrier()
       const force = typeof options === "boolean" ? options : options?.force
       const targetDirectory = typeof options === "object" ? options.directory ?? directory : directory

@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Session } from '@/lib/opencode/v2-types';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 import { useEvent } from '@reactuses/core';
 import { useSessionOrderSync } from '@/hooks/useSessionOrderSync';
 import { useSessionReadMenuAction } from '@/mobile/useSessionReadMenuAction';
@@ -40,6 +41,7 @@ import {
   mergeLiveSessionWithGlobalSession,
   syncGlobalSessionsForDirectories,
   useGlobalSessionsStore,
+  hasMoreDirectorySessions,
 } from '@/stores/useGlobalSessionsStore';
 import { useMobileSessionExpansionStore } from '@/stores/useMobileSessionExpansionStore';
 import { useMobileSessionTreeStore } from '@/stores/useMobileSessionTreeStore';
@@ -399,6 +401,7 @@ const SessionRow: React.FC<{
             >
               {highlightQuery ? renderHighlightedText(title, highlightQuery) : title}
             </span>
+            {isAntigravitySessionId(session.id) ? <span className="shrink-0 typography-micro text-muted-foreground">Antigravity</span> : null}
             {time ? (
               <span className="shrink-0 typography-micro text-muted-foreground tabular-nums">{time}</span>
             ) : null}
@@ -877,7 +880,7 @@ export const MobileSessionsSheet: React.FC<MobileSessionsSheetProps> = ({ open, 
     const pagination = useGlobalSessionsStore
       .getState()
       .activePaginationByDirectory.get(normalizedBucketDirectory);
-    if (pagination?.hasMore && !pagination.loadingMore) {
+    if (hasMoreDirectorySessions(pagination) && !pagination?.loadingMore) {
       void loadMoreGlobalSessionsForDirectory(normalizedBucketDirectory);
     }
   };
@@ -911,7 +914,7 @@ export const MobileSessionsSheet: React.FC<MobileSessionsSheetProps> = ({ open, 
     const visibleRoots = selectVisibleSessions(roots, visibleCount, alwaysVisibleSessionIds);
     const remaining = roots.length - visibleRoots.length;
     const pagination = activePaginationByDirectory.get(normalizePath(bucket.path));
-    const hasRemoteSessions = pagination?.hasMore === true;
+    const hasRemoteSessions = hasMoreDirectorySessions(pagination);
     const isLoadingRemoteSessions = pagination?.loadingMore === true;
     // Match PC: Fewer only after expanding past the default 3-row slice.
     const canShowFewer = roots.length > defaultVisible
@@ -940,7 +943,7 @@ export const MobileSessionsSheet: React.FC<MobileSessionsSheetProps> = ({ open, 
             onToggleChildren={hasChildren ? () => toggleParent(session.id) : undefined}
             confirmingArchive={confirmingArchiveSessionId === session.id}
             onSelect={() => runRowClick(actionKey, () => handleSelectSession(session))}
-            onRequestArchive={() => handleRequestArchive(session.id)}
+            onRequestArchive={isAntigravitySessionId(session.id) ? undefined : () => handleRequestArchive(session.id)}
             onConfirmArchive={() => void handleConfirmArchive(session)}
             onStop={(isRunning || hasRunningHiddenChildren) ? () => handleStopSessions(stopIds) : undefined}
             stopAriaLabel={
@@ -1357,6 +1360,16 @@ export const MobileSessionsSheet: React.FC<MobileSessionsSheetProps> = ({ open, 
       });
     }
     const session = actionTarget.session;
+    const onRename = () => {
+      closeActionMenu();
+      setRenameDraft(session.title?.trim() || t('mobile.sessions.untitled'));
+      setRenamingSession(session);
+    };
+    const onDelete = () => {
+      closeActionMenu();
+      handleHardDeleteSession(session);
+    };
+    if (isAntigravitySessionId(session.id)) return buildSessionMenuItems({ pinned: false, shared: false, onRename, onDelete });
     const shared = Boolean(session.share?.url);
     return buildSessionMenuItems({
       pinned: pinnedSessionIds.has(session.id),
@@ -1366,11 +1379,7 @@ export const MobileSessionsSheet: React.FC<MobileSessionsSheetProps> = ({ open, 
         closeActionMenu();
         onToggleRead();
       } : undefined,
-      onRename: () => {
-        closeActionMenu();
-        setRenameDraft(session.title?.trim() || t('mobile.sessions.untitled'));
-        setRenamingSession(session);
-      },
+      onRename,
       onTogglePin: () => {
         closeActionMenu();
         togglePinnedSession(session.id);
@@ -1398,10 +1407,7 @@ export const MobileSessionsSheet: React.FC<MobileSessionsSheetProps> = ({ open, 
         closeActionMenu();
         void handleArchiveFromMenu(session);
       },
-      onDelete: () => {
-        closeActionMenu();
-        handleHardDeleteSession(session);
-      },
+      onDelete,
     });
   }, [
     actionTarget,

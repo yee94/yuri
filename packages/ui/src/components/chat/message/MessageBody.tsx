@@ -95,6 +95,9 @@ type ShellActionPartLike = Part & {
         command?: unknown;
         output?: unknown;
         status?: unknown;
+        exitCode?: unknown;
+        signal?: unknown;
+        truncated?: unknown;
     };
 };
 
@@ -307,6 +310,9 @@ const UserShellActionPart: React.FC<{ part: ShellActionPartLike }> = ({ part }) 
     const command = typeof part.shellAction?.command === 'string' ? part.shellAction.command.trim() : '';
     const output = typeof part.shellAction?.output === 'string' ? part.shellAction.output : '';
     const status = typeof part.shellAction?.status === 'string' ? part.shellAction.status.trim().toLowerCase() : '';
+    const exit = typeof part.shellAction?.exitCode === 'number'
+        ? t('chat.antigravity.shellExitCode', { code: part.shellAction.exitCode })
+        : typeof part.shellAction?.signal === 'string' ? t('chat.antigravity.shellExitSignal', { signal: part.shellAction.signal }) : null;
     const hasOutput = output.length > 0;
 
     const clearCopiedResetTimeout = useEvent(() => {
@@ -351,7 +357,9 @@ const UserShellActionPart: React.FC<{ part: ShellActionPartLike }> = ({ part }) 
                     )} role={status === 'error' ? 'alert' : 'status'}>
                         {status === 'running' ? t('chat.assistantStatus.runningCommand')
                             : status === 'pending' ? t('chat.statusRow.todo.status.pending')
-                                : status === 'error' ? t('chat.toolPart.error') : status}
+                                : status === 'error' ? t('chat.toolPart.error')
+                                    : status === 'cancelled' ? t('chat.response.stopped')
+                                        : status === 'interrupted' ? t('chat.response.interrupted') : status}
                     </span>
                 ) : null}
                 {hasOutput ? (
@@ -385,6 +393,8 @@ const UserShellActionPart: React.FC<{ part: ShellActionPartLike }> = ({ part }) 
                     <pre className="typography-meta max-h-56 overflow-auto whitespace-pre-wrap break-words font-mono text-foreground/85" tabIndex={0}>{output}</pre>
                 </div>
             ) : null}
+            {exit ? <p className="mt-1 typography-meta text-muted-foreground">{exit}</p> : null}
+            {part.shellAction?.truncated === true ? <p className="mt-1 typography-meta text-muted-foreground">{t('chat.sessionBackground.outputTruncated')}</p> : null}
         </div>
     );
 };

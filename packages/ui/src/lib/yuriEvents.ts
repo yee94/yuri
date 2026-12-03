@@ -1,5 +1,6 @@
 import { consumeRuntimeSse } from './runtime-sse';
 import { subscribeRuntimeEndpointChanged } from './runtime-switch';
+import { isAntigravitySessionId } from './antigravity/identity';
 
 type ScheduledTaskRanEvent = {
   type: 'scheduled-task-ran';
@@ -77,6 +78,7 @@ export type YuriEvent =
   | { type: 'session-order-changed'; occurredAt: number }
   | { type: 'project-order-changed'; occurredAt: number }
   | { type: 'speech-settings-changed'; occurredAt: number }
+  | { type: 'antigravity-session-changed'; sessionId: string }
   | ScheduledTaskRanEvent
   | EventStreamReadyEvent
   | WorktreeTopologyChangedEvent
@@ -256,6 +258,13 @@ export const parseYuriEventEnvelope = (envelope: { type: string; properties: unk
           }
         : {}),
     };
+  }
+
+  if (envelope.type === 'yuri:antigravity-session-changed') {
+    const sessionId = parsed?.sessionId;
+    return typeof sessionId === 'string' && isAntigravitySessionId(sessionId)
+      ? { type: 'antigravity-session-changed', sessionId }
+      : null;
   }
 
   if (envelope.type === 'yuri:message-queue-changed') {

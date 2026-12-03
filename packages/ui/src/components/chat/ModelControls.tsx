@@ -33,6 +33,8 @@ import { getEditModeColors } from '@/lib/permissions/editModeColors';
 import { scoreByFuzzyQuery } from '@/lib/search/fuzzySearch';
 import { cn } from '@/lib/utils';
 import { AgentAvatar } from '@/components/chat/AgentAvatar';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
+import { ANTIGRAVITY_NAME } from '@/lib/antigravity/identity';
 import { AgentCycleLabel } from '@/components/chat/AgentCycleLabel';
 import { useAgentCycleLabelReveal } from '@/components/chat/useAgentCycleLabelReveal';
 import { COMPOSER_ICON_HOVER_CLASS, COMPOSER_TRIGGER_CHROME_CLASS } from '@/components/chat/message/parts/toolRowChrome';
@@ -80,6 +82,7 @@ type PermissionAction = 'allow' | 'ask' | 'deny';
 type PermissionRule = { permission: string; pattern: string; action: PermissionAction };
 const buildModelRefKey = (providerID: string, modelID: string) => `${providerID}:${modelID}`;
 const INSTANT_DROPDOWN_CLASS = 'transition-none animate-none data-[starting-style]:!opacity-100 data-[starting-style]:!scale-100 data-[ending-style]:!opacity-100 data-[ending-style]:!scale-100';
+const ANTIGRAVITY_PICKER_AGENT = { name: ANTIGRAVITY_NAME, description: undefined };
 
 const asPermissionRuleset = (value: unknown): PermissionRule[] | null => {
     if (!Array.isArray(value)) {
@@ -278,6 +281,7 @@ export type ModelControlsSelection = ControlledModelSelection & { variant?: stri
 
 export type ModelControlsSelectionAdapter = {
     panelModelPicker?: { open: boolean; setOpen: (open: boolean) => void };
+    antigravity?: { selected: boolean; fixed: boolean; select: (selected: boolean) => void; selectOpenCodeAgent: (agent: string) => Promise<void> };
     includeSubagents?: boolean;
     requestCatalog?: (open: boolean) => void;
     favorites?: ChatInputModelFavorites;
@@ -313,12 +317,15 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         state.agentConfigLoadingByDirectory[state.activeDirectoryKey] === true
     ));
     const selectionCatalog = selectionAdapter?.catalog;
+    const antigravity = selectionAdapter?.antigravity;
+    const hasAntigravity = Boolean(antigravity);
+    const antigravitySelected = antigravity?.selected === true;
     const catalogReadiness = resolveChatInputCatalogReadiness(selectionCatalog, {
         modelsReady: !isProviderConfigLoading,
         agentsReady: !isAgentConfigLoading,
     });
-    const isModelControlReady = (Boolean(selectionAdapter?.requestCatalog) || isReady && catalogReadiness.modelsReady) && !selectionAdapter?.disabled;
-    const isAgentControlReady = (Boolean(selectionAdapter?.requestCatalog) || isReady && catalogReadiness.agentsReady) && !selectionAdapter?.disabled;
+    const isModelControlReady = (Boolean(selectionAdapter?.requestCatalog) || (isReady || antigravitySelected) && catalogReadiness.modelsReady) && !selectionAdapter?.disabled;
+    const isAgentControlReady = (Boolean(antigravity || selectionAdapter?.requestCatalog) || isReady && catalogReadiness.agentsReady) && !selectionAdapter?.disabled;
     const areModelControlsReady = isModelControlReady && isAgentControlReady;
     const storedProviders = useConfigStore((state) => state.providers);
     const providers = selectionCatalog?.providers ?? storedProviders;
@@ -436,7 +443,8 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     const { favoriteModelsList, recentModelsList } = useModelLists({
         currentProviderID: currentProviderId,
         currentModelID: currentModelId,
-        ...(surfaceFavorites ? { providers: providers as ModelListProvider[], favoriteModels: surfaceFavorites.models } : {}),
+        ...(surfaceFavorites || antigravitySelected ? { providers: providers as ModelListProvider[] } : {}),
+        ...(surfaceFavorites ? { favoriteModels: surfaceFavorites.models } : {}),
     });
 
     const { isMobile: deviceIsMobile } = useDeviceInfo();
@@ -474,7 +482,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         }
         setAgentSelectorOpen(open);
         selectionAdapter?.requestCatalog?.(open);
-        if (open && !selectionAdapter?.requestCatalog) {
+        if (open && !selectionAdapter?.requestCatalog && !antigravity?.fixed) {
             void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'modelControls:desktopAgentMenu' });
         }
     });
@@ -513,7 +521,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         }
         setAgentMenuOpen(nextOpen);
         selectionAdapter?.requestCatalog?.(nextOpen);
-        if (nextOpen && !selectionAdapter?.requestCatalog) {
+        if (nextOpen && !selectionAdapter?.requestCatalog && !antigravitySelected) {
             void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'modelControls:desktopModelMenu' });
         }
     });
@@ -624,16 +632,20 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         return selectionAdapter?.includeSubagents ? agents : agents.filter((agent) => isPrimaryMode(agent.mode));
     }, [agents, selectionAdapter?.includeSubagents]);
 
+    const agentPickerOptions = React.useMemo(() => hasAntigravity
+        ? [...(antigravity?.fixed ? [] : selectableDesktopAgents), ANTIGRAVITY_PICKER_AGENT]
+        : selectableDesktopAgents, [hasAntigravity, antigravity?.fixed, selectableDesktopAgents]);
+
     const sortedAndFilteredAgents = React.useMemo(() => {
         if (!agentSearchQuery.trim()) {
-            return [...selectableDesktopAgents].sort((a, b) => a.name.localeCompare(b.name));
+            return [...agentPickerOptions].sort((a, b) => a.name.localeCompare(b.name));
         }
         return scoreByFuzzyQuery(
-            selectableDesktopAgents,
+            agentPickerOptions,
             agentSearchQuery.trim(),
             (agent) => [agent.name, getAgentCatalogLabel(agent), agent.description ?? ''],
         ).map((entry) => entry.item);
-    }, [selectableDesktopAgents, agentSearchQuery]);
+    }, [agentPickerOptions, agentSearchQuery]);
 
     const defaultAgentName = React.useMemo(() => {
         if (settingsDefaultAgent) {
@@ -1378,10 +1390,22 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
 
     const handleAgentChange = React.useCallback((agentName: string, options?: { closeModelSelector?: boolean }) => {
         if (selectionAdapter) {
+            const acp = selectionAdapter.antigravity;
+            if (acp?.fixed) return;
+            if (acp?.selected) {
+                if (isCompact) closeMobilePanel();
+                acp.select(false);
+                void acp.selectOpenCodeAgent(agentName).then(() => {
+                    addRecentAgent(agentName);
+                    if (options?.closeModelSelector ?? true) setAgentMenuOpen(false);
+                }).catch(() => undefined);
+                return;
+            }
             const nextSelection = resolveAgentModelSelection(selectionAdapter.selection, agentName, agents, providers);
             const retainsModel = nextSelection.providerID === selectionAdapter.selection.providerID
                 && nextSelection.modelID === selectionAdapter.selection.modelID;
             if (isCompact) closeMobilePanel();
+            selectionAdapter.antigravity?.select(false);
             void selectionAdapter.onChange({
                 ...nextSelection,
                 variant: retainsModel ? selectionAdapter.selection.variant : undefined,
@@ -1420,6 +1444,12 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         setAgent,
         setAgentMenuOpen,
     ]);
+
+    const selectAntigravity = useEvent(() => {
+        antigravity?.select(true);
+        if (isCompact) closeMobilePanel();
+        else setAgentSelectorOpen(false);
+    });
 
     const handleCycleAgentFromModelPicker = React.useCallback((direction: 1 | -1) => {
         const currentIndex = selectableDesktopAgents.findIndex((agent) => agent.name === currentAgentName);
@@ -1552,6 +1582,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     const currentModelDisplayName = getCurrentModelDisplayName();
 
     const getAgentDisplayName = () => {
+        if (antigravitySelected) return ANTIGRAVITY_PICKER_AGENT.name;
         if (!uiAgentName) {
             const buildAgent = primaryAgents.find(agent => agent.name === 'build');
             const defaultAgent = buildAgent || primaryAgents[0];
@@ -1889,12 +1920,13 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                     outerClassName="min-h-0 flex-1"
                     className="flex flex-col gap-2 overscroll-contain"
                 >
-                    {selectableDesktopAgents.map((agent) => {
-                        const isSelected = agent.name === uiAgentName;
+                    {agentPickerOptions.map((agent) => {
+                        const isAntigravity = agent === ANTIGRAVITY_PICKER_AGENT;
+                        const isSelected = isAntigravity ? antigravitySelected : !antigravitySelected && agent.name === uiAgentName;
                         const agentColor = getAgentColor(agent.name);
                         return (
                             <button
-                                key={agent.name}
+                                key={isAntigravity ? 'acp' : `opencode:${agent.name}`}
                                 type="button"
                                 className={cn(
                                     'flex w-full flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-left',
@@ -1905,10 +1937,11 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                         ? 'border-primary/50 bg-interactive-selection/20' 
                                         : 'border-border/40 hover:bg-interactive-hover/50'
                                 )}
-                                onClick={() => handleAgentChange(agent.name)}
+                                onClick={isAntigravity ? selectAntigravity : () => handleAgentChange(agent.name)}
+                                aria-pressed={isSelected}
                             >
                                 <div className="grid min-w-0 grid-cols-[1.125rem_minmax(0,1fr)_auto] items-start gap-x-2">
-                                    <AgentAvatar name={agent.name} size={18} />
+                                    {isAntigravity ? <AntigravityMark alt="" className="size-[18px]" /> : <AgentAvatar name={agent.name} size={18} />}
                                     <div className="min-w-0">
                                         <span
                                             className="block typography-ui-label font-semibold"
@@ -2351,10 +2384,10 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                                             <Kbd variant="hint"><Icon name="arrow-up" className="size-2.5" /><Icon name="arrow-down" className="size-2.5" /></Kbd>
                                                             {t('directoryExplorerDialog.footer.navigate')}
                                                         </span>
-                                                        <span className="inline-flex items-center gap-1.5">
+                                                        {!antigravity?.fixed && <span className="inline-flex items-center gap-1.5">
                                                             <Kbd variant="hint">Tab</Kbd>
                                                             {t('chat.modelControls.keyboardHintSwitchAgentLabel')}
-                                                        </span>
+                                                        </span>}
                                                         {activeHasThinkingVariants ? (
                                                             <span className="inline-flex items-center gap-1.5">
                                                                 <Kbd variant="hint"><Icon name="arrow-left" className="size-2.5" /><Icon name="arrow-right" className="size-2.5" /></Kbd>
@@ -2362,7 +2395,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                                             </span>
                                                         ) : null}
                                                     </div>
-                                                    <Button
+                                                    {!antigravitySelected && <Button
                                                         variant="ghost"
                                                         size="xs"
                                                         aria-label={t('chat.modelControls.addNewProvider')}
@@ -2370,7 +2403,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                                         onClick={openAddProviderSettings}
                                                     >
                                                         <Icon name="add" className="size-3.5" />
-                                                    </Button>
+                                                    </Button>}
                                                 </div>
                                             );
                                         }}
@@ -2571,7 +2604,8 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
 
     const renderAgentSelector = () => {
         const agentDisplayName = getAgentDisplayName();
-        const agentTriggerColor = uiAgentName ? getAgentColor(uiAgentName) : null;
+        const triggerAgentName = uiAgentName;
+        const agentTriggerColor = triggerAgentName ? getAgentColor(triggerAgentName) : null;
 
         if (!isCompact) {
             return (
@@ -2587,6 +2621,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                             <TooltipTrigger asChild>
                                 <DropdownMenuTrigger asChild>
                                     <div
+                                        aria-label={agentDisplayName}
                                         className={cn(
                                             // Stable chrome: width grows only from the label grid (no chip↔square swap).
                                             'inline-flex cursor-pointer items-center flex-shrink-0 min-w-0',
@@ -2604,9 +2639,10 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                             </span>
                                         ) : (
                                             <AgentCycleLabel
-                                                name={uiAgentName}
+                                                name={triggerAgentName}
                                                 label={agentDisplayName}
                                                 revealed={showAgentCycleLabel}
+                                                antigravity={antigravitySelected}
                                                 avatarSize={agentAvatarSize}
                                                 slotClassName={agentIconButtonClass}
                                                 labelGapClassName={agentLabelGapClass}
@@ -2654,32 +2690,39 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                                 {t('chat.agentMentionAutocomplete.empty')}
                                             </div>
                                         ) : (
-                                            sortedAndFilteredAgents.map((agent) => (
-                                                <DropdownMenuItem
-                                                    key={agent.name}
-                                                    className="composer-agent-row typography-meta"
-                                                    onSelect={() => handleAgentChange(agent.name)}
-                                                >
-                                                    <div className="flex w-full min-w-0 items-start gap-2.5">
-                                                        <span className="mt-0.5 shrink-0"><AgentAvatar name={agent.name} size={20} /></span>
-                                                        <div className="min-w-0 flex-1">
-                                                            <span className="composer-agent-name block truncate font-medium">{capitalizeAgentName(getAgentCatalogLabel(agent))}</span>
-                                                            {agent.description && (
-                                                                <span className="composer-agent-description mt-1 block text-muted-foreground break-words" title={agent.description}>
-                                                                    {agent.description}
-                                                                </span>
-                                                            )}
+                                            sortedAndFilteredAgents.map((agent) => {
+                                                const isAntigravity = agent === ANTIGRAVITY_PICKER_AGENT;
+                                                const isSelected = isAntigravity ? antigravitySelected : !antigravitySelected && agent.name === uiAgentName;
+                                                return (
+                                                    <DropdownMenuItem
+                                                        key={isAntigravity ? 'acp' : `opencode:${agent.name}`}
+                                                        className="composer-agent-row typography-meta"
+                                                        onSelect={isAntigravity ? selectAntigravity : () => handleAgentChange(agent.name)}
+                                                        aria-current={isSelected || undefined}
+                                                    >
+                                                        <div className="flex w-full min-w-0 items-start gap-2.5">
+                                                            <span className="mt-0.5 shrink-0">
+                                                                {isAntigravity ? <AntigravityMark alt="" className="size-5" /> : <AgentAvatar name={agent.name} size={20} />}
+                                                            </span>
+                                                            <div className="min-w-0 flex-1">
+                                                                <span className="composer-agent-name block truncate font-medium">{capitalizeAgentName(getAgentCatalogLabel(agent))}</span>
+                                                                {agent.description && (
+                                                                    <span className="composer-agent-description mt-1 block text-muted-foreground break-words" title={agent.description}>
+                                                                        {agent.description}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <span className="mt-0.5 size-4 shrink-0">
+                                                                {isSelected ? <Icon name="check" className="size-4 text-primary" /> : null}
+                                                            </span>
                                                         </div>
-                                                        <span className="mt-0.5 size-4 shrink-0">
-                                                            {agent.name === uiAgentName ? <Icon name="check" className="size-4 text-primary" /> : null}
-                                                        </span>
-                                                    </div>
-                                                </DropdownMenuItem>
-                                            ))
+                                                    </DropdownMenuItem>
+                                                );
+                                            })
                                         )}
                                     </div>
                                 </ScrollableOverlay>
-                                {!agentSearchQuery.trim() && defaultAgentName && (
+                                {!antigravity?.fixed && !agentSearchQuery.trim() && defaultAgentName && (
                                     <div className="composer-picker-actions">
                                         <DropdownMenuItem onSelect={() => handleAgentChange(defaultAgentName)}>
                                             <Icon name="arrow-go-back" className="size-3.5" />
@@ -2687,13 +2730,15 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                         </DropdownMenuItem>
                                     </div>
                                 )}
-                                <div className="composer-picker-footer flex items-center gap-1.5 text-muted-foreground">
+                                {!antigravity?.fixed && <div className="composer-picker-footer flex items-center gap-1.5 text-muted-foreground">
                                     <Kbd variant="hint">Tab</Kbd>
                                     <span>{t('chat.modelControls.keyboardHintSwitchAgentLabel')}</span>
-                                </div>
+                                </div>}
                             </DropdownMenuContent>
                         </DropdownMenu>
-                        {renderAgentTooltipContent()}
+                        {antigravitySelected
+                            ? <TooltipContent align="start" sideOffset={8}>{agentDisplayName}</TooltipContent>
+                            : renderAgentTooltipContent()}
                     </Tooltip>
                 </div>
             );
@@ -2707,6 +2752,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                 onTouchEnd={isAgentControlReady ? handleLongPressEnd : undefined}
                 onTouchCancel={isAgentControlReady ? handleLongPressEnd : undefined}
                 disabled={!isAgentControlReady}
+                aria-label={antigravitySelected ? agentDisplayName : undefined}
                 className={cn(
                     'model-controls__agent-trigger inline-flex items-center flex-shrink-0 min-w-0 focus:outline-none',
                     COMPOSER_ICON_HOVER_CLASS,
@@ -2724,9 +2770,10 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                     </span>
                 ) : (
                     <AgentCycleLabel
-                        name={uiAgentName}
+                        name={triggerAgentName}
                         label={agentDisplayName}
                         revealed={showAgentCycleLabel}
+                        antigravity={antigravitySelected}
                         avatarSize={agentAvatarSize}
                         slotClassName={agentIconButtonClass}
                         labelGapClassName={agentLabelGapClass}
@@ -2765,7 +2812,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
             {renderSharedMobileModelPanel()}
             {renderMobileAgentPanel()}
             {renderMobileModelTooltip()}
-            {renderMobileAgentTooltip()}
+            {!antigravitySelected && renderMobileAgentTooltip()}
         </>
     );
 

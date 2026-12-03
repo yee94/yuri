@@ -15,6 +15,7 @@ import {
   createTerminalOutputReplayBuffer,
   listTerminalOutputReplayChunksSince,
 } from './output-replay-buffer.js';
+import { createTerminalShellConfig } from './shell-config.js';
 
 export function createTerminalRuntime({
   app,
@@ -32,6 +33,7 @@ export function createTerminalRuntime({
   TERMINAL_INPUT_WS_REBIND_WINDOW_MS,
   TERMINAL_INPUT_WS_MAX_REBINDS_PER_WINDOW,
 }) {
+  const shellConfig = createTerminalShellConfig({ buildAugmentedPath, searchPathFor, isExecutable });
   let ptyProviderPromise = null;
   const getPtyProvider = async () => {
     if (ptyProviderPromise) {
@@ -67,67 +69,11 @@ export function createTerminalRuntime({
     return ptyProviderPromise;
   };
 
-  const getTerminalShellCandidates = () => {
-    if (process.platform === 'win32') {
-      const windowsCandidates = [
-        process.env.YURI_TERMINAL_SHELL,
-        process.env.SHELL,
-        process.env.ComSpec,
-        path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        'pwsh.exe',
-        'powershell.exe',
-        'cmd.exe',
-      ].filter(Boolean);
-
-      const resolved = [];
-      const seen = new Set();
-      for (const candidateRaw of windowsCandidates) {
-        const candidate = String(candidateRaw).trim();
-        if (!candidate) continue;
-
-        const lookedUp = candidate.includes('\\') || candidate.includes('/')
-          ? candidate
-          : searchPathFor(candidate);
-        const executable = lookedUp && isExecutable(lookedUp) ? lookedUp : (isExecutable(candidate) ? candidate : null);
-        if (!executable || seen.has(executable)) continue;
-        seen.add(executable);
-        resolved.push(executable);
-      }
-      return resolved;
-    }
-
-    const unixCandidates = [
-      process.env.YURI_TERMINAL_SHELL,
-      process.env.SHELL,
-      '/bin/zsh',
-      '/bin/bash',
-      '/bin/sh',
-      'zsh',
-      'bash',
-      'sh',
-    ].filter(Boolean);
-
-    const resolved = [];
-    const seen = new Set();
-    for (const candidateRaw of unixCandidates) {
-      const candidate = String(candidateRaw).trim();
-      if (!candidate) continue;
-
-      const lookedUp = candidate.includes('/') ? candidate : searchPathFor(candidate);
-      const executable = lookedUp && isExecutable(lookedUp) ? lookedUp : (isExecutable(candidate) ? candidate : null);
-      if (!executable || seen.has(executable)) continue;
-      seen.add(executable);
-      resolved.push(executable);
-    }
-
-    return resolved;
-  };
-
   const utf8LocaleFallback = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
   const lcCtypeFallback = process.platform === 'darwin' ? 'UTF-8' : 'C.UTF-8';
 
   const spawnTerminalPtyWithFallback = (pty, { cols, rows, cwd, env }) => {
-    const shellCandidates = getTerminalShellCandidates();
+    const shellCandidates = shellConfig.candidates();
     if (shellCandidates.length === 0) {
       throw new Error('No executable shell found for terminal session');
     }
@@ -171,13 +117,6 @@ export function createTerminalRuntime({
   const MAX_TERMINAL_SESSIONS = 20;
   const TERMINAL_IDLE_TIMEOUT = 30 * 60 * 1000;
   const terminalRuntimeName = typeof globalThis.Bun === 'undefined' ? 'node' : 'bun';
-  const sanitizeTerminalEnv = (env) => {
-    const next = { ...env };
-    delete next.BASH_XTRACEFD;
-    delete next.BASH_ENV;
-    delete next.ENV;
-    return next;
-  };
   const terminalTransportCapabilities = {
     input: {
       preferred: 'ws',
@@ -541,8 +480,7 @@ export function createTerminalRuntime({
       const sessionId = Math.random().toString(36).substring(2, 15) +
                         Math.random().toString(36).substring(2, 15);
 
-      const envPath = buildAugmentedPath();
-      const resolvedEnv = sanitizeTerminalEnv({ ...process.env, PATH: envPath });
+      const resolvedEnv = shellConfig.environment();
 
       const pty = await getPtyProvider();
       const { ptyProcess, shell } = spawnTerminalPtyWithFallback(pty, {
@@ -766,8 +704,7 @@ export function createTerminalRuntime({
       const newSessionId = Math.random().toString(36).substring(2, 15) +
                           Math.random().toString(36).substring(2, 15);
 
-      const envPath = buildAugmentedPath();
-      const resolvedEnv = sanitizeTerminalEnv({ ...process.env, PATH: envPath });
+      const resolvedEnv = shellConfig.environment();
 
       const pty = await getPtyProvider();
       const { ptyProcess, shell } = spawnTerminalPtyWithFallback(pty, {

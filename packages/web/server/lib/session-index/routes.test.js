@@ -24,6 +24,54 @@ const response = () => ({
 });
 
 describe('session index routes', () => {
+  it('projects Antigravity rows on startup and exact lookup while keeping the OpenCode cursor', async () => {
+    const { app, route } = registry();
+    const agy = { id: `agy_${'a'.repeat(32)}`, directory: '/repo', title: 'Antigravity', time: { updated: 40 } };
+    const standalone = { ...agy, id: `agy_${'b'.repeat(32)}`, directory: '/other' };
+    const existing = { directory: '/repo', sessions: [{ id: 'ses_open' }], cursor: 5, hasMore: true };
+    const snapshot = { revision: 10, directories: [existing] };
+    const findBySessionId = vi.fn();
+    const replaceDirectory = vi.fn();
+    const older = Array.from({ length: 20 }, (_, index) => ({
+      ...agy, id: `agy_${index.toString(16).padStart(32, '0')}`, time: { updated: 39 - index },
+    }));
+    const runtime = {
+      listSummaries: vi.fn(() => [agy, ...older, standalone]),
+      getIndexRevision: () => 2,
+      getSummary: (id) => id === agy.id ? agy : null,
+    };
+    registerSessionIndexRoutes(app, {
+      sessionIndexService: { snapshot: () => snapshot, findBySessionId, replaceDirectory },
+      sessionIndexSyncRuntime: { enqueue: () => snapshot, snapshot: () => snapshot },
+      antigravityRuntime: runtime,
+    });
+
+    for (const [method, suffix] of [['GET', ''], ['POST', '/sync']]) {
+      const res = response();
+      await route(method, `/api/yuri/session-index${suffix}`)({}, res);
+      expect(res.body.antigravityIndex).toBe(true);
+      expect(res.body.antigravityRevision).toBe(2);
+      expect(res.body.directories).toEqual([
+        { ...existing, sessions: [existing.sessions[0], agy, ...older.slice(0, 19)], antigravityCursor: expect.any(String) },
+        expect.objectContaining({ directory: '/other', cursor: null, hasMore: false, sessions: [standalone] }),
+      ]);
+    }
+    const hit = response();
+    await route('GET', '/api/yuri/session-index/session/:sessionId')({ params: { sessionId: agy.id } }, hit);
+    expect(hit.body.session).toEqual(agy);
+    expect(findBySessionId).not.toHaveBeenCalled();
+
+    const write = response();
+    route('PUT', '/api/yuri/session-index/directory')({ body: { ...existing, sessions: [agy, ...existing.sessions] } }, write);
+    expect(replaceDirectory).toHaveBeenCalledWith(existing);
+    expect(write.statusCode).toBe(204);
+
+    runtime.listSummaries.mockImplementationOnce(() => { throw new Error('ACP DB unavailable'); });
+    const partial = response();
+    await route('GET', '/api/yuri/session-index')({}, partial);
+    expect(partial.body).toEqual({ available: true, ...snapshot });
+  });
+
   it('returns deterministic unsupported state outside Electron', async () => {
     const { app, route } = registry();
     registerSessionIndexRoutes(app, { sessionIndexService: null });

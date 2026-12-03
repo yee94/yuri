@@ -6,6 +6,7 @@ import { opencodeClient } from '@/lib/opencode/client';
 import { isVisibleGlobalSession, listGlobalSessionPages } from '@/stores/globalSessions';
 import { resetOpenCodeReadiness, waitForOpenCodeReadiness } from '@/lib/runtime-readiness';
 import {
+  fetchAntigravitySessionPage,
   persistSessionIndexDirectory,
   persistSessionIndexDirectories,
   startSessionIndexBackgroundSync,
@@ -15,6 +16,7 @@ import {
 import { normalizePath } from '@/lib/pathNormalization';
 import { getRuntimeGeneration, getRuntimeKey, getRuntimeTransportIdentity } from '@/lib/runtime-switch';
 import { getLatestYuriEventRevision } from '@/lib/yuriEvents';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 import {
   ensureSessionIndexRevisionQuery,
   refreshSessionIndexSnapshotQuery,
@@ -33,7 +35,12 @@ type DirectorySessionPagination = {
   cursor: number | null;
   hasMore: boolean;
   loadingMore: boolean;
+  antigravityCursor?: string | null;
 };
+
+export const hasMoreDirectorySessions = (pagination: DirectorySessionPagination | undefined): boolean => (
+  pagination?.hasMore === true || Boolean(pagination?.antigravityCursor)
+);
 
 type SessionIndexSyncMetadata = {
   lastSyncedAt: number;
@@ -214,7 +221,10 @@ type SessionIndexRuntimeCapture = {
 };
 
 let appliedSessionIndexRuntime: SessionIndexRuntimeCapture | undefined;
+let appliedSessionIndexEpoch: string | undefined;
 let appliedSessionIndexRevision: number | undefined;
+let appliedAntigravityIndex = false;
+let appliedAntigravityRevision: number | undefined;
 
 const captureSessionIndexRuntime = (): SessionIndexRuntimeCapture => {
   const capture = {
@@ -227,7 +237,10 @@ const captureSessionIndexRuntime = (): SessionIndexRuntimeCapture => {
     || appliedSessionIndexRuntime.runtimeGeneration !== capture.runtimeGeneration
     || appliedSessionIndexRuntime.transportIdentity !== capture.transportIdentity) {
     appliedSessionIndexRuntime = capture;
+    appliedSessionIndexEpoch = undefined;
     appliedSessionIndexRevision = undefined;
+    appliedAntigravityIndex = false;
+    appliedAntigravityRevision = undefined;
   }
   return capture;
 };
@@ -720,8 +733,7 @@ const getAuthoritativeHeadBoundaryUpdatedAt = (
   if (typeof cursor === 'number' && Number.isFinite(cursor)) {
     return cursor;
   }
-  if (sessions.length === 0) return null;
-  const sorted = sortSessionsByUpdated(sessions);
+  const sorted = sortSessionsByUpdated(sessions.filter((session) => !isAntigravitySessionId(session.id)));
   const oldest = sorted[sorted.length - 1];
   if (!oldest) return null;
   return getSessionActivityUpdatedAt(oldest);
@@ -747,8 +759,9 @@ const replaceSessionsForDirectoriesPreservingLoadedTail = (
   directories: Set<string>,
   headBoundaryByDirectory: Map<string, number | null>,
   preserveTailDirectories: Set<string>,
+  replaceAntigravity: boolean,
 ): Session[] => {
-  if (directories.size === 0) {
+  if (directories.size === 0 && !replaceAntigravity) {
     return existing;
   }
 
@@ -763,6 +776,7 @@ const replaceSessionsForDirectoriesPreservingLoadedTail = (
 
   const kept = existing.filter((session) => {
     if (incomingById.has(session.id)) return false;
+    if (isAntigravitySessionId(session.id)) return !replaceAntigravity;
     const directory = resolveGlobalSessionDirectory(session);
     if (!directory || !directories.has(directory)) return true;
     if (!preserveTailDirectories.has(directory)) return false;
@@ -845,9 +859,24 @@ const applySessionIndexSnapshotState = (
   snapshot: SessionIndexSnapshot,
   authoritative: boolean,
 ): Partial<GlobalSessionsState> => {
-  if (appliedSessionIndexRevision !== undefined && snapshot.revision < appliedSessionIndexRevision) return state;
-  const repeatedRevision = authoritative && snapshot.revision === appliedSessionIndexRevision;
-  if (authoritative) appliedSessionIndexRevision = snapshot.revision;
+  const newEpoch = authoritative && snapshot.epoch !== undefined && snapshot.epoch !== appliedSessionIndexEpoch;
+  if (!newEpoch && appliedSessionIndexRevision !== undefined && snapshot.revision < appliedSessionIndexRevision) return state;
+  const antigravityIndex = snapshot.antigravityIndex === true;
+  const replaceAntigravity = authoritative && antigravityIndex && (
+    newEpoch || !appliedAntigravityIndex || snapshot.antigravityRevision === undefined
+    || snapshot.antigravityRevision !== appliedAntigravityRevision
+  );
+  const repeatedRevision = authoritative && snapshot.revision === appliedSessionIndexRevision
+    && !newEpoch && !replaceAntigravity;
+  if (authoritative) {
+    if (newEpoch) appliedAntigravityIndex = false;
+    appliedSessionIndexEpoch = snapshot.epoch;
+    appliedSessionIndexRevision = snapshot.revision;
+    if (antigravityIndex) {
+      appliedAntigravityIndex = true;
+      appliedAntigravityRevision = snapshot.antigravityRevision;
+    }
+  }
   const snapshotDirectories = new Set(snapshot.directories.map((entry) => entry.directory));
   const cachedByDirectory = new Map<string, Session[]>();
   for (const entry of snapshot.directories) {
@@ -860,6 +889,7 @@ const applySessionIndexSnapshotState = (
   const existingCountByDirectory = new Map<string, number>();
   if (authoritative) {
     for (const session of state.activeSessions) {
+      if (isAntigravitySessionId(session.id)) continue;
       const directory = resolveGlobalSessionDirectory(session);
       if (!directory || !snapshotDirectories.has(directory)) continue;
       existingCountByDirectory.set(directory, (existingCountByDirectory.get(directory) ?? 0) + 1);
@@ -879,7 +909,7 @@ const applySessionIndexSnapshotState = (
         && isDeeperPagination(existingPagination, incomingPagination),
       );
       if (preserveTail) preserveTailDirectories.add(entry.directory);
-      headBoundaryByDirectory.set(
+      if (preserveTail) headBoundaryByDirectory.set(
         entry.directory,
         getAuthoritativeHeadBoundaryUpdatedAt(cachedByDirectory.get(entry.directory) ?? [], entry.cursor),
       );
@@ -892,6 +922,7 @@ const applySessionIndexSnapshotState = (
       snapshotDirectories,
       headBoundaryByDirectory,
       preserveTailDirectories,
+      replaceAntigravity,
     )
     : sortSessionsByUpdated(mergeSessionLists(state.activeSessions, cachedSessions));
   if (activeSessions !== state.activeSessions) {
@@ -910,19 +941,29 @@ const applySessionIndexSnapshotState = (
     : buildSessionsByDirectory(activeSessions);
   const nextPagination = new Map(state.activePaginationByDirectory);
   const nextSyncMetadata = new Map(state.sessionIndexSyncByDirectory);
+  if (replaceAntigravity) {
+    for (const [directory, pagination] of nextPagination) {
+      if (!snapshotDirectories.has(directory) && pagination.antigravityCursor) {
+        nextPagination.set(directory, { ...pagination, antigravityCursor: null });
+      }
+    }
+  }
   for (const entry of snapshot.directories) {
-    const incomingPagination = {
+    const existingPagination = state.activePaginationByDirectory.get(entry.directory);
+    const antigravityCursor = replaceAntigravity || !authoritative
+      ? entry.antigravityCursor : existingPagination?.antigravityCursor;
+    const incomingPagination: DirectorySessionPagination = {
       cursor: entry.cursor,
       hasMore: entry.hasMore,
-      loadingMore: false,
+      loadingMore: existingPagination?.loadingMore ?? false,
+      ...(antigravityCursor === undefined ? {} : { antigravityCursor }),
     };
-    const existingPagination = state.activePaginationByDirectory.get(entry.directory);
     nextPagination.set(
       entry.directory,
       authoritative
         && preserveTailDirectories.has(entry.directory)
         && existingPagination
-        ? { cursor: existingPagination.cursor, hasMore: existingPagination.hasMore, loadingMore: false }
+        ? { ...incomingPagination, cursor: existingPagination.cursor, hasMore: existingPagination.hasMore }
         : incomingPagination,
     );
     nextSyncMetadata.set(entry.directory, {
@@ -1214,7 +1255,10 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
   resetForRuntimeSwitch: () => {
     loadGeneration += 1;
     appliedSessionIndexRuntime = undefined;
+    appliedSessionIndexEpoch = undefined;
     appliedSessionIndexRevision = undefined;
+    appliedAntigravityIndex = false;
+    appliedAntigravityRevision = undefined;
     resetOpenCodeReadiness();
     inflightLoad = null;
     inflightActiveDirectoryRefresh.clear();
@@ -1587,10 +1631,11 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
           return { activeSessions: [], archivedSessions: [] };
         }
         set((state) => {
+          const antigravitySessions = state.activeSessions.filter((session) => isAntigravitySessionId(session.id));
           const status = activeResult.status === 'fulfilled' && archivedResult.status === 'fulfilled'
             ? 'ready'
             : 'error';
-          const snapshot = applySnapshot(state, nextActiveSessions, nextArchivedSessions, status);
+          const snapshot = applySnapshot(state, mergeSessionLists(nextActiveSessions, antigravitySessions), nextArchivedSessions, status);
           const hasLoadedFullCatalog = activeResult.status === 'fulfilled' && archivedResult.status === 'fulfilled';
           if (!hasLoadedFullCatalog) {
             return snapshot === state ? state : snapshot;
@@ -1598,6 +1643,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
           const fullCatalogSessionIds = new Set([
             ...activeResult.value.map((session) => session.id),
             ...archivedResult.value.map((session) => session.id),
+            ...antigravitySessions.map((session) => session.id),
           ]);
           return {
             ...snapshot,
@@ -1690,8 +1736,10 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
           });
           if (generation !== loadGeneration) return false;
           set((state) => {
+            const antigravitySessions = (state.sessionsByDirectory.get(directory) ?? [])
+              .filter((session) => isAntigravitySessionId(session.id));
             const patch = applyDirectoryRefreshPatch(state, {
-              activeSessions,
+              activeSessions: mergeSessionLists(activeSessions, antigravitySessions),
               directories: new Set([directory]),
               markReady: true,
               mergeOnly: options?.incrementalStart !== undefined,
@@ -1700,7 +1748,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
             const nextPagination = new Map(state.activePaginationByDirectory);
             nextRefreshing.delete(directory);
             if (options?.incrementalStart === undefined) {
-              nextPagination.set(directory, getPaginationAfterPage(activeSessions));
+              nextPagination.set(directory, { ...nextPagination.get(directory), ...getPaginationAfterPage(activeSessions) });
             }
             return patch === state
               ? { refreshingDirectories: nextRefreshing, activePaginationByDirectory: nextPagination }
@@ -1859,12 +1907,17 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
       return { activeSessions: get().activeSessions, archivedSessions: get().archivedSessions };
     }
     const pagination = get().activePaginationByDirectory.get(directory);
-    if (!pagination?.hasMore || pagination.cursor === null) {
+    const openCodeCursor = pagination?.hasMore ? pagination.cursor : null;
+    const antigravityCursor = pagination?.antigravityCursor;
+    if (!pagination || (openCodeCursor === null && !antigravityCursor)) {
       const state = get();
       return { activeSessions: state.activeSessions, archivedSessions: state.archivedSessions };
     }
 
     const generation = loadGeneration;
+    const runtime = captureSessionIndexRuntime();
+    const epoch = appliedSessionIndexEpoch;
+    const antigravityRevision = appliedAntigravityRevision;
     set((state) => {
       const nextPagination = new Map(state.activePaginationByDirectory);
       nextPagination.set(directory, { ...pagination, loadingMore: true });
@@ -1875,36 +1928,66 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
       const controller = new AbortController();
       directoryAbortControllers.add(controller);
       try {
-        await waitForOpenCodeReadiness();
-        if (generation !== loadGeneration) return false;
-        const page = await listGlobalSessionPages(opencodeClient.getSdkClient(), {
-          directory,
-          archived: false,
-          roots: true,
-          cursor: pagination.cursor ?? undefined,
-          pageSize: DIRECTORY_SESSION_LIMIT,
-          maxItems: DIRECTORY_SESSION_LIMIT,
-          timeoutMs: DIRECTORY_SESSION_TIMEOUT_MS,
-          retryAttempts: 2,
-          signal: controller.signal,
-        });
-        if (generation !== loadGeneration) return false;
+        if (generation !== loadGeneration || !isCurrentSessionIndexRuntime(runtime)) return false;
+        const loadOpenCodePage = async (cursor: number) => {
+          await waitForOpenCodeReadiness();
+          if (controller.signal.aborted || generation !== loadGeneration) return;
+          return listGlobalSessionPages(opencodeClient.getSdkClient(), {
+            directory,
+            archived: false,
+            roots: true,
+            cursor,
+            pageSize: DIRECTORY_SESSION_LIMIT,
+            maxItems: DIRECTORY_SESSION_LIMIT,
+            timeoutMs: DIRECTORY_SESSION_TIMEOUT_MS,
+            retryAttempts: 2,
+            signal: controller.signal,
+          });
+        };
+        const [openCodeResult, antigravityResult] = await Promise.allSettled([
+          openCodeCursor === null ? undefined : loadOpenCodePage(openCodeCursor),
+          antigravityCursor ? fetchAntigravitySessionPage(directory, antigravityCursor,
+            AbortSignal.any([controller.signal, AbortSignal.timeout(DIRECTORY_SESSION_TIMEOUT_MS)])) : undefined,
+        ]);
+        if (generation !== loadGeneration || !isCurrentSessionIndexRuntime(runtime)) return false;
+        const openCodePage = openCodeResult.status === 'fulfilled' ? openCodeResult.value : undefined;
+        const antigravityPage = antigravityResult.status === 'fulfilled' && epoch === appliedSessionIndexEpoch
+          && antigravityRevision === appliedAntigravityRevision
+          ? antigravityResult.value : undefined;
+        if (openCodeResult.status === 'rejected') {
+          recordDirectoryFailure(openCodeResult.reason);
+          console.warn(`[GlobalSessions] Failed to load more OpenCode sessions for ${directory}:`, openCodeResult.reason);
+        } else if (openCodePage) {
+          recordDirectorySuccess();
+        }
+        if (antigravityResult.status === 'rejected') {
+          console.warn(`[GlobalSessions] Failed to load more Antigravity sessions for ${directory}:`, antigravityResult.reason);
+        }
         set((state) => {
+          const current = state.activePaginationByDirectory.get(directory);
+          if (!current) return state;
+          const nextPagination = new Map(state.activePaginationByDirectory);
+          nextPagination.set(directory, {
+            ...current,
+            ...(openCodePage ? getPaginationAfterPage(openCodePage, openCodeCursor) : {}),
+            ...(antigravityPage ? { antigravityCursor: antigravityPage.nextCursor } : {}),
+            loadingMore: false,
+          });
+          if (!openCodePage && !antigravityPage) return { activePaginationByDirectory: nextPagination };
           const existingForDirectory = state.activeSessions.filter(
             (session) => resolveGlobalSessionDirectory(session) === directory,
           );
           const byId = new Map(existingForDirectory.map((session) => [session.id, session]));
-          filterPendingDeletionSessions(page, state.pendingDeletionIds).forEach((session) => {
+          const page = [...(openCodePage ?? []), ...(antigravityPage?.sessions ?? [])];
+          for (const session of filterPendingDeletionSessions(page, state.pendingDeletionIds)) {
             byId.set(session.id, mergeSessionDirectoryMetadata(session, byId.get(session.id)));
-          });
+          }
           const mergedDirectorySessions = sortSessionsByUpdated([...byId.values()]);
           const nextActiveSessions = replaceSessionsForDirectories(
             state.activeSessions,
             mergedDirectorySessions,
             new Set([directory]),
           );
-          const nextPagination = new Map(state.activePaginationByDirectory);
-          nextPagination.set(directory, getPaginationAfterPage(page, pagination.cursor));
           return {
             activeSessions: sameSessionList(state.activeSessions, nextActiveSessions)
               ? state.activeSessions
@@ -1914,21 +1997,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
             activePaginationByDirectory: nextPagination,
           };
         });
-        recordDirectorySuccess();
-        return true;
-      } catch (error) {
-        recordDirectoryFailure(error);
-        if (generation === loadGeneration) {
-          console.warn(`[GlobalSessions] Failed to load more sessions for ${directory}:`, error);
-          set((state) => {
-            const current = state.activePaginationByDirectory.get(directory);
-            if (!current) return state;
-            const nextPagination = new Map(state.activePaginationByDirectory);
-            nextPagination.set(directory, { ...current, loadingMore: false });
-            return { activePaginationByDirectory: nextPagination };
-          });
-        }
-        return false;
+        return Boolean(openCodePage || antigravityPage);
       } finally {
         directoryAbortControllers.delete(controller);
       }

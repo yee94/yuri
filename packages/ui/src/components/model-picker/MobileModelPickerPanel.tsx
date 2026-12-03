@@ -10,6 +10,7 @@ import { consumeMatchingPress, markMatchingPress } from '@/components/ui/matchin
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { ModelLogo } from '@/components/ui/ModelLogo';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
 import { useI18n } from '@/lib/i18n';
 import { formatCompactTokensShort } from '@/lib/intlFormatters';
 import { mergeModelMetadataWithLiveModel } from '@/lib/modelMetadata';
@@ -289,7 +290,9 @@ const MobileModelRow = React.memo<MobileModelRowProps>(({
                 <button type="button" {...matchingPressProps} onClick={() => onSelect(providerID, modelID, clickVariant)} className="flex min-w-0 flex-1 items-start gap-2 rounded-lg text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-primary">
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                         {providerName !== undefined ? (
-                            <span className="truncate text-[10px] leading-none text-muted-foreground/60">{providerName}</span>
+                            providerID === 'antigravity'
+                                ? <AntigravityMark className="size-2.5" />
+                                : <span className="truncate text-[10px] leading-none text-muted-foreground/60">{providerName}</span>
                         ) : null}
                         <div className="flex min-w-0 items-center gap-1.5">
                             <ModelLogo modelId={modelID} providerId={providerID} className="size-3.5 flex-shrink-0" />
@@ -707,7 +710,7 @@ const MobileModelPickerPanelBody: React.FC<MobileModelPickerPanelBodyProps> = ({
     const hasResults = searchResults
         ? searchResults.length > 0
         : filteredFavorites.length > 0 || filteredRecents.length > 0 || filteredProviders.length > 0;
-    const renderGroupLabel = (label: string) => (
+    const renderGroupLabel = (label: React.ReactNode) => (
         <div className="sticky top-0 z-10 bg-[var(--surface-elevated)] px-2 py-1.5 typography-micro font-semibold text-muted-foreground">{label}</div>
     );
     const isVariantView = activeView === 'variant' && Boolean(activeVariantTarget);
@@ -857,7 +860,7 @@ const MobileModelPickerPanelBody: React.FC<MobileModelPickerPanelBodyProps> = ({
                                                     // Off-screen groups skip layout and paint; `auto` keeps the last measured height.
                                                     style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${models.length * ESTIMATED_ROW_HEIGHT + ESTIMATED_GROUP_LABEL_HEIGHT}px` }}
                                                 >
-                                                    {renderGroupLabel(provider.name || provider.id)}
+                                                    {renderGroupLabel(provider.id === 'antigravity' ? <AntigravityMark className="size-3.5" /> : provider.name || provider.id)}
                                                     <div className="flex flex-col">
                                                         {models.map((model) => renderModelRow({ model, providerID: provider.id, modelID: model.id as string }))}
                                                     </div>

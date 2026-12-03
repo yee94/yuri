@@ -26,7 +26,25 @@ vi.mock('./transcript-repository-production', async (original) => ({
   ...await original<typeof import('./transcript-repository-production')>(),
   fetchProductionTranscriptTransportPage: fixture.legacyFetch,
 }))
-import { resyncDirectoryAfterReconnect, setActiveSession } from './sync-context'
+import { getCompensationViewedSessions, resyncDirectoryAfterReconnect, setActiveSession } from './sync-context'
+
+test('skips Antigravity sessions in OpenCode reconnect recovery', async () => {
+  const directory = '/repo'
+  const sessionID = `agy_${'a'.repeat(32)}`
+  const store = createStore<DirectoryStore>(set => ({ ...INITIAL_STATE,
+    patch: partial => set(partial), replace: next => set(next),
+  }))
+  const routing = { sessionDirectoryById: new Map(), messageSessionById: new Map(), sessionMessageIdsById: new Map() }
+  setActiveSession(directory, sessionID)
+  fixture.legacyFetch.mockClear()
+  try {
+    expect(getCompensationViewedSessions()).toEqual([])
+    await resyncDirectoryAfterReconnect(directory, store, routing, 'stream-reconnect', () => 0)
+    expect(fixture.legacyFetch).not.toHaveBeenCalled()
+  } finally {
+    setActiveSession('', '')
+  }
+})
 
 test('directory recovery shares the compensation read instead of overwriting it with an independent old page', async () => {
   const scope = { directory: '/repo', sessionID: 'ses_a' }

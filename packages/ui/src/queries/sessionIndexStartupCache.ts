@@ -46,6 +46,7 @@ const isSessionIndexDirectory = (value: unknown): boolean => {
   if (typeof value.directory !== 'string' || !value.directory.trim()) return false;
   if (value.cursor !== null && (typeof value.cursor !== 'number' || !Number.isFinite(value.cursor))) return false;
   if (typeof value.hasMore !== 'boolean') return false;
+  if (value.antigravityCursor !== undefined && typeof value.antigravityCursor !== 'string') return false;
   if (typeof value.lastSyncedAt !== 'number' || !Number.isFinite(value.lastSyncedAt)) return false;
   if (typeof value.lastFullSyncedAt !== 'number' || !Number.isFinite(value.lastFullSyncedAt)) return false;
   if (typeof value.lastAccessedAt !== 'number' || !Number.isFinite(value.lastAccessedAt)) return false;
@@ -54,8 +55,11 @@ const isSessionIndexDirectory = (value: unknown): boolean => {
 
 export const isSessionIndexSnapshot = (value: unknown): value is SessionIndexSnapshot => {
   if (!isRecord(value)) return false;
+  if (value.epoch !== undefined && typeof value.epoch !== 'string') return false;
   if (typeof value.revision !== 'number' || !Number.isFinite(value.revision)) return false;
   if (!isSessionIndexSync(value.sync)) return false;
+  if (value.antigravityIndex !== undefined && value.antigravityIndex !== true) return false;
+  if (value.antigravityRevision !== undefined && !Number.isSafeInteger(value.antigravityRevision)) return false;
   if (!Array.isArray(value.directories)) return false;
   if (value.pinnedSessionIds !== undefined && !isStringArray(value.pinnedSessionIds)) return false;
   return value.directories.every(isSessionIndexDirectory);

@@ -11,6 +11,7 @@ import { markdownHeightCacheKey, recallMarkdownHeight } from './markdown/markdow
 import { isMediaSource } from './video';
 import { resolveEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { stripLeadingFrontmatter } from '@/lib/markdown/frontmatter';
+import { useSessionSurface } from './SessionSurfaceContext';
 
 // Thin lazy wrapper around the MarkdownRenderer implementation.
 // The full implementation (marked + Shiki highlighting + KaTeX + morphdom
@@ -46,12 +47,13 @@ const MarkdownSkeletonFallback = (props: {
   reserveMeasuredHeight?: boolean;
 }) => {
   const markstreamEnabled = useFeatureFlagsStore((state) => state.markstreamReactEnabled);
+  const { capabilities } = useSessionSurface();
   const content = typeof props.content === 'string' ? props.content : '';
   const variant = typeof props.variant === 'string' ? props.variant : 'assistant';
   const reservedHeight = props.reserveMeasuredHeight
     ? recallMarkdownHeight(markdownHeightCacheKey(
       content,
-      markstreamEnabled ? `markstream:${variant}` : variant,
+      markstreamEnabled && capabilities.externalMarkdownContent !== false ? `markstream:${variant}` : variant,
     ))
     : undefined;
   return (
@@ -77,6 +79,7 @@ const MarkdownSkeletonFallback = (props: {
 export const MarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof MarkdownRendererLazy>> = (props) => {
   const hydrationEnabled = useMarkdownHydrationEnabled();
   const markstreamEnabled = useFeatureFlagsStore((state) => state.markstreamReactEnabled);
+  const { capabilities } = useSessionSurface();
   if (!hydrationEnabled && props.isStreaming !== true) {
     return <MarkdownSkeletonFallback {...props} animated={false} reserveMeasuredHeight />;
   }
@@ -87,7 +90,7 @@ export const MarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof Ma
     </React.Suspense>
   );
 
-  const renderer = !markstreamEnabled ? currentRenderer : (
+  const renderer = !markstreamEnabled || capabilities.externalMarkdownContent === false ? currentRenderer : (
     <MarkstreamFallbackBoundary fallback={currentRenderer}>
       <React.Suspense fallback={<MarkdownSkeletonFallback {...props} reserveMeasuredHeight />}>
         <MarkstreamRendererLazy {...props} />

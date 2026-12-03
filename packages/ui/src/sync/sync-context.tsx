@@ -2,6 +2,7 @@
 import React, { createContext, useContext, useEffect, useRef, useCallback, useMemo } from "react"
 import { mountProjectOrderSync } from './project-order-sync'
 import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore'
+import { isAntigravitySessionId } from '@/lib/antigravity/identity'
 import { useRemoteChat, useRemoteMessageParts } from './remote-chat-context'
 import type { Message, Part, Todo } from '@/lib/opencode/v2-types'
 import { parseSubagentNotification } from '@/lib/opencode/subagent-notification'
@@ -915,7 +916,7 @@ export function getCompensationViewedSessions(): Array<{ directory: string; sess
   const out: Array<{ directory: string; sessionID: string }> = []
   const seen = new Set<string>()
   const push = (directory: string, sessionID: string) => {
-    if (!directory || !sessionID) return
+    if (!directory || !sessionID || isAntigravitySessionId(sessionID)) return
     const key = viewedSessionKey(directory, sessionID)
     if (seen.has(key)) return
     seen.add(key)
@@ -965,7 +966,7 @@ function isRecentBoot() {
 }
 
 function getViewedSessionMaterializationTarget(directory: string) {
-  if (!_activeDirectory || !_activeSession) return null
+  if (!_activeDirectory || !_activeSession || isAntigravitySessionId(_activeSession)) return null
   if (directory !== _activeDirectory) return null
   return {
     directory: _activeDirectory,
@@ -984,6 +985,7 @@ function globalSessionIdsForDirectory(directory: string): string[] {
   const normalized = normalizeProjectPath(directory) ?? directory
   const ids: string[] = []
   for (const session of useGlobalSessionsStore.getState().activeSessions) {
+    if (isAntigravitySessionId(session.id)) continue
     const sessionDirectory = session.directory || session.location?.directory
     if (!sessionDirectory) continue
     const normalizedSessionDirectory = normalizeProjectPath(sessionDirectory) ?? sessionDirectory

@@ -39,7 +39,7 @@ import type { SessionNodeRenderExtras } from './sessionNodeItemUtils';
 import type { SessionFolder, SessionOrderActivityMap, SessionOrderMap } from '@/stores/useSessionFoldersStore';
 import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
-import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
+import { hasMoreDirectorySessions, useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { useI18n } from '@/lib/i18n';
 import {
@@ -620,7 +620,7 @@ function SessionGroupSectionBase(props: Props): React.ReactNode {
     collapsedFolderIds,
     hasSessionSearchQuery,
   }), [allFoldersForGroup, collapsedFolderIds, hasSessionSearchQuery, visibleSessions]);
-  const hasRemoteSessions = sessionPagination?.hasMore === true;
+  const hasRemoteSessions = props.source ? props.source.pagination?.hasMore === true : hasMoreDirectorySessions(localPagination);
   const { onVisibleSessions } = props;
   React.useLayoutEffect(() => {
     onVisibleSessions?.(groupKey, isCollapsed && !hideGroupLabel ? [] : visibleSortableSessionOrder.sessionIds.flatMap((id) => {

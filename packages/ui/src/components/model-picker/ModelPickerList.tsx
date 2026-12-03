@@ -19,6 +19,7 @@ import { Kbd } from '@/components/ui/kbd';
 import { toast } from '@/components/ui/toast';
 import { ModelLogo } from '@/components/ui/ModelLogo';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
@@ -855,7 +856,11 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
                 <span className="model-picker-row-labels contents">
                   <span className="model-picker-row-name font-medium truncate">{getModelDisplayName(entry.model)}</span>
                   <span className="model-picker-row-meta contents">
-                    {keyPrefix !== 'provider' ? <span className="model-picker-row-provider hidden truncate">{providerName}</span> : null}
+                    {keyPrefix !== 'provider' ? (
+                      <span className="model-picker-row-provider hidden truncate">
+                        {entry.providerID === 'antigravity' ? <AntigravityMark className="size-2.5" /> : providerName}
+                      </span>
+                    ) : null}
                     {contextTokens ? <span className="model-picker-row-context typography-micro text-muted-foreground flex-shrink-0">{contextTokens}</span> : null}
                   </span>
                 </span>
@@ -904,9 +909,8 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     onReorderProvider(arrayMove(ids, from, to));
   };
 
-  const renderSectionHeader = (label: string, headerDragProps?: SortableFavoriteHandleProps) => (
-    // Stairs labels are plain text: no icon, no collapse. Reorderable provider
-    // labels still act as the drag activator.
+  const renderSectionHeader = (label: React.ReactNode, headerDragProps?: SortableFavoriteHandleProps) => (
+    // Reorderable provider labels still act as the drag activator.
     <div
       ref={headerDragProps?.setActivatorNodeRef}
       {...headerDragProps?.attributes}
@@ -925,7 +929,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   ) => (
     <>
       {providerIndex > 0 ? <div className="model-picker-section-divider h-px bg-border/40 my-1" /> : null}
-      {renderSectionHeader(provider.name || provider.id, headerDragProps)}
+      {renderSectionHeader(provider.id === 'antigravity' ? <AntigravityMark className="size-3.5" /> : provider.name || provider.id, headerDragProps)}
       {provider.models.map((model) => renderRow({ model, providerID: provider.id, modelID: model.id as string }, 'provider', true))}
     </>
   );

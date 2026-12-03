@@ -21,6 +21,7 @@ export type SessionIndexDirectory = {
   directory: string;
   cursor: number | null;
   hasMore: boolean;
+  antigravityCursor?: string;
   lastSyncedAt: number;
   lastFullSyncedAt: number;
   lastAccessedAt: number;
@@ -28,7 +29,11 @@ export type SessionIndexDirectory = {
 };
 
 export type SessionIndexSnapshot = {
+  epoch?: string;
   revision: number;
+  /** Present only when the Antigravity summary projection was read successfully. */
+  antigravityIndex?: true;
+  antigravityRevision?: number;
   sync: {
     active: boolean;
     completed: number;
@@ -71,13 +76,27 @@ const ensureOk = async (response: Response): Promise<void> => {
   throw new Error(`session index request failed (${response.status})`);
 };
 
+export const fetchAntigravitySessionPage = async (directory: string, cursor: string, signal: AbortSignal) => {
+  const query = new URLSearchParams({ directory, cursor });
+  const response = await runtimeFetch(`/api/yuri/antigravity/sessions?${query}`, { signal });
+  await ensureOk(response);
+  const page = await response.json() as { sessions: SessionIndexSession[]; nextCursor: string | null };
+  if (!Array.isArray(page.sessions) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) {
+    throw new Error('Invalid Antigravity session page');
+  }
+  return page;
+};
+
 const parseSessionIndexSnapshot = (payload: Partial<SessionIndexSnapshot> & { available?: boolean }): SessionIndexSnapshot | null => {
   if (payload.available !== true || !Array.isArray(payload.directories)) return null;
   const pinnedSessionIds = Array.isArray(payload.pinnedSessionIds)
     ? payload.pinnedSessionIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
     : undefined;
   return {
+    ...(typeof payload.epoch === 'string' ? { epoch: payload.epoch } : {}),
     revision: typeof payload.revision === 'number' ? payload.revision : 0,
+    ...(payload.antigravityIndex === true ? { antigravityIndex: true as const } : {}),
+    ...(typeof payload.antigravityRevision === 'number' ? { antigravityRevision: payload.antigravityRevision } : {}),
     sync: payload.sync ?? {
       active: false,
       completed: 0,

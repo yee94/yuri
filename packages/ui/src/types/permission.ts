@@ -5,6 +5,7 @@ export interface PermissionRequest {
   patterns: string[];
   metadata: Record<string, unknown>;
   always: string[];
+  responses?: PermissionResponse[];
   tool?: {
     messageID: string;
     callID: string;

@@ -68,6 +68,8 @@ import { selectComposerQuotes, useComposerQuoteStore } from '@/stores/useCompose
 import { QueuedMessageChips } from './QueuedMessageChips';
 import { SessionRecoveryNotice } from './SessionRecoveryNotice';
 import { FileMentionAutocomplete, type FileMentionHandle, type MentionSkillInfo } from './FileMentionAutocomplete';
+import { useAntigravityComposer } from './antigravity/antigravityContext';
+import { ANTIGRAVITY_NAME, isAntigravitySessionId } from '@/lib/antigravity/identity';
 import { CommandAutocomplete, type CommandAutocompleteHandle, type CommandInfo } from './CommandAutocomplete';
 import { cn, formatDirectoryName } from '@/lib/utils';
 import { ModelControls } from './ModelControls';
@@ -79,6 +81,7 @@ import { getSessionSurfaceActionAvailability, useSessionSurface } from './Sessio
 import type { ToolPopupContent } from './message/types';
 import { MobileAgentButton } from './MobileAgentButton';
 import { MobileModelButton } from './MobileModelButton';
+import antigravityMark from '@/assets/antigravity-mark.png';
 import { useSessionActivity } from '@/hooks/useSessionActivity';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
@@ -1761,10 +1764,15 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     }
     const attachedFiles = [...surfaceResources.attachments];
     const currentSessionId = surface.sessionID;
+    const antigravityDraft = useAntigravityComposer();
+    const antigravityFixed = antigravityDraft?.fixed ?? false;
     const resolvedDraftBusy = resolveChatInputDraftBusy(surface, draftBusy);
     const newSessionDraftOpen = surface.kind === 'secondary' ? surface.commands!.hasNewDraft : primaryNewSessionDraftOpen;
     const surfaceHasNewDraft = newSessionDraftOpen;
     const currentDirectory = surface.directory ?? primaryDirectory;
+    const antigravitySelected = antigravityDraft?.selected ?? false;
+    const antigravitySelectable = Boolean(antigravityDraft?.available || antigravitySelected);
+    const selectAntigravity = antigravityDraft?.select;
     const composerSessionDirectory = surface.isolatedControls ? currentDirectory : currentSessionDirectoryForSync ?? currentDirectory;
     const draftKey = surface.draftKey ?? primaryDraftKey;
     // Command availability is supplied explicitly to CommandAutocomplete via
@@ -1821,8 +1829,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const configuredAgents = React.useMemo(() => surface.kind === 'secondary'
         ? resolveComposerVisibleAgents(surface.selection.catalog?.agents)
         : primaryConfiguredAgents, [surface.kind, surface.selection.catalog?.agents, primaryConfiguredAgents]);
-    const showPermissionAutoAcceptControl = React.useMemo(() => (!hostRuntime?.entry.location.hostId || Boolean(surface.permissionPolicy)) && (isVSCodeRuntime()
-        || shouldShowPermissionAutoAcceptControl(configuredAgents, currentAgentName)), [hostRuntime, surface.permissionPolicy, configuredAgents, currentAgentName]);
+    const showPermissionAutoAcceptControl = React.useMemo(() => !antigravitySelected && (!hostRuntime?.entry.location.hostId || Boolean(surface.permissionPolicy)) && (isVSCodeRuntime()
+        || shouldShowPermissionAutoAcceptControl(configuredAgents, currentAgentName)), [antigravitySelected, hostRuntime, surface.permissionPolicy, configuredAgents, currentAgentName]);
     const handlePermissionAutoAcceptToggleFailed = useEvent(() => {
         toast.error(t('chat.chatInput.toast.togglePermissionAutoAcceptFailed'));
     });
@@ -1837,24 +1845,50 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         ? { open: panelModelOpen, setOpen: setPanelModelOpen }
         : undefined, [surface.isolatedControls, panelModelOpen]);
     const handleModelControlsSelectionChange = useEvent(async (selection: { providerID: string; modelID: string; agent: string | null; variant?: string }) => {
+        if (selection.providerID === 'antigravity') {
+            try {
+                await antigravityDraft?.selectModel(selection.modelID);
+            } catch (error) {
+                toast.error(t('chat.antigravity.actionFailed'));
+                throw error;
+            }
+            return;
+        }
         if (!selectionChange) throw new Error('chat-input-surface-selection-readonly');
         await selectionChange({ ...selection, agent: selection.agent ?? undefined, variant: selection.variant });
     });
+    const antigravityCatalog = antigravityDraft?.catalog;
+    const antigravityModelId = antigravityDraft?.modelId;
+    const antigravityModelError = antigravityDraft?.modelError;
+    const controlSelection = React.useMemo(() => antigravitySelected ? {
+        providerID: 'antigravity', modelID: antigravityModelId ?? '', agent: ANTIGRAVITY_NAME, variant: undefined,
+    } : {
+        providerID: selectionValue.providerID ?? '', modelID: selectionValue.modelID ?? '',
+        agent: selectionValue.agent ?? null, variant: selectionValue.variant,
+    }, [antigravitySelected, antigravityModelId, selectionValue.providerID, selectionValue.modelID, selectionValue.agent, selectionValue.variant]);
+    const selectOpenCodeAgent = useEvent(async (agent: string) => {
+        const resolved = resolveAgentModelSelection({
+            providerID: selectionValue.providerID ?? '', modelID: selectionValue.modelID ?? '', agent: selectionValue.agent ?? null,
+        }, agent, agents, providers);
+        await handleModelControlsSelectionChange({ ...resolved, variant: resolved.providerID === selectionValue.providerID
+            && resolved.modelID === selectionValue.modelID ? selectionValue.variant : undefined });
+    });
     const modelControlsSelectionAdapter = React.useMemo(() => ({
-        selection: {
-            providerID: selectionValue.providerID ?? '',
-            modelID: selectionValue.modelID ?? '',
-            agent: selectionValue.agent ?? null,
-            variant: selectionValue.variant,
-        },
+        selection: controlSelection,
         onChange: handleModelControlsSelectionChange,
-        requestCatalog: surface.selection?.requestCatalog,
-        favorites: surface.selection?.favorites,
+        requestCatalog: antigravitySelected ? undefined : surface.selection?.requestCatalog,
+        favorites: antigravitySelected ? undefined : surface.selection?.favorites,
         disabled: !surface.active,
-        catalog: selectionCatalog,
+        catalog: antigravitySelected && antigravityCatalog ? {
+            ...selectionCatalog, ...antigravityCatalog, agents: selectionCatalog?.agents ?? primarySelectionAgents,
+            ready: antigravityCatalog.modelsReady, error: Boolean(antigravityModelError),
+        } : selectionCatalog,
         panelModelPicker,
         includeSubagents: surface.includeSubagents,
-    }), [selectionCatalog, handleModelControlsSelectionChange, selectionValue.agent, selectionValue.modelID, selectionValue.providerID, selectionValue.variant, surface.active, surface.selection?.requestCatalog, surface.selection?.favorites, panelModelPicker, surface.includeSubagents]);
+        antigravity: antigravitySelectable && selectAntigravity ? {
+            selected: antigravitySelected, fixed: antigravityFixed, select: selectAntigravity, selectOpenCodeAgent,
+        } : undefined,
+    }), [selectionCatalog, primarySelectionAgents, antigravityCatalog, antigravityModelError, controlSelection, handleModelControlsSelectionChange, surface.active, surface.selection?.requestCatalog, surface.selection?.favorites, panelModelPicker, surface.includeSubagents, antigravitySelectable, antigravitySelected, antigravityFixed, selectAntigravity, selectOpenCodeAgent]);
 
     // Session switch drops a previous conversation's user-pick hold and restore key.
     React.useEffect(() => {
@@ -1866,7 +1900,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     // Primary surface owns session selection restore while ModelControls uses the
     // adapter (which disables ModelControls' own history/memory restore path).
     React.useEffect(() => {
-        if (surface.kind !== 'primary' || !primarySessionID) {
+        if (surface.kind !== 'primary' || !primarySessionID || isAntigravitySessionId(primarySessionID)) {
             return;
         }
         if (primaryProviderConfigLoading || primaryAgentConfigLoading) {
@@ -2176,9 +2210,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         message,
         showCommandAutocomplete,
     });
-    const commandsQuery = useCommandsQuery({ directory: currentDirectory, enabled: shouldLoadSlashDirectories });
+    const commandsQuery = useCommandsQuery({ directory: currentDirectory, enabled: !antigravitySelected && shouldLoadSlashDirectories });
     const availableCommands = React.useMemo(() => commandsQuery.data ?? [], [commandsQuery.data]);
-    const installedSkillsQuery = useInstalledSkillsQuery({ directory: currentDirectory, enabled: inputMode !== 'shell' });
+    const installedSkillsQuery = useInstalledSkillsQuery({ directory: currentDirectory, enabled: !antigravitySelected && inputMode !== 'shell' });
     const availableSkills = React.useMemo(() => installedSkillsQuery.data ?? [], [installedSkillsQuery.data]);
     const availableSkillNames = React.useMemo(
         () => new Map(availableSkills.map((skill) => [skill.name.toLowerCase(), skill.name])),
@@ -2349,7 +2383,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const serverQueue = useMessageQueueServerScope({
         transportIdentity: hostRuntime?.entry.location.hostId ? '' : currentQueueScope?.transportIdentity ?? '',
         directory: hostRuntime?.entry.location.hostId ? '' : currentQueueScope?.directory ?? '',
-        sessionID: hostRuntime?.entry.location.hostId ? '' : currentQueueScope?.sessionID ?? '',
+        sessionID: antigravitySelected || hostRuntime?.entry.location.hostId ? '' : currentQueueScope?.sessionID ?? '',
     });
     const usesNativeInbox = surface.nativeInbox != null;
     const legacyQueue = React.useMemo(() => currentSessionId && !hostRuntime?.entry.location.hostId && !usesNativeInbox
@@ -2458,10 +2492,12 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         surface.kind === 'primary' ? currentSessionId : null,
         surface.kind === 'primary' ? currentDirectory ?? undefined : undefined,
     );
-    const sessionPhase = surface.activity?.phase ?? scopedActivity.phase;
+    const sessionPhase = antigravityFixed
+        ? antigravityDraft?.busy ? 'busy' : 'idle'
+        : surface.activity?.phase ?? scopedActivity.phase;
 
     const handleOpenMobilePanel = useEvent((panel: MobileControlsPanel) => {
-        if (!isMobile) {
+        if (!isMobile || (antigravitySelected && panel === 'variant')) {
             return;
         }
         // Set the panel state BEFORE blurring: the collapse watcher and the
@@ -2472,8 +2508,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         markComposerActionGesture();
         setMobileControlsPanel(panel);
         textareaRef.current?.blur();
-        if (surface.selection.requestCatalog) surface.selection.requestCatalog(Boolean(panel));
-        else void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'chatInput:mobilePanel' });
+        if (!antigravitySelected) {
+            if (surface.selection.requestCatalog) surface.selection.requestCatalog(Boolean(panel));
+            else void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'chatInput:mobilePanel' });
+        }
     });
 
     // Consume pending input text (e.g., from revert action)
@@ -2504,19 +2542,21 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const composerQuoteScope = composerQuoteKey(hostRuntime?.entry.location.hostId && currentSessionId ? locationSessionKey(hostRuntime.entry.location, currentSessionId) : currentSessionId, newSessionDraft.draftID);
     const composerQuotes = useComposerQuoteStore(selectComposerQuotes(composerQuoteScope));
     const hasContent = message.trim().length > 0 || sendableAttachedFiles.length > 0 || hasDrafts || composerQuotes.length > 0;
-    const isBtwCommand = surface.kind === 'primary' && getLocalChatCommand(message, inputMode) === 'btw';
+    const isBtwCommand = !antigravitySelected && surface.kind === 'primary' && getLocalChatCommand(message, inputMode) === 'btw';
     const hasQueuedMessages = serverQueue.mode === 'server'
         ? serverQueue.items.length > 0
         : queuedMessages.length > 0 || legacyPendingAdmissions.length > 0;
-    const queueFrozen = !hostRuntime?.entry.location.hostId && !surface.nativeInbox && !isBtwCommand && !queueModeAllowsMutations(serverQueue.mode);
-    const canSend = hasContent || hasQueuedMessages;
+    const queueFrozen = !antigravitySelected && !hostRuntime?.entry.location.hostId && !surface.nativeInbox && !isBtwCommand && !queueModeAllowsMutations(serverQueue.mode);
+    const hasSendableContent = hasContent && (!antigravitySelected || !antigravityDraft?.busy);
+    const canSend = hasSendableContent || (!antigravitySelected && hasQueuedMessages);
 
     const stagedEditMessageId = useSessionUIStore(
         (s) => (s.stagedMessageEdit?.sessionId === currentSessionId ? s.stagedMessageEdit.messageId : null),
     );
 
     const sessionIsRunning = sessionPhase === 'busy' || sessionPhase === 'retry';
-    const canAbort = !isBtwCommand && (surface.activity?.canAbort ?? sessionIsRunning);
+    const canAbort = !isBtwCommand && (antigravityFixed ? Boolean(antigravityDraft?.canAbort) : surface.activity?.canAbort ?? sessionIsRunning);
+    const canQueueFollowUp = !antigravitySelected && (canAbort || sessionIsRunning);
 
     const getCurrentInputSnapshot = useEvent(() => {
         const textarea = textareaRef.current;
@@ -3138,7 +3178,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         markComposerActionGesture();
         setMobileControlsPanel('agent');
         textareaRef.current?.blur();
-        void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'chatInput:mobileAgentPanel' });
+        if (!antigravityFixed) void useConfigStore.getState().refreshCatalogsOnPickerOpen({ source: 'chatInput:mobileAgentPanel' });
     });
 
     const openIssuePicker = useEvent(() => {
@@ -3152,6 +3192,55 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const handleSubmit = useEvent(async (options?: SubmitOptions) => {
         if (!surface.active) return;
         if (submissionBlocked) return;
+        if (antigravitySelected && antigravityDraft) {
+            if (options?.queuedOnly || isSubmissionInFlight()) return;
+            const snapshot = getCurrentInputSnapshot();
+            const serialized = serializeComposerDocument(snapshot.document, 'direct-send-display');
+            if (!serialized.ok) { toast.error(t('chat.chatInput.toast.messageSendFailed')); return; }
+            const input = options?.presetText ?? serialized.text;
+            const shell = inputMode === 'shell' || input.startsWith('!');
+            const text = inputMode !== 'shell' && shell ? input.slice(1) : input;
+            if (attachedFiles.length || hasDrafts || composerQuotes.length) {
+                toast.error(t('chat.antigravity.textOnly'));
+                return;
+            }
+            if (!text.trim()) return;
+            if (!shell && text.trim() === '/model') {
+                if (isMobile) handleOpenMobilePanel('model');
+                else if (surface.isolatedControls) setPanelModelOpen(true);
+                else useUIStore.getState().setModelSelectorOpen(true);
+                replacePlainDocument('');
+                setShowCommandAutocomplete(false);
+                return;
+            }
+            if (!shell && currentSessionId && text.trim() === '/timeline') {
+                if (surface.openTimeline) surface.openTimeline();
+                else useUIStore.getState().setTimelineDialogOpen(true);
+                replacePlainDocument('');
+                setShowCommandAutocomplete(false);
+                return;
+            }
+            if (!shell && /^\/(?:fork|branch)(?:\s|$)/.test(text.trim())) {
+                toast.error(t('chat.antigravity.forkUnavailable'));
+                return;
+            }
+            if (new TextEncoder().encode(text).length > 64 * 1024) {
+                toast.error(t('chat.antigravity.promptTooLarge'));
+                return;
+            }
+            if (!beginSubmissionFlight()) return;
+            try {
+                const error = await antigravityDraft.submit({ text, shell, onAccepted: () => {
+                    if (getDocument() === snapshot.document) replacePlainDocument('');
+                    setInputMode('normal');
+                    scrollToBottom?.();
+                } });
+                if (error) toast.error(t(error));
+            } finally {
+                endSubmissionFlight();
+            }
+            return;
+        }
         if (!options?.queuedOnly && !hostRuntime?.entry.location.hostId) {
             const snapshot = options?.presetText == null ? getCurrentInputSnapshot() : null;
             if (submitBtwCommand({
@@ -4450,6 +4539,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
     // Send matches Enter. Default follow-up is queue; Cmd/Ctrl+Enter is the steer shortcut.
     const handlePrimaryAction = useEvent(() => {
+        if (antigravitySelected) { void handleSubmit(); return; }
         if (hostRuntime?.entry.location.hostId && !surface.isolatedControls) { void handleSubmit(); return; }
         if (getLocalChatCommand(getCurrentInputSnapshot().message, inputMode) === 'btw') {
             void handleSubmit();
@@ -4955,7 +5045,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         if (e.key === 'Enter' && isMobile && !e.ctrlKey && !e.metaKey) return;
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            if (getLocalChatCommand(getCurrentInputSnapshot().message, inputMode) === 'btw') {
+            if (antigravitySelected || getLocalChatCommand(getCurrentInputSnapshot().message, inputMode) === 'btw') {
                 void handleSubmit();
                 return;
             }
@@ -5081,7 +5171,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
         let timeout: ReturnType<typeof setTimeout> | undefined;
         try {
-            const request = surface.kind === 'secondary'
+            const request = antigravityFixed ? antigravityDraft?.stop() : surface.kind === 'secondary'
                 ? controllerWiring?.shortcut('abort')
                 : abortCurrentOperation();
             // Bound only the UI lock; a timeout does not confirm that execution stopped.
@@ -5096,6 +5186,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 }),
             ]);
         } catch (error) {
+            if (antigravityFixed) toast.error(t('chat.chatInput.stopUnconfirmed'));
             console.error('[ChatInput] abort failed', error);
         } finally {
             clearTimeout(timeout);
@@ -5109,6 +5200,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         const nextAgentName = getCycledPrimaryAgentName(agents, surface.selection.value.agent ?? currentAgentName, direction);
         if (!nextAgentName) return;
         if (!surface.selection.change) return;
+        if (antigravityFixed) return;
+        if (antigravitySelected) selectAntigravity?.(false);
         const nextSelection = resolveAgentModelSelection({
             providerID: surface.selection.value.providerID ?? '',
             modelID: surface.selection.value.modelID ?? '',
@@ -5203,6 +5296,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         let caretEnd = selectionEnd;
         if (
             inputMode === 'normal'
+            && !antigravitySelected
             && !nativeCompositionActiveRef.current
             && knownSlashNames.size > 0
             && nextText.includes('/')
@@ -5723,15 +5817,17 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         const textBeforeCursor = message.substring(0, cursorPosition);
         const lastAtSymbol = textBeforeCursor.lastIndexOf('@');
 
-        const mentionPath = (file.relativePath && file.relativePath.trim().length > 0)
+        const mentionPath = !antigravitySelected && file.relativePath && file.relativePath.trim().length > 0
             ? file.relativePath.trim()
             : (toProjectRelativeMentionPath(file.path) || file.name);
         const directoryPaths = file.isDirectory ? [mentionPath] : [];
 
         const startIndex = range?.start ?? (lastAtSymbol !== -1 ? lastAtSymbol : cursorPosition);
         const endIndex = range?.end ?? cursorPosition;
-        const inserted = insertTokenWithReferenceBoundaries(message, startIndex, endIndex, `@${mentionPath}`);
-        replaceWithConfirmedFileMentions(inserted.text, [mentionPath], directoryPaths);
+        const mentionToken = antigravitySelected && /\s/.test(mentionPath) ? `@"${mentionPath}"` : `@${mentionPath}`;
+        const inserted = insertTokenWithReferenceBoundaries(message, startIndex, endIndex, mentionToken);
+        if (antigravitySelected) applyProgrammaticEdit(inserted.text);
+        else replaceWithConfirmedFileMentions(inserted.text, [mentionPath], directoryPaths);
         cursorPosRef.current = inserted.caret;
         requestAnimationFrame(() => {
             if (textareaRef.current) {
@@ -5932,6 +6028,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         if (!isChatInputCommandAllowed(surface, command)) return;
 
         const commandText = `/${command.name}`;
+        if (antigravitySelected) {
+            replacePlainDocument(submit ? commandText : `${commandText} `);
+            setShowCommandAutocomplete(false);
+            setCommandQuery('');
+            if (submit) void handleSubmit({ presetText: commandText });
+            else restoreWebComposerFocus();
+            return;
+        }
 
         if (!submit && command.isSkill) {
             if (insertSlashReference({
@@ -6888,11 +6992,11 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         textPresetEpoch: composer.textPresetEpoch,
         placeholder: composerPlaceholder,
         modelLabel: getModelDisplayName(
-            providers.find((provider) => provider.id === surface.selection.value.providerID),
-            surface.selection.value.modelID,
+            (antigravitySelected ? antigravityCatalog?.providers : providers)?.find((provider) => provider.id === controlSelection.providerID),
+            controlSelection.modelID,
             t('chat.modelControls.selectModel'),
         ),
-        modelVariantLabel: surface.selection.value.variant?.trim() ? formatEffortLabel(surface.selection.value.variant) : '',
+        modelVariantLabel: !antigravitySelected && surface.selection.value.variant?.trim() ? formatEffortLabel(surface.selection.value.variant) : '',
         canSend,
         canAbort,
         attachmentCount: attachedFiles.length,
@@ -6908,9 +7012,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         modelAria: t('chat.modelControls.selectModel'),
         modelId: surface.selection.value.modelID,
         providerId: surface.selection.value.providerID,
-        agentName: surface.selection.value.agent ?? '',
-        agentLabel: getAgentDisplayName(agents, surface.selection.value.agent ?? undefined),
-        agentAria: t('chat.modelControls.selectAgent'),
+        agentName: antigravitySelected ? ANTIGRAVITY_NAME : surface.selection.value.agent ?? '',
+        agentIconSrc: antigravitySelected ? antigravityMark : undefined,
+        agentLabel: antigravitySelected ? '' : getAgentDisplayName(agents, surface.selection.value.agent ?? undefined),
+        agentAria: antigravitySelected ? ANTIGRAVITY_NAME : t('chat.modelControls.selectAgent'),
         attachments: attachedFiles,
         removeAttachmentNamedAria: (name) => t('chat.fileAttachment.actions.removeNamed', { name }),
         onText: (text, composing, selection) => {
@@ -7258,10 +7363,11 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         handleCycleAgent();
     });
     const handleOpenModelPanel = useEvent(() => handleOpenMobilePanel('model'));
-    const mobileSelectedProvider = React.useMemo(
-        () => isMobile ? providers.find((provider) => provider.id === surface.selection.value.providerID) : undefined,
-        [isMobile, providers, surface.selection.value.providerID],
-    );
+    const mobileProviders = antigravitySelected ? antigravityCatalog?.providers : providers;
+    const mobileProviderId = controlSelection.providerID;
+    const mobileSelectedProvider = React.useMemo(() => isMobile
+        ? mobileProviders?.find((provider) => provider.id === mobileProviderId) : undefined,
+    [isMobile, mobileProviders, mobileProviderId]);
     // gap-x-1.5 matches the send-button cluster so agent → model → send reads evenly.
     const mobileComposerControls = isMobile ? (
         <div
@@ -7272,15 +7378,16 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 onOpenAgentPanel={handleOpenAgentPanel}
                 onCycleAgent={handleMobileCycleAgent}
                 agentName={surface.selection.value.agent}
+                antigravity={antigravitySelected}
                 agents={agents}
                 disabled={mobileAgentControlsDisabled}
             />
             <MemoMobileModelButton
                 onOpenModel={handleOpenModelPanel}
-                providerID={surface.selection.value.providerID}
-                modelID={surface.selection.value.modelID}
+                providerID={controlSelection.providerID}
+                modelID={controlSelection.modelID}
                 provider={mobileSelectedProvider}
-                variant={surface.selection.value.variant}
+                variant={controlSelection.variant}
             />
         </div>
     ) : null;
@@ -7348,7 +7455,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     data-composer-action="true"
                     className="composer-mobile-actions flex shrink-0 items-center"
                 >
-                    <ComposerAttachmentControls
+                    {!antigravitySelected && <ComposerAttachmentControls
                         isVSCode={isVSCode}
                         footerIconButtonClass={footerIconButtonClass}
                         iconSizeClass={iconSizeClass}
@@ -7358,7 +7465,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         openPrPicker={openPrPicker}
                         onOpenMobileSheet={openMobileAttachSheet}
                         onOpenAndroidPickSheet={androidAttachPickSheet ? openAndroidMediaPickSheet : undefined}
-                    />
+                    />}
                 </div>
                 <div
                     data-mobile-composer-compact-slot="trailing"
@@ -7390,7 +7497,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                                 canSend={canSend}
                                 canAbort={canAbort}
                                 abortPending={abortPending}
-                                hasContent={!!hasContent}
+                                hasContent={hasSendableContent}
                                 currentSessionId={currentSessionId}
                                 newSessionDraftOpen={newSessionDraftOpen}
                                 draftSubmitting={resolvedDraftBusy}
@@ -7398,7 +7505,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                                 sendPhase={sendPhase}
                                 queueFrozen={queueFrozen}
                                 // Abort-capable sessions can still steer when queue ownership is frozen.
-                                queueFallbackAvailable={canAbort || sessionIsRunning}
+                                queueFallbackAvailable={canQueueFollowUp}
                                 onPrimaryAction={handlePrimaryAction}
                                 onAbort={handleAbort}
                             />
@@ -7415,7 +7522,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 data-composer-action="true"
             >
                 <div className="composer-mobile-actions flex shrink-0 items-center gap-x-2 pl-1">
-                    <ComposerAttachmentControls
+                    {!antigravitySelected && <ComposerAttachmentControls
                         isVSCode={isVSCode}
                         footerIconButtonClass={footerIconButtonClass}
                         iconSizeClass={iconSizeClass}
@@ -7426,7 +7533,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         onOpenSettings={onOpenSettings}
                         onOpenMobileSheet={openMobileAttachSheet}
                         onOpenAndroidPickSheet={androidAttachPickSheet ? openAndroidMediaPickSheet : undefined}
-                    />
+                    />}
                     {showPermissionAutoAcceptControl ? (
                         <PermissionAutoAcceptButton
                             sessionId={currentSessionId}
@@ -7472,14 +7579,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         canSend={canSend}
                         canAbort={canAbort}
                         abortPending={abortPending}
-                        hasContent={!!hasContent}
+                        hasContent={hasSendableContent}
                         currentSessionId={currentSessionId}
                         newSessionDraftOpen={newSessionDraftOpen}
                         draftSubmitting={resolvedDraftBusy}
                         submissionBlocked={submissionBlocked}
                         sendPhase={sendPhase}
                         queueFrozen={queueFrozen}
-                        queueFallbackAvailable={canAbort || sessionIsRunning}
+                        queueFallbackAvailable={canQueueFollowUp}
                         onPrimaryAction={handlePrimaryAction}
                         onAbort={handleAbort}
                     />
@@ -7489,7 +7596,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     ) : (
         <>
             <div className={cn('flex flex-shrink-0 items-center', footerGapClass, desktopDictationActive && '[&>*:not([data-dictation-control])]:opacity-40')}>
-                <ComposerAttachmentControls
+                {!antigravitySelected && <ComposerAttachmentControls
                     isVSCode={isVSCode}
                     footerIconButtonClass={footerIconButtonClass}
                     iconSizeClass={iconSizeClass}
@@ -7499,7 +7606,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     openPrPicker={openPrPicker}
                     onOpenSettings={onOpenSettings}
                     withTooltip
-                />
+                />}
                 {showPermissionAutoAcceptControl ? (
                     <PermissionAutoAcceptButton
                         sessionId={currentSessionId}
@@ -7549,14 +7656,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     canSend={canSend}
                     canAbort={canAbort}
                     abortPending={abortPending}
-                    hasContent={!!hasContent}
+                    hasContent={hasSendableContent}
                     currentSessionId={currentSessionId}
                     newSessionDraftOpen={newSessionDraftOpen}
                     draftSubmitting={resolvedDraftBusy}
                     submissionBlocked={submissionBlocked}
                     sendPhase={sendPhase}
                     queueFrozen={queueFrozen}
-                    queueFallbackAvailable={canAbort || sessionIsRunning}
+                    queueFallbackAvailable={canQueueFollowUp}
                     onPrimaryAction={handlePrimaryAction}
                     onAbort={handleAbort}
                 />
@@ -8377,6 +8484,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                             onClose={() => setShowCommandAutocomplete(false)}
                             commandPolicy={evaluateChatInputCommandPolicy}
                             commandContext={commandContext}
+                            antigravityCommands={antigravitySelected ? antigravityDraft?.commands : undefined}
                             onRowsChange={nativeIosComposerActive ? handleNativeSuggestionRows : undefined}
                             style={isDesktopExpanded && autocompleteOverlayPosition
                                 ? {
@@ -8398,9 +8506,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                             currentSessionId={surface.sessionID}
                             searchQuery={mentionQuery}
                             onFileSelect={handleFileSelect}
-                            onAgentSelect={handleAgentSelect}
-                            onSkillSelect={handleSkillSelect}
-                            onSessionSelect={handleSessionSelect}
+                            singleDirectory={antigravitySelected}
+                            onAgentSelect={antigravitySelected ? undefined : handleAgentSelect}
+                            onSkillSelect={antigravitySelected ? undefined : handleSkillSelect}
+                            onSessionSelect={antigravitySelected ? undefined : handleSessionSelect}
                             onClose={() => setShowFileMention(false)}
                             onRowsChange={nativeIosComposerActive ? handleNativeSuggestionRows : undefined}
                             style={isDesktopExpanded && autocompleteOverlayPosition

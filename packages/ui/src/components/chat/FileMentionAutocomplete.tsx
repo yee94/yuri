@@ -66,7 +66,8 @@ export interface FileMentionHandle {
 }
 
 interface FileMentionAutocompleteProps {
-  currentSessionId?: string | null;
+    currentSessionId?: string | null;
+    singleDirectory?: boolean;
   searchQuery: string;
   onFileSelect: (file: FileInfo) => void;
   onAgentSelect?: (agentName: string) => void;
@@ -112,7 +113,7 @@ const LocalFileMentionAutocomplete = React.forwardRef<FileMentionHandle, FileMen
     if (isBlankWorkspace(activeProject)) {
       return [];
     }
-    if (workspaceDirectories.length <= 1) {
+    if (props.singleDirectory || workspaceDirectories.length <= 1) {
       return storeSearchFiles(directory, query, limit, options);
     }
     const perRootLimit = Math.max(20, Math.ceil(limit / workspaceDirectories.length));

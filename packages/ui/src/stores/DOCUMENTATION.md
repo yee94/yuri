@@ -788,6 +788,12 @@ timers so a stale completion cannot commit. Successful non-null
 POST/GET snapshots write back through the Query helper (memory + persistent
 seed). Do not add a second session-summary cache outside that Query/startup
 path or a sidebar-local startup refresh.
+Antigravity contributes a bounded summary head to these snapshots. The existing
+directory pagination control advances independent OpenCode and Antigravity cursors.
+Each request can succeed independently, and a failed page keeps its previous cursor.
+An Antigravity summary revision restarts its pagination so deleted or reordered
+rows outside the head cannot remain visible. OpenCode-only tips preserve loaded
+Antigravity pages.
 Every global session-index asynchronous entry captures runtime generation and
 transport identity, then applies its result only while both still match. This
 covers snapshot hydration, startup sync, persistence, and tip-driven revisions.

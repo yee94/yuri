@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { Session } from '@/lib/opencode/v2-types';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 import { useEvent } from '@reactuses/core';
 import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
 import { buildSessionActivitySnapshot } from '@/components/session/sidebar/sessionSortableOrder';
@@ -635,11 +636,14 @@ export function MobileProjectsHomeContainer({
     if (!actionTarget) return {};
     if (actionTarget.kind === 'session') {
       const session = actionTarget.session;
+      const onRename = () => {
+        setRenameDraft(session.title?.trim() || t('mobile.sessions.untitled'));
+        setRenamingSession(session);
+      };
+      const onDelete = () => handleHardDeleteSession(session);
+      if (isAntigravitySessionId(session.id)) return { onRename, onDelete };
       return {
-        onRename: () => {
-          setRenameDraft(session.title?.trim() || t('mobile.sessions.untitled'));
-          setRenamingSession(session);
-        },
+        onRename,
         onTogglePin: () => togglePinnedSession(session.id),
         onToggleRead,
         onShare: sharingAvailable && !session.share?.url
@@ -664,7 +668,7 @@ export function MobileProjectsHomeContainer({
             title: session.title?.trim() || t('mobile.sessions.untitled'),
           });
         },
-        onDelete: () => handleHardDeleteSession(session),
+        onDelete,
       };
     }
     if (actionTarget.kind === 'project') {

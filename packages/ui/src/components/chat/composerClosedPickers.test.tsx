@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { BranchSelector } from '../views/git/BranchSelector';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
 
 const presence = vi.hoisted(() => ({ visible: false }));
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -71,7 +72,7 @@ describe('closed composer picker work', () => {
         expect(footer).not.toBe('');
         const openAddProviderSettings = vi.fn();
         const scope = {
-            React, openAddProviderSettings,
+            React, openAddProviderSettings, antigravity: undefined, antigravitySelected: false,
             getModelVariantOptions: () => ['high'],
             t: (key: string) => key,
             Kbd: ({ children }: React.PropsWithChildren) => <kbd>{children}</kbd>,
@@ -106,17 +107,21 @@ describe('closed composer picker work', () => {
         visit(ast);
         expect(popup).not.toBe('');
         const handleAgentChange = vi.fn();
+        const selectAntigravity = vi.fn();
+        const ANTIGRAVITY_PICKER_AGENT = { name: 'Antigravity' };
         const scope = {
             React, cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
             DropdownMenuContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
             DropdownMenuItem: ({ children, onSelect, ...props }: React.PropsWithChildren<{ onSelect: () => void }>) => <button {...props} onClick={onSelect}>{children}</button>,
             ScrollableOverlay: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
             Input: 'input', Icon: ({ name }: { name: string }) => <i data-icon={name} />,
-            AgentAvatar: () => <i />, Kbd: ({ children, variant }: React.PropsWithChildren<{ variant: string }>) => <kbd data-variant={variant}>{children}</kbd>,
+            AgentAvatar: () => <i />, AntigravityMark,
+            Kbd: ({ children, variant }: React.PropsWithChildren<{ variant: string }>) => <kbd data-variant={variant}>{children}</kbd>,
             isAgentSelectorInstant: false, INSTANT_DROPDOWN_CLASS: '', handleAgentCycleShortcut: vi.fn(), resolveComposerFinalFocus: vi.fn(),
             agentSearchQuery: '', setAgentSearchQuery: vi.fn(), setAgentSelectorOpen: vi.fn(),
             defaultAgentName: 'build', uiAgentName: 'plan', handleAgentChange,
-            sortedAndFilteredAgents: [{ name: 'build', description: 'Build description' }, { name: 'plan', description: 'Plan description' }],
+            ANTIGRAVITY_PICKER_AGENT, antigravity: undefined, antigravitySelected: false, selectAntigravity,
+            sortedAndFilteredAgents: [ANTIGRAVITY_PICKER_AGENT, { name: 'build', description: 'Build description' }, { name: 'plan', description: 'Plan description' }],
             getAgentCatalogLabel: (agent: { name: string }) => agent.name,
             capitalizeAgentName: (name: string) => name,
             t: (key: string) => key,
@@ -127,14 +132,19 @@ describe('closed composer picker work', () => {
         const Surface = new Function(...Object.keys(scope), `${compiled}\nreturn Surface;`)(...Object.values(scope));
         await act(async () => root.render(<Surface />));
         const rows = host.querySelectorAll<HTMLButtonElement>('.composer-agent-row');
-        expect(rows).toHaveLength(2);
+        expect(rows).toHaveLength(3);
+        expect(rows[0].querySelector('img[alt=""]')?.getAttribute('src')).toContain('antigravity-mark.png');
+        expect(rows[0].textContent).toBe('Antigravity');
         expect(rows[0].querySelector('[data-icon="check"]')).toBeNull();
-        expect(rows[1].querySelector('[data-icon="check"]')).not.toBeNull();
-        expect(rows[1].querySelector('.composer-agent-description')?.getAttribute('title')).toBe('Plan description');
+        expect(rows[2].querySelector('[data-icon="check"]')).not.toBeNull();
+        expect(rows[2].querySelector('.composer-agent-description')?.getAttribute('title')).toBe('Plan description');
         const actions = host.querySelector('.composer-picker-actions')!;
-        expect(rows[1].compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(rows[2].compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(host.querySelector('kbd')?.dataset.variant).toBe('hint');
-        await act(async () => rows[1].click());
+        await act(async () => rows[0].click());
+        expect(selectAntigravity).toHaveBeenCalledOnce();
+        expect(handleAgentChange).not.toHaveBeenCalled();
+        await act(async () => rows[2].click());
         expect(handleAgentChange).toHaveBeenLastCalledWith('plan');
         await act(async () => actions.querySelector('button')!.click());
         expect(handleAgentChange).toHaveBeenLastCalledWith('build');

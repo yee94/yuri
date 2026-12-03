@@ -5,6 +5,7 @@ import {
 import { lookupSessionIndexById } from '@/lib/session-index-api';
 import { opencodeClient } from '@/lib/opencode/client';
 import type { Session } from '@/lib/opencode/v2-types';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 
 export type SessionLookupResult = {
   sessionId: string;
@@ -90,7 +91,7 @@ export async function resolveSessionForRoute(
       };
     }
 
-    if (options?.trySessionGet === false) return null;
+    if (options?.trySessionGet === false || isAntigravitySessionId(id)) return null;
 
     // Last resort: session.get under current OpenCode directory (may fail if
     // the session lives elsewhere — caller surfaces the error).

@@ -1,6 +1,7 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
 import { AgentAvatar } from '@/components/chat/AgentAvatar';
+import { AntigravityMark } from '@/components/ui/AntigravityMark';
 
 /** Expand / collapse duration — same curve both ways. */
 export const AGENT_CYCLE_LABEL_ANIM_MS = 280;
@@ -18,6 +19,7 @@ type AgentCycleLabelProps = {
   /** Distance between avatar and name; compact layouts tighten it. */
   labelGapClassName?: string;
   colorVar?: string;
+  antigravity?: boolean;
 };
 
 /**
@@ -32,10 +34,16 @@ export const AgentCycleLabel: React.FC<AgentCycleLabelProps> = ({
   slotClassName,
   labelGapClassName = 'pl-1.5 pr-0.5',
   colorVar,
+  antigravity,
 }) => {
+  const slot = cn('inline-flex shrink-0 items-center justify-center', slotClassName);
+  if (antigravity) {
+    return <span className={slot}><AntigravityMark alt="" className="size-4" /></span>;
+  }
+
   return (
     <>
-      <span className={cn('inline-flex shrink-0 items-center justify-center', slotClassName)}>
+      <span className={slot}>
         <AgentAvatar
           name={name}
           size={avatarSize}

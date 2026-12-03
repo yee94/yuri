@@ -127,6 +127,7 @@ import {
   resolveGlobalSessionDirectory,
   syncGlobalSessionsForDirectories,
   useGlobalSessionsStore,
+  hasMoreDirectorySessions,
 } from "@/stores/useGlobalSessionsStore";
 import {
   cancelPendingSidebarVisualSelection,
@@ -1082,7 +1083,7 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       const pagination = useGlobalSessionsStore
         .getState()
         .activePaginationByDirectory.get(directory);
-      if (pagination?.hasMore && !pagination.loadingMore) {
+      if (hasMoreDirectorySessions(pagination) && !pagination?.loadingMore) {
         void loadMoreGlobalSessionsForDirectory(directory);
       }
     },

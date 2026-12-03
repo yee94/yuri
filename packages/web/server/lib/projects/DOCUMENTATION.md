@@ -54,3 +54,11 @@ The Remote Host Gateway mounts authenticated `POST /api/projects` and `PATCH
 lock. `GET /api/projects` excludes remote references. Remote-first registration,
 metadata write-through and Hub-only reference removal belong to
 `../remote-hosts/`, not this local filesystem registry.
+
+## Antigravity working directory
+
+The Antigravity runtime checks the requested, canonical local directory against
+registered roots and workspace members. A linked worktree is admitted only when
+Git lists it from a registered root. A relative path, missing directory or a
+symlink to an unregistered target cannot authorize a process. Admission reads the
+Host settings and resolves paths on the execution machine.

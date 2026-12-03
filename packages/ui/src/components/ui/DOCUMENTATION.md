@@ -5,6 +5,12 @@ masks. Missing or failed marks use built-in monochrome foreground glyphs, never
 an Agent accent or other special color. `ModelLogo` still accepts an explicit
 caller-owned fallback.
 
+`AntigravityMark` preserves the official color artwork and 75% opacity in the
+bundled PNG, shared by Web and the native iOS Agent icon. The source is Google's
+[transparent Antigravity logo](https://antigravity.google/assets/image/antigravity-logo.png),
+cropped and resized for compact labels. `ProviderLogo` renders this mark for the
+Antigravity provider.
+
 # Shared update presentation
 
 `UpdateDialogView` is the single update dialog renderer for client updates and

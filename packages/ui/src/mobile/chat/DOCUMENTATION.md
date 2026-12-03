@@ -1,5 +1,9 @@
 # Mobile chat
 
+Antigravity sessions use their own snapshot Query for manual transcript refresh.
+Their loading state appears in the chat body, so the mobile header only shows
+the transcript synchronization hint for OpenCode sessions.
+
 ## Remote project scope
 
 Phone/iPad reuses the existing project list, conversation, Files and Changes

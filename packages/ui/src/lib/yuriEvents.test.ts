@@ -6,6 +6,12 @@ import {
 } from './yuriEvents';
 
 describe('parseYuriEventEnvelope', () => {
+  test('forwards only the identity in a valid Antigravity invalidation tip', () => {
+    const sessionId = `agy_${'a'.repeat(32)}`;
+    expect(parseYuriEventEnvelope({ type: 'yuri:antigravity-session-changed', properties: { sessionId, text: 'ignored' } }))
+      .toEqual({ type: 'antigravity-session-changed', sessionId });
+    expect(parseYuriEventEnvelope({ type: 'yuri:antigravity-session-changed', properties: { sessionId: 'ses_open' } })).toBeNull();
+  });
   test('parses unread revision tips and rejects invalid clocks', () => {
     expect(parseYuriEventEnvelope({ type: 'yuri:session-unread-changed', properties: { revision: 4, occurredAt: 10 } }))
       .toEqual({ type: 'session-unread-changed', revision: 4, occurredAt: 10 });

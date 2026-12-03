@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useRemoteHost } from '@/contexts/HostRuntimeProvider';
 import type { HostRuntimeContextValue } from '@/contexts/hostRuntimeContext';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 import { locationKey } from '@/lib/remote-projects/location';
 import { remoteConnectionHint } from '@/lib/remote-projects/connection-hint';
 import { getTranscriptRepository, transcriptScope, getTranscriptRepositoryBindingRevision, subscribeTranscriptRepositoryBinding } from '@/sync/transcript-repository-runtime';
@@ -46,7 +47,7 @@ export type MobileTranscriptSyncHintInput = {
 export function resolveMobileTranscriptSyncHint(
   input: MobileTranscriptSyncHintInput,
 ): MobileTranscriptSyncHintKind | null {
-  if (!input.sessionId) return null;
+  if (!input.sessionId || isAntigravitySessionId(input.sessionId)) return null;
   if (input.userRefreshInFlight) return 'syncing';
   if (input.backgroundResyncInFlight) return 'syncing';
   if (input.hasRenderableTranscript) return null;

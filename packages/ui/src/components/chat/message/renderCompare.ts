@@ -133,12 +133,15 @@ export const areRenderRelevantPartsEqual = (left: Part[], right: Part[]): boolea
       // Shell-mode user messages carry their live command state in an
       // injected `shellAction` payload on a synthetic text part; without
       // comparing it, a running→completed transition never re-renders.
-      const leftShell = (leftPart as { shellAction?: { command?: unknown; output?: unknown; status?: unknown } }).shellAction;
-      const rightShell = (rightPart as { shellAction?: { command?: unknown; output?: unknown; status?: unknown } }).shellAction;
+      const leftShell = leftPart.type === 'text' ? leftPart.shellAction : undefined;
+      const rightShell = rightPart.type === 'text' ? rightPart.shellAction : undefined;
       if (leftShell || rightShell) {
         if (leftShell?.command !== rightShell?.command
           || leftShell?.output !== rightShell?.output
-          || leftShell?.status !== rightShell?.status) {
+          || leftShell?.status !== rightShell?.status
+          || leftShell?.exitCode !== rightShell?.exitCode
+          || leftShell?.signal !== rightShell?.signal
+          || leftShell?.truncated !== rightShell?.truncated) {
           return false;
         }
       }

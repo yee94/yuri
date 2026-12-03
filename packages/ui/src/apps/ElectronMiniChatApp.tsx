@@ -11,6 +11,7 @@ import { AssistantMiniChatLayout } from '@/components/mini-chat/AssistantMiniCha
 import { usePushVisibilityBeacon } from '@/hooks/usePushVisibilityBeacon';
 import { useWindowTitle } from '@/hooks/useWindowTitle';
 import { opencodeClient } from '@/lib/opencode/client';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -122,6 +123,11 @@ const MiniChatBootstrap: React.FC<{ config: MiniChatConfig }> = ({ config }) => 
     }
     if (currentSessionId) {
       // User already has a different session selected (e.g. from a prior switch); don't override.
+      sessionBootstrappedRef.current = true;
+      return;
+    }
+    if (isAntigravitySessionId(config.sessionId)) {
+      setCurrentSession(config.sessionId, config.directory, { skipMessageFetch: true });
       sessionBootstrappedRef.current = true;
       return;
     }

@@ -2,8 +2,48 @@ import {
   applyHostArchiveToIndexSnapshot,
   applyHostArchiveToLookupHit,
 } from './host-authority-snapshot.js';
+import { antigravitySummaryCursor, isAntigravitySessionId } from '../antigravity/runtime.js';
 
 const unsupported = (res) => res.status(501).json({ error: 'Session index is unavailable for this runtime' });
+const ANTIGRAVITY_PAGE_SIZE = 20;
+
+const includeAntigravitySessions = (snapshot, runtime) => {
+  if (!runtime) return snapshot;
+  let sessions;
+  let antigravityRevision;
+  try {
+    sessions = runtime.listSummaries();
+    antigravityRevision = runtime.getIndexRevision();
+  } catch {
+    // An unavailable ACP database must neither clear the client’s last ACP rows
+    // nor prevent it from reading OpenCode sessions.
+    return snapshot;
+  }
+  const directories = new Map(snapshot.directories.map((entry) => [entry.directory, entry]));
+  const groups = new Map();
+  for (const session of sessions) {
+    const group = groups.get(session.directory);
+    if (group) group.push(session);
+    else groups.set(session.directory, [session]);
+  }
+  for (const [directory, entries] of groups) {
+    const previous = directories.get(directory) ?? {
+      directory, cursor: null, hasMore: false, lastSyncedAt: 0, lastFullSyncedAt: 0, lastAccessedAt: 0, sessions: [],
+    };
+    const head = entries.slice(0, ANTIGRAVITY_PAGE_SIZE);
+    directories.set(directory, {
+      ...previous,
+      sessions: [...previous.sessions, ...head],
+      ...(entries.length > ANTIGRAVITY_PAGE_SIZE ? { antigravityCursor: antigravitySummaryCursor(head.at(-1)) } : {}),
+    });
+  }
+  return { ...snapshot, antigravityIndex: true, antigravityRevision, directories: [...directories.values()] };
+};
+
+const withoutAntigravitySessions = (entry) => {
+  if (!Array.isArray(entry?.sessions) || !entry.sessions.some((session) => isAntigravitySessionId(session?.id))) return entry;
+  return { ...entry, sessions: entry.sessions.filter((session) => !isAntigravitySessionId(session?.id)) };
+};
 
 /**
  * @param {import('express').Express} app
@@ -17,6 +57,7 @@ export const registerSessionIndexRoutes = (app, {
   sessionIndexService,
   sessionIndexSyncRuntime,
   getCommittedHostMetadata = null,
+  antigravityRuntime = null,
 } = {}) => {
   const hostStoreWired = typeof getCommittedHostMetadata === 'function';
 
@@ -44,12 +85,12 @@ export const registerSessionIndexRoutes = (app, {
     if (!sessionIndexService) return unsupported(res);
     const base = sessionIndexSyncRuntime?.snapshot() ?? sessionIndexService.snapshot();
     if (!hostStoreWired) {
-      return res.json({ available: true, ...base });
+      return res.json({ available: true, ...includeAntigravitySessions(base, antigravityRuntime) });
     }
     const host = await readHostMap();
     if (host.status === 'unavailable') return metadataUnavailable(res, host.error);
     const filtered = applyHostArchiveToIndexSnapshot(base, host.stored);
-    return res.json({ available: true, ...filtered });
+    return res.json({ available: true, ...includeAntigravitySessions(filtered, antigravityRuntime) });
   });
 
   app.post('/api/yuri/session-index/sync', async (req, res) => {
@@ -58,17 +99,17 @@ export const registerSessionIndexRoutes = (app, {
     const base = req.body?.startup === true
       ? sessionIndexSyncRuntime.enqueue([], { startup: true })
       : sessionIndexSyncRuntime.enqueue(directories);
-    if (!hostStoreWired) return res.status(202).json(base);
+    if (!hostStoreWired) return res.status(202).json(includeAntigravitySessions(base, antigravityRuntime));
     // Clients apply this body as a snapshot: same Host archive gate as GET.
     const host = await readHostMap();
     if (host.status === 'unavailable') return metadataUnavailable(res, host.error);
-    return res.status(202).json(applyHostArchiveToIndexSnapshot(base, host.stored));
+    return res.status(202).json(includeAntigravitySessions(applyHostArchiveToIndexSnapshot(base, host.stored), antigravityRuntime));
   });
 
   app.put('/api/yuri/session-index/directory', (req, res) => {
     if (!sessionIndexService) return unsupported(res);
     try {
-      sessionIndexService.replaceDirectory(req.body ?? {});
+      sessionIndexService.replaceDirectory(withoutAntigravitySessions(req.body ?? {}));
       res.status(204).end();
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid session index payload' });
@@ -78,7 +119,8 @@ export const registerSessionIndexRoutes = (app, {
   app.put('/api/yuri/session-index/snapshot', (req, res) => {
     if (!sessionIndexService) return unsupported(res);
     try {
-      sessionIndexService.replaceDirectories(req.body?.directories);
+      const directories = req.body?.directories;
+      sessionIndexService.replaceDirectories(Array.isArray(directories) ? directories.map(withoutAntigravitySessions) : directories);
       res.status(204).end();
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid session index payload' });
@@ -87,6 +129,7 @@ export const registerSessionIndexRoutes = (app, {
 
   app.post('/api/yuri/session-index/session', (req, res) => {
     if (!sessionIndexService) return unsupported(res);
+    if (isAntigravitySessionId(req.body?.session?.id)) return res.status(400).end();
     res.status(sessionIndexService.upsert(req.body?.session) ? 204 : 400).end();
   });
 
@@ -107,6 +150,14 @@ export const registerSessionIndexRoutes = (app, {
       return res.status(400).json({ error: 'sessionId is required' });
     }
     const id = sessionId.trim();
+    if (isAntigravitySessionId(id)) {
+      try {
+        const session = antigravityRuntime?.getSummary(id);
+        return session ? res.json({ available: true, session }) : res.status(404).json({ error: 'session_not_found', sessionId: id });
+      } catch {
+        return res.status(503).json({ code: 'antigravity_index_unavailable', retryable: true });
+      }
+    }
     const hit = sessionIndexService.findBySessionId(id);
     if (!hit) {
       return res.status(404).json({ error: 'session_not_found', sessionId: id });

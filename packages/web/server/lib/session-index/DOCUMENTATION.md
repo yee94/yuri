@@ -1,5 +1,17 @@
 # Session Index Runtime
 
+The HTTP session-index snapshot and exact lookup also read the Host's
+Antigravity session summaries. The SQLite OpenCode refresh cursor and its head
+window remain OpenCode-only. A separate bounded Antigravity head is projected
+alongside it, with its own `antigravityCursor` and `antigravityRevision` for
+directory paging. Client-supplied index writes cannot adopt `agy_` IDs. The
+`antigravityIndex: true` flag confirms a successful Antigravity summary read,
+including an empty result. Failed reads omit the flag so other backends can
+refresh without clearing previously shown Antigravity rows. Exact lookup uses
+the Antigravity runtime for those IDs and can resolve rows outside the head.
+The sync runtime issues a new snapshot `epoch` on startup, so connected
+clients can accept a restarted Host's lower revision.
+
 Directory refresh retains its previous snapshot when the pagination budget is
 exhausted before filling the visible root limit. Filtered global pages with a
 continuation are partial results, not authoritative empty directories.

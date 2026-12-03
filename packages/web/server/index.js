@@ -25,6 +25,7 @@ import { prepareNotificationLastMessage } from './lib/notifications/index.js';
 import { registerTtsRoutes } from './lib/tts/routes.js';
 import { detectSayTtsCapability } from './lib/tts/capability-runtime.js';
 import { createTerminalRuntime } from './lib/terminal/runtime.js';
+import { createTerminalShellConfig } from './lib/terminal/shell-config.js';
 import { createDictationRuntime } from './lib/dictation/runtime.js';
 import {
   createGlobalUiEventBroadcaster,
@@ -75,6 +76,8 @@ import { createSessionIndexService } from './lib/session-index/service.js';
 import { createSessionIndexSyncRuntime } from './lib/session-index/sync-runtime.js';
 import { createSessionDirectoryRuntime } from './lib/opencode/session-directory-runtime.js';
 import { resolveSessionIndexDbPath } from './lib/session-index/resolve-db-path.js';
+import { createAntigravityRuntime } from './lib/antigravity/runtime.js';
+import { createAntigravityDirectoryAuthorizer } from './lib/projects/antigravity-directory.js';
 import { applySessionIndexEvent } from './lib/session-index/event-ingest.js';
 import { createUnindexedSessionAdopter } from './lib/session-index/adopt-unindexed-session.js';
 import { createTranscriptCacheService } from './lib/transcript-cache/service.js';
@@ -1536,6 +1539,34 @@ async function main(options = {}) {
     },
   });
   sessionIndexSyncRuntimeRef = sessionIndexSyncRuntime;
+  let antigravityRuntime = null;
+  if (sessionIndexService) {
+    try {
+      const indexDirectory = path.dirname(resolveSessionIndexDbPath({ sessionIndexDbPath }, YURI_DATA_DIR));
+      antigravityRuntime = createAntigravityRuntime({
+        dbPath: options.antigravityDbPath ?? path.join(indexDirectory, 'antigravity.sqlite'),
+        shellConfig: createTerminalShellConfig({ buildAugmentedPath, searchPathFor, isExecutable }),
+        authorizeDirectory: createAntigravityDirectoryAuthorizer({
+          readProjects: async () => {
+            const { projects } = await readSettingsFromDiskStrict();
+            return Array.isArray(projects) ? sanitizeProjects(projects.filter((project) => !project?.hostId)) ?? [] : [];
+          },
+          resolveDirectory: async (directory) => {
+            try {
+              const canonical = await fsPromises.realpath(directory);
+              return (await fsPromises.stat(canonical)).isDirectory() ? canonical : null;
+            } catch {
+              return null;
+            }
+          },
+        }),
+        onSessionChanged: (properties) => broadcastYuriEvent({ type: 'yuri:antigravity-session-changed', properties }),
+        onIndexChanged: () => sessionIndexSyncRuntime?.publishChange(),
+      });
+    } catch {
+      console.warn('[antigravity] Session storage is unavailable');
+    }
+  }
 
   const fetchUpstreamSession = createUpstreamSessionFetcher({
     buildOpenCodeUrl,
@@ -1794,6 +1825,7 @@ async function main(options = {}) {
     setAutoAcceptSession,
     sessionIndexService,
     sessionIndexSyncRuntime,
+    antigravityRuntime,
     // Production snapshot/lookup filter: committed Host archive authority.
     getCommittedHostMetadata: async () => sessionMetadataStore.getAll(),
     transcriptCacheService,
@@ -2130,6 +2162,11 @@ async function main(options = {}) {
     stop: async (shutdownOptions = {}) => {
       remoteHostRuntime.stop();
       sessionTitleRuntime.stop();
+      try {
+        await antigravityRuntime?.stop();
+      } catch {
+        console.warn('[antigravity] Failed to stop session runtime');
+      }
       try {
         unsubscribeSessionIndexEvents();
         unsubscribeContentSearch();

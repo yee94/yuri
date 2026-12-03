@@ -9,6 +9,7 @@ import type { ChatMessageEntry } from '../lib/turns/types';
 import type { PendingAssistantHeaderPresentation } from '../lib/pendingAssistantHeader';
 import { readUserMessageHeaderIdentity, resolveAssistantHeaderModel } from '../lib/pendingAssistantHeader';
 import MessageHeader from '../message/MessageHeader';
+import { useSessionSurface } from '../SessionSurfaceContext';
 
 const readInfoString = (info: unknown, key: string): string | undefined => {
     if (typeof info !== 'object' || info === null) return undefined;
@@ -41,7 +42,8 @@ const TurnAssistantHeader: React.FC<TurnAssistantHeaderProps> = ({
     assistantIsInActiveTurn,
     isMobile,
 }) => {
-    const providers = useConfigStore((state) => state.providers);
+    const { modelCatalog } = useSessionSurface();
+    const openCodeProviders = useConfigStore((state) => modelCatalog ? undefined : state.providers);
     const composerSelection = useConfigStore(useShallow((state) => ({
         providerId: state.currentProviderId,
         modelId: state.currentModelId,
@@ -88,11 +90,11 @@ const TurnAssistantHeader: React.FC<TurnAssistantHeaderProps> = ({
     const resolvedModel = resolveAssistantHeaderModel({
         assistantIdentity,
         userIdentity,
-        sessionSelection: sessionModelSelection,
+        sessionSelection: modelCatalog ? null : sessionModelSelection,
         composerSelection,
         // Pending shell and the live streaming row still belong to the model
         // the composer just sent. Settled history must not borrow that pick.
-        allowComposerFallback: !assistantMessage || assistantIsInActiveTurn,
+        allowComposerFallback: !modelCatalog && (!assistantMessage || assistantIsInActiveTurn),
     });
     const providerID = resolvedModel?.providerId;
     const modelID = resolvedModel?.modelId;
@@ -101,10 +103,10 @@ const TurnAssistantHeader: React.FC<TurnAssistantHeaderProps> = ({
     const stableModelID = useStickyValue(modelID);
 
     const provider = stableProviderID
-        ? providers.find((candidate) => candidate.id === stableProviderID)
+        ? (modelCatalog ?? openCodeProviders)?.find((candidate) => candidate.id === stableProviderID)
         : undefined;
     const modelName = getProviderModelDisplayName(provider, stableModelID ?? null)
-        || pendingPresentation?.modelName
+        || (modelCatalog ? undefined : pendingPresentation?.modelName)
         || undefined;
     const variant = assistantIdentity?.variant ?? userIdentity?.variant ?? pendingPresentation?.variant;
 
@@ -112,6 +114,7 @@ const TurnAssistantHeader: React.FC<TurnAssistantHeaderProps> = ({
         <MessageHeader
             isUser={false}
             isMobile={isMobile}
+            sessionId={sessionId}
             providerID={stableProviderID ?? null}
             modelID={stableModelID ?? null}
             agentName={stableAgentName ?? undefined}

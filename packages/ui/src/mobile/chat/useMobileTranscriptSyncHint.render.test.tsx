@@ -109,4 +109,13 @@ describe('mobile title transcript synchronization', () => {
     await advance(1000);
     expect(subtitle()).toBeNull();
   });
+
+  test('switching to Antigravity clears the OpenCode transcript sync subtitle', async () => {
+    await render();
+    await advance(250);
+    expect(subtitle()).not.toBeNull();
+    await render(`agy_${'a'.repeat(32)}`);
+    await advance(1250);
+    expect(subtitle()).toBeNull();
+  });
 });

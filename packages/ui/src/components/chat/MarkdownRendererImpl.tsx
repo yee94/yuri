@@ -1,4 +1,5 @@
 import React from 'react';
+import DOMPurify from 'dompurify';
 import morphdom from 'morphdom';
 import { renderMermaidDiagram } from './markdown/mermaidRender';
 import type { Part } from '@/lib/opencode/v2-types';
@@ -44,6 +45,7 @@ import { scheduleAfterPaintTask } from '@/lib/afterPaintTaskQueue';
 import { resolveStreamingRenderCadence } from './streamingRenderCadence';
 import { acquireMarkdownImage, needsRuntimeImageStream, resolveImageSource } from './imageSource';
 import { getRuntimeTransportIdentity } from '@/lib/runtime-switch';
+import { useSessionSurface } from './SessionSurfaceContext';
 import { stripLeadingFrontmatter } from '@/lib/markdown/frontmatter';
 import {
   FILE_REFERENCE_OPEN_TITLE,
@@ -910,6 +912,13 @@ const useMorphdomMarkdown = ({
   reconcileMarkdownImageResources: (root: HTMLElement) => void;
   onRichContentReady?: () => void;
 }) => {
+  const externalContent = useSessionSurface().capabilities.externalMarkdownContent !== false;
+  const safeHtml = useEvent((html: string) => externalContent ? html : DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true, mathMl: true },
+    FORBID_TAGS: ['a', 'img', 'picture', 'source', 'audio', 'video', 'iframe', 'form', 'style', 'object', 'embed'],
+    FORBID_ATTR: ['href', 'src', 'srcset', 'style'],
+    ALLOW_DATA_ATTR: false,
+  }));
   React.useEffect(() => {
     ensureMarkdownShikiTheme();
   }, []);
@@ -956,7 +965,7 @@ const useMorphdomMarkdown = ({
         // `display:contents` keeps margin-collapsing/spacing identical to a flat
         // HTML body — the wrapper exists only for per-block reconciliation.
         block.style.display = 'contents';
-        block.innerHTML = html;
+        block.innerHTML = safeHtml(html);
         decorateMarkdown(block, ctx);
         target.appendChild(block);
       }
@@ -966,7 +975,7 @@ const useMorphdomMarkdown = ({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- notifyRichContentReady is useEvent-stable and must not control this effect.
-  }, [containerRef, ctx, reconcileMarkdownImageResources, streaming, text]);
+  }, [containerRef, ctx, externalContent, reconcileMarkdownImageResources, safeHtml, streaming, text]);
 
   React.useEffect(() => () => {
     mermaidViewerRef.current?.cleanup();
@@ -1017,10 +1026,11 @@ const useMorphdomMarkdown = ({
           el.style.display = 'contents';
           target.appendChild(el);
         }
-        if (el.getAttribute('data-md-id') === block.id) return;
+        const blockId = externalContent ? block.id : `inert:${block.id}`;
+        if (el.getAttribute('data-md-id') === blockId) return;
 
         const temp = document.createElement('div');
-        temp.innerHTML = block.html;
+        temp.innerHTML = safeHtml(block.html);
         decorateMarkdown(temp, ctx);
         const hadMermaidBlock = shouldRefreshMermaidViewers(el);
         const tempHasMermaidBlock = shouldRefreshMermaidViewers(temp);
@@ -1048,7 +1058,7 @@ const useMorphdomMarkdown = ({
             return !fromEl.isEqualNode(toEl);
           },
         });
-        el.setAttribute('data-md-id', block.id);
+        el.setAttribute('data-md-id', blockId);
         if (hadMermaidBlock || tempHasMermaidBlock || shouldRefreshMermaidViewers(el)) {
           refreshMermaidViewers();
         }
@@ -1118,7 +1128,7 @@ const useMorphdomMarkdown = ({
       cancelQueuedCommit();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshMermaidViewers / notifyRichContentReady are useEvent-stable and must not control this effect.
-  }, [containerRef, text, streaming, cacheKey, ctx, reconcileMarkdownImageResources]);
+  }, [containerRef, text, streaming, cacheKey, ctx, externalContent, safeHtml, reconcileMarkdownImageResources]);
 
   React.useEffect(() => {
     const container = containerRef.current;
@@ -1234,6 +1244,8 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
   openLinksExternally = false,
 }) => {
   const currentTheme = useCurrentMermaidTheme();
+  const { capabilities } = useSessionSurface();
+  const allowFileReferences = enableFileReferences && capabilities.externalMarkdownContent !== false;
   const { editor, runtime } = useRuntimeAPIs();
   const hostRuntime = useHostRuntime();
   const containerRef = React.useRef<HTMLDivElement>(null);
@@ -1268,13 +1280,13 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
     editor,
     preferRuntimeEditor: runtime.isVSCode,
     onShowPopup,
-    enabled: enableFileReferences && !isStreaming,
+    enabled: allowFileReferences && !isStreaming,
   });
   useExternalLinkInteractions({
     containerRef,
     effectiveDirectory,
     openInAppBrowser: openLinksExternally ? undefined : openInAppBrowser,
-    fileReference: enableFileReferences && !isStreaming ? { effectiveDirectory, scope: hostRuntime?.entry.location.hostId ? hostRuntime.entry : undefined, editor, preferRuntimeEditor: runtime.isVSCode, onShowPopup } : undefined,
+    fileReference: allowFileReferences && !isStreaming ? { effectiveDirectory, scope: hostRuntime?.entry.location.hostId ? hostRuntime.entry : undefined, editor, preferRuntimeEditor: runtime.isVSCode, onShowPopup } : undefined,
   });
   const {
     reconcileMarkdownImageResources,
@@ -1394,6 +1406,8 @@ const SimpleMarkdownRendererImpl: React.FC<{
   const { editor, runtime } = useRuntimeAPIs();
   const hostRuntime = useHostRuntime();
   const currentTheme = useCurrentMermaidTheme();
+  const { capabilities } = useSessionSurface();
+  const allowFileReferences = enableFileReferences && capabilities.externalMarkdownContent !== false;
   const containerRef = React.useRef<HTMLDivElement>(null);
   const [richReady, revealRichContent] = useRichMarkdownReveal(false);
   const activeDirectory = useEffectiveDirectory() ?? '';
@@ -1421,14 +1435,14 @@ const SimpleMarkdownRendererImpl: React.FC<{
     editor,
     preferRuntimeEditor: runtime.isVSCode,
     onShowPopup,
-    enabled: enableFileReferences,
+    enabled: allowFileReferences,
   });
   useExternalLinkInteractions({
     containerRef,
     enabled: !disableLinkSafety,
     effectiveDirectory,
     openInAppBrowser,
-    fileReference: enableFileReferences ? { effectiveDirectory, scope: hostRuntime?.entry.location.hostId ? hostRuntime.entry : undefined, editor, preferRuntimeEditor: runtime.isVSCode, onShowPopup } : undefined,
+    fileReference: allowFileReferences ? { effectiveDirectory, scope: hostRuntime?.entry.location.hostId ? hostRuntime.entry : undefined, editor, preferRuntimeEditor: runtime.isVSCode, onShowPopup } : undefined,
   });
   const {
     reconcileMarkdownImageResources,

@@ -6,12 +6,23 @@ import { useWorkStatusVisibility, WORK_STATUS_PANEL_WIDTH, WORK_STATUS_SCROLLBAR
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { cn } from '@/lib/utils';
 import { isVSCodeRuntime } from '@/lib/desktop';
+import { isAntigravitySessionId } from '@/lib/antigravity/identity';
+import { useI18n } from '@/lib/i18n';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useHostRuntime } from '@/contexts/HostRuntimeProvider';
 import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import type { HostLocation } from '@/lib/remote-projects/location';
 import { locationKey } from '@/lib/remote-projects/location';
+
+function AntigravityNotice() {
+    const { t } = useI18n();
+    return (
+        <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground" role="status">
+            {t('chat.antigravity.unavailable')}
+        </div>
+    );
+}
 
 const WorkStatusHost: React.FC<{
     sessionId: string | null;
@@ -77,6 +88,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ readOnly = false, active = t
         && locationKey(remoteSelection.location) === locationKey(remoteLocation) ? remoteSelection : null;
     const sessionId = remoteLocation ? (explicitSession?.sessionId ?? matchingRemote?.sessionId ?? null)
         : selectionOverride?.sessionId ?? currentSessionId;
+    const antigravityRemoteLocation = remoteLocation ?? (!selectionOverride?.sessionId ? remoteSelection?.location : undefined);
+    const displayedSessionId = remoteLocation ? sessionId
+        : antigravityRemoteLocation ? remoteSelection?.sessionId
+        : selectionOverride ? selectionOverride.sessionId : isDraftOpen ? null : currentSessionId;
+    const antigravitySession = isAntigravitySessionId(displayedSessionId) ? displayedSessionId : null;
     const errorSessionId = sessionId;
     const directory = remoteLocation ? remoteLocation.directory
         : selectionOverride?.directory ?? currentSessionDirectory ?? effectiveDirectory ?? null;
@@ -84,7 +100,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ readOnly = false, active = t
     const { visible, fits, layoutAllows } = useWorkStatusVisibility({ isMobile, isVSCode, directory: stateKey });
     const hasConversation = remoteLocation ? Boolean(sessionId) : selectionOverride ? Boolean(selectionOverride.sessionId)
         : isDraftOpen ? isDraftConversation : Boolean(sessionId);
-    const mountable = active && !isMobile && !isVSCode && !isExpandedInput && hasConversation;
+    const mountable = !antigravitySession && active && !isMobile && !isVSCode && !isExpandedInput && hasConversation;
     const showInline = mountable && visible;
     const showOverlay = mountable && workStatusEnabled && !fits && workStatusOverlayOpen;
 
@@ -98,10 +114,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ readOnly = false, active = t
             className={cn('relative h-full min-h-0 min-w-0', showInline && 'yuri-chat-work-status-inline')}
             style={showInline ? { ['--yuri-work-status-reserve' as string]: `${WORK_STATUS_PANEL_WIDTH + WORK_STATUS_SCROLLBAR_LANE}px` } : undefined}
         >
-            <div className="absolute inset-0 min-h-0 min-w-0">
-                <ChatErrorBoundary sessionId={errorSessionId || undefined}>
-                    <ChatContainer readOnly={readOnly} active={active} explicitSession={explicitSession} />
-                </ChatErrorBoundary>
+            <div className="absolute inset-0 flex min-h-0 min-w-0 flex-col">
+                <div className="relative min-h-0 min-w-0 flex-1">
+                    <ChatErrorBoundary sessionId={errorSessionId || undefined}>
+                        {antigravitySession && (isVSCode || antigravityRemoteLocation)
+                            ? <AntigravityNotice />
+                            : <ChatContainer readOnly={readOnly} active={active} explicitSession={explicitSession} />}
+                    </ChatErrorBoundary>
+                </div>
             </div>
             {mountable && layoutAllows ? (
                 <WorkStatusHost

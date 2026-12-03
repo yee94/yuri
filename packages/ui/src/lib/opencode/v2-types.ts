@@ -321,7 +321,7 @@ type ProjectionPartBase = {
 export type TextPart = ProjectionPartBase & {
   type: "text";
   text: string;
-  shellAction?: { command: string; output: string; status: string; shellID?: string };
+  shellAction?: { command: string; output: string; status: string; shellID?: string; exitCode?: number; signal?: string; truncated?: boolean };
   synthetic?: boolean;
   ignored?: boolean;
   time?: { start?: number; end?: number };

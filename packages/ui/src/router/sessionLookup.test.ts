@@ -80,6 +80,12 @@ describe('sessionLookup (path deep-link)', () => {
     expect(hit?.source).toBe('session-get');
   });
 
+  test('a missing Antigravity deep link never falls back to OpenCode', async () => {
+    const id = `agy_${'b'.repeat(32)}`;
+    getSessionResult = { id, directory: '/wrong-backend' };
+    expect(await resolveSessionForRoute(id)).toBeNull();
+  });
+
   test('resolveSessionForRoute returns null when all sources miss', async () => {
     getSessionThrows = true;
     const hit = await resolveSessionForRoute('ses_missing');

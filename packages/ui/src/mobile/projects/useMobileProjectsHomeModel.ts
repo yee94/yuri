@@ -15,6 +15,7 @@ import {
   loadMoreGlobalSessionsForDirectory,
   mergeLiveSessionWithGlobalSession,
   useGlobalSessionsStore,
+  hasMoreDirectorySessions,
 } from '@/stores/useGlobalSessionsStore';
 import { useMobileSessionTreeStore } from '@/stores/useMobileSessionTreeStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -528,7 +529,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
         ).map(toNode);
         const remaining = rootSessions.length - visibleRoots.length;
         const pagination = activePaginationByDirectory.get(normalizePath(bucket.path));
-        const hasRemoteSessions = pagination?.hasMore === true;
+        const hasRemoteSessions = hasMoreDirectorySessions(pagination);
         // Match PC: Fewer only after the user expands past the default 3-row slice.
         const canShowFewer = rootSessions.length > defaultVisible
           && visibleCount > defaultVisible;
@@ -667,7 +668,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     const pagination = useGlobalSessionsStore
       .getState()
       .activePaginationByDirectory.get(normalizedBucketDirectory);
-    if (pagination?.hasMore && !pagination.loadingMore) {
+    if (hasMoreDirectorySessions(pagination) && !pagination?.loadingMore) {
       void loadMoreGlobalSessionsForDirectory(normalizedBucketDirectory);
     }
   };

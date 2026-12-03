@@ -2,6 +2,7 @@ import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { useProviderLogo } from '@/hooks/useProviderLogo';
 import { cn } from '@/lib/utils';
+import { AntigravityMark } from './AntigravityMark';
 
 interface ProviderLogoProps {
     providerId: string;
@@ -15,7 +16,13 @@ const ProviderLogoFallback: React.FC<{ className?: string }> = ({ className }) =
     <Icon name="stack" className={cn('text-foreground', className)} />
 );
 
-export const ProviderLogo: React.FC<ProviderLogoProps> = ({
+export const ProviderLogo: React.FC<ProviderLogoProps> = (props) => (
+    props.providerId === 'antigravity'
+        ? <AntigravityMark alt={props.alt} className={props.className} onError={props.onError} />
+        : <MaskedProviderLogo {...props} />
+);
+
+const MaskedProviderLogo: React.FC<ProviderLogoProps> = ({
     providerId,
     alt,
     className,
