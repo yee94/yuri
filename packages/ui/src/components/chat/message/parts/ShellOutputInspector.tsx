@@ -4,6 +4,7 @@ import { WorkerHighlightedCode } from '@/components/code/WorkerHighlightedCode';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { MobileResizableSheet } from '@/components/ui/MobileResizableSheet';
 import { toast } from '@/components/ui';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -34,7 +35,7 @@ export const ShellExitBadge: React.FC<{
             data-shell-exit-badge={String(code)}
             aria-label={t('chat.toolPart.shell.exitCodeAria', { code })}
             className={cn(
-                'inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-px font-mono text-[11px] font-medium leading-4 tabular-nums',
+                'inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-px font-mono text-[11px] font-medium leading-4 tabular-nums',
                 className,
             )}
             style={
@@ -42,12 +43,10 @@ export const ShellExitBadge: React.FC<{
                     ? {
                         backgroundColor: 'var(--status-success-background)',
                         color: 'var(--status-success)',
-                        borderColor: 'var(--status-success-border)',
                     }
                     : {
                         backgroundColor: 'var(--status-error-background)',
                         color: 'var(--status-error)',
-                        borderColor: 'var(--status-error-border)',
                     }
             }
         >
@@ -325,16 +324,13 @@ const FlatJsonFieldsView: React.FC<{
     };
 
     return (
-        <div
-            data-shell-inspector-view="fields"
-            className="overflow-hidden rounded-lg border border-[var(--interactive-border)] bg-[var(--surface-elevated)]"
-        >
+        <div data-shell-inspector-view="fields">
             {entries.map(([key, val], index) => (
                 <div
                     key={key}
                     className={cn(
-                        'group/field flex items-baseline gap-3 px-3 py-1.5',
-                        index > 0 && 'border-t border-[var(--interactive-border)]',
+                        'group/field flex items-baseline gap-3 px-1.5 py-1.5',
+                        index > 0 && 'border-t border-[var(--form-row-divider)]',
                     )}
                 >
                     <span className="w-24 shrink-0 select-none truncate font-mono text-[11.5px] text-muted-foreground">
@@ -355,6 +351,87 @@ const FlatJsonFieldsView: React.FC<{
             ))}
         </div>
     );
+};
+
+const PRIORITY_EVENT_META_KEYS = [
+    'state',
+    'status',
+    'level',
+    'step_type',
+    'tool_name',
+    'name',
+    'step_index',
+    'duration_seconds',
+    'message',
+    'error',
+    'ok',
+    'detected',
+];
+
+const formatCompactInlineValue = (value: unknown): string => {
+    if (value === null) return 'null';
+    if (value === undefined) return 'undefined';
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        return String(value);
+    }
+    if (Array.isArray(value)) {
+        return `[${value.length}]`;
+    }
+    if (typeof value === 'object') {
+        const entries = Object.entries(value as Record<string, unknown>);
+        const scalars = entries
+            .filter(([, child]) => child === null || typeof child !== 'object')
+            .slice(0, 3)
+            .map(([k, v]) => `${k}=${v === null ? 'null' : String(v)}`);
+        if (scalars.length > 0) {
+            return `{${scalars.join(', ')}${entries.length > scalars.length ? ', …' : ''}}`;
+        }
+        return `{${entries.length}}`;
+    }
+    return String(value);
+};
+
+const hasWarnEventField = (obj: Record<string, unknown>): boolean => (
+    obj.detected === false
+    || obj.ok === false
+    || obj.level === 'error'
+    || obj.level === 'warn'
+    || obj.state === 'ERROR'
+    || obj.state === 'FAILED'
+    || obj.status === 'ERROR'
+    || obj.status === 'FAILED'
+    || obj.error != null
+);
+
+const formatJsonlEventInlineMeta = (
+    record: Record<string, unknown>,
+    labelKey: string | undefined,
+    eventLabel: string,
+): string => {
+    const restEntries = Object.entries(record).filter(([key]) => key !== labelKey);
+    let sourceEntries: Array<[string, unknown]> = restEntries;
+    if (
+        restEntries.length === 1
+        && restEntries[0][0] === eventLabel
+        && restEntries[0][1] !== null
+        && typeof restEntries[0][1] === 'object'
+        && !Array.isArray(restEntries[0][1])
+    ) {
+        sourceEntries = Object.entries(restEntries[0][1] as Record<string, unknown>);
+    }
+
+    const sorted = [...sourceEntries].sort(([a], [b]) => {
+        const ai = PRIORITY_EVENT_META_KEYS.indexOf(a);
+        const bi = PRIORITY_EVENT_META_KEYS.indexOf(b);
+        if (ai !== -1 && bi !== -1) return ai - bi;
+        if (ai !== -1) return -1;
+        if (bi !== -1) return 1;
+        return 0;
+    });
+
+    const scalarEntries = sorted.filter(([, value]) => value === null || typeof value !== 'object');
+    const chosen = (scalarEntries.length > 0 ? scalarEntries : sorted).slice(0, 5);
+    return chosen.map(([key, val]) => `${key}=${formatCompactInlineValue(val)}`).join(' · ');
 };
 
 const MixedJsonlEventsView: React.FC<{
@@ -407,28 +484,32 @@ const MixedJsonlEventsView: React.FC<{
                 const record = segment.value;
                 const rowKey = `jsonl:${index}`;
                 const open = expandedPaths[rowKey] ?? false;
-                const isWarn = record.detected === false
-                    || record.ok === false
-                    || record.level === 'error'
-                    || record.level === 'warn'
-                    || record.error != null;
                 const labelKey = ['target', 'event', 'type', 'name'].find((candidate) => record[candidate] != null);
                 const eventLabel = labelKey ? String(record[labelKey]) : t('chat.toolPart.shell.eventFallback');
-                const inlineMeta = Object.entries(record)
-                    .filter(([key]) => key !== labelKey)
-                    .map(([key, val]) => `${key}=${String(val)}`)
-                    .join(' · ');
+                const nestedPayload = record[eventLabel];
+                const isWarn = hasWarnEventField(record) || (
+                    nestedPayload !== null
+                    && typeof nestedPayload === 'object'
+                    && !Array.isArray(nestedPayload)
+                    && hasWarnEventField(nestedPayload as Record<string, unknown>)
+                );
+                const inlineMeta = formatJsonlEventInlineMeta(record, labelKey, eventLabel);
 
                 return (
                     <div
                         key={index}
-                        className="overflow-hidden rounded-lg border border-[var(--interactive-border)] bg-[var(--surface-elevated)]"
+                        className={cn(
+                            'overflow-hidden rounded-lg transition-colors',
+                            open
+                                ? 'bg-[color-mix(in_srgb,var(--surface-foreground)_4.5%,transparent)]'
+                                : 'bg-[color-mix(in_srgb,var(--surface-foreground)_3%,transparent)]',
+                        )}
                     >
                         <button
                             type="button"
                             onClick={() => onTogglePath(rowKey, open)}
                             aria-expanded={open}
-                            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-interactive-hover"
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-interactive-hover"
                         >
                             <Icon
                                 name={open ? 'arrow-down-s' : 'arrow-right-s'}
@@ -446,7 +527,7 @@ const MixedJsonlEventsView: React.FC<{
                             ) : null}
                         </button>
                         {open ? (
-                            <div className="border-t border-[var(--interactive-border)] bg-[var(--surface-subtle)] px-2.5 py-2">
+                            <div className="border-t border-[var(--form-row-divider)] px-2.5 py-2">
                                 <JsonTreeNode
                                     path={`${rowKey}:$`}
                                     value={record}
@@ -609,17 +690,39 @@ const ShellOutputInspectorBody: React.FC<{
         }
     });
 
-    const tabButtonClass = (active: boolean) => cn(
-        'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors',
-        active
-            ? 'bg-interactive-selection text-interactive-selection-foreground'
-            : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
-    );
+    const renderSegmentedTab = (
+        targetMode: InspectorViewMode,
+        icon: React.ComponentProps<typeof Icon>['name'],
+        label: string,
+    ) => {
+        const active = mode === targetMode;
+        return (
+            <button
+                key={targetMode}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMode(targetMode)}
+                className={cn(
+                    'relative inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors',
+                    active ? 'text-foreground dark:text-interactive-selection-foreground' : 'text-muted-foreground hover:text-foreground',
+                )}
+            >
+                {active ? (
+                    <span className="yuri-segmented-selected-pill absolute inset-0 rounded-md" aria-hidden="true" />
+                ) : null}
+                <span className="relative z-[1] inline-flex items-center gap-1">
+                    <Icon name={icon} className="size-3" />
+                    {label}
+                </span>
+            </button>
+        );
+    };
 
     return (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
             {command.trim().length > 0 ? (
-                <div className="group/cmd flex shrink-0 items-start gap-2 rounded-lg border border-[var(--interactive-border)] bg-[var(--surface-subtle)] px-2.5 py-2 typography-code">
+                <div className="group/cmd flex shrink-0 items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--surface-foreground)_4%,transparent)] px-3 py-2 typography-code">
                     <span className="select-none font-semibold text-muted-foreground">$</span>
                     <pre className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-all text-foreground">{command}</pre>
                     <Button
@@ -636,122 +739,83 @@ const ShellOutputInspectorBody: React.FC<{
             ) : null}
 
             {hasOutput ? (
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                         {parsed.isJson ? (
                             <div
                                 role="tablist"
-                                className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--surface-muted)] p-0.5"
+                                className="inline-flex items-center gap-0.5 rounded-lg bg-[color-mix(in_srgb,var(--surface-foreground)_5%,var(--surface-muted))] p-0.5"
                             >
-                                {parsed.isFlatObject ? (
-                                    <button
-                                        type="button"
-                                        role="tab"
-                                        aria-selected={mode === 'fields'}
-                                        onClick={() => setMode('fields')}
-                                        className={tabButtonClass(mode === 'fields')}
-                                    >
-                                        <Icon name="align-justify" className="size-3" />
-                                        {t('chat.toolPart.shell.view.fields')}
-                                    </button>
-                                ) : null}
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={mode === 'tree'}
-                                    onClick={() => setMode('tree')}
-                                    className={tabButtonClass(mode === 'tree')}
-                                >
-                                    <Icon name="node-tree" className="size-3" />
-                                    {t('chat.toolPart.shell.view.tree')}
-                                </button>
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={mode === 'raw'}
-                                    onClick={() => setMode('raw')}
-                                    className={tabButtonClass(mode === 'raw')}
-                                >
-                                    <Icon name="code" className="size-3" />
-                                    {t('chat.toolPart.shell.view.raw')}
-                                </button>
+                                {parsed.isFlatObject
+                                    ? renderSegmentedTab('fields', 'align-justify', t('chat.toolPart.shell.view.fields'))
+                                    : null}
+                                {renderSegmentedTab('tree', 'node-tree', t('chat.toolPart.shell.view.tree'))}
+                                {renderSegmentedTab('raw', 'code', t('chat.toolPart.shell.view.raw'))}
                             </div>
                         ) : parsed.hasMixedJson ? (
                             <div
                                 role="tablist"
-                                className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--surface-muted)] p-0.5"
+                                className="inline-flex items-center gap-0.5 rounded-lg bg-[color-mix(in_srgb,var(--surface-foreground)_5%,var(--surface-muted))] p-0.5"
                             >
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={mode === 'events'}
-                                    onClick={() => setMode('events')}
-                                    className={tabButtonClass(mode === 'events')}
-                                >
-                                    <Icon name="sparkling" className="size-3" />
-                                    {t('chat.toolPart.shell.view.events')}
-                                </button>
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={mode === 'raw'}
-                                    onClick={() => setMode('raw')}
-                                    className={tabButtonClass(mode === 'raw')}
-                                >
-                                    <Icon name="file-text" className="size-3" />
-                                    {t('chat.toolPart.shell.view.raw')}
-                                </button>
+                                {renderSegmentedTab('events', 'sparkling', t('chat.toolPart.shell.view.events'))}
+                                {renderSegmentedTab('raw', 'file-text', t('chat.toolPart.shell.view.raw'))}
                             </div>
                         ) : null}
 
                         {!parsed.isJson && !parsed.hasMixedJson && parsed.errorLineCount > 0 ? (
-                            <button
+                            <Button
                                 type="button"
+                                variant="chip"
+                                size="xs"
                                 aria-pressed={onlyErrors}
                                 onClick={() => setOnlyErrors((prev) => !prev)}
-                                className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition-colors"
+                                className="h-7 rounded-lg px-2.5 text-[11.5px]"
                                 style={
                                     onlyErrors
                                         ? {
                                             backgroundColor: 'var(--status-error-background)',
                                             color: 'var(--status-error)',
-                                            borderColor: 'var(--status-error-border)',
                                         }
-                                        : {
-                                            backgroundColor: 'var(--surface-subtle)',
-                                            color: 'var(--surface-muted-foreground)',
-                                            borderColor: 'var(--interactive-border)',
-                                        }
+                                        : undefined
                                 }
                             >
                                 <Icon name="alert" className="size-3" />
                                 {t('chat.toolPart.shell.onlyErrors', { count: parsed.errorLineCount })}
-                            </button>
+                            </Button>
                         ) : null}
                     </div>
 
                     <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:flex-initial">
                         {mode !== 'raw' ? (
-                            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-subtle)] px-2 py-1 sm:w-52 sm:flex-initial">
-                                <Icon name="search" className="size-3.5 shrink-0 text-muted-foreground" />
-                                <input
+                            <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-initial">
+                                <Icon
+                                    name="search"
+                                    className="pointer-events-none absolute left-2.5 top-1/2 z-[1] size-3.5 -translate-y-1/2 text-muted-foreground"
+                                />
+                                <Input
                                     type="text"
+                                    bordered
                                     value={query}
                                     onChange={(event) => setQuery(event.target.value)}
                                     placeholder={t('chat.toolPart.shell.searchPlaceholder')}
                                     aria-label={t('chat.toolPart.shell.searchPlaceholder')}
-                                    className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                                    className={cn(
+                                        'h-7.5 rounded-lg bg-[var(--surface-muted)] pl-8 text-xs',
+                                        !query && 'pe-2.5',
+                                    )}
+                                    endAdornment={query ? (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="xs"
+                                            onClick={() => setQuery('')}
+                                            aria-label={t('chat.toolPart.shell.clearSearchAria')}
+                                            className="mr-0.5 size-6 px-0 text-muted-foreground"
+                                        >
+                                            <Icon name="close" className="size-3" />
+                                        </Button>
+                                    ) : null}
                                 />
-                                {query ? (
-                                    <button
-                                        type="button"
-                                        onClick={() => setQuery('')}
-                                        aria-label={t('chat.toolPart.shell.clearSearchAria')}
-                                        className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
-                                    >
-                                        <Icon name="close" className="size-3" />
-                                    </button>
-                                ) : null}
                             </div>
                         ) : null}
 
@@ -773,7 +837,7 @@ const ShellOutputInspectorBody: React.FC<{
 
             <div
                 data-shell-inspector-body
-                className="tool-output-surface overlay-scrollbar-container min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--interactive-border)] p-2.5"
+                className="tool-output-surface overlay-scrollbar-container min-h-0 flex-1 overflow-auto rounded-xl border border-[var(--form-surface-border)] bg-[color-mix(in_srgb,var(--surface-foreground)_2.5%,transparent)] p-3"
             >
                 {!hasOutput ? (
                     <div className="flex items-center justify-between py-2 typography-meta text-muted-foreground">
@@ -905,7 +969,10 @@ export const ShellOutputInspector: React.FC<ShellOutputInspectorProps> = ({
                 </MobileResizableSheet>
             ) : (
                 <Dialog open={open} onOpenChange={onOpenChange}>
-                    <DialogContent className="h-[85dvh] max-w-4xl gap-2 overflow-hidden p-3" showCloseButton={false}>
+                    <DialogContent
+                        className="h-[85dvh] max-w-4xl gap-2.5 overflow-hidden border-[var(--form-surface-border)] p-3.5 sm:p-4"
+                        showCloseButton={false}
+                    >
                         <div className="flex shrink-0 items-center gap-2">
                             <Icon name="terminal" className="size-4 shrink-0 text-muted-foreground" />
                             <DialogTitle className="min-w-0 flex-1 truncate">{resolvedTitle}</DialogTitle>
