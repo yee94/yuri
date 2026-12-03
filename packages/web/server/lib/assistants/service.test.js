@@ -4613,6 +4613,133 @@ describe('assistants service', () => {
     service.close();
   });
 
+  it('watches new project completions and dispatches an isolated acceptance, fix and verification workflow', async () => {
+    const directory = root();
+    const otherDirectory = path.join(directory, 'other');
+    fs.mkdirSync(otherDirectory);
+    const sessions = new Map([
+      ['source', { id: 'source', directory, messages: [] }],
+      ['other', { id: 'other', directory: otherDirectory, messages: [] }],
+      ['child', { id: 'child', directory, parentID: 'source', messages: [] }],
+    ]);
+    let active = {};
+    let workerCount = 0;
+    const models = new Map();
+    const prompts = [];
+    const reviews = [];
+    const toolErrors = [];
+    const configuration = {
+      enabled: true, projectID: 'project', instructions: 'Watch native changes and use the simulator. Fix confirmed bugs.',
+      qaModel: { providerID: 'p', modelID: 'neon' }, fixerModel: { providerID: 'p', modelID: 'sol' },
+    };
+    const client = {
+      active: async () => active,
+      get: async ({ sessionID }) => sessions.get(sessionID),
+      messages: async ({ sessionID }) => sessions.get(sessionID).messages,
+      create: async ({ location, metadata }) => {
+        const id = `worker-${++workerCount}`;
+        sessions.set(id, { id, directory: location.directory, metadata, messages: [] });
+        return { id };
+      },
+      switchModel: async ({ sessionID, model }) => models.set(sessionID, model.id),
+      prompt: async ({ sessionID, id, text }) => {
+        prompts.push({ sessionID, id, text, model: models.get(sessionID) });
+        sessions.get(sessionID).messages.unshift({ id, type: 'user', time: { created: 100 }, text });
+        return { id };
+      },
+      provider: { list: async () => ({ data: [{ id: 'p' }] }) },
+      model: { list: async () => ({ data: ['neon', 'sol'].map((id) => ({ id, providerID: 'p' })) }) },
+    };
+    const options = {
+      clock: () => 100,
+      listProjects: async () => [{ id: 'project', path: directory }],
+      runContactTurn: async ({ userText, tools, signal, projectReview, allowProjectAssignment }) => {
+        if (!projectReview) {
+          const configured = await tools.find((tool) => tool.name === 'configure_project_session_watch').execute('configure', {
+            ...configuration, enabled: userText !== 'disable',
+          }, signal);
+          expect(configured.isError).not.toBe(true);
+          return { bubbles: ['Configured'] };
+        }
+        reviews.push(userText);
+        expect(allowProjectAssignment).toBe(true);
+        if (userText.includes('Stage: verify;')) return { bubbles: ['Verified'] };
+        const assign = tools.find((tool) => tool.name === 'assign_session');
+        if (userText.includes('Stage: qa;')) {
+          const wrong = await assign.execute('wrong-target', { prompt: 'Fix login', sessionID: 'source' }, signal);
+          expect(wrong.details.error).toBe('validation_error');
+        }
+        const assigned = await assign.execute('assign', { prompt: 'Run the configured work' }, signal);
+        if (assigned.details.error) toolErrors.push(assigned.content);
+        expect(assigned.details.error).toBeUndefined();
+        return { bubbles: ['Dispatched'] };
+      },
+    };
+    let service = setup(directory, client, options);
+    const assistant = service.createAssistant(assistantInput);
+    const complete = (sessionID, { userID, time = 101, text = 'Result' } = {}) => {
+      const messages = sessions.get(sessionID).messages;
+      if (userID) messages.unshift({ id: userID, type: 'user', time: { created: time - 1 }, text: 'Native login change' });
+      messages.unshift({ id: `result-${sessionID}-${time}`, type: 'assistant', finish: 'stop', time: { created: time, completed: time }, content: [{ type: 'text', text }] });
+      service.processEvent({ type: 'session.execution.succeeded', properties: { sessionID } });
+    };
+    try {
+      expect((await settleSend(service, assistant.id, { messageID: 'configure', parts: [{ type: 'text', text: 'Enable project session watch' }] })).settled.status).toBe('complete');
+      complete('source', { userID: 'old', time: 99 });
+      complete('other', { userID: 'different_project' });
+      await service.reconcile();
+      expect(reviews).toHaveLength(0);
+
+      active = { child: { type: 'running' } };
+      complete('source', { userID: 'new', text: 'Native login was changed.' });
+      await service.reconcile();
+      expect(prompts).toHaveLength(0);
+      active = {};
+      complete('child', { userID: 'child_user' });
+      await vi.waitFor(() => expect(prompts).toHaveLength(1));
+      expect(reviews[0]).toContain('Native login was changed.');
+      expect(prompts[0]).toMatchObject({ sessionID: 'worker-1', model: 'neon' });
+
+      await vi.waitFor(() => expect(service.snapshot().assistants[0].assignedSessionIDs).toContain('worker-1'));
+      service.close();
+      service = setup(directory, client, options);
+      service.processEvent({ type: 'session.execution.succeeded', properties: { sessionID: 'source' } });
+      complete('worker-1', { text: 'Simulator confirms login is broken.' });
+      await vi.waitFor(() => {
+        expect(toolErrors).toEqual([]);
+        expect(reviews).toHaveLength(2);
+        expect(reviews[1]).toContain('Stage: qa; status: complete');
+        expect(prompts).toHaveLength(2);
+      });
+      expect(prompts[1]).toMatchObject({ sessionID: 'worker-2', model: 'sol' });
+      expect(reviews[1]).toContain('Simulator confirms login is broken.');
+
+      complete('worker-2', { text: 'Login fixed.' });
+      await vi.waitFor(() => expect(prompts).toHaveLength(3));
+      expect(prompts[2]).toMatchObject({ sessionID: 'worker-1', model: 'neon' });
+      service.processEvent({ type: 'session.execution.succeeded', properties: { sessionID: 'worker-1' } });
+      await service.reconcile();
+      expect(reviews).toHaveLength(3);
+      complete('worker-1', { text: 'Simulator verifies the fix.', time: 102 });
+      await service.reconcile();
+      await vi.waitFor(() => expect(service.contactMessages(assistant.id).messages.some((message) => message.text === 'Verified')).toBe(true));
+      expect(workerCount).toBe(2);
+      expect(reviews).toHaveLength(4);
+
+      complete('source', { userID: 'next_round', time: 103 });
+      await vi.waitFor(() => expect(prompts).toHaveLength(4));
+      expect(prompts[3]).toMatchObject({ sessionID: 'worker-1', model: 'neon' });
+
+      await settleSend(service, assistant.id, { messageID: 'disable', parts: [{ type: 'text', text: 'disable' }] });
+      complete('source', { userID: 'after_disable', time: 104 });
+      await service.reconcile();
+      expect(prompts).toHaveLength(4);
+    } finally {
+      service.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['session.execution.succeeded', 'session.idle', 'session.status'])('waits for background descendants before the assigned result and receipt: %s', async (type) => {
     const directory = root();
     let active = { ses_nested: { type: 'running' } };

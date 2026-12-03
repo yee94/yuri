@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Effect } from 'effect';
+import { Effect, Stream } from 'effect';
 import { ModelResolver } from '@opencode/core/model-resolver';
 import { PluginHooks } from '@opencode/core/plugin/hooks';
 import * as compatible from '@opencode/ai/providers/openai-compatible';
@@ -245,6 +245,25 @@ describe.each(['source', 'prebundled'])('external runtime provider bridge (%s)',
     expect(requests[0]).toMatchObject({ messages: input.messages, temperature: 0.2, provider_marker: true });
     expect(headers[0]['provider-header']).toBe('retained');
     expect(headers[0]['route-header']).toBe('retained');
+  });
+
+  it.each([
+    ['stop', { role: 'assistant', content: 'flat finish' }, { text: 'flat finish', toolCalls: [] }],
+    ['tool-calls', { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] }, { toolCalls: [{ id: 'call_1', name: 'lookup', arguments: {} }] }],
+  ])('completes a 2.4.4 host stream with a flat %s finish reason', async (finishReason, reply, expected) => {
+    const { input, resolve, run } = await fixture(reply);
+    input.tools = [{ name: 'lookup', description: 'Lookup', inputSchema: { type: 'object', properties: {} } }];
+    const original = resolve.getMockImplementation();
+    resolve.mockImplementation(ref => original(ref).pipe(Effect.map(value => {
+      const { streamPrepared } = value.model.route;
+      const route = { ...value.model.route, streamPrepared: (...args) => streamPrepared(...args).pipe(
+        // 2.4.4 emits no step events and carries the reason as a plain string.
+        Stream.filter(event => event.type !== 'step-start' && event.type !== 'step-finish'),
+        Stream.map(event => event.type === 'finish' ? { ...event, reason: event.reason.normalized, raw: event.reason.raw } : event),
+      ) };
+      return { ...value, model: { ...value.model, route } };
+    })));
+    expect(await run(input)).toMatchObject({ ...expected, finishReason, usage: { inputTokens: 100, outputTokens: 10 } });
   });
 
   it.each(['model', 'route'])('rejects context injection in 2.2.6 %s options', async (owner) => {

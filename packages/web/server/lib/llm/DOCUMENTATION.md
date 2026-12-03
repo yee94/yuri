@@ -85,6 +85,10 @@ header and transport boundaries. Host capabilities retain prompt-cache and
 effort-update semantics. Both legacy defaults and flat options are checked for
 context/tool body overrides. Legacy hosts retain their existing path; no host
 version guessing, dependency upgrade or parallel model resolver is required.
+OpenCode 2.4.4 emits `finish` events with a string `reason` beside `raw` and
+`detail`; the bridge nests them at `streamPrepared` so the bundled response fold
+can complete. Without this, every successful stream reports
+`InvalidProviderOutput`.
 It never instantiates an embedded OpenCode host. Requests use stateless HTTP,
 including for providers whose durable
 Agent sessions prefer WebSocket; providers requiring WebSocket-only operation are

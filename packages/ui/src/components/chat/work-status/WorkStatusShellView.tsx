@@ -1,17 +1,9 @@
 import React from 'react';
 import { useEvent } from '@reactuses/core';
-import { useQuery } from '@tanstack/react-query';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
-import {
-  workStatusShellInfoQueryOptions,
-  type WorkStatusShell,
-} from './workStatusShells';
-
-export function useShellCommand(shell: WorkStatusShell): string | undefined {
-  return useQuery(workStatusShellInfoQueryOptions(shell.directory, shell.id)).data?.command;
-}
+import { useShellCommand, type WorkStatusShell } from './workStatusShells';
 
 export const WorkStatusShellRow = React.memo(function WorkStatusShellRow({ shell, onOpen }: {
   shell: WorkStatusShell;

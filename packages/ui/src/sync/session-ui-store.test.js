@@ -1702,6 +1702,20 @@ describe('setNewSessionDraftTarget force unlock', () => {
     expect(draft.preserveDirectoryOverride).toBe(false);
   });
 
+  test('an explicit external worktree pick replaces the old bootstrap lock', () => {
+    const externalWorktree = '/tmp/another-checkout';
+    useSessionUIStore.getState().setNewSessionDraftTarget({
+      projectId: 'proj-a',
+      directoryOverride: externalWorktree,
+    }, { force: true, preserveDirectoryOverride: true });
+
+    const draft = useSessionUIStore.getState().newSessionDraft;
+    expect(draft.directoryOverride).toBe(externalWorktree);
+    expect(draft.bootstrapPendingDirectory).toBeNull();
+    expect(draft.preserveDirectoryOverride).toBe(true);
+    expect(useDirectoryStore.getState().currentDirectory).toBe(externalWorktree);
+  });
+
   test('without force keeps create-time locks so automatic resets cannot steal the worktree', () => {
     useSessionUIStore.getState().setNewSessionDraftTarget({
       projectId: 'proj-a',

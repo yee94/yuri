@@ -672,7 +672,7 @@ export type SessionUIState = {
   restoreForRuntimeSwitch: (apiBaseUrl?: string | null) => void
   openNewSessionDraft: (options?: OpenNewSessionDraftOptions) => void
   closeNewSessionDraft: () => void
-  setNewSessionDraftTarget: (target: { projectId?: string | null; selectedProjectId?: string | null; directoryOverride?: string | null }, options?: { force?: boolean }) => void
+  setNewSessionDraftTarget: (target: { projectId?: string | null; selectedProjectId?: string | null; directoryOverride?: string | null }, options?: { force?: boolean; preserveDirectoryOverride?: boolean }) => void
   setDraftPreserveDirectoryOverride: (value: boolean) => void
   setDraftPermissionAutoAcceptEnabled: (enabled: boolean) => void
   acknowledgeSessionAbort: (sessionId: string) => void
@@ -2069,9 +2069,9 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     let nextDirectory: string | null = null
     set((s) => {
       nextDirectory = normalizePath(target.directoryOverride ?? s.newSessionDraft.directoryOverride)
-      // force: explicit user/target updates must release create-time draft locks so
-      // selecting project root (e.g. main) after a new worktree is not a no-op.
-      // selectedDraftDirectory prefers bootstrapPendingDirectory over directoryOverride.
+      // Explicit picks release the previous bootstrap target, which otherwise
+      // takes precedence over directoryOverride. A newly discovered checkout
+      // may need its own preservation until the catalog catches up.
       const force = options?.force === true
       return {
         newSessionDraft: {
@@ -2081,7 +2081,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
           ...(force
             ? {
                 bootstrapPendingDirectory: null,
-                preserveDirectoryOverride: false,
+                preserveDirectoryOverride: options?.preserveDirectoryOverride ?? false,
               }
             : {}),
         },

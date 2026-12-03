@@ -10,7 +10,6 @@ import { useDeviceInfo } from '@/lib/device';
 import { isDesktopShell } from '@/lib/desktop';
 import { formatDirectoryName, formatPathForDisplay, cn } from '@/lib/utils';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { useNotificationStore } from '@/sync/notification-store';
 import { useAllLiveSessions, useSessionIdsWithPendingRequests } from '@/sync/sync-context';
 import { useAssistantCapabilityQuery } from '@/queries/assistantQueries';
 import { AssistantNavigationUnreadBadge } from '@/components/assistants/AssistantUnreadBadge';
@@ -237,7 +236,6 @@ const readStoredStringArrayMap = (key: string): Map<string, string[]> => {
 
 const EMPTY_SUBTREE_SET: Set<string> = new Set();
 const EMPTY_PATH_LIST: string[] = [];
-const EMPTY_UNSEEN: Readonly<Record<string, number>> = {};
 
 type SidebarRenderSection = ReturnType<typeof useSessionSidebarSections>['sectionsForRender'][number];
 
@@ -506,12 +504,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
   // Viewing + running sessions stay in the visible window of already-loaded
   // lists (does not fetch more sessions from the server).
   const alwaysVisibleSessionIds = useAlwaysVisibleSessionIds({ enabled: isVisible });
-  // Hidden surface: no unread-map subscription either — the top in-progress
-  // group recomputes from the live index once the sidebar is visible again.
+  // The top in-progress group recomputes from the live index once the sidebar is visible again.
   const runningSessionIds = useRunningSessionIds({ enabled: isVisible });
-  const unseenBySession = useNotificationStore((state) =>
-    isVisible ? state.index.session.unseenCount : EMPTY_UNSEEN,
-  );
   const isVSCode = React.useMemo(() => isVSCodeRuntime(), []);
   const globalSessionsStatus = useGlobalSessionsStore((state) => state.status);
   const globalActiveSessions = useGlobalSessionsStore(

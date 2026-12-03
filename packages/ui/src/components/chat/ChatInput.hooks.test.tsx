@@ -26,6 +26,7 @@ import { stripLeadingSlashCommandSlot } from './typedSlashChipPromotion';
 import { shouldRouteComposerThroughQueue, assistantQueueAdmissionAvailable, isQueueAdmissionRuntimeCurrent } from './queueAdmission';
 import { resolveComposerActionAvailability } from './chatPromptAvailability';
 import { composerSendPhase } from '@/sync/composer-send-manager';
+import { normalizePath } from '@/lib/pathNormalization';
 
 vi.mock('@/sync/session-ui-store', async () => {
     const { create } = await import('zustand');
@@ -297,6 +298,67 @@ function surface<Props extends object>(body: string, scope: Record<string, unkno
 const host = document.createElement('div');
 const root = createRoot(host);
 afterEach(async () => { await act(async () => root.render(null)); vi.restoreAllMocks(); });
+
+it('keeps a worktree picked before the shared catalog discovers it', async () => {
+    let resetEffect = '';
+    let releaseEffect = '';
+    const findEffects = (node: ts.Node) => {
+        if (ts.isCallExpression(node) && node.expression.getText(ast) === 'React.useEffect') {
+            const effect = node.getText(ast);
+            if (effect.includes('const valid = draftBranchItems.some')) resetEffect = `${effect};`;
+            if (effect.includes('setDraftPreserveDirectoryOverride(false)')) releaseEffect = `${effect};`;
+        }
+        ts.forEachChild(node, findEffects);
+    };
+    findEffects(ast);
+    expect(resetEffect).not.toBe('');
+    expect(releaseEffect).not.toBe('');
+
+    const project = { id: 'project', path: '/repo' };
+    const discoveredWorktree = '/tmp/external-worktree';
+    const Surface = surface<{ catalogHasWorktree: boolean }>(`
+        const [newSessionDraft, updateDraft] = React.useState({ open: true, directoryOverride: selectedDraftProject.path });
+        const { directoryOverride: selectedDraftDirectory } = newSessionDraft;
+        const worktreeBranchOptions = props.catalogHasWorktree ? [{ value: discoveredWorktree }] : [];
+        const draftBranchItems = [{ value: selectedDraftProject.path }, ...worktreeBranchOptions];
+        const selectedDraftBranchIsKnown = draftBranchItems.some((option) => option.value === selectedDraftDirectory);
+        const setNewSessionDraftTarget = (target, options) => updateDraft({
+            ...newSessionDraft,
+            ...(options?.force ? { bootstrapPendingDirectory: null, preserveDirectoryOverride: options.preserveDirectoryOverride ?? false } : {}),
+            ...target,
+        });
+        const useSessionUIStore = { getState: () => ({
+            newSessionDraft,
+            setDraftPreserveDirectoryOverride: (value) => updateDraft((draft) => ({ ...draft, preserveDirectoryOverride: value })),
+        }) };
+        ${declarations.get('handleDraftDirectoryChange')}
+        ${releaseEffect}
+        ${resetEffect}
+        return <>
+            <output>{selectedDraftDirectory}</output>
+            <button id="worktree" onClick={() => handleDraftDirectoryChange(discoveredWorktree)}>Select existing worktree</button>
+            <button id="root" onClick={() => handleDraftDirectoryChange(selectedDraftProject.path)}>Select main checkout</button>
+        </>;
+    `, {
+        selectedDraftProject: project, selectedDraftProjectPath: project.path, discoveredWorktree,
+        normalizePath, showDraftTargetSelectors: true, isDraftMultiPathWorkspace: false,
+    });
+
+    await act(async () => root.render(<Surface catalogHasWorktree={false} />));
+    const select = async (target: string) => {
+        await act(async () => host.querySelector<HTMLButtonElement>(target)!.click());
+    };
+    await select('#worktree');
+    expect(host.querySelector('output')?.textContent).toBe(discoveredWorktree);
+    await select('#root');
+    expect(host.querySelector('output')?.textContent).toBe(project.path);
+    await select('#worktree');
+    expect(host.querySelector('output')?.textContent).toBe(discoveredWorktree);
+    await act(async () => root.render(<Surface catalogHasWorktree />));
+    expect(host.querySelector('output')?.textContent).toBe(discoveredWorktree);
+    await act(async () => root.render(<Surface catalogHasWorktree={false} />));
+    expect(host.querySelector('output')?.textContent).toBe(project.path);
+});
 
 it('reserves desktop composer space once per conversation, not on accessory or draft growth', async () => {
     let reservationEffect = '';

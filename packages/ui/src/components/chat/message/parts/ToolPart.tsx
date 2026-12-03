@@ -39,6 +39,15 @@ import {
     coerceToText,
 } from '../toolRenderers';
 import { ToolJsonOutput } from './ToolJsonOutput';
+import { ShellExitBadge, ShellOutputInspector } from './ShellOutputInspector';
+import {
+    formatShellCommandFirstLinePreview,
+    isMultiLineOrLongCommand,
+    parseShellOutput,
+    readMetadataExitCode,
+    type ParsedShellOutput,
+} from './shellOutputModel';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { Icon } from "@/components/icon/Icon";
 import { AgentAvatar } from '@/components/chat/AgentAvatar';
 import { type DiffViewMode } from '../DiffViewToggle';
@@ -756,8 +765,7 @@ const getToolDescription = (part: ToolPartType, state: ToolStateUnion, currentDi
     }
 
     if (part.tool === 'bash' && input?.command && typeof input.command === 'string') {
-        const firstLine = input.command.split('\n')[0];
-        return firstLine.substring(0, 100);
+        return formatShellCommandFirstLinePreview(input.command, 100);
     }
 
     if (
@@ -1405,6 +1413,223 @@ const DiffPreview: React.FC<DiffPreviewProps> = React.memo(({ diff, pierreTheme,
 
 DiffPreview.displayName = 'DiffPreview';
 
+interface ShellExpandedPeekProps {
+    command: string;
+    parsed: ParsedShellOutput;
+    state: ToolStateUnion;
+    isMobile: boolean;
+    inspectorOpen: boolean;
+    onOpenInspector: () => void;
+}
+
+const ShellExpandedPeek: React.FC<ShellExpandedPeekProps> = ({
+    command,
+    parsed,
+    state,
+    isMobile,
+    inspectorOpen,
+    onOpenInspector,
+}) => {
+    const { t } = useI18n();
+    const [copiedCommand, setCopiedCommand] = React.useState(false);
+    const copiedTimerRef = React.useRef<number | null>(null);
+
+    React.useEffect(() => () => {
+        if (copiedTimerRef.current !== null) {
+            window.clearTimeout(copiedTimerRef.current);
+        }
+    }, []);
+
+    const handleCopyCommand = useEvent(async (event: React.MouseEvent) => {
+        event.stopPropagation();
+        const result = await copyTextToClipboard(command);
+        if (result.ok) {
+            setCopiedCommand(true);
+            toast.success(t('chat.toolPart.shell.copiedCommand'));
+            if (copiedTimerRef.current !== null) {
+                window.clearTimeout(copiedTimerRef.current);
+            }
+            copiedTimerRef.current = window.setTimeout(() => {
+                copiedTimerRef.current = null;
+                setCopiedCommand(false);
+            }, 1200);
+        } else {
+            toast.error(t('chat.toolPart.shell.copyCommandFailed'));
+        }
+    });
+
+    const handleOpenInspector = useEvent((event: React.MouseEvent) => {
+        event.stopPropagation();
+        onOpenInspector();
+    });
+
+    const showCommandBlock = command.trim().length > 0 && isMultiLineOrLongCommand(command);
+    const hasOutput = parsed.cleanBody.trim().length > 0;
+    const showFooter = hasOutput || showCommandBlock;
+    const showNonZeroExit = parsed.exitCode !== null && parsed.exitCode !== 0;
+    const showInlineSummary = Boolean(parsed.summaryHint) && !(parsed.isJson && parsed.isFlatObject);
+    const footerCountLabel = parsed.truncatedLineCount > 0
+        ? (parsed.truncatedLineCount === 1
+            ? t('chat.toolPart.shell.moreLinesSingle', { count: 1 })
+            : t('chat.toolPart.shell.moreLinesPlural', { count: parsed.truncatedLineCount }))
+        : parsed.lineCount > 0
+            ? (parsed.lineCount === 1
+                ? t('chat.toolPart.shell.lineCountSingle', { count: 1 })
+                : t('chat.toolPart.shell.lineCountPlural', { count: parsed.lineCount }))
+            : null;
+
+    const renderFlatValue = (key: string, value: unknown) => {
+        const text = value === null ? 'null' : String(value);
+        const lowerKey = key.toLowerCase();
+        if ((lowerKey === 'state' || lowerKey === 'status') && typeof value === 'string') {
+            const isRunning = /running|busy|pending|queued/i.test(text);
+            const isErr = /fail|error|stopped|aborted|timeout/i.test(text);
+            const color = isErr
+                ? 'var(--status-error)'
+                : isRunning
+                    ? 'var(--status-warning)'
+                    : 'var(--status-success)';
+            return <span className="font-medium break-all" style={{ color }}>{text}</span>;
+        }
+        if (typeof value === 'boolean') {
+            return <span style={{ color: 'var(--syntax-boolean)' }}>{text}</span>;
+        }
+        if (typeof value === 'number') {
+            return <span style={{ color: 'var(--syntax-number)' }}>{text}</span>;
+        }
+        if (value === null) {
+            return <span style={{ color: 'var(--syntax-null)' }}>null</span>;
+        }
+        return <span className="break-all text-foreground">{text}</span>;
+    };
+
+    return (
+        <div
+            className={getToolExpandedContentClassName(isMobile, 'default', true)}
+            onClick={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+        >
+            <div className="tool-output-surface min-w-0 space-y-1.5 rounded-xl bg-[color-mix(in_srgb,var(--surface-foreground)_3%,transparent)] px-2.5 py-2">
+                {showCommandBlock ? (
+                    <div className="group/cmd flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--surface-foreground)_4%,transparent)] px-2 py-1.5 typography-code">
+                        <span className="select-none font-semibold text-muted-foreground">$</span>
+                        <pre
+                            className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-all text-foreground"
+                            style={isMobile ? { lineHeight: MOBILE_SHELL_CODE_LINE_HEIGHT } : undefined}
+                        >
+                            {command}
+                        </pre>
+                        <Button
+                            variant="ghost"
+                            size="xs"
+                            className="h-5 shrink-0 px-1 opacity-100 sm:opacity-0 sm:group-hover/cmd:opacity-100 sm:focus-visible:opacity-100 text-muted-foreground"
+                            onClick={handleCopyCommand}
+                            aria-label={t('chat.toolPart.shell.copyCommand')}
+                            title={t('chat.toolPart.shell.copyCommand')}
+                        >
+                            <Icon name={copiedCommand ? 'check' : 'file-copy'} className="size-3" />
+                        </Button>
+                    </div>
+                ) : null}
+
+                {hasOutput ? (
+                    parsed.isJson && parsed.isFlatObject ? (
+                        <div
+                            data-shell-peek="flat-json"
+                            className="flex flex-wrap gap-x-3 gap-y-1 typography-code"
+                            style={isMobile ? { lineHeight: MOBILE_SHELL_CODE_LINE_HEIGHT } : undefined}
+                        >
+                            {Object.entries(parsed.parsedJson as Record<string, unknown>).map(([key, value]) => (
+                                <span key={key} className="inline-flex min-w-0 items-baseline gap-0.5">
+                                    <span className="shrink-0 text-muted-foreground">{key}=</span>
+                                    {renderFlatValue(key, value)}
+                                </span>
+                            ))}
+                        </div>
+                    ) : (
+                        <pre
+                            data-shell-peek="lines"
+                            className="m-0 typography-code whitespace-pre-wrap break-words text-muted-foreground"
+                            style={isMobile ? { lineHeight: MOBILE_SHELL_CODE_LINE_HEIGHT } : undefined}
+                        >
+                            {parsed.previewLines.join('\n')}
+                        </pre>
+                    )
+                ) : state.status === 'completed' ? (
+                    <div data-shell-peek="empty" className="flex items-center justify-between gap-2 typography-micro text-muted-foreground">
+                        <span>
+                            {!showFooter && !showNonZeroExit && parsed.exitCode !== null
+                                ? t('chat.toolPart.shell.noOutputWithExitCode', { code: parsed.exitCode })
+                                : t('chat.toolPart.noOutputProduced')}
+                        </span>
+                        {!showFooter && showNonZeroExit ? <ShellExitBadge code={parsed.exitCode} /> : null}
+                    </div>
+                ) : null}
+
+                {showFooter ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            {showNonZeroExit ? <ShellExitBadge code={parsed.exitCode} /> : null}
+                            {showInlineSummary ? (
+                                <span
+                                    data-shell-peek-summary
+                                    className="inline-flex max-w-[18rem] items-center gap-1 truncate rounded-md bg-[color-mix(in_srgb,var(--surface-foreground)_6%,transparent)] px-1.5 py-px font-mono text-[11px] leading-4 text-foreground/85"
+                                >
+                                    {parsed.isJson ? (
+                                        <Icon
+                                            name="code-box"
+                                            className="size-3 shrink-0"
+                                            style={{ color: 'var(--syntax-variable-property)' }}
+                                        />
+                                    ) : null}
+                                    <span className="truncate">{parsed.summaryHint}</span>
+                                </span>
+                            ) : null}
+                            {footerCountLabel ? (
+                                <span className="min-w-0 truncate typography-micro text-muted-foreground">
+                                    {footerCountLabel}
+                                </span>
+                            ) : null}
+                        </div>
+                        <Button
+                            variant="default"
+                            size="xs"
+                            data-shell-open-inspector
+                            onClick={handleOpenInspector}
+                            aria-haspopup="dialog"
+                            aria-expanded={inspectorOpen}
+                            className="shrink-0"
+                        >
+                            <Icon name="expand-diagonal" className="size-3" />
+                            <span>
+                                {parsed.isJson
+                                    ? t('chat.toolPart.shell.viewFullJson')
+                                    : t('chat.toolPart.shell.viewFullOutput')}
+                            </span>
+                        </Button>
+                    </div>
+                ) : null}
+            </div>
+
+            {state.status === 'error' && 'error' in state ? (
+                <div className="flex flex-col gap-1">
+                    <div className="typography-meta font-medium text-muted-foreground/80">{t('chat.toolPart.error')}</div>
+                    <div
+                        className="typography-meta p-2 rounded-xl border max-h-60 overflow-auto whitespace-pre-wrap break-words min-w-0"
+                        style={{
+                            backgroundColor: 'var(--status-error-background)',
+                            color: 'var(--status-error)',
+                            borderColor: 'var(--status-error-border)',
+                        }}
+                    >
+                        {coerceToText(state.error)}
+                    </div>
+                </div>
+            ) : null}
+        </div>
+    );
+};
+
 interface ToolExpandedContentProps {
     part: ToolPartType;
     state: ToolStateUnion;
@@ -1412,6 +1637,10 @@ interface ToolExpandedContentProps {
     isExpanded: boolean;
     isMobile: boolean;
     onShowPopup?: (content: ToolPopupContent) => void;
+    parsedShell?: ParsedShellOutput | null;
+    shellCommand?: string;
+    shellInspectorOpen?: boolean;
+    onOpenShellInspector?: () => void;
 }
 
 const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.memo(({
@@ -1421,6 +1650,10 @@ const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.memo(({
     isExpanded,
     isMobile,
     onShowPopup,
+    parsedShell,
+    shellCommand,
+    shellInspectorOpen,
+    onOpenShellInspector,
 }) => {
     const { t } = useI18n();
     const { pierreTheme, pierreThemeType } = usePierreThemeConfig();
@@ -1720,6 +1953,19 @@ const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.memo(({
         );
     }
 
+    if (part.tool === 'bash' && parsedShell && onOpenShellInspector) {
+        return (
+            <ShellExpandedPeek
+                command={shellCommand ?? ''}
+                parsed={parsedShell}
+                state={state}
+                isMobile={isMobile}
+                inspectorOpen={Boolean(shellInspectorOpen)}
+                onOpenInspector={onOpenShellInspector}
+            />
+        );
+    }
+
     return (
         <div
             className={getToolExpandedContentClassName(isMobile, 'default', part.tool === 'bash')}
@@ -1824,6 +2070,7 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
     const isError = status === 'error' || status === 'failed';
 
     const [activeLatched, setActiveLatched] = React.useState<boolean>(!isFinalized);
+    const [shellInspectorOpen, setShellInspectorOpen] = React.useState<boolean>(false);
     const previousPartIdRef = React.useRef<string | undefined>(part.id);
     const lastGitRefreshSignatureRef = React.useRef<string>('');
 
@@ -1835,6 +2082,7 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
         lastGitRefreshSignatureRef.current = '';
         // Reset latch only when tool identity changes.
         setActiveLatched(!isFinalized);
+        setShellInspectorOpen(false);
     }, [isFinalized, part.id]);
 
     React.useEffect(() => {
@@ -2174,6 +2422,18 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
     }, [input, normalizedPartTool]);
     const isMultiFileApplyPatch = normalizedPartTool === 'apply_patch' && Array.isArray(metadata?.files) && (metadata?.files as []).length > 1;
     const normalizedPart = normalizedPartTool !== part.tool ? ({ ...part, tool: normalizedPartTool } as ToolPartType) : part;
+    const isBashDisplayTool = normalizedPartTool === 'bash';
+    const shellCommand = isBashDisplayTool && typeof input?.command === 'string' ? input.command : '';
+    const shellRawOutput = isBashDisplayTool && typeof stateWithData.output === 'string' ? stateWithData.output : '';
+    const shellMetadataExitCode = isBashDisplayTool ? readMetadataExitCode(metadata) : null;
+    const shouldParseShellOutput = isBashDisplayTool && (isExpanded || shellInspectorOpen);
+    const parsedShellOutput = React.useMemo(
+        () => (shouldParseShellOutput ? parseShellOutput(shellRawOutput, shellMetadataExitCode) : null),
+        [shouldParseShellOutput, shellMetadataExitCode, shellRawOutput],
+    );
+    const handleOpenShellInspector = useEvent(() => {
+        setShellInspectorOpen(true);
+    });
     const descriptionPath = getToolDescriptionPath(normalizedPart, state, currentDirectory);
     const description = getToolDescription(normalizedPart, state, currentDirectory);
     const displayName = resolveToolDisplayName(normalizedPartTool || part.tool, t);
@@ -2784,10 +3044,35 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
                                 isExpanded={isExpanded}
                                 isMobile={isMobile}
                                 onShowPopup={onShowPopup}
+                                parsedShell={parsedShellOutput}
+                                shellCommand={shellCommand}
+                                shellInspectorOpen={shellInspectorOpen}
+                                onOpenShellInspector={handleOpenShellInspector}
                             />
                         </div>
                     ) : null}
                 </div>
+            ) : null}
+
+            {isBashDisplayTool && parsedShellOutput ? (
+                <ShellOutputInspector
+                    open={shellInspectorOpen}
+                    onOpenChange={setShellInspectorOpen}
+                    isMobile={isMobile}
+                    title={description || displayName}
+                    command={shellCommand}
+                    parsed={parsedShellOutput}
+                    durationLabel={
+                        typeof effectiveTimeStart === 'number'
+                        && (!isFinalized || typeof effectiveTimeEnd === 'number' || shellBackgroundRunning) ? (
+                            <LiveDuration
+                                start={effectiveTimeStart}
+                                end={typeof effectiveTimeEnd === 'number' && !shellBackgroundRunning ? effectiveTimeEnd : undefined}
+                                active={Boolean(effectiveActive && (!effectiveTimeEnd || shellBackgroundRunning))}
+                            />
+                        ) : undefined
+                    }
+                />
             ) : null}
         </div>
     );

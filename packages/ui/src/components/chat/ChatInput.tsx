@@ -6682,7 +6682,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         if (!selectedDraftDirectory || !selectedDraftBranchIsKnown) {
             return;
         }
-        // Create-time locks only need to survive until the new worktree is a known
+        // Directory locks only need to survive until the selected worktree is a known
         // selectable option. Keeping bootstrapPendingDirectory after that makes
         // selecting project root (main) a no-op because selectedDraftDirectory
         // prefers the bootstrap path over directoryOverride.
@@ -6881,10 +6881,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         if (!selectedDraftProject) {
             return;
         }
+        const normalizedDirectory = normalizePath(directory);
+        // The picker can discover a worktree before the shared catalog does.
+        const preserveDirectoryOverride = normalizedDirectory !== selectedDraftProjectPath
+            && !worktreeBranchOptions.some((option) => option.value === normalizedDirectory);
         setNewSessionDraftTarget({
             projectId: selectedDraftProject.id,
             directoryOverride: directory,
-        }, { force: true });
+        }, { force: true, preserveDirectoryOverride });
     });
 
     React.useEffect(() => {

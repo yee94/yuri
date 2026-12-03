@@ -23,6 +23,12 @@ const flatRequest = (request, model) => {
   const { headers, timeout, headerTimeout, chunkTimeout, ...wire } = http ?? {};
   return { ...rest, ...generation, model, headers, http: wire, timeout: { total: timeout, headers: headerTimeout, chunk: chunkTimeout } };
 };
+// OpenCode 2.4.4 flattened finish reasons; the bundled SDK folds only the nested shape.
+const bundledEvent = (event) => {
+  if ((event.type !== 'finish' && event.type !== 'step-finish') || typeof event.reason !== 'string') return event;
+  const { reason, raw, detail, ...rest } = event;
+  return { ...rest, reason: { normalized: reason, raw, explanation: detail } };
+};
 const MODEL_RESOLVE_INITIAL_DELAY_MS = 50;
 const MODEL_RESOLVE_MAX_DELAY_MS = 400;
 const MODEL_RESOLVE_MAX_WAIT_MS = 1500;
@@ -134,7 +140,8 @@ export const generateBridgeResponse = (input, options = {}) => Effect.gen(functi
     ...(flatOptions ? { defaults: {}, headers: route.headers && (({ request }) => route.headers({ request: hostRequest(request) })) } : {}),
     body: { ...route.body, from: request => route.body.from(hostRequest(request)) },
     prepareTransport: (body, request, options) => route.prepareTransport(body, hostRequest(request), options),
-    streamPrepared: (prepared, request, runtime, options) => route.streamPrepared(prepared, hostRequest(request), runtime, options),
+    streamPrepared: (prepared, request, runtime, options) => route.streamPrepared(prepared, hostRequest(request), runtime, options)
+      .pipe(Stream.map(bundledEvent)),
   };
   const request = LLMRequest.update(base, {
     model: LanguageModel.update(base.model, { route: bridgedRoute }),
