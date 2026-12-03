@@ -1513,6 +1513,15 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
     const row = bodyRows().at(-1);
     return row && pendingHeaders().has(row.head.id) ? row : undefined;
   });
+  const sessionRowGaps = computed(() => {
+    if (contactFlight) return new Map<string, number>();
+    const rows = bodyRows(), suppressTailGap = statusBelowRows() && statusInListFooter() && !pendingTailHeader();
+    const map = new Map<string, number>();
+    for (let index = 0; index < rows.length; index++) {
+      map.set(rows[index]!.key, nativeSessionRowGap(rows, index, { suppressTailGap }));
+    }
+    return map;
+  });
   const activityChoices = signal<Record<string, boolean>>({});
   const rowDisclosures = createNativeRetainedState();
   const compactionScope = computed(() => JSON.stringify([app.connection()?.id, props.target.directory, props.target.id]));
@@ -2341,6 +2350,8 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
         accessibilityElementsHidden={resizedComposer()}
         ref={value => { transcriptRef.set(value); sendFlight.transcriptRef(value); }}
         class="flex-1"
+        estimatedItemSize={session ? 260 : 120}
+        scrollEventThrottle={platform.os === 'android' ? 32 : undefined}
         onLayout={event => { if (event.bounds.size.height > 0) transcriptViewportHeight = event.bounds.size.height; }}
         contentStyle={session ? { ...nativeDensity().chat.transcript, gap: 0 } : {
           ...nativeDensity().chat.transcript, paddingHorizontal: undefined,
@@ -2388,7 +2399,11 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           const observedRow = historyList.observe(key);
           return <If when={observedRow()}>{(row) => {
           const item = () => row().tail;
-          const floor = signal(0);
+          const floorState = signal<{ key: string; height: number }>({ key: '', height: 0 });
+          const floor = () => {
+            const state = floorState();
+            return state.key === row().key ? state.height : 0;
+          };
           const streaming = computed(() => chat.streamingMessageIDs().has(item().id));
           const working = () => row().isLastTurn && chat.busy();
           const presentation = computed(() => session ? nativeRowTurnPresentation(row(), working()) : undefined);
@@ -2412,9 +2427,20 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             return peerID ? app.bots().find(bot => bot.id === peerID) ?? { id: peerID, name: text(message?.fromAssistantName) } : contactBot();
           };
           const isRestart = () => isRestartNotice(nativeMessageEntry(row().head).info);
+          const needsContentLayout = () => streaming() || sendFlight.reserves(row().head.id);
           const renderContent = (measure: (height: number) => void) => (
           <View class={(!session ? '' : item().role === 'user' && !isRestart() ? 'pt-2' : row().head.role === 'assistant' || isRestart() ? '' : 'gap-2') + (searchFocused() ? ' rounded-xl bg-accent/20 border border-primary/40 px-1' : '')} style={{ flexShrink: 0, minHeight: streaming() && floor() > 0 ? floor() : undefined }}
-            onLayout={event => { const height = event.bounds.size.height; measure(height); const current = untracked(floor), next = nextStreamingHeightFloor(current, height, untracked(streaming)); if (next !== current) floor.set(next); }}>
+            onLayout={needsContentLayout() ? event => {
+              const height = event.bounds.size.height;
+              measure(height);
+              const rowKey = untracked(() => row().key);
+              const current = untracked(() => {
+                const state = floorState();
+                return state.key === rowKey ? state.height : 0;
+              });
+              const next = nextStreamingHeightFloor(current, height, untracked(streaming));
+              if (next !== current) floorState.set({ key: rowKey, height: next });
+            } : undefined}>
             <If when={hasTurnHeader()}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></If>
             <AssistantTranscriptRow enabled={props.target.kind === 'assistant'} outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'} bot={sender()} active={chat.active()} pauseAvatar={!!contactFlight?.pending()} queued={chat.queuedAssistantTurn?.(row().head)}
               date={row().contact?.date} joinedBefore={row().contact?.joinedBefore} joinedAfter={row().contact?.joinedAfter} failed={!!row().head.error}>
@@ -2442,45 +2468,43 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             <If when={session && !remote && nativeUserActionsVisible(row())}>{renderActions()}</If>
             <If when={hasPendingHeader()}><View style={{ marginTop: 28 }}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
             <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
-            <Each of={cardTurn() ? [cardTurn()!] : []} key={turn => `${turn.turnId}:${turnChangesSignature(turn)}`}>{turn => {
-              const signature = turnChangesSignature(turn());
-              return <View class={row().head.role === 'assistant' ? 'mt-2' : ''}><NativeTurnChangesCard turn={turn()} disclosure={rowDisclosures(`changes:${turn().turnId}`, () => signal(false))} target={props.target} directories={workspaceDirectories()} operation={operations.operation}
+            <If when={cardTurn()}>{turn => (
+              <View class={row().head.role === 'assistant' ? 'mt-2' : ''}><NativeTurnChangesCard turn={turn()} disclosure={rowDisclosures(`changes:${turn().turnId}`, () => signal(false))} target={props.target} directories={workspaceDirectories()} operation={operations.operation}
                 onOpen={source => openTurnChanges(source, row())}
-                onRevert={readOnlyPrompt() ? undefined : messageID => revertTurnChanges(messageID, () => {
-                  const visible = cardTurn();
-                  return !!visible && visible.turnId === turn().turnId && turnChangesSignature(visible) === signature;
-                })} revertDisabled={chat.busy() || chat.sending() || chat.historyBusy()} /></View>;
-            }}</Each>
+                onRevert={readOnlyPrompt() ? undefined : messageID => {
+                  const snapshot = turn(), signature = turnChangesSignature(snapshot);
+                  return revertTurnChanges(messageID, () => {
+                    const visible = cardTurn();
+                    return !!visible && visible.turnId === snapshot.turnId && turnChangesSignature(visible) === signature;
+                  });
+                }} revertDisabled={chat.busy() || chat.sending() || chat.historyBusy()} /></View>
+            )}</If>
             <If when={session && followedByStatus() && row().head.role === 'assistant'}>{renderReplyStatus()}</If>
             <If when={hasReplyFooter()}>{renderActions({ followsChanges: !!cardTurn() })}</If>
           </View>
           );
           const renderFlightRow = (render: typeof renderContent) => <NativeSendFlightRow flight={sendFlight} id={row().head.id} hasAttachments={row().head.role === 'user' && row().head.files.length > 0} render={render} />;
           if (session) {
-            const gap = () => {
-              const rows = bodyRows(), index = historyList.indexOf(row().key);
-              if (index === undefined) return 0;
-              return nativeSessionRowGap(rows, index, { suppressTailGap: followedByStatus() && statusInListFooter() && !pendingTailHeader() });
-            };
+            const gap = () => sessionRowGaps().get(row().key) ?? 0;
             const track = (id: string) => {
               const count = historyList.keys().length;
               return latestRowKey() === id || latestIsReply() && count >= 2 && historyList.indexOf(id) === count - 2;
             };
-            return <Each of={[key()]} key={value => value}>{rowID => {
+            const rowID = () => row().key;
+            const entering = () => {
               const id = rowID();
-              const entering = enteringSessionReply === id;
-              if (entering) enteringSessionReply = undefined;
-              return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id} track={track(id) && !sendFlight.locksRow(id)}
-                translationPaused={sendFlight.media(id)} entering={entering} gap={gap()}>
-                {renderContent(height => measure(height + gap()))}
-              </SessionReplyMotionRow>);
-            }}</Each>;
+              if (enteringSessionReply === id) { enteringSessionReply = undefined; return true; }
+              return false;
+            };
+            return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={rowID()} track={track(rowID()) && !sendFlight.locksRow(rowID())}
+              translationPaused={sendFlight.media(rowID())} entering={entering()} gap={gap()}>
+              {renderContent(height => measure(height + gap()))}
+            </SessionReplyMotionRow>);
           }
-          return <Each of={[row().key]} key={id => id}>{id => {
-            const entering = enteringContactRows.has(id());
-            return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={id()} entering={entering} gap={0} translationPaused={sendFlight.media(id())}
-              track={entering || row().head.role === 'assistant' && latestRowKey() === id()}>{renderContent(measure)}</SessionReplyMotionRow>);
-          }}</Each>;
+          const contactRowID = () => row().key;
+          const contactEntering = () => enteringContactRows.has(contactRowID());
+          return renderFlightRow(measure => <SessionReplyMotionRow motion={replyMotion} rowKey={contactRowID()} entering={contactEntering()} gap={0} translationPaused={sendFlight.media(contactRowID())}
+            track={contactEntering() || row().head.role === 'assistant' && latestRowKey() === contactRowID()}>{renderContent(measure)}</SessionReplyMotionRow>);
         }}</If>;
         }}
       </List>

@@ -26,7 +26,12 @@ bun run --cwd packages/nsh android:build
 `~/.android/debug.keystore`）。构建证据：`.nsh/out/android-evidence.json`。
 可用 `NSH_ANDROID_BUILD_OUTPUT` 指定独立的构建输出目录。
 脚本直接调用 SDK 工具，无 Gradle、无 Kotlin。
-使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.8.0 SDK 在原生层关闭背景模糊：`Mounter` 不再为任何 View 创建 `Backdrop`，TSX 中的 `backdropFilter` 在 Android 不生效。
+使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.8.0 SDK 在原生层包含以下 Android 性能与交互补丁：
+- `Mounter` 不再为任何 View 创建 `Backdrop`（`backdropFilter` 不生效），且强制 `decor.continuous = false`（禁用 `borderCurve: 'continuous'`，统一走硬件 `ViewOutlineProvider` 避免 `Box.drawInCorners()` 多遍离屏角区裁剪）；`Effects.read` 在完整读取协议字节后过滤所有 `blur > 0` 的模糊 `boxShadow`（保留 `blur <= 0` 的硬边焦点环如 `focus-visible:ring-*`）并清零 `filter: blur(...)` / `drop-shadow(...)`（保留色彩 `matrix`）。
+- `ScrollBox` 在 `setContentSize` 尺寸未变时跳过冗余 `layout()`，且惯性滚动不再使用逐帧重绘的 `Glide` 循环。
+- `nsh-engine` 在 Android 适度提高引擎线程优先级（`nice -4`），`nsh-core` `List` 在快速滚动时优先补齐视口缺口并限制前瞻挂载上限（急迫 3 行/帧、平稳 1 行/帧），降低长对话向上惯性滚动（fling）掉帧。
+- `nsh-base` `Sheet` 在非最大停靠档位（如 72%）落位后为 body 设置 `settled_bottom_inset`，拖动与弹簧期间以及最大档位（98%）保持为 `0`，使多档半浮层（有无 `footer` 均适用）在低档可滚到末尾、高档滚到底无额外空白，且拖动过程零重排。
+- 全仓静态守卫：`android-surface-cost.test.ts` 拦截未对 Android 排除的模糊效果、连续圆角、内联 `boxShadow` 与 Tailwind `shadow-*` 模糊阴影类；`list-perf-guard.test.ts` 守卫全部生产 `<List>` 禁止在 cell 内使用破坏复用的单元素 `<Each of={[...]}>` 且要求带 `onScroll` 的 `<List>` 显式声明 `scrollEventThrottle`。
 NSH 0.8.0 自带单图元透明度优化，半浮层的单色遮罩由 HWUI 直接应用淡入淡出的透明度，省去全屏离屏缓冲。
 同一 SDK 提供系统文件选择器的生命周期接线。`MainActivity` 将原生 `ForegroundHold` 同步传递给 `NshView`，选择器覆盖主 Activity 时保留原草稿和选择操作，退出选择器后沿用正常前后台管理。验证系统选择器时使用含此接线的 SDK 构建 APK。
 二维码解码使用已有的 `libs/zxing-core-3.5.3.jar`，构建脚本离线校验固定 SHA-256 后参与 javac/d8。Camera2 分别选择 `SurfaceHolder` 预览流和 YUV 解码流，预览固定相机缓冲区尺寸，按传感器和屏幕方向等比居中裁切。`QrZxingDecoder` 在设备端读取最新亮度帧，只识别 QR，不将二维码内容写入日志。
@@ -34,6 +39,8 @@ NSH 0.8.0 自带单图元透明度优化，半浮层的单色遮罩由 HWUI 直�
 APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 `lib/<abi>/libnsh.so`（来自 `jni/`，store 不压缩）、`assets/nsh`（TSX bundle）、
 `assets/terminal-ghostty*`（离线终端资源）、`res/`（图标与启动页）。
+
+系统开屏与应用内连接加载共用整窗中心的 120×120dp Logo 画布。Android 12 起在系统开屏图标画布内留透明边距，系统开屏退出时直接交接首个应用画面。旧版本的启动窗口背景用相同尺寸，应用内容沿用 NSH 的安全区处理。
 
 ## 布局
 
@@ -110,7 +117,7 @@ Passkey 的 RP 校验读取 manifest meta-data
 
 会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮、独立搜索框、Toast、展开的 Select、输入候选和选择器半浮层使用当前主题纯色，不使用背景模糊。
 
-模型、Agent 和新会话选择器的 72%／98% 档位由 NSH Sheet 原生手势驱动。拖动只平移面板，较低档遮住的空间在列表末尾或固定操作区预留，档位切换或键盘出现时更新。模型收藏图标在 SVG 内应用透明度，避免滚动时逐行创建离屏图层。
+模型、Agent 和新会话选择器的 72%／98% 档位由 NSH Sheet 原生手势驱动。拖动只平移面板，面板样式不使用 `borderCurve: 'continuous'` 和模糊 `boxShadow` 以避免多遍离屏圆角裁剪与阴影重绘。固定操作区用 `ModelPickerFooter` 放进 Sheet 的 `footer`，由原生动画贴住可见底部。低档底部遮挡由 SDK `sheet.rs` 在落位后设置 `settled_bottom_inset` 消化（`model-picker-presentation.tsx` `clippedBottom()` 恒返回 `0`），拖动与弹簧动画期间零重排，98% 档滚到底无额外空白。`detent` 和 `onDetentChange` 需作为独立属性传入，展开函数调用结果只读取一次，面板会弹回初始档位。模型收藏图标在 SVG 内应用透明度，避免滚动时逐行创建离屏图层。
 
 左滑打开的会话切换器直接用原生动画插值绘制半透明遮罩，避免在拖动和滚动时为遮罩分配全屏离屏图层。共用任务行的项目标记底色、描边和分隔线也直接采用带透明度的主题色。
 
