@@ -373,6 +373,7 @@ Apps 的 TS owner 位于 `gui-plugin-native-context-factory.ts`。iOS 库存探�
 协议依据：
 
 - 会话目录：`packages/ui/src/lib/session-index-api.ts`。
+- 首页文件树、任务列表和会话切换器从同一索引快照的 `directories[].checkout` 按实际目录读分支。Host 未提供字段时沿用已有工作树绑定。项目根分支只用于同一项目 checkout 的会话。该字段随原有索引刷新消费，页面无需新增请求。
 - 会话历史：`packages/ui/src/sync/session-projection-api.ts`，20 条 newest-first 页面，`cursor.next` 保持 opaque。
 - Activity exact-fill：`GET /api/session/:sessionID/message/:messageID?directory=…`，Swift 统一认证；支持 native content 和 legacy info/parts，核对 message/session 身份，仍 slim 或缺失 parts 明确失败，空 parts 才是成功空输出。`slimActivityPart.ts` 是 import-free 共享判定，不把 task/render 依赖带入 Chat/picker。
 - 工具正文/时钟：复用 `packages/ui/src/sync/session-tool-content.ts` 的纯映射；OpenCode 2 `state.content` 文本叶优先于 legacy output，顶层 `time.ran/completed` 是执行耗时 authority。NSH 只在没有顶层 time 时保留旧 state.time 兼容。

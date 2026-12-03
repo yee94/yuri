@@ -17,10 +17,18 @@ refresh removes only missing directory shells with no summary rows, no child row
 and no more pages, using one conditional SQLite deletion. Session history and pins
 are preserved. This maintenance does not touch code files or upstream projects.
 Runtime switches and shutdown discard pending checks; successful cleanup publishes
-a revision tip. Snapshot GETs do not perform filesystem scans. Old project paths
+a revision tip. Snapshot GETs do not scan session history or enumerate repositories. Old project paths
 may still be submitted by clients, but pre-scan checks prevent recreating empty
 shells for missing paths. App or external worktree deletion is picked up by the
 next requested sync; there is no startup or periodic filesystem polling.
+
+The existing snapshot response can include `directories[].checkout` for indexed
+directories with sessions on a local upstream. The Host resolves the checkout root
+and reads its Git HEAD with bounded asynchronous filesystem access. Four workers
+share results and in-flight reads through a runtime-scoped 512-directory cache
+with a five-second TTL. See `checkout-snapshot.js`. A `null` branch means detached
+HEAD. An omitted checkout is unknown. Non-local upstreams omit the field. Clients
+consume it on the usual index refresh without a new request or worktree enumeration.
 
 ## Physical directory identity
 

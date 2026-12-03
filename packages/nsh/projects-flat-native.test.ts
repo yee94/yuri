@@ -5,6 +5,41 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import { withProjectsNativeFixture } from './tests/projects-native-runner.js';
 
+test('the native file tree shows an external worktree branch before opening the chat', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(root, 'home', fixture => {
+    const host = path.join(fixture.directory, 'checkout-host.js');
+    const source = readFileSync(fixture.host, 'utf8').replace(/\bcreateHost\b/g, 'createOriginalHost');
+    writeFileSync(host, `${source}
+      export function createHost(player) {
+        const original = createOriginalHost(player);
+        return { call(name, input) {
+          if (input.path?.startsWith('/api/git/worktrees')) throw new Error('Unexpected worktree enumeration');
+          const result = original.call(name, input);
+          if (input.path === '/api/yuri/session-index' && result.status === 200) {
+            const tree = result.body.directories.find(entry => entry.directory === '/linked/first');
+            Object.assign(tree, { checkout: { path: '/linked/first', linked: true, branch: 'native-actual-branch' } });
+            tree.sessions[0].metadata = { yuri: { workspaceId: 'p' } };
+          }
+          return result;
+        } };
+      }
+    `);
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', host], {
+      cwd: fixture.directory, encoding: 'utf8', timeout: 45_000,
+      input: [
+        'await app.setViewport(402, 874);',
+        'await app.waitFor("id:projects-more-/repo");',
+        'await app.press("id:projects-more-/repo");',
+        'await app.waitFor("id:project-session-branch-linked-session");',
+        'expect(app.texts()).toContain("native-actual-branch · first");',
+      ].join('\n'),
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr || result.stdout.slice(-6500)).toBe(0);
+  });
+});
+
 test('the native project card lays out primary, attached and worktree roots in one paged group', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
   withProjectsNativeFixture(root, 'home', fixture => {

@@ -85,7 +85,7 @@ describe('session index routes', () => {
     expect(replaceDirectories).toHaveBeenCalledWith(directories);
   });
 
-  it('starts server-side sync without issuing project requests from the UI', () => {
+  it('starts server-side sync without issuing project requests from the UI', async () => {
     const { app, route } = registry();
     const enqueue = vi.fn(() => ({ revision: 1, sync: { active: true }, directories: [] }));
     registerSessionIndexRoutes(app, {
@@ -94,7 +94,7 @@ describe('session index routes', () => {
     });
     const res = response();
 
-    route('POST', '/api/yuri/session-index/sync')({ body: { directories: ['/repo/a', '/repo/b'] } }, res);
+    await route('POST', '/api/yuri/session-index/sync')({ body: { directories: ['/repo/a', '/repo/b'] } }, res);
 
     expect(res.statusCode).toBe(202);
     expect(enqueue).toHaveBeenCalledWith(['/repo/a', '/repo/b']);

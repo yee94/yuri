@@ -12,7 +12,8 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Icon } from "@/components/icon/Icon";
 import { formatSessionChangeCounts, readSessionChangeSummary } from '@/lib/sessionChangeSummary';
-import { formatWorktreeFooterLabel } from '@/lib/worktrees/sessionWorktreeMetadata';
+import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel } from '@/lib/worktrees/sessionWorktreeMetadata';
+import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { buildExportFilename, downloadAsMarkdown, formatSessionAsMarkdown, getExportRevealLabelKey, revealExportedMarkdown, saveAsMarkdownDesktop } from '@/lib/exportSession';
 import type { ChildSessionExport } from '@/lib/exportSession';
 import {
@@ -464,14 +465,20 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
     ? node.worktree
     : null;
   const checkoutBranch = useGitBranchLabel(isVSCode ? null : (checkoutDirectory ?? worktreePath));
+  const indexedCheckout = useGlobalSessionsStore((state) => !isVSCode && checkoutDirectory
+    ? state.indexedCheckouts?.get(checkoutDirectory)
+    : undefined);
   const liveBranch = checkoutBranch === 'HEAD' ? null : checkoutBranch || null;
-  const worktreeFooterLabel = checkoutBranch === 'HEAD'
+  const fallbackWorktreeLabel = checkoutBranch === 'HEAD'
     ? null
     : formatWorktreeFooterLabel(worktree, { liveBranch })
       ?? (checkoutDirectory !== normalizedGroupDirectory ? liveBranch : null);
-  const secondaryBranchLabel = checkoutBranch === 'HEAD'
-    ? null
-    : worktreeFooterLabel ?? liveBranch ?? (worktree === node.worktree ? secondaryMeta?.branchLabel : null);
+  const worktreeFooterLabel = indexedCheckout ? formatSessionCheckoutWorktree(indexedCheckout) : fallbackWorktreeLabel;
+  const withinGroupDirectory = !checkoutDirectory || checkoutDirectory === normalizedGroupDirectory
+    || Boolean(normalizedGroupDirectory && checkoutDirectory.startsWith(normalizedGroupDirectory.endsWith('/') ? normalizedGroupDirectory : `${normalizedGroupDirectory}/`));
+  const secondaryBranchLabel = indexedCheckout ? worktreeFooterLabel ?? indexedCheckout.branch
+    : checkoutBranch === 'HEAD' ? null
+    : worktreeFooterLabel ?? liveBranch ?? (worktree === node.worktree && withinGroupDirectory ? secondaryMeta?.branchLabel : null);
   // A sidebar row is a lightweight consumer. Creating/subscribing to the child
   // store lets routed live events update status and permissions, but must not
   // start the directory's full config/path/session bootstrap. The active chat
@@ -1522,7 +1529,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                             </span>
                              <span className="min-w-0 flex-1 truncate">{secondaryBranchLabel}</span>
                           </>
-                         ) : !checkoutBranch && secondaryMeta?.branchState === 'loading' ? (
+                         ) : !indexedCheckout && !checkoutBranch && secondaryMeta?.branchState === 'loading' ? (
                           <>
                             <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
                               <Icon name="git-branch" className="size-2.5" />
@@ -1564,6 +1571,7 @@ function SessionNodeItemComponent(props: Props): React.ReactNode {
                       projectId={projectId}
                       indexedWorkspaceId={readSessionWorkspaceId(session)}
                        branch={checkoutBranch ?? worktree?.branch ?? secondaryBranchLabel}
+                       checkout={indexedCheckout}
                        worktree={worktree}
                       directory={sessionDirectory}
                     />

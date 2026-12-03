@@ -2,12 +2,14 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vitest';
 import type { Session } from '@/lib/opencode/v2-types';
+import type { SessionCheckout } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { createSessionOwnershipIndex } from '@/components/session/sidebar/sessionOwnership';
 import { useMobileTaskViewModel, type MobileTaskViewModel } from './useMobileTaskViewModel';
 import type { MobileProjectsHomeModel } from './useMobileProjectsHomeModel';
 
 const fixtures = vi.hoisted(() => ({
   gitStatus: new Map<string, { isGitRepo: boolean | null; branch: string | null }>(),
+  indexedCheckouts: new Map<string, SessionCheckout>(),
   ids: new Set<string>(),
   counts: {},
   projects: [],
@@ -16,6 +18,9 @@ const fixtures = vi.hoisted(() => ({
 }));
 vi.mock('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ git: undefined }) }));
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/stores/useGlobalSessionsStore', () => ({
+  useGlobalSessionsStore: (selector: (state: typeof fixtures) => unknown) => selector(fixtures),
+}));
 vi.mock('@/stores/useGitStore', () => ({
   useGitRepoStatusMap: () => fixtures.gitStatus,
   useGitStore: (selector: (state: { ensureStatus: typeof fixtures.ensureStatus }) => unknown) => selector(fixtures),
@@ -120,5 +125,35 @@ test('unread only changes task badges and filter membership, preserving activity
   } finally {
     act(() => root.unmount());
     fixtures.counts = {};
+  }
+});
+
+test('a legacy worktree task uses the indexed checkout and never borrows the root branch', () => {
+  const directory = '/external/tree/packages';
+  const session = { id: 'external', directory, time: { created: 1, updated: 1 }, metadata: { yuri: { workspaceId: 'project' } } } as Session;
+  const model = {
+    allSessions: [session],
+    ownership: createSessionOwnershipIndex([session], [{ id: 'project', normalizedPath: '/repo' }], new Map(), false),
+    projectMetaById: new Map([['project', { id: 'project', path: '/repo', label: 'Project', worktrees: [] }]]),
+  };
+  fixtures.gitStatus = new Map([['/repo', { branch: 'main', isGitRepo: true }]]);
+  const root = createRoot(document.createElement('div'));
+  let branch: string | undefined;
+  function Harness() {
+    branch = useMobileTaskViewModel(model, { enabled: true, status: 'active', settledLimit: 30 })?.items[0]?.branch;
+    return null;
+  }
+  try {
+    act(() => root.render(<Harness />));
+    expect(branch).toBeUndefined();
+    fixtures.indexedCheckouts = new Map([[directory, { path: '/external/tree', linked: true, branch: 'feature/external' }]]);
+    act(() => root.render(<Harness />));
+    expect(branch).toBe('feature/external');
+    fixtures.indexedCheckouts = new Map([[directory, { path: '/external/tree', linked: true, branch: null }]]);
+    act(() => root.render(<Harness />));
+    expect(branch).toBeUndefined();
+  } finally {
+    fixtures.indexedCheckouts = new Map();
+    act(() => root.unmount());
   }
 });

@@ -36,7 +36,7 @@ import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } fro
 import { createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
-import { formatWorktreeFooterLabel, readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
 import { ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
@@ -181,6 +181,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
   const operations = createPageOperations(active);
   const swr = createReadSWR(epoch);
   const buckets = signal<Record<string, Bucket>>({}), pins = signal<string[]>([]), legacyRunning = signal<string[]>([]);
+  const indexedCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
   const running = computed(() => {
     const work = sessionWork();
     return work.authoritative ? [...work.executing] : legacyRunning();
@@ -331,7 +332,10 @@ export function createProjectsController(active: () => boolean = () => true, tra
     ? createSessionOwnershipIndex(sessions(), projectRegistry(), projectTrees(), false, [], canonicalRoots())
     : baseOwnership());
   const worktreesByDirectory = computed(() => new Map([...projectTrees().values()].flat().map(tree => [normalizePath(tree.path), tree])));
+  const checkoutFor = (directory: string) => indexedCheckouts().get(normalizePath(directory));
   function branchLabel(row: ProjectSession) {
+    const checkout = checkoutFor(row.directory);
+    if (checkout) return formatSessionCheckoutWorktree(checkout);
     const explicit = sessionBranchLabel(row);
     const linked = worktreesByDirectory().get(normalizePath(row.directory));
     return explicit ?? (linked ? formatWorktreeFooterLabel({ ...linked, label: linked.branch || linked.name }) : null);
@@ -583,7 +587,12 @@ export function createProjectsController(active: () => boolean = () => true, tra
         if (!seen.has(path) && bucket.indexed?.size) next[path] = { ...bucket, indexed: new Map(), indexedRunStarts: undefined };
       }
     }
-    buckets.set(next);
+    batch(() => {
+      indexedCheckouts.set(indexSessionCheckouts(list(value.directories).map(entry => ({
+        directory: text(entry.directory), checkout: entry.checkout,
+      })), indexedCheckouts()));
+      buckets.set(next);
+    });
     indexReady.set(complete);
     if (trackTasks && typeof value.supportsTaskSettle === 'boolean') taskSettleSupported.set(value.supportsTaskSettle);
     if (reportedPins) pins.set(reportedPins);
@@ -972,7 +981,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
   });
   const dispose = () => { alive = false; dismissArchiveUndo(); swr.suspend(); searchRevision++; stop(); stopDeletes(); stopAttention?.(); if (timer) clearTimeout(timer); if (treeOrderTimer) clearTimeout(treeOrderTimer); };
   cleanup(dispose);
-  return { buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveUndoDeadline, dismissArchiveUndo, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, markUnread, notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
+  return { buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree, loadWorktreeStatus, deleteRemote, undoRows, archiveUndoDeadline, dismissArchiveUndo, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention, markViewed, markUnread, notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, checkoutFor, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(row => !deletedIDs().has(row.id)), searchMore, searching, current, captureWorktreeOperation: () => operations.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search, cancelSearch, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose };
 }
 type Controller = ReturnType<typeof createProjectsController>;
 
@@ -1641,11 +1650,15 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
     return visible().map(row => {
       const owner = ownership.bySessionId.get(row.id);
       const project = owner ? projects().get(owner.projectId) : projectsByPath().get(normalizePath(row.directory));
-      return { key: taskArchiveKey(row), project, linkedBranch: controller.branchLabel(row) };
+      const checkout = controller.checkoutFor(row.directory);
+      const linkedBranch = controller.branchLabel(row);
+      const rootPath = project && !checkout && !linkedBranch && owner?.kind !== 'worktree'
+        && normalizePath(owner?.scopeDirectory ?? row.directory) === normalizePath(project.path) ? project.path : undefined;
+      return { key: taskArchiveKey(row), project, checkout, linkedBranch, rootPath };
     });
   });
-  const branchDemand = computed(() => !props.active ? '' : JSON.stringify([...new Set(taskProjects().flatMap(({ project, linkedBranch }) =>
-    project && !linkedBranch ? [project.path] : []))].sort()));
+  const branchDemand = computed(() => !props.active ? '' : JSON.stringify([...new Set(taskProjects().flatMap(({ rootPath }) =>
+    rootPath ? [rootPath] : []))].sort()));
   effect(() => {
     const demand = branchDemand();
     props.archiveRefresh;
@@ -1654,17 +1667,18 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
       for (const directory of JSON.parse(demand) as string[]) void controller.loadTaskProjectGit(directory);
     });
   });
-  const metadata = computed(() => new Map(taskProjects().map(({ key, project, linkedBranch }) => {
-    const status = project && !linkedBranch ? controller.taskProjectGit(project.path) : undefined;
+  const metadata = computed(() => new Map(taskProjects().map(({ key, project, checkout, linkedBranch, rootPath }) => {
+    const status = rootPath ? controller.taskProjectGit(rootPath) : undefined;
     const candidate = (linkedBranch ?? status?.branch)?.trim();
-    const branch = candidate && candidate !== 'HEAD' && candidate !== project?.name ? candidate : undefined;
+    const branch = checkout ? linkedBranch ?? checkout.branch ?? undefined
+      : candidate && candidate !== 'HEAD' && candidate !== project?.name ? candidate : undefined;
     return [key, {
       project: project?.name || t('sessions.sidebar.task.unassigned'),
       projectIcon: project?.icon,
       projectColor: project?.color,
       projectMark: project,
       branch,
-      branchState: branch ? null : !project || status?.isGitRepository === false ? 'no-git' as const : 'loading' as const,
+      branchState: branch || checkout || (project && !rootPath) ? null : !project || status?.isGitRepository === false ? 'no-git' as const : 'loading' as const,
       pathLabel: project && status?.isGitRepository === false && !branch ? project.path.replace(/\/+$/, '') || '/' : undefined,
       multiPath: !!project && getWorkspacePaths(project).length > 1,
     }];

@@ -13,6 +13,7 @@ export const registerYuriRoutes = (app, dependencies) => {
     getCachedZenModels,
     sessionIndexService,
     sessionIndexSyncRuntime,
+    projectCheckouts,
     /** Production: committed Host metadata for archive-aware snapshot/lookup. */
     getCommittedHostMetadata = null,
     transcriptCacheService,
@@ -23,6 +24,7 @@ export const registerYuriRoutes = (app, dependencies) => {
     sessionIndexService,
     sessionIndexSyncRuntime,
     getCommittedHostMetadata,
+    projectCheckouts,
   });
   registerTranscriptCacheRoutes(app, { transcriptCacheService });
   registerContentSearchRoutes(app, { contentSearch: dependencies.contentSearch, uiAuthController: dependencies.uiAuthController });

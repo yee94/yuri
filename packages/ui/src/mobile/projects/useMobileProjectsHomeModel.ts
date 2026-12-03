@@ -44,7 +44,7 @@ import type { createSessionOwnershipIndex } from '@/components/session/sidebar/s
 import { useSessionOwnershipIndex } from '@/components/session/sidebar/hooks/useSessionOwnershipIndex';
 import { selectVisibleSessions } from '@/components/session/sidebar/sessionNavigationModel';
 import { buildSessionTree } from '@/components/session/sidebar/sessionTree';
-import { formatWorktreeFooterLabel, sessionWorktreeToMetadata } from '@/lib/worktrees/sessionWorktreeMetadata';
+import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, sessionWorktreeToMetadata } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { isMultiPathWorkspace } from '@/lib/workspacePaths';
 import type { WorktreeMetadata } from '@/types/worktree';
 
@@ -202,6 +202,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
   const { t } = useI18n();
   const liveSessions = useAllLiveSessions();
   const globalActiveSessions = useGlobalSessionsStore((state) => state.activeSessions);
+  const indexedCheckouts = useGlobalSessionsStore((state) => state.indexedCheckouts);
   const activePaginationByDirectory = useGlobalSessionsStore((state) => state.activePaginationByDirectory);
   const registryProjects = useProjectsStore((state) => state.projects);
   const projectSortOrder = useSessionDisplayStore((state) => state.projectSortOrder);
@@ -371,11 +372,12 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
         ?? (owner?.kind === 'worktree'
           ? findExactWorktreeMatch(project, owner.scopeDirectory)
           : null);
+      const checkout = indexedCheckouts?.get(getSessionDirectory(session));
       const next: MobileSessionTreeNode = {
         id: session.id,
         directory: getSessionDirectory(session),
         title: session.title?.trim() || untitled,
-        subtitle: formatHomeSessionSubtitle(project.label, worktree?.branch),
+        subtitle: formatHomeSessionSubtitle(project.label, checkout ? checkout.branch : worktree?.branch),
         changes: formatSessionChangeCounts(readSessionChangeSummary(session)) ?? undefined,
         activityLabel: formatRelativeShort(getSessionTimestamp(session)) || undefined,
         unread: (unseenBySession[session.id] ?? 0) > 0,
@@ -406,6 +408,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     return { pinnedSessions, inProgressSessions };
   }, [
     currentSessionId,
+    indexedCheckouts,
     ownership,
     sessionOrderByScope,
     pinnedSessionIds,
@@ -482,7 +485,9 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
             ?? (sessionDirectory && sessionDirectory !== node.project.path
               ? findExactWorktreeMatch(node.project, sessionDirectory)
               : null);
-          const worktreeLabel = sessionWorktree && normalizePath(sessionWorktree.path) !== node.project.path
+          const checkout = indexedCheckouts?.get(sessionDirectory);
+          const worktreeLabel = checkout ? formatSessionCheckoutWorktree(checkout) ?? undefined
+            : sessionWorktree && normalizePath(sessionWorktree.path) !== node.project.path
             ? (formatWorktreeFooterLabel(sessionWorktree) ?? undefined)
             : undefined;
           const next: MobileSessionTreeNode = {
@@ -588,6 +593,7 @@ export function useMobileProjectsHomeModel(): MobileProjectsHomeModel {
     alwaysVisibleSessionIds,
     currentDirectory,
     currentSessionId,
+    indexedCheckouts,
     pinnedSessionIds,
     projectExpandedMap,
     sessionOrderByScope,

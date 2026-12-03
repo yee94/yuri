@@ -66,6 +66,12 @@ external move did not create Yuri worktree metadata. Worktree labels from an
 earlier checkout are ignored. The visible sidebar ensures Git status for the
 selected session's checkout when it differs from its project root.
 
+For indexed directories, the Host's `directories[].checkout` takes precedence
+over the saved worktree branch and a previously visited directory's Git status.
+Desktop and mobile use the same snapshot. The checkout path preserves linked
+worktree labels for sessions opened in subdirectories. Unknown checkout data
+falls back to existing metadata for older Hosts.
+
 ## Task navigation icons and hover details
 
 The desktop task-view header's add button opens the existing add-project dialog,

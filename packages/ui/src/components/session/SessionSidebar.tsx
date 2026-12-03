@@ -1899,16 +1899,16 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       const sessionWorktree = existing?.node.worktree
         ?? worktreeMetadata.get(session.id)
         ?? sessionWorktreeToMetadata(session);
+      const usesProjectCheckout = owner?.kind === 'project' && owner.scopeDirectory === projectPath;
       const rawBranch = formatWorktreeFooterLabel(sessionWorktree)
-        ?? existing?.secondaryMeta?.branchLabel
-        ?? (owner ? projectRootBranches.get(owner.projectId) : null)
-        ?? projectGit?.branch
-        ?? null;
+        ?? (usesProjectCheckout
+          ? existing?.secondaryMeta?.branchLabel ?? projectRootBranches.get(owner.projectId) ?? projectGit?.branch ?? null
+          : null);
       const trimmedBranch = rawBranch?.trim() || null;
       const branchLabel = trimmedBranch && trimmedBranch !== "HEAD" && trimmedBranch !== projectLabel ? trimmedBranch : null;
       // Same third line in every state so rows never change height: a real
       // branch, a placeholder while git resolves, or the path for non-repos.
-      const branchState: "loading" | "no-git" | null = branchLabel
+      const branchState: "loading" | "no-git" | null = branchLabel || (owner && !usesProjectCheckout)
         ? null
         : !projectPath || projectGit?.isGitRepo === false
           ? "no-git"

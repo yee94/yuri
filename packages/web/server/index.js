@@ -73,6 +73,7 @@ import { createTitleSessionAccess } from './lib/session-title/session-access.js'
 import { createGlobalContentSearch } from './lib/content-search/index.js';
 import { createSessionIndexService } from './lib/session-index/service.js';
 import { createSessionIndexSyncRuntime } from './lib/session-index/sync-runtime.js';
+import { createSessionCheckoutSnapshot } from './lib/session-index/checkout-snapshot.js';
 import { createSessionDirectoryRuntime } from './lib/opencode/session-directory-runtime.js';
 import { resolveSessionIndexDbPath } from './lib/session-index/resolve-db-path.js';
 import { applySessionIndexEvent } from './lib/session-index/event-ingest.js';
@@ -1810,6 +1811,10 @@ async function main(options = {}) {
     setAutoAcceptSession,
     sessionIndexService,
     sessionIndexSyncRuntime,
+    projectCheckouts: createSessionCheckoutSnapshot({
+      isLocal: indexSessionDirectories.isLocal,
+      runtimeKey: sessionIndexService.getRuntimeKey,
+    }),
     // Production snapshot/lookup filter: committed Host archive authority.
     getCommittedHostMetadata: async () => sessionMetadataStore.getAll(),
     transcriptCacheService,

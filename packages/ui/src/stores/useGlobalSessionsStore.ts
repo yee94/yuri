@@ -13,6 +13,7 @@ import {
   type SessionIndexSnapshot,
 } from '@/lib/session-index-api';
 import { normalizePath } from '@/lib/pathNormalization';
+import { indexSessionCheckouts, type SessionCheckout } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { getRuntimeGeneration, getRuntimeKey, getRuntimeTransportIdentity } from '@/lib/runtime-switch';
 import { getLatestYuriEventRevision } from '@/lib/yuriEvents';
 import {
@@ -66,6 +67,7 @@ type GlobalSessionsState = {
   activePaginationByDirectory: Map<string, DirectorySessionPagination>;
   /** Directories restored from Electron's persistent session-summary index. */
   cachedDirectories: Set<string>;
+  indexedCheckouts: ReadonlyMap<string, SessionCheckout>;
   /** True after the Electron session-index read has completed or deterministically declined. */
   hasHydratedSessionIndex: boolean;
   /** True when the initial SQLite restore supplied a known directory for this runtime. */
@@ -985,6 +987,7 @@ const applySessionIndexSnapshotState = (
     sessionsByDirectory,
     fullCatalogSessionIds: nextFullCatalogSessionIds,
     cachedDirectories: shareIndexSet(state.cachedDirectories, snapshotDirectories),
+    indexedCheckouts: indexSessionCheckouts(snapshot.directories, state.indexedCheckouts),
     sessionIndexSyncByDirectory: shareIndexMap(state.sessionIndexSyncByDirectory, nextSyncMetadata),
     activePaginationByDirectory: shareIndexMap(state.activePaginationByDirectory, nextPagination),
     loadedDirectories: shareIndexSet(state.loadedDirectories, nextLoaded),
@@ -1210,6 +1213,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
   archivedLoadingDirectories: new Set(),
   activePaginationByDirectory: new Map(),
   cachedDirectories: new Set(),
+  indexedCheckouts: new Map(),
   hasHydratedSessionIndex: false,
   hasCachedSessionIndex: false,
   sessionIndexSyncByDirectory: new Map(),
@@ -1253,6 +1257,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
       archivedLoadingDirectories: new Set(),
       activePaginationByDirectory: new Map(),
       cachedDirectories: new Set(),
+      indexedCheckouts: new Map(),
       hasHydratedSessionIndex: false,
       hasCachedSessionIndex: false,
       sessionIndexSyncByDirectory: new Map(),

@@ -149,6 +149,25 @@ describe('native projects authority', () => {
     expect(controller.taskProjectGit('/repo')?.branch).toBe('main');
   });
 
+  it('shows an external checkout from the session index before opening the session', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    const directory = '/linked/code/subdir';
+    const session = row('external', directory);
+    let branch: string | null = 'fix/actual-branch';
+    handle = path => path === '/api/yuri/session-index' ? { available: true, directories: [{
+      directory, sessions: [session], checkout: { path: '/linked/code', linked: true, branch },
+    }] } : normal(path);
+    await controller.refresh();
+    const external = controller.sessions().find(value => value.id === 'external')!;
+    expect(controller.branchLabel(external)).toBe('fix/actual-branch · code');
+    branch = null;
+    await controller.refresh();
+    expect(controller.checkoutFor(directory)?.branch).toBeNull();
+    expect(controller.branchLabel(external)).toBe('code');
+    expect(request.mock.calls.some(([path]) => path.startsWith('/api/git/'))).toBe(false);
+  });
+
   it('preserves task membership on a pending directory while adopting another directory and then an authoritative empty head', async () => {
     const controller = module.createProjectsController(() => true, true);
     const normal = handle;
