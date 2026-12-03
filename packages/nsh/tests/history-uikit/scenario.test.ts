@@ -102,17 +102,19 @@ it('cancels delayed writes on disposal and deduplicates latest notifications', a
 it('isolates the fixture Host and preserves current production forward List wiring with no second scroll writer', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const fixture = readFileSync(path.join(root, 'history-uikit-fixture.tsx'), 'utf8');
-  const production = readFileSync(path.join(root, 'application.tsx'), 'utf8');
+  const production = readFileSync(path.join(root, 'chat-page.tsx'), 'utf8');
+  const productionScroll = readFileSync(path.join(root, 'chat-scroll-controller.ts'), 'utf8');
   const fixtureStart = fixture.indexOf('testID="transcript"');
   const fixtureList = fixture.slice(fixtureStart, fixture.indexOf('keyboardDismissMode="interactive"', fixtureStart));
   const productionStart = production.indexOf('testID="transcript"');
   const productionList = production.slice(productionStart, production.indexOf('keyboardDismissMode="interactive"', productionStart));
   for (const event of ['onScroll', 'onScrollEnd', 'onLoadMore', 'onLoadMoreAtStart']) {
     expect(fixtureList).toContain(`${event}={historyScroll.${event}}`);
-    expect(productionList).toContain(`${event}={listHistoryEvents().${event}}`);
+    expect(productionList).toContain(`${event}={scroll.listHistoryEvents().${event}}`);
   }
   expect(fixtureList).toContain('historyScroll.onScrollDragStart(event)');
-  expect(productionList).toMatch(/onScrollDragStart=\{event => \{[^\n]*listHistoryEvents\(\)\.onScrollDragStart\(event\)/);
+  expect(productionList).toContain('onScrollDragStart={scroll.listHistoryEvents().onScrollDragStart}');
+  expect(productionScroll).toContain('historyScroll.onScrollDragStart(event);');
   for (const list of [fixtureList, productionList]) {
     expect(/\binverted\b/.test(list)).toBe(false);
     expect(/\binitialScrollAtEnd\b/.test(list)).toBe(true);

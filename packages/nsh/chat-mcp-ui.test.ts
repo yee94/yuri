@@ -61,9 +61,10 @@ throw Error('Unexpected MCP path');}};}`);
 }, 90_000);
 
 test('production Chat MCP action opens the status sheet, not the Settings route', () => {
-  const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8');
-  const action = source.match(/if \(action === 'mcp'\) ([^\n]+)/)?.[1];
+  const overlaySource = readFileSync(path.join(directory, 'chat-overlay-coordinator.ts'), 'utf8');
+  const pageSource = readFileSync(path.join(directory, 'chat-page.tsx'), 'utf8');
+  const action = overlaySource.match(/if \(action === 'mcp'\) \{([\s\S]*?)\}/)?.[1];
   expect(action).toContain('mcpPanel.set(true)'); expect(action).not.toContain('nav.push');
-  expect(source).toContain('<NativeChatMcp directory={props.target.directory}');
-  expect(source).toContain("page: 'mcp', directory: props.target.directory, create: true");
+  expect(pageSource).toMatch(/<NativeChatMcp\s+directory=\{props\.target\.directory\}/);
+  expect(pageSource).toContain("page: 'mcp', directory: props.target.directory, create: true");
 });

@@ -37,13 +37,15 @@ test('production Chat admits one committed future reply with hidden manual butto
 }, 75000);
 
 test('production admission consumes authoritative hydration/reset/stream signals and the rendered body plan', () => {
-  const source = readFileSync(path.join(cwd, 'application.tsx'), 'utf8');
-  expect(source.match(/createNativeSpeech\(/g)).toHaveLength(1);
-  expect(source).toContain('chat.messagesResolved()');
-  expect(source).toContain('chat.historyGeneration()');
-  expect(source).toContain('const streaming = computed(() => chat.streamingMessageIDs().has(item().id))');
-  expect(source).toContain('streaming={streaming()}');
-  expect(source).toContain('await autoRead.beginRecognition();');
+  const voiceSource = readFileSync(path.join(cwd, 'chat-voice-controller.ts'), 'utf8');
+  const pageSource = readFileSync(path.join(cwd, 'chat-page.tsx'), 'utf8');
+  expect(voiceSource.match(/createNativeSpeech\(/g)).toHaveLength(1);
+  expect(pageSource.match(/createNativeSpeech\(/g)).toBeNull();
+  expect(voiceSource).toContain('chat.messagesResolved()');
+  expect(voiceSource).toContain('chat.historyGeneration()');
+  expect(pageSource).toContain('const streaming = computed(() => chat.streamingMessageIDs().has(item().id))');
+  expect(pageSource).toContain('streaming={streaming()}');
+  expect(voiceSource).toContain('await autoRead.beginRecognition();');
   const body = readFileSync(path.join(cwd, 'transcript-body.tsx'), 'utf8');
   expect(body).toContain('<NativeAutoReadBody');
   expect(body).toContain('plan={plan()}');

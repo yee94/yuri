@@ -154,38 +154,44 @@ test('transcript fixture rejects unknown appearance calls, writes and stale revi
 });
 
 test('production transcript uses forward reading order with initialScrollAtEnd and maintainVisibleContentPosition (wiring)', () => {
-  const source = readFileSync(path.join(directory, 'application.tsx'), 'utf8');
-  const list = source.slice(source.indexOf('testID="transcript"'), source.indexOf('keyboardDismissMode="interactive"'));
+  const page = readFileSync(path.join(directory, 'chat-page.tsx'), 'utf8');
+  const scrollSource = readFileSync(path.join(directory, 'chat-scroll-controller.ts'), 'utf8');
+  const dispatchSource = readFileSync(path.join(directory, 'chat-dispatch-controller.ts'), 'utf8');
+  const list = page.slice(page.indexOf('testID="transcript"'), page.indexOf('keyboardDismissMode="interactive"'));
   const headerStart = list.indexOf('header={() =>');
   const footerStart = list.indexOf('footer={() =>');
   const header = list.slice(headerStart, footerStart);
   const footer = list.slice(footerStart);
   expect(/\binverted\b/.test(list), 'native transcript must use forward reading order').toBe(false);
   expect(/\binitialScrollAtEnd\b/.test(list), 'forward transcript must start at the latest end').toBe(true);
-  expect(list).toContain('maintainVisibleContentPosition={followBottomConfig()}');
-  expect(source).toMatch(/const\s+projectHistoryRows\s*=\s*createNativeHistoryRows\(\s*props\.target\.kind\s*===\s*['"]assistant['"]\s*\?\s*props\.target\.id\s*:\s*undefined(?:\s*[,)]|\s*;)/);
-  expect(source).toContain('projectHistoryRows(displayedMessages()');
-  expect(source).not.toContain('previousBodyRows.slice().reverse()');
-  expect(list).toMatch(/onScrollDragStart=\{event => \{[^\n]*listHistoryEvents\(\)\.onScrollDragStart\(event\)/);
-  for (const event of ['onScroll', 'onScrollEnd', 'onLoadMore', 'onLoadMoreAtStart']) expect(list).toContain(`${event}={listHistoryEvents().${event}}`);
-  expect(source).toContain("return chat.load(false, ['messages']);");
-  expect(source).toContain('generation === footerState().eventGeneration');
-  expect(header).toContain('historyOlderEdge = value');
+  expect(list).toContain('maintainVisibleContentPosition={scroll.followBottomConfig()}');
+  expect(page).toMatch(/const\s+projectHistoryRows\s*=\s*createNativeHistoryRows\(\s*mode\.isAssistant\s*\?\s*props\.target\.id\s*:\s*undefined(?:\s*[,)]|\s*;)/);
+  expect(page).toContain('projectHistoryRows(dispatch.displayedMessages()');
+  expect(page).not.toContain('previousBodyRows.slice().reverse()');
+  for (const event of ['onScrollDragStart', 'onScroll', 'onScrollEnd', 'onLoadMore', 'onLoadMoreAtStart']) expect(list).toContain(`${event}={scroll.listHistoryEvents().${event}}`);
+  expect(scrollSource).toContain('historyScroll.onScrollDragStart(event);');
+  expect(page).toContain("loadLatestMessages: () => chat.load(false, ['messages']),");
+  expect(scrollSource).toContain('return deps.loadLatestMessages();');
+  expect(scrollSource).toContain('generation === footerState().eventGeneration');
+  expect(header).toContain('scroll.bindHistoryOlderEdge(value)');
+  expect(scrollSource).toContain('historyOlderEdge = node ?? undefined');
   expect(footer).toContain('testID="transcript-composer-inset"');
-  expect(source).toContain('await chat.loadOlder(automatic);');
-  const send = source.slice(source.indexOf('function sendDraft()'), source.indexOf('\n  }\n', source.indexOf('function sendDraft()')));
-  expect(send).toContain('if (!contactFlight && chromeState().dock > 0) resumeLatest();');
+  expect(page).toContain('loadOlder: automatic => chat.loadOlder(automatic),');
+  expect(scrollSource).toContain('await deps.loadOlder(automatic);');
+  const send = dispatchSource.slice(dispatchSource.indexOf('function sendDraft()'), dispatchSource.indexOf('\n  }\n', dispatchSource.indexOf('function sendDraft()')));
+  expect(send).toContain('if (!isAssistant && deps.chromeState().dock > 0) deps.resumeLatest();');
   expect(send).not.toMatch(/scrollToIndex\(/);
   expect(list).not.toContain('NativeHistoryLoading');
   // Only an admitted edge request paints the fixed indicator.
-  expect(source).toMatch(/<If when=\{!openingHistory\(\) && historyLoadingVisible\(\) && chat\.olderLoading\(\)[^\n]*\}>\s*<NativeHistoryLoading topInset=\{headerBottom\(\)\}/);
-  expect(source).toContain('onLoadingVisible: visible => historyLoadingVisible.set(visible)');
-  expect(source).toContain('beforeOlderHistoryCommit: holdReadingPosition');
-  expect(source).toMatch(/const rest = historyScroll\.waitForRest\(\);\s*if \(rest\) await rest;\s*const afterCommit = await readingHold\.prepare\(\);\s*if \(historyScroll\.idle\(\)\) return afterCommit;/);
+  expect(page).toMatch(/<If when=\{!openingHistory\(\) && scroll\.historyLoadingVisible\(\) && chat\.olderLoading\(\)[^\n]*\}>\s*<NativeHistoryLoading topInset=\{mode\.headerBottom\(\)\}/);
+  expect(scrollSource).toContain('onLoadingVisible: visible => historyLoadingVisible.set(visible)');
+  expect(page).toContain('beforeOlderHistoryCommit: () => scroll.holdReadingPosition()');
+  expect(scrollSource).toMatch(/const rest = historyScroll\.waitForRest\(\);\s*if \(rest\) await rest;\s*const afterCommit = await readingHold\.prepare\(\);\s*if \(historyScroll\.idle\(\)\) return afterCommit;/);
   // Load more is silent to the touch.
-  expect(source).not.toMatch(/onOlderRequested:[^\n]*Haptics/);
-  expect(source).toContain('testID="history-initial-loading"');
-  expect(source.slice(source.indexOf('function Chat('), source.indexOf('testID="transcript"')).includes('<If when={chat.more()}>')).toBe(false);
+  expect(scrollSource).not.toMatch(/onOlderRequested:[^\n]*Haptics/);
+  expect(page).not.toMatch(/onOlderRequested:[^\n]*Haptics/);
+  expect(page).toContain('testID="history-initial-loading"');
+  expect(page.slice(page.indexOf('export function Chat('), page.indexOf('testID="transcript"')).includes('<If when={chat.more()}>')).toBe(false);
 });
 
 test('production transcript keeps redo outside the removed history and preserves draft attachments for recovery (fixture headless only)', () => {
@@ -377,3 +383,23 @@ test('a failed background notification settings read leaves the home and convers
     noBanner,
   ], host);
 }, 75_000);
+
+test('transcript stays anchored above growing composer/keyboard and SDK patches prevent negative anchor_end overshoot (wiring)', () => {
+  const scrollSource = readFileSync(path.join(directory, 'chat-scroll-controller.ts'), 'utf8');
+  const dispatchSource = readFileSync(path.join(directory, 'chat-dispatch-controller.ts'), 'utf8');
+  const followBlock = scrollSource.slice(scrollSource.indexOf('const followBottom = computed('), scrollSource.indexOf('const followBottomConfig ='));
+  expect(followBlock).toContain('deps.editorFocused()');
+  expect(followBlock).toContain('keyboardFrame().height > 0');
+  const growthEffect = scrollSource.slice(scrollSource.indexOf('let previousComposerHeight ='), scrollSource.indexOf('function resumeLatest()'));
+  expect(growthEffect).toContain('composerHeight()');
+  expect(growthEffect).toContain('keyboardFrame().height');
+  expect(growthEffect).toContain('transcriptRef()?.scrollToEnd({ animated: false })');
+  const send = dispatchSource.slice(dispatchSource.indexOf('function sendDraft()'), dispatchSource.indexOf('\n  }\n', dispatchSource.indexOf('function sendDraft()')));
+  expect(send).toContain('else if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
+  expect(send).toContain('followToEnd: true');
+  const sdk = readFileSync(path.join(directory, 'scripts/build-ota-sdk.mjs'), 'utf8');
+  expect(sdk).toContain("edit('crates/nsh-core/src/core/list.rs'");
+  expect(sdk).toContain('let enabling = self.follow_end.is_none() && threshold.is_some();');
+  expect(sdk).toContain('if !self.anchored_end.is_nan() && self.last_row_being_measured()');
+  expect(sdk).toContain('if !opening && delta <= 0.0 {');
+});

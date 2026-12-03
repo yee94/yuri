@@ -121,11 +121,11 @@ test('executes the production Android plan without an Android runtime', () => {
 
 test('wires the decoration bridge to both composers and both native hosts', () => {
   for (const [file, inputID, references] of [
-    ['application.tsx', 'composer', 'chat.references()'],
-    ['new-session-page.tsx', 'new-session-composer', 'owner.durable.references()'],
+    ['chat-page.tsx', 'composer', 'chat.references()'],
+    ['new-session-page.tsx', 'new-session-composer', 'preview() ? [] : owner.durable.references()'],
   ]) {
     const source = readFileSync(path.join(root, file), 'utf8');
-    expect(source).toContain(`<NativeSessionComposer inputID="${inputID}"`);
+    expect(source).toMatch(new RegExp(`<NativeSessionComposer\\s+inputID="${inputID}"`));
     expect(source).toContain(`references={${references}}`);
   }
   expect(readFileSync(path.join(root, 'session-composer.tsx'), 'utf8')).toContain('<NativeComposerInlineChips ownerID={editorID} inputID={props.inputID}');

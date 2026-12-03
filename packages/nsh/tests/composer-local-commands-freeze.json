@@ -16,9 +16,10 @@
     "packages/nsh/tests/composer-local-commands-contract.md": "c9c1c61655f619261b382014dc46146429347340ed16548a0e97ccff02f0b2b7"
   },
   "sharedIntegration": {
-    "file": "packages/nsh/application.tsx",
+    "file": "packages/nsh/chat-page.tsx",
+    "controllers": ["packages/nsh/chat-dispatch-controller.ts", "packages/nsh/chat-overlay-coordinator.ts"],
     "anchors": ["createChatComposerCommands", "chooseCommand: commandRouter.choose", "commandRouter.submit()", "NativeChatTimeline", "NativeBtwSheet"],
-    "note": "Actual Chat callbacks are covered by production-source tests. Global routes and resource-retirement regions belong to other owners and are not frozen by this manifest."
+    "note": "Actual Chat callbacks live in chat-page.tsx / chat-dispatch-controller.ts / chat-overlay-coordinator.ts and are covered by production-source tests. Global routes and resource-retirement regions belong to other owners and are not frozen by this manifest."
   },
   "validation": {
     "productionRedBeforeFix": "8 original selection cases; oracle P2 additionally reproduced 2 real admission + production Retry cases with no second metadata read",

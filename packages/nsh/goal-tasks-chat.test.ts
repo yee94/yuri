@@ -428,11 +428,14 @@ describe('Goal/Tasks fixture real createChat state (no NSH engine)', () => {
     });
     expect(stateHarness.call.mock.calls.some(([name, input]) => name === 'runtime.request' && input.path === '/api/session/active')).toBe(true);
     expect(chat.busy() && !chat.draft().trim() && chat.attachments().length === 0).toBe(true);
-    const application = readFileSync(path.join(cwd, 'application.tsx'), 'utf8');
-    expect(application).toContain('canAbort={chat.busy()}');
-    expect(application).toContain('hasContent={!!chat.draft().trim() || chat.attachments().length > 0}');
+    const chatPage = readFileSync(path.join(cwd, 'chat-page.tsx'), 'utf8');
+    expect(chatPage).toContain('canAbort={chat.busy()}');
+    expect(chatPage).toContain('hasContent={dispatch.hasComposerContent()}');
+    const dispatchController = readFileSync(path.join(cwd, 'chat-dispatch-controller.ts'), 'utf8');
+    expect(dispatchController).toContain('const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length');
     const send = readFileSync(path.join(cwd, 'composer-send.tsx'), 'utf8');
-    expect(send).toContain('when={props.canAbort && !props.hasContent && !!props.onStop}');
+    expect(send).toContain('const showStop = () => props.canAbort && !props.hasContent && !!props.onStop;');
+    expect(send).toContain('<If when={showStop()}');
   });
   test.each([
     { draft: 'Synthetic input after both popovers closed', attachments: [] },

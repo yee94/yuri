@@ -35,7 +35,7 @@ const deferred = <T>() => { let resolve!: (next: T) => void; const promise = new
 describe('resource navigation retains only the explicit owning session', () => {
   function openFrom(source: unknown, directory = '/project', file = 'report.eficy') {
     const pushed: unknown[] = [];
-    const open = production('application.tsx', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, resourcePath, resourceWithin, t: (key: string) => key });
+    const open = production('app-navigation.ts', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, resourcePath, resourceWithin, t: (key: string) => key });
     open(file, directory, 12);
     return pushed[0];
   }
@@ -96,7 +96,7 @@ function harness() {
   const lifecycle = signal('active'), generation = signal(1), ready = signal(true);
   const connection = signal({ id: 'A', url: 'https://a.example', authorizationID: 'authorized-a' });
   const runtimeScope = signal<{ hostID: string; lease: string } | null>({ hostID: 'A', lease: 'lease-a' });
-  const app = { connection, runtimeScope, sessions: signal<model.Session[]>([]), projects: signal<model.Project[]>([]), bots: signal<model.Row[]>([]), tasks: signal<model.Row[]>([]), tab: signal(0) };
+  const app = { connection, runtimeScope, hostDisplayRevision: signal(0), sessions: signal<model.Session[]>([]), projects: signal<model.Project[]>([]), bots: signal<model.Row[]>([]), tasks: signal<model.Row[]>([]), tab: signal(0) };
   const accepted: Array<{ path: string; method: string; generation: number; lease?: string }> = [];
   const rejected: number[] = [];
   let response: (path: string, method: string, body?: unknown) => unknown = () => ({});
@@ -130,7 +130,7 @@ describe('collection route and native Back assembly', () => {
   it('replaces the explicit directory, including Global, while retaining the route owner', () => {
     const tourOwner = {}, initial = { kind: 'settings', route: { page: 'agents', directory: '/old' }, tourOwner };
     const routes = [initial], replace = vi.fn();
-    const navigate = production('application.tsx', 'replaceCollectionDirectory', { nav: { routes: () => routes, replace } });
+    const navigate = production('app-navigation.ts', 'replaceCollectionDirectory', { nav: { routes: () => routes, replace } });
     navigate(undefined, { page: 'agents', directory: '/old' });
     expect(replace).toHaveBeenLastCalledWith({ ...initial, route: { page: 'agents', directory: undefined } });
     navigate('/explicit', { page: 'agents' });
@@ -142,7 +142,7 @@ describe('collection route and native Back assembly', () => {
   it('an old mounted page cannot replace a newer collection directory', () => {
     const h = setup(), route = { kind: 'settings', route: { page: 'agents', directory: '/old' } };
     const routes = h.signal([route]), replace = vi.fn();
-    const page = production('application.tsx', 'SettingsOperationPage', {
+    const page = production('workspace-surfaces.tsx', 'SettingsOperationPage', {
       createPageOperations: h.createPageOperations, nav: { routes }, settingsCallbacks: {},
       retentionController: () => undefined, replaceCollectionDirectory: replace,
       React: { createElement: (_type: unknown, props: Record<string, unknown>) => props }, SettingsPage: 'SettingsPage',
@@ -215,7 +215,7 @@ describe('device Chat preference root authority', () => {
 describe('application stable display and replaceable operation owners (no engine/network)', () => {
   it.each([false, true])('pageScope preserves display through same-Host readiness gap, legacy=%s; old callbacks stay retired with a repeated lease', async legacy => {
     const h = setup();
-    const pageScope = production('application.tsx', 'pageScope', h);
+    const pageScope = production('app-navigation.ts', 'pageScope', h);
     const displayed = pageScope(), owner = h.createPageOperations(), old = owner.capture();
     h.background(); expect(displayed()).toBe(true); expect(owner.operation()).toBeNull();
     h.foreground(); expect(displayed()).toBe(true); expect(owner.operation()).toBeNull();
@@ -240,10 +240,10 @@ describe('application stable display and replaceable operation owners (no engine
   it('actual quota route active expression survives foreground epoch changes and keeps its original directory', () => {
     const h = setup(), route = { kind: 'settings-quota', provider: 'openai', providerName: 'Provider', hostID: 'A', generation: 1, directory: '/second/.worktrees/topic' };
     const nav = { routes: h.signal([route]) };
-    const pageScope = production('application.tsx', 'pageScope', h);
-    const make = production('application.tsx', 'SettingsQuotaOperationPage', { ...h, pageScope }, 'current, route');
+    const pageScope = production('app-navigation.ts', 'pageScope', h);
+    const make = production('workspace-surfaces.tsx', 'SettingsQuotaOperationPage', { ...h, pageScope }, 'current, route');
     const mounted = make({ route });
-    const syntax = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const syntax = ts.createSourceFile('workspace-surfaces.tsx', readFileSync(path.join(root, 'workspace-surfaces.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const declaration = syntax.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'SettingsQuotaOperationPage')!;
     const expression = declaration.body!.statements.find(ts.isReturnStatement)!.expression as ts.JsxSelfClosingElement;
     const attribute = expression.attributes.properties.find((node): node is ts.JsxAttribute => ts.isJsxAttribute(node) && node.name.getText(syntax) === 'active')!;
@@ -329,8 +329,9 @@ describe('application stable display and replaceable operation owners (no engine
       busy: () => false, sending: () => false, streamingMessageIDs: () => new Set(), historyGeneration, referenceScope: { host: 'A', draft: 'draft', directory: '/neutral' },
       draftStatus: () => 'ready', draftRevision: () => 0, historySeedShown: () => false, initialHistoryPending: () => false, messageReadError: () => '', streamState: () => 'live', retry: () => null,
       load: vi.fn(async () => {}), loadOlder: vi.fn(async () => {}), setDraftText: draft.set, error: h.signal(''), captureAttachment, forms: () => [], permissions: () => [],
+      executionError: () => '', queueEdit: () => null, pendingSend: () => null, references: () => [], editAttachmentCitations: () => null,
       goal: { controller: { setArmed: () => {} }, observe: () => () => {}, state: () => ({ armed: false }) } };
-    const pick = deferred<unknown>(), recognition = deferred<void>(), available = deferred<boolean>();
+    const pick = deferred<unknown>(), recognition = deferred<void>(), adapterStart = vi.fn(() => { throw new Error('stale dictation started'); });
     const nativeCalls: Array<{ name: string; body: Record<string, unknown> }> = [];
     const native = async (name: string, body: Record<string, unknown>) => {
       nativeCalls.push({ name, body });
@@ -354,34 +355,131 @@ describe('application stable display and replaceable operation owners (no engine
     let beforeFlush: ((value: unknown) => void) | undefined;
     const initialFacts = { authority: 'successful-history', scope: { hostID: 'A', generation: 1, owner: 1, historyGeneration: 0, targetKind: kind, targetID: route.target.id, directory: '/neutral' }, more: true, historyError: '', boundaryMissing: false, repairPending: false, hasGap: false, readError: '', resolved: true };
     const createChat = vi.fn((_target, options) => { beforeFlush = options.beforeHistoryPresentationFlush; beforeFlush!(initialFacts); return chat; });
-    const nativeBtwOwner = production('chat-btw.tsx', 'createNativeBtwOwner', { ...h, createBtwGenerate, createBtwOwner, bindRequest: h.captureHostRequest });
-    const nav = { routes: h.signal([route]), push: vi.fn() };
-    const make = production('application.tsx', 'Chat', { ...h, createChat, createSessionOwnershipIndex, getWorkspacePaths,
-      createNativeSendFlight: () => ({ begin: () => {}, cancel: () => {}, hidden: () => false, pending: () => false }), createContactCardBranches: () => ({}),
+    const nav = { routes: h.signal([route]), push: vi.fn(), setRoutes: vi.fn(), pop: vi.fn() };
+    const voiceSettingsRevision = h.signal(0);
+    let dictationSnapshot: unknown = { scope: h.app.runtimeScope(), provider: 'local' };
+    let voiceOwnerSerial = 0;
+    const voiceSettingsBridge = {
+      revision: voiceSettingsRevision,
+      read: createReadSWR(() => 'test-voice'),
+      getDictationSnapshot: () => dictationSnapshot,
+      setDictationSnapshot: (next: unknown) => { dictationSnapshot = next; },
+      nextOwnerID: () => ++voiceOwnerSerial,
+    };
+    const loadModule = (file: string, modules: Record<string, unknown>, extra = '') => {
+      const code = readFileSync(path.join(root, file), 'utf8') + extra;
+      const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React } }).outputText;
+      const exports: Record<string, unknown> = {};
+      vm.runInNewContext(compiled, {
+        exports,
+        require: (name: string) => (name in modules ? modules[name] : {}),
+        setTimeout, clearTimeout,
+        requestAnimationFrame: (work: () => void) => { work(); return 0; },
+        cancelAnimationFrame: () => {},
+      });
+      return exports;
+    };
+    const nshMock = {
+      ...h,
+      host: { on: () => () => {} },
+      platform: { os: 'ios' },
+      keyboardFrame: () => ({ height: 0, duration: 0 }),
+      keymap: { bind: () => () => {} },
+      Keyboard: { dismiss: () => {} },
+      Clipboard: { writeText: async () => {} },
+      reduceMotion: () => false,
+      windowSize: () => ({ width: 402, height: 874 }),
+      safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    };
+    const modeModule = loadModule('chat-mode.ts', {
+      nsh: nshMock,
+      './appearance': { nativeDensity: () => ({ chat: { transcript: { paddingHorizontal: 16, paddingBottom: 0, gap: 0 } } }) },
+      './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
+      './navigation-page': { hasUIKitNavigation: () => true },
+    });
+    const overlayModule = loadModule('chat-overlay-coordinator.ts', {
+      nsh: nshMock,
+      './chat-btw-model': { createBtwGenerate, createBtwOwner },
+      './chat-btw-presentation': { createBtwRoutePresentation: () => ({ sync: () => {}, dispose: () => {} }) },
+      './chat-tasks-model': { createChatStatusPopovers: () => ({ opened: () => null, tasks: () => {}, changes: () => {}, close: () => {} }) },
+      './runtime': { bindRequest: h.captureHostRequest },
+      './runtime-scope': { sameRuntimeScope },
+      './transcript-search': { searchTranscriptRows: () => [], stepTranscriptSearchIndex: () => 0 },
+    });
+    const selectionModule = loadModule('chat-selection-controller.ts', {
+      nsh: nshMock,
+      '../ui/src/stores/composerQuotes': { EMPTY_COMPOSER_QUOTES: [], appendComposerQuote: (list: string[], q: string) => [...list, q] },
+    });
+    const scrollModule = loadModule('chat-scroll-controller.ts', {
+      nsh: nshMock,
+      './chat-chrome': { createChatChromeState, createNativeChatChrome: chromeFactory },
+      './history-footer-controller': { createNativeHistoryFooterController },
+      './history-reading-hold': { createNativeReadingHold: () => ({ prepare: async () => () => {}, cancel: () => {} }) },
+      './history-scroll': { createNativeHistoryScroll },
+    });
+    const dispatchModule = loadModule('chat-dispatch-controller.ts', {
+      nsh: nshMock,
+      '../ui/src/stores/composerQuotes': { EMPTY_COMPOSER_QUOTES: [] },
+      './assistants-send-flight': { createNativeSendFlight: () => ({ begin: () => {}, cancel: () => {}, hidden: () => false, pending: () => false, composerSnapshot: () => '', awaitsReveal: () => false }) },
+      './chat-composer-commands': { createChatComposerCommands },
+      './composer': { compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false) },
+      './composer-command-router': { isNativeBtwCommand: () => false },
+      './composer-reference-keyboard-native': { createNativeReferenceKeyboard: () => ({ trigger: () => null, dismiss: () => {}, selection: () => undefined, restoreSelection: () => {}, composing: () => false }) },
+      './drafts': { sameAttachment: () => false },
+      './model': model,
+      './new-session-admission': { createNewSessionAdmission: () => ({ run: async () => {}, reconcile: async () => {}, replaceOperation: () => {}, close: async () => {} }) },
+    });
+    let holdStart: ((capture: { current: () => boolean; invalidated: () => void; level: () => void; onCancel: (stop: () => Promise<void>) => void; partial: () => void }) => Promise<unknown>) | undefined;
+    const voiceModule = loadModule('chat-voice-controller.ts', {
+      nsh: nshMock,
+      'nsh/mobile': { Haptics: { impact: () => {} } },
+      './app-navigation': { nav, retainedChatRoute: () => route, voiceSettingsBridge },
+      './attachment-pick': { createAttachmentPick },
+      './chat-hold-to-talk': {
+        createChatHoldToTalk: (options: { start: typeof holdStart }) => {
+          holdStart = options.start;
+          return { held: () => false, phase: () => 'idle', caption: () => '', toggle: () => {}, cancel: () => {} };
+        },
+      },
+      './i18n': { t: (key: string) => key },
+      './model': model,
+      './native-auto-read': { createNativeAutoRead: () => auto },
+      './runtime': { native },
+      './runtime-scope': { sameRuntimeScope },
+      './settings-voice-recognition': { createSettingsVoiceRecognitionAdapter: async () => ({ start: adapterStart, dispose: async () => {} }) },
+      './speech': { createNativeSpeech: speechFactory, createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, visible: () => false, onScroll: () => {}, onTouchStart: () => {}, onTouchEnd: () => {} }) },
+      './speech-core': { retrySpeechSettingsRead },
+      './state': { ...h, reportOwnedError: vi.fn(), run: async (work: () => Promise<unknown>) => work() },
+    });
+    const make = production('chat-page.tsx', 'Chat', {
+      ...h,
+      ...modeModule,
+      ...overlayModule,
+      ...selectionModule,
+      ...scrollModule,
+      ...dispatchModule,
+      ...voiceModule,
+      createChat, createSessionOwnershipIndex, getWorkspacePaths,
+      createContactCardBranches: () => ({}),
       EMPTY_COMPOSER_QUOTES: [],
-      createNativeReadingHold: () => ({ prepare: async () => () => {}, cancel: () => {} }),
       createSessionReplyMotion: () => ({ active: () => false, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
       nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
       createNativeRetainedState: () => (_key: string, create: () => unknown) => create(),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),
-      createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, state: () => ({}) }), mountedChats: new WeakMap(), nav, retainedChatRoute: () => route,
-      nativeAppearance: { current: () => null }, deviceChatPreferences: () => null, createNativeHistoryFooterController, createChatChromeState, createNativeChatChrome: chromeFactory,
-      keyboardFrame: () => ({ height: 0, duration: 0 }),
+      mountedChats: new WeakMap(), nav,
+      nativeAppearance: { current: () => null }, deviceChatPreferences: () => null,
       platform: { os: 'ios' },
-      keymap: { bind: () => () => {} },
       language: () => 'en', windowSize: () => ({ width: 402, height: 874 }),
-      createNativeSpeech: speechFactory, createNativeTranscriptHistory: historyFactory, createChatComposerCommands, createNativeBtwOwner: nativeBtwOwner,
+      createNativeTranscriptHistory: historyFactory,
       createNativeHistoryRows: () => () => rows, createNativeHistoryFocus: () => ({ cancel: () => {}, focus: () => {} }),
-      createNativeHistoryList: () => ({ keys: () => [], observe: () => () => undefined }),
-      nativeRowTurnPresentation: () => ({}), createNativePendingHeaders: () => () => new Set(),
-      createNativeHistoryScroll, createNativeTurnModelNames: () => () => '', createNativeAutoRead: () => auto,
-      createNativeChatStatusPopovers: () => ({ close: () => {} }), createNativeReferenceKeyboard: () => ({ trigger: () => null, dismiss: () => {}, selection: () => undefined }),
-      Speech: { available: () => available.promise, start: vi.fn(() => { throw new Error('stale dictation started'); }) },
-      createAttachmentPick, attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), record: model.record, text: model.text, t: (key: string) => key, voiceSettingsRevision: h.signal(0), dictationSnapshot: undefined, voiceSettingsRead: createReadSWR(() => 'test-voice'),
-      createChatHoldToTalk: () => ({ held: () => false, phase: () => 'idle', caption: () => '', toggle: () => {}, cancel: () => {} }),
+      createNativeHistoryList: () => ({ keys: () => [], indexOf: () => undefined, observe: () => () => undefined }),
+      nativeRowTurnPresentation: () => ({}), nativeSessionRowGap: () => 0, createNativePendingHeaders: () => () => new Set(),
+      createNativeTurnModelNames: () => () => '',
+      attachmentFrom, sameRuntimeScope, native, run: async (work: () => Promise<unknown>) => work(), report: vi.fn(), reportOwnedError: vi.fn(),
+      record: model.record, text: model.text, t: (key: string) => key,
       createSessionSwitcherSheet: () => ({ modal: () => false, tracking: () => false, close: () => {}, transcript: {} }),
       Haptics: { impact: () => {} },
-    }, 'chat, operations, current, transcriptRef, bodyRows, inputMode, activityChoices, headerSelection, attach, previewAttachment, dictate, footer, footerState, footerExperiment, listHistoryEvents');
+    }, 'chat, operations, current, scroll, bodyRows, dispatch, activityChoices, headerSelection, voice, previewAttachment');
     const mounted = make({ route, target: route.target });
     const contact = { kind: 'contact', hostID: 'A', assistantID: route.target.id, name: 'note.txt', type: 'file', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 4, mime: 'text/plain', filename: 'note.txt' };
     attachments.set([contact]);
@@ -399,19 +497,20 @@ describe('application stable display and replaceable operation owners (no engine
     for (const invalid of [{ ...contact }, { ...contact, hostID: 'B' }, { ...contact, assistantID: 'other' }]) mounted.previewAttachment(invalid);
     expect(nav.push).not.toHaveBeenCalled(); expect(nativeCalls).toEqual([]);
     attachments.set([]); mounted.previewAttachment(contact); expect(nav.push).not.toHaveBeenCalled();
-    const ref = { marker: 'native-list-owner' }; mounted.transcriptRef.set(ref); mounted.inputMode.set('shell');
+    const ref = { marker: 'native-list-owner' }; mounted.scroll.transcriptRef.set(ref); mounted.dispatch.inputMode.set('shell');
     const choices = { turn: true }; mounted.activityChoices.set(choices); const selection = { model: { id: 'retained-model' } }; mounted.headerSelection.set(selection);
-    expect(mounted.footerExperiment()).toBe(false); expect(mounted.footerState().minHeight).toBe(0);
-    expect(mounted.footerState().visible).toBe(true); // callback ran synchronously before chat assignment
-    const previousFooterScope = mounted.footerState().scope, previousListEvents = mounted.listHistoryEvents();
+    expect(mounted.scroll.footerExperiment()).toBe(false); expect(mounted.scroll.footerState().minHeight).toBe(0);
+    expect(mounted.scroll.footerState().visible).toBe(true); // callback ran synchronously before chat assignment
+    const previousFooterScope = mounted.scroll.footerState().scope, previousListEvents = mounted.scroll.listHistoryEvents();
     const captures = h.captureHostOperation.mock.calls.length;
     for (let i = 0; i < 50; i++) draft.set(`draft edit ${i}`);
     draft.set('unsent selection');
     expect(h.captureHostOperation).toHaveBeenCalledTimes(captures);
     expect(createChat).toHaveBeenCalledTimes(1);
-    mounted.inputMode.set('normal');
-    const attachment = mounted.attach('files'), dictation = mounted.dictate();
-    mounted.inputMode.set('shell');
+    mounted.dispatch.inputMode.set('normal');
+    const attachment = mounted.voice.attach('files');
+    const dictation = holdStart!({ current: () => true, invalidated: () => {}, level: () => {}, onCancel: () => {}, partial: () => {} }).catch(() => {});
+    mounted.dispatch.inputMode.set('shell');
     expect(captureAttachment).toHaveBeenCalledTimes(1);
     expect(attachmentSelections[0].expectedHost).toEqual(nativeCalls[0].body.expectedHost);
     h.background(); h.foreground();
@@ -420,11 +519,12 @@ describe('application stable display and replaceable operation owners (no engine
     const rawAttachment = kind === 'assistant'
       ? { type: 'file', attachmentID: 'raw-contact', sha256: 'a'.repeat(64), size: 4, mime: 'text/plain', filename: 'raw.txt' }
       : { uri: 'attachment://old-host-file', name: 'raw.txt', mime: 'text/plain' };
-    h.confirm(); recognition.resolve(); available.resolve(true); pick.resolve(rawAttachment);
+    h.confirm(); recognition.resolve(); pick.resolve(rawAttachment);
     await Promise.all([attachment, dictation]);
-    expect(mounted.footerState().scope).toBe(previousFooterScope);
-    expect(mounted.footerState().active).toBe(true);
-    expect(mounted.listHistoryEvents()).not.toBe(previousListEvents);
+    expect(adapterStart).not.toHaveBeenCalled();
+    expect(mounted.scroll.footerState().scope).toBe(previousFooterScope);
+    expect(mounted.scroll.footerState().active).toBe(true);
+    expect(mounted.scroll.listHistoryEvents()).not.toBe(previousListEvents);
     const loads = chat.load.mock.calls.length, olderLoads = chat.loadOlder.mock.calls.length;
     const observedChrome = chromeFactory.mock.results[0].value;
     const chromeCalls = [observedChrome.begin, observedChrome.scroll, observedChrome.release, observedChrome.end].map(method => method.mock.calls.length);
@@ -434,14 +534,16 @@ describe('application stable display and replaceable operation owners (no engine
     previousListEvents.onScrollDragEnd(); previousListEvents.onMomentumEnd();
     expect(chat.load.mock.calls.length).toBe(loads); expect(chat.loadOlder.mock.calls.length).toBe(olderLoads);
     expect([observedChrome.begin, observedChrome.scroll, observedChrome.release, observedChrome.end].map(method => method.mock.calls.length)).toEqual(chromeCalls);
-    const currentListEvents = mounted.listHistoryEvents();
+    const currentListEvents = mounted.scroll.listHistoryEvents();
     currentListEvents.onScrollDragStart({ offset: { x: 0, y: 392 } });
     currentListEvents.onScroll({ offset: { x: 0, y: 120 }, size: { width: 402, height: 400 }, contentSize: { width: 402, height: 800 } });
     currentListEvents.onScroll({ offset: { x: 0, y: 396 }, size: { width: 402, height: 400 }, contentSize: { width: 402, height: 800 } });
+    chat.hasGap.set(true);
     currentListEvents.onLoadMore();
+    chat.hasGap.set(false);
     expect(chat.load.mock.calls.length).toBe(loads + 1);
     expect(createChat).toHaveBeenCalledTimes(1); expect(mounted.chat).toBe(chat); expect(chat.visibleMessages()).toBe(messages);
-    expect(mounted.bodyRows()).toBe(rows); expect(mounted.transcriptRef()).toBe(ref); expect(mounted.inputMode()).toBe('shell');
+    expect(mounted.bodyRows()).toBe(rows); expect(mounted.scroll.transcriptRef()).toBe(ref); expect(mounted.dispatch.inputMode()).toBe('shell');
     expect(mounted.activityChoices()).toBe(choices); expect(mounted.headerSelection()).toBe(selection); expect(draft()).toBe('unsent selection'); expect(attachments()).toEqual([]);
     expect(nativeCalls.map(call => call.name)).toEqual(['runtime.pickAttachment', 'runtime.cancelAttachment', 'runtime.cancelAttachment']);
     expect(nativeCalls[0].body).toMatchObject({ kind: 'files', expectedHost: { hostID: 'A', lease: 'lease-a' } });
@@ -454,10 +556,10 @@ describe('application stable display and replaceable operation owners (no engine
     expect(historyFactory.mock.calls[0][0].operation).toBe(mounted.operations.operation);
     expect(speechFactory.mock.calls[0][0].operation).toBe(mounted.operations.operation);
     beforeFlush!({ ...initialFacts, scope: { ...initialFacts.scope, generation: 2 }, more: false, boundaryMissing: true });
-    expect(mounted.footerState().visible).toBe(true); expect(mounted.footerState().minHeight).toBe(0);
-    mounted.inputMode.set('normal');
-    const imagesAttachment = mounted.attach('images');
-    mounted.inputMode.set('shell');
+    expect(mounted.scroll.footerState().visible).toBe(true); expect(mounted.scroll.footerState().minHeight).toBe(0);
+    mounted.dispatch.inputMode.set('normal');
+    const imagesAttachment = mounted.voice.attach('images');
+    mounted.dispatch.inputMode.set('shell');
     await imagesAttachment;
     expect(captureAttachment).toHaveBeenCalledTimes(2);
     expect(attachmentSelections[1].adopt).toHaveBeenCalledExactlyOnceWith(rawAttachment);
@@ -466,9 +568,9 @@ describe('application stable display and replaceable operation owners (no engine
     expect(nativeCalls.filter(call => call.name === 'runtime.pickAttachment').at(-1)!.body.requestId).not.toBe(nativeCalls[0].body.requestId);
     const nativeCount = nativeCalls.length, capture = captureAttachment.getMockImplementation()!;
     captureAttachment.mockImplementationOnce(() => ({ ...capture(), expectedHost: { hostID: 'A', lease: 'different-lease' } }));
-    mounted.inputMode.set('normal');
-    const mismatched = mounted.attach('files');
-    mounted.inputMode.set('shell');
+    mounted.dispatch.inputMode.set('normal');
+    const mismatched = mounted.voice.attach('files');
+    mounted.dispatch.inputMode.set('shell');
     await mismatched;
     expect(nativeCalls).toHaveLength(nativeCount);
     expect(attachmentSelections[2].adopt).not.toHaveBeenCalled(); expect(attachmentSelections[2].retire).toHaveBeenCalledTimes(1);

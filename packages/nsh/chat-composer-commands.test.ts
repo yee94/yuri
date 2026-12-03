@@ -8,24 +8,51 @@ import { createChatComposerCommands } from './chat-composer-commands';
 import { isNativeBtwCommand } from './composer-command-router';
 import { createBtwGenerate, createBtwOwner } from './chat-btw-model';
 import { createBtwRoutePresentation } from './chat-btw-presentation';
+import { createChatStatusPopovers } from './chat-tasks-model';
 import { editNativeReferences, insertNativeReference, type ScopedReferenceDocument } from './composer-references';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
+import { searchTranscriptRows, stepTranscriptSearchIndex } from './transcript-search';
+import { EMPTY_COMPOSER_QUOTES } from '../ui/src/stores/composerQuotes';
 import type { createNativeBtwOwner } from './chat-btw';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import type { NativeChatTimelineProps } from './chat-timeline';
+import type { createChatModeAdapter } from './chat-mode';
+import type { createChatOverlayCoordinator } from './chat-overlay-coordinator';
+import type { createChatDispatchController } from './chat-dispatch-controller';
+import type { createChatScrollController } from './chat-scroll-controller';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const source = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
-const chatNode = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'Chat')!;
+const chatPageSource = ts.createSourceFile('chat-page.tsx', readFileSync(path.join(root, 'chat-page.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
+const chatNode = chatPageSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'Chat')!;
+const modeSource = readFileSync(path.join(root, 'chat-mode.ts'), 'utf8');
+const overlaySource = readFileSync(path.join(root, 'chat-overlay-coordinator.ts'), 'utf8');
+const dispatchSource = readFileSync(path.join(root, 'chat-dispatch-controller.ts'), 'utf8');
+const scrollSource = readFileSync(path.join(root, 'chat-scroll-controller.ts'), 'utf8');
 const printer = ts.createPrinter();
-const print = (node: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, node, source);
+const print = (node: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, node, chatPageSource);
 const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
 const transpile = (text: string) => ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
 const flush = async () => { for (let count = 0; count < 30; count++) await Promise.resolve(); };
 type Effect = { work: () => void; stops: Array<() => void>; children: Effect[] };
 type Element = { type: string; props: Record<string, unknown> };
 
-/** Execute actual Chat declarations, event callbacks and JSX props; no app bootstrap, engine, Host or model. */
+function loadProductionModule<T>(code: string, modules: Record<string, unknown>): T {
+  const exports: Record<string, unknown> = {};
+  vm.runInNewContext(transpile(code), {
+    exports,
+    require: (name: string) => {
+      if (name in modules) return modules[name];
+      return {};
+    },
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (work: () => void) => { work(); return 0; },
+    cancelAnimationFrame: () => {},
+  });
+  return exports as T;
+}
+
+/** Execute actual Chat controllers, event callbacks and JSX props; no app bootstrap, engine, Host or model. */
 function fixture() {
   const scope = { host: 'host', draft: 'session', directory: '/repo' };
   let document: ScopedReferenceDocument = { text: '', references: [], scope }, revision = 0;
@@ -38,7 +65,7 @@ function fixture() {
     requests.push({ runtime: captured, path: requestPath, method, body }); return reply(requestPath, method, body);
   };
   let operation = { generation: 1, scope: runtime(), current: () => active() && lifecycle() === 'active' && routes().at(-1) === route, request: nativeRequest(runtime()!) };
-  const operations = { operation: () => operation, current: () => operation.current() };
+  const operations = { operation: () => operation, current: () => operation.current(), displayCurrent: () => active(), onRetire: () => {} };
   const createPageOperations = (isActive: () => boolean = () => true) => {
     let cached: (typeof operation) | undefined;
     let cachedGen = 0;
@@ -61,15 +88,21 @@ function fixture() {
     setReferenceDocument: vi.fn((next: ScopedReferenceDocument, expected: ScopedReferenceDocument) => { if (document.text !== expected.text || document.references !== expected.references) return false; document = next; revision++; return true; }),
     active, draftStatus: () => 'ready', error, sending, historyBusy, historyRepairPending: () => false, queueEdit, canSend: () => true,
     busy: () => true, attachments: () => attachments, pendingSend: () => pending,
-    messages: () => [], messagesResolved: () => true, more: () => false, olderLoading: () => false, historyError: () => '', loadOlder: vi.fn(async () => {}),
-    send: vi.fn(async () => true), insertReference: vi.fn(),
+    messages: () => [], presentedMessages: () => [], messagesResolved: () => true, more: () => false, olderLoading: () => false, historyError: () => '', loadOlder: vi.fn(async () => {}),
+    send: vi.fn(async () => true), insertReference: vi.fn(), editAttachmentCitations: () => null,
     compact: vi.fn(async () => true), compactReceipt: signal<unknown>(null), compactionBarrier: signal(false),
+    loading: () => false, hasGap: () => false, streamState: () => 'live', historyGeneration: () => 0,
+    load: vi.fn(async () => {}), streamingMessageIDs: () => new Set<string>(),
   };
   const globals: Array<() => void> = [], effects: Effect[] = [];
   let currentEffect: Effect | undefined;
   const dispose = (entry: Effect) => { entry.children.splice(0).forEach(dispose); entry.stops.splice(0).forEach(stop => stop()); };
   const run = (entry: Effect) => { dispose(entry); const previous = currentEffect; currentEffect = entry; try { entry.work(); } finally { currentEffect = previous; } };
-  const effect = (work: () => void) => { const entry: Effect = { work, children: [], stops: [] }; if (currentEffect) currentEffect.children.push(entry); else effects.push(entry); run(entry); };
+  const effect = (work: () => void | (() => void)) => {
+    const entry: Effect = { work: () => { const stop = work(); if (typeof stop === 'function') entry.stops.push(stop); }, children: [], stops: [] };
+    if (currentEffect) currentEffect.children.push(entry); else effects.push(entry);
+    run(entry);
+  };
   const cleanup = (stop: () => void) => (currentEffect?.stops ?? globals).push(stop);
   const h = (type: string, props: Record<string, unknown>) => ({ type, props });
   const btwSource = ts.createSourceFile('chat-btw.tsx', readFileSync(path.join(root, 'chat-btw.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
@@ -78,7 +111,7 @@ function fixture() {
     signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), bindRequest: nativeRequest, createBtwGenerate, createBtwOwner,
   }) as typeof createNativeBtwOwner);
   let keyboard: Parameters<typeof createNativeReferenceKeyboard>[0] | undefined;
-  const scroll = vi.fn(), expand = vi.fn(), modelDismiss = vi.fn(), openChat = vi.fn(), focus = vi.fn(), historyProps = vi.fn();
+  const scrollToEnd = vi.fn(), expand = vi.fn(), modelDismiss = vi.fn(), openChat = vi.fn(), focus = vi.fn(), historyProps = vi.fn();
   const sessionActions = { undo: vi.fn(async () => {}), redo: vi.fn(async () => {}), fork: vi.fn(async () => {}) };
   const nav = {
     routes,
@@ -86,51 +119,218 @@ function fixture() {
     pop: vi.fn(() => { if (routes().length > 1) routes.set(routes().slice(0, -1)); }),
     setRoutes: vi.fn((next: Array<Record<string, unknown>>) => routes.set(next)),
   };
-  const env = {
-    Error,
-    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), lifecycle, operations, createPageOperations, current: () => true, chat, readOnlyPrompt: () => false, props: { route, target: { kind: 'session', id: 's', directory: '/repo', title: 'Session' } },
-    app: { runtimeScope: runtime, projects: () => [{ id: 'p', path: '/repo', name: 'Project' }], bots: () => [] },
-    nav, sameRuntimeScope,
-    createChatComposerCommands, createNativeBtwOwner: createNativeOwner, createBtwRoutePresentation,
-    createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { keyboard = options; return {}; },
-    createNativeChatStatusPopovers: () => ({}), inputMode: signal<'normal' | 'shell'>('normal'), admissionState: signal('complete'), recording: signal(false), attaching: signal(false),
-    keyboardFrame: () => ({ height: 0, duration: 0 }), openChatMarkdownLink: vi.fn(), openBtwMarkdownLink: vi.fn(),
-    Keyboard: { dismiss: modelDismiss }, t: (key: string) => key, isNativeBtwCommand,
-    compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false),
-    resourceWithin: (directory: string, project: string) => directory.startsWith(project),
-    headerSelection: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '', report: vi.fn(),
-    chrome: { expand, atLatest: () => true }, transcriptRef: () => ({ scrollToIndex: scroll, scrollToEnd: scroll }),
-    remote: undefined, sessionProject: () => undefined, showChatError: (key: string) => error.set(key), contactFlight: undefined, chromeState: () => ({ dock: 1 }), editor: undefined, compactEditor: null,
-    selectionBar: () => false, composerComposing: () => false, conversationQuotes: () => [], EMPTY_COMPOSER_QUOTES: [], sessionFollowing: signal(false), contactFollowing: signal(false),
-    submittedComposer: signal(null), sendDispatch: signal(null),
-    focusState: () => null, messageFocus: { focus }, history: { props: historyProps, sessionActions, sessionReceipt: signal<unknown>(null) },
-    NativeChatTimeline: 'NativeChatTimeline', h, openChat,
-    messageSpeech: undefined, btwModel: () => undefined, openSessionFileLink: vi.fn(),
+  const nshMock = {
+    signal,
+    computed: (work: () => unknown) => work,
+    effect,
+    cleanup,
+    batch: <T>(work: () => T) => work(),
+    untracked: <T>(work: () => T) => work(),
+    lifecycle,
+    keyboardFrame: () => ({ height: 0, duration: 0 }),
+    keymap: { bind: () => () => {} },
+    Keyboard: { dismiss: modelDismiss },
+    reduceMotion: () => false,
+    windowSize: () => ({ width: 402, height: 874 }),
+    platform: { os: 'ios' },
+    safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
   };
-  const names = ['displayingSubmittedDraft', 'displayedDraft', 'modelPicker', 'timelineOpen', 'btw', 'btwOnTop', 'btwRouteActive', 'btwOperations', 'btwOperation', 'btwPresentation', 'commandContext', 'commandRouter', 'referenceKeyboard', 'hasComposerContent', 'btwDraft'];
-  const functions = ['openSelection', 'openNewSessionDraft', 'sendDraft', 'sendDisabled', 'resumeLatest', 'runLocalCommand'];
-  const statements = chatNode.body!.statements;
-  const selected = statements.filter((node, index) => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && names.includes(declaration.name.text))
-    || ts.isFunctionDeclaration(node) && !!node.name && functions.includes(node.name.text)
-    || ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) && node.expression.expression.getText(source) === 'effect'
-      && (statements[index - 1]?.getText(source).startsWith('const btwOperation =') || statements[index - 1]?.getText(source).startsWith('const btwPresentation =')));
-  expect(selected).toHaveLength(names.length + functions.length + 2);
-  const observations = 'commandRouter, modelPicker, timelineOpen, btw, btwDraft, sendDraft, sendDisabled, resumeLatest, openNewSessionDraft, referenceKeyboard';
-  const api = vm.runInNewContext(transpile(`(() => { ${selected.map(print).join('\n')} return { ${observations} }; })()`), env) as {
-    commandRouter: ReturnType<typeof createChatComposerCommands>; modelPicker: ReturnType<typeof signal<string | null>>; timelineOpen: ReturnType<typeof signal<boolean>>;
-    btw: () => ReturnType<typeof createNativeBtwOwner> | null; sendDraft: () => void; sendDisabled: () => boolean; resumeLatest: () => void; openNewSessionDraft: () => void;
+  const target = { kind: 'session' as const, id: 's', directory: '/repo', title: 'Session' };
+  const { createChatModeAdapter: makeMode } = loadProductionModule<{ createChatModeAdapter: typeof createChatModeAdapter }>(modeSource, {
+    nsh: nshMock,
+    './appearance': { nativeDensity: () => ({ chat: { transcript: { paddingHorizontal: 16, paddingBottom: 0, gap: 0 } } }) },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
+    './navigation-page': { hasUIKitNavigation: () => true },
+  });
+  const mode = makeMode(target);
+  const readOnlyPrompt = () => false;
+
+  const { createChatOverlayCoordinator: makeOverlays } = loadProductionModule<{ createChatOverlayCoordinator: typeof createChatOverlayCoordinator }>(overlaySource, {
+    nsh: nshMock,
+    './chat-btw-model': { createBtwGenerate, createBtwOwner },
+    './chat-btw-presentation': { createBtwRoutePresentation },
+    './chat-tasks-model': { createChatStatusPopovers },
+    './runtime': { bindRequest: nativeRequest },
+    './runtime-scope': { sameRuntimeScope },
+    './transcript-search': { searchTranscriptRows, stepTranscriptSearchIndex },
+  });
+  const { createChatScrollController: makeScroll } = loadProductionModule<{ createChatScrollController: typeof createChatScrollController }>(scrollSource, {
+    nsh: nshMock,
+    './chat-chrome': {
+      createChatChromeState: () => ({ dock: 1, swap: { phase: 'rest', progress: 0 } }),
+      createNativeChatChrome: () => ({ expand, atLatest: () => true, reset: () => {}, pin: () => {}, dispose: () => {}, begin: () => {}, scroll: () => {}, release: () => {}, end: () => {} }),
+    },
+    './history-footer-controller': {
+      createNativeHistoryFooterController: () => ({
+        snapshot: () => ({ eventGeneration: 0, naturalGeneration: 0, minHeight: 0, visible: false, active: false, scope: '' }),
+        dispose: () => {}, syncActivity: () => {}, setEnabled: () => {}, setContentKey: () => {},
+        captureEvents: () => ({ onLatest: () => {}, onScrollDragStart: () => {}, onScroll: () => {}, onScrollEnd: () => {} }),
+        beforeHistoryPresentationFlush: () => {},
+      }),
+    },
+    './history-reading-hold': { createNativeReadingHold: () => ({ prepare: async () => () => {}, cancel: () => {} }) },
+    './history-scroll': {
+      createNativeHistoryScroll: () => ({
+        reset: () => {}, onScrollDragStart: () => {}, onScroll: () => {}, onScrollEnd: () => {},
+        onLoadMore: () => {}, onLoadMoreAtStart: () => {}, onTouchStart: () => {}, onTouchEnd: () => {}, onTouchCancel: () => {},
+        atRequestedOlderEdge: () => false, interaction: () => 'idle', idle: () => true, waitForRest: () => undefined,
+      }),
+    },
+  });
+  const { createChatDispatchController: makeDispatch } = loadProductionModule<{ createChatDispatchController: typeof createChatDispatchController }>(dispatchSource, {
+    nsh: nshMock,
+    '../ui/src/stores/composerQuotes': { EMPTY_COMPOSER_QUOTES },
+    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: () => {}, cancel: () => {}, hidden: () => false, pending: () => false, composerSnapshot: () => '', awaitsReveal: () => false }) },
+    './chat-composer-commands': { createChatComposerCommands },
+    './composer': { compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false) },
+    './composer-command-router': { isNativeBtwCommand },
+    './composer-reference-keyboard-native': {
+      createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => {
+        keyboard = options;
+        return { trigger: () => null, dismiss: () => {}, selection: () => undefined, composing: () => false };
+      },
+    },
+    './drafts': { sameAttachment: () => false },
+    './model': { list: () => [], messageFrom: () => null, record: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '' },
+    './new-session-admission': { createNewSessionAdmission: () => ({ run: async () => {}, reconcile: async () => {}, replaceOperation: () => {}, close: async () => {} }) },
+  });
+
+  const beforeBtwEffects = effects.length;
+  const overlays = makeOverlays({
+    target,
+    mode,
+    current: () => true,
+    active,
+    readOnlyPrompt,
+    canExpandComposer: () => false,
+    goalEnabled: () => false,
+    editorFocused: () => false,
+    selectedQuote: () => null,
+    bodyRows: () => [],
+    btw: {
+      route: route as never,
+      routes: routes as never,
+      pushRoute: next => nav.push(next as unknown as Record<string, unknown>),
+      replaceRoute: (previous, next) => nav.setRoutes(routes().map(entry => entry === (previous as unknown) ? (next as unknown as Record<string, unknown>) : entry)),
+      removeRoute: targetRoute => nav.setRoutes(routes().filter(entry => entry !== (targetRoute as unknown))),
+      runtimeScope: runtime,
+      createPageOperations: createPageOperations as never,
+      changesGenerationContext: () => ({}),
+      turnModelName: () => '',
+      onOpenLink: vi.fn(),
+      createOwner: createNativeOwner,
+    },
+  });
+  // Capture the two BTW effects registered inside createChatOverlayCoordinator:
+  // first is owner creation effect, second is btwPresentation.sync effect.
+  const btwEffects = effects.slice(beforeBtwEffects);
+  const btwOwnerEffect = btwEffects[2]!;
+  const btwSyncEffect = btwEffects[3]!;
+
+  const scrollController = makeScroll({
+    mode,
+    current: () => true,
+    active,
+    isRouteOnTop: () => routes().at(-1) === route,
+    operation: operations.operation as never,
+    historyGeneration: chat.historyGeneration,
+    bodyRowCount: () => 0,
+    historyKeys: () => [],
+    historyIndexOf: () => undefined,
+    more: chat.more,
+    loading: chat.loading,
+    olderLoading: chat.olderLoading,
+    historyError: chat.historyError,
+    hasGap: chat.hasGap,
+    streamState: chat.streamState,
+    loadOlder: chat.loadOlder,
+    loadLatestMessages: chat.load,
+    busy: chat.busy,
+    sending: chat.sending,
+    sendDispatchActive: () => false,
+    sendFlightPending: () => false,
+    streamingCount: () => 0,
+    replyStatusDisplayed: () => false,
+    searchOpen: overlays.searchOpen,
+    focusLoading: () => false,
+    editorFocused: () => false,
+    composerPinned: overlays.composerPinned,
+    footerContentKey: () => 'test',
+  });
+  scrollController.transcriptRef.set({ scrollToIndex: scrollToEnd, scrollToEnd } as never);
+
+  const openSelection = () => { if (!readOnlyPrompt()) overlays.modelPicker.set('model'); };
+  const openNewSessionDraft = () => { nav.push({ kind: 'new-session', project: { id: 'p', path: '/repo', name: 'Project' }, directory: '/repo' }); };
+
+  const dispatch = makeDispatch({
+    target,
+    chat: chat as never,
+    operations: operations as never,
+    conversationQuotes: () => EMPTY_COMPOSER_QUOTES,
+    readOnlyPrompt,
+    composerHeight: scrollController.composerHeight,
+    headerBottom: mode.headerBottom,
+    readTranscriptMetrics: scrollController.readTranscriptMetrics,
+    observeReplyMotion: () => () => {},
+    isRouteOnTop: () => routes().at(-1) === route,
+    chromeState: scrollController.chromeState,
+    atLatest: scrollController.atLatest,
+    expandChrome: () => scrollController.chrome.expand(),
+    following: scrollController.following,
+    setFollowing: scrollController.setFollowing,
+    resumeLatest: scrollController.resumeLatest,
+    scrollTranscriptToEnd: animated => scrollController.transcriptRef()?.scrollToEnd({ animated }),
+    searchOpen: overlays.searchOpen,
+    recording: overlays.recording,
+    attaching: overlays.attaching,
+    selectionBar: () => false,
+    contactComposing: () => false,
+    uncertainGoal: () => false,
+    editor: () => undefined,
+    compactEditor: () => null,
+    btwOwner: () => overlays.btw()?.owner ?? null,
+    openNewSessionDraft,
+    openSelection,
+    openTimeline: () => overlays.timelineOpen.set(true),
+    historyActions: () => sessionActions,
+    showChatError: key => error.set(key),
+  });
+
+  const api = {
+    commandRouter: dispatch.commandRouter,
+    modelPicker: overlays.modelPicker,
+    timelineOpen: overlays.timelineOpen,
+    btw: overlays.btw,
+    btwDraft: dispatch.btwDraft,
+    sendDraft: dispatch.sendDraft,
+    sendDisabled: dispatch.sendDisabled,
+    resumeLatest: scrollController.resumeLatest,
+    openNewSessionDraft,
   };
-  const evaluate = <T>(expression: string) => vm.runInNewContext(transpile(`(() => (${expression}))()`), { ...env, ...api }) as T;
+  const jsxEnv = {
+    overlays,
+    dispatch,
+    scroll: scrollController,
+    operations,
+    chat,
+    props: { route, target },
+    focusState: () => null,
+    messageFocus: { focus },
+    history: { props: historyProps, sessionActions },
+    NativeChatTimeline: 'NativeChatTimeline',
+    h,
+  };
+  const evaluate = <T>(expression: string) => vm.runInNewContext(transpile(`(() => (${expression}))()`), jsxEnv) as T;
   const elements: ts.JsxSelfClosingElement[] = [];
   const walk = (node: ts.Node) => { if (ts.isJsxSelfClosingElement(node)) elements.push(node); ts.forEachChild(node, walk); }; walk(chatNode);
-  const timeline = () => evaluate<Element>(print(elements.find(node => node.tagName.getText(source) === 'NativeChatTimeline')!)).props as NativeChatTimelineProps;
+  const timeline = () => evaluate<Element>(print(elements.find(node => node.tagName.getText(chatPageSource) === 'NativeChatTimeline')!)).props as NativeChatTimelineProps;
   const candidate = (name: string, submit: boolean, source: 'yuri' | 'opencode' = 'yuri', capturedOwner: object = operation) => keyboard!.chooseCommand?.({ id: `${source}:${name}`, name, source }, submit,
     { owner: capturedOwner, scope, text: document.text, start: 0, end: /^\/[^\s]*/.exec(document.text)![0].length, query: document.text.slice(1).split(/\s/)[0], editing: true });
   const disposeAll = () => { effects.forEach(dispose); globals.forEach(stop => stop()); };
-  const syncBtwRoute = () => run(effects[1]);
-  return { api, chat, attachments, queue, pending, setText, document: () => document, error, requests, candidate, timeline, evaluate, env, elements, nav, route,
-    createNativeOwner, scroll, expand, modelDismiss, historyProps, sessionActions, focus,
-    rerunOwner: () => { run(effects[0]); syncBtwRoute(); }, syncBtwRoute, setReply: (next: typeof reply) => { reply = next; },
+  const syncBtwRoute = () => run(btwSyncEffect);
+  return { api, chat, attachments, queue, pending, setText, document: () => document, error, requests, candidate, timeline, evaluate, elements, nav, route,
+    createNativeOwner, scroll: scrollToEnd, expand, modelDismiss, historyProps, sessionActions, focus,
+    rerunOwner: () => { run(btwOwnerEffect); syncBtwRoute(); }, syncBtwRoute, setReply: (next: typeof reply) => { reply = next; },
     replaceLease: () => { runtime.set({ hostID: 'host', lease: 'lease-2' }); operation = { ...operation, generation: 2, scope: runtime(), request: nativeRequest(runtime()!) }; },
     operation: () => operation, active, lifecycle, routes, dispose: disposeAll };
 }
@@ -186,7 +386,7 @@ test('actual Chat BTW pushes a NavPage route, stays active while on top, and cle
   expect(x.routes().at(-1)).toMatchObject({ kind: 'btw', source: x.route, owner: x.api.btw()!.owner, state: x.api.btw()!.state });
   expect(x.api.btw()!.owner.isCurrent()).toBe(true);
   expect((x.routes().at(-1) as { active: () => boolean }).active()).toBe(true);
-  expect(x.elements.some(node => node.tagName.getText(source) === 'NativeBtwSheet')).toBe(false);
+  expect(x.elements.some(node => node.tagName.getText(chatPageSource) === 'NativeBtwSheet')).toBe(false);
 
   // User pops Back from BTW page -> closes and clears side conversation
   x.nav.pop(); x.syncBtwRoute();
@@ -264,15 +464,15 @@ test('Host identity and Goal remain on their original route, and both real send 
   x.setText('/goal pause'); x.api.sendDraft(); expect(x.chat.send).toHaveBeenCalledTimes(2); expect(x.requests).toEqual([]);
   x.chat.sending.set(true); x.setText('/btw');
   const sends = x.elements.filter(node => {
-    if (node.tagName.getText(source) !== 'NativeComposerSend') return false;
+    if (node.tagName.getText(chatPageSource) !== 'NativeComposerSend') return false;
     for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
-      if (ts.isJsxElement(parent) && parent.openingElement.tagName.getText(source) === 'AssistantComposerField') return false;
+      if (ts.isJsxElement(parent) && parent.openingElement.tagName.getText(chatPageSource) === 'AssistantComposerField') return false;
     }
     return true;
   });
   expect(sends).toHaveLength(2);
   for (const element of sends) {
-    const attribute = element.attributes.properties.find((node): node is ts.JsxAttribute => ts.isJsxAttribute(node) && node.name.getText(source) === 'inFlight')!;
+    const attribute = element.attributes.properties.find((node): node is ts.JsxAttribute => ts.isJsxAttribute(node) && node.name.getText(chatPageSource) === 'inFlight')!;
     const expression = (attribute.initializer as ts.JsxExpression).expression!;
     expect(x.evaluate<boolean>(print(expression))).toBe(false);
   }

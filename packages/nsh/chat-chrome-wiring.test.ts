@@ -18,27 +18,32 @@ test('visible expanded composer controls keep touch admission while chrome begin
 });
 
 test('production latest action scrolls to the forward list end and resumes following', () => {
-  const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'application.tsx'), 'utf8');
-  const file = ts.createSourceFile('application.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const pageSource = readFileSync(path.join(dir, 'chat-page.tsx'), 'utf8');
+  const pageFile = ts.createSourceFile('chat-page.tsx', pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const scrollSource = readFileSync(path.join(dir, 'chat-scroll-controller.ts'), 'utf8');
+  const scrollFile = ts.createSourceFile('chat-scroll-controller.ts', scrollSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   let handler: string | undefined, resume: string | undefined;
-  function visit(node: ts.Node) {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === 'resumeLatest') resume = node.getText(file);
-    if (ts.isJsxOpeningElement(node) && node.attributes.properties.some(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(file) === 'testID' && attribute.initializer && ts.isStringLiteral(attribute.initializer) && attribute.initializer.text === 'compact-latest')) {
-      const attribute = node.attributes.properties.find(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(file) === 'onPress');
-      if (attribute && ts.isJsxAttribute(attribute) && attribute.initializer && ts.isJsxExpression(attribute.initializer)) handler = attribute.initializer.expression?.getText(file);
+  function visitPage(node: ts.Node) {
+    if (ts.isJsxOpeningElement(node) && node.attributes.properties.some(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(pageFile) === 'testID' && attribute.initializer && ts.isStringLiteral(attribute.initializer) && attribute.initializer.text === 'compact-latest')) {
+      const attribute = node.attributes.properties.find(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(pageFile) === 'onPress');
+      if (attribute && ts.isJsxAttribute(attribute) && attribute.initializer && ts.isJsxExpression(attribute.initializer)) handler = attribute.initializer.expression?.getText(pageFile);
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, visitPage);
   }
-  visit(file); expect(handler).toBeDefined(); expect(resume).toBeDefined();
+  function visitScroll(node: ts.Node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'resumeLatest') resume = node.getText(scrollFile);
+    ts.forEachChild(node, visitScroll);
+  }
+  visitPage(pageFile); visitScroll(scrollFile); expect(handler).toBeDefined(); expect(resume).toBeDefined();
   const scrollToIndex = vi.fn(), scrollToEnd = vi.fn(), expand = vi.fn();
-  const sessionFollowing = Object.assign(() => false, { set: vi.fn() });
-  const contactFollowing = Object.assign(() => false, { set: vi.fn() });
+  const following = Object.assign(() => false, { set: vi.fn() });
   let active = true;
-  const code = ts.transpileModule(`${resume}\nexports.press = ${handler};`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(`${resume}\nconst scroll = { resumeLatest };\nexports.press = ${handler};`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: { press?: () => void } = {};
-  vm.runInNewContext(code, { exports, current: () => active, chat: { active: () => active }, chrome: { expand, atLatest: () => false }, contactFlight: null, sessionFollowing, contactFollowing, transcriptRef: () => ({ scrollToIndex, scrollToEnd }) });
+  vm.runInNewContext(code, { exports, deps: { current: () => active, active: () => active }, chrome: { expand, atLatest: () => false }, following, transcriptRef: () => ({ scrollToIndex, scrollToEnd }) });
   exports.press!(); expect(scrollToEnd).toHaveBeenCalledExactlyOnceWith({ animated: true });
   expect(scrollToIndex).not.toHaveBeenCalled(); expect(expand).toHaveBeenCalledTimes(1);
-  expect(sessionFollowing.set).toHaveBeenCalledExactlyOnceWith(true);
+  expect(following.set).toHaveBeenCalledExactlyOnceWith(true);
   active = false; exports.press!(); expect(scrollToEnd).toHaveBeenCalledTimes(1);
 });

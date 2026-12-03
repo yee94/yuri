@@ -7,10 +7,10 @@ import { expect, it, vi } from 'vitest';
 import { connectErrorKey, isCameraScanCancelled, parseDirectOrPairingScan } from './mobile-init-model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const application = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
-const production = ts.transpileModule(application.statements.filter(statement =>
+const connectionSurface = ts.createSourceFile('connection-surface.tsx', readFileSync(path.join(root, 'connection-surface.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
+const production = ts.transpileModule(connectionSurface.statements.filter(statement =>
   ts.isFunctionDeclaration(statement) && ['scanWelcomeConnection', 'redeemFromWelcome', 'connectDirectFromWelcome'].includes(statement.name?.text ?? ''),
-).map(statement => statement.getText(application)).join('\n') + '\nscanWelcomeConnection;', {
+).map(statement => statement.getText(connectionSurface).replace(/^export\s+/, '')).join('\n') + '\nscanWelcomeConnection;', {
   compilerOptions: { target: ts.ScriptTarget.ES2023 },
 }).outputText;
 
@@ -35,6 +35,7 @@ function fixture(readScan: () => Promise<string>) {
     pendingPasswordTarget,
     welcomeController: { pairingLink: cell(''), panel: cell(null) },
     native: (name: string, input: unknown) => name === 'camera.scan' ? readScan() : connect(input),
+    platform: { os: 'ios' },
     connectionSnapshotFrom: (value: unknown) => value,
     loadConnections: load,
     refresh,

@@ -35,10 +35,10 @@ it('wires independent retirement, both production composers and both native inst
   expect(helper).toContain("cleanup(() => registration?.command('retire'))");
   expect(helper).not.toContain('active:');
   for (const [file, inputID] of [
-    ['application.tsx', 'composer'],
+    ['chat-page.tsx', 'composer'],
     ['new-session-page.tsx', 'new-session-composer'],
   ]) {
-    expect(readFileSync(path.join(root, file), 'utf8')).toContain(`<NativeSessionComposer inputID="${inputID}"`);
+    expect(readFileSync(path.join(root, file), 'utf8')).toMatch(new RegExp(`<NativeSessionComposer\\s+inputID="${inputID}"`));
   }
   expect(readFileSync(path.join(root, 'session-composer.tsx'), 'utf8')).toContain('<NativeComposerSpellcheck ownerID={glassID} inputID={props.inputID} />');
   for (const main of ['ios/main.swift', 'tests/history-production-uikit/main.swift']) {

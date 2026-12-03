@@ -53,7 +53,7 @@ function run(steps: string[]) {
 }
 
 test('the production composer keeps Changes/Tasks above the shared queue/Goal shell, then the single glass editor', () => {
-  const source = ts.createSourceFile('application.tsx', readFileSync(path.join(directory, 'application.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const source = ts.createSourceFile('chat-page.tsx', readFileSync(path.join(directory, 'chat-page.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const elements: ts.JsxSelfClosingElement[] = [];
   let editor = -1;
   const visit = (node: ts.Node) => {

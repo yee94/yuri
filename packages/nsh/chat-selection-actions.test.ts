@@ -6,22 +6,23 @@ import ts from 'typescript';
 import vm from 'node:vm';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const source = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
-const chatNode = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'Chat')!;
+const source = ts.createSourceFile('chat-selection-controller.ts', readFileSync(path.join(root, 'chat-selection-controller.ts'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TS);
+const controllerNode = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createChatSelectionController')!;
 const printer = ts.createPrinter();
 const print = (node: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, node, source);
-const transpile = (text: string) => ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
+const transpile = (text: string) => ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS } }).outputText;
 const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); };
 
 function buildSelectionFixture() {
-  const statements = chatNode.body!.statements;
+  const topConsts = source.statements.filter(stmt => ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some(d => ts.isIdentifier(d.name) && (d.name.text === 'SELECTION_CLEAR_DELAY_MS' || d.name.text === 'SELECTION_BAR_RELEASE_DELAY_MS')));
+  const statements = controllerNode.body!.statements;
   const keepNames = new Set([
     'selectedQuote', 'selectionAllowed', 'selectionBar',
     'selectionClearTimer', 'selectionBarReleaseTimer', 'selectionBarPressed', 'selectionClearedWhilePressed',
     'cancelSelectionBarTimers', 'holdSelectionBarPress', 'releaseSelectionBarPress',
-    'clearQuoteSelection', 'onQuoteSelection', 'quoteSelection',
+    'clearQuoteSelection', 'onQuoteSelection', 'resolveQuoteText', 'quoteSelection',
   ]);
-  const parts: string[] = [];
+  const parts: string[] = topConsts.map(stmt => print(stmt).replace(/^\s*export\s+/m, ''));
   for (const stmt of statements) {
     if (ts.isFunctionDeclaration(stmt) && stmt.name && keepNames.has(stmt.name.text)) {
       parts.push(print(stmt));
@@ -29,7 +30,6 @@ function buildSelectionFixture() {
       parts.push(print(stmt));
     }
   }
-  const route = { kind: 'chat' };
   const conversationQuotes = signal<readonly string[]>([]);
   const btwQuotes: string[] = [];
   const editCompactDraft = vi.fn();
@@ -44,27 +44,32 @@ function buildSelectionFixture() {
     },
     state: () => ({ open: false }),
   };
+  const deps = {
+    mode: { isSession: true, isRemote: false },
+    operation: () => operation,
+    operationCurrent: () => true,
+    btwOperation: () => operation,
+    btw: () => btwBinding,
+    statusCurrent: () => true,
+    isRouteOnTop: () => true,
+    readOnlyPrompt: () => false,
+    resizedComposer: () => false,
+    recording: () => false,
+    editorFocused: () => false,
+    sending: () => false,
+    canSend: () => true,
+    inputMode: () => 'normal' as const,
+    conversationQuotes,
+    editCompactDraft,
+  };
   const env = {
     signal,
     computed: <T>(fn: () => T) => fn,
     setTimeout,
     clearTimeout,
-    props: { route, target: { kind: 'session', id: 's1', directory: '/repo' } },
-    operations: { current: () => true, operation: () => operation },
-    btwOperations: { current: () => true, operation: () => operation },
-    statusCurrent: () => true,
-    nav: { routes: () => [route] },
-    readOnlyPrompt: () => false,
-    resizedComposer: () => false,
-    btw: () => btwBinding,
-    recording: () => false,
-    editorFocused: () => false,
+    deps,
     Keyboard: { dismiss: vi.fn() },
-    chat: { sending: () => false, canSend: () => true },
-    inputMode: () => 'normal',
-    conversationQuotes,
     appendComposerQuote: (existing: readonly string[], text: string) => [...existing, text],
-    editCompactDraft,
   };
   const code = `(() => {\n${parts.join('\n')}\nreturn { selectedQuote, selectionBar, holdSelectionBarPress, releaseSelectionBarPress, onQuoteSelection, quoteSelection };\n})()`;
   const api = vm.runInNewContext(transpile(code), env) as {

@@ -66,7 +66,7 @@ async function fixture(text = 'Admit the captured first message') {
 }
 
 function productionRetry(f: Awaited<ReturnType<typeof fixture>>) {
-  const source = ts.createSourceFile('application.tsx', readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
+  const source = ts.createSourceFile('chat-page.tsx', readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-page.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
   let callback: ts.Expression | undefined;
   const find = (node: ts.Node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -81,7 +81,7 @@ function productionRetry(f: Awaited<ReturnType<typeof fixture>>) {
   find(source); if (!callback) throw new Error('Missing production admission Retry callback');
   const expression = ts.createPrinter().printNode(ts.EmitHint.Expression, callback, source);
   return vm.runInNewContext(ts.transpileModule(`(${expression})`, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText,
-    { admission: f.admission, admissionState: () => f.states.at(-1) ?? 'idle', chat: f.chat, readOnlyPrompt: () => false }) as () => void;
+    { dispatch: { admission: f.admission, admissionState: () => f.states.at(-1) ?? 'idle' }, chat: f.chat, readOnlyPrompt: () => false }) as () => void;
 }
 
 describe('navigation-owned new-session admission', () => {

@@ -15,18 +15,22 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 function application() {
   type Route = { kind: string; owner?: Owner; directory?: string; [key: string]: unknown };
   type Owner = { controller: ReturnType<typeof createSetupTour>; directory?: string };
-  const source = readFileSync(path.join(root, 'application.tsx'), 'utf8');
-  const syntax = ts.createSourceFile('application.tsx', source, ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
   const unexpected = () => { throw new Error('Unexpected application fixture dependency invocation'); };
   const modules: Record<string, Record<string, unknown>> = {};
-  for (const statement of syntax.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
-    const module: Record<string, unknown> = {};
-    const bindings = statement.importClause?.namedBindings;
-    if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) if (!element.isTypeOnly) {
-      const name = element.propertyName?.text ?? element.name.text;
-      module[name] = () => { throw new Error(`Unexpected application fixture dependency: ${statement.moduleSpecifier.getText(syntax)}.${name}`); };
+  const sourceFiles = ['app-navigation.ts', 'workspace-surfaces.tsx', 'setup-tour-surface.tsx'] as const;
+  const sources = Object.fromEntries(sourceFiles.map(file => [file, readFileSync(path.join(root, file), 'utf8')])) as Record<(typeof sourceFiles)[number], string>;
+  for (const file of sourceFiles) {
+    const syntax = ts.createSourceFile(file, sources[file], ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
+    for (const statement of syntax.statements) if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      const specifier = statement.moduleSpecifier.text;
+      const module: Record<string, unknown> = modules[specifier] ?? {};
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) if (!element.isTypeOnly) {
+        const name = element.propertyName?.text ?? element.name.text;
+        module[name] ??= () => { throw new Error(`Unexpected application fixture dependency: ${statement.moduleSpecifier.getText(syntax)}.${name}`); };
+      }
+      modules[specifier] = module;
     }
-    modules[statement.moduleSpecifier.text] = module;
   }
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set(next: T) { value = next; } }); };
   let routes: Route[] = [], serial = 0, online = true;
@@ -37,30 +41,51 @@ function application() {
   const storageAPI = { getItem: async (key: string) => storage[key] ?? null, setItem: async (key: string, value: string) => { storageWrites.push(key); storage[key] = value; } };
   modules.nsh = { ...modules.nsh, signal, computed: <T>(read: () => T) => read, Storage: storageAPI, batch: (work: () => void) => work() };
   modules['./resource-retirement'] = { createResourceConnectionClear };
-  modules['nsh/base'].createNavStack = (initial: Route[]) => { routes = [...initial]; return nav; };
+  modules['nsh/base'] = { ...modules['nsh/base'], createNavStack: (initial: Route[]) => { routes = [...initial]; return nav; } };
   modules['./state'] = { ...modules['./state'], epoch: () => 1, captureHostOperation: () => operation, app: { connection: () => connection, projects: () => [] }, run: async (work: () => Promise<unknown>) => work(), report: unexpected };
   modules['./model'] = { ...modules['./model'], id: () => `synthetic-owner-${++serial}` };
   modules['./i18n'] = { t: (key: string) => key };
   modules['./settings'] = { ...modules['./settings'], SETTINGS_ENTRIES: [] };
   modules['./page-operations'] = { createPageOperations: (active: () => boolean) => ({ operation: () => active() ? operation : null }) };
-  modules['./features-bot-defaults'].createBotCreationContext = () => ({ snapshot: () => undefined });
+  modules['./features-bot-defaults'] = { ...modules['./features-bot-defaults'], createBotCreationContext: () => ({ snapshot: () => undefined }) };
+  modules['./read-swr'] = { createReadSWR: () => ({ load: async () => false, invalidate: () => {} }) };
   modules['./setup-tour-progress'] = { createSetupTourProgress };
-  modules['./mobile-welcome'].createWelcomeUiController = () => ({});
   modules['./history-import'] = { ...modules['./history-import'], createNativeHistoryImport: (input: { directory?: string; operation: typeof operation }) => createHistoryImport({ ...input, current: input.operation.current, send: input.operation.request }) };
   modules['./setup-tour'] = { ...modules['./setup-tour'], createNativeSetupTour: (input: { step?: SetupTourStep; directory?: string; historyImport: ReturnType<typeof createHistoryImport>; onMove: (step: SetupTourStep) => void; onClose: () => void }) => createSetupTour({ ...input, current: operation.current, send: operation.request }) };
-  const exports: Record<string, unknown> = {};
-  const compiled = ts.transpileModule(source + '\nexport const applicationTourFixture = { nav, projectSearchCommands, openSetupTour, closeTour, tourOwners, tourHistoryOwners, tourRootOperation, settingsCallbacks, SettingsOperationPage };', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' } }).outputText;
-  vm.runInNewContext(compiled, { exports, jsx: (type: unknown, props: Record<string, unknown>) => ({ type, props }), require: (name: string) => { if (!(name in modules)) throw new Error('Unlisted application dependency ' + name); return modules[name]; } });
-  const fixture = exports.applicationTourFixture as { projectSearchCommands: (directory?: string) => Array<{ id: string; title: string; onSelect: () => void }>; openSetupTour: (directory?: string) => Promise<void>; closeTour: (owner: Owner) => void; tourRootOperation: { set: (value: typeof operation) => void }; tourOwners: Set<Owner>; settingsCallbacks: { onOpen: (route: { page: string }) => void }; SettingsOperationPage: (props: { route: Route }) => { props: Record<string, unknown> } };
+  const load = (file: (typeof sourceFiles)[number], extra = '') => {
+    const exports: Record<string, unknown> = {};
+    const compiled = ts.transpileModule(sources[file] + extra, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' } }).outputText;
+    vm.runInNewContext(compiled, { exports, jsx: (type: unknown, props: Record<string, unknown>) => ({ type, props }), require: (name: string) => { if (!(name in modules)) throw new Error('Unlisted application dependency ' + name); return modules[name]; } });
+    return exports;
+  };
+  const appNav = load('app-navigation.ts');
+  modules['./app-navigation'] = appNav;
+  const workspace = load('workspace-surfaces.tsx');
+  modules['./workspace-surfaces'] = workspace;
+  const tour = load('setup-tour-surface.tsx', '\nexport const tourInternalFixture = { tourOwners, tourHistoryOwners, tourRootOperation };');
+  const tourInternal = tour.tourInternalFixture as { tourOwners: Set<Owner>; tourHistoryOwners: Map<string, unknown>; tourRootOperation: { set: (value: typeof operation) => void } };
+  const openSetupTour = tour.openSetupTour as (directory?: string) => Promise<void>;
+  const rawProjectSearchCommands = appNav.projectSearchCommands as (options: { directory?: string; onOpenSetupTour: (directory?: string) => Promise<void> }) => Array<{ id: string; title: string; onSelect: () => void }>;
+  const fixture = {
+    nav: appNav.nav,
+    projectSearchCommands: (directory?: string) => rawProjectSearchCommands({ directory, onOpenSetupTour: openSetupTour }),
+    openSetupTour,
+    closeTour: tour.closeTour as (owner: Owner) => void,
+    tourOwners: tourInternal.tourOwners,
+    tourHistoryOwners: tourInternal.tourHistoryOwners,
+    tourRootOperation: tourInternal.tourRootOperation,
+    settingsCallbacks: appNav.settingsCallbacks as { onOpen: (route: { page: string }) => void },
+    SettingsOperationPage: workspace.SettingsOperationPage as (props: { route: Route }) => { props: Record<string, unknown> },
+  };
   fixture.tourRootOperation.set(operation);
   return { fixture, nav, storage, storageWrites, requests, suspend() { online = false; } };
 }
 
 describe('actual application Tour command and exact navigation closures', () => {
   it('actual Chat admission effect runs once, reconciles only a replacement token and never runs for null/hidden/stale authority', () => {
-    const source = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
-    const chat = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'Chat')!;
-    const statements = [...chat.body!.statements];
+    const source = ts.createSourceFile('chat-dispatch-controller.ts', readFileSync(path.join(root, 'chat-dispatch-controller.ts'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TS);
+    const controller = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createChatDispatchController')!;
+    const statements = [...controller.body!.statements];
     const index = statements.findIndex(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === 'admissionAttempted'));
     const text = statements.slice(index, index + 3).map(node => node.getText(source)).join('\n');
     expect(text).toContain('admission.reconcile()');
@@ -72,6 +97,7 @@ describe('actual application Tour command and exact navigation closures', () => 
     vm.runInNewContext(ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText, {
       effect: (work: () => void) => { tick = work; work(); }, untracked: (work: () => void) => work(),
       operations: { operation: () => operation }, chat: { active: () => active }, lifecycle: () => 'active',
+      deps: { handoff: undefined }, firstSend: undefined,
       admission: { replaceOperation: (token: Token) => replacements.push(token), run: () => { runs++; }, reconcile: () => { reconciles++; } },
     });
     expect([runs, reconciles]).toEqual([0, 0]); operation = first; tick(); tick(); expect([runs, reconciles]).toEqual([1, 0]);
@@ -94,13 +120,14 @@ describe('actual application Tour command and exact navigation closures', () => 
     expect(f.requests).toEqual([]);
   });
   it('preserves the single runtime observer/notification root and mounts Tour routes without a second NavPage wrapper', () => {
-    const source = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
+    const appSource = ts.createSourceFile('application.tsx', readFileSync(path.join(root, 'application.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
     const calls: string[] = [];
-    const visit = (node: ts.Node) => { if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) calls.push(node.expression.text); ts.forEachChild(node, visit); }; visit(source);
+    const visit = (node: ts.Node) => { if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) calls.push(node.expression.text); ts.forEachChild(node, visit); }; visit(appSource);
     expect(calls.filter(name => name === 'observeRuntime')).toHaveLength(1); expect(calls.filter(name => name === 'createNativeNotificationRoot')).toHaveLength(1);
+    const tourSource = ts.createSourceFile('setup-tour-surface.tsx', readFileSync(path.join(root, 'setup-tour-surface.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
     for (const name of ['SetupTourRoutePage', 'SetupTourDetailRoutePage']) {
-      const component = source.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === name)!;
-      expect(component.getText(source)).not.toContain('<NavPage');
+      const component = tourSource.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === name)!;
+      expect(component.getText(tourSource)).not.toContain('<NavPage');
     }
   });
   it('module startup never opens a Tour; the real command uses tour.open and carries only the actual focus directory', async () => {

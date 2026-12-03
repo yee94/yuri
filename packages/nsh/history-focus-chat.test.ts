@@ -76,11 +76,13 @@ test('production search forwards the exact message identity and loads its opaque
 }, 75000);
 
 test('production message navigation delegates to the one native List command owner', () => {
-  const source = readFileSync(path.join(cwd, 'application.tsx'), 'utf8');
-  expect(source).toContain('messageID: options?.messageID');
-  expect(source).toContain('messageID={route.messageID}');
-  expect(source).toContain('createNativeHistoryFocus({');
-  expect(source).toContain('ref={value => transcriptRef.set(value)}');
-  expect(source).toContain('list.scrollToIndex({ index, animated: false, viewPosition: .5 });');
-  expect(source).toContain('cleanup(() => messageFocus.cancel());');
+  const appNavigation = readFileSync(path.join(cwd, 'app-navigation.ts'), 'utf8');
+  const application = readFileSync(path.join(cwd, 'application.tsx'), 'utf8');
+  const chatPage = readFileSync(path.join(cwd, 'chat-page.tsx'), 'utf8');
+  expect(appNavigation).toContain('messageID: options?.messageID');
+  expect(application).toContain('messageID={route.messageID}');
+  expect(chatPage).toContain('createNativeHistoryFocus({');
+  expect(chatPage).toContain('scroll.transcriptRef.set(value)');
+  expect(chatPage).toContain('list.scrollToIndex({ index, animated: false, viewPosition: .5 });');
+  expect(chatPage).toContain('cleanup(() => messageFocus.cancel());');
 });
