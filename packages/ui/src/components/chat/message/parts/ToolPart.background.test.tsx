@@ -81,6 +81,8 @@ test.each([false, true])('shell display drops trailing blank lines without chang
     const normalizationCount = () => replace.mock.calls.filter(([pattern]) => (
         pattern instanceof RegExp && pattern.source === '[\\r\\n]+$'
     )).length;
+    await act(async () => root!.render(<ToolPart part={part} isExpanded={false} onToggle={() => {}} isMobile={isMobile} />));
+    expect(normalizationCount()).toBe(0);
     await act(async () => root!.render(<ToolPart part={part} isExpanded onToggle={() => {}} isMobile={isMobile} />));
     expect(host.querySelector('[data-shell-peek="lines"]')?.textContent).toBe('first line\n\n  indented result');
     expect((part.state as { output: string }).output).toBe(output);
@@ -96,7 +98,7 @@ test.each([false, true])('shell display drops trailing blank lines without chang
     expect(normalizationCount()).toBe(initialCount + 1);
 });
 
-test.each([false, true])('shell renders collapsed micro-summary, non-zero exit badge, 4-line peek, and opens inspector without mutating raw output (mobile=%s)', async (isMobile) => {
+test.each([false, true])('shell keeps collapsed row clean and surfaces exit badge, summary, and inspector inside expanded peek (mobile=%s)', async (isMobile) => {
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
         matches: query.includes('prefers-reduced-motion'),
         media: query,
@@ -129,17 +131,22 @@ test.each([false, true])('shell renders collapsed micro-summary, non-zero exit b
         },
     } as ToolPartType;
 
-    // Collapsed row shows micro-summary pill + non-zero exit badge, zero highlighting mounted
+    // Collapsed row omits summary pills and exit badges, mounting zero highlighting
     await act(async () => root!.render(<ToolPart part={part} isExpanded={false} onToggle={onToggle} isMobile={isMobile} />));
-    const pill = host.querySelector<HTMLButtonElement>('[data-shell-summary-pill]')!;
-    expect(pill).not.toBeNull();
-    expect(pill.textContent).toContain('state: running');
-    expect(host.querySelector('[data-shell-exit-badge="75"]')).not.toBeNull();
+    expect(host.querySelector('[data-shell-summary-pill]')).toBeNull();
+    expect(host.querySelector('[data-shell-exit-badge="75"]')).toBeNull();
     expect(host.querySelector('[data-highlighted-output]')).toBeNull();
     expect((part.state as { output: string }).output).toBe(rawOutput);
 
-    // Clicking summary pill opens inspector without toggling row expansion
-    await act(async () => pill.click());
+    // Expanded peek renders flat JSON inline key=value flow, exit badge, and inspector trigger
+    await act(async () => root!.render(<ToolPart part={part} isExpanded onToggle={onToggle} isMobile={isMobile} />));
+    expect(host.querySelector('[data-shell-peek="flat-json"]')?.textContent).toContain('state=running');
+    expect(host.querySelector('[data-shell-exit-badge="75"]')).not.toBeNull();
+    const openBtn = host.querySelector<HTMLButtonElement>('[data-shell-open-inspector]')!;
+    expect(openBtn).not.toBeNull();
+
+    // Clicking inspector trigger opens inspector without toggling row expansion
+    await act(async () => openBtn.click());
     expect(onToggle).not.toHaveBeenCalled();
     expect(document.querySelector('[data-shell-inspector-body]')).not.toBeNull();
     expect(document.querySelector('[data-shell-inspector-view="fields"]')).not.toBeNull();
@@ -147,10 +154,18 @@ test.each([false, true])('shell renders collapsed micro-summary, non-zero exit b
     await act(async () => closeBtn.click());
     expect(document.querySelector('[data-shell-inspector-body]')).toBeNull();
 
-    // Expanded peek renders flat JSON inline key=value flow and inspector trigger
-    await act(async () => root!.render(<ToolPart part={part} isExpanded onToggle={onToggle} isMobile={isMobile} />));
-    expect(host.querySelector('[data-shell-peek="flat-json"]')?.textContent).toContain('state=running');
-    expect(host.querySelector('[data-shell-open-inspector]')).not.toBeNull();
+    // Non-flat log output surfaces summary hint + exit badge inside expanded peek
+    const logPart = {
+        ...part,
+        id: 'tool-shell-log',
+        state: {
+            ...part.state,
+            output: 'RUN v4.1.11\nTests  1 failed | 4 skipped (5)\n\nExit code: 1',
+        },
+    } as ToolPartType;
+    await act(async () => root!.render(<ToolPart part={logPart} isExpanded onToggle={onToggle} isMobile={isMobile} />));
+    expect(host.querySelector('[data-shell-peek-summary]')?.textContent).toContain('1 failed · 4 skipped');
+    expect(host.querySelector('[data-shell-exit-badge="1"]')).not.toBeNull();
 });
 
 test('task message avatars match sidebar faces for distinct tasks, late identity and continuation', async () => {

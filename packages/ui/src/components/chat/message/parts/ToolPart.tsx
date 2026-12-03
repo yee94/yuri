@@ -1466,6 +1466,8 @@ const ShellExpandedPeek: React.FC<ShellExpandedPeekProps> = ({
     const showCommandBlock = command.trim().length > 0 && isMultiLineOrLongCommand(command);
     const hasOutput = parsed.cleanBody.trim().length > 0;
     const showFooter = hasOutput || showCommandBlock;
+    const showNonZeroExit = parsed.exitCode !== null && parsed.exitCode !== 0;
+    const showInlineSummary = Boolean(parsed.summaryHint) && !(parsed.isJson && parsed.isFlatObject);
     const footerCountLabel = parsed.truncatedLineCount > 0
         ? (parsed.truncatedLineCount === 1
             ? t('chat.toolPart.shell.moreLinesSingle', { count: 1 })
@@ -1507,9 +1509,9 @@ const ShellExpandedPeek: React.FC<ShellExpandedPeekProps> = ({
             onClick={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
-            <div className="tool-output-surface min-w-0 space-y-1.5 rounded-lg border border-[var(--interactive-border)] px-2.5 py-2">
+            <div className="tool-output-surface min-w-0 space-y-1.5 rounded-xl bg-[color-mix(in_srgb,var(--surface-foreground)_3%,transparent)] px-2.5 py-2">
                 {showCommandBlock ? (
-                    <div className="group/cmd flex items-start gap-2 rounded-md bg-[var(--surface-subtle)] px-2 py-1.5 typography-code">
+                    <div className="group/cmd flex items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--surface-foreground)_4%,transparent)] px-2 py-1.5 typography-code">
                         <span className="select-none font-semibold text-muted-foreground">$</span>
                         <pre
                             className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-all text-foreground"
@@ -1553,19 +1555,42 @@ const ShellExpandedPeek: React.FC<ShellExpandedPeekProps> = ({
                             {parsed.previewLines.join('\n')}
                         </pre>
                     )
-                ) : state.status === 'completed' ? (
-                    <div data-shell-peek="empty" className="typography-micro text-muted-foreground">
-                        {parsed.exitCode !== null
-                            ? t('chat.toolPart.shell.noOutputWithExitCode', { code: parsed.exitCode })
-                            : t('chat.toolPart.noOutputProduced')}
+                ) : state.status === 'completed' || showNonZeroExit ? (
+                    <div data-shell-peek="empty" className="flex items-center justify-between gap-2 typography-micro text-muted-foreground">
+                        <span>
+                            {!showFooter && !showNonZeroExit && parsed.exitCode !== null
+                                ? t('chat.toolPart.shell.noOutputWithExitCode', { code: parsed.exitCode })
+                                : t('chat.toolPart.noOutputProduced')}
+                        </span>
+                        {!showFooter && showNonZeroExit ? <ShellExitBadge code={parsed.exitCode} /> : null}
                     </div>
                 ) : null}
 
                 {showFooter ? (
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <span className="min-w-0 truncate typography-micro text-muted-foreground">
-                            {footerCountLabel ?? ''}
-                        </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            {showNonZeroExit ? <ShellExitBadge code={parsed.exitCode} /> : null}
+                            {showInlineSummary ? (
+                                <span
+                                    data-shell-peek-summary
+                                    className="inline-flex max-w-[18rem] items-center gap-1 truncate rounded-md bg-[color-mix(in_srgb,var(--surface-foreground)_6%,transparent)] px-1.5 py-px font-mono text-[11px] leading-4 text-foreground/85"
+                                >
+                                    {parsed.isJson ? (
+                                        <Icon
+                                            name="code-box"
+                                            className="size-3 shrink-0"
+                                            style={{ color: 'var(--syntax-variable-property)' }}
+                                        />
+                                    ) : null}
+                                    <span className="truncate">{parsed.summaryHint}</span>
+                                </span>
+                            ) : null}
+                            {footerCountLabel ? (
+                                <span className="min-w-0 truncate typography-micro text-muted-foreground">
+                                    {footerCountLabel}
+                                </span>
+                            ) : null}
+                        </div>
                         <Button
                             variant="default"
                             size="xs"
@@ -2401,9 +2426,10 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
     const shellCommand = isBashDisplayTool && typeof input?.command === 'string' ? input.command : '';
     const shellRawOutput = isBashDisplayTool && typeof stateWithData.output === 'string' ? stateWithData.output : '';
     const shellMetadataExitCode = isBashDisplayTool ? readMetadataExitCode(metadata) : null;
+    const shouldParseShellOutput = isBashDisplayTool && (isExpanded || shellInspectorOpen);
     const parsedShellOutput = React.useMemo(
-        () => (isBashDisplayTool ? parseShellOutput(shellRawOutput, shellMetadataExitCode) : null),
-        [isBashDisplayTool, shellMetadataExitCode, shellRawOutput],
+        () => (shouldParseShellOutput ? parseShellOutput(shellRawOutput, shellMetadataExitCode) : null),
+        [shouldParseShellOutput, shellMetadataExitCode, shellRawOutput],
     );
     const handleOpenShellInspector = useEvent(() => {
         setShellInspectorOpen(true);
@@ -2963,35 +2989,6 @@ const ToolPartContent: React.FC<ToolPartProps> = ({
                                 : t('chat.sessionBackground.moveRunning')}
                         </TooltipContent>
                     </Tooltip>
-                ) : null}
-                {isBashDisplayTool && !effectiveActive && parsedShellOutput?.summaryHint ? (
-                    <button
-                        type="button"
-                        data-shell-summary-pill
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            setShellInspectorOpen(true);
-                        }}
-                        onKeyDown={(event) => event.stopPropagation()}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        aria-label={t('chat.toolPart.shell.openInspector')}
-                        aria-haspopup="dialog"
-                        aria-expanded={shellInspectorOpen}
-                        title={t('chat.toolPart.shell.openInspector')}
-                        className="hidden sm:inline-flex max-w-[16rem] shrink-0 items-center gap-1 rounded-full border border-[var(--interactive-border)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] leading-4 text-foreground transition-colors hover:bg-interactive-hover cursor-pointer"
-                    >
-                        {parsedShellOutput.isJson ? (
-                            <Icon
-                                name="code-box"
-                                className="size-3 shrink-0"
-                                style={{ color: 'var(--syntax-variable-property)' }}
-                            />
-                        ) : null}
-                        <span className="truncate">{parsedShellOutput.summaryHint}</span>
-                    </button>
-                ) : null}
-                {isBashDisplayTool && !effectiveActive && parsedShellOutput && parsedShellOutput.exitCode !== null && parsedShellOutput.exitCode !== 0 ? (
-                    <ShellExitBadge code={parsedShellOutput.exitCode} />
                 ) : null}
                 {!isFileNavTool && (!isTaskTool || showSubagentTaskDetails) ? (
                     <span

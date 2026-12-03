@@ -169,3 +169,32 @@ test('supports search filtering and error-only toggle on log output', async () =
     expect(dialog.querySelector('[data-shell-inspector-view="log"]')?.textContent).toContain('expected 428');
     expect(dialog.querySelector('[data-shell-inspector-view="log"]')?.textContent).not.toContain('restores scroll anchor');
 });
+
+test('formats nested JSONL event objects readably without [object Object] or interactive-border stacking', async () => {
+    const jsonl = [
+        '{"event":"step_update","step_update":{"step_index":61,"state":"DONE","step_type":"tool","tool_name":"edit_file"}}',
+        '{"event":"step_update","step_update":{"step_index":62,"state":"ERROR","tool_name":"run_command","error":"denied"}}',
+    ].join('\n');
+    const parsed = parseShellOutput(jsonl);
+
+    await act(async () =>
+        root.render(
+            <ShellOutputInspector
+                open
+                onOpenChange={() => {}}
+                isMobile={false}
+                title="tail events.jsonl"
+                command="tail -n 30 events.jsonl"
+                parsed={parsed}
+            />,
+        ),
+    );
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const eventsView = dialog.querySelector('[data-shell-inspector-view="events"]')!;
+    expect(eventsView.textContent).not.toContain('[object Object]');
+    expect(eventsView.textContent).toContain('state=DONE');
+    expect(eventsView.textContent).toContain('tool_name=edit_file');
+    expect(eventsView.textContent).toContain('state=ERROR');
+    expect(dialog.innerHTML).not.toContain('border-[var(--interactive-border)]');
+});

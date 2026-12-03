@@ -28,7 +28,7 @@ function Fixture() {
       content: [{
         type: 'text',
         text: [
-          'RUN  v4.1.11 /fixture',
+          `RUN  v4.1.11 /fixture/${'long-directory/'.repeat(16)}end-of-line`,
           '✓ src/alpha.test.ts (3 tests) 12ms',
           '✓ src/beta.test.ts (2 tests) 8ms',
           '❯ src/gamma.test.ts (1 test)',
@@ -40,15 +40,29 @@ function Fixture() {
       }],
     },
   };
+  const eventShell: Row = {
+    id: 'event-shell',
+    name: 'shell',
+    state: {
+      status: 'completed',
+      input: { command: 'tail build-events.jsonl' },
+      content: [{ type: 'text', text: [
+        'Latest build events',
+        '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","tool_name":"load_fixture"}}',
+        '{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","tool_name":"run_tests"}}',
+      ].join('\n') }],
+    },
+  };
   const skill = { id: 'loaded-skill', name: 'skill', state: { status: 'completed', input: { id: 'fixture-skill' }, content: [{ type: 'text', text: '<skill_content name="fixture-skill">\n# Fixture skill heading\n\nUse **native Markdown** here.\n</skill_content>' }] } };
   const current = signal(true);
-  return <View>
+  return <View class="flex-1 bg-background px-3 py-4">
     <NativeToolRow tool={tool()} target={{ kind: 'session', id: 'fixture', title: 'Fixture', directory: '/fixture' }} current={current} />
     <NativeToolRow tool={jsonShell} target={{ kind: 'session', id: 'fixture', title: 'Fixture', directory: '/fixture' }} current={current} />
     <NativeToolRow tool={logShell} target={{ kind: 'session', id: 'fixture', title: 'Fixture', directory: '/fixture' }} current={current} />
+    <NativeToolRow tool={eventShell} target={{ kind: 'session', id: 'fixture', title: 'Fixture', directory: '/fixture' }} current={current} />
     <NativeToolRow tool={skill} target={{ kind: 'session', id: 'fixture', title: 'Fixture', directory: '/fixture' }} current={current} />
-    <Button testID="replace-tool" onPress={() => tool.set({ id: 'literal-shell', tool: 'shell', state: { status: 'error', input: { command: 'printf replacement' }, error: 'fixture failure' } })}><Text>Replace fixture tool</Text></Button>
-    <Button testID="expire-page" onPress={() => current.set(false)}><Text>Expire fixture page</Text></Button>
+    <Button testID="replace-tool" onPress={() => tool.set({ id: 'literal-shell', tool: 'shell', state: { status: 'error', input: { command: 'printf replacement' }, metadata: { exitCode: 2 }, error: 'fixture failure' } })}><Text class="text-muted-foreground">Replace fixture tool</Text></Button>
+    <Button testID="expire-page" onPress={() => current.set(false)}><Text class="text-muted-foreground">Expire fixture page</Text></Button>
   </View>;
 }
 mount(Fixture);
