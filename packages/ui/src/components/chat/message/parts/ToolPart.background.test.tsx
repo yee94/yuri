@@ -82,7 +82,7 @@ test.each([false, true])('shell display drops trailing blank lines without chang
         pattern instanceof RegExp && pattern.source === '[\\r\\n]+$'
     )).length;
     await act(async () => root!.render(<ToolPart part={part} isExpanded onToggle={() => {}} isMobile={isMobile} />));
-    expect(host.querySelector('[data-highlighted-output]')?.textContent).toBe('first line\n\n  indented result');
+    expect(host.querySelector('[data-shell-peek="lines"]')?.textContent).toBe('first line\n\n  indented result');
     expect((part.state as { output: string }).output).toBe(output);
     const initialCount = normalizationCount();
     expect(initialCount).toBeGreaterThan(0);
@@ -92,8 +92,65 @@ test.each([false, true])('shell display drops trailing blank lines without chang
     expect(normalizationCount()).toBe(initialCount);
     const updated = { ...part, state: { ...part.state, output: 'new output\n\n' } } as ToolPartType;
     await act(async () => root!.render(<ToolPart part={updated} isExpanded onToggle={() => {}} isMobile={isMobile} />));
-    expect(host.querySelector('[data-highlighted-output]')?.textContent).toBe('new output');
+    expect(host.querySelector('[data-shell-peek="lines"]')?.textContent).toBe('new output');
     expect(normalizationCount()).toBe(initialCount + 1);
+});
+
+test.each([false, true])('shell renders collapsed micro-summary, non-zero exit badge, 4-line peek, and opens inspector without mutating raw output (mobile=%s)', async (isMobile) => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: () => true,
+    }));
+    live.store = createStore(() => ({ status: { type: 'idle' } as SessionStatus }));
+    live.messages = [];
+    const host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    const rawJson = '{"state": "running", "tmux": "agy-e617296134c782b3dac7"}';
+    const rawOutput = `${rawJson}\n\nExit code: 75`;
+    const onToggle = vi.fn();
+    const part = {
+        id: 'tool-shell-json', sessionID: 'ses_parent', messageID: 'msg_parent',
+        type: 'tool', tool: 'shell', callID: 'call-shell-json',
+        state: {
+            status: 'completed',
+            input: { command: 'python3 dispatch.py wait' },
+            metadata: {},
+            output: rawOutput,
+            title: 'Shell',
+            time: { start: 100, end: 45_200 },
+        },
+    } as ToolPartType;
+
+    // Collapsed row shows micro-summary pill + non-zero exit badge, zero highlighting mounted
+    await act(async () => root!.render(<ToolPart part={part} isExpanded={false} onToggle={onToggle} isMobile={isMobile} />));
+    const pill = host.querySelector<HTMLButtonElement>('[data-shell-summary-pill]')!;
+    expect(pill).not.toBeNull();
+    expect(pill.textContent).toContain('state: running');
+    expect(host.querySelector('[data-shell-exit-badge="75"]')).not.toBeNull();
+    expect(host.querySelector('[data-highlighted-output]')).toBeNull();
+    expect((part.state as { output: string }).output).toBe(rawOutput);
+
+    // Clicking summary pill opens inspector without toggling row expansion
+    await act(async () => pill.click());
+    expect(onToggle).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-shell-inspector-body]')).not.toBeNull();
+    expect(document.querySelector('[data-shell-inspector-view="fields"]')).not.toBeNull();
+    const closeBtn = document.querySelector<HTMLButtonElement>('[aria-label="dialog.common.actions.close"]')!;
+    await act(async () => closeBtn.click());
+    expect(document.querySelector('[data-shell-inspector-body]')).toBeNull();
+
+    // Expanded peek renders flat JSON inline key=value flow and inspector trigger
+    await act(async () => root!.render(<ToolPart part={part} isExpanded onToggle={onToggle} isMobile={isMobile} />));
+    expect(host.querySelector('[data-shell-peek="flat-json"]')?.textContent).toContain('state=running');
+    expect(host.querySelector('[data-shell-open-inspector]')).not.toBeNull();
 });
 
 test('task message avatars match sidebar faces for distinct tasks, late identity and continuation', async () => {
