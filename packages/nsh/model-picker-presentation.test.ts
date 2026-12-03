@@ -44,18 +44,38 @@ test('short flicks use the same Web snap projection and downward collapsed flick
   expect(close).toHaveBeenCalledOnce();
 });
 
-test('Android uses the native detent and reserves clipped space only at the resting lower detent', () => {
+test('Android follows the native detent and delegates settled bottom inset to Sheet', () => {
   const { sheet, keyboard, rotate } = controller(true);
-  const view = sheet.nativeProps();
-  expect(view).toMatchObject({ detent: { fraction: .72 } });
-  expect(sheet.clippedBottom()).toBeCloseTo(211.12);
-  keyboard(260); expect(sheet.clippedBottom()).toBe(0);
-  keyboard(0); expect(sheet.clippedBottom()).toBeCloseTo(211.12);
-  // Android serializes the detent through its native f32 representation.
-  view.onDetentChange({ detent: { fraction: Math.fround(.98) } });
-  expect(sheet.nativeProps().detent).toEqual({ fraction: .98 });
+  expect(sheet.detent()).toEqual({ fraction: .72 });
   expect(sheet.clippedBottom()).toBe(0);
+  keyboard(260); expect(sheet.clippedBottom()).toBe(0);
+  keyboard(0); expect(sheet.clippedBottom()).toBe(0);
+  // Android serializes the detent through its native f32 representation.
+  sheet.onDetentChange({ detent: { fraction: Math.fround(.98) } });
+  expect(sheet.detent()).toEqual({ fraction: .98 });
+  expect(sheet.clippedBottom()).toBe(0);
+  sheet.onDetentChange({ detent: { fraction: Math.fround(.72) } });
+  expect(sheet.detent()).toEqual({ fraction: .72 });
   sheet.reset(); rotate();
-  expect(sheet.nativeProps().detent).toEqual({ fraction: .72 });
-  expect(sheet.clippedBottom()).toBeCloseTo(104.52);
+  expect(sheet.clippedBottom()).toBe(0);
+});
+test('other platforms own their detents', () => {
+  const { sheet } = controller();
+  sheet.onDetentChange({ detent: { fraction: .98 } });
+  expect(sheet.detent()).toBeUndefined(); expect(sheet.clippedBottom()).toBe(0);
+  expect(sheet.height()).toBeCloseTo(594.16);
+});
+
+test('picker sheets pass detent as an attribute, which a spread call result would freeze at its first value', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  for (const file of ['chat-composer-selection.tsx', 'new-session-modal.tsx', 'features-model-picker.tsx']) {
+    const source = ts.createSourceFile(file, readFileSync(path.join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const bound: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isJsxAttribute(node) && ['detent', 'onDetentChange'].includes(node.name.getText())) bound.push(node.getText());
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(bound, file).toEqual(['detent={sheet.detent()}', 'onDetentChange={sheet.onDetentChange}']);
+  }
 });

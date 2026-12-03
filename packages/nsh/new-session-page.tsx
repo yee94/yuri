@@ -25,6 +25,7 @@ import { NativeNewSessionModal } from './new-session-modal';
 import { createDraftBranchCatalog, NewSessionBranches } from './new-session-branches';
 import { NativeNewSessionInputAX } from './new-session-native-owners';
 import { NativeSheetSearch } from './sheet-search';
+import { ModelPickerFooter } from './model-picker-footer';
 import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { native } from './runtime';
@@ -269,7 +270,6 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <If when={owner.creationUnknown() && !owner.submitting()}><NewSessionRecovery owner={owner} current={current} pending={pending} perform={perform} /></If>
         <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
         <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
-        <If when={owner.status() === 'loading' || owner.durable.status() === 'loading'}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If>
       </Scroll>
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
@@ -364,7 +364,7 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
   const modelLabel = () => getProviderModelDisplayName(catalog.providers().find(provider => provider.id === model().providerID), model().modelID) || t('chat.modelControls.selectModel');
   return <NativeComposerSelectionControls agentID="new-session-agent" modelID="new-session-model" agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agentLabel()}
     agentLabelVisible={labelVisible()} agentDisabled={!current() || pending()} model={model()} modelLabel={modelLabel()}
-    modelLoading={!model().modelID && catalog.busy()} modelUnavailable={false} modelDisabled={!current()} onCycle={() => { void cycle(); }} onOpen={value => { if (current()) props.onOpen(value); }} />;
+    modelLoading={false} modelUnavailable={false} modelDisabled={!current()} onCycle={() => { void cycle(); }} onOpen={value => { if (current()) props.onOpen(value); }} />;
 }
 
 function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: () => boolean; visible: () => boolean; onSubmit: (item: StarterItem, source?: ViewRef | null) => void; onGestureActiveChange?: (active: boolean) => void }) {
@@ -553,7 +553,7 @@ function NewSessionProjects(props: { owner: Ownership['owner']; sheet: ModelPick
       placeholder={t('chat.chatInput.draftPicker.searchProjects')} accessibilityLabel={t('chat.chatInput.draftPicker.searchProjects')}
       registration={<NativeNewSessionInputAX field="project" label={t('chat.chatInput.draftPicker.searchProjects')} />}
       onChange={event => { if (props.current()) search.set(event.value); }} onClear={() => search.set('')} /></View>
-    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-4">
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-4" contentStyle={props.sheet.native ? { paddingBottom: 16 + props.sheet.clippedBottom() } : undefined}>
       <If when={results().length > 0}><View class="rounded-2xl bg-card overflow-hidden px-1 py-1">
       <Each of={results()}>{project => <Button testID={`new-session-project-${project().id}`} class="min-h-[64px] px-3 py-2 gap-3 flex-row items-center rounded-xl active:bg-accent disabled:opacity-40"
         disabled={!props.current() || pending()} selected={project().id === props.owner.project.id} onPress={() => { void choose(project(), project().id === props.owner.project.id ? props.owner.directory : getWorkspacePrimaryPath(project())); }}>
@@ -563,12 +563,12 @@ function NewSessionProjects(props: { owner: Ownership['owner']; sheet: ModelPick
       </Button>}</Each></View></If>
       <If when={search().trim() && !results().length}><Text class="p-3 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>
     </Scroll>
-    <View class="flex-row gap-2 pt-2" style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
+    <ModelPickerFooter sheet={props.sheet} nativeClass="px-4">{() => <View class="flex-row gap-2 pt-2" style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
       <Input testID="new-session-directory" class="flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70" value={directory()} onChange={event => directory.set(event.value)} readonly={!props.current()}
         placeholder={t('directoryExplorerDialog.pathInput.placeholder')} accessibilityLabel={t('directoryExplorerDialog.pathInput.placeholder')} autoCapitalize="none" autoCorrect={false} />
       <NativeNewSessionInputAX field="directory" label={t('directoryExplorerDialog.pathInput.placeholder')} />
       <Button testID="new-session-directory-choose" class={action} disabled={!props.current() || pending() || !directory().trim()} onPress={chooseDirectory}><Text class="text-foreground">{t('directoryExplorerDialog.footer.select')}</Text></Button>
-    </View>
+    </View>}</ModelPickerFooter>
   </View>;
 }
 

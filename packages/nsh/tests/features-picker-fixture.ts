@@ -23,7 +23,7 @@ export function featurePickerFixture(request: (path: string, method?: string, bo
     './sheet-search': { NativeSheetSearch: 'NativeSheetSearch' }, './Icon': { Icon: 'Icon' },
     './chat-identity': { NativeModelLogo: 'NativeModelLogo' }, './provider-logo': { NativeProviderLogo: 'NativeProviderLogo' },
     './native-sheet': { NativeSheet: 'NativeSheet' },
-    './model-picker-presentation': { createModelPickerSheet: () => ({ reset() {}, height: () => 500, clippedBottom: () => 0 }), NativeModelPickerHandle: 'NativeModelPickerHandle', NativeModelVariants: 'NativeModelVariants', NativeModelVariantHeader: 'NativeModelVariantHeader' },
+    './model-picker-presentation': { createModelPickerSheet: () => ({ reset() {}, height: () => 500, clippedBottom: () => 0, detent: () => undefined, onDetentChange: () => {} }), NativeModelPickerHandle: 'NativeModelPickerHandle', NativeModelVariants: 'NativeModelVariants', NativeModelVariantHeader: 'NativeModelVariantHeader' },
     './chat-models-helpers': helpers, './i18n': { t: (key: string) => key, language: () => 'en' },
     './model': { text: (value: unknown) => typeof value === 'string' ? value : '' }, './features-picker-core': { createFeaturePicker },
     './appearance': { nativeDensity: () => nativeLayoutDensity(padding) },

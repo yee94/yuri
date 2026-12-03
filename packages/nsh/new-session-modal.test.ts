@@ -32,7 +32,7 @@ function fixture() {
   const imports: Record<string, unknown> = {
     nsh: { signal, platform: { os: 'ios' }, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work) },
     './native-sheet': { NativeSheet: 'NativeSheet' }, './glass-surface': { androidFloatingSurface: () => ({}) }, './new-session-modal-owner': lifecycle,
-    './model-picker-presentation': { createModelPickerSheet: () => ({ height: () => 594 }) },
+    './model-picker-presentation': { createModelPickerSheet: () => ({ height: () => 594, detent: () => undefined, onDetentChange: () => {}, footer: () => null }) },
   };
   vm.runInNewContext(js, { exports, h, Fragment: 'Fragment', Each: 'Each', require: (name: string) => { if (!(name in imports)) throw new Error(`Unexpected modal import: ${name}`); return imports[name]; } });
   const root = exports.NativeNewSessionModal!({ get value() { return value(); }, active, onClose: close, onDismiss: dismissed, height: 594, children: content });

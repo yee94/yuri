@@ -1,4 +1,4 @@
-import { keyboardFrame, platform, safeArea, signal, Text, View, windowSize, type GestureResponderEvent } from 'nsh';
+import { platform, safeArea, signal, Text, View, windowSize, type GestureResponderEvent, type JSX } from 'nsh';
 import { Button, type SheetProps } from 'nsh/base';
 import { modelPickerVariantOptions, modelVariants, pickerSheetHeight, variantLabel, type PickerModel } from './chat-models-helpers';
 import { t } from './i18n';
@@ -9,6 +9,7 @@ import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSamp
 
 export function createModelPickerSheet(onClose: () => void, native = false) {
   const expanded = signal(false), dragging = signal<number | null>(null);
+  const footer = signal<{ render: () => JSX.Element } | null>(null);
   const collapsed = () => pickerSheetHeight(windowSize().height, safeArea());
   const maximum = () => pickerSheetHeight(windowSize().height, safeArea(), true);
   const height = () => dragging() ?? (expanded() ? maximum() : collapsed());
@@ -18,16 +19,15 @@ export function createModelPickerSheet(onClose: () => void, native = false) {
   return {
     native,
     height,
-    nativeProps(): Pick<SheetProps, 'detent' | 'onDetentChange'> {
-      return {
-        detent: { fraction: expanded() ? upper : lower },
-        onDetentChange: ({ detent }) => {
-          if (typeof detent === 'object' && 'fraction' in detent) expanded.set(detent.fraction > (lower + upper) / 2);
-        },
-      };
-    },
-    // NSH lays out the largest panel and translates it down at the lower detent.
-    clippedBottom() { return native && !expanded() && keyboardFrame().height <= 0 ? Math.max(0, windowSize().height - safeArea().top) * (upper - lower) : 0; },
+    // Pass these as separate attributes. A spread call result is read once, so the Sheet would keep the first detent and spring back to it.
+    detent: (): SheetProps['detent'] => native ? { fraction: expanded() ? upper : lower } : undefined,
+    onDetentChange: (({ detent }) => {
+      if (native && typeof detent === 'object' && 'fraction' in detent) expanded.set(detent.fraction > (lower + upper) / 2);
+    }) as NonNullable<SheetProps['onDetentChange']>,
+    footer,
+    // Native detent sheets apply settled bottom inset inside Sheet itself (zero relayout while
+    // dragging/springing, zero bottom blank at 98%, and no double padding at 72%).
+    clippedBottom() { return 0; },
     reset() { expanded.set(false); dragging.set(null); },
     start(time = Date.now()) { start = height(); samples.length = 0; sampleHeight(samples, start, time); },
     move(dy: number, end = false, time = Date.now()) {

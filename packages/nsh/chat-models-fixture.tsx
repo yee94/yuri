@@ -18,7 +18,7 @@ function PickerFixture() {
   void host.call('fixture.nativeModal').then(value => nativeModal.set(value === true));
   return <View class="flex-1" style={{ paddingTop: safeArea().top }}>
     <If when={!panel()}><Button testID="open-model" onPress={() => { sheet.reset(); panel.set('model'); }}><Text>Open model fixture</Text></Button><Button testID="open-new-model" onPress={() => { sheet.reset(); panel.set('new-model'); }}><Text>Open new model fixture</Text></Button><Button testID="open-agent" onPress={() => panel.set('agent')}><Text>Open agent fixture</Text></Button><Button testID="fixture-chinese" onPress={() => language.set('zh-CN')}><Text>Use Chinese fixture</Text></Button></If>
-    <Sheet {...(sheet.native ? sheet.nativeProps() : {})} open={!!panel() && (!nativeModal() || panel() !== 'new-model')}
+    <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} open={!!panel() && (!nativeModal() || panel() !== 'new-model')}
       detents={sheet.native ? [.72, .98] : undefined} closeOnSwipe onOpenChange={event => { if (!event.open) panel.set(''); }} popupStyle={sheet.native ? undefined : { height: sheet.height() }}>
       <If when={panel() === 'model'}><ChatModels target={{ kind: 'session', id: 'test-session', title: 'Picker fixture', directory: '/fixture/project' }} initialTab="model" embedded sheet={sheet} onDone={() => panel.set('')} /></If>
       <If when={panel() === 'new-model' && !nativeModal()}><ChatModels draft={owner} initialTab="model" active={() => panel() === 'new-model'} sheet={sheet} onDone={() => panel.set('')} embedded /></If>

@@ -31,16 +31,14 @@ export function NativeNewSessionModal<T extends string>(props: {
       if (result === 'interrupted') props.onClose();
       if (result !== 'stale') props.onDismiss?.(value);
     };
-    return <NativeSheet {...(sheet.native ? sheet.nativeProps() : {})} open={phase() === 'native-opening' || phase() === 'native-opening-cancelled' || phase() === 'sheet-opening' || phase() === 'open'}
+    return <NativeSheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} open={phase() === 'native-opening' || phase() === 'native-opening-cancelled' || phase() === 'sheet-opening' || phase() === 'open'}
       closeOnSwipe={props.dismissible !== false} closeOnBackdropPress={props.dismissible !== false} closeOnEscape={props.dismissible !== false}
       detents={picker ? [.72, .98] : [.5, 1]}
       onOpen={() => { owner.dialogOpened(id); owner.sheetOpened(id); }}
       onOpenChange={event => { if (!event.open) close(); }} onClose={finish}
+      footer={fixedActions ? <Each of={sheet.footer() ? [sheet.footer()!] : []}>{entry => entry().render()}</Each> : undefined} footerClass="bg-background"
       popupClass="bg-background" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: picker ? sheet.height() : props.height }}>
-      <Each of={[id]}>{() => {
-        const content = props.children(value, active, close, sheet);
-        return fixedActions ? <View class="flex-1" style={{ paddingBottom: sheet.clippedBottom() }}>{content}</View> : <>{content}</>;
-      }}</Each>
+      <Each of={[id]}>{() => <>{props.children(value, active, close, sheet)}</>}</Each>
     </NativeSheet>;
   }}</Each>;
 }

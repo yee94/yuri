@@ -4,11 +4,14 @@ import { normalizeBranchName, slugifyWorktreeName } from '../ui/src/lib/worktree
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { ModelPickerFooter } from './model-picker-footer';
+import type { ModelPickerSheet } from './model-picker-presentation';
 import { worktreeFormLayout } from './projects-presentation';
 import type { createWorktreeForm } from './projects-worktree-form';
 import { WorktreeBranchPicker } from './projects-worktree-picker';
 
 export function NativeWorktreeFields(props: {
+  sheet?: ModelPickerSheet;
   form: ReturnType<typeof createWorktreeForm>;
   pending: () => boolean;
   error: () => string;
@@ -25,6 +28,10 @@ export function NativeWorktreeFields(props: {
   const worktreeEditingDisabled = () => worktreePending() || !!form.confirmedPath();
   const quiet = props.quietClass, action = props.actionClass;
   const formLayout = () => worktreeFormLayout(nativeDensity().scale);
+  const bodyStyle = () => {
+    const body = formLayout().body;
+    return { ...body, paddingBottom: body.paddingBottom + (props.sheet?.clippedBottom() ?? 0) };
+  };
   const footerStyle = () => {
     const footer = formLayout().footer;
     return { ...footer, paddingBottom: footer.paddingBottom + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) };
@@ -36,7 +43,7 @@ export function NativeWorktreeFields(props: {
     return <WorktreeBranchPicker kind={kind} form={form} disabled={worktreeEditingDisabled()} fieldClass={props.fieldClass} quietClass={quiet} />;
   }
   return <View class="flex-1" style={{ minHeight: 0 }}>
-    <Scroll testID="projects-worktree-form-scroll" class="flex-1" style={{ minHeight: 0 }} contentStyle={formLayout().body} keyboardShouldPersistTaps="handled">
+    <Scroll testID="projects-worktree-form-scroll" class="flex-1" style={{ minHeight: 0 }} contentStyle={bodyStyle()} keyboardShouldPersistTaps="handled">
       <If when={props.title}><Text class="font-semibold text-foreground" style={labelStyle()}>{t('session.newWorktree.title')}</Text></If>
       <View class="flex-row rounded-lg bg-secondary" style={formLayout().modes}><Button testID="projects-worktree-mode-new" selected={mode() === 'new'} disabled={worktreeEditingDisabled()} class={`flex-1 flex-row items-center justify-center rounded-md ${quiet} selected:bg-accent`} style={formLayout().mode} onPress={() => mode.set('new')}><Icon name="git-branch" size={14} /><Text class="font-medium text-foreground" style={{ ...labelStyle(), fontSize: 14, lineHeight: 20 }}>{t('session.newWorktree.mode.newBranch')}</Text></Button><Button testID="projects-worktree-mode-existing" selected={mode() === 'existing'} disabled={worktreeEditingDisabled()} class={`flex-1 flex-row items-center justify-center rounded-md ${quiet} selected:bg-accent`} style={formLayout().mode} onPress={() => mode.set('existing')}><Icon name="git-repository" size={14} /><Text class="font-medium text-foreground" style={{ ...labelStyle(), fontSize: 14, lineHeight: 20 }}>{t('session.newWorktree.mode.existingBranch')}</Text></Button></View>
       <View style={formLayout().fields}>
@@ -53,12 +60,12 @@ export function NativeWorktreeFields(props: {
         <If when={props.error()}><Text class="text-destructive" style={labelStyle()}>{props.error()}</Text></If>
       </View>
     </Scroll>
-    <View testID="projects-worktree-footer" class="border-t border-border/50" style={footerStyle()}>
+    <ModelPickerFooter sheet={props.sheet}>{() => <View testID="projects-worktree-footer" class="border-t border-border/50" style={footerStyle()}>
       <If when={form.validating()}><Text testID="projects-worktree-validating" class="text-muted-foreground" style={{ ...labelStyle(), textAlign: 'center' }}>{t('common.loading')}</Text></If>
       <View class="flex-row" style={formLayout().inline}>
         <Button testID="projects-worktree-cancel" class={`flex-1 ${action}`} style={formLayout().control} disabled={worktreePending()} onPress={props.onClose}><Text class="font-medium text-foreground" style={labelStyle()}>{t('gitView.common.cancel')}</Text></Button>
         <Button testID="projects-worktree-create" class={`flex-1 ${action}`} style={formLayout().control} disabled={!normalizeBranchName(selectedBranch()) || !slugifyWorktreeName(selectedFolder()) || worktreePending() || !form.ready() || form.validating() || !!form.errors().branch || !!form.errors().folder} onPress={props.onSubmit}><Text class="font-medium text-foreground" style={labelStyle()}>{t(worktreePending() ? 'session.newWorktree.actions.creating' : form.confirmedPath() ? 'layout.browserProvider.retry' : 'session.newWorktree.actions.createWorktree')}</Text></Button>
       </View>
-    </View>
+    </View>}</ModelPickerFooter>
   </View>;
 }

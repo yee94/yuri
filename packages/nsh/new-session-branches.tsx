@@ -9,6 +9,7 @@ import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { list, record, text } from './model';
+import { ModelPickerFooter } from './model-picker-footer';
 import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
 import type { NativeNewSessionOwner } from './new-session';
 import { NativeNewSessionInputAX } from './new-session-native-owners';
@@ -228,7 +229,7 @@ export function NewSessionBranches(props: {
         registration={<NativeNewSessionInputAX field="branch" label={t('chat.chatInput.draftPicker.searchBranches')} />}
         onChange={event => { if (props.active()) search.set(event.value); }} onClear={() => search.set('')} />
       <If when={loading() && !catalog.rootBranches()}><View class="px-3 flex-row items-center gap-2"><View class="animate-spin"><Icon name="loader-4" size={16} /></View><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></View></If>
-      <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-2">
+      <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-2" contentStyle={props.sheet.native ? { paddingBottom: 8 + props.sheet.clippedBottom() } : undefined}>
         <If when={ranked().matching.length || ranked().otherLocal.length || ranked().otherRemote.length || visibleTargets().length}><View class={card}>
           <If when={search().trim()} else={<>
             <If when={ranked().otherLocal.length}>{section(t('gitView.branch.localBranches'))}<Each of={ranked().otherLocal.slice(0, DEFAULT_BRANCH_RENDER_LIMIT)}>{label => branchRow({ label: label(), value: label(), source: 'local' })}</Each></If>
@@ -249,7 +250,7 @@ export function NewSessionBranches(props: {
           <Text class="px-2 py-3 text-sm text-muted-foreground">{t('gitView.branch.empty')}</Text>
         </If>
       </Scroll>
-      <View style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
+      <ModelPickerFooter sheet={props.sheet} nativeClass="px-4 pt-3">{() => <View style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
         <If when={createStep() === 'name'} else={<If when={createStep() === 'remote'} else={<View class={card}>
           <If when={canCreate()}><Button testID="new-session-branch-new" class={row} disabled={unavailable() || !remoteReady()} onPress={() => { if (!unavailable() && remoteReady()) { notice.set(null); createStep.set('name'); } }}>
             <Icon name="add" size={18} /><Text class="text-sm font-medium text-foreground">{t('gitView.branch.create')}</Text>
@@ -274,7 +275,7 @@ export function NewSessionBranches(props: {
             <Button testID="new-session-branch-cancel-new" class="size-11 items-center justify-center disabled:opacity-40" disabled={unavailable()} accessibilityLabel={t('gitView.common.cancel')} onPress={() => { Keyboard.dismiss(); newName.set(''); createStep.set(null); }}><Icon name="close" size={18} /></Button>
           </View>
         </If>
-      </View>
+      </View>}</ModelPickerFooter>
     </>}>
       {header(choice()?.label ?? '', () => { choice.set(null); notice.set(null); })}
       <View class={card}>
@@ -283,13 +284,14 @@ export function NewSessionBranches(props: {
       </View>
     </If>
     </View>}>
-      <DraftWorktreeForm owner={owner} catalog={catalog} active={props.active} onBusy={props.onBusy} onCancel={() => configured.set(false)} onChoose={chooseTarget} />
+      <DraftWorktreeForm sheet={props.sheet} owner={owner} catalog={catalog} active={props.active} onBusy={props.onBusy} onCancel={() => configured.set(false)} onChoose={chooseTarget} />
     </If>
   </View>;
 
 }
 
 function DraftWorktreeForm(props: {
+  sheet: ModelPickerSheet;
   owner: NativeNewSessionOwner; catalog: ReturnType<typeof createDraftBranchCatalog>; active: () => boolean;
   onBusy: (busy: boolean) => void; onCancel: () => void; onChoose: (path: string) => void;
 }) {
@@ -311,7 +313,7 @@ function DraftWorktreeForm(props: {
     props.onChoose(normalizeWorkspacePath(path));
   }
   return <View class="flex-1 pt-3">
-    <NativeWorktreeFields form={form} pending={form.submitting} error={() => ''} title fieldClass={field} quietClass={row}
+    <NativeWorktreeFields sheet={props.sheet} form={form} pending={form.submitting} error={() => ''} title fieldClass={field} quietClass={row}
       actionClass="min-h-11 rounded-xl bg-secondary items-center justify-center active:bg-accent" onClose={props.onCancel} onSubmit={() => { void submit(); }} />
   </View>;
 }

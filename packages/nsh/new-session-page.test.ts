@@ -46,7 +46,7 @@ beforeEach(async () => {
 afterEach(async () => { harness.stops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); await receipt?.release(); await flush(); vi.useRealTimers(); });
 
 /** Actual production page callbacks, not an NSH renderer/layout simulation. */
-async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }) {
+async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true) {
   const api = await import('./new-session'), model = await import('./model'), state = await import('./state');
   const mobileControls = await import('../ui/src/components/chat/mobileControlsUtils'), touchGestures = await import('../ui/src/lib/touch-gestures/tap');
   const pickerHelpers = await import('./chat-models-helpers'), starters = await import('./new-session-ui-helpers'), selection = await import('./new-session-selection');
@@ -91,6 +91,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './projects-icon': { NativeProjectIcon: 'ProjectIcon' }, './sheet-search': { NativeSheetSearch: 'Input' },
     './error-notice': { NativeToast: 'Toast' },
     './projects-worktree-fields': { NativeWorktreeFields: 'WorktreeFields' },
+    './model-picker-footer': { ModelPickerFooter: (p: { children: unknown }) => [p.children].flat().map(child => (child as () => unknown)()) },
     './projects-worktree-form': await import('./projects-worktree-form'),
     '../ui/src/lib/modelDisplay': await import('../ui/src/lib/modelDisplay'),
     '../ui/src/lib/search/fuzzySearch': await import('../ui/src/lib/search/fuzzySearch'),
@@ -135,7 +136,8 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const exports: { NativeNewSessionPage?: (props: Record<string, unknown>) => Node } = {};
   vm.runInNewContext(js, { exports, ...ports }, { filename: 'new-session-page.tsx' });
   const props = { project, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
-  const root = exports.NativeNewSessionPage!(props); await owners[0]!.owner.ready;
+  const root = exports.NativeNewSessionPage!(props);
+  if (waitForRestore) await owners[0]!.owner.ready;
   const cache = new Map<Node['type'], Map<unknown, unknown>>();
   const eachCache = new WeakMap<Node, Map<unknown, unknown>>();
   const readyLeaves = new WeakSet<Node>();
@@ -170,6 +172,26 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
 }
 
 describe('new-session production page callback boundary', () => {
+  it('opens the composer without a loading label while the draft and model choices are pending', async () => {
+    const storage = Promise.withResolvers<null>();
+    const agents = Promise.withResolvers<unknown[]>();
+    harness.get.mockImplementation((key: string) => key.startsWith('nsh:chat-draft:') ? storage.promise : Promise.resolve(null));
+    const page = await pageFixture(path => path.startsWith('/api/agent?') ? agents.promise : [], undefined, false);
+    try {
+      expect(page.owners[0].owner.durable.status()).toBe('loading');
+      expect(page.uiRequest.mock.calls.some(([path]) => path.startsWith('/api/agent?'))).toBe(true);
+      expect(page.find('new-session-composer')).toBeDefined();
+      expect(page.find('send').props.disabled).toBe(true);
+      expect(page.find('new-session-model').props.accessibilityLabel).toBe('chat.modelControls.selectModel');
+      expect(page.render().some(node => node.type === 'Text' && node.children.includes('common.loading'))).toBe(false);
+    } finally {
+      storage.resolve(null);
+      agents.resolve([]);
+      await page.owners[0].owner.ready;
+      page.unmount();
+    }
+  });
+
   it('keeps available starters and the composer visible without an inline error or Retry when project presets fail to load', async () => {
     const page = await pageFixture(path => {
       if (path === '/api/config/settings') return { draftStarters: [{ type: 'command', name: 'explore' }] };

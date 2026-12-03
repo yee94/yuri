@@ -44,7 +44,7 @@ export function FeaturesModelPicker(props: Props) {
       <Text class="flex-1 text-foreground">{props.selected.modelID ? `${props.selected.providerID}/${props.selected.modelID}` : t('settings.agents.modelSelector.notSelected')}</Text>
       <Text class="text-muted-foreground">{variantLabel(props.selected.variant, t('chat.modelControls.default'))}</Text>
     </Button>
-    <NativeSheet {...(sheet.native ? sheet.nativeProps() : {})} testID="features-model-sheet" open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupClass="bg-background" popupStyle={sheet.native ? undefined : { height: sheet.height() }} onOpen={() => ready.set(true)} onOpenChange={event => open.set(event.open)} onClose={() => { ready.set(false); if (!open()) mounted.set(false); }}>
+    <NativeSheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} testID="features-model-sheet" open={open()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupClass="bg-background" popupStyle={sheet.native ? undefined : { height: sheet.height() }} onOpen={() => ready.set(true)} onOpenChange={event => open.set(event.open)} onClose={() => { ready.set(false); if (!open()) mounted.set(false); }}>
       <If when={mounted()}><PickerContent {...props} picker={picker} revision={revision} choose={choose} retry={retry} clear={clear} current={() => open() && ready() && current()} close={close} sheet={sheet} /></If>
     </NativeSheet>
   </View>;
