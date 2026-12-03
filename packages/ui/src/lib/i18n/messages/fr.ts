@@ -2231,7 +2231,6 @@ export const dict = {
   'chat.toolPart.shell.view.raw': 'Brut',
   'chat.toolPart.shell.view.events': 'Événements',
   'chat.toolPart.shell.onlyErrors': 'Erreurs uniquement ({count})',
-  'chat.toolPart.shell.wrapToggleAria': 'Basculer le retour à la ligne',
   'chat.toolPart.shell.resizeSheetAria': 'Redimensionner le panneau de sortie shell',
   'chat.toolPart.shell.eventFallback': 'événement',
   'chat.toolPart.shell.arraySummarySingle': '{count} élément',

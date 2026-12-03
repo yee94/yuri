@@ -2538,7 +2538,6 @@ export const dict = {
   'chat.toolPart.shell.view.raw': 'Raw',
   'chat.toolPart.shell.view.events': 'Events',
   'chat.toolPart.shell.onlyErrors': 'Errors only ({count})',
-  'chat.toolPart.shell.wrapToggleAria': 'Toggle line wrap',
   'chat.toolPart.shell.resizeSheetAria': 'Resize shell output panel',
   'chat.toolPart.shell.eventFallback': 'event',
   'chat.toolPart.shell.arraySummarySingle': '{count} item',

@@ -2537,7 +2537,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolPart.shell.view.raw': '원본',
   'chat.toolPart.shell.view.events': '이벤트',
   'chat.toolPart.shell.onlyErrors': '오류만 ({count})',
-  'chat.toolPart.shell.wrapToggleAria': '줄 바꿈 전환',
   'chat.toolPart.shell.resizeSheetAria': '셸 출력 패널 크기 조절',
   'chat.toolPart.shell.eventFallback': '이벤트',
   'chat.toolPart.shell.arraySummarySingle': '{count}개 항목',

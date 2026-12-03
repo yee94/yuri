@@ -2497,7 +2497,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.toolPart.shell.view.raw": "Bruto",
   "chat.toolPart.shell.view.events": "Eventos",
   "chat.toolPart.shell.onlyErrors": "Apenas erros ({count})",
-  "chat.toolPart.shell.wrapToggleAria": "Alternar quebra de linha",
   "chat.toolPart.shell.resizeSheetAria": "Redimensionar painel de saída do shell",
   "chat.toolPart.shell.eventFallback": "evento",
   "chat.toolPart.shell.arraySummarySingle": "{count} item",

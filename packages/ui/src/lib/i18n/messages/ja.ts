@@ -2536,7 +2536,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolPart.shell.view.raw': '原文',
   'chat.toolPart.shell.view.events': 'イベント',
   'chat.toolPart.shell.onlyErrors': 'エラーのみ ({count})',
-  'chat.toolPart.shell.wrapToggleAria': '折り返しを切り替え',
   'chat.toolPart.shell.resizeSheetAria': 'シェル出力パネルのサイズを変更',
   'chat.toolPart.shell.eventFallback': 'イベント',
   'chat.toolPart.shell.arraySummarySingle': '{count} 件',

@@ -2503,7 +2503,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolPart.shell.view.raw': '原文',
   'chat.toolPart.shell.view.events': '事件流',
   'chat.toolPart.shell.onlyErrors': '仅看错误 ({count})',
-  'chat.toolPart.shell.wrapToggleAria': '切换自动折行',
   'chat.toolPart.shell.resizeSheetAria': '调整 Shell 输出面板高度',
   'chat.toolPart.shell.eventFallback': '事件',
   'chat.toolPart.shell.arraySummarySingle': '{count} 项',

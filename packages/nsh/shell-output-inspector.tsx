@@ -1,5 +1,5 @@
-import { cleanup, Clipboard, colorScheme, computed, effect, safeArea, Scroll, signal, Text, token, View, type TextStyle } from 'nsh';
-import { Button, TextView } from 'nsh/base';
+import { cleanup, Clipboard, colorScheme, computed, effect, platform, safeArea, Scroll, signal, Text, token, View, type TextStyle } from 'nsh';
+import { Button, Menu, MenuButton, MenuItem, TextView } from 'nsh/base';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
@@ -66,15 +66,6 @@ function codeTextStyle(): TextStyle {
 function microCodeStyle(): TextStyle {
   const base = nativeChatTextStyle('code');
   return { fontFamily: base.fontFamily, fontSize: 11, lineHeight: 15 };
-}
-
-function formatValueForCopy(value: unknown): string {
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, null, 2) ?? String(value);
-  } catch {
-    return String(value);
-  }
 }
 
 function matchesQuery(value: string, normalizedQuery: string): boolean {
@@ -157,9 +148,7 @@ function NativeJsonTreeNode(props: {
   depth: number;
   normalizedQuery: () => string;
   expandedPaths: () => Record<string, boolean>;
-  copiedKey: () => string;
   onTogglePath: (path: string, currentlyExpanded: boolean) => void;
-  onCopyValue: (copyKey: string, value: unknown) => void;
 }) {
   const isObject = () => props.value !== null && typeof props.value === 'object';
   const isArray = () => Array.isArray(props.value);
@@ -206,8 +195,6 @@ function NativeJsonTreeNode(props: {
     const keys = list.slice(0, 3).map(([k]) => k).join(', ');
     return `{ ${keys}${list.length > 3 ? ', …' : ''} }`;
   };
-  const copyID = () => `tree:${props.path}`;
-
   return <If when={isObject()} else={
     <View class="flex-row items-start gap-1.5 rounded px-1 py-0.5" style={{ paddingLeft: props.depth * 14 + 4 }}>
       <If when={props.keyName !== undefined}>
@@ -220,20 +207,14 @@ function NativeJsonTreeNode(props: {
           {primitiveText()}
         </Text>
       </View>
-      <Button
-        class="h-6 w-6 items-center justify-center rounded active:bg-accent"
-        hitSlop={6}
-        accessibilityLabel={t('chat.toolPart.shell.copyValue')}
-        onPress={() => props.onCopyValue(copyID(), props.value)}
-      >
-        <Icon name={props.copiedKey() === copyID() ? 'check' : 'file-copy'} size={12} color={props.copiedKey() === copyID() ? shellPalette().success : token('muted-foreground')} />
-      </Button>
     </View>
   }>
     <View>
-      <Button
+      <View
         class="flex-row items-center gap-1 rounded px-1 py-1 active:bg-accent"
         style={{ paddingLeft: props.depth * 14 }}
+        role="button"
+        accessibilityState={{ expanded: expanded() }}
         onPress={() => props.onTogglePath(props.path, expanded())}
       >
         <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={token('muted-foreground')} />
@@ -245,7 +226,7 @@ function NativeJsonTreeNode(props: {
         <Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...microCodeStyle(), numberOfLines: 1 }}>
           {expanded() ? (isArray() ? `[ (${entries().length})` : '{') : previewSummary()}
         </Text>
-      </Button>
+      </View>
       <If when={expanded()}>
         <View>
           <Each of={entries()} key={entry => entry[0]}>{entry => {
@@ -258,9 +239,7 @@ function NativeJsonTreeNode(props: {
               depth={props.depth + 1}
               normalizedQuery={props.normalizedQuery}
               expandedPaths={props.expandedPaths}
-              copiedKey={props.copiedKey}
               onTogglePath={props.onTogglePath}
-              onCopyValue={props.onCopyValue}
             />;
           }}</Each>
           <Text class="text-muted-foreground" style={{ ...microCodeStyle(), paddingLeft: props.depth * 14 + 16 }}>
@@ -275,8 +254,6 @@ function NativeJsonTreeNode(props: {
 function NativeFlatFieldsView(props: {
   data: () => Record<string, unknown>;
   normalizedQuery: () => string;
-  copiedKey: () => string;
-  onCopyValue: (copyKey: string, value: unknown) => void;
 }) {
   const entries = computed(() => {
     const all = Object.entries(props.data());
@@ -293,7 +270,6 @@ function NativeFlatFieldsView(props: {
         const val = () => entry()[1];
         const display = () => val() === null ? 'null' : String(val());
         const semantic = () => nativeShellScalarStyle(key(), val());
-        const copyID = () => `field:${key()}`;
         const hitKey = () => matchesQuery(key(), props.normalizedQuery());
         const hitVal = () => matchesQuery(display(), props.normalizedQuery());
         return <View
@@ -316,15 +292,6 @@ function NativeFlatFieldsView(props: {
               </View>
             </If>
           </View>
-          <Button
-            testID={`tool-shell-field-copy-${key()}`}
-            class="h-7 w-7 items-center justify-center rounded-lg active:bg-accent"
-            hitSlop={6}
-            accessibilityLabel={t('chat.toolPart.shell.copyValue')}
-            onPress={() => props.onCopyValue(copyID(), val())}
-          >
-            <Icon name={props.copiedKey() === copyID() ? 'check' : 'file-copy'} size={13} color={props.copiedKey() === copyID() ? shellPalette().success : token('muted-foreground')} />
-          </Button>
         </View>;
       }}</Each>
     </View>
@@ -335,9 +302,7 @@ function NativeMixedEventsView(props: {
   segments: () => ShellMixedSegment[];
   normalizedQuery: () => string;
   expandedPaths: () => Record<string, boolean>;
-  copiedKey: () => string;
   onTogglePath: (path: string, currentlyExpanded: boolean) => void;
-  onCopyValue: (copyKey: string, value: unknown) => void;
 }) {
   const visibleItems = computed(() => {
     const q = props.normalizedQuery();
@@ -372,9 +337,11 @@ function NativeMixedEventsView(props: {
           <View selectable class="px-1 py-0.5"><Text class="text-muted-foreground" style={codeTextStyle()}>{item().filteredText ?? ''}</Text></View>
         }>
           <View class={open() ? 'rounded-lg bg-foreground/5' : 'rounded-lg bg-foreground/3'}>
-            <Button
+            <View
               testID={`tool-shell-event-${item().index}`}
               class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-accent"
+              role="button"
+              accessibilityState={{ expanded: open() }}
               onPress={() => props.onTogglePath(rowKey(), open())}
             >
               <Icon name={open() ? 'arrow-down-s' : 'arrow-right-s'} size={13} color={token('muted-foreground')} />
@@ -385,7 +352,7 @@ function NativeMixedEventsView(props: {
                   <Text class="text-muted-foreground" style={{ ...microCodeStyle(), numberOfLines: 1 }}>{summary().detail}</Text>
                 </If>
               </View>
-            </Button>
+            </View>
             <If when={open()}>
               <View class="border-t border-foreground/6 px-2.5 py-2">
                 <NativeJsonTreeNode
@@ -394,9 +361,7 @@ function NativeMixedEventsView(props: {
                   depth={0}
                   normalizedQuery={props.normalizedQuery}
                   expandedPaths={props.expandedPaths}
-                  copiedKey={props.copiedKey}
                   onTogglePath={props.onTogglePath}
-                  onCopyValue={props.onCopyValue}
                 />
               </View>
             </If>
@@ -409,7 +374,6 @@ function NativeMixedEventsView(props: {
 
 function NativeLogLinesView(props: {
   body: () => string;
-  wrap: () => boolean;
   onlyErrors: () => boolean;
   normalizedQuery: () => string;
 }) {
@@ -425,243 +389,32 @@ function NativeLogLinesView(props: {
       });
   });
 
-  const lines = (wrap: boolean) => <View selectable class="gap-0.5 px-1.5 py-1.5">
-    <Each of={filteredLines()} key={entry => String(entry.num)}>{entry => {
-      const line = () => entry().line;
-      const isErr = () => isShellErrorLine(line());
-      const isPass = () => /(✓|passed)/i.test(line()) && !isErr();
-      const isAdd = () => /^\s*\+\s+Received/.test(line());
-      const rowBg = () => isErr() ? shellPalette().errorBg : isAdd() ? shellPalette().warningBg : undefined;
-      const textColor = () => isErr() ? shellPalette().error : isPass() ? shellPalette().success : isAdd() ? shellPalette().warning : token('foreground');
-      return <View class="flex-row items-start gap-2 rounded px-1.5 py-0.5" style={{ backgroundColor: rowBg() }}>
-        <View class="items-end" style={{ width: 28, flexShrink: 0 }}>
-          <Text class="text-muted-foreground" style={{ ...microCodeStyle(), opacity: 0.65 }}>
-            {String(entry().num)}
-          </Text>
-        </View>
-        <Text class={wrap ? 'flex-1 min-w-0' : 'shrink-0'} style={{ ...codeTextStyle(), color: textColor() }}>
-          {line() || ' '}
-        </Text>
-      </View>;
-    }}</Each>
-  </View>;
-
   return <If when={filteredLines().length > 0} else={
     <View class="py-6 items-center"><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.shell.noMatches')}</Text></View>
   }>
     <View testID="tool-shell-inspector-view-log" class="min-w-0 overflow-hidden">
-      <If when={props.wrap()} else={<Scroll horizontal>{lines(false)}</Scroll>}>
-        {lines(true)}
-      </If>
+      <View selectable class="gap-0.5 px-1.5 py-1.5">
+        <Each of={filteredLines()} key={entry => String(entry.num)}>{entry => {
+          const line = () => entry().line;
+          const isErr = () => isShellErrorLine(line());
+          const isPass = () => /(✓|passed)/i.test(line()) && !isErr();
+          const isAdd = () => /^\s*\+\s+Received/.test(line());
+          const rowBg = () => isErr() ? shellPalette().errorBg : isAdd() ? shellPalette().warningBg : undefined;
+          const textColor = () => isErr() ? shellPalette().error : isPass() ? shellPalette().success : isAdd() ? shellPalette().warning : token('foreground');
+          return <View class="flex-row items-start gap-2 rounded px-1.5 py-0.5" style={{ backgroundColor: rowBg() }}>
+            <View class="items-end" style={{ width: 28, flexShrink: 0 }}>
+              <Text class="text-muted-foreground" style={{ ...microCodeStyle(), opacity: 0.65 }}>
+                {String(entry().num)}
+              </Text>
+            </View>
+            <Text class="flex-1 min-w-0" style={{ ...codeTextStyle(), color: textColor() }}>
+              {line() || ' '}
+            </Text>
+          </View>;
+        }}</Each>
+      </View>
     </View>
   </If>;
-}
-
-function NativeShellInspectorBody(props: {
-  command: () => string;
-  parsed: () => ParsedShellOutput;
-  current: () => boolean;
-}) {
-  const mode = signal<InspectorViewMode>(resolveDefaultViewMode(props.parsed()));
-  const query = signal('');
-  const onlyErrors = signal(false);
-  const wrap = signal(true);
-  const expandedPaths = signal<Record<string, boolean>>({});
-  const copiedValueKey = signal('');
-  let valueTimer: ReturnType<typeof setTimeout> | undefined;
-  let alive = true;
-  cleanup(() => {
-    alive = false;
-    if (valueTimer !== undefined) clearTimeout(valueTimer);
-  });
-
-  let lastDefaultMode = resolveDefaultViewMode(props.parsed());
-  effect(() => {
-    const next = resolveDefaultViewMode(props.parsed());
-    if (next !== lastDefaultMode) {
-      lastDefaultMode = next;
-      mode.set(next);
-      onlyErrors.set(false);
-    }
-  });
-
-  const normalizedQuery = () => query().trim().toLowerCase();
-  const hasOutput = () => props.parsed().cleanBody.trim().length > 0;
-  const canWrap = () => mode() === 'log' || mode() === 'raw';
-  const tabClass = (active: boolean) => active
-    ? 'flex-row items-center gap-1 rounded-md px-2.5 py-1 bg-foreground/10'
-    : 'flex-row items-center gap-1 rounded-md px-2.5 py-1 active:bg-accent';
-
-  function togglePath(path: string, currentlyExpanded: boolean) {
-    expandedPaths.update(prev => ({ ...prev, [path]: !currentlyExpanded }));
-  }
-
-  async function copyValue(copyKey: string, value: unknown) {
-    if (!props.current()) return;
-    chatPressFeedback();
-    try {
-      await Clipboard.writeText(formatValueForCopy(value));
-      if (!alive || !props.current()) return;
-      copiedValueKey.set(copyKey);
-      if (valueTimer !== undefined) clearTimeout(valueTimer);
-      valueTimer = setTimeout(() => {
-        valueTimer = undefined;
-        if (alive) copiedValueKey.set('');
-      }, 1400);
-    } catch { /* Native selection remains available as fallback. */ }
-  }
-
-  return <View class="flex-1 gap-2">
-    <If when={hasOutput()}>
-      <View class="px-4 gap-2">
-        <If when={props.parsed().isJson || props.parsed().hasMixedJson || canWrap()}>
-          <View class="flex-row flex-wrap items-center gap-1.5">
-            <If when={props.parsed().isJson}>
-              <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                <If when={props.parsed().isFlatObject}>
-                  <Button testID="tool-shell-inspector-tab-fields" class={tabClass(mode() === 'fields')} onPress={() => mode.set('fields')}>
-                    <Icon name="align-justify" size={12} color={mode() === 'fields' ? token('foreground') : token('muted-foreground')} />
-                    <Text class={mode() === 'fields' ? 'text-foreground font-medium' : 'text-muted-foreground'} style={microCodeStyle()}>
-                      {t('chat.toolPart.shell.view.fields')}
-                    </Text>
-                  </Button>
-                </If>
-                <Button testID="tool-shell-inspector-tab-tree" class={tabClass(mode() === 'tree')} onPress={() => mode.set('tree')}>
-                  <Icon name="node-tree" size={12} color={mode() === 'tree' ? token('foreground') : token('muted-foreground')} />
-                  <Text class={mode() === 'tree' ? 'text-foreground font-medium' : 'text-muted-foreground'} style={microCodeStyle()}>
-                    {t('chat.toolPart.shell.view.tree')}
-                  </Text>
-                </Button>
-                <Button testID="tool-shell-inspector-tab-raw" class={tabClass(mode() === 'raw')} onPress={() => mode.set('raw')}>
-                  <Icon name="code" size={12} color={mode() === 'raw' ? token('foreground') : token('muted-foreground')} />
-                  <Text class={mode() === 'raw' ? 'text-foreground font-medium' : 'text-muted-foreground'} style={microCodeStyle()}>
-                    {t('chat.toolPart.shell.view.raw')}
-                  </Text>
-                </Button>
-              </View>
-            </If>
-            <If when={!props.parsed().isJson && props.parsed().hasMixedJson}>
-              <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                <Button testID="tool-shell-inspector-tab-events" class={tabClass(mode() === 'events')} onPress={() => mode.set('events')}>
-                  <Icon name="sparkling" size={12} color={mode() === 'events' ? token('foreground') : token('muted-foreground')} />
-                  <Text class={mode() === 'events' ? 'text-foreground font-medium' : 'text-muted-foreground'} style={microCodeStyle()}>
-                    {t('chat.toolPart.shell.view.events')}
-                  </Text>
-                </Button>
-                <Button testID="tool-shell-inspector-tab-raw" class={tabClass(mode() === 'raw')} onPress={() => mode.set('raw')}>
-                  <Icon name="file-text" size={12} color={mode() === 'raw' ? token('foreground') : token('muted-foreground')} />
-                  <Text class={mode() === 'raw' ? 'text-foreground font-medium' : 'text-muted-foreground'} style={microCodeStyle()}>
-                    {t('chat.toolPart.shell.view.raw')}
-                  </Text>
-                </Button>
-              </View>
-            </If>
-            <If when={!props.parsed().isJson && !props.parsed().hasMixedJson && props.parsed().errorLineCount > 0}>
-              <Button
-                testID="tool-shell-inspector-only-errors"
-                class="flex-row items-center gap-1 rounded-lg bg-muted px-2.5 py-1 active:bg-accent"
-                style={onlyErrors() ? { backgroundColor: shellPalette().errorBg } : undefined}
-                selected={onlyErrors()}
-                onPress={() => onlyErrors.set(!onlyErrors())}
-              >
-                <Icon name="alert" size={12} color={onlyErrors() ? shellPalette().error : token('muted-foreground')} />
-                <Text class="font-medium" style={{ ...microCodeStyle(), color: onlyErrors() ? shellPalette().error : token('muted-foreground') }}>
-                  {t('chat.toolPart.shell.onlyErrors', { count: props.parsed().errorLineCount })}
-                </Text>
-              </Button>
-            </If>
-            <If when={canWrap()}>
-              <Button testID="tool-shell-inspector-wrap" class="h-8 w-8 items-center justify-center rounded-lg bg-muted active:bg-foreground/10"
-                selected={wrap()} accessibilityLabel={t('chat.toolPart.shell.wrapToggleAria')} onPress={() => wrap.set(!wrap())}>
-                <Icon name="text-wrap" size={16} color={token(wrap() ? 'foreground' : 'muted-foreground')} />
-              </Button>
-            </If>
-          </View>
-        </If>
-        <If when={mode() !== 'raw'}>
-          <NativeSheetSearch
-            testID="tool-shell-inspector-search"
-            clearTestID="tool-shell-inspector-search-clear"
-            compact
-            value={query()}
-            placeholder={t('chat.toolPart.shell.searchPlaceholder')}
-            onChange={event => query.set(event.value)}
-            onClear={() => query.set('')}
-          />
-        </If>
-      </View>
-    </If>
-
-    <Scroll class="flex-1" contentClass="px-4 pt-1 gap-2.5" contentStyle={{ paddingBottom: 24 + safeArea().bottom }} keyboardShouldPersistTaps="handled">
-      <If when={props.command().trim().length > 0}>
-        <View testID="tool-shell-inspector-command" class="flex-row items-start gap-2 rounded-lg bg-foreground/4 px-3 py-2">
-          <Text class="text-muted-foreground font-semibold" style={{ ...codeTextStyle(), flexShrink: 0 }}>$</Text>
-          <View selectable class="flex-1 min-w-0">
-            <Text class="text-foreground" style={codeTextStyle()}>{props.command()}</Text>
-          </View>
-          <NativeShellCommandCopy testID="tool-shell-inspector-copy-command" command={props.command()} current={props.current} />
-        </View>
-      </If>
-
-      <View class="min-w-0 rounded-xl bg-foreground/3 p-2">
-        <If when={!hasOutput()}>
-          <View class="flex-row items-center justify-between py-2">
-            <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.noOutputProduced')}</Text>
-          </View>
-        </If>
-
-        <If when={hasOutput() && props.parsed().isJson && mode() === 'fields' && props.parsed().isFlatObject}>
-          <NativeFlatFieldsView
-            data={() => props.parsed().parsedJson as Record<string, unknown>}
-            normalizedQuery={normalizedQuery}
-            copiedKey={copiedValueKey}
-            onCopyValue={(copyKey, val) => { void copyValue(copyKey, val); }}
-          />
-        </If>
-
-        <If when={hasOutput() && props.parsed().isJson && mode() === 'tree'}>
-          <View testID="tool-shell-inspector-view-tree" class="p-1">
-            <NativeJsonTreeNode
-              path="$"
-              value={props.parsed().parsedJson}
-              depth={0}
-              normalizedQuery={normalizedQuery}
-              expandedPaths={expandedPaths}
-              copiedKey={copiedValueKey}
-              onTogglePath={togglePath}
-              onCopyValue={(copyKey, val) => { void copyValue(copyKey, val); }}
-            />
-          </View>
-        </If>
-
-        <If when={hasOutput() && props.parsed().hasMixedJson && mode() === 'events'}>
-          <NativeMixedEventsView
-            segments={() => props.parsed().mixedSegments}
-            normalizedQuery={normalizedQuery}
-            expandedPaths={expandedPaths}
-            copiedKey={copiedValueKey}
-            onTogglePath={togglePath}
-            onCopyValue={(copyKey, val) => { void copyValue(copyKey, val); }}
-          />
-        </If>
-
-        <If when={hasOutput() && mode() === 'raw'}>
-          <TextView testID="tool-shell-inspector-view-raw" selectable
-            document={{ blocks: [{ type: 'codeBlock', code: props.parsed().cleanBody, language: props.parsed().isJson ? 'json' : undefined, wrap: wrap() }] }}
-            styles={{ codeBlockCode: { ...codeTextStyle(), padding: 12 } }} />
-        </If>
-
-        <If when={hasOutput() && !props.parsed().isJson && !props.parsed().hasMixedJson && mode() === 'log'}>
-          <NativeLogLinesView
-            body={() => props.parsed().cleanBody}
-            wrap={wrap}
-            onlyErrors={onlyErrors}
-            normalizedQuery={normalizedQuery}
-          />
-        </If>
-      </View>
-    </Scroll>
-  </View>;
 }
 
 export type NativeShellOutputInspectorProps = {
@@ -677,7 +430,11 @@ export type NativeShellOutputInspectorProps = {
 };
 
 export function NativeShellOutputInspector(props: NativeShellOutputInspectorProps) {
-  const copiedOutput = signal(false);
+  const mode = signal<InspectorViewMode>(resolveDefaultViewMode(props.parsed));
+  const query = signal('');
+  const onlyErrors = signal(false);
+  const expandedPaths = signal<Record<string, boolean>>({});
+  const copied = signal<'command' | 'output' | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let alive = true;
   cleanup(() => {
@@ -685,32 +442,87 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
     if (copyTimer !== undefined) clearTimeout(copyTimer);
   });
 
+  let lastDefaultMode = resolveDefaultViewMode(props.parsed);
   effect(() => {
     if (!props.current() && props.open) props.onOpenChange(false);
   });
   effect(() => {
+    const next = resolveDefaultViewMode(props.parsed);
     if (!props.open) {
-      copiedOutput.set(false);
+      lastDefaultMode = next;
+      mode.set(next);
+      query.set('');
+      onlyErrors.set(false);
+      expandedPaths.set({});
+      copied.set(null);
       if (copyTimer !== undefined) {
         clearTimeout(copyTimer);
         copyTimer = undefined;
       }
+      return;
+    }
+    if (next !== lastDefaultMode) {
+      lastDefaultMode = next;
+      mode.set(next);
+      onlyErrors.set(false);
     }
   });
 
-  const resolvedTitle = () => props.title.trim() || t('chat.toolPart.shell.inspectorTitle');
+  const normalizedQuery = () => query().trim().toLowerCase();
+  const hasQuery = computed(() => query().length > 0);
+  const hasOutput = () => props.parsed.cleanBody.trim().length > 0;
+  const hasCommand = () => props.command.trim().length > 0;
+  const actionClass = 'size-10 shrink-0 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40';
+  const systemMenu = platform.os === 'android' || (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0);
+  const optionsID = 'tool-shell-inspector-options';
+  const actions = computed(() => {
+    const items: { id: string; label: string; checked?: boolean; select: () => void }[] = [];
+    const addView = (view: Exclude<InspectorViewMode, 'log'>) => {
+      items.push({ id: view, label: t(`chat.toolPart.shell.view.${view}`), checked: mode() === view, select: () => mode.set(view) });
+    };
+    if (hasOutput() && props.parsed.isJson) {
+      if (props.parsed.isFlatObject) addView('fields');
+      addView('tree');
+      addView('raw');
+    } else if (hasOutput() && props.parsed.hasMixedJson) {
+      addView('events');
+      addView('raw');
+    } else if (hasOutput() && props.parsed.errorLineCount > 0) {
+      items.push({ id: 'only-errors', label: t('chat.toolPart.shell.onlyErrors', { count: props.parsed.errorLineCount }), checked: onlyErrors(), select: () => onlyErrors.set(!onlyErrors()) });
+    }
+    if (hasQuery() && mode() !== 'raw') {
+      items.push({ id: 'clear-search', label: t('chat.toolPart.shell.clearSearchAria'), select: () => query.set('') });
+    }
+    if (hasCommand()) {
+      items.push({ id: 'copy-command', label: t(copied() === 'command' ? 'chat.toolPart.shell.copiedCommand' : 'chat.toolPart.shell.copyCommand'), select: () => { void copy('command'); } });
+    }
+    return items;
+  });
 
-  async function copyCleanOutput() {
-    if (!props.current() || props.parsed.cleanBody.length === 0) return;
+  function selectAction(id: string) {
+    if (!props.current() || !props.open) return;
+    actions().find(item => item.id === id)?.select();
+  }
+
+  const optionsIcon = () => <Icon name={copied() === 'command' ? 'check' : 'more-2'} size={18}
+    color={copied() === 'command' ? shellPalette().success : token('muted-foreground')} />;
+
+  function togglePath(path: string, currentlyExpanded: boolean) {
+    expandedPaths.update(prev => ({ ...prev, [path]: !currentlyExpanded }));
+  }
+
+  async function copy(kind: 'command' | 'output') {
+    const text = kind === 'command' ? props.command : props.parsed.cleanBody;
+    if (!props.current() || !props.open || !text.trim()) return;
     chatPressFeedback();
     try {
-      await Clipboard.writeText(props.parsed.cleanBody);
+      await Clipboard.writeText(text);
       if (!alive || !props.current() || !props.open) return;
-      copiedOutput.set(true);
+      copied.set(kind);
       if (copyTimer !== undefined) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
         copyTimer = undefined;
-        if (alive) copiedOutput.set(false);
+        if (alive) copied.set(null);
       }, 1400);
     } catch { /* Native selection remains available as fallback. */ }
   }
@@ -728,37 +540,95 @@ export function NativeShellOutputInspector(props: NativeShellOutputInspectorProp
       onOpenChange={event => props.onOpenChange(event.open)}
       onClose={props.onClosed}
     >
-      <View class="flex-row items-center gap-2 px-4 pb-1">
+      <View testID="tool-shell-inspector-header" class="flex-row shrink-0 items-center gap-1 px-4 pb-1">
         <Icon name="terminal" size={16} color={token('muted-foreground')} />
-        <Text class="flex-1 min-w-0 text-foreground font-medium" style={{ numberOfLines: 1 }}>{resolvedTitle()}</Text>
-        <If when={!!props.duration}>
-          <Text class="text-muted-foreground" style={{ ...microCodeStyle(), flexShrink: 0 }}>{props.duration}</Text>
+        <View class="flex-1 min-w-0">
+          <Text class="text-foreground font-medium" style={{ numberOfLines: 1 }}>{props.title.trim() || t('chat.toolPart.shell.inspectorTitle')}</Text>
+          <If when={!!props.duration || props.parsed.exitCode !== null}>
+            <View class="flex-row items-center gap-1.5">
+              <If when={!!props.duration}><Text class="text-muted-foreground" style={microCodeStyle()}>{props.duration}</Text></If>
+              <NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero />
+            </View>
+          </If>
+        </View>
+        <If when={actions().length > 0}>
+          {systemMenu ? <MenuButton testID={optionsID} class={actionClass} disabled={!props.current()}
+              accessibilityLabel={t('mobile.projects.menu.label')}
+              items={actions().map(({ id, label, checked }) => ({ id, label, checked }))}
+              onSelect={({ id }) => selectAction(id)}>{optionsIcon()}</MenuButton>
+            : <Menu placement="bottom" align="end" offset={6} popupClass="min-w-40 rounded-xl border border-border bg-card p-1"
+                trigger={<Button testID={optionsID} class={actionClass} disabled={!props.current()} accessibilityLabel={t('mobile.projects.menu.label')}>{optionsIcon()}</Button>}>
+                <Each of={actions()} key={item => item.id}>{item => <MenuItem testID={`${optionsID}-${item().id}`} checked={item().checked}
+                  class="min-h-11 flex-row items-center gap-2 rounded-lg px-3 active:bg-accent" onSelect={() => selectAction(item().id)}>
+                  <Text class="text-sm text-card-foreground">{item().label}</Text>
+                  <If when={item().checked === true}><Icon name="check" size={14} /></If>
+                </MenuItem>}</Each>
+              </Menu>}
         </If>
-        <NativeShellExitBadge testID="tool-shell-inspector-exit-badge" code={props.parsed.exitCode} showZero />
-        <Button
-          testID="tool-shell-inspector-copy-output"
-          class="size-10 items-center justify-center rounded-xl active:bg-accent disabled:opacity-40"
-          disabled={!props.current() || props.parsed.cleanBody.length === 0}
-          accessibilityLabel={copiedOutput() ? t('chat.toolPart.copiedOutput') : t('chat.toolPart.copyOutput')}
-          onPress={() => { void copyCleanOutput(); }}
-        >
-          <Icon name={copiedOutput() ? 'check' : 'file-copy'} size={17} color={copiedOutput() ? shellPalette().success : token('muted-foreground')} />
+        <Button testID="tool-shell-inspector-copy-output" class={actionClass} disabled={!props.current() || !hasOutput()}
+          accessibilityLabel={t(copied() === 'output' ? 'chat.toolPart.copiedOutput' : 'chat.toolPart.copyOutput')}
+          onPress={() => { void copy('output'); }}>
+          <Icon name={copied() === 'output' ? 'check' : 'file-copy'} size={17} color={copied() === 'output' ? shellPalette().success : token('muted-foreground')} />
         </Button>
-        <Button
-          testID="tool-shell-inspector-close"
-          class="size-11 items-center justify-center"
-          accessibilityLabel={t('mobile.surface.closeAria')}
-          onPress={() => props.onOpenChange(false)}
-        >
+        <Button testID="tool-shell-inspector-close" class={actionClass}
+          accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}>
           <Icon name="close" size={18} />
         </Button>
       </View>
-      <If when={props.open && props.mounted}>
-        <NativeShellInspectorBody
-          command={() => props.command}
-          parsed={() => props.parsed}
-          current={props.current}
-        />
+      <If when={props.open}>
+        <Scroll testID="tool-shell-inspector-scroll" class="flex-1" contentClass="px-4 pt-1 gap-2.5" contentStyle={{ paddingBottom: 24 + safeArea().bottom }} keyboardShouldPersistTaps="handled">
+          <If when={hasOutput() && mode() !== 'raw'}>
+            <NativeSheetSearch
+              testID="tool-shell-inspector-search"
+              compact
+              value={query()}
+              placeholder={t('chat.toolPart.shell.searchPlaceholder')}
+              onChange={event => query.set(event.value)}
+            />
+          </If>
+          <If when={hasCommand()}>
+            <View testID="tool-shell-inspector-command" class="flex-row items-start gap-2 rounded-lg bg-foreground/4 px-3 py-2">
+              <Text class="text-muted-foreground font-semibold" style={{ ...codeTextStyle(), flexShrink: 0 }}>$</Text>
+              <View selectable class="flex-1 min-w-0">
+                <Text class="text-foreground" style={codeTextStyle()}>{props.command}</Text>
+              </View>
+            </View>
+          </If>
+
+          <View class="min-w-0 rounded-xl bg-foreground/3 p-2">
+            <If when={!hasOutput()}>
+              <View class="flex-row items-center justify-between py-2">
+                <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolPart.noOutputProduced')}</Text>
+              </View>
+            </If>
+
+            <If when={hasOutput() && props.parsed.isJson && mode() === 'fields' && props.parsed.isFlatObject}>
+              <NativeFlatFieldsView data={() => props.parsed.parsedJson as Record<string, unknown>} normalizedQuery={normalizedQuery} />
+            </If>
+
+            <If when={hasOutput() && props.parsed.isJson && mode() === 'tree'}>
+              <View testID="tool-shell-inspector-view-tree" class="p-1">
+                <NativeJsonTreeNode path="$" value={props.parsed.parsedJson} depth={0}
+                  normalizedQuery={normalizedQuery} expandedPaths={expandedPaths} onTogglePath={togglePath} />
+              </View>
+            </If>
+
+            <If when={hasOutput() && props.parsed.hasMixedJson && mode() === 'events'}>
+              <NativeMixedEventsView segments={() => props.parsed.mixedSegments}
+                normalizedQuery={normalizedQuery} expandedPaths={expandedPaths} onTogglePath={togglePath} />
+            </If>
+
+            <If when={hasOutput() && mode() === 'raw'}>
+              <TextView testID="tool-shell-inspector-view-raw" selectable
+                document={{ blocks: [{ type: 'codeBlock', code: props.parsed.cleanBody, language: props.parsed.isJson ? 'json' : undefined, wrap: true }] }}
+                styles={{ codeBlockCode: { ...codeTextStyle(), padding: 12 } }} />
+            </If>
+
+            <If when={hasOutput() && !props.parsed.isJson && !props.parsed.hasMixedJson && mode() === 'log'}>
+              <NativeLogLinesView body={() => props.parsed.cleanBody} onlyErrors={onlyErrors} normalizedQuery={normalizedQuery} />
+            </If>
+          </View>
+        </Scroll>
       </If>
     </NativeSheet>
   </If>;

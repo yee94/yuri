@@ -459,10 +459,9 @@ const MixedJsonlEventsView: React.FC<{
 
 const LogLinesView: React.FC<{
     body: string;
-    wrap: boolean;
     onlyErrors: boolean;
     normalizedQuery: string;
-}> = ({ body, wrap, onlyErrors, normalizedQuery }) => {
+}> = ({ body, onlyErrors, normalizedQuery }) => {
     const { t } = useI18n();
     const filteredLines = React.useMemo(() => {
         const allLines = body.split(/\r?\n/);
@@ -488,7 +487,7 @@ const LogLinesView: React.FC<{
     }
 
     return (
-        <div data-shell-inspector-view="log" className="typography-code overflow-x-auto leading-relaxed">
+        <div data-shell-inspector-view="log" className="typography-code leading-relaxed">
             {filteredLines.map(({ line, num }) => {
                 const isErr = isShellErrorLine(line);
                 const isPass = /(✓|passed)/i.test(line) && !isErr;
@@ -509,7 +508,7 @@ const LogLinesView: React.FC<{
                             {num}
                         </span>
                         <span
-                            className={wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-words' : 'whitespace-pre'}
+                            className="min-w-0 flex-1 whitespace-pre-wrap break-words"
                             style={{
                                 color: isErr
                                     ? 'var(--status-error)'
@@ -547,7 +546,6 @@ const ShellOutputInspectorBody: React.FC<{
     const defaultMode = resolveDefaultViewMode(parsed);
     const [mode, setMode] = React.useState<InspectorViewMode>(defaultMode);
     const [query, setQuery] = React.useState('');
-    const [wrap, setWrap] = React.useState(true);
     const [onlyErrors, setOnlyErrors] = React.useState(false);
     const [expandedPaths, setExpandedPaths] = React.useState<Record<string, boolean>>({});
     const [copiedCommand, setCopiedCommand] = React.useState(false);
@@ -566,7 +564,6 @@ const ShellOutputInspectorBody: React.FC<{
 
     const normalizedQuery = query.trim().toLowerCase();
     const hasOutput = parsed.cleanBody.trim().length > 0;
-    const showWrapToggle = hasOutput && (mode === 'raw' || mode === 'log');
 
     const handleTogglePath = useEvent((path: string, currentlyExpanded: boolean) => {
         setExpandedPaths((prev) => ({
@@ -631,7 +628,7 @@ const ShellOutputInspectorBody: React.FC<{
     };
 
     return (
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+        <div className="overlay-scrollbar-container flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-auto overscroll-contain">
             {command.trim().length > 0 ? (
                 <div className="group/cmd flex shrink-0 items-start gap-2 rounded-lg bg-[color-mix(in_srgb,var(--surface-foreground)_4%,transparent)] px-3 py-2 typography-code">
                     <span className="select-none font-semibold text-muted-foreground">$</span>
@@ -729,26 +726,13 @@ const ShellOutputInspectorBody: React.FC<{
                                 />
                             </div>
                         ) : null}
-
-                        {showWrapToggle ? (
-                            <Button
-                                variant="chip"
-                                size="xs"
-                                aria-pressed={wrap}
-                                aria-label={t('chat.toolPart.shell.wrapToggleAria')}
-                                title={t('chat.toolPart.shell.wrapToggleAria')}
-                                onClick={() => setWrap((prev) => !prev)}
-                            >
-                                <Icon name="text-wrap" className="size-3.5" />
-                            </Button>
-                        ) : null}
                     </div>
                 </div>
             ) : null}
 
             <div
                 data-shell-inspector-body
-                className="tool-output-surface overlay-scrollbar-container min-h-0 flex-1 overflow-auto rounded-xl border border-[var(--form-surface-border)] bg-[color-mix(in_srgb,var(--surface-foreground)_2.5%,transparent)] p-3"
+                className="tool-output-surface grow shrink-0 rounded-xl border border-[var(--form-surface-border)] bg-[color-mix(in_srgb,var(--surface-foreground)_2.5%,transparent)] p-3"
             >
                 {!hasOutput ? (
                     <div className="flex items-center justify-between py-2 typography-meta text-muted-foreground">
@@ -786,13 +770,12 @@ const ShellOutputInspectorBody: React.FC<{
                         <WorkerHighlightedCode
                             language={parsed.isJson ? 'json' : 'text'}
                             code={parsed.cleanBody}
-                            wrap={wrap}
+                            wrap
                         />
                     </div>
                 ) : (
                     <LogLinesView
                         body={parsed.cleanBody}
-                        wrap={wrap}
                         onlyErrors={onlyErrors}
                         normalizedQuery={normalizedQuery}
                     />

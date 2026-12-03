@@ -1877,7 +1877,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolPart.shell.view.raw': 'Surowe',
   'chat.toolPart.shell.view.events': 'Zdarzenia',
   'chat.toolPart.shell.onlyErrors': 'Tylko błędy ({count})',
-  'chat.toolPart.shell.wrapToggleAria': 'Przełącz zawijanie wierszy',
   'chat.toolPart.shell.resizeSheetAria': 'Zmień rozmiar panelu wyjścia powłoki',
   'chat.toolPart.shell.eventFallback': 'zdarzenie',
   'chat.toolPart.shell.arraySummarySingle': '{count} element',

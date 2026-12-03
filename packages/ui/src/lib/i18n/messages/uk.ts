@@ -2497,7 +2497,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.toolPart.shell.view.raw": "Оригінал",
   "chat.toolPart.shell.view.events": "Події",
   "chat.toolPart.shell.onlyErrors": "Лише помилки ({count})",
-  "chat.toolPart.shell.wrapToggleAria": "Перемкнути перенесення рядків",
   "chat.toolPart.shell.resizeSheetAria": "Змінити розмір панелі виводу оболонки",
   "chat.toolPart.shell.eventFallback": "подія",
   "chat.toolPart.shell.arraySummarySingle": "{count} елемент",

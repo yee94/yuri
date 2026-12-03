@@ -35,6 +35,7 @@ function Fixture() {
           'stdout | gamma setup complete',
           '× src/gamma.test.ts > renders shell badge',
           'AssertionError: expected 75 to equal 0',
+          ...Array.from({ length: 20 }, (_, index) => `stdout | fixture line ${index + 1}`),
           'Tests  1 failed | 5 passed (6)',
         ].join('\n'),
       }],

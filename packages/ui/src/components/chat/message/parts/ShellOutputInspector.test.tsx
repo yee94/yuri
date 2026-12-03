@@ -117,6 +117,7 @@ test.each([false, true])('opens platform overlay, copies clean output without Ex
     const rawTab = tabs.find((tab) => tab.textContent?.includes('chat.toolPart.shell.view.raw'))!;
     await act(async () => rawTab.click());
     expect(dialog.querySelector('[data-shell-inspector-view="raw"]')).not.toBeNull();
+    expect(dialog.querySelector('[aria-label="chat.toolPart.shell.wrapToggleAria"]')).toBeNull();
     expect(dialog.querySelector('[data-language="json"]')?.textContent).toBe(rawJson);
     expect(highlighted).toHaveBeenCalledWith(rawJson, 'json', true);
 });
@@ -148,6 +149,7 @@ test('supports search filtering and error-only toggle on log output', async () =
 
     const dialog = document.querySelector('[role="dialog"]')!;
     const logView = dialog.querySelector('[data-shell-inspector-view="log"]')!;
+    expect(dialog.querySelector('[aria-label="chat.toolPart.shell.wrapToggleAria"]')).toBeNull();
     expect(logView.textContent).toContain('keeps draft text');
     expect(logView.textContent).toContain('AssertionError');
 
