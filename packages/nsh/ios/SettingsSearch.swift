@@ -4,11 +4,14 @@ import NativeShell
 @MainActor enum NativeSettingsSearch {
     static func install(on surface: NshAppView) {
         surface.register(component: "yuri.settings.search") { SettingsSearchView(context: $0) }
+        surface.register(component: "yuri.projects.search") { SettingsSearchView(context: $0, globalSearch: true) }
+        surface.params["nativeProjectsSearch"] = true
     }
 }
 
 @MainActor private final class SettingsSearchView: UIView, NshComponent, UISearchTextFieldDelegate {
     private let context: NshComponentContext
+    private let globalSearch: Bool
     private let field = UISearchTextField()
     private let material: UIVisualEffectView
     private let cancel = UIButton(type: .system)
@@ -17,10 +20,12 @@ import NativeShell
     private var active = false
     private var composing = false
     private var committedText = ""
+    private var didAutoFocus = false
     var view: UIView { self }
 
-    init(context: NshComponentContext) {
+    init(context: NshComponentContext, globalSearch: Bool = false) {
         self.context = context
+        self.globalSearch = globalSearch
         if #available(iOS 26.0, *) {
             let glass = UIGlassEffect(style: .regular)
             glass.isInteractive = true
@@ -43,7 +48,8 @@ import NativeShell
         field.autocorrectionType = .no
         field.clearButtonMode = .always
         field.adjustsFontForContentSizeCategory = true
-        field.accessibilityIdentifier = "settings-search"
+        field.accessibilityIdentifier = globalSearch ? "projects-global-search" : "settings-search"
+        if globalSearch { field.spellCheckingType = .no }
         field.delegate = self
         field.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
 
@@ -80,6 +86,7 @@ import NativeShell
         guard !ready, window != nil, bounds.width > 0 else { return }
         ready = true
         context.emit("ready", [:])
+        autoFocusIfNeeded()
     }
 
     func setProp(_ name: String, _ value: Any?) {
@@ -89,6 +96,7 @@ import NativeShell
         case "active":
             active = value as? Bool == true
             if !active { field.resignFirstResponder() }
+            else { autoFocusIfNeeded() }
         case "dark": overrideUserInterfaceStyle = value as? Bool == true ? .dark : .light
         case "hint":
             field.attributedPlaceholder = (value as? String).map { NSAttributedString(string: $0, attributes: [.foregroundColor: UIColor.secondaryLabel]) }
@@ -109,17 +117,27 @@ import NativeShell
     func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool { active }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
-        setExpanded(true)
+        didAutoFocus = true
+        if !globalSearch { setExpanded(true) }
         context.emit("editing", ["focused": true])
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
         editingChanged()
-        setExpanded(false)
+        if !globalSearch { setExpanded(false) }
         context.emit("editing", ["focused": false])
     }
 
     func textFieldDidChangeSelection(_ textField: UITextField) { editingChanged() }
+
+    func textFieldShouldClear(_ textField: UITextField) -> Bool {
+        guard globalSearch else { return true }
+        guard active else { return false }
+        field.unmarkText()
+        field.text = ""
+        editingChanged()
+        return false
+    }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         guard active, field.markedTextRange == nil else { return false }
@@ -146,6 +164,14 @@ import NativeShell
         field.text = ""
         editingChanged()
         field.resignFirstResponder()
+    }
+
+    private func autoFocusIfNeeded() {
+        guard globalSearch, ready, active, !didAutoFocus else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.active, !self.didAutoFocus, self.window != nil else { return }
+            self.field.becomeFirstResponder()
+        }
     }
 
     private func setExpanded(_ expanded: Bool) {

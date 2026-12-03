@@ -262,7 +262,7 @@ test('production session clears the composer during dispatch, keeps sending feed
   ]);
 }, 75_000);
 
-function liveStatusHost(sessionReadDelay = 0, rejectPrompt = false) {
+function liveStatusHost(sessionReadDelay = 0, rejectPrompt = false, promptResponseDelay = 0) {
   const entry = path.join(temporary, 'live-status-host.ts'), host = path.join(temporary, 'live-status-host.js');
   writeFileSync(entry, `import { createHost as createTranscriptHost } from ${JSON.stringify(path.join(directory, 'tests/transcript-host.js'))};
 export function createHost(player) {
@@ -278,6 +278,9 @@ export function createHost(player) {
         if (initialReads-- <= 0 && !dispatched) return new Promise(resolve => setTimeout(() => resolve(base.call(name, input)), ${sessionReadDelay}));
       }
     }
+    if (${promptResponseDelay} && name === 'runtime.request' && input.method === 'POST' && input.path.startsWith('/api/session/ses_1/prompt?')) {
+      return new Promise(resolve => setTimeout(() => resolve(base.call(name, input)), ${promptResponseDelay}));
+    }
     return base.call(name, input);
   } };
 }
@@ -287,11 +290,12 @@ export function createHost(player) {
   return host;
 }
 
-test.each(['macos', 'android'])('production Composer moves the outgoing bubble into chat while send preflight is still pending (%s)', platform => {
+test.each(['macos', 'android'])('production Composer moves the outgoing bubble into chat before prompt acknowledgement without a button spinner (%s)', platform => {
   run([
     'await app.type("id:composer", "Show this before preflight completes");',
     'await app.press("id:send");',
     'expect(app.value("id:composer")).toBe("");',
+    'expect(app.shows("id:send-loading")).toBe(false);',
     'await app.clock.runFor(750);',
     'const outgoing = "id:session-user-text-bubble >> text:Show this before preflight completes";',
     'expect(app.shows(outgoing)).toBe(true);',
@@ -303,7 +307,7 @@ test.each(['macos', 'android'])('production Composer moves the outgoing bubble i
     'await app.waitFor("text:The final reply");',
     'expect(app.texts().filter(text => text === "Show this before preflight completes").length).toBe(1);',
     'expect(app.shows(status)).toBe(false);',
-  ], liveStatusHost(12000), true, platform);
+  ], liveStatusHost(12000, false, 2200), true, platform);
 }, 75_000);
 
 test('production transcript rolls back the optimistic bubble and restores the unedited draft on rejection', () => {

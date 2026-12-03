@@ -5,12 +5,13 @@ import { t } from './i18n';
 import { nativeDensity } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
 
-export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean; onPress: () => void; canAbort?: boolean; hasContent?: boolean; onStop?: () => void; testIDPrefix?: string; filledWhenDisabled?: boolean; compact?: boolean }) {
+export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean; optimistic?: boolean; onPress: () => void; canAbort?: boolean; hasContent?: boolean; onStop?: () => void; testIDPrefix?: string; filledWhenDisabled?: boolean; compact?: boolean }) {
   const id = (name: string) => `${props.testIDPrefix ?? ''}${name}`;
   const geometry = () => nativeDensity().chat.send;
   const androidExpanded = () => platform.os === 'android' && props.filledWhenDisabled;
   const androidCompact = () => platform.os === 'android' && props.compact;
   const showStop = () => props.canAbort && !props.hasContent && !!props.onStop;
+  const showLoading = () => props.inFlight && !props.optimistic;
   const target = () => {
     if (androidExpanded()) return { width: 32, height: 32 };
     if (androidCompact()) return { width: 24, height: 36 };
@@ -22,11 +23,11 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
   const send = () => { if (!props.disabled && !props.inFlight) { chatPressFeedback(); props.onPress(); } };
   const stop = () => { if (props.onStop) { chatPressFeedback(); props.onStop(); } };
   const sendClass = 'size-8 rounded-full items-center justify-center active:bg-accent';
-  const buttons = <If when={!androidCompact() || !props.disabled || props.inFlight || props.canAbort}>
-    <If when={showStop()} else={<Button testID={id('send')} class={props.inFlight ? sendClass : `${sendClass} ${props.filledWhenDisabled ? 'disabled:opacity-50' : 'disabled:opacity-40'}`} style={target()} hitSlop={hitSlop()} disabled={props.disabled || props.inFlight} onPress={send} accessibilityLabel={t(props.inFlight ? 'chat.chatInput.actions.sendingMessageAria' : 'chat.chatInput.actions.sendMessageAria')}>
-      <If when={props.filledWhenDisabled || !props.disabled || props.inFlight} else={<View testID={id('send-ghost')}><Icon name="send-plane-2" size={geometry().ghost} /></View>}>
+  const buttons = <If when={!androidCompact() || !props.disabled || showLoading() || props.canAbort}>
+    <If when={showStop()} else={<Button testID={id('send')} class={showLoading() ? sendClass : `${sendClass} ${props.filledWhenDisabled ? 'disabled:opacity-50' : 'disabled:opacity-40'}`} style={target()} hitSlop={hitSlop()} disabled={props.disabled || props.inFlight} onPress={send} accessibilityLabel={t(showLoading() ? 'chat.chatInput.actions.sendingMessageAria' : 'chat.chatInput.actions.sendMessageAria')}>
+      <If when={props.filledWhenDisabled || !props.disabled || showLoading()} else={<View testID={id('send-ghost')}><Icon name="send-plane-2" size={geometry().ghost} /></View>}>
         <View testID={id('send-disc')} class="size-6 rounded-full bg-foreground items-center justify-center" style={{ width: disc(), height: disc() }}>
-          <If when={props.inFlight} else={<View testID={id('send-arrow')}><Icon name="arrow-up" size={disc() * .56} tone="background" /></View>}>
+          <If when={showLoading()} else={<View testID={id('send-arrow')}><Icon name="arrow-up" size={disc() * .56} tone="background" /></View>}>
             <View testID={id('send-loading')} class="animate-spin"><Icon name="loader-4" size={disc() * .5} tone="background" /></View>
           </If>
         </View>

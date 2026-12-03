@@ -249,7 +249,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
     const model = record(authority.model);
     if (authority.id !== target.id || selection.agent && authority.agent !== selection.agent || selection.model && (model.id !== selection.model.id || model.providerID !== selection.model.providerID || variantOf(model.variant) !== variantOf(selection.model.variant))) throw new Error('new-session-selection-not-confirmed');
   }
-  function submit(sendOptions: Pick<SendOptions, 'inputMode'> & { presetText?: string } = {}): Promise<NativeNewSessionHandoff | null> {
+  function submit(sendOptions: Pick<SendOptions, 'inputMode'> & { presetText?: string; onPreview?: (submission: Pick<Submission, 'id' | 'text'>) => void } = {}): Promise<NativeNewSessionHandoff | null> {
     if (submitFlight) return submitFlight;
     let captured: ReturnType<typeof captureOperation>;
     try { captured = captureOperation(); } catch (failure) { return Promise.reject(failure); }
@@ -280,6 +280,9 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
               if (command) submission.command = command;
             }
             durable.pendingSend.set(submission);
+            if (mode === 'normal' && !submission.command && !submission.files.length && capturedText.trim()) {
+              try { sendOptions.onPreview?.({ id: submission.id, text: document.text || capturedText }); } catch { /* The draft receipt owns submission. */ }
+            }
           }
           // Persist exact text/sidecars/files before the create write-ahead record.
           await durable.flush(); assertCurrent(captured);

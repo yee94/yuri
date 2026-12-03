@@ -2,7 +2,7 @@ import { assertNewSessionFixtureScope, fixtureRequest } from './new-session-requ
 
 /** Isolated fake native bridge for new-session-fixture.tsx. Never production. */
 export function createHost({ hostID = 'new-session-fixture', lease = 'new-session-fixture-lease' } = {}) {
-  let loseCreate = false, failPrompt = false, creates = 0;
+  let loseCreate = false, delayLostCreate = false, failPrompt = false, creates = 0;
   const runtimeScope = { hostID, lease };
   let appearanceRevision = 0;
   const attachmentPicks = new Map();
@@ -89,7 +89,7 @@ export function createHost({ hostID = 'new-session-fixture', lease = 'new-sessio
       assertNewSessionFixtureScope(input, runtimeScope);
       const route = fixtureRequest(input), { path, method, params } = route;
       const ok = body => ({ status: 200, body });
-      if (path === '/__fixture/new-session/lose-create') { route.expect('GET'); loseCreate = true; return ok({}); }
+      if (path === '/__fixture/new-session/lose-create') { route.expect('GET', ['delay']); loseCreate = true; delayLostCreate = params.get('delay') === 'true'; return ok({}); }
       if (path === '/__fixture/new-session/fail-prompt') { route.expect('GET'); failPrompt = true; return ok({}); }
       if (path === '/__fixture/new-session/stats') { route.expect('GET'); return ok(clone({ creates, prompts, settings, settingsWrites, projectWrites })); }
       if (path === '/api/config/settings') {
@@ -153,7 +153,12 @@ export function createHost({ hostID = 'new-session-fixture', lease = 'new-sessio
         if (!input.body || !input.body.location || typeof input.body.location.directory !== 'string' || !input.body.location.directory) throw new Error('Invalid new-session fixture create directory');
         const session = { id: `ses_draft_${++creates}`, title: 'Created draft fixture', location: input.body.location, ...(input.body.metadata ? { metadata: input.body.metadata } : {}), time: { updated: creates } };
         sessions.set(session.id, session); inbox.set(session.id, []);
-        if (loseCreate) { loseCreate = false; throw new Error('Fixture lost session creation response'); }
+        if (loseCreate) {
+          loseCreate = false;
+          const failure = new Error('Fixture lost session creation response');
+          if (delayLostCreate) return new Promise((_, reject) => setTimeout(() => reject(failure), 1800));
+          throw failure;
+        }
         return ok({ data: session });
       }
       if (path === '/api/session') { route.expect('GET', ['directory', 'search', 'limit', 'order', 'archived', 'parentID', 'cursor']); return ok({ items: [...sessions.values()], next: null }); }

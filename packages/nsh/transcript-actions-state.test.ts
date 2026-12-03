@@ -236,6 +236,31 @@ it('loads authoritative revert and hides the inclusive tail by sequence, not ID 
   staged = null; await c.load();
   expect(c.revert()).toBeNull(); expect(c.visibleMessages()).toHaveLength(3);
 });
+it('starts a plain prompt with one durable write while session metadata reads are stalled', async () => {
+  staged = null;
+  const { chat: c } = await chat(), original = handle;
+  const metadata = deferred<unknown>(), response = deferred<unknown>(), persisted: unknown[] = [];
+  h.storageWrite = async (key, value) => {
+    if (key.startsWith('nsh:chat-draft:')) persisted.push(JSON.parse(value).pendingSend);
+    h.storage.set(key, value);
+  };
+  handle = (path, method, body) => {
+    if (path === '/api/session/s?directory=%2Frepo') return metadata.promise;
+    if (path.includes('/prompt?')) return response.promise;
+    return original(path, method, body);
+  };
+  c.setDraftText('Send without another metadata round trip');
+  const sending = c.send(); await flush();
+  const writes = requests().filter(input => input.method === 'POST');
+  try {
+    expect(writes.map(input => input.path)).toEqual(['/api/session/s/prompt?directory=%2Frepo']);
+    expect(persisted).toEqual([expect.objectContaining({ id: writes[0]?.body?.id, uncertain: true })]);
+  } finally {
+    metadata.resolve({ id: 's' });
+    response.resolve({ id: c.pendingSend()?.id, sessionID: 's', type: 'user' });
+    await sending;
+  }
+});
 it('commits before prompt and permanently retires tail only after confirmed commit', async () => {
   const { chat: c } = await chat(); c.draft.set('Replacement');
   expect(await c.send()).toBe(true);

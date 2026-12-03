@@ -10,7 +10,7 @@ import { openNativeHistoryLane } from './transcript-actions-lane';
 import { nativeRevertFrom, type NativeRevert, type NativeSessionHistorySnapshot } from './transcript-actions-core';
 import { createNativeCompactAction, type NativeCompactReceipt } from './transcript-actions-compaction';
 import { nativeSessionActionStorageKey, inNativeSessionActionStorageLane } from './transcript-actions-storage';
-import { compileNativePrompt } from './composer';
+import { compileNativePrompt, magicCommand } from './composer';
 import { mergeHistoryMessages, retainStreamedBody, stableHistoryMessages } from './history-messages';
 import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
@@ -1873,12 +1873,18 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         if (!await pendingModelWrite) throw new Error(t('common.unavailable'));
         if (!current() || !foreground()) return false;
       }
-      // Persist the exact owned document before asynchronous preparation, not just its eventual wire output.
-      pendingSend.set(submission);
-      await durable.flush();
-      if (!current()) return false;
+      const prepareInput = !remote && !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell'
+        && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));
+      const directSessionPrompt = target.kind === 'session' && submission.delivery === 'steer' && submission.inputMode !== 'shell' && !submission.command;
+      const needsPreparation = prepareInput || (submission.compiled?.files ?? submission.files).some(file => file.kind !== 'contact' && localAttachmentURI(file.uri));
+      if (!directSessionPrompt || needsPreparation || revert() || historyRepairPending()) {
+        // Persist the original before preparation or a separate history mutation can change authority.
+        pendingSend.set(submission);
+        await durable.flush();
+        if (!current()) return false;
+      }
       if (references.references.length && !referenceCurrent()) throw new Error('native-reference-scope-changed');
-      if (!remote && !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell' && (options.prepare || references.references.length || retryPending && submission.references)) {
+      if (prepareInput) {
         const input: SendPreparationInput = { text: submission.text, files: submission.files.map(file => ({ ...file })), references, scope: { ...durable.scope }, isCurrentScope: referenceCurrent };
         const compiled = await (options.prepare ? options.prepare(input) : compileNativePrompt(input, request));
         if (!current()) return false;
@@ -1957,7 +1963,9 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
         if (!current()) throw new Error('Connection changed');
         if (!await admitNewInput(lane)) throw new Error(sendAdmission());
         if (nativeGoal && !referenceCurrent()) throw new Error('Connection changed');
-        try { if (!goalPanel) await commitStagedRevertBeforeSend(lane); }
+        // OpenCode's prompt admission already commits any server-side staged revert.
+        // An explicit local boundary still needs the client commit and transcript repair.
+        try { if (!goalPanel && (!directSessionPrompt || revert() || historyRepairPending())) await commitStagedRevertBeforeSend(lane); }
         catch (failure) { historyFailed = true; throw failure; }
         if (!current()) throw new Error('Connection changed');
         pendingSend.set({ ...submission!, uncertain: true });

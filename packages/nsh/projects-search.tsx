@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, List, locale, platform, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef } from 'nsh';
+import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, nativeComponent, platform, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { hasFixedNavigationBack, NavPage } from './navigation-page';
 import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRank';
@@ -21,6 +21,9 @@ const categories = ['all', 'sessions', 'files', 'projects', 'commands', 'setting
 type SearchCategory = typeof categories[number];
 type SearchRow = { key: string; group: SearchGroup; title: string; detail?: string; time?: number; project?: Project; projectLabel?: string; speaker?: string; select: () => void };
 const quiet = 'min-h-11 px-3 py-2 rounded-xl active:bg-accent items-center justify-center';
+const NativeProjectsSearch = nativeComponent<{ active: boolean; dark: boolean; hint: string; label: string }, { change: { value: string }; submit: object }>(
+  'yuri.projects.search', { props: ['active', 'dark', 'hint', 'label'], events: ['change', 'submit'] },
+);
 
 function searchPattern(query: string) {
   const terms = query.trim().split(/\s+/).filter(Boolean).map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -100,6 +103,7 @@ export interface ProjectsSearchProps {
   projects?: Project[];
   /** Like Web handleOpenProject: main opens the unsent draft for this project/path. */
   onOpenProject?: (project: Project) => void;
+  active?: boolean;
   onOpenChat: (target: ChatTarget, options?: { messageID?: string }) => void;
   onOpenFile: (directory: string, path: string) => void;
   onBack: () => void;
@@ -175,6 +179,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const marked = (value: string) => searchMarks(value, pattern(), markColor());
   const timeFormat = computed(() => searchTimeFormatter(language() === 'system' ? locale() : language()));
   const material = computed(() => platform.os === 'android' ? androidFloatingSurface() : projectHomeControl(colorScheme() === 'dark'));
+  const active = () => props.active !== false && lifecycle() === 'active';
   const busy = () => controller.term() !== input().trim() || controller.pending().length > 0;
   function activate(row: SearchRow) {
     if (row.key.startsWith('more:')) row.select();
@@ -185,6 +190,14 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { void controller.search(input()); }, 250);
   }
+  function submitSearch() {
+    if (!active() || busy()) return;
+    const first = rows()[0];
+    if (first) activate(first);
+  }
+  const hint = () => t('commandPalette.input.placeholder');
+  const label = () => t('commandPalette.title');
+  const hasNativeSearch = platform.os === 'ios' && host.params.nativeProjectsSearch === true;
   const nativeBack = hasFixedNavigationBack();
   return <NavPage title={t('commandPalette.title')} headerVisible={false} class="flex-1 bg-background"
     fixedBack={{ id: 'projects-search-back', onPress: props.onBack }}>
@@ -193,10 +206,12 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
         <If when={!nativeBack} else={<View class="size-11 shrink-0" />}><Button testID="projects-search-back" accessibilityLabel={t('header.actions.backAria')} class="size-11 rounded-full items-center justify-center" style={material()} onPress={props.onBack}>
           <Icon name="arrow-left-s" size={20} />
         </Button></If>
-        <View class="h-11 flex-1 flex-row items-center gap-[9px] px-3.5 rounded-full" style={material()}>
-          <Icon name="search" size={18} color={String(token('muted-foreground'))} />
-          <Input testID="projects-global-search" class="h-11 flex-1 text-foreground android:placeholder:text-foreground/70" style={{ fontSize: 17, padding: 0, borderWidth: 0, backgroundColor: 'transparent', caretColor: token('foreground') }} value={input()} placeholder={t('commandPalette.input.placeholder')} accessibilityLabel={t('commandPalette.title')} autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="search" submitBehavior="submit" onSubmit={() => { const first = rows()[0]; if (!busy() && first) activate(first); }} onChange={event => changeInput(event.value)} />
-        </View>
+        {hasNativeSearch ? <NativeProjectsSearch class="h-11 flex-1 min-w-0" active={active()} dark={colorScheme() === 'dark'}
+          hint={hint()} label={label()} onChange={event => { if (active()) changeInput(event.value); }} onSubmit={submitSearch} />
+          : <View class="h-11 flex-1 flex-row items-center gap-[9px] px-3.5 rounded-full" style={material()}>
+            <Icon name="search" size={18} color={String(token('muted-foreground'))} />
+            <Input testID="projects-global-search" class="h-11 flex-1 text-foreground android:placeholder:text-foreground/70" style={{ fontSize: 17, padding: 0, borderWidth: 0, backgroundColor: 'transparent', caretColor: token('foreground') }} value={input()} placeholder={hint()} accessibilityLabel={label()} autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch} onChange={event => changeInput(event.value)} />
+          </View>}
       </View>
       <Scroll horizontal style={{ height: 49, flexGrow: 0 }} contentClass="flex-row items-start gap-1 pt-1 pb-1.5" contentStyle={{ paddingLeft: Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }} keyboardShouldPersistTaps="always" scrollbar={false}>
         <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} class="h-10 px-4 rounded-[11px] flex-row items-center gap-[9px] selected:bg-accent" selected={key() === category()} onPress={() => {

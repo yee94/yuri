@@ -1343,7 +1343,12 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
       if (!admission || !active || !operation?.current() || admissionOperation === operation) return;
       admissionOperation = operation;
       admission.replaceOperation(operation);
-      if (!admissionAttempted) { admissionAttempted = true; void admission.run(); }
+      if (!admissionAttempted) {
+        admissionAttempted = true;
+        const original = props.handoff?.owner.durable.pendingSend();
+        if (firstSend?.previewed && original) presentFirstSend({ id: original.id, text: original.text || original.preparedText || '', files: [], draftRevision: chat.draftRevision(), delivery: 'steer' });
+        void admission.run();
+      }
       else void admission.reconcile();
     });
   });
@@ -1415,7 +1420,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const hasTranscript = () => props.target.kind === 'assistant' ? bodyRows().length > 0 : displayedMessages().length > 0 || !!replyStatusPresentation?.displayed();
   // A cold open reveals the first page and its automatic older pages together instead of growing page by page.
   const noBodyRows: readonly NativeBodyRow[] = [];
-  const coldOpeningRows = computed(() => props.target.kind === 'session' && !props.route.firstSend && !chat.historySeedShown() && chat.initialHistoryPending() ? noBodyRows : bodyRows());
+  const coldOpeningRows = computed(() => props.target.kind === 'session' && !sendDispatch() && !props.route.firstSend && !chat.historySeedShown() && chat.initialHistoryPending() ? noBodyRows : bodyRows());
   // NSH matches List items by ===; keyExtractor only labels viewability tokens.
   const historyList = createNativeHistoryList(coldOpeningRows);
   const latestRowKey = computed(() => bodyRows().at(-1)?.key);
@@ -2260,7 +2265,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
   const headerBottom = () => !session ? assistantTranscriptTopInset(safeArea().top) : androidSession
     ? Math.max(safeArea().top, androidChatHeaderLayout.top) + androidChatHeaderLayout.contentHeight
     : safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight;
-  const openingHistory = () => session && !props.route.firstSend && !chat.historySeedShown() && chat.active() && lifecycle() === 'active' && chat.initialHistoryPending();
+  const openingHistory = () => session && !sendDispatch() && !props.route.firstSend && !chat.historySeedShown() && chat.active() && lifecycle() === 'active' && chat.initialHistoryPending();
   const coldHistoryError = () => !chat.historySeedShown() && !hasTranscript() && !chat.messagesResolved() && !!chat.messageReadError() && !chat.loading();
   const transcriptListReady = () => !coldHistoryError() && !openingHistory()
     && (hasTranscript() || chat.more() || !!chat.historyError() || !!chat.revert() || chat.historyRepairPending());
@@ -2617,7 +2622,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
           <If when={voiceTouchVisible()}><NativeHoldToTalkTouch owner={holdToTalk} testID="compact-voice-hold" /></If></View>
         <If when={voiceEnabled()}><Button testID="compact-dictation" class="size-8 android:w-6 android:h-9 shrink-0 items-center justify-center" hitSlop={androidSession ? { top: 4, bottom: 4 } : undefined} accessibilityLabel={t(recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={pressDictation}><NativeVoiceActivityIcon kind="mic" active={recording()} size={18} /></Button></If>
         <Button testID="compact-latest" class="size-8 android:w-6 android:h-9 shrink-0 items-center justify-center" hitSlop={androidSession ? { top: 4, bottom: 4 } : undefined} accessibilityLabel={t('chat.scrollToBottom.aria')} onPress={resumeLatest}><Icon name="arrow-down-s" size={androidSession ? 18 : 20} /></Button>
-        <NativeComposerSend testIDPrefix="compact-" compact canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={stopReply} inFlight={chat.sending() && !btwDraft()} disabled={sendDisabled()} onPress={sendDraft} />
+        <NativeComposerSend testIDPrefix="compact-" compact optimistic={!!sendDispatch()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={stopReply} inFlight={chat.sending() && !btwDraft()} disabled={sendDisabled()} onPress={sendDraft} />
       </>}>
       <View class={resizedComposer() ? 'flex-1 min-h-0' : undefined}>
       <View
@@ -2690,6 +2695,7 @@ function Chat(props: { route: Extract<Route, { kind: 'chat' }>; target: ChatTarg
             }} /></If>
             <NativeComposerSend
               filledWhenDisabled
+              optimistic={!!sendDispatch()}
               canAbort={chat.busy()}
               hasContent={hasComposerContent()}
               onStop={stopReply}
@@ -3549,7 +3555,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (!options.openDraft) return; nav.replace({ kind: 'new-session', project }); }} />,
     'new-session': (route, ctx) => <NativeNewSessionPage project={route.project} directory={route.directory} deviceChatPreferences={deviceChatPreferences} active={ctx.active} onSelection={(directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenChat={(target, handoff, firstSend) => showChat({ kind: 'chat', target, handoff, firstSend })} />,
     'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={hasUIKitNavigation()} headerBackTitle="" headerTransparent headerClass="tint-foreground" class="flex-1 bg-background"><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} nativeBack={hasUIKitNavigation()} onClose={() => nav.pop()} /></NavPage>,
-    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands(route.directory)} projects={app.projects()} focusDirectory={route.directory} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
+    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands(route.directory)} projects={app.projects()} focusDirectory={route.directory} active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
     'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()}
       onOpenChat={openChat}
       onNewSession={(project, directory) => nav.push({ kind: 'new-session', project, directory })} />,

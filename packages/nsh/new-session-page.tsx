@@ -13,12 +13,15 @@ import { createNativeComposerCommandRouter } from './composer-command-router';
 import { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { NativeReferencePicker } from './composer-references-controls';
 import { NativeComposerSend } from './composer-send';
-import type { NativeSendFlightSource } from './assistants-send-flight';
+import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText, type NativeSendFlightSource } from './assistants-send-flight';
+import { NativeTranscriptBody } from './transcript-body';
+import { nativeBodyRows } from './transcript-body-model';
+import { createNativeReplyStatusPresentation, NativeSessionReplyStatus, NativeTurnHeader } from './transcript-tools-turn';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { nativeDensity } from './appearance';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { nameOf, record, rowsFrom, sessionsFrom, text, type ChatTarget, type Project, type Row, type Session } from './model';
+import { messageFrom, nameOf, record, rowsFrom, sessionsFrom, text, type ChatTarget, type Project, type Row, type Session } from './model';
 import { createNativeNewSessionOwnership, type NativeNewSessionPageHandoff } from './new-session';
 import { newSessionText } from './new-session-copy';
 import { NativeNewSessionModal } from './new-session-modal';
@@ -41,7 +44,7 @@ import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 type Ownership = ReturnType<typeof createNativeNewSessionOwnership>;
 const action = 'min-h-11 px-3 py-2 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 
-export type NativeFirstSendPresentation = { source?: NativeSendFlightSource; sourceInset: number; viewport: { width: number; height: number }; focus: boolean; keyboardHandoff?: number };
+export type NativeFirstSendPresentation = { source?: NativeSendFlightSource; sourceInset: number; viewport: { width: number; height: number }; focus: boolean; keyboardHandoff?: number; previewed?: boolean };
 
 export interface NativeNewSessionPageProps {
   deviceChatPreferences?: Parameters<typeof createNativeNewSessionOwnership>[0]['deviceChatPreferences'];
@@ -116,6 +119,17 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   let alive = true, speech: SpeechSession | undefined, speechOperation = 0;
   let pendingProject: { project: Project | undefined; directory: string } | undefined;
   const current = () => alive && props.active() && owner.current() && !props.switching();
+  const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory };
+  const preview = signal<ReturnType<typeof nativeBodyRows>[number] | null>(null);
+  const previewFlight = createNativeSendFlight(false);
+  const submittedText = () => {
+    const message = preview()?.head;
+    return message ? previewFlight.composerSnapshot('', true, message) : '';
+  };
+  const previewStatus = createNativeReplyStatusPresentation(() => {
+    const row = preview();
+    return row ? { turnID: row.key, label: t('chat.assistantStatus.sendingMessage'), generic: false } : null;
+  }, current);
   const showError = (title: string) => notice.set({ kind: 'error', title });
   const attachmentPicker = createAttachmentPick({ target: { kind: 'session', id: 'new-session-draft' }, current, call: native,
     busy: value => attaching.set(value), receive: attachment => owner.setAttachments([...owner.durable.attachments(), attachment]),
@@ -188,20 +202,29 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     } finally { if (alive) pending.set(false); }
   }
   async function submit(presetText?: string, starter?: ViewRef | null) {
-    if (!current() || owner.submitting() || ownership.transferred() || branchBusy() || keyboard.composing()) return;
+    if (!current() || pending() || owner.submitting() || ownership.transferred() || branchBusy() || keyboard.composing()) return;
     if (owner.phase() === 'draft' && !owner.durable.pendingSend() && !owner.durable.queueEdit() && commandRouter.submit() !== 'pass') return;
     const pressedFiles = owner.durable.pendingSend()?.files ?? owner.durable.attachments();
     const pressedSource = pressedFiles.length ? attachmentStrip : starter ?? editor;
     const pressedViewport = windowSize();
     const pressedMeasurement = pressedSource?.measure().catch(() => null);
     await perform(async () => {
-      const receipt = await owner.submit({ inputMode: mode(), ...(presetText !== undefined ? { presetText } : {}) });
+      const receipt = await owner.submit({ inputMode: mode(), ...(presetText !== undefined ? { presetText } : {}), onPreview: input => {
+        if (!current()) return;
+        const selection = owner.selection();
+        const message = messageFrom({ id: input.id, role: 'user', parts: [{ type: 'text', text: input.text }], model: selection.model, agent: selection.agent, time: { created: Date.now() } });
+        const row = message && nativeBodyRows([message])[0];
+        if (!row) return;
+        if (pressedMeasurement) previewFlight.begin(input.id, pressedMeasurement, { sourceInset: starter ? 0 : 10, requireUpward: false });
+        preview.set(row);
+      } });
       if (!receipt || !current()) return;
       const pending = owner.durable.pendingSend();
       const useStarter = !pending?.files.length && !!starter;
       const source = pending?.files.length ? attachmentStrip : starter ?? editor;
       const viewport = source === pressedSource ? pressedViewport : windowSize();
-      const measurement = await (source === pressedSource ? pressedMeasurement : source?.measure().catch(() => null));
+      const previewed = !!preview();
+      const measurement = previewed ? null : await (source === pressedSource ? pressedMeasurement : source?.measure().catch(() => null));
       if (!current()) return;
       const mobile = platform.os === 'ios' || platform.os === 'android';
       const focus = editorFocused && (!mobile || keyboardFrame().height > 0);
@@ -212,7 +235,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       };
       if (!current()) { cancelKeyboardHandoff(); return; }
       const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0,
-        viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined };
+        viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined, previewed };
       panel.set(null); stopSpeech();
       let handoff: NativeNewSessionPageHandoff | undefined;
       try {
@@ -225,6 +248,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         throw failure;
       }
     });
+    previewFlight.cancel();
+    preview.set(null);
   }
   async function attach(kind: 'images' | 'files') {
     if (!current() || attaching() || mode() === 'shell') return;
@@ -257,7 +282,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   return <View class="flex-1">
     <NativeToast testID="new-session-action-notice" message={notice()} active={current()} />
     <If when={ownership.transferred()} else={<>
-      <Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + androidNavigationHeaderTopInset() }}>
+      <View class="flex-1" ref={previewFlight.transcriptRef}>
+      <If when={preview()} else={<Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + androidNavigationHeaderTopInset() }}>
         <View class="items-center">
           <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
           <NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {
@@ -272,7 +298,14 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <If when={owner.creationUnknown() && !owner.submitting()}><NewSessionRecovery owner={owner} current={current} pending={pending} perform={perform} /></If>
         <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
         <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
-      </Scroll>
+      </Scroll>}>{row => <View class="px-3 pt-2" testID="new-session-send-preview" style={{ paddingTop: androidNavigationHeaderTopInset() + 8 }}>
+        <NativeSendFlightRow flight={previewFlight} id={row().head.id} render={() => <NativeTranscriptBody row={row()} sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} />} />
+        <View class="mt-8">
+          <NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(provider => provider.id === row().head.providerID), row().head.modelID)} />
+          <NativeSessionReplyStatus presentation={previewStatus} current={current} />
+        </View>
+      </View>}</If>
+      </View>
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
           <Button testID="new-session-project" class={pickerChip} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
@@ -289,17 +322,18 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         </View>
         <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach" dictationID="new-session-dictate"
           surfaceRef={node => anchor.set(node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !panel()} decorate={current()}
-          value={owner.durable.draft()} decorationText={owner.durable.draft()} references={owner.durable.references()}
+          value={preview() ? '' : owner.durable.draft()} decorationText={preview() ? '' : owner.durable.draft()} references={preview() ? [] : owner.durable.references()}
+          showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />}
           attachments={mode() === 'normal' ? owner.durable.attachments() : undefined}
           label={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')}
-          placeholder={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} readonly={recording() || !current()}
-          onChange={event => { const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && mode() === 'normal' && value.startsWith('!')) { mode.set('shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
-          onAttach={kind => { void attach(kind); }} attachDisabled={!current() || attaching() || mode() === 'shell'}
+          placeholder={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} readonly={recording() || !current() || !!preview()}
+          onChange={event => { if (preview()) return; const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && mode() === 'normal' && value.startsWith('!')) { mode.set('shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
+          onAttach={kind => { void attach(kind); }} attachDisabled={!current() || !!preview() || attaching() || mode() === 'shell'}
           voiceVisible recording={recording()} voiceDisabled={!current() || owner.submitting()} onDictation={() => { void dictate(); }}
           modeControl={<If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
           accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={owner.durable.attachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={{ kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory }} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
            <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={value => { Keyboard.dismiss(); panel.set(value); }} onError={() => showError(newSessionText('operationFailed'))} />
-          <NativeComposerSend filledWhenDisabled hasContent={hasContent()} inFlight={owner.submitting()} disabled={!current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || keyboard.composing() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown()} onPress={() => { void submit(); }} />
+          <NativeComposerSend filledWhenDisabled optimistic={!!preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={!current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || keyboard.composing() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown()} onPress={() => { void submit(); }} />
         </NativeSessionComposer>
         <If when={!!keyboard.commandTrigger() && !!anchor() && !panel()}><Overlay testID="new-session-command-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
         <If when={!!keyboard.trigger() && !!anchor() && !panel()}><Overlay testID="new-session-reference-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeReferencePicker scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>

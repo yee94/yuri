@@ -69,13 +69,13 @@ const isolatedHost = (initial?: { selected: string | null }): ReturnType<typeof 
 const flushCollectionEffects = async () => { for (let tick = 0; tick < 100; tick++) await Promise.resolve(); };
 
 /** Executes original controller/page callbacks only; inert JSX records are not navigation or a replacement search renderer. */
-function productionSearchCallbacks(send: (path: string) => Promise<unknown>) {
+function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os: 'ios' | 'android' = 'android') {
   type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
   const nodes: Node[] = [], cleanups: Array<() => void> = [];
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => { const node = { type, props: props ?? {}, children }; nodes.push(node); return node; };
   const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set(next: T) { value = next; } }); };
   const imports: Record<string, unknown> = {
-    nsh: { signal, platform: { os: 'android' }, lifecycle: () => 'active', computed: (work: () => unknown) => work, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), cleanup: (work: () => void) => cleanups.push(work), List: 'List', Scroll: 'Scroll', Text: 'Text', View: 'View', safeArea: () => ({ top: 0, left: 0, right: 0, bottom: 0 }), colorScheme: () => 'dark', token: (name: string) => name },
+    nsh: { signal, platform: { os }, host: { params: { nativeProjectsSearch: os === 'ios' } }, nativeComponent: (name: string) => name, lifecycle: () => 'active', computed: (work: () => unknown) => work, effect: (work: () => void) => work(), untracked: (work: () => unknown) => work(), cleanup: (work: () => void) => cleanups.push(work), List: 'List', Scroll: 'Scroll', Text: 'Text', View: 'View', safeArea: () => ({ top: 0, left: 0, right: 0, bottom: 0 }), colorScheme: () => 'dark', token: (name: string) => name },
     'nsh/base': { Button: 'Button', Input: 'Input' }, './navigation-page': { NavPage: 'NavPage', hasFixedNavigationBack: () => false }, './Icon': { Icon: 'Icon' }, './i18n': { language: () => 'en', t: (key: string) => key },
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults }, '../ui/src/lib/pathNormalization': { normalizePath }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
@@ -93,7 +93,7 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>) {
     module: exports as typeof import('./projects-search'),
     mountCallbacks(focusDirectory: string | undefined, onSelect: () => void) {
       (exports as typeof import('./projects-search')).ProjectsSearchPage({ commands: [{ id: 'open-settings', title: 'Open Settings', group: 'commands', onSelect }], focusDirectory, projects: [], onOpenChat() {}, onOpenFile() {}, onBack() {} });
-      const input = nodes.find(node => node.props.testID === 'projects-global-search');
+      const input = nodes.find(node => os === 'ios' ? node.type === 'yuri.projects.search' : node.props.testID === 'projects-global-search');
       const list = nodes.find(node => node.type === 'List');
       const row = (list?.props.each as Array<{ key: string }> | undefined)?.find(row => row.key === 'command:open-settings');
       if (!input || !list || !row) throw new Error('Production Search callbacks missing');
@@ -501,9 +501,9 @@ describe('settings navigation strict production Host (pure VM; not route/engine 
     } finally { search.dispose(); vi.useRealTimers(); }
   });
 
-  it('the real page debounces explicit file input and sends only the final query to actual Focus', async () => {
+  it.each(['ios', 'android'] as const)('the %s input sends only the final query to actual Focus', async os => {
     vi.useFakeTimers();
-    const { send, audit, scope } = isolatedHost(), search = productionSearchCallbacks(send);
+    const { send, audit, scope } = isolatedHost(), search = productionSearchCallbacks(send, os);
     try {
       const page = search.mountCallbacks(actual, vi.fn());
       page.change('worktree');
