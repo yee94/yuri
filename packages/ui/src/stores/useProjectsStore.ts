@@ -7,6 +7,7 @@ import type { ProjectEntry } from '@/lib/api/types';
 import type { DesktopSettings } from '@/lib/desktop';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { createProjectIdFromPath } from '@/lib/projectId';
+import { orderProjectsById } from '@/lib/projectOrder';
 import { isWorkspaceId } from '@/lib/workspacePaths';
 import { getDeferredSafeStorage } from './utils/safeStorage';
 import { useDirectoryStore } from './useDirectoryStore';
@@ -438,14 +439,7 @@ const applyProjectIconSettings = async (id: string, settings: DesktopSettings) =
 
 const initialProjects = readPersistedProjects();
 const projectLayoutProjection = (projects: ProjectEntry[], layout: HubProjectLayout): ProjectEntry[] => {
-  const remaining = new Map(projects.map((project) => [project.id, project]));
-  const ordered: ProjectEntry[] = [];
-  for (const id of layout.order) {
-    const project = remaining.get(id);
-    if (project) { ordered.push(project); remaining.delete(id); }
-  }
-  ordered.push(...remaining.values());
-  const result = ordered.map((project) => Object.hasOwn(layout.collapsed, project.id)
+  const result = orderProjectsById(projects, layout.order).map((project) => Object.hasOwn(layout.collapsed, project.id)
     && project.sidebarCollapsed !== layout.collapsed[project.id] ? { ...project, sidebarCollapsed: layout.collapsed[project.id] } : project);
   return result.length === projects.length && result.every((project, index) => project === projects[index]) ? projects : result;
 };

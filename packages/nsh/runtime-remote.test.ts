@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { bindRemoteRawRequest, bindRemoteRequest, observeRemoteCatalog, observeRemoteEvents } from './runtime';
+import type { RuntimeScope } from './runtime-scope';
 
 const h = vi.hoisted(() => ({ call: vi.fn(), listeners: new Map<string, Set<(value: unknown) => void>>() }));
 vi.mock('nsh', () => ({ host: { available: () => true, call: h.call, on: (name: string, callback: (value: unknown) => void) => {
@@ -109,6 +110,37 @@ it('observes project availability before opening a session and shares the feed w
   } finally {
     disposeCatalog(); disposeChat?.();
   }
+  await vi.waitFor(() => expect(h.call).toHaveBeenLastCalledWith('runtime.stop', envelope));
+});
+
+it('invalidates project order only on the connected Hub feed with the current lease', async () => {
+  const invalidate = vi.fn();
+  h.call.mockImplementation(async (command: string) => command === 'runtime.request'
+    ? { status: 200, body: { supported: true, hubId: 'hub', hosts: [] } } : true);
+  const dispose = observeRemoteCatalog(scope, 'hub', invalidate);
+  const envelope = { key: h.call.mock.calls[0]![1].key, expectedHost: scope };
+  const tip = (properties = {}, expectedHost: RuntimeScope = scope) => emit('runtime.event', {
+    ...envelope, expectedHost, data: JSON.stringify({ payload: { type: 'yuri:project-order-changed', properties } }),
+  });
+  try {
+    tip();
+    expect(invalidate).not.toHaveBeenCalled();
+    emit('runtime.event', { ...envelope, type: 'reconnected' });
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledTimes(1));
+    tip({ hubId: 'another-hub' });
+    tip({}, { ...scope, lease: 'old-lease' });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    tip({ occurredAt: 1 });
+    tip({ hubId: 'hub', occurredAt: 2 });
+    expect(invalidate).toHaveBeenCalledTimes(3);
+    emit('runtime.disconnected', { ...envelope, reason: 'offline' });
+    tip();
+    expect(invalidate).toHaveBeenCalledTimes(4);
+    emit('runtime.event', { ...envelope, type: 'reconnected' });
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledTimes(5));
+  } finally { dispose(); }
+  tip();
+  expect(invalidate).toHaveBeenCalledTimes(5);
   await vi.waitFor(() => expect(h.call).toHaveBeenLastCalledWith('runtime.stop', envelope));
 });
 

@@ -56,6 +56,54 @@ test('production remote project picks the target model and agent and sends the f
   ]);
 }, 95_000);
 
+test('production remote project renders one paged session list across members and worktrees', () => {
+  run('new-session-production.fixture.tsx', 'tests/remote-project-flat-host.js', [
+    'await app.setViewport(402, 874);',
+    'const row = id => "id:projects-remote-session-remote-project-" + id;',
+    'await app.waitFor(row("linked"));',
+    'await app.waitFor(row("member"));',
+    'expect(app.texts().filter(text => text.startsWith("Flat session"))).toEqual(["Flat session linked", "Flat session primary", "Flat session member"]);',
+    'expect(app.texts()).toContain("feature-flat · linked-checkout");',
+    'for (const title of ["project", "member-directory", "linked-checkout", "empty-checkout"]) expect(app.texts()).not.toContain(title);',
+    'await app.press("id:projects-remote-more-remote-project");',
+    'await app.waitFor(row("older"));',
+    'expect(app.texts().filter(text => text.startsWith("Flat session"))).toEqual(["Flat session linked", "Flat session primary", "Flat session member", "Flat session linked-older", "Flat session older"]);',
+    'await app.press("id:projects-remote-fewer-remote-project");',
+    'expect(app.shows(row("older"))).toBe(false);',
+    'const worktreeMenus = ["Worktrees", "empty-branch · empty-checkout", "Cancel"];',
+    'app.onDialog(dialog => { const action = worktreeMenus.shift(); expect(dialog.buttons).toContain(action); return action; });',
+    'await app.press("id:projects-remote-menu-remote-project");',
+    'await app.waitUntil(() => worktreeMenus.length === 0);',
+    'app.onDialog(() => "/fixture/member-directory");',
+    'await app.press("id:projects-remote-new-remote-project");',
+    'await app.waitFor("id:new-session-composer");',
+    'await app.waitFor("id:new-session-remote-host");',
+    'expect(app.accessibility("id:new-session-project")?.name).toContain("/fixture/member-directory");',
+  ]);
+}, 95_000);
+
+test('production projects and session switcher follow PC project ordering on the connected Hub', () => {
+  run('new-session-production.fixture.tsx', 'tests/remote-project-order-host.js', [
+    'await app.setViewport(402, 874);',
+    'const first = "Remote draft project";',
+    'const second = "Alpha remote project";',
+    'const local = "Native draft project";',
+    'const order = () => app.texts().filter(text => [first, second, local].includes(text)).join("|");',
+    'const waitOrder = async (...names) => await app.waitUntil(() => order() === names.join("|"));',
+    'const update = async () => await app.press("id:new-session-production-audit");',
+    'await waitOrder(second, local, first);',
+    'await update();',
+    'await waitOrder(first, second, local);',
+    'await update();',
+    'await waitOrder(local, second, first);',
+    'await update();',
+    'await app.waitFor("id:session-switcher-content");',
+    'await waitOrder(second, first);',
+    'await update();',
+    'await waitOrder(first, second);',
+  ]);
+}, 95_000);
+
 test('production add project browses and registers on the selected machine before opening its draft', () => {
   run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
     'await app.waitFor("id:projects-open-menu");',

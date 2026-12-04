@@ -22,6 +22,7 @@ export const projectHomeGeometry = {
 
 export function projectHomeDensityGeometry(padding = 100, os?: string) {
   const scale = nativeDensityScale(padding, os), base = projectHomeGeometry;
+  const rowHeight = Math.max(36, base.rowHeight * scale);
   return {
     ...base,
     pageGap: base.pageGap * scale,
@@ -29,8 +30,9 @@ export function projectHomeDensityGeometry(padding = 100, os?: string) {
     icon: base.icon * scale, glyph: base.glyph * scale, headerGap: base.headerGap * scale,
     action: Math.max(36, base.action * scale), groupsInset: base.groupsInset * scale,
     groupsTop: base.groupsTop * scale, groupsBottom: base.groupsBottom * scale,
-    rowHeight: Math.max(36, base.rowHeight * scale), worktreeHeight: Math.max(36, base.worktreeHeight * scale),
+    rowHeight, worktreeHeight: Math.max(36, base.worktreeHeight * scale),
     sessionMain: { paddingLeft: 16, paddingRight: 2 * scale, paddingVertical: 5 * scale, gap: 8 * scale },
+    pagination: { minHeight: rowHeight, paddingLeft: 36 * scale, paddingRight: 10 * scale, paddingVertical: 6 * scale, gap: 7 * scale },
   };
 }
 

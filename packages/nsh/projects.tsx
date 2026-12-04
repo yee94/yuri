@@ -36,7 +36,6 @@ import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } fro
 import { createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
-import { sortProjectEntries } from '../ui/src/lib/projectOrder';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
@@ -1357,8 +1356,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
 }
 
 const paginationStyle = (divider: boolean) => ({
-  minHeight: homeGeometry().rowHeight, paddingLeft: 36 * nativeDensity().scale, paddingRight: 10 * nativeDensity().scale,
-  paddingVertical: 6 * nativeDensity().scale, gap: 7 * nativeDensity().scale,
+  ...homeGeometry().pagination,
   ...(divider ? { borderTopWidth: 1, borderColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark') } : {}),
 });
 
@@ -1921,11 +1919,9 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     collapsed.set(collapsed().includes(project.id) ? collapsed().filter(id => id !== project.id) : [...collapsed(), project.id]);
   };
   const homeProjects = computed(() => {
-    const local = app.projects().map(project => ({ ...project, label: project.name, iconImage: undefined, key: `local:${project.id}`, project, entry: undefined }));
+    const local = app.projects().map(project => ({ ...project, iconImage: undefined, key: `local:${project.id}`, project, entry: undefined }));
     const hosted = remote.entries().map(entry => ({ ...entry.project, key: entry.key, project: undefined, entry }));
-    const rank = new Map(remote.layout()?.order.map((id, index) => [id, index]));
-    const manual = [...local, ...hosted].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
-    return sortProjectEntries(manual, remote.sortOrder());
+    return remote.orderProjects([...local, ...hosted]);
   });
   function projectMove(id: string) {
     const items = homeProjects(), position = items.findIndex(item => item.id === id);

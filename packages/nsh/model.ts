@@ -9,7 +9,7 @@ export const unwrap = (value: unknown): unknown => record(value).data ?? value;
 export const nameOf = (path: string): string => path.replace(/\/$/, '').split('/').pop() || path;
 export const id = (): string => `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
 export type Connection = { id: string; label: string; url: string; lastUsedAt: number; transport?: 'direct' | 'relay'; authorizationID?: string; transportID?: string };
-export type Project = { id: string; name: string; path: string; paths?: string[]; icon?: string; color?: string; iconImage?: { updatedAt: number }; addedAt?: number; lastOpenedAt?: number };
+export type Project = { id: string; name: string; path: string; paths?: string[]; label?: string; icon?: string; color?: string; iconImage?: { updatedAt: number }; addedAt?: number; lastOpenedAt?: number };
 export type Session = { id: string; title: string; directory: string; updated: number; parentID?: string; projectID?: string; metadata?: Row };
 type ChatTargetFields = { id: string; title: string; directory: string };
 export type ChatTarget = ChatTargetFields & ({ kind: 'session'; remote?: RemoteRuntimeTarget; remoteProject?: import('./projects-remote-catalog').RemoteProjectDraftTarget } | { kind: 'assistant'; remote?: never; remoteProject?: never });
@@ -41,10 +41,12 @@ export type RuntimeEvent = { key: 'global' | 'chat'; type: string; body: Row; di
 export function projectsFrom(settings: unknown): Project[] {
   return list(record(unwrap(settings)).projects).map(p => {
     const image = record(p.iconImage);
+    const label = text(p.label).trim();
     const updatedAt = typeof image.updatedAt === 'number' ? Math.round(image.updatedAt) : 0;
     const hasImage = (image.source === 'auto' || image.source === 'custom') && !!text(image.mime).trim()
       && Number.isSafeInteger(updatedAt) && updatedAt > 0;
     return { id: text(p.id), path: text(p.path), name: text(p.label) || text(p.name) || nameOf(text(p.path)),
+      ...(label ? { label } : {}),
       ...(Array.isArray(p.paths) ? { paths: p.paths.filter((path): path is string => typeof path === 'string' && Boolean(path)) } : {}),
       ...(text(p.icon) ? { icon: text(p.icon) } : {}),
       ...(text(p.color) ? { color: text(p.color) } : {}),

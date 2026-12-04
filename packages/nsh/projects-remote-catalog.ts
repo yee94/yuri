@@ -221,7 +221,8 @@ export function createRemoteProjectCatalog(changed: () => void) {
       entries = result.entries;
       supportsLayout = result.supported;
       observationHub = result.supported && entries.length ? hubId : undefined;
-      const settingsValue = settings ? record(settings.value) : undefined;
+      const settingsValue = settings && settings.value && typeof settings.value === 'object' && !Array.isArray(settings.value)
+        ? record(settings.value) : undefined;
       if (settingsValue) {
         const order = settingsValue.projectSortOrder;
         sortOrder = order === 'a-z' || order === 'z-a' || order === 'date-added' || order === 'recent' ? order : 'manual';
@@ -291,7 +292,8 @@ export function createRemoteProjectCatalog(changed: () => void) {
         idleProbes.forEach(identity => probed.add(identity));
         queuedRefresh = true;
       }
-      return valid() && rootsToRead.every(({ target, directory }) => worktrees.get(directoryKey(target, directory))?.failed === false)
+      return valid() && (!captured.readLayout || !!settingsValue)
+        && rootsToRead.every(({ target, directory }) => worktrees.get(directoryKey(target, directory))?.failed === false)
         && reads.every(({ target, directory }) => buckets.get(pageKey(target, directory, captured.archived))?.failed === false);
     } catch (failure) {
       if (valid()) {

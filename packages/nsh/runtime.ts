@@ -179,6 +179,10 @@ function retainRemoteFeed(scope: RuntimeScope, hubId: string, observer: RemoteFe
       try { wire = record(JSON.parse(event.data)); } catch { return; }
       const tip = record(wire.payload ?? wire);
       const properties = record(tip.properties);
+      if (tip.type === 'yuri:project-order-changed' && properties.hostId === undefined) {
+        if (active.connected && (properties.hubId === undefined || properties.hubId === hubId)) invalidateCatalog();
+        return;
+      }
       if (properties.hubId !== hubId || typeof properties.hostId !== 'string') return;
       const hostId = properties.hostId;
       if (tip.type === 'yuri:host-status') {

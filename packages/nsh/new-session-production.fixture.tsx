@@ -14,6 +14,7 @@ import { createNewSessionAdmission } from './new-session-admission';
 import { createPageOperations } from './page-operations';
 import { ProjectDirectoryPage } from './projects-directory';
 import { ChatModels } from './chat-models';
+import { NativeSessionSwitcherPage } from './session-switcher';
 
 function RemoteHandoff(props: { handoff: NativeNewSessionPageHandoff; active: boolean }) {
   const target = props.handoff.receipt.target;
@@ -31,7 +32,7 @@ function RemoteHandoff(props: { handoff: NativeNewSessionPageHandoff; active: bo
 function Fixture() {
   // Own App exercises real Projects/NewSession pages without mounting the production startup roots.
   language.set('en');
-  const nav = createNavStack<{ kind: 'home' } | { kind: 'directory' } | { kind: 'new'; project?: Project; remote?: RemoteProjectDraftTarget } | { kind: 'chat'; handoff: NativeNewSessionPageHandoff } | { kind: 'models'; target: ChatTarget }>([{ kind: 'home' }]);
+  const nav = createNavStack<{ kind: 'home' } | { kind: 'directory' } | { kind: 'new'; project?: Project; remote?: RemoteProjectDraftTarget } | { kind: 'chat'; handoff: NativeNewSessionPageHandoff } | { kind: 'models'; target: ChatTarget } | { kind: 'switcher' }>([{ kind: 'home' }]);
   const audit = signal('not inspected'), ready = signal(false), error = signal('');
   const unexpected = () => { throw new Error('Unexpected production new-session fixture navigation'); };
   void Promise.all([loadConnections(), deviceChatPreferenceStore.load()]).then(refresh).then(() => ready.set(true)).catch(failure => error.set(String(failure)));
@@ -44,6 +45,7 @@ function Fixture() {
       : route.kind === 'chat' ? <RemoteHandoff handoff={route.handoff} active={nav.routes().at(-1) === route} />
       : route.kind === 'directory' ? <ProjectDirectoryPage onAdded={unexpected} onRemoteAdded={remote => nav.replace({ kind: 'new', remote })} />
       : route.kind === 'models' ? <ChatModels target={route.target} onDone={() => nav.pop()} />
+      : route.kind === 'switcher' ? <NativeSessionSwitcherPage active={nav.routes().at(-1) === route} onOpenChat={unexpected} onClose={() => nav.pop()} />
       : <NavPage title="Projects" headerBackTitle=""><ProjectsHome active={nav.routes().at(-1) === route} onNewSession={project => nav.push({ kind: 'new', project })}
         onOpenRemoteSession={(target, draft) => nav.push({ kind: 'models', target: { kind: 'session', id: target.sessionId, directory: target.directory, title: target.title, remote: draft?.remote, remoteProject: draft } })} onNewRemoteSession={remote => nav.push({ kind: 'new', remote })}
         onOpenChat={unexpected} onOpenProject={unexpected} onOpenFiles={unexpected} onOpenChanges={unexpected} onAddProject={() => nav.push({ kind: 'directory' })} onEditProject={unexpected} /></NavPage>
@@ -51,6 +53,7 @@ function Fixture() {
     <Button testID="new-session-production-audit" class="min-h-11 bg-secondary" onPress={() => {
       void request('/__fixture/new-session-production/audit').then(value => {
         const stats = record(value);
+        if (stats.switcher === true) nav.push({ kind: 'switcher' });
         audit.set(`audit:${++inspections} writes:${stats.writes} creates:${stats.creates} prompts:${stats.prompts}${stats.remote ? ` ${stats.remote}` : ''}`);
       });
     }}><Text class="text-foreground">Inspect fake Host writes</Text></Button>

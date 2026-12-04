@@ -2,7 +2,7 @@ import { cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, P
 import { AlertDialog, Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { Icon } from './Icon';
-import { nativeAppearance } from './appearance';
+import { nativeAppearance, nativeDensity } from './appearance';
 import { androidFloatingSurface } from './glass-surface';
 import { t } from './i18n';
 import { id, nameOf, record, runtimeEventFrom, text } from './model';
@@ -20,6 +20,10 @@ import { readRemoteTaskRunStartedAt } from '../ui/src/lib/remote-projects/summar
 import { locationSessionKey } from '../ui/src/lib/remote-projects/location';
 import { parseRemoteProject, type RemoteProject } from '../ui/src/lib/remote-projects/types';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
+import { orderProjectsById, sortProjectEntries } from '../ui/src/lib/projectOrder';
+import type { ProjectEntry } from '../ui/src/lib/api/types';
+import { runtimeScopeFrom, sameRuntimeScope } from './runtime-scope';
+import { formatWorktreeFooterLabel } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { ProjectsSessionIndicator } from './projects-attention-indicator';
 import { archiveWorktreeSessions, createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { NativeWorktreeFields } from './projects-worktree-fields';
@@ -47,6 +51,10 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   const entries = computed(() => { revision(); return operations.displayCurrent() ? catalog.entries() : []; });
   const layout = computed(() => { revision(); return operations.displayCurrent() ? catalog.layout() : null; });
   const sortOrder = computed(() => { revision(); return operations.displayCurrent() ? catalog.sortOrder() : undefined; });
+  function orderProjects<T extends ProjectEntry>(projects: T[]) {
+    return sortProjectEntries(orderProjectsById(projects, layout()?.order), sortOrder());
+  }
+  const orderedEntries = computed(() => orderProjects(entries().map(entry => ({ ...entry.project, entry }))).map(item => item.entry));
   const layoutError = signal<ToastMessage | null>(null);
   let layoutWrites = Promise.resolve();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -57,6 +65,9 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     timer = setTimeout(() => { timer = undefined; void catalog.refresh(false); }, 150);
   }
   const stop = host.on('runtime.event', payload => {
+    const scope = operations.operation()?.scope;
+    try { if (!scope || !sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), scope)) return; }
+    catch { return; }
     const event = runtimeEventFrom(payload);
     if (event?.key === 'global' && ['reconnected', 'yuri:event-stream-ready', 'yuri:projects-changed', 'yuri:project-order-changed'].includes(event.type)) invalidate();
   });
@@ -146,7 +157,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     return snapshot.rows.map(row => ({ entry, row, pinned: pins.has(row.id), unread: (snapshot.summary?.unread?.sessions[row.id]?.unreadCount ?? 0) > 0,
       key: locationSessionKey({ ...target, directory: row.directory }, row.id) }));
   }));
-  return { entries, layout, layoutError, sortOrder, canOrder, saveOrder: (order: string[]) => saveLayout(order, {}),
+  return { entries, orderedEntries, orderProjects, layout, layoutError, canOrder, saveOrder: (order: string[]) => saveLayout(order, {}),
     setCollapsed: (id: string, collapsed: boolean) => saveLayout([], { [id]: collapsed }), refresh: catalog.refresh, reconnect, captureProjectClose, taskRows,
     ready() { revision(); return !operations.operation()?.scope || catalog.ready(); },
     state, more: catalog.more, worktree: catalog.worktree, open: (key: string, row: Parameters<typeof catalog.open>[1]) => catalog.open(key, row, state(key).rows),
@@ -174,11 +185,10 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
   revealed?: string | null; onReveal?: (id: string | null) => void; projectMove?: ProjectMove; scroll?: DragScroll } & RemoteProjectNavigation) {
   const expanded = () => props.list.layout()?.collapsed[props.entry.project.id] !== true;
   const defaultVisible = 3;
-  const visibleByDirectory = signal<ReadonlyMap<string, number>>(new Map());
-  const visibleIn = (directory: string) => visibleByDirectory().get(directory) ?? defaultVisible;
+  const visibleLimit = signal(defaultVisible);
+  let lastPagedDirectory: string | undefined;
   const pending = signal(false), notice = signal<ToastMessage | null>(null), nextTitle = signal('');
   const selection = signal<ReadonlySet<string> | null>(null);
-  const collapsedDirectories = signal<ReadonlySet<string>>(new Set());
   const editor = signal<Editor | null>(null), worktree = signal<RemoteProjectDraftTarget | null>(null);
   const removingWorktree = signal<WorktreeRemoval | null>(null);
   const editingProject = signal<{ draft: RemoteProjectDraftTarget; section: 'identity' | 'paths' } | null>(null);
@@ -205,6 +215,7 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
       if (group) group.push(row);
       else groups.set(row.directory, [row]);
     }
+    for (const [directory, group] of groups) orderedRows(directory, group);
     return groups;
   });
   function isCurrentSession(row: SessionRow) {
@@ -221,43 +232,65 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
       || (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
   }
   const directories = computed(() => [...new Set([...state().paths, ...byDirectory().keys()])]);
-  const groupDirectories = computed(() => directories().length > 1);
+  const visible = computed(() => {
+    const positions = new Map<string, number>(), groups = byDirectory();
+    return rows().map(row => {
+      // Keep the project's activity order between directories and apply each directory's saved order to its own slots.
+      const index = positions.get(row.directory) ?? 0;
+      positions.set(row.directory, index + 1);
+      return groups.get(row.directory)![index]!;
+    }).filter((row, index) => index < visibleLimit() || running(row.id) || isCurrentSession(row));
+  });
+  const showFewer = () => visibleLimit() > defaultVisible && rows().length > defaultVisible;
+  const showMore = () => visible().length < rows().length || state().hasMore;
   const treeRows = computed(() => {
     const nodes: Array<{ key: string; depth: number; directory: string } & (
-      { folder: Folder; row?: never; group?: never; page?: never }
-      | { row: SessionRow; folderID?: string; folder?: never; group?: never; page?: never }
-      | { group: true; folder?: never; row?: never; page?: never }
-      | { page: 'more' | 'fewer'; folder?: never; row?: never; group?: never }
+      { folder: Folder; row?: never }
+      | { row: SessionRow; folderID?: string; folder?: never }
     )> = [];
     const seen = new Set<string>();
     const collapsed = new Set(state().summary?.folders?.collapsedFolderIds);
+    const memberships = new Map<string, Map<string, string>>();
+    const sessionsByFolder = new Map<string, SessionRow[]>();
+    const sessionNode = (row: SessionRow, depth: number, folderID?: string) => ({ key: JSON.stringify(['session', row.directory, row.id]), depth, directory: row.directory, row, folderID });
     for (const directory of directories()) {
-      if (groupDirectories()) {
-        nodes.push({ key: JSON.stringify(['directory', directory]), depth: 0, directory, group: true });
-        if (collapsedDirectories().has(directory) && !selection()) continue;
-      }
-      const members = folders(directory), ordered = orderedRows(directory, [...(byDirectory().get(directory) ?? [])]);
-      const limit = visibleIn(directory);
-      const sessions = ordered.filter((row, index) => index < limit || running(row.id) || isCurrentSession(row));
-      const sessionNode = (row: SessionRow, depth: number, folderID?: string) => ({ key: JSON.stringify(['session', directory, row.id]), depth, directory, row, folderID });
-      function append(folder: Folder, depth: number) {
-        const key = JSON.stringify(['folder', directory, folder.id]);
-        if (seen.has(key)) return;
-        seen.add(key);
-        nodes.push({ key, depth, directory, folder });
-        if (collapsed.has(folder.id)) return;
-        for (const child of members) if (child.parentId === folder.id) append(child, depth + 1);
-        nodes.push(...sessions.filter(row => folder.sessionIds.includes(row.id)).map(row => sessionNode(row, depth + 1, folder.id)));
-      }
-      for (const folder of members) if (!members.some(parent => parent.id === folder.parentId)) append(folder, 0);
-      nodes.push(...sessions.filter(row => !members.some(folder => folder.sessionIds.includes(row.id))).map(row => sessionNode(row, 0)));
-      if (state().online && limit > defaultVisible && ordered.length > defaultVisible) {
-        nodes.push({ key: JSON.stringify(['fewer', directory]), directory, depth: 0, page: 'fewer' });
-      }
-      if (state().online && (ordered.length > sessions.length || state().moreDirectories.has(directory))) {
-        nodes.push({ key: JSON.stringify(['more', directory]), directory, depth: 0, page: 'more' });
+      const members = folders(directory);
+      if (members.length) {
+        const membership = new Map<string, string>();
+        for (const folder of members) for (const id of folder.sessionIds) {
+          if (!membership.has(id)) membership.set(id, folder.id);
+        }
+        memberships.set(directory, membership);
       }
     }
+    const unfiled: SessionRow[] = [];
+    for (const row of visible()) {
+      const folderID = memberships.get(row.directory)?.get(row.id);
+      if (!folderID) { unfiled.push(row); continue; }
+      const key = JSON.stringify([row.directory, folderID]);
+      const group = sessionsByFolder.get(key);
+      if (group) group.push(row); else sessionsByFolder.set(key, [row]);
+    }
+    for (const directory of memberships.keys()) {
+      const members = folders(directory), ids = new Set(members.map(folder => folder.id));
+      const children = new Map<string, Folder[]>(), roots: Folder[] = [];
+      for (const folder of members) {
+        if (!folder.parentId || !ids.has(folder.parentId)) { roots.push(folder); continue; }
+        const group = children.get(folder.parentId);
+        if (group) group.push(folder); else children.set(folder.parentId, [folder]);
+      }
+      function append(folder: Folder, depth: number) {
+        const key = JSON.stringify([directory, folder.id]);
+        if (seen.has(key)) return;
+        seen.add(key);
+        nodes.push({ key: JSON.stringify(['folder', directory, folder.id]), depth, directory, folder });
+        if (collapsed.has(folder.id)) return;
+        for (const child of children.get(folder.id) ?? []) append(child, depth + 1);
+        for (const row of sessionsByFolder.get(key) ?? []) nodes.push(sessionNode(row, depth + 1, folder.id));
+      }
+      roots.forEach(folder => append(folder, 0));
+    }
+    for (const row of unfiled) nodes.push(sessionNode(row, 0));
     return nodes;
   });
   const geometry: ProjectsSessionGeometry = new Map();
@@ -265,9 +298,19 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
   const draggedKey = signal<string | undefined>(undefined);
   const draggedTitle = computed(() => treeRows().find(node => node.key === draggedKey())?.row?.title || t('mobile.sessions.untitled'));
   const shifts = signal<ReadonlyMap<string, number> | undefined>(undefined);
-  const folderByRow = computed(() => new Map(treeRows().flatMap(node => node.row ? [[node.key, node.folderID] as const] : [])));
-  const dragScope = signal<string | null>(null);
-  const dragIDs = () => treeRows().filter(node => node.row && node.directory === dragScope()).map(node => node.key);
+  const dragRows = computed(() => treeRows().filter(node => !!node.row));
+  const dragIDs = computed(() => dragRows().map(node => node.key));
+  const dragPositions = computed(() => new Map(dragIDs().map((key, index) => [key, index])));
+  const dragRuns = computed(() => {
+    let run = 0, previous: ReturnType<typeof treeRows>[number] | undefined;
+    const runs = new Map<string, number>();
+    for (const node of treeRows()) {
+      if (!previous?.row || !node.row || node.directory !== previous.directory || node.folderID !== previous.folderID) run++;
+      if (node.row) runs.set(node.key, run);
+      previous = node;
+    }
+    return runs;
+  });
   const dragCurrent = () => props.list.current() && state().online && expanded() && !pending() && !selection();
   let dragTarget: RemoteRuntimeTarget | undefined;
   const drag = props.scroll && createProjectsSessionDrag({ ids: dragIDs, geometry, scroll: props.scroll.drag, generation: epoch,
@@ -275,20 +318,21 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     changed: value => {
       overlay.set(value);
       if (draggedKey() !== value?.id) draggedKey.set(value?.id);
-      const next = value && folderByRow().get(value.id) === folderByRow().get(value.over) ? value.shifts : undefined;
+      const runs = value && dragRuns();
+      const next = value && runs && runs.get(value.id) === runs.get(value.over) ? value.shifts : undefined;
       if (shifts() !== next) shifts.set(next);
     },
     commit: (active, over) => { void reorder(active, over); } });
   const unregisterDrag = drag && props.scroll?.register(drag.cancel);
-  effect(() => {
-    const nodes = treeRows(), ids = dragIDs(), current = dragCurrent(), target = props.entry.target;
+  if (drag) effect(() => {
+    const current = dragCurrent(), target = props.entry.target;
+    const ids = current ? dragIDs() : [];
     epoch();
     untracked(() => {
-      if (!drag) return;
-      const retained = new Set(nodes.map(node => node.key));
+      if (!current || (dragTarget && !sameTarget(target, dragTarget))) { drag.cancel(); return; }
+      const retained = new Set(ids);
       for (const key of geometry.keys()) if (!retained.has(key)) geometry.delete(key);
-      if (!current || (dragTarget && !sameTarget(target, dragTarget))) drag.cancel();
-      else drag.reconcile(ids);
+      drag.reconcile(ids);
     });
   });
   cleanup(() => { unregisterDrag?.(); drag?.dispose(); geometry.clear(); });
@@ -332,14 +376,15 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     });
   }
   async function reorder(active: string, over: string) {
-    const nodes = treeRows(), source = nodes.find(node => node.key === active)?.row, destination = nodes.find(node => node.key === over)?.row;
+    const sourceNode = dragRows()[dragPositions().get(active) ?? -1], destinationNode = dragRows()[dragPositions().get(over) ?? -1];
+    const source = sourceNode?.row, destination = destinationNode?.row;
     if (!source || !destination || source.directory !== destination.directory) return;
-    const folderID = folderByRow().get(active);
-    if (folderByRow().get(over) !== folderID) return;
+    const folderID = sourceNode.folderID;
+    if (destinationNode.folderID !== folderID) return;
     const target = props.list.open(props.entry.key, source);
     if (!target || !dragTarget || !sameTarget(target, dragTarget)) return;
     const directory = source.directory;
-    const sessions = orderedRows(directory, [...(byDirectory().get(directory) ?? [])]);
+    const sessions = byDirectory().get(directory) ?? [];
     const order = [...new Set([...sessions.map(row => row.id), ...(state().summary?.order?.sessionOrderByScope[directory] ?? [])])];
     await write(target, async request => {
       const payload = await request('/api/session-folders') as Folders;
@@ -377,9 +422,11 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     if (pending() || !props.list.current()) return;
     const entry = props.entry;
     const closeProject = props.list.captureProjectClose(entry);
+    const trees = draft ? state().paths.filter(directory => props.list.worktree(entry.key, directory)) : [];
     const result = await AlertDialog.show({ title: label(), presentation: 'actionSheet', actions: [
       ...(draft && props.onNewRemoteSession ? [{ id: 'new-session', label: t('sessions.sidebar.project.actions.newSession') }] : []),
       ...(draft && props.onNewRemoteSession ? [{ id: 'worktree', label: t('sessions.sidebar.project.actions.newWorktree') }] : []),
+      ...(trees.length ? [{ id: 'worktrees', label: t('mobile.projectEdit.worktreesTitle') }] : []),
       ...(draft ? [{ id: 'folder', label: t('remoteProjects.newFolder') }] : []),
       { id: 'sync', label: t('sessions.sidebar.project.actions.syncSessions') },
       ...(draft ? [{ id: 'edit', label: t('sessions.sidebar.project.actions.edit') }] : []),
@@ -413,10 +460,11 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     }
     const current = props.list.draft(props.entry.key);
     if (!draft || !current || !sameTarget(current.remote, draft.remote)) return;
-    if (result.action === 'new-session') props.onNewRemoteSession?.(current);
+    if (result.action === 'new-session') void newSessionInWorkspace(current);
     if (result.action === 'files') props.onRemoteFiles?.(current);
     if (result.action === 'changes') props.onRemoteChanges?.(current);
     if (result.action === 'worktree') worktree.set(current);
+    if (result.action === 'worktrees') void chooseWorktree(trees, current.remote);
     if (result.action === 'folder') editFolder(current);
     if (result.action === 'edit' || result.action === 'paths') editingProject.set({ draft: current, section: result.action === 'edit' ? 'identity' : 'paths' });
     if (result.action === 'select') {
@@ -573,12 +621,40 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     if (attention?.unreadCount) void props.list.capture(target).request(`/api/yuri/session-unread/${encodeURIComponent(target.sessionId)}`, 'PUT', { unread: false, expectedRevision: attention.revision }).catch(() => {});
     props.onOpenRemoteSession(target, draft);
   }
-  function pageDirectory(directory: string, page: 'more' | 'fewer') {
-    const next = new Map(visibleByDirectory());
-    if (page === 'fewer') next.delete(directory);
-    else next.set(directory, visibleIn(directory) + 7);
-    visibleByDirectory.set(next);
-    if (page === 'more' && state().moreDirectories.has(directory)) void props.list.more(props.entry.key, directory);
+  function showNextPage() {
+    if (!props.list.current() || !state().online || state().loading) return;
+    const next = visibleLimit() + 7;
+    visibleLimit.set(next);
+    if (rows().length >= next) return;
+    const pageable = [...state().moreDirectories];
+    const start = pageable.indexOf(lastPagedDirectory ?? '') + 1;
+    const batch = [...pageable.slice(start), ...pageable.slice(0, start)].slice(0, 2);
+    lastPagedDirectory = batch.at(-1);
+    for (const directory of batch) void props.list.more(props.entry.key, directory);
+  }
+  async function newSessionInWorkspace(draft: RemoteProjectDraftTarget) {
+    const members = draft.project.paths ?? [];
+    if (members.length < 2) { props.onNewRemoteSession?.(draft); return; }
+    const result = await AlertDialog.show({ title: t('workspace.paths.sectionTitle'), presentation: 'actionSheet', actions: [
+      ...members.map(directory => ({ id: directory, label: directory })),
+      { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
+    ] });
+    const directory = members.find(member => member === result.action);
+    if (!directory) return;
+    const latest = props.list.draft(props.entry.key, directory);
+    if (latest && sameTarget(draft.remote, latest.remote) && latest.project.paths?.includes(latest.directory)) props.onNewRemoteSession?.(latest);
+  }
+  async function chooseWorktree(directories: string[], target: RemoteRuntimeTarget) {
+    const trees = directories.flatMap(directory => {
+      const tree = props.list.worktree(props.entry.key, directory);
+      return tree ? [{ id: directory, label: formatWorktreeFooterLabel({ ...tree, label: '' }) || directory }] : [];
+    });
+    if (!trees.length) return;
+    const result = await AlertDialog.show({ title: t('mobile.projectEdit.worktreesTitle'), presentation: 'actionSheet', actions: [
+      ...trees, { id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' },
+    ] });
+    const tree = trees.find(tree => tree.id === result.action);
+    if (tree && sameTarget(props.entry.target, target)) void openWorktreeMenu(tree.id);
   }
   async function openWorktreeMenu(directory: string) {
     const tree = props.list.worktree(props.entry.key, directory), draft = props.list.draft(props.entry.key, directory);
@@ -625,7 +701,7 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
       style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset }} disabled={!state().online}
       accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => {
         const draft = props.list.draft(props.entry.key);
-        if (draft) { Haptics.impact('light'); props.onNewRemoteSession?.(draft); }
+        if (draft) { Haptics.impact('light'); void newSessionInWorkspace(draft); }
       }}><Icon name="add" size={16} color={muted()} /></Button></If>
     <Button testID={`projects-remote-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center"
       style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset }} disabled={pending()}
@@ -639,40 +715,16 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
        <Button class="min-h-9 px-2" disabled={pending()} onPress={() => selection.set(null)}><Text class="text-muted-foreground">{t('gitView.common.done')}</Text></Button>
      </View></If>
      <If when={(expanded() || !!selection()) && (treeRows().length > 0 || (state().online && (state().complete || state().hasMore)))}>
-      <View style={{ paddingHorizontal: dimensions().groupsInset, paddingBottom: dimensions().groupsBottom }}>
+      <View style={{ paddingHorizontal: dimensions().groupsInset, paddingTop: dimensions().groupsTop, paddingBottom: dimensions().groupsBottom }}>
         <View style={{ borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), dark()), borderRadius: dimensions().groupRadius, overflow: 'hidden' }}>
            <Each of={treeRows()} key={node => node.key}>{(node, index) => {
-             if (node().page) {
-               const page = () => node().page!;
-               return <Button testID={`projects-remote-${page()}-${project().id}${groupDirectories() ? `-${node().directory}` : ''}`}
-                 class="items-center justify-center" activeStyle={rowPress()} style={{ minHeight: dimensions().rowHeight }}
-                 disabled={page() === 'more' && state().loading} onPress={() => pageDirectory(node().directory, page())}>
-                 <Text class="text-sm text-muted-foreground">{t(page() === 'more' ? 'sessions.sidebar.group.showMore' : 'sessions.sidebar.group.showFewer')}</Text>
-               </Button>;
-             }
-             if (node().group) {
-              const directory = () => node().directory;
-              const open = () => !collapsedDirectories().has(directory()) || !!selection();
-              return <View class="flex-row items-center" style={{ minHeight: dimensions().rowHeight, paddingHorizontal: dimensions().headerInset }}>
-                <Button class="min-w-0 flex-1 flex-row items-center gap-2" disabled={!!selection()} accessibilityState={{ expanded: open() }} onPress={() => {
-                  const next = new Set(collapsedDirectories());
-                  if (next.has(directory())) next.delete(directory()); else next.add(directory());
-                  collapsedDirectories.set(next);
-                }}><Icon name={open() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={muted()} /><Icon name="git-branch" size={14} color={muted()} />
-                  <Text class="min-w-0 flex-1 text-foreground" style={{ numberOfLines: 1 }}>{nameOf(directory().replace(/\\/g, '/'))}</Text></Button>
-                <If when={!!props.onNewRemoteSession && !selection()}><Button class="size-8 items-center justify-center" disabled={!state().online || pending()}
-                  accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => {
-                    const draft = props.list.draft(props.entry.key, directory());
-                    if (draft) props.onNewRemoteSession?.(draft);
-                  }}><Icon name="add" size={15} color={muted()} /></Button></If>
-                <If when={!selection() && state().online && !!props.list.worktree(props.entry.key, directory())}>
-                  <Button class="size-8 items-center justify-center" disabled={pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')}
-                    testID={`projects-remote-worktree-menu-${directory()}`} onPress={() => { void openWorktreeMenu(directory()); }}><Icon name="more-2" size={15} color={muted()} /></Button>
-                </If>
-              </View>;
-            }
             const row = () => node().row!;
-            const title = () => row().title || t('sessions.sidebar.session.untitled');
+            const title = () => row().title.trim() || t('mobile.sessions.untitled');
+            const branch = computed(() => {
+              state();
+              const tree = props.list.worktree(props.entry.key, node().directory);
+              return tree ? formatWorktreeFooterLabel({ ...tree, label: '' }) : null;
+            });
             const folder = () => node().folder!;
             const collapsed = () => state().summary?.folders?.collapsedFolderIds.includes(folder().id) === true;
             const inset = () => dimensions().headerInset + 12 * Math.min(6, node().depth);
@@ -682,7 +734,7 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
                  transitionProperty: 'transform', transitionDuration: draggedKey() ? 200 : platform.os === 'android' ? 1 : 0 }}>
               <View class="min-w-0 flex-1"
               onTouchStartCapture={event => {
-                dragTarget = props.entry.target; dragScope.set(node().directory); drag?.start(node().key, event);
+                dragTarget = props.entry.target; drag?.start(node().key, event);
               }} onTouchMoveCapture={event => drag?.move(node().key, event)} onTouchEndCapture={event => drag?.finish(node().key, event)} onTouchCancelCapture={() => drag?.cancel()}
               onMoveShouldSetResponderCapture={() => drag?.claimed(node().key) ?? false} onResponderGrant={() => drag?.claimed(node().key) ?? false}
               onResponderMove={event => drag?.move(node().key, event)} onResponderRelease={event => drag?.finish(node().key, event)} onResponderTerminate={() => drag?.cancel()} onResponderTerminationRequest={() => !drag?.claimed(node().key)}>
@@ -690,19 +742,25 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
               accessibilityState={{ disabled: !state().online, selected: selection() ? selection()?.has(sessionKey(row())) : isCurrentSession(row()) }}
               accessibilityLabel={title()} disabled={!state().online} activeStyle={rowPress()}
               onPress={() => { if (drag?.consumeClick(node().key)) return; if (selection()) { if (!pending() && state().online) toggleSelected(row()); } else openSession(row()); }}
-              style={{ minHeight: dimensions().rowHeight, paddingLeft: inset(), paddingRight: dimensions().headerInset,
-                borderTopWidth: index() > 0 ? 1 : 0, borderColor: projectHomeDivider(token('foreground'), dark()) }}>
+              style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth) }}>
                <If when={selection()?.has(sessionKey(row()))} else={<ProjectsSessionIndicator sessionID={row().id}
                  indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount,
                    hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
-               <Text class="flex-1 text-foreground" style={{ numberOfLines: 1 }}>{title()}</Text>
+               <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
+                 <Text class={`text-foreground ${unread(row().id)?.unreadCount ? 'font-semibold' : 'font-medium'}`} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1 }}>{title()}</Text>
+                 <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}>
+                   <Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} />
+                   <Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text>
+                 </View></If>
+               </View>
                <If when={pinned().has(row().id)}><Icon name="pushpin" size={13} color={muted()} /></If>
-               <Text class="text-xs text-muted-foreground">{formatRelativeShort(row().updated)}</Text>
+               <If when={row().updated > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().updated)}</Text></If>
               </Button>
               </View>
-             <If when={!selection()}><Button class="size-8 items-center justify-center" disabled={!state().online || pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button></If>
+             <If when={!selection()}><Button class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} disabled={!state().online || pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button></If>
              </View>
              <If when={!selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} /></If>
+             <If when={index() < treeRows().length - 1 || showFewer() || showMore()}><View style={{ height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
              </View>}>
               <View class="flex-row items-center" style={{ minHeight: dimensions().rowHeight, paddingLeft: inset(), paddingRight: dimensions().headerInset }}>
                 <Button class="flex-1 flex-row items-center gap-2" accessibilityState={{ expanded: !collapsed() }} disabled={!state().online || pending()} onPress={() => {
@@ -717,8 +775,16 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
               </View>
             </If>;
           }}</Each>
+          <If when={state().online && showFewer()}><Button testID={`projects-remote-fewer-${project().id}`} class="flex-row items-center" activeStyle={rowPress()} style={dimensions().pagination} onPress={() => visibleLimit.set(defaultVisible)}>
+            <Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showFewer')}</Text>
+            <Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} />
+          </Button></If>
+          <If when={state().online && showMore()}><Button testID={`projects-remote-more-${project().id}`} class="flex-row items-center" activeStyle={rowPress()} style={dimensions().pagination} disabled={state().loading} onPress={showNextPage}>
+            <Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showMore')}</Text>
+            <Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} />
+          </Button></If>
           <If when={state().online && state().complete && treeRows().length === 0}>
-            <Text class="px-3 py-2 text-sm text-muted-foreground">{t('sessions.sidebar.group.empty.noSessionsInWorkspace')}</Text>
+            <Text class="px-3 py-3 text-muted-foreground" style={projectHomeGeometry.meta}>{t('mobile.sessions.empty.noSessionsTitle')}</Text>
           </If>
         </View>
       </View>

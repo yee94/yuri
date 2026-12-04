@@ -91,13 +91,22 @@ test('Hub layout keeps acknowledged mixed ordering and collapse through a stale 
   const refresh = catalog.refresh();
   await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
   catalog.acceptLayout(saved, 'hub-fixture');
-  complete({ hubProjectLayout: initial });
+  complete({ hubProjectLayout: initial, projectSortOrder: 'z-a' });
   await refresh;
   expect(catalog.layout()).toEqual(saved);
   expect(() => catalog.acceptLayout({ ...saved, hubId: 'other' }, 'hub-fixture')).toThrow('Hub mismatch');
   readLayout = async () => { throw new Error('temporarily offline'); };
   await catalog.refresh();
   expect(catalog.layout()).toEqual(saved);
+  expect(catalog.sortOrder()).toBe('z-a');
+  readLayout = async () => null;
+  await catalog.refresh(false);
+  expect(catalog.layout()).toEqual(saved);
+  expect(catalog.sortOrder()).toBe('z-a');
+  readLayout = async () => ({ hubProjectLayout: initial, projectSortOrder: 'recent' });
+  await catalog.refresh(false);
+  expect(catalog.layout()).toEqual(initial);
+  expect(catalog.sortOrder()).toBe('recent');
 });
 
 test('reads project sorting on a Host without Hub project layout', async () => {

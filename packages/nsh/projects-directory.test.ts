@@ -49,7 +49,7 @@ describe('current Host workspace creation', () => {
     const single = { id: 'single', path: '/workspace/repo', label: 'Original' };
     const project = { id: 'ws_fixture', path: '/workspace/repo', paths: ['/workspace/repo', '/workspace/second'], label: 'Shared repo' };
     handle = () => ({ project, settings: { projects: [project, single], activeProjectId: project.id } });
-    expect(await controller.addWorkspace()).toEqual({ id: project.id, path: project.path, paths: project.paths, name: project.label });
+    expect(await controller.addWorkspace()).toEqual({ id: project.id, path: project.path, paths: project.paths, name: project.label, label: project.label });
     expect(request).toHaveBeenCalledExactlyOnceWith('/api/yuri/workspaces', 'POST', {
       paths: ['/workspace/alias', '/workspace/second'], label: 'Shared repo', activate: true, prepend: true, createWorkspace: true,
     });
