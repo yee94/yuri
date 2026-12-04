@@ -54,10 +54,8 @@ export type ChatVoiceDeps = {
   cancelSendDispatch: () => void;
   editCompactDraft: () => void;
   canEditDraft: () => boolean;
-  expandChrome: () => void;
-  focusEditor: () => void;
+  focusEditor: (caret?: number) => void;
   referenceSelection: () => { start: number; end: number } | undefined;
-  restoreReferenceSelection: (position: number, focus: boolean) => void;
   composerHeight: Accessor<number>;
   transcriptRef: Accessor<ListRef | null>;
   coldOpeningRows: Accessor<readonly NativeBodyRow[]>;
@@ -271,10 +269,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     }
     const added = await attachmentPicker.pick(lane, kind, selection);
     if (!added || !lane.current() || !deps.canEditDraft() || deps.inputMode() === 'shell' || deps.recording()) return;
-    deps.expandChrome();
-    const caret = selection.caret();
-    if (caret !== undefined) deps.restoreReferenceSelection(caret, true);
-    else deps.focusEditor();
+    deps.focusEditor(selection.caret());
   }
 
   return {

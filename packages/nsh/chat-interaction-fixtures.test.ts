@@ -81,16 +81,14 @@ test.each([
   expect(existsSync(first.directory)).toBe(false); expect(existsSync(second.directory)).toBe(false);
 });
 
-test('dedicated header Host satisfies production metadata tokens, branch, model limit and quotas with captured lease', async () => {
+test('dedicated header Host satisfies production metadata tokens, branch and model limit with captured lease', async () => {
   const host = headerHost(), snapshot = connectionSnapshotFrom(host.call('connection.list', {}));
   boundary.call.mockImplementation(host.call);
   let metadata: ChatHeaderMetadata = { loading: false, errors: [] };
   const controller = createChatHeaderMetadata({ target: { kind: 'session', id: 'ses_header', directory: '/workspace/header', title: 'Header fixture' }, current: () => true, read: bindRequest(snapshot.runtimeScope), changed: value => { metadata = value; } });
   try {
-    await controller.refresh(); await controller.refreshQuotas();
+    await controller.refresh();
     expect(metadata).toMatchObject({ branch: 'feature/header', tokens: 700, limit: 1000, errors: [] });
-    expect(JSON.stringify(metadata.quota)).toContain('Account Alpha');
-    expect(JSON.stringify(metadata.quota)).toContain('Cursor · Fixture');
   } finally { controller.dispose(); }
 });
 

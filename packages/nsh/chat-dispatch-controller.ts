@@ -61,7 +61,7 @@ export type ChatDispatchDeps = {
   isRouteOnTop: () => boolean;
   chromeState: Accessor<ChatChromeState>;
   atLatest: () => boolean;
-  expandChrome: () => void;
+  editorExpanded: () => boolean;
   following: () => boolean;
   setFollowing: (value: boolean) => void;
   resumeLatest: () => void;
@@ -362,9 +362,10 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     const sourceAttachments = chat.attachments();
     const sourceQuotes = inputMode() === 'normal' && !chat.draft().trimStart().startsWith('/') ? deps.conversationQuotes() : EMPTY_COMPOSER_QUOTES;
     const pressedKeyboardHeight = keyboardFrame().height;
-    const attachmentSource = sourceAttachments.length && deps.chromeState().dock < 1 ? composerAttachmentStrip?.measure().catch(() => null) : undefined;
+    const pressedPreview = !isAssistant && !deps.editorExpanded();
+    const attachmentSource = sourceAttachments.length && !pressedPreview ? composerAttachmentStrip?.measure().catch(() => null) : undefined;
     // Measured while the draft still shows: once it is hidden the editor shrinks to one line.
-    const pressedEditor = !isAssistant && deps.chromeState().dock >= 1 ? deps.compactEditor() : deps.editor();
+    const pressedEditor = pressedPreview ? deps.compactEditor() : deps.editor();
     const editorSource = pressedEditor?.measure().catch(() => null);
     let capturedRevision: number | undefined;
     let presentedID: string | undefined;
@@ -375,20 +376,17 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
       if (!message) return;
       presentedID = messageID;
       clearTimeout(dispatchTimeout);
-      const dock = deps.chromeState().dock;
       const media = files.length > 0 || sourceQuotes.length > 0;
-      const sourceView = !isAssistant && dock >= 1 ? deps.compactEditor() : deps.editor();
-      const stripSource = files.length > 0 && dock < 1 && keyboardFrame().height === pressedKeyboardHeight ? attachmentSource : undefined;
-      const pressedSource = sourceView === pressedEditor && keyboardFrame().height === pressedKeyboardHeight ? editorSource : undefined;
+      const sourceView = !isAssistant && !deps.editorExpanded() ? deps.compactEditor() : deps.editor();
+      const stripSource = files.length > 0 && keyboardFrame().height === pressedKeyboardHeight ? attachmentSource : undefined;
+      const pressedSource = keyboardFrame().height === pressedKeyboardHeight ? editorSource : undefined;
       const isCurrentDraft = draftRevision === chat.draftRevision();
       const source = draftRevision === sourceRevision ? stripSource ?? pressedSource ?? (isCurrentDraft ? sourceView?.measure().catch(() => null) : undefined) : undefined;
       const reserveRow = deps.atLatest() && (!isAssistant || deps.following());
       if (isAssistant && !deps.following()) deps.scrollTranscriptToEnd(true);
-      if (!isAssistant && deps.chromeState().dock > 0) deps.resumeLatest();
-      else if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();
-      else deps.expandChrome();
+      if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();
       batch(() => {
-        if (source) sendFlight.begin(messageID, source, { sourceInset: !isAssistant && !media && dock < 1 ? 10 : 0, reserveRow, media, followToEnd: true });
+        if (source) sendFlight.begin(messageID, source, { sourceInset: !isAssistant && !media && !pressedPreview ? 10 : 0, reserveRow, media, followToEnd: true });
         const held = submittedComposer();
         submittedComposer.set(source && isCurrentDraft ? { id: messageID, revision: draftRevision, text: held?.text ?? chat.draft() } : null);
         if (isAssistant) deps.setFollowing(true);
@@ -402,7 +400,6 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
       onDraftCaptured: (revision, text, queuing) => {
         capturedRevision = revision;
         submittedComposer.set({ revision, text: queuing ? '' : text });
-        if (queuing && deps.chromeState().dock > 0) deps.expandChrome();
       },
       ...(isAssistant ? { onContactDispatch: stage } : {
         onPromptPreview: input => stage(input.id, input.text, input.draftRevision, input.files),

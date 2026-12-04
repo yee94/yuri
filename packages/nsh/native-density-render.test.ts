@@ -14,7 +14,7 @@ function load(file: string, padding: number) {
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
   }).outputText, { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
-    if (id === 'nsh') return { View: 'View', Text: 'Text', token: () => '#ffffffff', platform: { os: 'ios' }, computed: (read: () => unknown) => read, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+    if (id === 'nsh') return { View: 'View', Text: 'Text', token: () => '#ffffffff', platform: { os: 'ios' }, reduceMotion: () => false, computed: (read: () => unknown) => read, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
@@ -54,16 +54,18 @@ it.each([50, 100, 105, 200])('SettingsInput %s%% keeps the real input, font seam
 it.each([50, 100, 105, 200])('composer chrome %s%% retains its sole measured-height broadcast and fixed compact geometry', padding => {
   const controls = load('chat-chrome-surfaces.tsx', padding) as unknown as typeof import('./chat-chrome-surfaces');
   const onHeight = vi.fn();
-  const tree = controls.NativeComposerChrome({ state: { swap: { progress: 0, phase: 'tracking' } } as Parameters<typeof controls.NativeComposerChrome>[0]['state'], bottom: 29, children: 'same-editor', compact: 'compact-controls', onHeight }) as Node;
-  const expanded = tree.children[0] as Node, compact = tree.children[1] as Node;
-  const [scrim, editor] = expanded.children as [Node, string];
-  expect(editor).toBe('same-editor');
+  const tree = controls.NativeComposerChrome({ state: { dock: 0 }, expanded: false, bottomPadding: 29, children: 'same-editor', compact: 'compact-controls', onHeight }) as Node;
+  const [scrim, shell] = tree.children as [Node, Node];
+  const [, slot] = shell.children as [Node, Node];
+  const [editor, compact] = slot.children as [Node, Node];
+  expect(editor.children).toEqual(['same-editor']);
   expect(scrim.props.style).toMatchObject({ top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: 'linear-gradient(to bottom, #ffffff00 0%, #ffffff99 11.76%, #ffffffe6 29.41%, #ffffffe6 100%)' });
   const style = compact.props.style as Record<string, unknown>;
-  expect(style.height).toBe(44); expect(style.bottom).toBe(29);
+  expect(shell.props.style).toMatchObject({ paddingBottom: 29 });
+  expect(style.height).toBe(44); expect(style.width).toBeUndefined();
   expect(style.paddingHorizontal).toBeCloseTo(10 * Math.sqrt(padding / 100));
   expect(style.gap).toBeCloseTo(12 * Math.sqrt(padding / 100));
-  (expanded.props.onLayout as (event: unknown) => void)({ bounds: { size: { height: 212.25 } } });
+  (tree.props.onLayout as (event: unknown) => void)({ bounds: { size: { height: 212.25 } } });
   expect(onHeight.mock.calls).toEqual([[212.25]]);
 });
 

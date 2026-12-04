@@ -254,7 +254,6 @@ function fixture() {
     searchOpen: overlays.searchOpen,
     focusLoading: () => false,
     editorFocused: () => false,
-    composerPinned: overlays.composerPinned,
     footerContentKey: () => 'test',
   });
   scrollController.transcriptRef.set({ scrollToIndex: scrollToEnd, scrollToEnd } as never);
@@ -275,7 +274,7 @@ function fixture() {
     isRouteOnTop: () => routes().at(-1) === route,
     chromeState: scrollController.chromeState,
     atLatest: scrollController.atLatest,
-    expandChrome: () => scrollController.chrome.expand(),
+    editorExpanded: () => true,
     following: scrollController.following,
     setFollowing: scrollController.setFollowing,
     resumeLatest: scrollController.resumeLatest,

@@ -327,7 +327,7 @@ describe('application stable display and replaceable operation owners (no engine
       more: h.signal(true), historyError: h.signal(''), loading: h.signal(false), olderLoading: h.signal(false), historyBusy: h.signal(false),
       messagesResolved: h.signal(true), historyRepairPending: h.signal(false), historyBoundaryMissing: h.signal(false), hasGap: h.signal(false), revert: h.signal(null),
       busy: () => false, sending: () => false, streamingMessageIDs: () => new Set(), historyGeneration, referenceScope: { host: 'A', draft: 'draft', directory: '/neutral' },
-      draftStatus: () => 'ready', draftRevision: () => 0, historySeedShown: () => false, initialHistoryPending: () => false, messageReadError: () => '', streamState: () => 'live', retry: () => null,
+      draftStatus: () => 'ready', draftRevision: () => 0, historySeedShown: () => false, historyDisplayable: () => false, initialHistoryPending: () => false, messageReadError: () => '', streamState: () => 'live', retry: () => null,
       load: vi.fn(async () => {}), loadOlder: vi.fn(async () => {}), setDraftText: draft.set, error: h.signal(''), captureAttachment, forms: () => [], permissions: () => [],
       executionError: () => '', queueEdit: () => null, pendingSend: () => null, references: () => [], editAttachmentCitations: () => null,
       goal: { controller: { setArmed: () => {} }, observe: () => () => {}, state: () => ({ armed: false }) } };
@@ -349,7 +349,7 @@ describe('application stable display and replaceable operation owners (no engine
     const speechFactory = vi.fn(() => ({ state: () => ({ status: 'idle' }) }));
     const chromeFactory = vi.fn((publish: Parameters<typeof createNativeChatChrome>[0]) => {
       const owner = createNativeChatChrome(publish);
-      return { ...owner, begin: vi.fn(owner.begin), scroll: vi.fn(owner.scroll), release: vi.fn(owner.release), end: vi.fn(owner.end) };
+      return { ...owner, begin: vi.fn(owner.begin), scroll: vi.fn(owner.scroll), end: vi.fn(owner.end) };
     });
     const auto = { state: () => ({ preferred: false, available: false }), beginRecognition: () => recognition.promise, endRecognition: vi.fn(), toggle: vi.fn() };
     let beforeFlush: ((value: unknown) => void) | undefined;
@@ -527,13 +527,13 @@ describe('application stable display and replaceable operation owners (no engine
     expect(mounted.scroll.listHistoryEvents()).not.toBe(previousListEvents);
     const loads = chat.load.mock.calls.length, olderLoads = chat.loadOlder.mock.calls.length;
     const observedChrome = chromeFactory.mock.results[0].value;
-    const chromeCalls = [observedChrome.begin, observedChrome.scroll, observedChrome.release, observedChrome.end].map(method => method.mock.calls.length);
+    const chromeCalls = [observedChrome.begin, observedChrome.scroll, observedChrome.end].map(method => method.mock.calls.length);
     previousListEvents.onScrollDragStart({ offset: { x: 0, y: 150 } });
     previousListEvents.onScroll({ offset: { x: 0, y: 20 }, size: { width: 402, height: 400 }, contentSize: { width: 402, height: 800 } });
     previousListEvents.onLoadMore(); previousListEvents.onLoadMoreAtStart(); previousListEvents.onScrollEnd({ offset: { x: 0, y: 20 } });
-    previousListEvents.onScrollDragEnd(); previousListEvents.onMomentumEnd();
+    previousListEvents.onMomentumEnd();
     expect(chat.load.mock.calls.length).toBe(loads); expect(chat.loadOlder.mock.calls.length).toBe(olderLoads);
-    expect([observedChrome.begin, observedChrome.scroll, observedChrome.release, observedChrome.end].map(method => method.mock.calls.length)).toEqual(chromeCalls);
+    expect([observedChrome.begin, observedChrome.scroll, observedChrome.end].map(method => method.mock.calls.length)).toEqual(chromeCalls);
     const currentListEvents = mounted.scroll.listHistoryEvents();
     currentListEvents.onScrollDragStart({ offset: { x: 0, y: 392 } });
     currentListEvents.onScroll({ offset: { x: 0, y: 120 }, size: { width: 402, height: 400 }, contentSize: { width: 402, height: 800 } });

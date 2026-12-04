@@ -600,7 +600,7 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (live) titleEventRevision++;
     if (previous !== value) title.set(value);
   }
-  const cacheKey = remote ? null : nativeHistoryCacheKey(app.connection(), target);
+  const cacheKey = nativeHistoryCacheKey(app.connection(), target);
   const cacheCurrent = () => !!cacheKey && cacheKey === nativeHistoryCacheKey(app.connection(), target) && !switching && runtimeReady();
   const historySWR = createReadSWR(() => operationLane);
   const historyMetadataSWR = createReadSWR(() => operationLane);
@@ -1023,6 +1023,8 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     goalArmCapture = undefined;
     pendingInboxAdmission.set(null);
     if (remote && !suspendedOperations) {
+      // A revoked remote lease must not keep serving its transcript from the display seed.
+      void historyCache.invalidate(cacheKey).catch(() => {}); rememberedRows = undefined;
       batch(() => {
         messages.set([]); inbox.set([]); permissions.set([]); forms.set([]);
         busy.set(false); retry.set(null); resolvedAuthority.set(false);
@@ -1262,6 +1264,15 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
   };
   const initialHistoryPending = () => fillInitialContext && current()
     && !messageReadError() && !historyError() && (!messagesResolved() || more() && initialHistoryReadyGeneration() !== historyGeneration());
+  /**
+   * A window that already starts at an authored user (or has no older history) can be shown while the opening fill
+   * keeps paging above it, because an older page then adds whole turns above the reader instead of growing the newest
+   * turn from its top. Holding the whole transcript back until the fill finishes is what made a reopen wait on a
+   * spinner even though the rows were already there. A window without an authored user still waits, and so does a
+   * pending revert repair.
+   */
+  const historyDisplayable = () => historySeedShown()
+    || (messagesResolved() && !historyRepairPending() && (!more() || visibleMessages().some(isAuthoredUser)));
   function clearInitialHistoryTimer() {
     if (initialHistoryTimer !== undefined) clearTimeout(initialHistoryTimer);
     initialHistoryTimer = undefined;
@@ -2495,5 +2506,5 @@ export function createChat(target: ChatTarget, dependencies: { messageStreamTran
     if (laneCurrent(initialOperationLane) && pendingSend()) await recoverPendingSend();
   }).catch(fail);
   cleanup(() => { clearInitialHistoryTimer(); rememberHistory(); historyCache.flushDurable(cacheKey); historyPresentationListener = undefined; previousHistoryPresentation = undefined; messageCommitListeners.clear(); void durable.close(); operationLane.history.close(); alive = false; activityFill.cancel(true); goalCore.retire(); taskSnapshot.set([]); resolvedAuthority.set(false); clearStreamingSelection(); chatAuthorityRetirements.delete(retireAuthority); chatOperationResumptions.delete(rebuildOperationLane); unsubscribe(); disconnected(); if (timer) clearTimeout(timer); if (deltaTimer) clearTimeout(deltaTimer); chatOwners.set(chatOwners().filter(value => value !== owner)); });
-  return { title, captureOperation, initialHistoryPending, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, pendingInboxAdmission, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
+  return { title, captureOperation, initialHistoryPending, historyDisplayable, historySeedShown, historyActionStorageKey, draftRevision: durable.draftRevision, compact, compactReceipt, compactionBarrier, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment, editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks, activityMaterialization, observeMessageCommits, messageReadError, get messageScope() { laneRevision(); return messageScope; }, messages, messagesResolved, historyGeneration, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn, revert, historyBusy, historyBoundaryMissing, historyRepairPending, refreshHistory, inbox, pendingInboxAdmission, permissions, forms, error, executionError, loading, olderLoading, historyError, sending, busy, retry, streamState, commands, loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope, setReferenceDocument, setDraftText, insertReference, attachments, more, hasGap, active, syncActive, pendingSend, queueEdit, queueBusy, queueError, editInbox, cancelInbox, steerInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, draftReady: durable.ready, draftStatus: durable.status, draftError: durable.error, flushDraft: durable.flush, restoreDraft: durable.restore, retryDraft: durable.retry, load, loadOlder, send, retrySend, stop, replyPermission, replyForm, cancelForm, replyQuestion, dismissQuestion };
 }

@@ -356,7 +356,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     };
   }
 
-  it('flips composerPinned true and sheetSwipeAllowed false for every one of the 11 overlay/input surfaces', () => {
+  it('pins the editor only for editing surfaces and blocks swipe for all active overlays', () => {
     const { coordinator, editorFocused } = setupOverlay();
     const op = makeOperation();
 
@@ -375,6 +375,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       ['changesSource', () => coordinator.changesSource.set({ kind: 'workspace', directory: '/repo' }), () => coordinator.changesSource.set(null)],
       ['mcpPanel', () => coordinator.mcpPanel.set(true), () => coordinator.mcpPanel.set(false)],
       ['timelineOpen', () => coordinator.timelineOpen.set(true), () => coordinator.timelineOpen.set(false)],
+      ['sessionInfo', () => coordinator.sessionInfo.set('open'), () => coordinator.sessionInfo.set('closed')],
       [
         'btw.open',
         () => coordinator.btw.set({
@@ -388,7 +389,8 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
 
     for (const [name, open, close] of toggles) {
       open();
-      expect(coordinator.composerPinned(), `${name} should pin composer`).toBe(true);
+      const editing = ['fullscreenComposer', 'composerDragTop', 'editorFocused', 'keyboardFrame', 'tapRecording', 'modelPicker'];
+      expect(coordinator.composerPinned(), name).toBe(editing.includes(name));
       expect(coordinator.sheetSwipeAllowed(), `${name} should block sheet swipe`).toBe(false);
       close();
       expect(coordinator.composerPinned(), `${name} cleared should unpin`).toBe(false);
@@ -396,7 +398,20 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     }
   });
 
-  it('tracks exactly the 6 modal surfaces in liveContentBlocked()', () => {
+  it('blocks transcript swipes and live feedback until the session information sheet finishes closing', () => {
+    const { coordinator } = setupOverlay();
+    coordinator.sessionInfo.set('open');
+    expect(coordinator.liveContentBlocked()).toBe(true);
+    coordinator.closeSessionInfo();
+    expect(coordinator.sessionInfo()).toBe('closing');
+    expect(coordinator.sheetSwipeAllowed()).toBe(false);
+    expect(coordinator.liveContentBlocked()).toBe(true);
+    coordinator.sessionInfo.set('closed');
+    expect(coordinator.sheetSwipeAllowed()).toBe(true);
+    expect(coordinator.liveContentBlocked()).toBe(false);
+  });
+
+  it('blocks live content for the other transcript modals', () => {
     const { coordinator } = setupOverlay();
     const op = makeOperation();
 
@@ -701,7 +716,6 @@ describe('chat-scroll-controller (createChatScrollController)', () => {
     const searchOpen = mockNsh.signal(false);
     const focusLoading = mockNsh.signal(false);
     const editorFocused = mockNsh.signal(false);
-    const composerPinned = mockNsh.signal(false);
     const cancelSendFlight = vi.fn();
     const clearQuoteSelection = vi.fn();
     const scrollToEnd = vi.fn();
@@ -734,7 +748,6 @@ describe('chat-scroll-controller (createChatScrollController)', () => {
       searchOpen,
       focusLoading,
       editorFocused,
-      composerPinned,
       footerContentKey: () => 'en:390',
       clearQuoteSelection,
     });
@@ -755,7 +768,6 @@ describe('chat-scroll-controller (createChatScrollController)', () => {
       searchOpen,
       focusLoading,
       editorFocused,
-      composerPinned,
       cancelSendFlight,
       clearQuoteSelection,
     };
@@ -815,15 +827,23 @@ describe('chat-scroll-controller (createChatScrollController)', () => {
     expect(scrollToEnd).toHaveBeenCalledTimes(2);
   });
 
-  it('resumeLatest expands chrome, sets following true, and calls scrollToEnd({ animated: true })', () => {
+  it('resumeLatest restores the dock on arrival and sets following true', () => {
     const { controller, scrollToEnd } = setupScroll();
 
+    const frame = { offset: { x: 0, y: 400 }, size: { width: 400, height: 400 }, contentSize: { width: 400, height: 800 } };
+    const events = controller.listHistoryEvents();
+    events.onScroll(frame);
+    events.onScrollDragStart(frame);
+    events.onScroll({ ...frame, offset: { x: 0, y: 100 } });
+    events.onScrollEnd({ offset: { y: 100 } });
     controller.setFollowing(false);
     controller.resumeLatest();
 
     expect(controller.following()).toBe(true);
-    expect(controller.chromeState().swap.progress).toBe(0);
+    expect(controller.chromeState().dock).toBe(1);
     expect(scrollToEnd).toHaveBeenCalledExactlyOnceWith({ animated: true });
+    events.onScroll(frame);
+    expect(controller.chromeState().dock).toBe(0);
   });
 
   it('dispatches scroll drag start, viewport metrics, and assistant vs session following semantics', () => {

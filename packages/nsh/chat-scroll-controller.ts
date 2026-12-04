@@ -59,7 +59,7 @@ export type ChatScrollControllerDeps = {
   searchOpen: () => boolean;
   focusLoading: () => boolean;
   editorFocused: () => boolean;
-  composerPinned: () => boolean;
+  onReadHistory?: () => void;
   composerHeight?: Signal<number>;
   footerExperiment?: Signal<boolean>;
   footerContentKey: () => string;
@@ -101,7 +101,6 @@ export type ChatScrollController = Readonly<{
     onScrollDragStart: (event: Parameters<ReturnType<typeof createNativeHistoryScroll>['onScrollDragStart']>[0]) => void;
     onScroll: (event: Parameters<ReturnType<typeof createNativeHistoryScroll>['onScroll']>[0]) => void;
     onScrollEnd: (event: { offset: { y: number } }) => void;
-    onScrollDragEnd: () => void;
     onMomentumEnd: () => void;
     onLoadMore: () => void;
     onLoadMoreAtStart: () => void;
@@ -183,17 +182,12 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
 
   // Chrome dock & collapse controller
   const chromeState = signal(createChatChromeState());
-  const chrome = (deps.createChrome ?? createNativeChatChrome)(value => chromeState.set(value));
-  cleanup(chrome.dispose);
+  const chrome = (deps.createChrome ?? createNativeChatChrome)(value => chromeState.set(value), deps.onReadHistory);
 
   effect(() => {
     if (!deps.current() || !deps.active() || lifecycle() !== 'active') {
-      untracked(chrome.reset);
+      untracked(() => chrome.end());
     }
-  });
-  effect(() => {
-    const pinned = deps.composerPinned();
-    untracked(() => chrome.pin(pinned));
   });
 
   // Footer event capture keyed by eventGeneration
@@ -272,6 +266,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
 
   function resetOnHostChange() {
     scrollMetrics = null;
+    untracked(chrome.reset);
   }
 
   effect(() => {
@@ -330,13 +325,10 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
         }
         events.onScrollEnd(event);
         historyScroll.onScrollEnd();
-        chrome.end();
+        chrome.end(event);
         if (!deps.mode.isAssistant) {
           following.set(chrome.atLatest());
         }
-      },
-      onScrollDragEnd: () => {
-        if (admitted()) chrome.release();
       },
       onMomentumEnd: () => {
         if (admitted()) chrome.end();
@@ -402,7 +394,6 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
 
   function resumeLatest() {
     if (!deps.current() || !deps.active()) return;
-    chrome.expand();
     transcriptRef()?.scrollToEnd({ animated: true });
     following.set(true);
   }

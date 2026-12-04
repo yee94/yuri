@@ -101,6 +101,8 @@ export type ChatHeaderOptionHandlers = {
 export type ChatOverlayCoordinator = Readonly<{
   modelPicker: Signal<ModelPickerMode>;
   timelineOpen: Signal<boolean>;
+  sessionInfo: Signal<'closed' | 'open' | 'closing'>;
+  closeSessionInfo: () => void;
   goalPanel: Signal<boolean>;
   mcpPanel: Signal<boolean>;
   changesSource: Signal<ChangesSource | null>;
@@ -137,11 +139,11 @@ export type ChatOverlayCoordinator = Readonly<{
   attaching: Signal<boolean>;
   voiceOverlayVisible: () => boolean;
 
-  /** Authoritative 11-surface gate pinning expanded composer chrome. */
+  /** Keep the editor visible while the keyboard, resize gesture or editor tools own it. */
   composerPinned: () => boolean;
   /** Authoritative gate for the horizontal session-switcher swipe gesture. */
   sheetSwipeAllowed: (extra?: boolean | (() => boolean)) => boolean;
-  /** Authoritative 6-surface gate suppressing live stream haptics while a modal obscures the transcript. */
+  /** Suppress live stream haptics while a modal obscures the transcript. */
   liveContentBlocked: () => boolean;
   closeTransientPanels: () => void;
   openHeaderOption: (action: ChatHeaderOption, handlers?: ChatHeaderOptionHandlers) => Promise<void>;
@@ -185,6 +187,8 @@ function createDefaultBtwOwner(scope: BtwScope, current: () => boolean): { owner
 export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): ChatOverlayCoordinator {
   const modelPicker = signal<ModelPickerMode>(null);
   const timelineOpen = signal(false);
+  const sessionInfo = signal<'closed' | 'open' | 'closing'>('closed');
+  const closeSessionInfo = () => { if (sessionInfo() === 'open') sessionInfo.set('closing'); };
   const goalPanel = signal(false);
   const mcpPanel = signal(false);
   const changesSource = signal<ChangesSource | null>(null);
@@ -350,6 +354,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
   effect(() => {
     if (!deps.current() || !deps.active() || lifecycle() !== 'active') {
       mcpPanel.set(false);
+      untracked(closeSessionInfo);
     }
   });
   effect(() => {
@@ -371,13 +376,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
     || deps.editorFocused()
     || keyboardFrame().height > 0
     || tapRecording()
-    || attaching()
-    || !!modelPicker()
-    || goalPanel()
-    || !!changesSource()
-    || mcpPanel()
-    || timelineOpen()
-    || btw()?.state().open === true;
+    || !!modelPicker();
 
   const sheetSwipeAllowed = (extra?: boolean | (() => boolean)) => {
     const extraAllowed = extra === undefined ? true : typeof extra === 'function' ? extra() : extra;
@@ -397,6 +396,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
       && !goalPanel()
       && !modelPicker()
       && !timelineOpen()
+      && sessionInfo() === 'closed'
       && !changesSource()
       && !sessionResource()
       && !statusPopovers.opened()
@@ -406,6 +406,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
   const liveContentBlocked = () =>
     !!modelPicker()
     || timelineOpen()
+    || sessionInfo() !== 'closed'
     || btw()?.state().open === true
     || !!sessionResource()
     || mcpPanel()
@@ -417,6 +418,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
       goalPanel.set(false);
       mcpPanel.set(false);
       timelineOpen.set(false);
+      closeSessionInfo();
       changesSource.set(null);
       statusPopovers.close();
       if (btw()?.state().open) btw()?.owner.close();
@@ -483,6 +485,8 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
   return Object.freeze({
     modelPicker,
     timelineOpen,
+    sessionInfo,
+    closeSessionInfo,
     goalPanel,
     mcpPanel,
     changesSource,

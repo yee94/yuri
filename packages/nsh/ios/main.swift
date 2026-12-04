@@ -91,7 +91,6 @@ import CryptoKit
         NativeChatBackButton.install(on: surface)
         NativeChatHeaderCollapse.install(on: surface)
         NativeChatHeaderEdge.install(on: surface)
-        NativeChatHeaderPress.install(on: surface)
         view.addSubview(surface); surface.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([surface.topAnchor.constraint(equalTo: view.topAnchor), surface.bottomAnchor.constraint(equalTo: view.bottomAnchor), surface.leadingAnchor.constraint(equalTo: view.leadingAnchor), surface.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         do {

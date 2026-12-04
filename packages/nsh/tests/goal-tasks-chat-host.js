@@ -147,6 +147,7 @@ export function createHost(options = {}) {
     if (path === '/api/session-folders/order') return ok({ revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} });
     if (path === `/api/yuri/message-queue/worktrees/order?projectDirectory=%2Fworkspace%2Fproject`) return ok({ projectDirectory: directory, revision: 0, orderedPaths: [] });
     if (path === `/api/session?${scope}&parentID=null&limit=20&order=desc` || path === '/api/session?parentID=null&limit=30&order=desc') return ok({ data: [authority()], cursor: { next: null } });
+    if (path === `/api/session?${scope}&parentID=ses_1&limit=200`) return ok({ data: [] });
     if (path === `/api/git/worktrees?${scope}`) return ok([]);
     if (path === '/api/session/active') return ok({ data: { ses_1: { type: 'running' } } });
     if (path === `${session}?${scope}`) return ok({ data: authority() });

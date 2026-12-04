@@ -77,10 +77,10 @@ const chatSteps = (modelName = 'Native test model') => [
 const openChat = chatSteps();
 function metadataReceipt(value: string) {
   return [
-    'await app.press("id:chat-header-root >> id:chat-header-metadata");',
+    'await app.press("id:chat-header-root >> id:chat-header-details");',
     `await app.waitFor(${JSON.stringify(`text:${value}`)});`,
-    'await app.press("id:chat-header-root >> id:chat-header-metadata");',
-    'await app.waitUntil(() => !app.shows("id:chat-metadata-panel"));',
+    'await app.press("id:chat-metadata-close");',
+    'await app.waitFor("id:chat-metadata-close", { state: "gone" });',
   ];
 }
 
@@ -233,6 +233,7 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
     runApp([
       `await app.setViewport(${width}, 874);`,
       ...chatSteps(longSelection.modelName),
+      'await app.press("id:compact-edit");',
       'expect(app.enabled("id:stop")).toBe(true);',
       'expect(app.shows("id:chat-agent-selection")).toBe(true);',
       'expect(app.shows("label:build")).toBe(true);',
