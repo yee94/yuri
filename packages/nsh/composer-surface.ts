@@ -1,4 +1,4 @@
-import { colorScheme, nativeComponent, platform, token, type ViewStyle } from 'nsh';
+import { colorScheme, nativeComponent, token, type ViewStyle } from 'nsh';
 import { androidFloatingSurface } from './glass-surface';
 
 export const NativeSessionGlass = nativeComponent<Record<never, never>, { ready: Record<never, never> }>(
@@ -8,10 +8,6 @@ export const NativeSessionGlass = nativeComponent<Record<never, never>, { ready:
 /** One native material owner; transparent editor/list children must not paint over Liquid Glass. */
 export const nativeComposerSurface: ViewStyle = { glassEffect: 'regular', borderRadius: 24, backgroundColor: 'transparent', backdropFilter: 'blur(20px)' };
 export const nativeAutocompleteSurface: ViewStyle = { glassEffect: 'regular', borderRadius: 16, backgroundColor: 'transparent', backdropFilter: 'blur(20px)' };
-
-export function composerResizeHandleHeight(): number {
-  return platform.os === 'ios' ? 32 : 10;
-}
 
 /** Matches the opaque material used by the expanded and compact mobile Web composers. */
 export function androidChatComposerSurface(): ViewStyle {

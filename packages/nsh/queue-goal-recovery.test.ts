@@ -24,10 +24,10 @@ function run(steps: string[], options?: { promoteSteer?: boolean; firstSend?: bo
   } finally { driver.dispose(); }
 }
 const receipt = (counts: string) => [
-  'await app.press("id:chat-header-root >> id:chat-header-metadata");',
+  'await app.press("id:chat-header-root >> id:chat-header-details");',
   `await app.waitUntil(() => app.texts().some(text => text.includes(${JSON.stringify(`QUEUE_RECOVERY ${counts}`)})));`,
-  'await app.press("id:chat-header-root >> id:chat-header-metadata");',
-  'await app.waitUntil(() => !app.shows("id:chat-metadata-panel"));',
+  'await app.press("id:chat-metadata-close");',
+  'await app.waitFor("id:chat-metadata-close", { state: "gone" });',
 ];
 
 test('isolated Host models committed DELETE with lost ACK and denies stale or selection-bearing writes', () => {
@@ -96,8 +96,9 @@ test.each(['accept', 'reject'] as const)('production App paints a single-line pe
   ], { queueAdmission });
 }, 75_000);
 
-test('production App starts the steer flight on delayed delivery and keeps typing in the same editor', () => {
+test('production App starts the steer flight on delayed delivery and preserves the editable draft', () => {
   run([
+    'await app.press("id:compact-edit");',
     'await app.type("id:composer", "Draft stays active");',
     'await app.press("id:queue-steer-q-steer");',
     'await app.waitFor("id:queue-steering-q-steer");',
@@ -106,6 +107,7 @@ test('production App starts the steer flight on delayed delivery and keeps typin
     'await app.waitFor("id:session-send-flight", { state: "gone" });',
     'await app.waitFor("text:Steer queued input");',
     'expect(app.count("text:Steer queued input")).toBe(1);',
+    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
     'await app.keyboard.press("x");',
     'expect(app.value("id:composer")).toBe("Draft stays activex");',
   ], { promoteSteer: true });
@@ -122,6 +124,7 @@ test('production App animates the first message across new-session navigation an
     'await app.waitFor("id:session-send-flight", { state: "gone" });',
     'await app.waitUntil(() => app.texts().some(text => text.startsWith("First prompt across navigation")));',
     'expect(app.texts().filter(text => text.startsWith("First prompt across navigation")).length).toBe(1);',
+    'await app.waitFor("id:composer-resize-handle");',
     'await app.keyboard.press("x");',
     'expect(app.value("id:composer")).toBe("x");',
   ], { firstSend: true });
@@ -137,6 +140,9 @@ test('production App flies the selected starter into a new session without openi
     'await app.waitFor("id:session-send-flight", { state: "gone" });',
     'await app.waitFor("id:transcript");',
     'await app.keyboard.press("x");',
+    'expect(app.shows("id:compact-edit")).toBe(true);',
+    'await app.press("id:compact-edit");',
+    'await app.waitFor("id:composer-resize-handle");',
     'expect(app.value("id:composer")).toBe("");',
   ], { firstSend: true });
 }, 75_000);

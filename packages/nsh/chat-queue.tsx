@@ -73,7 +73,7 @@ function QueuePreview(props: { id: string; payload: unknown; onSource: (view: Vi
 }
 
 /** The server inbox is separate from history; draft changes never enumerate it. */
-export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
+export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void; onEdited?: () => void; visible?: boolean }) {
   const chat = props.chat;
   let listView: ViewRef | null = null;
   const viewport = () => listView;
@@ -112,13 +112,13 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
             <QueuePreview id={id} payload={item().payload} onSource={view => props.onFlightSource?.(id, view, viewport)} />
             <If when={status()} else={
               <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={() => { void chat.editInbox(text(item().id)); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.edit')}</Text></Button>
+                <Button testID={`queue-edit-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.edit')} onPress={async () => { if (await chat.editInbox(id)) props.onEdited?.(); }}><Icon name="pencil" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.edit')}</Text></Button>
                 <Button testID={`queue-steer-${text(item().id)}`} class="flex-row items-center gap-1.5 disabled:opacity-50" style={{ height: 28 }} disabled={disabled()} accessibilityLabel={t('chat.queuedMessage.send')} onPress={() => { void chat.steerInbox(id); }}><Icon name="corner-down-left" size={12} color={token('muted-foreground')} /><Text class="text-muted-foreground" style={{ ...actionLabel, textTransform: 'capitalize' }}>{t('chat.queuedMessage.send')}</Text></Button>
               </View>
             }>
                <View testID={`queue-${status()}-${text(item().id)}`} class="flex-row items-center gap-1" style={{ height: 28, maxWidth: '60%', flexShrink: 0 }}
                  accessibilityLabel={t(statusAria())}>
-                <View style={{ animationName: chat.active() && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 1000, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }}><Icon name="loader-4" size={12} color={token('muted-foreground')} /></View>
+                <View style={{ animationName: props.visible !== false && chat.active() && lifecycle() === 'active' && !reduceMotion() ? 'spin' : 'none', animationDuration: 1000, animationTimingFunction: 'linear', animationIterationCount: 'infinite' }}><Icon name="loader-4" size={12} color={token('muted-foreground')} /></View>
                  <Text class="min-w-0 shrink text-muted-foreground" style={{ ...actionLabel, numberOfLines: 1 }}>{t(statusLabel())}</Text>
               </View>
             </If>
@@ -134,10 +134,10 @@ export function NativeChatQueue(props: { chat: QueueChat; trailing?: JSX.Element
   </If>;
 }
 
-export function NativeQueueEditRecovery(props: { chat: Chat }) {
+export function NativeQueueEditRecovery(props: { chat: Chat; onEdited?: () => void }) {
   const chat = props.chat;
   return <If when={!!chat.queueEdit()}><View testID="queue-edit-recovery" class="gap-2">
       <Text role="alert" class="text-xs text-muted-foreground">{t('chat.chatInput.toast.queueOperationStatusUnknown')}</Text>
-      <Button testID="queue-edit-retry" class={action} disabled={!!chat.queueBusy() || chat.sending() || !chat.active()} onPress={() => { const edit = chat.queueEdit(); if (edit) void chat.editInbox(edit.id); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
+      <Button testID="queue-edit-retry" class={action} disabled={!!chat.queueBusy() || chat.sending() || !chat.active()} onPress={async () => { const edit = chat.queueEdit(); if (edit && await chat.editInbox(edit.id)) props.onEdited?.(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button>
     </View></If>;
 }

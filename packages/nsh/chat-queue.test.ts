@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import { prepareInteractionEngineDriver } from './tests/chat-interaction-engine-driver';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 let temporary: string, fixture: string;
@@ -28,7 +29,7 @@ function run(steps: string[]) {
 test('production native chat steers and removes authoritative queue rows without touching the draft', () => {
   run([
     'await app.waitFor("id:composer-changes");',
-    'const queue = app.layout("id:chat-queue-shell"), composer = app.layout("id:composer-glass");',
+    'const queue = app.layout("id:chat-queue-shell"), composer = app.layout("id:chat-composer-compact");',
     'const changes = app.layout("id:composer-changes"), status = app.layout("id:composer-status-row");',
     'expect(changes.x).toBe(status.x + 12);',
     'expect(changes.width).toBeLessThan(status.width / 2);',
@@ -40,7 +41,9 @@ test('production native chat steers and removes authoritative queue rows without
     'const actions = app.layout("id:queue-steer-q-steer");',
     'expect(actions.x + actions.width).toBeLessThanOrEqual(queue.x + queue.width);',
     'expect(rows.y + rows.height).toBeLessThan(composer.y);',
+    'await app.press("id:compact-edit");',
     'await app.type("id:composer", "Keep this new draft");',
+    'expect(app.layout("id:composer-glass").width).toBe(composer.width);',
     'await app.press("id:queue-steer-q-steer");',
     'await app.waitFor("text:Steering…");',
     'expect(app.shows("id:queue-steer-q-steer")).toBe(false);',
@@ -61,6 +64,7 @@ test('production native queue edit preserves files and exposes recovery before a
   run([
     'await app.press("id:queue-edit-q-edit");',
     'await app.waitFor("id:queue-edit-recovery");',
+    'await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Neutral editable input");',
     'expect(app.texts()).toContain("queued.txt");',
     'await expect(app.press("id:send")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });',
@@ -74,3 +78,42 @@ test('production native queue edit preserves files and exposes recovery before a
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected queue|Unsafe queue/);',
   ]);
 }, 75_000);
+
+test('Android chat keeps the preview while reading and restores Changes and queue actions at the bottom', () => {
+  const driver = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/queue-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:compact-edit");',
+    'await app.waitFor("id:composer-changes");',
+    'await app.waitFor("id:queue-steer-q-steer");',
+    'const inset = () => app.layout("id:transcript-composer-inset").height;',
+    'const restingInset = inset();',
+    'expect(app.shows("id:compact-latest")).toBe(false);',
+    'await app.drag("id:transcript", { x: 0, y: 250 });',
+    'await app.waitFor("id:compact-latest");',
+    'const opacity = id => app.viewStyle("id:" + id)?.effectiveOpacity ?? 0;',
+    'await app.waitUntil(() => opacity("queue-steer-q-steer") === 0 && opacity("composer-changes") === 0 && opacity("chat-header-title") === 0 && opacity("composer-scrim") === 0);',
+    'expect(inset()).toBe(restingInset);',
+    'await app.press("id:compact-edit");',
+    'await app.waitFor("id:composer-resize-handle");',
+    'await app.keyboard.press("x");',
+    'expect(app.value("id:composer")).toBe("x");',
+    'expect(opacity("composer-changes")).toBe(0);',
+    'await app.drag("id:transcript", { x: 0, y: 180 });',
+    'await app.waitFor("id:compact-latest");',
+    'expect(app.shows("id:compact-edit >> text:x")).toBe(true);',
+    'await app.press("id:compact-latest");',
+    'await app.waitFor("id:chat-header-title");',
+    'await app.waitFor("id:composer-changes");',
+    'await app.waitFor("id:queue-steer-q-steer");',
+    'await app.waitUntil(() => opacity("queue-steer-q-steer") === 1 && opacity("composer-changes") === 1 && opacity("chat-header-title") === 1 && opacity("composer-scrim") === 1);',
+    'expect(app.shows("id:compact-edit")).toBe(true);',
+    'await app.press("id:queue-steer-q-steer");',
+    'await app.waitFor("text:Steering…");',
+  ], { longHistory: true }, { platform: 'android', width: 390, height: 844 });
+  try {
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', driver.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  } finally { driver.dispose(); }
+}, 60_000);

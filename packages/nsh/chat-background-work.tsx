@@ -11,7 +11,7 @@ import { sessionWork } from './state';
 import { nativeMessageEntry } from './transcript-body-model';
 
 const workParts = new WeakMap<Message, { tasks: ReturnType<typeof projectTranscriptSubagents>; blockingShells: string[] }>();
-function messageWork(message: Message) {
+export function messageWork(message: Message) {
   const cached = workParts.get(message);
   if (cached) return cached;
   const { parts } = nativeMessageEntry(message);

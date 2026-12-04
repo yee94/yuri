@@ -8,10 +8,11 @@ export const NativeChatBackButton = nativeComponent<{ label: string; duration: n
   'yuri.chat.backButton', { props: ['label', 'duration', 'progress', 'identifier', 'standalone', 'disabled'], events: ['press'] },
 );
 
-/** Draws the centered title and background fade below the transparent UIKit bar. */
-export const NativeChatHeaderEdge = nativeComponent<{ color: string; fade?: boolean; title?: string; titleColor?: string }, Record<string, never>>(
-  'yuri.chat.headerEdge', { props: ['color', 'fade', 'title', 'titleColor'] },
+/** Owns the centered title capsule and the background fade below the transparent UIKit bar. */
+export const NativeChatHeaderEdge = nativeComponent<{
+  color: string; fade?: boolean; title?: string; titleColor?: string; subtitle?: string; subtitleColor?: string;
+  titleHint?: string; titleEnabled?: boolean; titleWidth?: number;
+  contextProgress?: number; contextColor?: string;
+}, { press: Record<string, never> }>(
+  'yuri.chat.headerEdge', { props: ['color', 'fade', 'title', 'titleColor', 'subtitle', 'subtitleColor', 'titleHint', 'titleEnabled', 'titleWidth', 'contextProgress', 'contextColor'], events: ['press'] },
 );
-
-/** The header buttons' presses, read natively: UIKit's bar platter cancels the touch before NSH's `onPress`. */
-export const NativeChatHeaderPress = nativeComponent<Record<never, never>, { press: { id: string } }>('yuri.chat.headerPress', { props: [], events: ['press'] });
