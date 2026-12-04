@@ -9,7 +9,7 @@ import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import * as worktreeCreator from '@/lib/worktreeSessionCreator';
 import { locationKey } from '@/lib/remote-projects/location';
 import { useTerminalStore } from '@/stores/useTerminalStore';
-import { setActiveChatInputSurface } from '@/components/chat/activeChatInputSurface';
+import { registerPanelChatInput, setActiveChatInputSurface } from '@/components/chat/activeChatInputSurface';
 import { subscribeBrowserAddressFocus } from '@/components/layout/browserAddressFocus';
 import { useAssistantUIStore } from '@/stores/useAssistantUIStore';
 import { assistantSnapshotQueryOptions } from '@/queries/assistantQueries';
@@ -90,9 +90,9 @@ afterEach(async () => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-async function press(init: KeyboardEventInit) {
+async function press(init: KeyboardEventInit, target: HTMLElement = textarea) {
   const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
-  await act(async () => { textarea.dispatchEvent(event); });
+  await act(async () => { target.dispatchEvent(event); });
   return event;
 }
 
@@ -131,6 +131,70 @@ test('a Tab consumed by the input never cycles again in the global listener', as
   textarea.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
   await press({ key: 'Tab', code: 'Tab' });
   expect(mocks.cycle).not.toHaveBeenCalled();
+});
+
+test('conversation shortcuts follow panel focus and stop targeting it after its composer closes', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Macintosh');
+  const panel = document.createElement('aside');
+  panel.dataset.contextPanel = 'true';
+  panel.tabIndex = -1;
+  const form = document.createElement('form');
+  const panelInput = document.createElement('textarea');
+  panelInput.dataset.chatInput = 'true';
+  form.append(panelInput);
+  panel.append(form);
+  document.body.append(panel);
+
+  const openTimeline = vi.fn();
+  const toggleModelPicker = vi.fn();
+  const toggleAgentPicker = vi.fn();
+  const cycle = vi.fn();
+  const change = vi.fn();
+  const compact = vi.fn(async () => {});
+  const panelSurface: ChatInputSurface = {
+    ...surface, surfaceID: 'panel', sessionID: 'child', isolatedControls: true, openTimeline,
+    selection: { ...surface.selection, catalog: { providers: [], agents: [], ready: true, variants: ['low', 'high'] }, change },
+    shortcuts: { cycle, new: () => {}, abort: () => {}, submit: () => {} },
+    backend: { ...surface.backend, compact },
+  };
+  const unregister = registerPanelChatInput(form, () => panelSurface, toggleModelPicker, toggleAgentPicker);
+  const timeline = { key: 't', metaKey: true };
+
+  panelInput.focus();
+  await press({ key: 'Tab' }, panelInput);
+  await press({ key: 'Tab', shiftKey: true }, panelInput);
+  expect(cycle.mock.calls).toEqual([[1], [-1]]);
+  expect(mocks.cycle).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(panelInput);
+  await press({ key: 't', ctrlKey: true }, panelInput);
+  expect(change).toHaveBeenCalledWith({ agent: 'build', variant: 'low' });
+
+  panel.focus();
+  await press({ key: 'i', metaKey: true }, panel);
+  expect(document.activeElement).toBe(panelInput);
+  await press({ key: 'm', metaKey: true, shiftKey: true }, panelInput);
+  expect(toggleModelPicker).toHaveBeenCalledOnce();
+  expect(useUIStore.getState().isModelSelectorOpen).toBe(false);
+  await press({ key: 'x', ctrlKey: true }, panelInput);
+  await press({ key: 'a' }, panelInput);
+  expect(toggleAgentPicker).toHaveBeenCalledOnce();
+  expect(useUIStore.getState().isAgentSelectorOpen).toBe(false);
+  await press({ key: 'x', ctrlKey: true }, panelInput);
+  await press({ key: 'c' }, panelInput);
+  expect(compact).toHaveBeenCalledOnce();
+  await press(timeline, panelInput);
+  expect(openTimeline).toHaveBeenCalledOnce();
+  expect(useUIStore.getState().isTimelineDialogOpen).toBe(false);
+
+  unregister?.();
+  panel.focus();
+  await press(timeline, panel);
+  expect(openTimeline).toHaveBeenCalledOnce();
+  expect(useUIStore.getState().isTimelineDialogOpen).toBe(false);
+
+  textarea.focus();
+  await press(timeline);
+  expect(useUIStore.getState().isTimelineDialogOpen).toBe(true);
 });
 
 test('Command+E reopens the sidebar and switches views without navigating the focused conversation', async () => {

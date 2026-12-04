@@ -3,13 +3,10 @@ import { Popover } from '@base-ui/react/popover';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
-import { importJobProgress, isImportJobFinished } from '@/lib/historyImport';
 import { isDesktopLocalOriginActive } from '@/lib/desktop';
 import { getRuntimeGeneration, getRuntimeTransportIdentity, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
-import { dismissImport, importJobsQueryOptions, resumeImport } from '@/queries/historyImportQueries';
 import { resumeSessionContentIndex, sessionContentIndexStatusOptions } from '@/queries/sessionContentSearchQueries';
 import { hostUpdateQueryOptions, isHostUpdateActive, resumeHostUpdate } from '@/queries/hostUpdateQueries';
-import { refreshProjectOrderSnapshot } from '@/queries/projectOrderQueries';
 import { useSshBackgroundUpdate } from '@/queries/sshBackgroundUpdateQueries';
 import { desktopSshRetryBackgroundUpdate } from '@/lib/desktopSsh';
 import { toast } from '@/components/ui/toast';
@@ -68,8 +65,7 @@ function TaskDetails({ task }: { task: Task }) {
       : task.resumeAsRetry ? mutation.isPending ? 'backgroundTasks.retrying' : 'backgroundTasks.retry'
         : mutation.isPending ? 'backgroundTasks.resuming' : 'backgroundTasks.resume')}</Button>}
     {task.stale && <p className="col-span-2 col-start-2 typography-micro text-muted-foreground">{t('backgroundTasks.progressUnavailable')}</p>}
-    {mutation.isError && <p role="alert" className="col-span-2 col-start-2 typography-micro text-[var(--status-error)]">{t(mutation.variables === 'dismiss' ? 'backgroundTasks.dismissFailed' : mutation.error.message === 'update_plan_changed' ? 'backgroundTasks.updateChanged'
-      : mutation.error.message === 'resume_request_missing' ? 'backgroundTasks.originalSelectionMissing' : 'backgroundTasks.resumeFailed')}</p>}
+    {mutation.isError && <p role="alert" className="col-span-2 col-start-2 typography-micro text-[var(--status-error)]">{t(mutation.variables === 'dismiss' ? 'backgroundTasks.dismissFailed' : mutation.error.message === 'update_plan_changed' ? 'backgroundTasks.updateChanged' : 'backgroundTasks.resumeFailed')}</p>}
   </div>;
 }
 
@@ -90,8 +86,6 @@ function RuntimeBackgroundTasks({ compactWithRestart }: { compactWithRestart: bo
   const downloadTotal = useUpdateStore((state) => state.progress?.total ?? 0);
   const transport = getRuntimeTransportIdentity();
   const generation = getRuntimeGeneration();
-  const jobs = useQuery({ ...importJobsQueryOptions(transport), retry: false,
-    refetchInterval: (query) => query.state.error?.message === 'history_import_unsupported' ? false : query.state.data?.some((job) => job.state === 'running') ? 1000 : 15_000 });
   const index = useQuery({ ...sessionContentIndexStatusOptions(), retry: false,
     refetchInterval: (query) => query.state.data === null ? false : query.state.data?.phase === 'indexing' || query.state.data?.phase === 'pending' ? 3000 : 15_000 });
   const update = useQuery({ ...hostUpdateQueryOptions(transport, generation),
@@ -103,22 +97,7 @@ function RuntimeBackgroundTasks({ compactWithRestart }: { compactWithRestart: bo
       action: { label: t('backgroundTasks.retry'), onClick: () => { void desktopSshRetryBackgroundUpdate(failure.hostId).catch(() => {}); } },
     });
   });
-  const observed = React.useRef(new Set<string>());
-  React.useEffect(() => {
-    if (!jobs.data || jobs.isError) return;
-    const running = new Set(jobs.data.filter((job) => job.state === 'running').map((job) => job.id));
-    const finished = [...observed.current].some((id) => !running.has(id));
-    observed.current = running;
-    if (finished && transport === getRuntimeTransportIdentity() && generation === getRuntimeGeneration()) void refreshProjectOrderSnapshot(transport).catch(() => {});
-  }, [jobs.data, jobs.isError, transport, generation]);
-
   const tasks: Task[] = [];
-  for (const job of jobs.data ?? []) if (!isImportJobFinished(job)) {
-    const progress = importJobProgress(job);
-    tasks.push({ id: job.id, label: t('backgroundTasks.import'), detail: t(job.state === 'running' ? `historyImport.phase.${progress.phase}` : `historyImport.state.${job.state}`),
-      ...progress, stale: jobs.isError, failed: job.state !== 'running', failures: job.failures,
-      resume: () => resumeImport(job.id, transport, generation), dismiss: () => dismissImport(job.id, transport, generation) });
-  }
   if (index.data && index.data.phase !== 'ready') tasks.push({ id: 'content-index', label: t('backgroundTasks.index'),
     detail: t(['partial', 'error'].includes(index.data.phase) ? 'backgroundTasks.indexFailed' : 'backgroundTasks.indexing'),
     completed: index.data.completed, total: index.data.total, stale: index.isError, failed: ['partial', 'error'].includes(index.data.phase), failures: index.data.failed,

@@ -8,7 +8,8 @@ import {
 } from '@/lib/desktopHosts';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { isDesktopShell, restartDesktopApp } from '@/lib/desktop';
+import { Icon } from '@/components/icon/Icon';
+import { isDesktopShell, restartDesktopApp, type SetupTourRemoteHost } from '@/lib/desktop';
 import { useI18n } from '@/lib/i18n';
 
 type ConnectionState = 'idle' | 'testing' | 'success' | 'error';
@@ -25,8 +26,12 @@ export interface RemoteConnectionFormProps {
   isRecoveryMode?: boolean;
   /** Optional: callback when successfully connected */
   onConnect?: () => void;
+  /** Desktop startup guide owns the transition after saving the Host. */
+  onStartupConnect?: (host: SetupTourRemoteHost) => Promise<void>;
   /** Optional: callback when user wants to switch to local setup */
   onSwitchToLocal?: () => void;
+  /** Render compact dark-stage card embedded inside the macOS first-run setup tour */
+  tourPresentation?: boolean;
 }
 
 type ProbeStatus = HostProbeResult['status'] | null;
@@ -61,7 +66,9 @@ export function RemoteConnectionForm({
   initialLabel = '',
   isRecoveryMode = false,
   onConnect,
+  onStartupConnect,
   onSwitchToLocal,
+  tourPresentation = false,
 }: RemoteConnectionFormProps) {
   const { t } = useI18n();
   const [url, setUrl] = useState(initialUrl);
@@ -119,8 +126,13 @@ export function RemoteConnectionForm({
         return;
       }
 
-      const config = await desktopHostsGet();
       const hostLabel = label.trim() || targetUrl;
+      if (onStartupConnect) {
+        await onStartupConnect({ url: targetUrl, label: hostLabel, redeemUrl: resolvedUrl.redeemUrl ?? undefined });
+        return;
+      }
+
+      const config = await desktopHostsGet();
 
       const existingHost = config.hosts.find(
         (h) => h.url === targetUrl
@@ -160,7 +172,7 @@ export function RemoteConnectionForm({
       setError(err instanceof Error ? err.message : t('onboarding.remoteConnection.errors.failedToSaveConnection'));
       setState('error');
     }
-  }, [resolvedUrl, label, onConnect, t]);
+  }, [resolvedUrl, label, onConnect, onStartupConnect, t]);
 
   const isTesting = state === 'testing';
   const canTest = normalizedUrl !== null && !isTesting;
@@ -171,6 +183,148 @@ export function RemoteConnectionForm({
   const isUpdateRecommended = probeResult?.status === 'update-recommended';
   const isAuth = probeResult?.status === 'auth';
   const isBlocking = isBlockingStatus(probeResult?.status ?? null);
+
+  if (tourPresentation) {
+    return (
+      <section className="yuri-setup-card is-remote">
+        <span className="yuri-tour-light-thread is-setup-remote" aria-hidden="true" />
+
+        {showBackButton && (
+          <div className="flex items-center">
+            <Button variant="ghost" size="sm" onClick={onBack} className="yuri-tour-ghost-link">
+              <Icon name="arrow-left-s" className="size-4" />
+              {t('onboarding.common.actions.back')}
+            </Button>
+          </div>
+        )}
+
+        <div className="yuri-setup-remote-fields">
+          <div className="yuri-setup-field">
+            <label htmlFor="remote-url" className="yuri-setup-field-label">
+              {t('onboarding.remoteConnection.field.serverAddress')}
+            </label>
+            <Input
+              id="remote-url"
+              type="url"
+              value={url}
+              onChange={handleUrlChange}
+              placeholder={t('onboarding.remoteConnection.field.serverAddressPlaceholder')}
+              disabled={isTesting}
+              className="yuri-setup-input"
+            />
+          </div>
+
+          <div className="yuri-setup-field">
+            <label htmlFor="remote-label" className="yuri-setup-field-label">
+              {t('onboarding.remoteConnection.field.nameOptional')}
+            </label>
+            <Input
+              id="remote-label"
+              type="text"
+              value={label}
+              onChange={handleLabelChange}
+              placeholder={t('onboarding.remoteConnection.field.namePlaceholder')}
+              disabled={isTesting}
+              className="yuri-setup-input"
+            />
+          </div>
+        </div>
+
+        {probeResult && isSuccess && (
+          <div className="yuri-setup-feedback is-success" role="status">
+            <Icon name="check" className="size-4 shrink-0" />
+            <span>
+              {t('onboarding.remoteConnection.status.connectedSuccessfully', { latencyMs: probeResult.latencyMs })}
+            </span>
+          </div>
+        )}
+
+        {probeResult && isAuth && (
+          <div className="yuri-setup-feedback is-warning" role="status">
+            <span>{t('onboarding.remoteConnection.status.authWarning')}</span>
+          </div>
+        )}
+
+        {probeResult && isUpdateRecommended && (
+          <div className="yuri-setup-feedback is-warning" role="status">
+            <span>{probeMessageKey ? t(probeMessageKey as Parameters<typeof t>[0]) : null}</span>
+          </div>
+        )}
+
+        {probeResult && isBlocking && (
+          <div className="yuri-setup-feedback is-error is-block" role="alert">
+            <div className="yuri-setup-feedback-title">
+              {t('onboarding.remoteConnection.status.connectionFailed')}
+            </div>
+            <div>{probeMessageKey ? t(probeMessageKey as Parameters<typeof t>[0]) : null}</div>
+            <div className="yuri-setup-feedback-hint">
+              {probeResult.status === 'unreachable'
+                ? t('onboarding.remoteConnection.status.suggestionsUnreachable')
+                : t('onboarding.remoteConnection.status.suggestionsWrongService')}
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="yuri-setup-feedback is-error" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="yuri-setup-remote-actions">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="yuri-tour-cta-secondary"
+            onClick={handleTest}
+            disabled={!canTest}
+          >
+            {isTesting && <Icon name="loader-4" className="size-3.5 motion-safe:animate-spin" />}
+            {isTesting ? t('onboarding.remoteConnection.actions.testing') : t('onboarding.remoteConnection.actions.testConnection')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            className="yuri-tour-cta-primary"
+            onClick={handleConnect}
+            disabled={!canConnect}
+          >
+            {t('onboarding.remoteConnection.actions.connectAndRestart')}
+            <Icon name="arrow-right" className="size-3.5" />
+          </Button>
+        </div>
+
+        {isBlocking && (
+          <div className="yuri-setup-remote-recovery">
+            <div className="yuri-setup-recovery-label">{t('onboarding.remoteConnection.actions.whatToDo')}</div>
+            <div className="yuri-setup-recovery-actions">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={onBack}
+                className="yuri-tour-cta-secondary flex-1"
+              >
+                {t('onboarding.remoteConnection.actions.chooseDifferentServer')}
+              </Button>
+              {!isRecoveryMode && onSwitchToLocal && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={onSwitchToLocal}
+                  className="yuri-tour-cta-secondary flex-1"
+                >
+                  {t('onboarding.remoteConnection.actions.useLocalInstead')}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <div className="flex flex-col items-center justify-center h-full p-8">

@@ -594,10 +594,6 @@ const handleLocalApiRequest = async (input: RequestInfo | URL, url: URL, init: R
     });
   }
 
-  if (normalizedPathname.startsWith('/api/yuri/history-import/')) {
-    return jsonResponse({ code: 'history_import_unsupported' }, 501);
-  }
-
   if (normalizedPathname === '/api/voice/settings' || normalizedPathname === '/api/voice/volcengine' || ((normalizedPathname === '/api/voice/session' || normalizedPathname === '/api/tts/speak' || normalizedPathname === '/api/tts/say/speak' || normalizedPathname === '/api/stt/transcribe') && method === 'POST')) {
     return new Response(JSON.stringify({ error: 'Speech endpoints are not available in VS Code runtime' }), {
       status: 501,
@@ -634,6 +630,12 @@ const handleLocalApiRequest = async (input: RequestInfo | URL, url: URL, init: R
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  if (pathname === '/api/fs/recent-repositories') {
+    return new Response(JSON.stringify({ error: 'Repository discovery is unavailable in VS Code' }), {
+      status: 501, headers: { 'Content-Type': 'application/json' },
     });
   }
 

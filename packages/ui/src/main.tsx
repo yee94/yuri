@@ -17,9 +17,11 @@ import { initializeLocale, I18nProvider } from './lib/i18n'
 import { runSettingsStartup } from './lib/settingsStartup'
 import { getRuntimeKey } from './lib/runtime-switch'
 import type { RuntimeAPIs } from './lib/api/types'
-import { isDesktopShell } from './lib/desktop'
+import { getDesktopSetupTourBridge, isDesktopShell } from './lib/desktop'
 import { beginSessionStartupBarrier } from './lib/session-startup-barrier'
 import { QueryRuntimeProvider } from './lib/QueryRuntimeProvider'
+import { CSSVariableGenerator } from './lib/theme/cssGenerator'
+import { getDefaultTheme } from './lib/theme/themes'
 
 declare global {
   interface Window {
@@ -48,9 +50,10 @@ const runtimeAPIs = (typeof window !== 'undefined' && window.__YURI_RUNTIME_APIS
 })();
 
 initializeLocale();
+const isSetupTour = getDesktopSetupTourBridge()?.surface === 'guide';
 
 // Start before React effects so the session pass owns cold-start bandwidth.
-if (isDesktopShell()) {
+if (isDesktopShell() && !isSetupTour) {
   beginSessionStartupBarrier();
 }
 
@@ -58,7 +61,11 @@ if (isDesktopShell()) {
 // and hydrates once persisted preferences are applied. Users with non-default
 // themes may briefly see default appearance on cold start; accepted trade-off
 // for faster time-to-first-paint.
-void runSettingsStartup({
+if (isSetupTour) {
+  document.documentElement.classList.remove('light');
+  document.documentElement.classList.add('dark');
+  new CSSVariableGenerator().apply(getDefaultTheme(true));
+} else void runSettingsStartup({
   runtimeKey: getRuntimeKey(),
   initializeAppearance: initializeAppearancePreferences,
   syncSettings: syncDesktopSettings,
@@ -79,20 +86,31 @@ if (!rootElement) {
   throw new Error('Root element not found');
 }
 
-createRoot(rootElement).render(
-  <StrictMode>
-    <QueryRuntimeProvider>
-      <I18nProvider>
-        <ThemeSystemProvider>
-          <ThemeProvider>
-            <OpenCodeUpgradeScreen>
-              <SessionAuthGate>
-                <App apis={runtimeAPIs} />
-              </SessionAuthGate>
-            </OpenCodeUpgradeScreen>
-          </ThemeProvider>
-        </ThemeSystemProvider>
-      </I18nProvider>
-    </QueryRuntimeProvider>
-  </StrictMode>,
-);
+function mountApp(content: React.ReactNode) {
+  const surface = (
+    <ThemeProvider>
+      {isSetupTour ? content : (
+        <OpenCodeUpgradeScreen>
+          <SessionAuthGate>{content}</SessionAuthGate>
+        </OpenCodeUpgradeScreen>
+      )}
+    </ThemeProvider>
+  );
+  createRoot(rootElement!).render(
+    <StrictMode>
+      <QueryRuntimeProvider>
+        <I18nProvider>
+          {isSetupTour ? surface : <ThemeSystemProvider>{surface}</ThemeSystemProvider>}
+        </I18nProvider>
+      </QueryRuntimeProvider>
+    </StrictMode>,
+  );
+}
+
+if (isSetupTour) {
+  void import('./components/onboarding/SetupTourWindow').then(({ default: SetupTourWindow }) => {
+    mountApp(<SetupTourWindow apis={runtimeAPIs} />);
+  });
+} else {
+  mountApp(<App apis={runtimeAPIs} />);
+}

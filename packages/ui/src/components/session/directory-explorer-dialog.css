@@ -45,6 +45,70 @@
   line-height: 1.25rem;
 }
 
+.yuri-directory-host {
+  position: relative;
+  min-width: 0;
+  max-width: min(13rem, 30vw);
+  border-radius: 0.5rem;
+  background: var(--surface-muted);
+}
+
+.yuri-directory-host select {
+  width: 100%;
+  min-height: 1.75rem;
+  appearance: none;
+  border: 0;
+  border-radius: 0.5rem;
+  padding: 0.25rem 1.375rem 0.25rem 1.625rem;
+  background: transparent;
+  color: inherit;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.yuri-directory-host select:hover {
+  background: var(--interactive-hover);
+}
+
+.yuri-directory-host-local {
+  display: inline-flex;
+  min-height: 1.75rem;
+  align-items: center;
+  gap: 0.375rem;
+  padding-inline: 0.5rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.yuri-directory-host:has(select) > svg {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.yuri-directory-host:has(select) > svg:first-child { inset-inline-start: 0.375rem; }
+.yuri-directory-host:has(select) > svg:last-child { inset-inline-end: 0.25rem; }
+
+.yuri-directory-section-title {
+  margin: 0;
+  padding: 0.5rem 1rem 0.25rem;
+  color: var(--surface-muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1rem;
+}
+
+.yuri-directory-repo-meta {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
+.yuri-directory-branch {
+  max-width: 34%;
+}
+
 .yuri-directory-content {
   display: flex;
   flex: 1;
@@ -123,8 +187,7 @@
   outline-offset: 2px;
 }
 
-.yuri-directory-name,
-.yuri-directory-step {
+.yuri-directory-name {
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 1.25rem;
@@ -204,14 +267,6 @@
   justify-content: center;
 }
 
-.yuri-directory-machine-actions {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
 .yuri-directory-empty {
   padding: 2.5rem 1rem;
   font-size: 0.75rem;
@@ -259,9 +314,17 @@
   padding-inline: 0.5rem;
 }
 
+.yuri-directory-mobile .yuri-directory-section-title {
+  padding-inline: 0.5rem;
+}
+
 .yuri-directory-mobile .yuri-directory-entry {
   height: 2.75rem;
   min-height: 2.75rem;
+}
+
+.yuri-directory-mobile .yuri-directory-repo {
+  height: auto;
 }
 
 .yuri-directory-mobile .yuri-directory-footer {

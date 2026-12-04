@@ -62,6 +62,7 @@ const render = async (overrides: Record<string, unknown>) => {
         React, cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
         currentSessionId: 'session', isMobile: false, isDesktopExpandedInput: false,
         draftOpen: false, draftSubmitting: false, draftEstablishing: false,
+        active: true,
         useCompactDraftLayout: true, newSessionDraft: { draftID: 'draft' },
         DraftPresetChips: Empty, renderDraftTitle: (title: string) => title, BusyDots: Empty,
         hasSessionHistoryLoadError: false, isSessionHydrating: false, sessionIsWorking: false,

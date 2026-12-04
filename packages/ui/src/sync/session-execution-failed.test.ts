@@ -380,7 +380,7 @@ describe("session.execution.succeeded unread marker", () => {
     vi.restoreAllMocks();
   });
 
-  function dispatch(type: string, sessionID = SESSION, extra: Record<string, unknown> = {}) {
+  function dispatch(type: string, sessionID = SESSION, extra: Record<string, unknown> = {}, id?: string) {
     const store = createFailedChildStore();
     const childStores = {
       getChild: () => store,
@@ -389,6 +389,7 @@ describe("session.execution.succeeded unread marker", () => {
       mark: () => undefined,
     } as unknown as ChildStoreManager;
     handleEvent(DIRECTORY, {
+      id,
       type,
       properties: { sessionID, ...extra },
     } as Event, childStores, emptyRoutingIndex);
@@ -410,6 +411,24 @@ describe("session.execution.succeeded unread marker", () => {
     ]);
     expect(useNotificationStore.getState().sessionUnseenCount(SESSION)).toBe(0);
     expect(useNotificationStore.getState().projectUnseenCount(DIRECTORY)).toBe(0);
+  });
+
+  test("emits prompt credit only for an identified native success viewed in the primary session", () => {
+    const listener = vi.fn();
+    const unsubscribe = sessionEvents.onViewedTurnSuccess(listener);
+    try {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      setActiveSession(DIRECTORY, SESSION);
+      dispatch("session.execution.succeeded");
+      dispatch("session.execution.failed", SESSION, {}, "failed");
+      dispatch("session.idle", SESSION, {}, "legacy");
+      dispatch("session.execution.succeeded", SESSION, {}, "watched");
+      focus.mockReturnValue(false);
+      dispatch("session.execution.succeeded", SESSION, {}, "background");
+      expect(listener).toHaveBeenCalledExactlyOnceWith("watched");
+    } finally {
+      unsubscribe();
+    }
   });
 
   test.each([

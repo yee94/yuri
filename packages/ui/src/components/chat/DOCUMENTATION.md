@@ -75,7 +75,11 @@ and mounted only for a visible, writable child. The disabled path keeps the
 parent-presence selector and does not start composer draft, catalog, inbox, or
 request-card work. Panel pickers and timeline are local to
 the panel; it does not register as the main composer's global shortcut target
-or follow its expanded state. The panel's Enter/Send follows the queue/steer
+or follow its expanded state. Tab and Shift+Tab cycle the focused composer's
+Agent. Timeline, picker, thinking variant, favorite model, focus-input and
+compact shortcuts use the visible panel composer when the key event originates
+in the panel. A panel without a writable composer leaves the main conversation
+untouched. The panel's Enter/Send follows the queue/steer
 preference, and Ctrl/Cmd+Enter steers a running child directly.
 
 The native bridge is keyed by the complete DraftKey, not raw session/directory.

@@ -13,7 +13,7 @@ import { IdentityDropdown } from '@/components/views/git/GitHeader';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { canManageDesktopHosts, isDesktopLocalOriginActive } from '@/lib/desktop';
 import { useDeviceInfo } from '@/lib/device';
-import { DirectoryExplorerSurface, DirectoryMachineActions, DirectoryMachineList } from './DirectoryExplorerViews';
+import { DirectoryExplorerSurface, DirectoryHostPicker, DirectoryRecentRepositories } from './DirectoryExplorerViews';
 import { Icon } from "@/components/icon/Icon";
 import { opencodeClient } from '@/lib/opencode/client';
 import { useI18n } from '@/lib/i18n';
@@ -30,6 +30,7 @@ import type { RemoteProject } from '@/lib/remote-projects/types';
 import type { HostLocation } from '@/lib/remote-projects/location';
 import type { ProjectEntry } from '@/lib/api/types';
 import { getWorkspacePaths, normalizeWorkspacePath } from '@/lib/workspacePaths';
+import { useLocalRecentRepositories } from '@/queries/recentRepositoryQueries';
 import './directory-explorer-dialog.css';
 
 interface DirectoryExplorerDialogProps {
@@ -185,7 +186,7 @@ const AddDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (prop
   const catalog = useRemoteHostCatalog(props.open, true);
   const registry = React.useMemo(() => catalog.data?.supported ? getHostRuntimeRegistry(catalog.data) : null, [catalog.data]);
   const machine = useDirectoryMachineModel(props.open, registry, props.onOpenChange);
-  const { hostId, step } = machine;
+  const { hostId } = machine;
   const openSshSettings = useEvent(() => {
     machine.changeOpen(false);
     const ui = useUIStore.getState();
@@ -193,45 +194,28 @@ const AddDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps> = (prop
     ui.setSettingsPage('remote-instances');
     ui.setSettingsDialogOpen(true);
   });
-  const selectableHosts = catalog.data?.hosts.filter((host) => host.available !== false) ?? [];
+  const selectableHosts = supportsRemoteProjects() && catalog.data?.supported
+    ? catalog.data.hosts.filter((host) => host.available !== false) : [];
   const selectedHost = selectableHosts.find((host) => host.id === hostId);
-  const hasMachines = supportsRemoteProjects() && catalog.data?.supported && selectableHosts.length > 0;
-  const showMachines = hasMachines && step === 'machine';
-  if (supportsRemoteProjects() && catalog.isPending && !catalog.data) {
-    return <DirectoryExplorerSurface open={props.open} onOpenChange={machine.changeOpen} origin={props.origin} mobile={isMobile} footer={null}>
-      <p role="status" className="yuri-directory-empty text-muted-foreground">{t('common.loading')}</p>
+  const machinePicker = <DirectoryHostPicker hosts={selectableHosts} selectedId={selectedHost ? hostId : ''} onSelect={machine.selectHost} />;
+  if (hostId && registry && selectedHost && !machine.ready) {
+    const footer = <div className="yuri-directory-actions">
+      {canManageDesktopHosts() && <Button variant="ghost" size="xs" onClick={openSshSettings}>{t('directoryExplorerDialog.actions.addSshInstance')}</Button>}
+      {machine.error && <Button size="xs" onClick={() => machine.selectHost(hostId)}>{t('remoteProjects.retry')}</Button>}
+    </div>;
+    return <DirectoryExplorerSurface open={props.open} onOpenChange={machine.changeOpen} origin={props.origin} mobile={isMobile}
+      trailing={machinePicker} footer={footer} error={machine.error?.message}>
+      {machine.pending && <p role="status" className="yuri-directory-empty text-muted-foreground">{t('remoteProjects.state.connecting')}</p>}
     </DirectoryExplorerSurface>;
   }
-  const steps = <div className="yuri-directory-step flex shrink-0 items-center gap-2 whitespace-nowrap py-2 text-muted-foreground">
-    <span className={showMachines ? 'text-foreground' : undefined}>{t('remoteProjects.machine')}</span>
-    <Icon name="arrow-right-s" className="size-3 shrink-0" />
-    <span className={!showMachines ? 'text-foreground' : undefined}>{t('directoryExplorerDialog.browse.directories')}</span>
-  </div>;
-  if (showMachines) {
-    const canContinue = !machine.pending && (!hostId || Boolean(registry && selectedHost
-      && selectedHost.state !== 'unauthorized' && selectedHost.state !== 'incompatible'));
-    const footer = <DirectoryMachineActions pending={machine.pending} failed={Boolean(machine.error)} canContinue={canContinue}
-      onNext={machine.next} onAddSsh={openSshSettings} />;
-    return <DirectoryExplorerSurface open={props.open} onOpenChange={machine.changeOpen} origin={props.origin} mobile={isMobile} footer={footer} error={catalog.error?.message}>
-      <DirectoryMachineList hosts={selectableHosts} selectedId={hostId} onSelect={machine.selectHost} pending={catalog.isPending}
-        error={machine.error} steps={steps} canContinue={canContinue} onNext={machine.next} />
-    </DirectoryExplorerSurface>;
-  }
-  const machinePicker = hasMachines ? <div className="flex min-w-0 items-center gap-2 py-1">
-    <Button variant="ghost" size="xs" className="yuri-directory-name -ml-1.5 shrink-0 gap-1 text-muted-foreground" onClick={machine.back} aria-label={t('header.actions.backAria')}>
-      <Icon name="arrow-left-s" className="size-4" />
-      {t('remoteProjects.machine')}
-    </Button>
-    <Icon name="arrow-right-s" className="size-3 shrink-0 text-muted-foreground" />
-    <span className="yuri-directory-name min-w-0 truncate text-muted-foreground">{hostId ? selectedHost?.name ?? hostId : t('remoteProjects.local')}</span>
-  </div> : null;
-  if (hostId && registry) return <RemoteDirectoryExplorerDialog key={`${registry.hubId}:${hostId}`} {...props} editProject={undefined} registry={registry} hostId={hostId} machinePicker={machinePicker} onRegistered={async (project) => {
+  if (hostId && registry && selectedHost && machine.ready) return <RemoteDirectoryExplorerDialog key={`${registry.hubId}:${hostId}`} {...props} editProject={undefined} registry={registry} hostId={hostId}
+    machinePicker={machinePicker} addedProjects={catalog.data?.projects} onOpenChange={machine.changeOpen} onRegistered={async (project) => {
     registry.assertCurrent();
     await props.onRemoteProjectAdded?.(project, { hubId: registry.hubId, hostId, directory: project.path });
     registry.assertCurrent();
     await catalog.refetch();
   }} />;
-  return <LocalDirectoryExplorerDialog {...props} machinePicker={machinePicker} discoveryError={catalog.error?.message}
+  return <LocalDirectoryExplorerDialog {...props} onOpenChange={machine.changeOpen} machinePicker={machinePicker} discoveryError={catalog.error?.message}
     onAddSsh={canManageDesktopHosts() ? openSshSettings : undefined} />;
 };
 
@@ -267,6 +251,8 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
   const rowRefs = React.useRef(new Map<string, HTMLButtonElement>());
   const [dialogHomeDirectory, setDialogHomeDirectory] = React.useState('');
   const [query, setQuery] = React.useState('~/');
+  const [selectedDirectory, setSelectedDirectory] = React.useState('');
+  const [showFolders, setShowFolders] = React.useState(false);
   const [entries, setEntries] = React.useState<BrowseEntry[]>([]);
   const [isLoading, setIsLoading] = React.useState(false);
   const [isBrowseDirectoryMissing, setIsBrowseDirectoryMissing] = React.useState(false);
@@ -289,13 +275,24 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
   const addedProjectPaths = React.useMemo(() => new Set(
     projects
       .filter((project) => !project.hostId)
-      .map((project) => normalizeDirectoryPath(project.path))
+      .flatMap(getWorkspacePaths)
+      .map(normalizeDirectoryPath)
       .filter((path): path is string => Boolean(path))
   ), [projects]);
+  const recentQuery = useLocalRecentRepositories(open && !isWorkspaceMode && !isCloneMode);
+  const repositories = React.useMemo(() => (recentQuery.data ?? []).filter((repo) => {
+    const key = normalizeDirectoryPath(repo.path);
+    return key && !addedProjectPaths.has(key);
+  }).slice(0, 5), [recentQuery.data, addedProjectPaths]);
+  const useProjectPicker = !isWorkspaceMode && !isCloneMode && recentQuery.data !== undefined;
+  const showRecent = useProjectPicker && repositories.length > 0;
+  const showDirectories = !showRecent || showFolders;
 
   React.useEffect(() => {
     if (!open) return;
     setQuery('~/');
+    setSelectedDirectory('');
+    setShowFolders(false);
     setEntries([]);
     setHighlightedIndex(0);
     setIsConfirming(false);
@@ -383,8 +380,10 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
   );
 
   React.useEffect(() => {
-    if (!open || !browseDirectoryAbsolutePath) {
+    if (!open || !browseDirectoryAbsolutePath || !showDirectories) {
       setEntries([]);
+      setIsLoading(false);
+      setIsBrowseDirectoryMissing(false);
       return;
     }
 
@@ -417,7 +416,7 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
     return () => {
       cancelled = true;
     };
-  }, [browseDirectoryAbsolutePath, open]);
+  }, [browseDirectoryAbsolutePath, open, showDirectories]);
 
   const filteredEntries = React.useMemo(() => {
     const includeHidden = showHidden || browseFilterQuery.startsWith('.');
@@ -444,13 +443,14 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
   }, [addedProjectPaths, filteredEntries, query]);
 
   React.useEffect(() => {
-    setHighlightedIndex(0);
-  }, [query, rows.length]);
+    setHighlightedIndex(useProjectPicker ? -1 : 0);
+  }, [query, rows.length, useProjectPicker]);
 
   const targetPath = React.useMemo(() => {
+    if (useProjectPicker && selectedDirectory) return selectedDirectory;
     if (!explorerRootDirectory) return '';
     return trimTrailingSeparators(displayPathToAbsolutePath(query, explorerRootDirectory));
-  }, [explorerRootDirectory, query]);
+  }, [explorerRootDirectory, query, selectedDirectory, useProjectPicker]);
   const normalizedTargetPath = normalizeDirectoryPath(targetPath);
   const isAlreadyAdded = Boolean(normalizedTargetPath && addedProjectPaths.has(normalizedTargetPath));
   const exactEntry = React.useMemo(() => {
@@ -460,12 +460,14 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
   const shouldCreateTarget = Boolean(
     targetPath
     && !isAlreadyAdded
+    && !(useProjectPicker && selectedDirectory)
     && (
       (hasTrailingPathSeparator(query) && isBrowseDirectoryMissing)
       || (!hasTrailingPathSeparator(query) && browseFilterQuery.trim().length > 0 && exactEntry === null)
     )
   );
-  const canAddProject = !isConfirming && !isOpeningFinder && !isAlreadyAdded && Boolean(targetPath);
+  const canAddProject = !isConfirming && !isOpeningFinder && !isAlreadyAdded && Boolean(targetPath)
+    && (!useProjectPicker || Boolean(selectedDirectory) || query !== '~/');
   const canSubmitClone = canAddProject && cloneRemoteUrl.trim().length > 0;
   const stagedWorkspacePathKeys = React.useMemo(
     () => new Set(
@@ -632,10 +634,14 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
   });
 
   const browseToDisplayPath = useEvent((displayPath: string) => {
+    setSelectedDirectory('');
+    setShowFolders(true);
     setQuery(ensureBrowseDirectoryPath(displayPath));
   });
 
   const browseToEntry = useEvent((entry: BrowseEntry) => {
+    setSelectedDirectory('');
+    setShowFolders(true);
     setQuery(appendBrowsePathSegment(query, entry.name));
   });
 
@@ -686,6 +692,12 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
   });
 
   const handleKeyDown = useEvent((event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!showDirectories && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const choices = event.currentTarget.closest('.yuri-directory-content')?.querySelectorAll<HTMLButtonElement>('[data-recent-repository]');
+      choices?.[event.key === 'ArrowDown' ? 0 : choices.length - 1]?.focus();
+      return;
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setHighlightedIndex((index) => Math.min(rows.length - 1, index + 1));
@@ -701,13 +713,14 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
       if (isPrimaryModifierPressed(event)) {
         if (isWorkspaceMode) {
           void handleSaveWorkspace();
-        } else {
+        } else if (isCloneMode ? canSubmitClone : canAddProject) {
           void finalizeSelection(targetPath);
         }
         return;
       }
       if (hasHighlightedBrowseItem) {
-        executeRow(highlightedRow);
+        if (useProjectPicker && highlightedRow?.type === 'directory') setSelectedDirectory(highlightedRow.path);
+        else executeRow(highlightedRow);
       }
       return;
     }
@@ -727,6 +740,7 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
       disabled={isConfirming || isOpeningFinder}
       onClick={() => {
         if (!isWorkspaceMode) setIsCloneMode(false);
+        setSelectedDirectory('');
         setWorkspaceNameError(false);
         setAddingMultipleProjects(!isWorkspaceMode);
       }}
@@ -756,13 +770,13 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
 
   const inputSection = (
     <div className="yuri-directory-inputs">
-      <fieldset disabled={isConfirming} className="min-w-0">{machinePicker ?? (isWorkspaceMode ? (
+      <fieldset disabled={isConfirming} className="min-w-0">{isWorkspaceMode ? (
         <div data-workspace-machine className="flex min-w-0 items-center gap-2 py-1 text-muted-foreground">
           <span className="yuri-directory-name shrink-0">{t('remoteProjects.machine')}</span>
           <Icon name="arrow-right-s" className="size-3 shrink-0" />
           <span className="yuri-directory-name min-w-0 truncate">{t('remoteProjects.local')}</span>
         </div>
-      ) : null)}</fieldset>
+      ) : null}</fieldset>
       {isWorkspaceMode ? (
         <p data-workspace-machine-hint className="yuri-directory-name pb-1 text-muted-foreground">{t('workspace.paths.sameMachineHint')}</p>
       ) : null}
@@ -824,8 +838,12 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
         <Icon name="folder-add" className="size-4 shrink-0 text-muted-foreground" />
         <Input
           ref={inputRef}
-          value={query}
-          onChange={(event) => setQuery(normalizeSeparators(event.target.value))}
+          value={(useProjectPicker && selectedDirectory) || (useProjectPicker && query === '~/' ? '' : query)}
+          onChange={(event) => {
+            setSelectedDirectory('');
+            setShowFolders(true);
+            setQuery(normalizeSeparators(event.target.value));
+          }}
           onKeyDown={handleKeyDown}
           placeholder={t('directoryExplorerDialog.pathInput.placeholder')}
           aria-label={t('directoryExplorerDialog.pathInput.placeholder')}
@@ -878,7 +896,18 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
       aria-busy={isLoading}
       disableHorizontal
     >
-        {isLoading ? (
+        {showRecent && <DirectoryRecentRepositories repositories={repositories} home={explorerRootDirectory} selected={targetPath}
+          onSelect={setSelectedDirectory} foldersVisible={showFolders} onToggleFolders={() => setShowFolders(!showFolders)}
+          disabled={isConfirming || isOpeningFinder} />}
+        {useProjectPicker && showDirectories && <div className="yuri-directory-section-title flex min-w-0 items-center gap-2">
+          <h3>{t('directoryExplorerDialog.browse.directories')}</h3>
+          <code className="min-w-0 flex-1 truncate" title={browseDirectoryAbsolutePath}>{browseDirectoryDisplayPath}</code>
+          {browseDirectoryAbsolutePath && !isBrowseDirectoryMissing && <Button type="button" variant="ghost" size="xs" className="shrink-0"
+            disabled={isLoading || isConfirming || isOpeningFinder} onClick={() => setSelectedDirectory(trimTrailingSeparators(browseDirectoryAbsolutePath))}>
+            {t('directoryExplorerDialog.browse.useCurrentDirectory')}
+          </Button>}
+        </div>}
+        {showDirectories && (isLoading ? (
           <div className="yuri-directory-empty text-center text-muted-foreground" role="status">
             {t('directoryExplorerDialog.browse.loading')}
           </div>
@@ -890,6 +919,8 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
           <div>
             {rows.map((row, index) => {
               const isActive = index === highlightedIndex;
+              const isSelected = useProjectPicker && row.type === 'directory'
+                && normalizeDirectoryPath(selectedDirectory) === normalizeDirectoryPath(row.path);
               return (
                 <div
                   key={row.value}
@@ -898,8 +929,9 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
                   onMouseEnter={() => setHighlightedIndex(index)}
                   className={cn(
                     'yuri-directory-row',
-                    isActive && 'bg-[color-mix(in_srgb,var(--interactive-selection)_40%,transparent)]',
-                    !isActive && 'hover:bg-interactive-hover/50',
+                    isSelected && 'bg-interactive-selection',
+                    !isSelected && isActive && 'bg-[color-mix(in_srgb,var(--interactive-selection)_40%,transparent)]',
+                    !isSelected && !isActive && 'hover:bg-interactive-hover/50',
                   )}
                 >
                   <button
@@ -911,8 +943,12 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
                       }
                     }}
                     type="button"
+                    aria-pressed={useProjectPicker && row.type === 'directory' ? isSelected : undefined}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => executeRow(row)}
+                    onClick={() => {
+                      if (useProjectPicker && row.type === 'directory') setSelectedDirectory(row.path);
+                      else executeRow(row);
+                    }}
                     className="yuri-directory-entry"
                     title={row.path ?? row.name}
                   >
@@ -955,6 +991,15 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
                         </Button>
                       );
                     })()
+                  ) : row.type === 'directory' && useProjectPicker ? (
+                    <>
+                      {row.alreadyAdded && <span className="yuri-directory-added text-muted-foreground">{t('directoryExplorerDialog.browse.addedBadge')}</span>}
+                      {isSelected && <Icon name="check" className="size-3.5 shrink-0" />}
+                      <Button type="button" variant="ghost" size="icon" className="shrink-0 text-muted-foreground"
+                        aria-label={t('directoryExplorerDialog.browse.openDirectory', { name: row.name })} title={row.path} onClick={() => executeRow(row)}>
+                        <Icon name="arrow-right-s" className="size-4" />
+                      </Button>
+                    </>
                   ) : row.type === 'directory' && row.alreadyAdded ? (
                     <span className="yuri-directory-added shrink-0 text-muted-foreground">
                       {t('directoryExplorerDialog.browse.addedBadge')}
@@ -977,7 +1022,7 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
               );
             })}
           </div>
-        )}
+        ))}
     </ScrollableOverlay>
   );
 
@@ -1022,7 +1067,7 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
       ) : null}
       {!isWorkspaceMode && onAddSsh ? <Button variant="ghost" size="xs" onClick={onAddSsh} disabled={isConfirming || isOpeningFinder}>
         {t('directoryExplorerDialog.actions.addSshInstance')}
-      </Button> : !isWorkspaceMode ? <Button variant="ghost" size="xs" onClick={() => setIsCloneMode((value) => !value)} disabled={isConfirming || isOpeningFinder}>
+      </Button> : !isWorkspaceMode ? <Button variant="ghost" size="xs" onClick={() => { setSelectedDirectory(''); setIsCloneMode((value) => !value); }} disabled={isConfirming || isOpeningFinder}>
         {isCloneMode ? t('directoryExplorerDialog.actions.addLocalProject') : t('directoryExplorerDialog.actions.cloneRepository')}
       </Button> : null}
       {editProject ? (
@@ -1047,17 +1092,19 @@ const LocalDirectoryExplorerDialog: React.FC<DirectoryExplorerDialogProps & { ma
     </div>
   );
 
-  const headerTrailing = isMobile ? (
+  const headerTrailing = (
     <>
       {!editProject ? multipleProjectsToggle : null}
-      {showHiddenToggle}
+      {isMobile && showHiddenToggle}
+      {machinePicker && <fieldset disabled={isConfirming || isOpeningFinder}>{machinePicker}</fieldset>}
     </>
-  ) : !editProject ? multipleProjectsToggle : null;
+  );
 
   return <DirectoryExplorerSurface open={open} onOpenChange={(next) => {
     if (next || (!isSavingWorkspace.current && !isOpeningFinder)) onOpenChange(next);
   }} origin={origin} mobile={isMobile} stacked={isEditingWorkspace} title={editProject ? t('workspace.paths.sectionTitle') : undefined}
-    trailing={headerTrailing} hints={isWorkspaceMode ? null : shortcutHints} footer={renderFooter()} initialFocus={false} error={discoveryError}>
+    trailing={headerTrailing}
+    hints={isWorkspaceMode ? null : shortcutHints} footer={renderFooter()} initialFocus={false} error={discoveryError}>
     {content}
   </DirectoryExplorerSurface>;
 };

@@ -227,7 +227,7 @@ import { getSlashTokenRange } from './commandSelection';
         withReferenceInsertionBoundaries,
     } from './insertionBoundaries';
 import { isCommandAllowedForSubmission } from './commandSelection';
-import { clearActiveChatInputSurface, setActiveChatInputSurface } from './activeChatInputSurface';
+import { clearActiveChatInputSurface, registerPanelChatInput, setActiveChatInputSurface } from './activeChatInputSurface';
 import { resolveComposerVisibleAgents } from './chatComposerCatalog';
 import { assertChatInputSurfaceReady, isChatInputCommandAllowed, resolveChatInputCommandContext, resolveChatInputDraftBusy, resolveChatInputSurface, resolveModelVariantKeys, useChatInputSurfaceContext, usePrimaryChatInputSurface, type ChatInputSurface } from './chatInputSurface';
 import type { CommandAutocompleteContext } from './CommandAutocomplete';
@@ -1833,9 +1833,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     const selectionChange = surface.selection.change;
     const selectionCatalog = surface.selection.catalog;
     const [panelModelOpen, setPanelModelOpen] = React.useState<boolean>(false);
+    const [panelAgentOpen, setPanelAgentOpen] = React.useState(false);
     const panelModelPicker = React.useMemo(() => surface.isolatedControls
-        ? { open: panelModelOpen, setOpen: setPanelModelOpen }
-        : undefined, [surface.isolatedControls, panelModelOpen]);
+        ? { open: panelModelOpen, setOpen: setPanelModelOpen, agentOpen: panelAgentOpen, setAgentOpen: setPanelAgentOpen }
+        : undefined, [surface.isolatedControls, panelModelOpen, panelAgentOpen]);
     const handleModelControlsSelectionChange = useEvent(async (selection: { providerID: string; modelID: string; agent: string | null; variant?: string }) => {
         if (!selectionChange) throw new Error('chat-input-surface-selection-readonly');
         await selectionChange({ ...selection, agent: selection.agent ?? undefined, variant: selection.variant });
@@ -7188,6 +7189,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     // Used by scrollIntoView reveal and the composer <form> ref — browsers keep
     // their own keyboard handling; Capacitor uses native chrome choreography.
     const composerFormRef = React.useRef<HTMLFormElement | null>(null);
+    const getShortcutSurface = useEvent(() => surface);
+    React.useLayoutEffect(() => {
+        const form = composerFormRef.current;
+        if (form && surface.active && surface.isolatedControls) {
+            return registerPanelChatInput(form, getShortcutSurface,
+                () => setPanelModelOpen((open) => !open), () => setPanelAgentOpen((open) => !open));
+        }
+    }, [surface.active, surface.isolatedControls, getShortcutSurface]);
 
     const reservesDesktopComposerSpace = !isMobile && surface.kind === 'primary' && Boolean(currentSessionId) && !isComposerExpanded;
     React.useLayoutEffect(() => {

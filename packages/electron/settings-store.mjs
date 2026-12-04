@@ -18,11 +18,12 @@ export const createSettingsStore = (options) => {
   let mutationChain = Promise.resolve();
   const changeListeners = new Set();
 
-  const readJsonFile = (filePath) => {
+  const readJsonFile = (filePath, strict) => {
     try {
       return JSON.parse(fs.readFileSync(filePath, 'utf8'));
     } catch (error) {
       if (error && error.code === 'ENOENT') return {};
+      if (strict) throw error;
       // Parse errors can happen if a concurrent writer just truncated the file
       // and hasn't finished writing yet. Log loudly so we notice, then return
       // {} as before. Writes are atomic (tmp + rename) so this race is rare.
@@ -40,11 +41,13 @@ export const createSettingsStore = (options) => {
     await fsp.rename(tmp, filePath);
   };
 
-  const readRoot = () => {
+  const readRoot = ({ strict = false } = {}) => {
     const filePath = resolveFilePath();
     if (!filePath) return {};
-    const root = readJsonFile(filePath);
-    return root && typeof root === 'object' && !Array.isArray(root) ? root : {};
+    const root = readJsonFile(filePath, strict);
+    if (root && typeof root === 'object' && !Array.isArray(root)) return root;
+    if (strict) throw new TypeError('Invalid desktop settings object');
+    return {};
   };
 
   /**

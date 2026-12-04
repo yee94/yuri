@@ -19,7 +19,7 @@ import { getRemoteInputStore, remoteSessionDraftKey, requestRemoteComposerInput,
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import selectionArchive from '@/composer/fixtures/candidate-final-selection.json';
 import { ChatInput } from './ChatInput';
-import { getActiveChatInputSurface } from './activeChatInputSurface';
+import { getActiveChatInputSurface, getPanelChatInputShortcutScope } from './activeChatInputSurface';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useInputStore } from '@/sync/input-store';
 import { sessionDraftKey } from '@/sync/input-draft-types';
@@ -174,12 +174,13 @@ test('remote child panel keeps picker and shortcut ownership separate from prima
     await act(async () => root.render(
       <QueryClientProvider client={client}><I18nProvider><ThemeSystemProvider><RuntimeAPIContext.Provider value={runtime}>
         <ChatInput />
-        <div data-test-panel><RemoteChatContainer location={wire.location} sessionId="child" readOnly contextPanel={{ allowPromptingSubagentSessions: true }} /></div>
+        <aside data-context-panel="true"><RemoteChatContainer location={wire.location} sessionId="child" readOnly contextPanel={{ allowPromptingSubagentSessions: true }} /></aside>
       </RuntimeAPIContext.Provider></ThemeSystemProvider></I18nProvider></QueryClientProvider>,
     ));
-    const panel = node.querySelector('[data-test-panel]')!;
+    const panel = node.querySelector('[data-context-panel]')!;
     await vi.waitFor(() => expect(panel.querySelector('[data-panel-composer]')).not.toBeNull());
     expect(getActiveChatInputSurface()?.surfaceID).toBe('primary');
+    expect(getPanelChatInputShortcutScope(panel.querySelector('textarea'))?.getSurface().sessionID).toBe('child');
     const modelTrigger = panel.querySelector<HTMLElement>('.model-controls__model-trigger')!;
     await act(async () => {
       useUIStore.getState().setModelSelectorOpen(true);
@@ -193,7 +194,7 @@ test('remote child panel keeps picker and shortcut ownership separate from prima
       useUIStore.getState().setAgentSelectorOpen(false);
       useUIStore.getState().setExpandedInput(false);
     });
-    await act(async () => modelTrigger.click());
+    await act(async () => getPanelChatInputShortcutScope(modelTrigger)?.toggleModelPicker());
     await vi.waitFor(() => expect(modelTrigger.getAttribute('aria-expanded')).toBe('true'));
     expect(useUIStore.getState().isModelSelectorOpen).toBe(false);
     await vi.waitFor(() => expect(document.body.textContent).toContain('GPT-4.1 Mini'));
