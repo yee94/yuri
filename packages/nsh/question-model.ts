@@ -83,6 +83,13 @@ export function nextUnansweredIndex(count: number, unanswered: readonly number[]
   return unanswered[0];
 }
 
+/** What the main button does: send the answers, open another unanswered question, or wait for this one. */
+export function questionAction(count: number, unanswered: readonly number[], draft: QuestionDraft): 'submit' | 'next' | 'blocked' {
+  if (count > 0 && !unanswered.length) return 'submit';
+  const target = nextUnansweredIndex(count, unanswered, draft);
+  return target !== null && target !== activeQuestionIndex(draft, count) ? 'next' : 'blocked';
+}
+
 export function toggleOption(draft: QuestionDraft, index: number, label: string, multiple: boolean): QuestionDraft {
   const current = draft.selectedOptions[index] ?? [];
   const next = multiple ? current.includes(label) ? current.filter(item => item !== label) : [...current, label] : [label];
@@ -99,10 +106,18 @@ export function setCustomText(draft: QuestionDraft, index: number, value: string
 
 export function answerDisplay(draft: QuestionDraft, index: number): string {
   if (draft.customMode[index]) return customAnswer(draft, index);
-  return (draft.selectedOptions[index] ?? []).join(', ');
+  return (draft.selectedOptions[index] ?? []).map(optionTitle).join(', ');
 }
 
 export const isRecommended = (label: string) => /\(recommended\)/i.test(label);
+/** The card shows a localized badge for the marker; the submitted answer keeps the original label. */
+export const optionTitle = (label: string) => label.replace(/\s*\(recommended\)/i, '').trim() || label;
+
+/** Matches Web `isQuestionSubmissionClaimedError`: the Host's automatic answer already owns this submission. */
+export function isQuestionSubmissionClaimed(error: unknown): boolean {
+  const failure = record(error);
+  return failure.status === 409 && failure.code === 'question_submission_claimed';
+}
 
 /** Matches Web `isQuestionRequestNotFoundError`. */
 export function isQuestionRequestNotFound(error: unknown): boolean {

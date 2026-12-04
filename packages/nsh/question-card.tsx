@@ -1,11 +1,15 @@
-import { Clipboard, cleanup, computed, signal, Text, token, View } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { Clipboard, cleanup, computed, effect, platform, signal, Text, token, untracked, View } from 'nsh';
+import { Button, Input, MenuButton } from 'nsh/base';
+import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import type { Row } from './model';
+import { GlassButton, GlassSteps } from './native-glass-controls';
+import { androidFlatSurface } from './glass-surface';
+import { createQuestionDelegation, QuestionDelegateStatus } from './question-delegate';
 import {
-  EMPTY_QUESTION_DRAFT, SUMMARY_TAB, activeQuestionIndex, answerDisplay, buildAnswers, isQuestionRequestNotFound,
-  isRecommended, nextUnansweredIndex, questionFromForm, questionScope, questionTabs, selectCustom, setCustomText,
+  EMPTY_QUESTION_DRAFT, SUMMARY_TAB, activeQuestionIndex, answerDisplay, buildAnswers, isQuestionRequestNotFound, isQuestionSubmissionClaimed,
+  isRecommended, nextUnansweredIndex, optionTitle, questionAction, questionFromForm, questionScope, questionTabs, selectCustom, setCustomText,
   toggleOption, unansweredIndexes, type QuestionDraft,
 } from './question-model';
 import type { createChat } from './state';
@@ -16,6 +20,8 @@ export type QuestionScope = {
   chat: Pick<ReturnType<typeof createChat>, 'replyQuestion' | 'dismissQuestion'>;
   disabled: () => boolean;
   perform: (work: () => Promise<void>, failure: (message: string) => void) => Promise<void>;
+  /** Host automatic answering; Web enables it for local chats only. */
+  delegation?: boolean;
 };
 
 // Drafts outlive the card, like Web's questionDraftStore: remounting the transcript must not lose answers.
@@ -29,9 +35,21 @@ function discardDraft(scope: string) {
   drafts.set(next);
 }
 
-const frame = 'overflow-hidden rounded-xl border border-border/30 bg-muted/10';
-const tabBase = 'min-h-8 px-2.5 rounded-lg flex-row items-center gap-1 active:bg-accent';
-const row = 'w-full min-h-11 px-2 py-2 rounded-lg active:bg-accent disabled:opacity-60';
+const row = 'w-full min-h-11 px-3 py-2 flex-row items-center gap-2.5';
+// The same two layers as the turn changes card: a quiet tray and a lighter list inside it.
+const layer = (percent: number) => `color-mix(in srgb, ${token('foreground')} ${percent}%, ${token('background')})`;
+
+function Separator(props: { inset: number }) {
+  return <View class="absolute right-0 top-0 bg-border/60" style={{ left: props.inset, height: 0.5, pointerEvents: 'none' }} />;
+}
+
+function Mark(props: { selected: boolean; multiple: boolean }) {
+  return (
+    <View class={props.selected ? 'shrink-0 items-center justify-center bg-primary' : 'shrink-0 items-center justify-center border border-muted-foreground/40'} style={{ width: 20, height: 20, borderRadius: props.multiple ? 6 : 10 }}>
+      <If when={props.selected}><Icon name="check" size={12} strokeWidth={3} color={String(token('primary-foreground'))} /></If>
+    </View>
+  );
+}
 
 function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionScope }) {
   const request = props.request;
@@ -41,19 +59,25 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
   const summary = () => draft().activeTab === SUMMARY_TAB;
   const index = () => activeQuestionIndex(draft(), questions().length);
   const active = () => summary() ? null : questions()[index()];
-  const header = () => active()?.header?.trim() || '';
   const unanswered = () => unansweredIndexes(questions(), draft());
-  const satisfied = () => questions().length > 0 && unanswered().length === 0;
+  const action = () => questionAction(questions().length, unanswered(), draft());
   const multiple = () => !!active()?.multiple;
   const custom = () => !!draft().customMode[index()];
-  const tabs = () => questionTabs(questions(), t('chat.questionCard.summaryTab'));
+  const caption = () => summary() ? t('chat.questionCard.summaryTab')
+    : [active()?.header?.trim() || t('chat.questionCard.inputNeeded'), multiple() ? t('chat.questionCard.selectMultiple') : ''].filter(Boolean).join(' · ');
+  const steps = () => questionTabs(questions(), t('chat.questionCard.summaryTab')).map(tab => tab.value === SUMMARY_TAB
+    ? { id: tab.value, label: tab.label, text: '', icon: 'list-check-3' as const, symbol: 'list.bullet' }
+    : { id: tab.value, label: tab.label, text: String(Number(tab.value) + 1), done: !unanswered().includes(Number(tab.value)) });
   const options = () => (active()?.options ?? []).map((option, position) => ({ ...option, id: `${position}:${option.label}` }));
   const summaryRows = () => questions().map((question, position) => ({ position, title: question.header || t('chat.questionCard.questionFallback', { index: position + 1 }), answer: answerDisplay(draft(), position) }));
-  const failure = signal(''), notice = signal('');
+  const failure = signal(''), notice = signal(''), submitting = signal(false);
   let alive = true, noticeTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => { alive = false; if (noticeTimer) clearTimeout(noticeTimer); });
-  const disabled = () => props.scope.disabled();
-  const setTab = (tab: string) => patchDraft(scope(), current => ({ ...current, activeTab: tab }));
+  const delegation = props.scope.delegation ? createQuestionDelegation(request) : null;
+  effect(() => { if (delegation?.request()?.state === 'settled') untracked(() => discardDraft(scope())); });
+  const interact = () => delegation?.interaction();
+  const disabled = () => props.scope.disabled() || !!delegation?.locked();
+  const setTab = (tab: string) => { interact(); patchDraft(scope(), current => ({ ...current, activeTab: tab })); };
 
   function next() {
     const target = nextUnansweredIndex(questions().length, unanswered(), draft());
@@ -72,19 +96,21 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
     }
   }
   async function submit() {
-    if (!satisfied() || disabled()) return;
+    if (action() !== 'submit' || disabled()) return;
     const submitted = scope(), id = request().id, answers = buildAnswers(questions(), draft());
-    failure.set(''); notice.set('');
+    failure.set(''); notice.set(''); submitting.set(true);
     await props.scope.perform(async () => {
       try {
         await props.scope.chat.replyQuestion(id, answers);
-        discardDraft(submitted);
+        discardDraft(submitted); delegation?.settled();
       } catch (error) {
         // The request is already gone (answered elsewhere or cancelled): state dropped it, so just release the draft.
         if (isQuestionRequestNotFound(error)) { discardDraft(submitted); return; }
+        if (isQuestionSubmissionClaimed(error)) { delegation?.submissionClaimed(); return; }
         throw new Error(t('chat.questionCard.submitFailed'));
       }
     }, message => failure.set(message));
+    if (alive) submitting.set(false);
   }
   async function dismiss() {
     if (disabled()) return;
@@ -93,9 +119,10 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
     await props.scope.perform(async () => {
       try {
         await props.scope.chat.dismissQuestion(id);
-        discardDraft(submitted);
+        discardDraft(submitted); delegation?.settled();
       } catch (error) {
         if (isQuestionRequestNotFound(error)) { discardDraft(submitted); return; }
+        if (isQuestionSubmissionClaimed(error)) { delegation?.submissionClaimed(); return; }
         throw new Error(t('chat.questionCard.dismissFailed'));
       }
     }, message => failure.set(message));
@@ -103,115 +130,90 @@ function QuestionBody(props: { request: () => QuestionRequest; scope: QuestionSc
 
   return (
     <View testID={`question-card-${request().id}`} class="w-full pb-2">
-      <View class={frame}>
-        <View class="px-3 py-2 gap-1 border-b border-border/20">
-          <View class="flex-row items-center gap-2">
-            <Icon name="question" size={14} color={String(token('primary'))} />
-            <Text class="text-sm font-medium text-muted-foreground" style={{ numberOfLines: 1, flexShrink: 1 }}>{t('chat.questionCard.inputNeeded')}</Text>
-            <View class="flex-1 items-end min-w-0">
-              <If when={!!header()}><View class="max-w-full px-1.5 py-0.5 rounded bg-muted/30"><Text class="text-xs font-medium text-foreground/70" style={{ numberOfLines: 1 }}>{header()}</Text></View></If>
-            </View>
-            <Button testID="question-copy-markdown" class="size-8 items-center justify-center rounded-lg active:bg-accent" hitSlop={6} accessibilityLabel={t('chat.questionCard.copyMarkdown')} onPress={() => { void copy(serializeQuestionAsMarkdown, 'copiedMarkdown'); }}><Icon name="file-text" size={14} /></Button>
-            <Button testID="question-copy-json" class="size-8 items-center justify-center rounded-lg active:bg-accent" hitSlop={6} accessibilityLabel={t('chat.questionCard.copyJson')} onPress={() => { void copy(serializeQuestionAsJson, 'copiedJson'); }}><Icon name="code-box" size={14} /></Button>
-          </View>
-          <If when={!!notice()}><Text testID="question-notice" class="text-xs text-muted-foreground">{notice()}</Text></If>
-        </View>
-        <View class="px-3 py-3 gap-2">
-          <If when={tabs().length > 1}>
-            <View class="flex-row flex-wrap gap-1">
-              <Each of={tabs()} key={tab => tab.value}>
-                {tab => {
-                  const isSummary = () => tab().value === SUMMARY_TAB;
-                  const answered = () => !isSummary() && !unanswered().includes(Number(tab().value));
-                  const selected = () => draft().activeTab === tab().value;
-                  return (
-                    <Button testID={`question-tab-${tab().value}`} class={selected() ? `${tabBase} bg-accent` : tabBase} selected={selected()} onPress={() => setTab(tab().value)}>
-                      <If when={isSummary()}><Icon name="list-check-3" size={12} /></If>
-                      <Text class={selected() ? 'text-sm font-medium text-foreground' : answered() || isSummary() ? 'text-sm font-medium text-muted-foreground' : 'text-sm font-medium text-foreground/85'} style={{ numberOfLines: 1 }}>{tab().label}</Text>
-                    </Button>
-                  );
-                }}
-              </Each>
-            </View>
+      <View class="p-1.5" style={{ borderRadius: 22, ...(platform.os === 'android' ? androidFlatSurface(token('card')) : { backgroundColor: layer(5.5) }) }}>
+        <View class="min-h-9 pl-2.5 flex-row items-center gap-2">
+          <Icon name="question" size={14} color={String(token('muted-foreground'))} />
+          <Text testID="question-caption" class="flex-1 min-w-0 text-xs font-semibold text-muted-foreground" style={{ numberOfLines: 1 }}>{caption()}</Text>
+          <If when={steps().length > 1}>
+            <GlassSteps testID="question-tab" label={t('chat.questionCard.inputNeeded')} steps={steps()} selected={summary() ? SUMMARY_TAB : String(index())} onChange={setTab} />
           </If>
+          <MenuButton testID="question-copy" class="size-9 items-center justify-center rounded-full" accessibilityLabel={t('chat.generatedResult.actions.copy')}
+            items={[{ id: 'markdown', label: t('chat.questionCard.copyMarkdown'), icon: 'doc.text' }, { id: 'json', label: t('chat.questionCard.copyJson'), icon: 'curlybraces' }]}
+            onSelect={({ id }) => { interact(); void (id === 'json' ? copy(serializeQuestionAsJson, 'copiedJson') : copy(serializeQuestionAsMarkdown, 'copiedMarkdown')); }}>
+            <Icon name="file-copy" size={14} color={String(token('muted-foreground'))} />
+          </MenuButton>
+        </View>
+        <If when={!!active()}><Text class="px-2.5 pt-0.5 pb-2 text-sm font-semibold text-foreground">{active()!.question}</Text></If>
+        <View class="overflow-hidden rounded-2xl" style={{ backgroundColor: platform.os === 'android' ? token('background') : layer(1) }}>
           <If when={summary()}>
-            <View class="gap-1">
-              <Each of={summaryRows()} key={entry => String(entry.position)}>
-                {entry => (
-                  <Button testID={`question-summary-${entry().position}`} class="w-full min-h-11 px-2 py-1.5 rounded-lg items-start active:bg-accent" onPress={() => setTab(String(entry().position))}>
-                    <Text class="text-xs text-muted-foreground">{entry().title}</Text>
-                    <Text class={entry().answer ? 'text-sm text-foreground' : 'text-sm italic text-muted-foreground/50'}>{entry().answer || t('chat.questionCard.noAnswer')}</Text>
-                  </Button>
-                )}
-              </Each>
-            </View>
+            <Each of={summaryRows()} key={entry => String(entry.position)}>
+              {(entry, position) => (
+                <Button testID={`question-summary-${entry().position}`} class="w-full min-h-11 px-3 py-2 gap-0.5 items-start justify-center active:bg-accent" onPress={() => setTab(String(entry().position))}>
+                  <If when={position() > 0}><Separator inset={12} /></If>
+                  <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{entry().title}</Text>
+                  <Text class={entry().answer ? 'text-sm font-medium text-foreground' : 'text-sm text-muted-foreground/60'}>{entry().answer || t('chat.questionCard.noAnswer')}</Text>
+                </Button>
+              )}
+            </Each>
           </If>
           <If when={!!active()}>
-            <Text class="text-sm font-medium text-foreground">{active()!.question}</Text>
-            <If when={multiple()}><Text class="text-xs text-muted-foreground">{t('chat.questionCard.selectMultiple')}</Text></If>
-            <View class="gap-1">
-              <Each of={options()} key={option => option.id}>
-                {option => {
-                  const selected = () => (draft().selectedOptions[index()] ?? []).includes(option().label);
-                  return (
-                    <Button testID={`question-option-${option().id}`} class={selected() ? `${row} bg-accent/60` : row} selected={selected()} disabled={disabled()} onPress={() => patchDraft(scope(), current => toggleOption(current, index(), option().label, multiple()))}>
-                      <View class="flex-row items-start gap-2">
-                        <View class="mt-0.5 items-center justify-center border border-border" style={{ width: 16, height: 16, borderRadius: multiple() ? 4 : 8, backgroundColor: selected() && multiple() ? token('primary') : undefined }}>
-                          <If when={selected()} else={null}>
-                            <If when={multiple()} else={<View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: token('primary') }} />}><Icon name="check" size={12} tone="background" /></If>
-                          </If>
-                        </View>
-                        <View class="flex-1 min-w-0 gap-0.5">
-                          <View class="flex-row items-center gap-1.5">
-                            <Text class={selected() ? 'text-sm font-medium text-foreground' : 'text-sm text-foreground/80'} style={{ flexShrink: 1 }}>{option().label}</Text>
-                            <If when={isRecommended(option().label)}><Text class="text-xs text-primary/80">{t('chat.questionCard.recommended')}</Text></If>
-                          </View>
-                          <If when={!!option().description}><Text class="text-xs text-muted-foreground">{option().description}</Text></If>
-                        </View>
+            <Each of={options()} key={option => option.id}>
+              {(option, position) => {
+                const selected = () => (draft().selectedOptions[index()] ?? []).includes(option().label);
+                return (
+                  <Button testID={`question-option-${option().id}`} role={multiple() ? 'checkbox' : 'radio'} class={`${row} active:bg-accent disabled:opacity-60`} selected={selected()} disabled={disabled()}
+                    onPress={() => { chatPressFeedback(); interact(); patchDraft(scope(), current => toggleOption(current, index(), option().label, multiple())); }}>
+                    <If when={position() > 0}><Separator inset={42} /></If>
+                    <Mark selected={selected()} multiple={multiple()} />
+                    <View class="flex-1 min-w-0 gap-0.5">
+                      <View class="flex-row items-center gap-1.5">
+                        <Text class="shrink text-sm font-medium text-foreground">{optionTitle(option().label)}</Text>
+                        <If when={isRecommended(option().label)}><Text class="shrink-0 px-1.5 rounded-full bg-secondary text-xs text-muted-foreground">{t('chat.questionCard.recommended')}</Text></If>
                       </View>
-                    </Button>
-                  );
-                }}
-              </Each>
-              <Button testID="question-option-other" class={custom() ? `${row} bg-accent/60` : row} selected={custom()} disabled={disabled()} onPress={() => patchDraft(scope(), current => selectCustom(current, index()))}>
-                <View class="flex-row items-center gap-2">
-                  <Icon name="edit" size={14} color={custom() ? String(token('primary')) : String(token('muted-foreground'))} />
-                  <Text class={custom() ? 'text-sm font-medium text-foreground' : 'text-sm text-muted-foreground'}>{t('chat.questionCard.other')}</Text>
-                </View>
+                      <If when={!!option().description}><Text class="text-xs text-muted-foreground">{option().description}</Text></If>
+                    </View>
+                  </Button>
+                );
+              }}
+            </Each>
+            <If when={custom()} else={
+              <Button testID="question-option-other" class={`${row} active:bg-accent disabled:opacity-60`} disabled={disabled()} onPress={() => { chatPressFeedback(); interact(); patchDraft(scope(), current => selectCustom(current, index())); }}>
+                <If when={options().length > 0}><Separator inset={42} /></If>
+                <View class="w-5 items-center"><Icon name="edit" size={14} color={String(token('muted-foreground'))} /></View>
+                <Text class="text-sm text-muted-foreground">{t('chat.questionCard.other')}</Text>
               </Button>
-              <If when={custom()}>
-                <View class="pl-6 pr-1 pt-0.5">
-                  <Input
-                    testID="question-custom-input"
-                    class="min-h-16 px-2 py-1.5 rounded-lg border border-border/30 text-sm text-foreground android:placeholder:text-foreground/70"
-                    multiline
-                    autoFocus
-                    value={draft().customText[index()] ?? ''}
-                    disabled={disabled()}
-                    onChange={event => patchDraft(scope(), current => setCustomText(current, index(), event.value))}
-                    placeholder={t('chat.questionCard.yourAnswer')}
-                    accessibilityLabel={t('chat.questionCard.yourAnswer')}
-                  />
-                </View>
-              </If>
-            </View>
+            }>
+              <View class={row}>
+                <If when={options().length > 0}><Separator inset={42} /></If>
+                <View class="w-5 items-center"><Icon name="edit" size={14} color={String(token('foreground'))} /></View>
+                <Input
+                  testID="question-custom-input"
+                  class="flex-1 min-w-0 text-sm text-foreground android:placeholder:text-foreground/70"
+                  multiline
+                  autoFocus
+                  value={draft().customText[index()] ?? ''}
+                  disabled={disabled()}
+                  onFocus={interact}
+                  onCompositionChange={event => { if (event.composing) interact(); }}
+                  onChange={event => { interact(); patchDraft(scope(), current => setCustomText(current, index(), event.value)); }}
+                  placeholder={t('chat.questionCard.yourAnswer')}
+                  accessibilityLabel={t('chat.questionCard.yourAnswer')}
+                />
+              </View>
+            </If>
           </If>
         </View>
         <If when={!!failure()}>
-          <View class="px-3 pb-2 gap-0.5">
-            <Text testID="question-failure" class="text-sm text-destructive">{failure()}</Text>
-            <Text class="text-xs text-muted-foreground">{t('chat.questionCard.tryAgain')}</Text>
-          </View>
+          <Text testID="question-failure" class="px-2.5 pt-2 text-xs text-destructive">{`${failure()} · ${t('chat.questionCard.tryAgain')}`}</Text>
         </If>
-        <View class="flex-row flex-wrap items-center gap-1.5 px-3 py-2 border-t border-border/20">
-          <Button testID="question-submit" class="min-h-11 px-3 rounded-lg flex-row items-center gap-1 bg-success/10 active:bg-success/20 disabled:opacity-50" disabled={disabled()} onPress={() => { if (satisfied()) void submit(); else next(); }}>
-            <Icon name={satisfied() ? 'check' : 'arrow-right-s'} size={14} color={String(token('success'))} />
-            <Text class="text-sm font-medium text-success">{t(satisfied() ? 'chat.questionCard.submit' : 'chat.questionCard.next')}</Text>
-          </Button>
-          <Button testID="question-dismiss" class="min-h-11 px-3 rounded-lg flex-row items-center gap-1 bg-destructive/10 active:bg-destructive/20 disabled:opacity-50" disabled={disabled()} onPress={() => { void dismiss(); }}>
-            <Icon name="close" size={14} color={String(token('destructive'))} />
-            <Text class="text-sm font-medium text-destructive">{t('chat.questionCard.dismiss')}</Text>
-          </Button>
+        <View class="flex-row items-center gap-2 pl-2.5 pr-0.5 pt-1">
+          <If when={!!delegation && !notice()} else={<Text testID="question-notice" class="flex-1 min-w-0 text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>{notice()}</Text>}>
+            <View testID="question-delegate" class="flex-1 min-w-0"><QuestionDelegateStatus delegation={delegation!} /></View>
+          </If>
+          <GlassButton testID="question-dismiss" label={t('chat.questionCard.dismiss')} disabled={disabled()} onPress={() => { interact(); void dismiss(); }} />
+          <GlassButton testID="question-submit" prominent={action() !== 'next'} busy={submitting()} disabled={disabled() || action() === 'blocked'}
+            label={t(action() === 'next' ? 'chat.questionCard.next' : 'chat.questionCard.submit')} icon={action() === 'next' ? 'arrow-right-s' : 'check'} symbol={action() === 'next' ? 'chevron.forward' : 'checkmark'}
+            onPress={() => { chatPressFeedback(); interact(); if (action() === 'next') next(); else void submit(); }} />
         </View>
       </View>
     </View>

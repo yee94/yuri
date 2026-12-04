@@ -1,8 +1,10 @@
-import { cleanup, openUrl, signal, Text, View } from "nsh";
+import { cleanup, effect, openUrl, signal, Text, untracked, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import type { ToastMessage } from "./error-notice";
 import { t } from "./i18n";
 import { list, record, text, type FormAnswer, type Row } from "./model";
 import { QuestionCard } from "./question-card";
+import { observeQuestionAutoReplies } from "./question-delegate";
 import { isQuestionForm } from "./question-model";
 import { epoch, type createChat } from "./state";
 
@@ -17,6 +19,7 @@ type Scope = {
     work: () => Promise<void>,
     failure: (message: string) => void,
   ) => Promise<void>;
+  delegation: boolean;
 };
 const action =
   "min-h-11 px-4 py-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center";
@@ -592,6 +595,9 @@ function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
 
 export function BlockingRequests(props: {
   chat: ReturnType<typeof createChat>;
+  /** Host automatic answering applies to local chats; remote chats keep manual answers only, as on Web. */
+  delegation?: boolean;
+  onNotice?: (message: ToastMessage) => void;
 }) {
   const chat = props.chat,
     captured = epoch(),
@@ -623,10 +629,27 @@ export function BlockingRequests(props: {
       if (current()) pending.set(false);
     }
   }
-  const scope: Scope = { chat, disabled, perform };
+  const delegation = props.delegation === true;
+  const scope: Scope = { chat, disabled, perform, delegation };
   // Web ChatContainer order: question cards, permissions, then generic forms. Question-tool forms never fall back to FormRequest.
   const questions = () => chat.forms().filter(isQuestionForm);
   const generic = () => chat.forms().filter((item) => !isQuestionForm(item));
+  // Like Web QuestionAutoDelegateNotifications: confirm an automatic answer even after its card has left.
+  const shown = new Set<string>();
+  let stopAutoReplies: (() => void) | undefined;
+  effect(() => {
+    const items = questions();
+    if (!delegation) return;
+    untracked(() => {
+      for (const item of items) shown.add(text(item.id));
+      if (!shown.size || stopAutoReplies) return;
+      stopAutoReplies = observeQuestionAutoReplies((request) => {
+        if (shown.has(request.requestID) && current() && chat.active())
+          props.onNotice?.({ kind: "success", title: t("chat.questionDelegate.success") });
+      });
+    });
+  });
+  cleanup(() => stopAutoReplies?.());
   return (
     <If
       when={

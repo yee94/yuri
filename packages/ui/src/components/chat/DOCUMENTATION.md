@@ -1407,6 +1407,8 @@ Reply history remains upstream-owned: `ToolPart` displays parsed Q&A from a comp
 
 Chat settings expose `questionAutoDelegateEnabled` (default true) through the existing `RuntimeAPIs.settings.save` and `chat.question-auto-delegate` search anchor. Authoritative GET supplies the toggle state; failed saves preserve the prior value. The server owns off/on cancellation and fresh deadlines. Question cards do not offer an immediate-delegation button, whether automatic countdown is enabled or disabled. Shared controls, wrapping actions, and all shipped locales apply across runtimes; runtimeFetch bridge delivery belongs to the runtime adapter.
 
+`lib/questionAutoDelegateData.ts` holds the dependency-free snapshot merge shared with the NSH native client, which implements the same countdown, interaction-pause and submission-lock contract in `packages/nsh/question-delegate.tsx`.
+
 Focused coverage: `QuestionCard.autoDelegate.test.tsx`, `QuestionCard.customTextarea.test.tsx`, `lib/questionAutoDelegate.test.ts`, and `sections/yuri/QuestionAutoDelegateSetting.test.tsx`. Browser/native visual, network, and bridge integration require their owning runtime checks.
 
 Assistant model headers show recorded non-default thinking intensity on desktop and mobile. Both turn-owned and standalone headers prefer the assistant execution message's `model.variant`, falling back to stamped user/pending metadata only when absent. Historical variants do not depend on the current model catalog or composer selection; missing values and `default` remain hidden. Projection-to-render coverage includes assistant history arriving before its user row and an unavailable model catalog.
