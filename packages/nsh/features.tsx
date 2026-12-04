@@ -363,9 +363,6 @@ function CatalogFields(props: {
   const picker = () => <FeaturesModelPicker providers={c.providers()} selected={{ providerID: c.providerID(), modelID: c.modelID(), variant: c.variant() }} disabled={props.disabled} loading={c.loading()} partial={c.partial()} error={c.error()} current={c.current} request={c.request} reload={props.reload} botSettings={props.includeAgent === false} onChange={value => { c.providerID.set(value.providerID); c.modelID.set(value.modelID); c.variant.set(value.variant ?? ''); }} />;
   if (props.includeAgent === false) return picker();
   const fields = () => <>
-      <If when={c.loading()}>
-        <Text class="text-muted-foreground">{t("common.loading")}</Text>
-      </If>
       <If when={!!c.error()}>
         <Text class="text-destructive">{c.error()}</Text>
       </If>
@@ -660,7 +657,6 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       class="flex-1 bg-background"
     >
       <Scroll testID="bot-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled">
-        <If when={defaultsLoading()}><Text class="text-muted-foreground">{t('common.loading')}</Text></If>
         <If when={!!defaultsError()}><Text testID="features-bot-defaults-error" class="text-muted-foreground">{defaultsError()}</Text></If>
         <AssistantAvatarPicker seed={avatarSeed()} disabled={disabled()} onChange={value => avatarSeed.set(value)} />
         <SettingsGroup>
@@ -1200,7 +1196,6 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
               <Text testID="features-cron-next-runs" class="text-xs text-muted-foreground">{t("sessions.scheduledTasks.editor.cronExpression.nextRuns")}</Text>
               <Each of={formattedRuns()}>{value => <Text testID="features-cron-next-run" class="text-sm text-muted-foreground">{value()}</Text>}</Each>
             </If>
-            <If when={previewLoading()}><Text class="text-sm text-muted-foreground">{t("common.loading")}</Text></If>
             <If when={!!previewError()}>
               <Text testID="features-cron-preview-error" class="text-sm text-destructive">{previewError()}</Text>
             </If>

@@ -39,9 +39,12 @@ struct NativeFontProjection: Equatable {
     private var tasks: [Task<Void, Never>] = []
     private(set) var projection = NativeFontProjection()
     init(dependencies: Dependencies, changed: @escaping (String, Int, NativeFontProjection) -> Void) { self.dependencies = dependencies; self.changed = changed }
-    func invalidate() {
+    func retireSelection() {
         operation += 1; tasks.forEach { $0.cancel() }; tasks = []
         hostID = nil; selected = [:]; pending = []; failed = []; unsupported = []
+    }
+    func invalidate() {
+        retireSelection()
         projection = NativeFontProjection()
     }
     func select(hostID: String, revision: Int, fonts: [String: String], retry: Bool = false) -> NativeFontProjection {

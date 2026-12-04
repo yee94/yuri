@@ -98,7 +98,7 @@ import NativeShell
         attachment.cornerConfiguration = .capsule()
         field.bounds = CGRect(x: 0, y: 0, width: fieldWidth, height: bounds.height)
         field.center = CGPoint(x: (leadingX == 0 ? diameter + 8 : 0) + fieldWidth / 2, y: bounds.midY)
-        field.cornerConfiguration = .capsule()
+        field.cornerConfiguration = .corners(radius: .fixed(24))
         if !ready && window != nil && fieldWidth > 0 && bounds.height > 0 {
             ready = true
             context.emit("ready", [:])

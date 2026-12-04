@@ -19,8 +19,8 @@ describe('outer header collapse', () => {
     expect(compact).toEqual({ progress: 1, translateY: 0, titleScale: .625, actionsScale: .8 });
     expect(mobileTabHeaderMotion(.49, true)).toEqual(expanded);
     expect(mobileTabHeaderMotion(.5, true)).toEqual(compact);
-    expect(outerHeaderHeight(62)).toBe(124);
-    expect(outerHeaderContentTop(62)).toBe(148);
+    expect(outerHeaderHeight(62)).toBeCloseTo(126.4);
+    expect(outerHeaderContentTop(62)).toBeCloseTo(150.4);
   });
 
   test('fade is the Web translucent 85% hold then a full transparent ramp, never opaque', () => {

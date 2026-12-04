@@ -245,7 +245,6 @@ function History(props: { identity?: TaskIdentity; header?: JSX.Element; headerC
       <Button class={action} disabled={history.loading()} onPress={() => { void history.retry(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button>
     </View></If></View>}
     empty={() => <>
-      <If when={!history.loaded() && history.loading()}><View class="flex-row items-center gap-2 px-4 py-3"><View class={reduceMotion() ? '' : 'animate-spin'}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View><Text class="text-sm text-muted-foreground">{t('sessions.scheduledTasks.history.loading')}</Text></View></If>
       <If when={history.loaded() && !history.error()}><ScheduledHistoryEmpty /></If>
     </>}
     footer={() => <>

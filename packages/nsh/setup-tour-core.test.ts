@@ -35,13 +35,13 @@ describe('native Tour production controller (in-memory dependencies only)', () =
     await tour.replaceLane({ send: f.send, current: () => true }); release(); await writing;
     expect(tour.snapshot()).toMatchObject({ step: 'models', busy: false }); await tour.proceed(); expect(f.host.audit().writes).toEqual([setupTourPlugins[0]]);
   });
-  it('keeps the current four-step Web order and every later action read-only', async () => {
+  it('keeps the current three-step Web order and every later action read-only', async () => {
     const { tour, host, moves, closes } = fixture();
-    expect(setupTourSteps).toEqual(['models', 'plugins', 'import', 'voice']);
+    expect(setupTourSteps).toEqual(['models', 'plugins', 'voice']);
     await tour.refresh();
     expect(host.audit().requests).toEqual([{ path: '/api/config/plugins?directory=%2Ffixture%2Ftour', method: 'GET' }]);
-    for (let index = 0; index < 4; index++) tour.later();
-    expect(moves).toEqual(['plugins', 'import', 'voice']); expect(closes).toEqual(['closed']);
+    for (let index = 0; index < 3; index++) tour.later();
+    expect(moves).toEqual(['plugins', 'voice']); expect(closes).toEqual(['closed']);
     expect(host.audit().writes).toEqual([]);
   });
 
@@ -108,7 +108,7 @@ describe('native Tour production controller (in-memory dependencies only)', () =
     const reject = [setupTourPlugins[1]];
     const { tour, host } = fixture({ allowedPlugins: setupTourPlugins, failWrites: reject }); tour.move('plugins');
     await tour.proceed(); reject.length = 0; await tour.proceed();
-    expect(tour.snapshot().step).toBe('import'); expect(host.audit().writes).toEqual([setupTourPlugins[2], setupTourPlugins[1]]);
+    expect(tour.snapshot().step).toBe('voice'); expect(host.audit().writes).toEqual([setupTourPlugins[2], setupTourPlugins[1]]);
   });
 
   it('preserves last good snapshots on a later list failure', async () => {
@@ -124,16 +124,10 @@ describe('native Tour production controller (in-memory dependencies only)', () =
     const good = fixture(); good.tour.selectProvider('other'); await good.tour.proceed(); expect(good.tour.snapshot().step).toBe('plugins'); expect(good.host.audit().writes).toEqual([]);
   });
 
-  it('import proceed cannot invent completion or start/import/scan jobs', async () => {
-    const { tour, host } = fixture(); tour.move('import'); await tour.refresh(); await tour.proceed();
-    expect(tour.snapshot().step).toBe('import'); expect(host.audit().requests).toEqual([]); tour.later(); expect(tour.snapshot().step).toBe('voice');
-  });
-
-  it('only explicit covered detail callbacks advance import/close voice, fenced to their original Host', () => {
-    const { tour, host, closes } = fixture(); tour.move('import'); tour.activate(false);
-    tour.completeVoice(); expect(closes).toEqual([]); tour.completeImport(); expect(tour.snapshot().step).toBe('voice');
+  it('only explicit covered detail callbacks close voice, fenced to their original Host', () => {
+    const { tour, host, closes } = fixture(); tour.move('voice'); tour.activate(false);
     tour.completeVoice(); tour.completeVoice(); expect(closes).toEqual(['closed']); expect(host.audit().requests).toEqual([]);
-    const retired = fixture(); retired.tour.move('import'); retired.tour.activate(false); retired.retire(); retired.tour.completeImport(); expect(retired.tour.snapshot().step).toBe('import');
+    const retired = fixture(); retired.tour.move('voice'); retired.tour.activate(false); retired.retire(); retired.tour.completeVoice(); expect(retired.tour.snapshot().closed).toBe(false);
   });
 
   it('inactive and retired controllers cannot write or navigate', async () => {

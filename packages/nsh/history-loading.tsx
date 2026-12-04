@@ -1,4 +1,4 @@
-import { reduceMotion, safeArea, Text, token, View } from 'nsh';
+import { reduceMotion, safeArea, token, View } from 'nsh';
 import { Icon } from './Icon';
 import { t } from './i18n';
 
@@ -13,7 +13,6 @@ export function NativeHistoryLoading(props: { topInset?: number }) {
       <View accessible={false} accessibilityElementsHidden class={reduceMotion() ? undefined : 'animate-spin'}>
         <Icon name="loader-4" size={18} color={token('muted-foreground')} />
       </View>
-      <If when={paging()}><Text accessible={false} class="shrink text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>{label()}</Text></If>
     </View>
   </View>;
 }

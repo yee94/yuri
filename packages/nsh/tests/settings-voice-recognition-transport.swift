@@ -382,7 +382,7 @@ import NativeShell
         case "host-select-failure", "host-remove-failure":
             let selected = store.selected!, persisted = store.memoryPersisted
             let socket = try await transport.open()
-            var invalidations = 0; runtime.onInvalidate = { invalidations += 1 }
+            var invalidations = 0; runtime.onInvalidate = { _ in invalidations += 1 }
             store.failNextWrite = true
             var failed = false
             do { _ = try await call(scenario == "host-select-failure" ? "connection.select" : "connection.remove", ["id": selected.id]) } catch { failed = true }
@@ -399,7 +399,7 @@ import NativeShell
             }
         case "host-reauth-failure", "host-reauth-storage-failure", "host-reauth-success":
             let selected = store.selected!, oldAuth = selected.authorizationID
-            var invalidations = 0; runtime.onInvalidate = { invalidations += 1 }
+            var invalidations = 0; runtime.onInvalidate = { _ in invalidations += 1 }
             if scenario == "host-reauth-failure" { io.hostStatus = 401 }
             if scenario == "host-reauth-storage-failure" { store.failNextWrite = true }
             var failed = false
@@ -415,7 +415,7 @@ import NativeShell
             try store.save(url: URL(string: "https://second-fixture.invalid")!, token: "fixture-second", label: "second")
             let b = store.selected!
             _ = try await call("connection.select", ["id": a.id]); let current = try liveScope()
-            var invalidations = 0; runtime.onInvalidate = { invalidations += 1 }
+            var invalidations = 0; runtime.onInvalidate = { _ in invalidations += 1 }
             _ = try await call("connection.connect", ["id": b.id, "version": b.editorVersion!, "url": b.url.absoluteString, "token": "fixture-second-replaced"])
             let changed = (store.snapshot["connections"] as! [[String: Any]]).first { $0["id"] as? String == b.id }!
             try check((try liveScope()) == current && invalidations == 0 && store.selected!.authorizationID == a.authorizationID && changed["authorizationID"] as? String != b.authorizationID, "noncurrent reauthorization changed current scope or retained old durable grant")
@@ -428,6 +428,8 @@ import NativeShell
             do { _ = try await authorizing.value; try check(false, "background reauthorization committed") } catch is CancellationError {}
             try check(store.memoryPersisted == persisted && store.selected!.authorizationID == previous.authorizationID && runtime.snapshot["runtimeScope"] is NSNull, "cancelled candidate replaced durable credentials/proof")
         case "host-background":
+            var appearanceRetirements: [Bool] = []
+            runtime.onInvalidate = { appearanceRetirements.append($0) }
             let socket = try await transport.open(), raw = io.sockets[0]
             let reading = Task { try await socket.receive() }
             io.delayHost = true
@@ -443,8 +445,11 @@ import NativeShell
             runtime.setForeground(true); let resumed = try liveScope()
             runtime.setForeground(true)
             try check(resumed != expectedHost && (try liveScope()) == resumed, "foreground reused lease or duplicate lifecycle rotated it")
+            try check(appearanceRetirements == [true, true], "foreground transitions did not preserve appearance")
             try await rejects(.stale) { try await request("POST", expected: expectedHost.publicValue) }
             try check(io.hostRequests.count == count, "queued old write escaped during resume")
+            runtime.stop()
+            try check(appearanceRetirements == [true, true, false], "Host invalidation kept retired appearance")
         case "host-queued-resume":
             let queued = Task { try await request("POST", expected: expectedHost.publicValue) }
             runtime.setForeground(false); runtime.setForeground(true)

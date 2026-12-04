@@ -71,8 +71,8 @@ function quotaOwner(props: SettingsQuotaCredentialsProps, form: boolean) {
   return { controller, state, refresh };
 }
 function statusLabel(state: QuotaCredentialsState) {
-  return t(state.error === 'load' ? 'settings.providers.quota.loadFailed' : state.loading || !state.status
-    ? 'settings.providers.page.state.loading' : state.status.configured ? 'settings.providers.quota.configured' : 'settings.providers.quota.optional');
+  if (state.error !== 'load' && (state.loading || !state.status)) return '';
+  return t(state.error === 'load' ? 'settings.providers.quota.loadFailed' : state.status?.configured ? 'settings.providers.quota.configured' : 'settings.providers.quota.optional');
 }
 
 /** Provider-detail row only. Main owns navigation; no nested NavStack or credential modal. */

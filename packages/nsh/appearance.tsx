@@ -116,8 +116,10 @@ export function NativeAppearanceSync() {
       let next: AppliedNativeAppearance | null = value ? { ...value, codeFontSize: deviceAppearance()?.codeFontSize ?? null } : null;
       if (next && pendingFonts?.generation === epoch()) next = adoptNativeFontEvent(next, pendingFonts.event, app.connection()?.id, epoch());
       if (!value) pendingFonts = undefined;
+      const previousMode = nativeAppearance.current()?.mode ?? 'system';
       nativeAppearance.current.set(next);
-      setColorScheme(value?.mode ?? 'system');
+      const mode = value?.mode ?? 'system';
+      if (mode !== previousMode) setColorScheme(mode);
     },
     failed: message => nativeAppearance.error.set(message),
   });

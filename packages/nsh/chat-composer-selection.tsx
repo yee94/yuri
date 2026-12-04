@@ -20,6 +20,7 @@ import { createNewSessionCatalog } from './new-session-selection';
 import { openModelVariantMemory } from './model-variant-memory';
 import { Icon } from './Icon';
 import { nativeDensity } from './appearance';
+import { nativeControlScale } from './native-density';
 import { createAgentPress, projectDraftAgent } from './new-session-ui-helpers';
 import type { JSX } from 'nsh';
 
@@ -30,8 +31,9 @@ export function NativeComposerSelectionControls(props: {
   onCycle: () => void; onOpen: (mode: 'model' | 'agent') => void; children?: JSX.Element;
 }) {
   const android = platform.os === 'android';
-  const controlHeight = android ? 26 : 44;
+  const controlHeight = (android ? 26 : 44) * nativeControlScale;
   const logoSize = android ? 16 : 18;
+  const agentIconWidth = (android ? 24 : 32) * nativeControlScale;
   const verticalHitSlop = { top: 5, bottom: 5 };
   const effort = computed(() => compactVariantLabel(props.model.variant));
   const press = createAgentPress({ enabled: () => !props.agentDisabled, cycle: () => props.onCycle(), open: () => props.onOpen('agent'),
@@ -44,7 +46,7 @@ export function NativeComposerSelectionControls(props: {
       onTouchMoveCapture={event => { if (event.touches.length > 1 || origin && Math.hypot(event.pageX - origin.x, event.pageY - origin.y) > LONG_PRESS_MOVE_PX) press.cancel(); }} onTouchCancel={press.cancel} onMouseLeave={press.cancel}>
       <Button testID={props.agentID} class="flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" style={{ height: controlHeight }} hitSlop={android ? verticalHitSlop : { left: 9, right: 3 }}
         disabled={props.agentDisabled} accessibilityLabel={props.agentAccessibilityLabel} onPressDown={press.down} onPressUp={press.up} onPress={press.press}>
-        <View class="items-center justify-center" style={{ width: android ? 24 : 32, height: controlHeight }}><If when={props.agent} else={<Icon name="user" size={logoSize} />}><NativeAgentAvatar name={props.agent} size={logoSize} /></If></View>
+        <View class="items-center justify-center" style={{ width: agentIconWidth, height: controlHeight }}><If when={props.agent} else={<Icon name="user" size={logoSize} />}><NativeAgentAvatar name={props.agent} size={logoSize * nativeControlScale} /></If></View>
         <View testID={props.agentLabelVisible ? props.labelID : undefined} accessibilityElementsHidden={!props.agentLabelVisible}
           style={{ maxWidth: props.agentLabelVisible ? 160 : 0, opacity: props.agentLabelVisible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}>
           <Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.agentLabel}</Text>
@@ -54,8 +56,8 @@ export function NativeComposerSelectionControls(props: {
     <Button testID={props.modelID} class="max-w-36 flex-row items-center gap-1 rounded-lg" style={{ height: controlHeight, flexShrink: 1, minWidth: 0 }} hitSlop={android ? verticalHitSlop : { left: 3, right: 3 }} disabled={props.modelDisabled}
       accessibilityLabel={props.modelLoading || props.modelUnavailable ? t(props.modelLoading ? 'common.loading' : 'common.unavailable') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
       <If when={props.modelLoading}><View class="animate-spin"><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
-      <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logoSize} /></If>
-      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLoading ? t('common.loading') : props.error || (props.modelUnavailable ? t('common.unavailable') : props.modelLabel)}</Text>
+      <If when={!props.modelLoading}><NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logoSize * nativeControlScale} /></If>
+      <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 96, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLoading ? props.modelLabel : props.error || (props.modelUnavailable ? t('common.unavailable') : props.modelLabel)}</Text>
       <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14 }}>{effort()}</Text></If>
     </Button>
     {props.children}
@@ -70,7 +72,7 @@ export function NativeComposerSelection(props: {
   onSelection?: (authority: Row) => void;
   onModelWrite?: (pending: Promise<boolean> | undefined) => void;
 }) {
-  const operations = createPageOperations(() => props.active);
+  const operations = createPageOperations(() => props.active, props.target.remote);
   const selected = signal<Row>({}), agents = signal<Row[]>([]), error = signal('');
   const catalog = signal<ReturnType<typeof createNewSessionCatalog> | null>(null);
   const optimisticModel = signal<Row | null>(null);
@@ -129,7 +131,7 @@ export function NativeComposerSelection(props: {
       catalog()?.dispose();
       if (!active) { props.onOpenChange(null); return; }
       const lane = operations.capture();
-      const nextScope = JSON.stringify(lane.scope ?? [app.connection()?.id, lane.generation]);
+      const nextScope = JSON.stringify(scope.remote ? [lane.scope, scope.remote] : lane.scope ?? [app.connection()?.id, lane.generation]);
       if (nextScope !== catalogScope) {
         modelWrites = Promise.resolve(true); preferencesWrites = Promise.resolve(); latestModelWrite++;
         optimisticModel.set(null); props.onModelWrite?.(undefined); error.set(''); agents.set([]);
@@ -140,7 +142,7 @@ export function NativeComposerSelection(props: {
         if (cached) props.onSelection?.(cached);
       }
       selectionLoading.set(!ready());
-      const modelCatalog = createNewSessionCatalog(scope.directory, lane.current, lane.request, catalogScope);
+      const modelCatalog = createNewSessionCatalog(scope.directory, lane.current, lane.request, catalogScope, !!scope.remote);
       catalog.set(modelCatalog);
       void modelCatalog.load('model');
       void lane.request(`/api/agent?location%5Bdirectory%5D=${encodeURIComponent(scope.directory)}`).then(value => {
@@ -180,11 +182,11 @@ export function NativeComposerSelection(props: {
     props.onOpenChange(mode);
   }
   function chooseModel(ref: ModelRef) {
-    const modelCatalog = catalog(), hostOperation = captureHostOperation();
+    const modelCatalog = catalog(), hostOperation = captureHostOperation(scope.remote);
     if (!current() || !ready() || !modelCatalog || !hostOperation.current()) return;
     const next = { providerID: ref.providerID, id: ref.modelID, ...(ref.variant ? { variant: ref.variant } : {}) };
     const write = ++latestModelWrite, agentName = agent(), writeScope = catalogScope;
-    const memory = openModelVariantMemory(hostOperation.scope ? { hostID: hostOperation.scope.hostID, directory: scope.directory, sessionID: scope.id } : null);
+    const memory = openModelVariantMemory(hostOperation.scope ? { hostID: scope.remote ? JSON.stringify([hostOperation.scope.hostID, scope.remote.hubId, scope.remote.hostId, scope.remote.instanceId]) : hostOperation.scope.hostID, directory: scope.directory, sessionID: scope.id } : null);
     serial++; optimisticModel.set(next); error.set('');
     modelWrites = modelWrites.then(async () => {
       let confirmed = false;

@@ -57,7 +57,7 @@ export function SettingsVoiceTests(props: SettingsVoiceTestProps) {
       <If when={!!state().ttsError}><Text testID="settings-voice-preview-error" class="text-sm text-destructive">{error('tts')}</Text></If>
     </SettingsField></If>
     <If when={props.asr}><SettingsField layout="stacked" description={t('settings.voice.volcengine.testHelp')} descriptionPlacement="outside">
-      <Button testID="settings-voice-asr-open" class={settingsAction} disabled={blocked() || state().asr === 'saving'} onPress={() => { void controller.openAsr(); }}><Text class="text-foreground">{t(state().asr === 'saving' ? 'common.loading' : 'settings.voice.volcengine.asrTest')}</Text></Button>
+      <Button testID="settings-voice-asr-open" class={settingsAction} disabled={blocked() || state().asr === 'saving'} onPress={() => { void controller.openAsr(); }}><Text class="text-foreground">{t('settings.voice.volcengine.asrTest')}</Text></Button>
       <If when={!!state().asrError && !state().asrOpen}><Text testID="settings-voice-asr-error" class="text-sm text-destructive">{error('asr')}</Text></If>
     </SettingsField></If>
     <If when={state().asrOpen}><SettingsVoiceAsrTestDialog state={state} controller={controller} blocked={blocked} primary={primary} error={() => error('asr')} /></If>

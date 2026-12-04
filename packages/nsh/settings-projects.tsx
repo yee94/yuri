@@ -340,7 +340,6 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
           <Button testID="project-action-add" class={settingsAction} disabled={auxiliaryDisabled('actions')} onPress={addAction}><Text class="text-foreground">{t('settings.projects.actions.actions.add')}</Text></Button>
           {sectionSave('actions')}
         </View>}>
-        <If when={!auxiliary().ready.actions && auxiliary().busy === 'load'}><SettingsRow label={t('settings.projects.actions.state.loading')} /></If>
         <If when={auxiliary().ready.actions && !auxiliary().actions.length}><SettingsRow label={t('settings.projects.actions.state.empty')} /></If>
         <Each of={auxiliary().actions} key={action => action.id}>{(action, index) => <>
           <SettingsRow layout="stacked" separated={index() > 0}><View class="flex-row items-center gap-2"><Button testID={`project-action-expand-${action().id}`} class="min-h-9 flex-1 flex-row gap-2 items-center" onPress={() => expanded.set({ ...expanded(), [action().id]: !expanded()[action().id] })}><Icon name={expanded()[action().id] ? 'arrow-down-s' : 'arrow-right-s'} /><Icon name={projectSettingsActionIcons.find(icon => icon.key === action().icon)?.Icon || 'play'} /><Text class="flex-1 text-foreground">{action().name.trim() || t('settings.projects.actions.state.untitled')}</Text></Button>
@@ -369,7 +368,6 @@ export function SettingsProjects(props: ProjectsProps & { inNavigationBar?: bool
         description={git() === true ? `${t('settings.yuri.worktrees.setup.tooltipPrefix')} $ROOT_PROJECT_PATH ${t('settings.yuri.worktrees.setup.tooltipSuffix')}` : undefined}>
         <If when={!!gitError()}><SettingsRow description={gitError()}><Button class={settingsAction} disabled={busy()} onPress={() => { void loadRepository(); }}><Text class="text-foreground">{t('settings.voice.volcengine.retry')}</Text></Button></SettingsRow></If>
         <If when={git() === false}><SettingsRow label={t('settings.yuri.worktrees.state.gitOnly')} /></If>
-        <If when={git() === null && !gitError()}><SettingsRow label={t('settings.yuri.worktrees.setup.loading')} /></If>
         <If when={git() === true}>
           <Each of={auxiliary().commandIDs} key={id => id}>{(commandID, index) => <SettingsRow label={t('settings.yuri.worktrees.setup.title')} separated={index() > 0}>
             <SettingsTextInput testID={`project-setup-command-${index()}`} accessibilityLabel={t('settings.yuri.worktrees.setup.title')} autoCapitalize="none" autoCorrect={false}

@@ -66,11 +66,11 @@ test.each([false, true])('cached model rows stay usable during refresh and a mod
   ], rejected, false, false, 'warm');
 }, 75_000);
 
-test('cold model control shows loading until the provider catalog is available', () => {
+test('cold model control stays disabled, without a loading caption, until the provider catalog is available', () => {
   run([
     'await app.waitFor("id:chat-selection");',
     'expect(app.enabled("id:chat-selection")).toBe(false);',
-    'expect(app.texts()).toContain("Loading...");',
+    'expect(app.texts()).not.toContain("Loading...");',
     'await app.press("id:fixture-release");',
     'await app.waitFor("label:Fixture model");',
     'expect(app.enabled("id:chat-selection")).toBe(true);',

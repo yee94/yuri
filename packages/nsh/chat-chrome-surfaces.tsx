@@ -1,7 +1,7 @@
 import { batch, cleanup, computed, platform, signal, Text, token, View, type GestureResponderEvent, type JSX } from 'nsh';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import type { ChatChromeState } from './chat-chrome';
-import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
+import { androidChatComposerSurface, composerResizeHandleHeight, nativeComposerSurface } from './composer-surface';
 import { nativeDensity } from './appearance';
 import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
@@ -45,8 +45,8 @@ export function NativeComposerResizeHandle(props: {
     ], gesture.fullscreen, -top, velocity, travel);
     batch(() => { props.onSnap(fullscreen); cancel(); });
   }
-  return <View testID="composer-resize-handle" focusable={platform.desktop ? false : undefined} class="absolute top-0 z-10 w-20 h-2.5 self-center items-center justify-center"
-    style={{ pointerEvents: props.active ? 'auto' : 'none' }}
+  return <View testID="composer-resize-handle" focusable={platform.desktop ? false : undefined} class="absolute top-0 z-10 w-20 ios:w-32 self-center items-center justify-center"
+    style={{ height: composerResizeHandleHeight(), pointerEvents: props.active ? 'auto' : 'none' }}
     accessible role="adjustable" accessibilityLabel={t('textarea.resizeHandleAria')}
     accessibilityState={{ disabled: !props.active }}
     accessibilityValue={{ min: 0, max: 1, now: props.fullscreen ? 1 : 0 }}
@@ -56,7 +56,7 @@ export function NativeComposerResizeHandle(props: {
     onStartShouldSetResponder={event => props.active && event.touches.length === 1}
     onResponderGrant={start} onResponderMove={event => move(event, false)} onResponderRelease={event => move(event, true)}
     onResponderTerminate={cancel}>
-    <View class="w-10 h-1 rounded-full bg-muted-foreground/15" style={{ pointerEvents: 'none', transform: [{ translateY: -2 }] }} />
+    <View class="w-10 h-1 rounded-full bg-foreground/50 dark:bg-foreground/40" style={{ pointerEvents: 'none', transform: [{ translateY: -2 }] }} />
   </View>;
 }
 
@@ -102,14 +102,21 @@ export function NativeComposerChrome(props: { state: ChatChromeState; bottom: nu
   const expanded = () => Math.min(1, props.state.swap.progress * 2);
   const compact = () => Math.max(0, props.state.swap.progress * 2 - 1);
   const duration = () => props.state.swap.phase === 'snapping' ? 240 : 0;
+  // The 16pt overhang matches the List's inset above the dock, so the latest message stays unwashed at rest.
+  const scrim = () => {
+    const total = height() + 16, rgb = String(token('background')).slice(0, 7);
+    const at = (offset: number) => `${Math.min(100, offset / total * 100).toFixed(2)}%`;
+    return `linear-gradient(to bottom, ${rgb}00 0%, ${rgb}99 ${at(16)}, ${rgb}e6 ${at(40)}, ${rgb}e6 100%)`;
+  };
   return <View testID="chat-composer-chrome" class={fullscreen() ? 'bg-background' : undefined} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top: props.fullscreenTop, zIndex: fullscreen() ? 1 : undefined, pointerEvents: fullscreen() ? 'auto' : 'box-none' }}>
     <View testID="chat-composer-expanded" accessibilityElementsHidden={props.covered || props.state.swap.progress >= .5}
       onLayout={event => { if (!fullscreen() && event.bounds.size.height > 0) { height.set(event.bounds.size.height); props.onHeight?.(event.bounds.size.height); } }}
       style={{ flex: fullscreen() ? 1 : undefined, opacity: props.covered ? 0 : (1 - expanded()) * (props.voiceHeld ? .02 : 1), transform: [{ translateY: expanded() * height() * 1.1 }], pointerEvents: props.covered || props.state.swap.progress >= .5 ? 'none' : 'box-none', transitionProperty: 'all', transitionDuration: duration() }}>
+      <View testID="composer-scrim" accessible={false} accessibilityElementsHidden style={{ display: fullscreen() ? 'none' : 'flex', position: 'absolute', left: 0, right: 0, top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: scrim() }} />
       {props.children}
     </View>
     <View testID="chat-composer-compact" accessibilityElementsHidden={props.covered || fullscreen() || props.state.swap.progress < 1}
-      class="flex-row items-center gap-1 px-2" style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), position: 'absolute', left: '10%', width: '80%', height: 44, bottom: props.bottom, display: fullscreen() ? 'none' : 'flex', opacity: props.covered ? 0 : compact() * (props.voiceHeld ? .02 : 1), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: !props.covered && props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
+      class="flex-row items-center gap-1 px-2" style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), position: 'absolute', left: '10%', width: '80%', bottom: props.bottom, display: fullscreen() ? 'none' : 'flex', opacity: props.covered ? 0 : compact() * (props.voiceHeld ? .02 : 1), transform: [{ translateY: (1 - compact()) * 62 }], pointerEvents: !props.covered && props.state.swap.progress >= 1 ? 'auto' : 'none', transitionProperty: 'all', transitionDuration: duration() }}>
       {props.compact}
     </View>
   </View>;

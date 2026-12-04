@@ -14,7 +14,7 @@ import { sameRuntimeScope, runtimeScopeFrom } from './runtime-scope';
 import { id, type ChatTarget, type Row } from './model';
 import { t } from './i18n';
 
-type AttachmentCardProps = { file: Row; target: ChatTarget; current: () => boolean; compact?: boolean; messageThumbnail?: boolean; messageGallery?: NativeMessageImageGallery; galleryOrder?: number; onOpen?: () => void; onRemove?: () => void; removeDisabled?: boolean; removeTestID?: string };
+type AttachmentCardProps = { file: Row; target: ChatTarget; current: () => boolean; compact?: boolean; messageThumbnail?: boolean; stagedAttachmentPreview?: boolean; messageGallery?: NativeMessageImageGallery; galleryOrder?: number; onOpen?: () => void; onRemove?: () => void; removeDisabled?: boolean; removeTestID?: string };
 
 /** A renewed native authority retires the old leaf before a new read can start. */
 export function NativeAttachmentCard(props: AttachmentCardProps) {
@@ -23,13 +23,13 @@ export function NativeAttachmentCard(props: AttachmentCardProps) {
     return remote ? JSON.stringify(['remote', remote.hubId, remote.hostId, remote.instanceId, app.runtimeScope()]) : JSON.stringify(['local', app.runtimeScope()]);
   });
   return <Each of={[authority()]}>{key => <AttachmentCardOwner file={props.file} target={props.target} current={() => authority() === key() && props.current()}
-    compact={props.compact} messageThumbnail={props.messageThumbnail} messageGallery={props.messageGallery} galleryOrder={props.galleryOrder} onOpen={props.onOpen} onRemove={props.onRemove} removeDisabled={props.removeDisabled} removeTestID={props.removeTestID} />}</Each>;
+    compact={props.compact} messageThumbnail={props.messageThumbnail} stagedAttachmentPreview={props.stagedAttachmentPreview} messageGallery={props.messageGallery} galleryOrder={props.galleryOrder} onOpen={props.onOpen} onRemove={props.onRemove} removeDisabled={props.removeDisabled} removeTestID={props.removeTestID} />}</Each>;
 }
 
 /** One mounted source owns its exact read and lease. No file bytes or credentials enter URLs. */
 function AttachmentCardOwner(props: AttachmentCardProps) {
   const scope = runtimeScopeFrom(app.runtimeScope());
-  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', app.connection()?.url, !!props.compact));
+  const source = computed(() => nativeAttachmentSource(props.file, props.target, scope?.hostID ?? '', app.connection()?.url, !!props.compact || !!props.stagedAttachmentPreview));
   const sourceKey = () => {
     const input = source();
     if (input.kind === 'contact') return JSON.stringify([input.kind, input.file.attachmentID, input.file.sha256, input.file.generation]);
@@ -125,14 +125,13 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
       <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()}
         messageGallery={props.messageGallery} galleryOrder={props.galleryOrder}
-        galleryEligible={active() && source().kind !== 'unavailable'} hidePendingIcon={!props.compact}
+        galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact}
         radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || content()?.kind === 'svg' ? 'center' : 'left'}
         frameClass={props.messageThumbnail ? 'border border-border/40 bg-muted/10' : undefined}
         width={content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)}
         height={content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)}
         frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : windowSize().width} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160}
         showLoadingPlaceholder={showLoadingPlaceholder()} renderImageInThumbnail={content()?.kind === 'svg'} renderImage={renderImage()} />
-      <If when={props.compact && loading()}><View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'none' }}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></View></If>
       <If when={error()}><View class="absolute inset-0 items-center justify-center"><Button testID="attachment-preview-retry" class="min-h-9 px-2" onPress={() => { void load(); }}><Text class="text-xs text-destructive" style={{ textAlign: 'center' }}>{props.compact ? t('chat.questionDelegate.retry') : `${t('mobile.files.error.readUnavailable')} · ${t('chat.questionDelegate.retry')}`}</Text></Button></View></If>
       </View>
     </If>

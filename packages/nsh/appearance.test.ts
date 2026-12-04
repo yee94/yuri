@@ -41,7 +41,7 @@ vi.mock('nsh', () => {
     reaction.run();
   }
   return {
-  signal, computed: <T>(read: () => T) => () => read(),
+  signal, computed: <T>(read: () => T) => () => read(), platform: { os: 'ios' },
   Storage: { getItem: async () => null, setItem: async () => {} },
   lifecycle: () => harness.lifecycle, colorScheme: () => harness.scheme, setColorScheme: harness.setColorScheme,
   untracked, effect,
@@ -237,6 +237,7 @@ describe('NativeAppearanceSync root integration', () => {
     expect(appearance.nativeAppearance.current()?.cssVars).toBe(palette);
     expect(appearance.nativeAppearance.error()).toBe('offline on resume');
     expect(harness.native.mock.calls.filter(([name]) => name === 'appearance.apply')).toHaveLength(2);
+    expect(harness.setColorScheme).toHaveBeenCalledExactlyOnceWith('dark');
   });
   it('exposes refresh failure and unsupported fonts separately while retaining the valid palette', async () => {
     harness.native.mockImplementation(async (name) => name === 'appearance.reset' ? { revision: 1 } : { uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistantFontFamilies: { light: 'JetBrains Mono', dark: 'JetBrains Mono' }, unsupportedFonts: ['Inter'] });

@@ -55,13 +55,11 @@ export function assistantPreview(bot: Row, label: Parameters<typeof getAssistant
   const fallbackKind = kind === 'image' || kind === 'file' || kind === 'session' || kind === 'assistant' || kind === 'schedule' ? kind : null;
   return getAssistantMessagePreview({ text: text(preview.text), fallbackKind }, label);
 }
-export function assistantContacts(bots: Row[], search = '') {
-  const needle = search.trim().toLocaleLowerCase();
-  const visible = bots.filter(bot => !needle || `${text(bot.name)} ${text(record(bot.latestMessagePreview).text)}`.toLocaleLowerCase().includes(needle));
+export function assistantContacts(bots: Row[]) {
   let pinned: Row | undefined;
-  for (const bot of visible) if (typeof bot.pinnedAt === 'number' && (!pinned || bot.pinnedAt > Number(pinned.pinnedAt))) pinned = bot;
+  for (const bot of bots) if (typeof bot.pinnedAt === 'number' && (!pinned || bot.pinnedAt > Number(pinned.pinnedAt))) pinned = bot;
   const time = (bot: Row) => typeof record(bot.latestMessagePreview).createdAt === 'number' ? Number(record(bot.latestMessagePreview).createdAt) : -Infinity;
-  return { pinned, others: visible.filter(bot => bot !== pinned).sort((a, b) => time(b) - time(a)) };
+  return { pinned, others: bots.filter(bot => bot !== pinned).sort((a, b) => time(b) - time(a)) };
 }
 export async function markAssistantCatalogRead(fence: AssistantFence, bots: Row[]) {
   await admitAssistantMutation(fence);

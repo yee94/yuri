@@ -425,7 +425,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
 
   async function openHeaderOption(action: ChatHeaderOption, handlers: ChatHeaderOptionHandlers = {}) {
     if (!deps.current() || !deps.active()) return;
-    if (deps.mode.isRemote && action !== 'refresh') return;
+    if (deps.mode.isRemote && !['refresh', 'new-session', 'selection', 'files', 'changes', 'search'].includes(action)) return;
     if (action === 'new-session') {
       handlers.onNewSession?.();
       return;
@@ -444,6 +444,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
         kind: 'workspace',
         directory: deps.target.directory,
         workspaceDirectories: deps.workspaceDirectories?.(),
+        ...(deps.target.remote ? { remote: deps.target.remote } : {}),
       });
       return;
     }

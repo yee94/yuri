@@ -299,7 +299,6 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
   </View>;
   return <View class="flex-1">
     <NativeChangesHeader owner={props.owner} repoLabel={props.repoLabel} onClose={props.onClose} actions={actions} />
-    <If when={state().diffLoading}><Text class="px-4 text-sm text-muted-foreground">{t('diffView.state.loadingDiff')}</Text></If>
     <If when={state().diffTooLarge}><Text testID="changes-diff-too-large" role="alert" class="px-4 text-sm text-muted-foreground">{t('mobile.changes.diffDetail.tooLarge')}</Text></If>
     <If when={!!state().diffError || !!viewError() || !!wrapError()}><Text role="alert" class="px-4 text-sm text-destructive">{state().diffError || viewError() || wrapError()}</Text><Button testID="changes-diff-refresh" class={action} disabled={state().diffLoading} onPress={() => { void reader.retryDiff(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
     <If when={state().diff?.isBinary}><Text class="p-4 text-muted-foreground">{t('diffView.binary.unavailable')}</Text></If>

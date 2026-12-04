@@ -251,7 +251,7 @@ describe('chat-mode (createChatModeAdapter)', () => {
     expect(mode.estimatedItemSize).toBe(260);
     expect(mode.emptyStatePaddingBottom).toBe(0);
     expect(mode.headerBottom()).toBeCloseTo(59 + chatHeaderLayout.top + chatHeaderLayout.contentHeight, 5);
-    expect(mode.headerPaddingTop()).toBe(0);
+    expect(mode.headerPaddingTop()).toBe(mode.headerBottom());
     expect(mode.transcriptContentStyle()).toMatchObject({ gap: 0 });
   });
 

@@ -20,8 +20,6 @@ import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRa
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import * as runtimeScopeCore from './runtime-scope';
-import { createHistoryImport } from './history-import-core';
-import { parseNativeImportJobs } from './history-import-protocol';
 import { createNotificationSettingsTransport } from './notification-preferences-core';
 import { createNotificationRootController } from './notification-root-core';
 import { createProjectsAttention, createProjectsAttentionSource } from './projects-attention';
@@ -312,33 +310,6 @@ describe('hardware shortcut driver contracts (pure; no NSH or browser module exe
 });
 
 describe('settings navigation strict production Host (pure VM; not route/engine evidence)', () => {
-  it('parses the sole current-scope root history jobs read as no jobs using the real protocol', async () => {
-    const { send, scope, audit } = isolatedHost();
-    expect(parseNativeImportJobs(await send('/api/yuri/history-import/jobs'))).toEqual([]);
-    expect(audit().requests).toEqual([{ path: '/api/yuri/history-import/jobs', resource: '/api/yuri/history-import/jobs', method: 'GET', expectedHost: scope }]);
-    expect(audit().writes).toEqual([]); expect(audit().rejected).toEqual([]);
-  });
-
-  it('real root tasks demand reads only jobs, deduplicates demand and cancels polling when hidden without job/scan', async () => {
-    const { send, audit } = isolatedHost(), schedule = vi.fn(() => 'synthetic-task-timer'), cancel = vi.fn();
-    const monitor = createHistoryImport({ send, current: () => true, clock: { schedule, cancel } });
-    try {
-      expect(audit().requests).toEqual([]);
-      monitor.demand('projects-root', true, 'tasks');
-      await monitor.refresh();
-      expect(monitor.snapshot()).toMatchObject({ job: null, jobs: [], jobsReady: true, errors: {}, loading: false, scanning: false, writing: false });
-      expect(audit().requests.map(row => [row.path, row.method])).toEqual([['/api/yuri/history-import/jobs', 'GET']]);
-      expect(audit().requests.filter(row => row.path === '/api/yuri/history-import/job')).toEqual([]);
-      expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 15000);
-      monitor.demand('projects-root', true, 'tasks');
-      expect(audit().requests).toHaveLength(1); expect(schedule).toHaveBeenCalledOnce();
-      monitor.demand('projects-root', false, 'tasks');
-      expect(cancel).toHaveBeenCalledExactlyOnceWith('synthetic-task-timer');
-      await monitor.refresh();
-      expect(audit().requests).toHaveLength(1); expect(audit().writes).toEqual([]); expect(audit().rejected).toEqual([]);
-    } finally { monitor.dispose(); }
-  });
-
   it('rejects history-monitor legacy/extra-query/body/write/unknown-prefix calls and stale scope after A→B→A', async () => {
     const { host, send, scope, audit } = isolatedHost();
     let rejected = 0;

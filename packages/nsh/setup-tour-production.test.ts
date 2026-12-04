@@ -11,7 +11,6 @@ import { setupTourTestScope, type createSetupTourTestHost } from './setup-tour-t
 import * as runtimeScope from './runtime-scope';
 import type { SettingsRequest } from './settings-protocol';
 import * as core from './setup-tour-core';
-import { createHistoryImport } from './history-import-core';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 type Host = ReturnType<typeof createSetupTourTestHost>;
@@ -110,7 +109,6 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
     './settings-controls': { SettingsGroup: 'SettingsGroup', settingsAction: 'neutral-action' }, './setup-tour-core': core,
     './state': stateBoundary ?? { app: { connection: () => ({ id: 'fixture' }), runtimeScope: () => null }, epoch: () => 1, captureHostRequest: () => { throw new Error('Unexpected native factory construction in injected callback test'); } },
     './runtime-scope': runtimeScope,
-    './history-import': { NativeHistoryImportStep: 'NativeHistoryImportStep', createNativeHistoryImport: () => createHistoryImport({ send: async () => { throw new Error('Unexpected history request in Tour-only callback test'); }, current: () => true }) },
   };
   const stateModule = modules['./state'] as { app: { connection: () => { id: string }; runtimeScope: () => runtimeScope.RuntimeScope | null }; epoch: () => number; captureHostRequest: () => SettingsRequest; captureHostOperation?: () => unknown };
   stateModule.captureHostOperation = () => { const scope = stateModule.app.runtimeScope(), generation = stateModule.epoch(), id = stateModule.app.connection().id, request = stateModule.captureHostRequest(); return { scope, generation, request, current: () => id === stateModule.app.connection().id && generation === stateModule.epoch() && runtimeScope.sameRuntimeScope(scope, stateModule.app.runtimeScope()) }; };
@@ -119,8 +117,7 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
     if (id.endsWith('.svg')) return { default: 'local-brand-asset' };
     if (id in modules) return modules[id]; throw new Error('Unexpected UI dependency: ' + id);
   } });
-  const history = createHistoryImport({ send: async () => { throw new Error('Unexpected history request in injected Tour callback fixture'); }, current: () => true });
-  (exports.NativeSetupTourPage as (props: unknown) => unknown)({ controller: { ...controller, historyImport: history }, active: true, onOpenDetail: (detail: unknown) => details.push(detail) });
+  (exports.NativeSetupTourPage as (props: unknown) => unknown)({ controller, active: true, onOpenDetail: (detail: unknown) => details.push(detail) });
   for (let index = 0; index < nodes.length; index++) if (nodes[index].type === 'Each') {
     const render = nodes[index].children[0] as (read: () => unknown) => unknown;
     for (const item of nodes[index].props.of as unknown[]) render(() => item);
@@ -130,7 +127,7 @@ function productionCallbacks(controller: ReturnType<typeof createSetupTour>, sta
     if (!node || typeof node.props.onPress !== 'function') throw new Error('Missing production callback: ' + id);
     (node.props.onPress as () => void)();
   };
-  return { nodes, details, press, history, factory: exports.createNativeSetupTour as (input: { directory?: string }) => ReturnType<typeof createSetupTour>, start: () => effects.forEach(work => work()), stop: () => cleanups.forEach(work => work()) };
+  return { nodes, details, press, factory: exports.createNativeSetupTour as (input: { directory?: string }) => ReturnType<typeof createSetupTour>, start: () => effects.forEach(work => work()), stop: () => cleanups.forEach(work => work()) };
 }
 
 describe('actual Tour TSX callback boundaries (inert JSX only)', () => {
@@ -189,7 +186,7 @@ describe('actual Tour TSX callback boundaries (inert JSX only)', () => {
     expect(host.audit().writes).toEqual([setupTourPlugins[0]]); expect(tour.snapshot().step).toBe('plugins'); ui.stop();
   });
 
-  it('README event/back handlers close the sheet first; the import step requires the real owner rather than an unavailable placeholder', async () => {
+  it('README event/back handlers close the sheet first', async () => {
     const { host, request } = preparedHost(); const tour = createSetupTour({ send: request, directory: '/fixture/tour', current: () => true });
     const ui = productionCallbacks(tour); ui.start();
     for (let index = 0; index < 30 && tour.snapshot().loading; index++) await Promise.resolve();
@@ -197,10 +194,6 @@ describe('actual Tour TSX callback boundaries (inert JSX only)', () => {
     const dismiss = ui.nodes.find(node => node.type === 'NavPage')?.props.onDismiss as () => void;
     const closeSheet = ui.nodes.find(node => node.type === 'Sheet')?.props.onOpenChange as (value: { open: boolean }) => void;
     closeSheet({ open: false }); expect(tour.snapshot().closed).toBe(false);
-    tour.move('import');
-    expect(ui.nodes.find(node => node.type === 'NativeHistoryImportStep')?.props.controller).toBe(ui.history);
-    expect(ui.nodes.find(node => node.props.testID === 'setup-tour-import-unavailable')).toBeUndefined();
-    ui.press('setup-tour-import-next'); expect(tour.snapshot().step).toBe('import'); expect(host.audit().writes).toEqual([]);
     dismiss(); expect(tour.snapshot().closed).toBe(true); dismiss(); ui.stop();
   });
 });

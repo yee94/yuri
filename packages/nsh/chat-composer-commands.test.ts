@@ -87,7 +87,7 @@ function fixture() {
     referenceScope: scope, setDraftText: setText,
     setReferenceDocument: vi.fn((next: ScopedReferenceDocument, expected: ScopedReferenceDocument) => { if (document.text !== expected.text || document.references !== expected.references) return false; document = next; revision++; return true; }),
     active, draftStatus: () => 'ready', error, sending, historyBusy, historyRepairPending: () => false, queueEdit, canSend: () => true,
-    busy: () => true, attachments: () => attachments, pendingSend: () => pending,
+    busy: () => true, attachments: () => attachments, pendingSend: () => pending, pendingInboxAdmission: () => null,
     messages: () => [], presentedMessages: () => [], messagesResolved: () => true, more: () => false, olderLoading: () => false, historyError: () => '', loadOlder: vi.fn(async () => {}),
     send: vi.fn(async () => true), insertReference: vi.fn(), editAttachmentCitations: () => null,
     compact: vi.fn(async () => true), compactReceipt: signal<unknown>(null), compactionBarrier: signal(false),

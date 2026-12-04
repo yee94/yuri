@@ -26,7 +26,7 @@ import java.util.Set;
  * scheme: `mode` is validated and the TSX colour-scheme signal applies it,
  * while native chrome keeps the system scheme. Nothing else is skipped.
  */
-public final class AppearanceBridge implements NativeHandlers.Bridge {
+public final class AppearanceBridge {
     private static final String TAG = "YuriNsh";
     private static final int MAX_PAYLOAD = 16384;
     private static final Set<String> TOKENS = Set.of(
@@ -61,6 +61,8 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
     private final NativeFontOwner fonts;
     private int revision;
     private Contract contract;
+    private String appliedHost;
+    private Map<String, Map<String, String>> renderedColors;
 
     public AppearanceBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -80,13 +82,13 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         });
     }
 
-    @Override
     public void install() {
         updateStatusBar();
         view.handle("appearance.reset", (input, reply) -> {
             try {
-                validateReset(input);
-                invalidate();
+                String hostID = validateReset(input);
+                if (hostID != null && hostID.equals(appliedHost)) retireRevision();
+                else invalidate();
                 reply.resolve(Map.of("revision", revision));
             } catch (Failure failure) {
                 reply.reject(failure.getMessage());
@@ -115,13 +117,20 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         });
     }
 
-    @Override
-    public void invalidate() {
+    void retireRevision() {
         revision++;
+    }
+
+    public void invalidate() {
+        retireRevision();
+        boolean hadAppearance = contract != null || renderedColors != null;
         contract = null;
+        appliedHost = null;
         fonts.invalidate();
+        if (!hadAppearance) return;
         try {
             view.setThemeOverrides(null);
+            renderedColors = null;
         } catch (RuntimeException error) {
             view.send("appearance.error", Map.of("message", "原生外观重置失败"));
         }
@@ -142,8 +151,10 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         Contract decoded = decode(input, hostID, revision);
         NativeFontOwner.Projection projection = fonts.select(hostID, revision, decoded.fonts, false);
         renderFonts(decoded, projection);
+        boolean modeChanged = contract == null || !contract.mode.equals(decoded.mode);
         contract = decoded;
-        updateStatusBar();
+        appliedHost = hostID;
+        if (modeChanged) updateStatusBar();
         Map<String, Object> value = projection.value();
         value.put("fontRevision", revision);
         value.put("systemColorScheme", systemColorScheme());
@@ -170,15 +181,16 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
         return value;
     }
 
-    private void validateReset(Object input) throws Failure {
+    private String validateReset(Object input) throws Failure {
         Map<String, Object> data = payload(input, Set.of("hostID"));
         Object hostID = data.get("hostID");
-        if (hostID == null) return;
+        if (hostID == null) return null;
         String selected = selectedHost();
         if (!(hostID instanceof String) || ((String) hostID).isEmpty() || ((String) hostID).getBytes(StandardCharsets.UTF_8).length > 512
             || !hostID.equals(selected)) {
             throw new Failure("原生外观范围已失效");
         }
+        return (String) hostID;
     }
 
     private Contract decode(Object input, String selectedHost, int revision) throws Failure {
@@ -298,7 +310,9 @@ public final class AppearanceBridge implements NativeHandlers.Bridge {
             values.put("font-mono", projection.mono);
             cssVars.put(variant, values);
         }
+        if (cssVars.equals(renderedColors)) return;
         view.setThemeOverrides(NativeHandlersJson.stringify(Map.of("cssVars", cssVars)));
+        renderedColors = cssVars;
     }
 
     // The status bar renders above the NSH surface and needs that surface's scheme.

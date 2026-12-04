@@ -101,7 +101,6 @@ export function AssistantDetails(props: AssistantDetailsProps) {
   return <BotEditor bot={props.bot} active={props.active !== false && operations.displayCurrent()} onDone={props.onDone}>
     <If when={loading() || tasks().length > 0 || !incomplete()}>
       <SettingsGroup label={t('assistants.settings.scheduledTasks.title')}>
-        <If when={loading() && tasks().length === 0}><SettingsRow description={t('common.loading')} /></If>
         <Each of={tasks()}>{(entry, index) => <SettingsRow label={text(record(entry().task).name)} separated={index() > 0}
           description={`${scheduleLabel(record(entry().task))} · ${taskStatus(record(entry().task))}`}
           labelDisabled={!props.onOpenTask || !fence.current()} accessibilityLabel={t('assistants.settings.scheduledTasks.open', { name: text(record(entry().task).name) })}

@@ -5,7 +5,6 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { createSetupTour, type SetupTourStep } from './setup-tour-core';
-import { createHistoryImport } from './history-import-core';
 import { createSetupTourProgress } from './setup-tour-progress';
 import { createResourceConnectionClear } from './resource-retirement';
 
@@ -50,8 +49,7 @@ function application() {
   modules['./features-bot-defaults'] = { ...modules['./features-bot-defaults'], createBotCreationContext: () => ({ snapshot: () => undefined }) };
   modules['./read-swr'] = { createReadSWR: () => ({ load: async () => false, invalidate: () => {} }) };
   modules['./setup-tour-progress'] = { createSetupTourProgress };
-  modules['./history-import'] = { ...modules['./history-import'], createNativeHistoryImport: (input: { directory?: string; operation: typeof operation }) => createHistoryImport({ ...input, current: input.operation.current, send: input.operation.request }) };
-  modules['./setup-tour'] = { ...modules['./setup-tour'], createNativeSetupTour: (input: { step?: SetupTourStep; directory?: string; historyImport: ReturnType<typeof createHistoryImport>; onMove: (step: SetupTourStep) => void; onClose: () => void }) => createSetupTour({ ...input, current: operation.current, send: operation.request }) };
+  modules['./setup-tour'] = { ...modules['./setup-tour'], createNativeSetupTour: (input: { step?: SetupTourStep; directory?: string; onMove: (step: SetupTourStep) => void; onClose: () => void }) => createSetupTour({ ...input, current: operation.current, send: operation.request }) };
   const load = (file: (typeof sourceFiles)[number], extra = '') => {
     const exports: Record<string, unknown> = {};
     const compiled = ts.transpileModule(sources[file] + extra, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' } }).outputText;
@@ -62,8 +60,8 @@ function application() {
   modules['./app-navigation'] = appNav;
   const workspace = load('workspace-surfaces.tsx');
   modules['./workspace-surfaces'] = workspace;
-  const tour = load('setup-tour-surface.tsx', '\nexport const tourInternalFixture = { tourOwners, tourHistoryOwners, tourRootOperation };');
-  const tourInternal = tour.tourInternalFixture as { tourOwners: Set<Owner>; tourHistoryOwners: Map<string, unknown>; tourRootOperation: { set: (value: typeof operation) => void } };
+  const tour = load('setup-tour-surface.tsx', '\nexport const tourInternalFixture = { tourOwners, tourRootOperation };');
+  const tourInternal = tour.tourInternalFixture as { tourOwners: Set<Owner>; tourRootOperation: { set: (value: typeof operation) => void } };
   const openSetupTour = tour.openSetupTour as (directory?: string) => Promise<void>;
   const rawProjectSearchCommands = appNav.projectSearchCommands as (options: { directory?: string; onOpenSetupTour: (directory?: string) => Promise<void> }) => Array<{ id: string; title: string; onSelect: () => void }>;
   const fixture = {
@@ -72,7 +70,6 @@ function application() {
     openSetupTour,
     closeTour: tour.closeTour as (owner: Owner) => void,
     tourOwners: tourInternal.tourOwners,
-    tourHistoryOwners: tourInternal.tourHistoryOwners,
     tourRootOperation: tourInternal.tourRootOperation,
     settingsCallbacks: appNav.settingsCallbacks as { onOpen: (route: { page: string }) => void },
     SettingsOperationPage: workspace.SettingsOperationPage as (props: { route: Route }) => { props: Record<string, unknown> },

@@ -120,7 +120,6 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[]; quotes?: readonly string[] } | null>(null);
   const queueFlightSources = new Map<string, { view: ViewRef; list: () => ViewRef | null }>();
   const heldQueueSource = signal<{ item: Row; index: number } | null>(null);
-  let queueEntranceID: string | undefined;
   let dispatchTimeout: ReturnType<typeof setTimeout> | undefined;
 
   function clearDispatch() {
@@ -141,15 +140,8 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     else queueFlightSources.delete(id);
   }
 
-  function takeQueueEntrance(id: string) {
-    if (queueEntranceID !== id) return false;
-    queueEntranceID = undefined;
-    return true;
-  }
-
   function animateInboxDelivery(item: Row) {
     const id = text(item.id), source = queueFlightSources.get(id), listView = source?.list();
-    if (queueEntranceID === id) queueEntranceID = undefined;
     if (!source || !listView || reduceMotion() || !current() || !deps.following() || deps.searchOpen() || !deps.atLatest() || deps.chromeState().dock >= 1 || sendFlight.pending() || sendDispatch()?.message.id === id) return;
     const payload = record(item.payload);
     const hold = { item, index: chat.inbox().indexOf(item) };
@@ -196,9 +188,9 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
 
   function presentFirstSend(input: Parameters<NonNullable<SendOptions['onPromptDispatch']>>[0]) {
     const presentation = firstSend;
-    firstSend = undefined;
     const handoff = deps.handoff;
     if (!presentation || !handoff || input.id !== handoff.receipt.inputID || !operations.current() || input.delivery !== 'steer') return;
+    firstSend = undefined;
     const original = handoff.owner.durable.pendingSend();
     const attachments = chat.attachments().filter(file => original?.files.some(sent => sameAttachment(sent, file)));
     const { width, height } = windowSize();
@@ -214,12 +206,19 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     });
   }
 
+  const firstSubmission = firstSend?.previewed ? deps.handoff?.owner.durable.pendingSend() : undefined;
+  if (firstSubmission && firstSubmission.id === deps.handoff?.receipt.inputID && current()) {
+    const files = firstSubmission.files.flatMap(file => file.kind === 'contact' ? [] : [{ uri: file.uri, name: file.name }]);
+    const message = outgoingMessage(firstSubmission.id, firstSubmission.text || firstSubmission.preparedText || '', files, firstSubmission.files, deps.handoff.owner.selection());
+    if (message) sendDispatch.set({ message, draftRevision: chat.draftRevision(), attachments: firstSubmission.files });
+  }
+
   const admission = deps.handoff ? createNewSessionAdmission({
     chat,
     handoff: deps.handoff,
     operation: operations.operation,
     current: () => current() && chat.active() && lifecycle() === 'active',
-    onPromptPreview: presentFirstSend,
+    onPromptPreview: firstSubmission ? undefined : presentFirstSend,
     onPromptDispatch: presentFirstSend,
     changed: value => {
       admissionState.set(value);
@@ -239,10 +238,6 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
       admission.replaceOperation(operation);
       if (!admissionAttempted) {
         admissionAttempted = true;
-        const original = deps.handoff?.owner.durable.pendingSend();
-        if (firstSend?.previewed && original) {
-          presentFirstSend({ id: original.id, text: original.text || original.preparedText || '', files: [], draftRevision: chat.draftRevision(), delivery: 'steer' });
-        }
         void admission.run();
       } else {
         void admission.reconcile();
@@ -276,20 +271,19 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     });
   };
   const displayedAttachments = computed(() => {
-    const attachments = chat.attachments(), submitted = sendDispatch()?.attachments;
-    return submitted?.length ? attachments.filter(file => !submitted.includes(file)) : attachments;
+    const attachments = chat.attachments(), submitted = chat.pendingInboxAdmission()?.payload.files ?? sendDispatch()?.attachments;
+    return submitted?.length ? attachments.filter(file => !submitted.some(sent => sameAttachment(sent, file))) : attachments;
   });
   // NSH evaluates computed values on creation, so the signal must come first.
   const inputMode = signal<'normal' | 'shell'>('normal');
   const displayedQuotes = computed(() => {
     if (inputMode() !== 'normal') return EMPTY_COMPOSER_QUOTES;
-    const quotes = deps.conversationQuotes(), submitted = sendDispatch()?.quotes;
+    const quotes = deps.conversationQuotes(), submitted = chat.pendingInboxAdmission()?.quotes ?? sendDispatch()?.quotes;
     return submitted?.length && quotes.length === submitted.length && quotes.every((quote, index) => quote === submitted[index]) ? EMPTY_COMPOSER_QUOTES : quotes;
   });
 
   operations.onRetire(() => {
     firstSend = undefined;
-    queueEntranceID = undefined;
     heldQueueSource.set(null);
     sendFlight.cancel();
     clearDispatch();
@@ -317,7 +311,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   const commandRouter = createChatComposerCommands({
     read: () => {
       const operation = operations.operation();
-      if (remote || target.kind !== 'session' || !operation?.current() || !chat.canSend() || !deps.isRouteOnTop() || chat.draftStatus() !== 'ready' || admissionState() !== 'complete') return null;
+      if (target.kind !== 'session' || !operation?.current() || !chat.canSend() || !deps.isRouteOnTop() || chat.draftStatus() !== 'ready' || admissionState() !== 'complete') return null;
       return { owner: operation, revision: chat.draftRevision(), document: chat.referenceDocument(), inputMode: inputMode(), context: commandContext() };
     },
     write: (document, expected) => !deps.readOnlyPrompt() && operations.operation() === expected.owner && chat.draftRevision() === expected.revision && chat.setReferenceDocument(document, expected.document),
@@ -335,7 +329,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   });
 
   const referenceKeyboard = createNativeReferenceKeyboard({
-    active: () => !remote && !deps.readOnlyPrompt() && target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !deps.recording(),
+    active: () => !deps.readOnlyPrompt() && target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !deps.recording(),
     scope: () => chat.referenceScope,
     text: displayedDraft,
     references: () => displayingSubmittedDraft() ? [] : chat.references(),
@@ -343,7 +337,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     insert: (candidate, start, end) => chat.insertReference(candidate, start, end),
     chooseCommand: commandRouter.choose,
     commandOwner: operations.operation,
-    commandActions: () => ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
+    commandActions: () => remote ? ['new', 'undo', 'redo', 'fork', 'compact', 'model'] : ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
   });
   const referenceTrigger = referenceKeyboard.trigger;
   const dismissReferences = referenceKeyboard.dismiss;
@@ -363,7 +357,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   function sendDraft() {
     if (deps.readOnlyPrompt() || deps.selectionBar() || composerComposing()) return;
     const lane = operations.operation(); if (!lane?.current()) return;
-    if (!remote && target.kind === 'session' && commandRouter.submit() !== 'pass') return;
+    if (target.kind === 'session' && commandRouter.submit() !== 'pass') return;
     const sourceRevision = chat.draftRevision();
     const sourceAttachments = chat.attachments();
     const sourceQuotes = inputMode() === 'normal' && !chat.draft().trimStart().startsWith('/') ? deps.conversationQuotes() : EMPTY_COMPOSER_QUOTES;
@@ -373,7 +367,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     const pressedEditor = !isAssistant && deps.chromeState().dock >= 1 ? deps.compactEditor() : deps.editor();
     const editorSource = pressedEditor?.measure().catch(() => null);
     let capturedRevision: number | undefined;
-    let presentedID: string | undefined, enqueuedID: string | undefined;
+    let presentedID: string | undefined;
 
     function stage(messageID: string, body: string, draftRevision: number, files: Array<{ uri: string; name?: string } | ContactAttachmentDescriptor>) {
       if (!lane?.current() || presentedID === messageID) return;
@@ -405,23 +399,21 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     void chat.send({
       inputMode: inputMode(),
       quotes: sourceQuotes,
-      onDraftCaptured: (revision, text) => {
+      onDraftCaptured: (revision, text, queuing) => {
         capturedRevision = revision;
-        submittedComposer.set({ revision, text });
+        submittedComposer.set({ revision, text: queuing ? '' : text });
+        if (queuing && deps.chromeState().dock > 0) deps.expandChrome();
       },
       ...(isAssistant ? { onContactDispatch: stage } : {
         onPromptPreview: input => stage(input.id, input.text, input.draftRevision, input.files),
         onPromptDispatch: input => {
-          if (input.delivery === 'queue') {
-            if (lane.current() && current() && deps.chromeState().dock < 1) queueEntranceID = enqueuedID = input.id;
-          } else stage(input.id, input.text, input.draftRevision, input.files);
+          if (input.delivery === 'steer') stage(input.id, input.text, input.draftRevision, input.files);
         },
       }),
-      ...(!remote && target.kind === 'session' && inputMode() === 'normal' && (magicCommand(chat.draft()) || chat.references().length) ? { prepare: input => compileNativePrompt(input, lane.request) } : {}),
+      ...(target.kind === 'session' && inputMode() === 'normal' && (magicCommand(chat.draft()) || chat.references().length) ? { prepare: input => compileNativePrompt(input, lane.request) } : {}),
     }).then(success => {
       const held = submittedComposer();
       if (held && !held.id && held.revision === capturedRevision) submittedComposer.set(null);
-      if (!success && enqueuedID === queueEntranceID) queueEntranceID = undefined;
       if (!success && lane.current() && chat.active() && chat.error() && chat.draftStatus() !== 'error') {
         if (deps.uncertainGoal()) deps.showChatError('chat.goal.toast.actionFailed');
         else if (!chat.pendingSend()) deps.showChatError(target.kind === 'session' ? 'chat.chatInput.toast.messageSendFailed' : 'assistants.contact.sendFailed');
@@ -444,7 +436,6 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     clearDispatch,
     keepDispatchUntilEcho,
     bindQueueFlightSource,
-    takeQueueEntrance,
     animateInboxDelivery,
     presentFirstSend,
     visibleMessages,

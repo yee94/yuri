@@ -5,7 +5,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { NativeSheetSearch } from './sheet-search';
 import { createNewSessionCatalog } from './new-session-selection';
 import { language, t } from './i18n';
-import { app, captureHostRequest, epoch } from './state';
+import { app, captureHostOperation, captureHostRequest, epoch } from './state';
 import { assistantPath, query, sessionPath } from './runtime';
 import { list, record, text, unwrap, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
@@ -24,20 +24,22 @@ const modelRowHeight = 54.5;
 
 type ModelPickerSource = { target: ChatTarget; draft?: never; sessionSelection?: {
   value: () => Row; ready: () => boolean; loading: () => boolean; reload: () => Promise<boolean>; choose: (ref: ModelRef) => void; catalogScope?: string;
-} } | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
+} } | { target?: never; sessionSelection?: never; draft: Pick<NativeNewSessionOwner, 'directory' | 'current' | 'selection' | 'select'> & Partial<Pick<NativeNewSessionOwner, 'remoteProject' | 'captureOperation'>> & { status: () => ReturnType<NativeNewSessionOwner['status']> }; active: () => boolean };
 
 /** The picker renders the same controls for a draft, a session, and an assistant. */
 export function ChatModels(props: ModelPickerSource & { onDone: () => void; initialTab?: 'model' | 'agent'; embedded?: boolean; sheet?: ModelPickerSheet }) {
-  const request = captureHostRequest();
   const generation = epoch(), tab = props.initialTab ?? 'model';
   const draft = props.draft, target = props.target;
+  const remote = draft?.remoteProject?.remote ?? target?.remote;
+  const remoteOperation = remote ? draft?.captureOperation?.() ?? captureHostOperation(remote) : undefined;
+  const request = remoteOperation?.request ?? captureHostRequest();
   const directory = draft?.directory ?? target!.directory;
   let alive = true, attempt = 0;
   let retryOperation: (() => Promise<void>) | undefined;
   cleanup(() => { alive = false; attempt++; });
-  const current = () => alive && epoch() === generation && (!props.draft || props.active() && props.draft.current());
+  const current = () => alive && epoch() === generation && (!remoteOperation || remoteOperation.current()) && (!props.draft || props.active() && props.draft.current());
   const sessionSelection = props.sessionSelection;
-  const catalog = createNewSessionCatalog(directory, current, request, sessionSelection?.catalogScope ?? (app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined));
+  const catalog = createNewSessionCatalog(directory, current, request, sessionSelection?.catalogScope ?? (remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined), !!remote);
   cleanup(catalog.dispose);
   const { providers, agents, preferences, preferencesReady, partial } = catalog;
   const localSelection = signal<Row>({}), localSelectionReady = signal(false);
@@ -48,7 +50,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
   const loading = () => catalog.busy() || (draft ? draft.status() === 'loading' : sessionSelection?.loading() ?? readingSelection());
   const loadError = () => error() || (!loading() && !selectionReady() ? t('common.unavailable') : '');
   const variantTarget = signal<PickerModel | null>(null), memory = signal<Row>({});
-  const variantMemory = openModelVariantMemory(target?.kind === 'session' && app.runtimeScope() ? { hostID: app.runtimeScope()!.hostID, directory, sessionID: target.id } : null);
+  const variantMemory = openModelVariantMemory(target?.kind === 'session' && app.runtimeScope() ? { hostID: remote ? JSON.stringify([app.runtimeScope()!.hostID, remote.hubId, remote.hostId, remote.instanceId]) : app.runtimeScope()!.hostID, directory, sessionID: target.id } : null);
   const selectedModel = (): ModelRef => {
     const value = record(selection());
     const model = target?.kind === 'assistant' ? { providerID: value.providerID, id: value.modelID, variant: value.variant } : record(value.model);
@@ -268,7 +270,6 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; init
         registration={draft ? <NativeNewSessionInputAX field="selection" label={t(tab === 'model' ? 'chat.modelControls.searchProvidersOrModels' : 'chat.modelControls.searchAgents')} /> : undefined}
         clearTestID="model-search-clear" onClear={() => { if (current()) updateSearch(''); }} /></If>
       <If when={loadError()}><Text class="text-sm text-destructive">{loadError()}</Text><Button testID="model-picker-retry" class={rowClass + ' bg-secondary rounded-xl'} disabled={loading() || pending()} onPress={() => { void retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
-      <If when={loading()}><View class="flex-row items-center gap-1.5"><View class="animate-spin"><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></View></If>
       <If when={partial() && tab === 'model'}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.partialCatalog')}</Text></If>
     </View></If>
     <View class={`flex-1 flex-row gap-1 ${modelInset}`}>

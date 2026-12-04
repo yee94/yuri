@@ -3,7 +3,7 @@ import { settingsPreferenceFields } from './settings-preferences-core';
 import { settingsBasicSections, settingsBasicTarget } from './settings-basics-core';
 import { retentionSearchItems } from './settings-retention-search';
 
-export type SettingsSearchItem = { page: 'appearance' | 'chat' | 'sessions' | 'summary-ai' | 'notifications' | 'behavior' | 'voice' | 'about' | 'git' | 'agents' | 'commands' | 'mcp' | 'skills.installed' | 'magic-prompts' | 'usage'; id: string; title: I18nKey; description?: I18nKey; keywords: string };
+export type SettingsSearchItem = { page: 'instances' | 'appearance' | 'chat' | 'sessions' | 'summary-ai' | 'notifications' | 'behavior' | 'voice' | 'about' | 'git' | 'agents' | 'commands' | 'mcp' | 'skills.installed' | 'magic-prompts' | 'usage'; id: string; title: I18nKey; description?: I18nKey; keywords: string };
 const collectionSearchItems: readonly SettingsSearchItem[] = [
   { page: 'agents', id: 'agents.name', title: 'settings.agents.page.field.agentName', keywords: 'agent name 智能体 名称' },
   { page: 'agents', id: 'agents.mode', title: 'settings.agents.page.field.mode', description: 'settings.agents.page.field.modeTooltip', keywords: 'primary subagent visibility 模式' },
@@ -31,6 +31,8 @@ export function prepareCollectionSearchTarget(page: string, target?: string): { 
 export const settingsSearchItems: readonly SettingsSearchItem[] = [
   ...collectionSearchItems,
   ...retentionSearchItems,
+  { page: 'instances', id: 'instances.manage', title: 'mobile.connect.saved.title', keywords: 'instance server connection switch 实例 服务器 切换' },
+  { page: 'instances', id: 'instances.add', title: 'mobile.instances.addTitle', keywords: 'add pairing QR link 配对 扫码 链接' },
   { page: 'git', id: 'git.github-account', title: 'settings.github.page.oauth.title', keywords: 'GitHub OAuth device account CLI 账户 授权' },
   { page: 'git', id: 'git.discovered-credentials', title: 'settings.gitIdentities.page.discoveredCredentials.title', keywords: 'git credentials token import discovered 凭据 导入' },
   { page: 'magic-prompts', id: 'magic-prompts.visible-prompt', title: 'settings.magicPrompts.page.block.visiblePrompt', keywords: 'prompt text user message template' },

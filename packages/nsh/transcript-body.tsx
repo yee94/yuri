@@ -66,6 +66,7 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   contactBot?: Row;
   sendFlight?: Pick<ReturnType<typeof createNativeSendFlight>, 'hidesBubble' | 'destination' | 'textTranslation'>;
   onOpenAttachment?: (file: Row) => void;
+  stagedAttachmentPreview?: boolean;
   onOpenSkill?: (name: string) => void;
   onOpenLink?: (href: string) => void;
   onQuoteSelection?: (source: TextViewRef, text: string) => void;
@@ -293,6 +294,7 @@ function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps; messageT
     });
   });
   return <If when={slim()} else={<NativeAttachmentCard file={props.part.source} target={props.body.target} current={props.body.current} messageThumbnail={props.messageThumbnail}
+    stagedAttachmentPreview={props.body.stagedAttachmentPreview}
     messageGallery={props.body.imageGallery?.(props.part.messageID)} galleryOrder={imageGalleryOrder(props.body, props.part)}
     onOpen={props.body.onOpenAttachment ? () => props.body.onOpenAttachment?.(props.part.source) : undefined} />}>
     <View testID="message-attachment-materializing" class={`items-center justify-center ${props.messageThumbnail && image() ? 'w-24 max-w-full overflow-hidden rounded-lg border border-border/40 bg-muted/10' : 'w-full overflow-hidden rounded-xl bg-secondary'}`} style={{ height: image() ? props.messageThumbnail ? 96 : 160 : 44 }}>
@@ -300,7 +302,7 @@ function AttachmentPart(props: { part: NativeBodyPart; body: BodyProps; messageT
         <NativeImageLoadingPlaceholder />
       </If>
       <If when={!image() || fill()?.failed || fill()?.empty}>
-        <Text class="text-xs text-muted-foreground">{t(fill()?.loading ? 'common.loading' : 'mobile.files.error.readUnavailable')}</Text>
+        <Text class="text-xs text-muted-foreground">{fill()?.loading ? '' : t('mobile.files.error.readUnavailable')}</Text>
         <If when={!fill()?.loading && !!props.body.activityMaterialization}><Button class="min-h-8 px-2" onPress={() => { if (props.body.current()) void props.body.activityMaterialization?.request(ids()); }}><Text class="text-xs text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       </If>
     </View>
@@ -599,7 +601,7 @@ function SessionBody(props: BodyProps) {
         <If when={fill()?.loading} else={<If when={fill()?.failed} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}>
           <Text class="text-destructive flex-1" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoadFailed')}</Text>
           <Button testID={`activity-fill-retry-${props.row.key}`} class="min-h-9 px-2 rounded-lg active:bg-accent" onPress={() => requestOutput(false, true)}><Text class="text-foreground" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputRetry')}</Text></Button>
-        </If>}><NativeToolOrb current={props.current} /><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('chat.activity.outputLoading')}</Text></If>
+        </If>}><NativeToolOrb current={props.current} /></If>
       </View></If>
     </If>
     <If when={inlineVisible()}>

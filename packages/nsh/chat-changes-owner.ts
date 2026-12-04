@@ -6,15 +6,16 @@ import { runtimeScopeFrom, sameRuntimeScope } from './runtime-scope';
 import { createPageOperations } from './page-operations';
 import { createChangesReader, type ChangesSnapshot, type ChangesSource } from './chat-changes-model';
 import { createChangesDraft } from './chat-changes-generation';
+import { observeRemoteEvents, type RemoteRuntimeTarget } from './runtime';
 
 type WorkspaceStatus = { snapshot: ChangesSnapshot; at: number };
 const workspaceStatusFreshMs = 10_000, workspaceStatusLimit = 32;
 // Like Web's project git store: the last authoritative status per Host authorization and
 // directory outlives one chat page, so re-entry shows it at once and revalidates only when stale.
 const workspaceStatuses = new Map<string, WorkspaceStatus>();
-function workspaceStatusKey(directory: string) {
+function workspaceStatusKey(directory: string, remote?: RemoteRuntimeTarget) {
   const connection = app.connection();
-  return connection ? JSON.stringify([connection.id, connection.authorizationID ?? null, normalizeDirectoryKey(directory)]) : null;
+  return connection ? JSON.stringify([connection.id, connection.authorizationID ?? null, normalizeDirectoryKey(directory), remote ?? null]) : null;
 }
 export function clearWorkspaceStatusCache() { workspaceStatuses.clear(); }
 function rememberWorkspaceStatus(key: string | null, snapshot: ChangesSnapshot | null) {
@@ -28,12 +29,12 @@ function rememberWorkspaceStatus(key: string | null, snapshot: ChangesSnapshot |
 
 /** One reader per admitted page operation; display continuity is not read authority. */
 export function createChangesOwner(source: ChangesSource, current: () => boolean) {
-  const operations = createPageOperations(current);
+  const operations = createPageOperations(current, source.remote);
   const draft = createChangesDraft();
   const revision = signal(0);
   let reader = createChangesReader(source, captureHostRequest(), () => false);
   const selectedReader = signal(reader);
-  const statusKey = source.kind === 'workspace' ? workspaceStatusKey(source.directory) : null;
+  const statusKey = source.kind === 'workspace' ? workspaceStatusKey(source.directory, source.remote) : null;
   let retained: ReturnType<typeof reader.state>['snapshot'] = statusKey ? workspaceStatuses.get(statusKey)?.snapshot ?? null : null;
   let published = retained, publishedGit: boolean | null = null, opening = true;
   const publish = (next: ReturnType<typeof reader.state>) => {
@@ -76,18 +77,13 @@ export function createWorkspaceChangesOwners(source: Extract<ChangesSource, { ki
   const requestedDirectory = directories.find(directory => normalizeDirectoryKey(directory) === normalizeDirectoryKey(source.directory));
   const initialDirectory = requestedDirectory ?? directories[0];
   const owners = new Map(directories.map(directory => [directory, createChangesOwner({
-    kind: 'workspace', directory,
+    kind: 'workspace', directory, ...(source.remote ? { remote: source.remote } : {}),
     ...(directory === requestedDirectory ? { path: source.path, staged: source.staged, targetLine: source.targetLine } : {}),
   }, current)]));
   const byEventDirectory = new Map(directories.map(directory => [normalizeDirectoryKey(directory), directory]));
   const pending = new Set<ReturnType<typeof createChangesOwner>['reader']>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const unsubscribe = host.on('runtime.event', payload => {
-    if (!current()) return;
-    try { if (!sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), app.runtimeScope())) return; }
-    catch { return; }
-    const event = runtimeEventFrom(payload);
-    if (!event || event.key !== 'global') return;
+  function refreshFromEvent(event: NonNullable<ReturnType<typeof runtimeEventFrom>>) {
     const type = event.type === 'yuri:session-work' ? text(event.body.type) : event.type;
     const multi = directories.length > 1;
     const terminal = multi && /^session\.(execution\.(succeeded|failed|interrupted)|idle)$/.test(type);
@@ -107,6 +103,22 @@ export function createWorkspaceChangesOwners(source: Extract<ChangesSource, { ki
       for (const reader of pending) void reader.refresh();
       pending.clear();
     }, 120);
+  }
+  const unsubscribe = source.remote ? () => {} : host.on('runtime.event', payload => {
+    if (!current()) return;
+    try { if (!sameRuntimeScope(runtimeScopeFrom(record(payload).expectedHost), app.runtimeScope())) return; }
+    catch { return; }
+    const event = runtimeEventFrom(payload);
+    if (event?.key === 'global') refreshFromEvent(event);
+  });
+  if (source.remote) effect(() => {
+    const scope = app.runtimeScope();
+    if (!scope || !current()) return;
+    const stop = observeRemoteEvents(scope, source.remote!, {
+      onEvent(event) { refreshFromEvent({ key: 'global', body: event.payload, type: text(event.payload.type), directory: event.directory ?? '' }); },
+      onConnected() { for (const { reader } of owners.values()) if (reader.current()) void reader.refresh(); },
+    });
+    cleanup(stop);
   });
   cleanup(() => { unsubscribe(); if (timer) clearTimeout(timer); pending.clear(); });
   return { directories, requestedDirectory, initialDirectory, owners };

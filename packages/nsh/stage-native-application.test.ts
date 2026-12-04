@@ -106,7 +106,7 @@ it('stages the real production graph with every source/dependency byte and origi
     }
   }
   for (const file of ['packages/nsh/application.tsx', 'packages/nsh/chat-header.tsx', 'packages/nsh/provider-logo.tsx', 'packages/nsh/Icon.tsx']) expect(sources).toHaveProperty(file);
-  for (const group of ['provider-logos/', 'model-icons/', 'brand/channels/', 'brand/history-import/']) expect(staged.manifest.assets.some((file: string) => file.includes(group))).toBe(true);
+  for (const group of ['provider-logos/', 'model-icons/', 'brand/channels/']) expect(staged.manifest.assets.some((file: string) => file.includes(group))).toBe(true);
   expect(staged.manifest.assets.length).toBeGreaterThanOrEqual(47);
   expect(staged.manifest.dependencies['cron-parser'].locations).toContain('source/packages/ui/node_modules/cron-parser');
   expect(staged.manifest.dependencies).toHaveProperty('fuse.js');

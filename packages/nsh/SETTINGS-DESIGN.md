@@ -7,12 +7,12 @@
 | `MobileSettingsTab` → `SettingsView`：滚动层横向 gutter 18、正文顶部 12、尾部 dock 高度 + 24 | `contentStyle={settingsPageContent()}`，正文只加一次 gutter；需要避让叠放底栏的宿主把已测 inset 传给 `settingsPageContent(bottomInset)` |
 | `MobileDetailNavigation`：唯一二级页标题与返回；Web 15/21 中置、保留 safe area | `NavPage` 持有标题、系统返回和安全区；Android 统一隐藏原生 `Toolbar` 并叠放透明渐变遮罩 + 悬浮圆按钮（`overlayContent` 让滚动内容穿过顶部遮罩，`settingsPageContent()` 与 `createSettingsTargetNavigation` 自动加上顶栏高度）。整页编辑把圆形确认按钮放进 `headerRight`，滚动正文从第一个字段开始 |
 | `settings.css`：组间 20、标题与卡片 8、标题及外部说明横向 inset 8；卡片半径 16、1pt 淡边框、无阴影 | `SettingsGroup label description actions`；说明在卡外，作用域独立的保存用 `actions` |
-| 行最小 52、横向 14、纵向 11；宽度可增高、单条 1pt 分隔线；紧凑列间距 10 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`）。只有 52 的最小高度随 `sqrt(padding / 100)` 改变，保留 36pt 下限 |
+| 行最小 52、横向 14、纵向 11；宽度可增高、单条 1pt 分隔线；紧凑列间距 10 | `SettingsRow`。第二条起传 `separated`（动态列表用有序可见行的 `index() > 0`）。移动基线下，行最小高度按 Host 间距调整，并保留 36pt 下限 |
 | 移动字段/值 13/22，说明 12/16，组标题 12/16（纯拉丁 13/16），常规字重 | `SettingsRow`/`SettingsValue` 使用统一样式；13pt UI 字号随现有 Host 字号百分比，12pt 和行高是 Web 固定值 |
 | 右侧内容宽度上限 60%、320pt；紧凑控件 36pt、圆角 10、横向 8；静止透明，聚焦用交互填充 | 行内列以 NSH 行内容区计算 60% 并另限 320pt；用 `SettingsTextInput` / `SettingsSelect` / `SettingsValue numeric`。短输入使用 Web 的 160pt 默认宽度并允许收缩；堆叠输入可用 `fullWidth`，不用本地定宽 |
 | Boolean 为同宽 Off／On，各最小 44×36，轨道 padding 3、gap 2；显示当前值且重选无操作 | `SettingsToggleRow` 负责左侧行操作。iOS 用同名 AX 容器内两个独立的 radio 触控区域；其他平台用原生 RadioGroup，在支持的桌面和 Web 平台保留方向键与单一 Tab 入口。单独 `SettingsSwitch` 可用于分组 actions |
 
-Android 在上述共用几何内将组间距设为 18dp、行内纵向留白设为 10dp，行最小高度以 `52 × sqrt(padding / 100) × 0.9` 计算并保留 36dp 下限。
+iOS 和 Android 的组间距、行内纵向留白和紧凑控件尺寸按 1.06 倍移动基线计算。行最小高度以 `52 × sqrt(padding / 100)` 计算，iOS 再乘 1.06。
 
 ```tsx
 <Scroll ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()}>

@@ -1,7 +1,5 @@
 import { cleanup, effect, host, lifecycle, openUrl, signal, Storage, untracked } from 'nsh';
 import { nav, settingsCallbacks, type Route, type TourOwner } from './app-navigation';
-import { createNativeHistoryImport } from './history-import';
-import type { HistoryImportController } from './history-import-core';
 import { id } from './model';
 import { createPageOperations } from './page-operations';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
@@ -12,32 +10,14 @@ import type { VoiceTestAsrAdapter } from './settings-voice-test-core';
 import { createNativeSetupTour, NativeSetupTourPage } from './setup-tour';
 import { NativeSetupTourDetailPage } from './setup-tour-details';
 import { createSetupTourProgress } from './setup-tour-progress';
-import { app, type captureHostOperation, refresh, report } from './state';
+import { app, type captureHostOperation, report } from './state';
 
 const tourProgress = createSetupTourProgress(Storage);
-const tourHistoryOwners = new Map<string, ReturnType<typeof createNativeHistoryImport>>();
 const tourOwners = new Set<TourOwner>();
 const tourRootOperation = signal<ReturnType<typeof captureHostOperation> | null>(null);
-export const tourHistoryMonitor = signal<ReturnType<typeof createNativeHistoryImport> | null>(null);
 
 export function closeTour(owner: TourOwner) {
-  nav.setRoutes(nav.routes().filter(route => !(route.kind === 'setup-tour' || route.kind === 'setup-tour-detail' || route.kind === 'history-import-tasks') || route.owner !== owner).filter(route => !(route.kind === 'settings' || route.kind === 'resource-preview') || route.tourOwner !== owner));
-}
-
-function setupHistory(directory: string | undefined, operation: ReturnType<typeof captureHostOperation>) {
-  const connection = app.connection();
-  if (!connection || !operation.current()) throw new Error('host_operation_stale');
-  const key = JSON.stringify([connection.id, connection.url, connection.authorizationID, directory ?? null]);
-  let owner = tourHistoryOwners.get(key);
-  if (!owner) {
-    owner = createNativeHistoryImport({ directory, operation, onJobsSettled: () => {
-      const admitted = tourRootOperation(), selected = app.connection();
-      if (admitted?.current() && selected?.id === connection.id && selected.url === connection.url && selected.authorizationID === connection.authorizationID) return refresh();
-    } });
-    tourHistoryOwners.set(key, owner);
-  } else if (!owner.current()) void owner.replaceLane(operation).then(adopted => { if (adopted) return owner?.ensureDiscovery(); }).catch(report);
-  tourHistoryMonitor.set(owner);
-  return owner;
+  nav.setRoutes(nav.routes().filter(route => !(route.kind === 'setup-tour' || route.kind === 'setup-tour-detail') || route.owner !== owner).filter(route => !(route.kind === 'settings' || route.kind === 'resource-preview') || route.tourOwner !== owner));
 }
 
 export async function openSetupTour(directory?: string) {
@@ -52,9 +32,8 @@ export async function openSetupTour(directory?: string) {
     if (retained.controller.reopen()) nav.push({ kind: 'setup-tour', owner: retained });
     return;
   }
-  const historyImport = setupHistory(directory, operation);
   let owner: TourOwner;
-  const controller = createNativeSetupTour({ directory, historyImport, operation, step: saved?.step,
+  const controller = createNativeSetupTour({ directory, operation, step: saved?.step,
     onMove: step => { void tourProgress.save(hostID, { step, dismissed: false }).catch(report); },
     onClose: () => { void tourProgress.save(hostID, { step: owner.controller.snapshot().step, dismissed: true }).catch(report); closeTour(owner); },
   });
@@ -66,25 +45,18 @@ export async function openSetupTour(directory?: string) {
 export function NativeSetupTourOwners() {
   const connection = app.connection();
   const identity = JSON.stringify([connection?.id, connection?.url, connection?.authorizationID]);
-  const prefix = identity.slice(0, -1) + ',';
   const operations = createPageOperations();
   let assigned: ReturnType<typeof captureHostOperation> | null = null;
   effect(() => {
-    const operation = operations.operation(); tourHistoryMonitor();
+    const operation = operations.operation();
     untracked(() => {
       assigned = operation; tourRootOperation.set(operation);
       if (!operation?.current()) return;
-      for (const [key, owner] of tourHistoryOwners) if (key.startsWith(prefix) && !owner.current()) void owner.replaceLane(operation).then(adopted => { if (adopted) return owner.ensureDiscovery(); }).catch(report);
       for (const owner of tourOwners) if (owner.identity === identity && !owner.controller.current()) void owner.controller.replaceLane(operation).catch(report);
-      if (!tourHistoryMonitor()) setupHistory(undefined, operation);
     });
   });
   cleanup(() => {
-    const retired = new Set<HistoryImportController>();
-    for (const [key, owner] of tourHistoryOwners) if (key.startsWith(prefix)) { owner.dispose(); retired.add(owner); tourHistoryOwners.delete(key); }
-    if (tourHistoryMonitor() && retired.has(tourHistoryMonitor()!)) tourHistoryMonitor.set(null);
     for (const owner of tourOwners) if (owner.identity === identity) { closeTour(owner); owner.controller.dispose(); tourOwners.delete(owner); }
-    nav.setRoutes(nav.routes().filter(route => route.kind !== 'history-import-tasks' || !retired.has(route.history)));
     if (tourRootOperation() === assigned) tourRootOperation.set(null);
   });
   return <></>;
@@ -114,7 +86,6 @@ export function SetupTourRoutePage(props: { route: Extract<Route, { kind: 'setup
   }
   return <NativeSetupTourPage controller={owner.controller} active={nav.routes().at(-1) === props.route}
     onOpenDetail={detail => { if (owner.controller.current()) nav.push({ kind: 'setup-tour-detail', owner, detail }); }}
-    onOpenHistoryTasks={() => { if (owner.controller.current()) nav.push({ kind: 'history-import-tasks', history: owner.controller.historyImport, owner }); }}
     onOpenReadmeLink={readmeLink} />;
 }
 

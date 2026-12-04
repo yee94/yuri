@@ -23,10 +23,12 @@ const inbox = signal([
 ]);
 const height = signal(0), hasGoal = signal(true), details = signal(false), error = signal(''), draft = signal('');
 const compaction = signal(false);
+const pending = { id: 'pending', delivery: 'queue', payload: { text: 'Long queue preview '.repeat(25) + '\\r\\nSecond authored line' } };
+const pendingInboxAdmission = signal(null);
 language.set('en');
 const goal = { id:'goal', objective:'A very long first Goal line which must truncate before actions\\nFull second Goal line', status:'active', rounds:1, maxRounds:50 };
 const owner = {state:()=>({goal, busy:false, readError:null, actionError:null}),controller:{scope:{sessionID:'fixture'},toggle:async()=> 'acknowledged'}};
-const chat = {inbox,queueError:error,active:()=>true,queueBusy:()=>'',sending:()=>false,compactionBarrier:compaction,editInbox:async()=>true,steerInbox:async()=>true,cancelInbox:async()=>true};
+const chat = {inbox,pendingInboxAdmission,queueError:error,active:()=>true,queueBusy:()=>'',sending:()=>false,compactionBarrier:compaction,editInbox:async()=>true,steerInbox:async()=>true,cancelInbox:async()=>true};
 mount(() => <View class="flex-1 p-3">
   <Button testID="clear-queue" onPress={()=>inbox.set([])}><Text>Clear queue fixture</Text></Button>
   <Button testID="quoted-queue" onPress={()=>inbox.set([
@@ -37,7 +39,9 @@ mount(() => <View class="flex-1 p-3">
   <Button testID="queue-error" onPress={()=>error.set('Synthetic queue failure')}><Text>Queue error fixture</Text></Button>
   <Button testID="queue-compact" onPress={()=>compaction.set(true)}><Text>Start compaction</Text></Button>
   <Button testID="queue-locale" onPress={()=>language.set('zh-CN')}><Text>中文</Text></Button>
-  <Button testID="edit-draft" onPress={()=>draft.set(draft()+'x')}><Text>Edit unrelated draft</Text></Button>
+ <Button testID="edit-draft" onPress={()=>draft.set(draft()+'x')}><Text>Edit unrelated draft</Text></Button>
+ <Button testID="stage-queue" onPress={()=>{inbox.set([]);pendingInboxAdmission.set(pending);}}><Text>Stage queue fixture</Text></Button>
+ <Button testID="confirm-queue" onPress={()=>{inbox.set([{...pending}]);pendingInboxAdmission.set(null);}}><Text>Confirm queue fixture</Text></Button>
   <Text testID="fixture-draft">{draft()}</Text>
   <Text>height:{height()}</Text>
   <View onLayout={event=>height.set(event.bounds.size.height)}><NativeChatQueue chat={chat} trailingVisible={hasGoal()} trailing={<NativeGoalRow owner={owner} enabled active open={details()} onOpenChange={details.set} />} /></View>
@@ -46,8 +50,8 @@ mount(() => <View class="flex-1 p-3">
 });
 afterAll(() => { if (temporary) rmSync(temporary, { recursive: true, force: true }); });
 
-function run(steps: string[]) {
-  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture], { cwd: directory, encoding: 'utf8', timeout: 30_000, input: steps.join('\n') });
+function run(steps: string[], native?: { platform: 'ios' | 'android'; device: string }) {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture, ...(native ? ['--target', native.platform, '--device', native.device, '--release'] : [])], { cwd: directory, encoding: 'utf8', timeout: native ? 60_000 : 30_000, input: steps.join('\n') });
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
@@ -111,6 +115,27 @@ test.each([320, 375, 402])('native queue/Goal share one compact shell at %ipt, w
     'expect(app.count("id:chat-queue-shell")).toBe(1);',
   ]);
 }, 40_000);
+
+test('a pending queue preview and localized status share one line before and after confirmation', () => {
+  const ios = process.env.NSH_QUEUE_IOS_DEVICE, android = process.env.NSH_QUEUE_ANDROID_DEVICE;
+  const native = ios ? { platform: 'ios' as const, device: ios } : android ? { platform: 'android' as const, device: android } : undefined;
+  run([
+    ...(!native ? ['await app.setViewport(320,874);'] : []),
+    'await app.press("id:stage-queue");',
+    'await app.waitFor("id:queue-queuing-pending");',
+    'const row = "id:queue-row-pending", preview = "id:queue-preview-pending";',
+    'const height = app.layout(row).height;',
+    'expect(app.layout(preview).height).toBeLessThanOrEqual(20);',
+    'expect(app.shows("text:Second authored line")).toBe(false);',
+    'await app.press("id:queue-locale");',
+    'await app.waitFor("text:正在入队…");',
+    'await app.press("id:confirm-queue");',
+    'await app.waitFor("id:queue-edit-pending");',
+    'expect(app.count(row)).toBe(1);',
+    'expect(app.layout(row).height).toBe(height);',
+    'expect(app.layout(preview).height).toBeLessThanOrEqual(20);',
+  ], native);
+}, 75_000);
 
 test('pending-compaction and queue failures use the current locale', () => {
   run([

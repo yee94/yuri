@@ -13,7 +13,6 @@ export function voiceTestAsrAction(state: VoiceTestState): I18nKey {
   return state.asr === 'failed' ? 'chat.dictation.retry'
     : state.asr === 'recording' ? 'settings.voice.volcengine.finishRecording'
     : state.asr === 'processing' ? 'chat.dictation.processing'
-    : state.asr === 'saving' || state.asr === 'starting' ? 'common.loading'
     : 'settings.voice.volcengine.startRecording';
 }
 
@@ -23,5 +22,5 @@ export const voiceTestLabels: readonly I18nKey[] = [
   'settings.voice.volcengine.asrTest', 'settings.voice.volcengine.testHelp', 'settings.voice.volcengine.silence',
   'settings.voice.volcengine.finishRecording', 'settings.voice.volcengine.startRecording', 'chat.dictation.processing',
   'chat.dictation.retry',
-  'common.loading', 'settings.common.actions.cancel', 'settings.voice.page.preview.voiceLine', 'settings.voice.page.preview.customServerLine',
+  'settings.common.actions.cancel', 'settings.voice.page.preview.voiceLine', 'settings.voice.page.preview.customServerLine',
 ];

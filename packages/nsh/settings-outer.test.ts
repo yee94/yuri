@@ -5,7 +5,7 @@ import { expect, test } from 'vitest';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 function nativeTest(steps: string[]) {
-  const result = runSettingsEngineFixture(directory, 'settings-outer-test-app.tsx', 'tests/settings-outer-host.js', steps, 35_000, ['notification.status', 'notification.openSettings', 'notification.configure']);
+  const result = runSettingsEngineFixture(directory, 'settings-outer-test-app.tsx', 'tests/settings-outer-host.js', steps, 35_000, ['notification.status', 'notification.openSettings', 'notification.configure', 'connection.select']);
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
@@ -89,6 +89,9 @@ test('instances keeps saved connections in bounded rows and cancelling deletion 
     'expect(app.layout(other).y).toBe(app.layout(first).y + app.layout(first).height);',
     'expect(app.layout(remove).width).toBe(36);',
     'expect(app.accessibility(remove).label).toContain("Synthetic B");',
+    'expect(app.enabled("id:connection-switch-outer-settings-fixture")).toBe(false);',
+    'expect(app.enabled("id:connection-switch-outer-settings-fixture-other")).toBe(true);',
+    'expect(app.texts().some(text => text.includes("https://settings-"))).toBe(false);',
     'expect(app.shows("id:connection-rename-outer-settings-fixture")).toBe(false);',
     'await app.press("id:connection-edit-outer-settings-fixture");',
     'await app.waitFor("text:edit:outer-settings-fixture");',
@@ -100,8 +103,24 @@ test('instances keeps saved connections in bounded rows and cancelling deletion 
     'expect(JSON.stringify(app.dialogs()[0])).toContain("Synthetic B");',
     'expect(app.shows(other)).toBe(true);',
     'expect(app.shows(first)).toBe(true);',
-    'await app.press("text:Add instance");',
-    'await app.waitFor("text:connect");',
+    'await app.press("id:settings-instances-use-link");',
+    'await app.waitFor("id:welcome-pairing-link");',
+    'expect(app.shows("id:welcome-open-history")).toBe(false);',
+    'await app.type("id:welcome-pairing-link", "invalid");',
+    'await app.press("id:welcome-pairing-submit");',
+    'await app.waitFor("id:welcome-sheet-error");',
+    'await app.press("id:welcome-sheet-close");',
+    'await app.waitUntil(() => app.enabled("id:settings-instances-use-link"));',
+    'expect(app.shows(other)).toBe(true);',
+    'const switchTarget = "id:connection-switch-outer-settings-fixture-other";',
+    'await app.press(switchTarget);',
+    'await app.waitFor("text:Could not reach that Yuri server.");',
+    'expect(app.enabled("id:connection-switch-outer-settings-fixture")).toBe(false);',
+    'await app.press(switchTarget);',
+    'await app.waitFor("id:settings-nav-instances");',
+    'await app.press("id:settings-nav-instances");',
+    'await app.waitFor(switchTarget);',
+    'expect(app.enabled(switchTarget)).toBe(false);',
   ]);
 }, 45_000);
 

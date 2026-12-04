@@ -46,6 +46,7 @@ import { AssistantAvatar } from './assistants-avatar-live';
 import { AssistantConversationHeader, AssistantProcessing, AssistantTranscriptRow, AssistantWallpaper } from './assistants-workspace';
 import { NativeAttachmentCard } from './attachment-card';
 import { nativeAttachmentSource, nativeMarkdownLink, type NativeMediaSource } from './attachment-presentation';
+import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
 import { attachmentFrom } from './attachments';
 import { BlockingRequests } from './blocking';
 import { NativeChatBackgroundWork } from './chat-background-work';
@@ -83,7 +84,7 @@ import { NativeHistoryLoading } from './history-loading';
 import { createNativeHistoryRows } from './history-rows';
 import { language, t } from './i18n';
 import { Icon } from './Icon';
-import { nameOf, record, text, type ChatTarget, type ContactAttachment, type Row } from './model';
+import { id, nameOf, record, text, type ChatTarget, type ContactAttachment, type Row } from './model';
 import { NavPage } from './navigation-page';
 import { NativeImagePreview } from './native-image-preview';
 import type { NativeNewSessionPageHandoff } from './new-session';
@@ -131,6 +132,8 @@ export type ChatPageProps = {
   messageID?: string;
   handoff?: NativeNewSessionPageHandoff;
   footerExperiment?: Signal<boolean>;
+  page?: typeof NavPage;
+  pageRoute?: Route;
 };
 
 /**
@@ -142,16 +145,19 @@ export type ChatPageProps = {
  * - `chat-dispatch-controller` & `chat-voice-controller`: sending/flight/commands and speech/dictation/attachments
  */
 export function Chat(props: ChatPageProps) {
+  const Page = props.page ?? NavPage;
+  const pageRoute = props.pageRoute ?? props.route;
   const mode = createChatModeAdapter(props.target);
   const { isSession: session, isRemote: remote, usesAndroidSessionHeader: androidSession, usesIosNativeHeader: ios } = mode;
-  const operations = createPageOperations(() => nav.routes().at(-1) === props.route);
+  const isRouteOnTop = () => nav.routes().at(-1) === pageRoute;
+  const operations = createPageOperations(isRouteOnTop, props.target.remote);
   const current = operations.displayCurrent;
-  const isRouteOnTop = () => nav.routes().at(-1) === props.route;
   const chatToast = signal<ToastMessage | null>(null);
   const showChatError = (key: Parameters<typeof t>[0]) => {
     if (operations.current()) chatToast.set({ kind: 'error', title: t(key) });
   };
-  operations.onRetire(() => chatToast.set(null));
+  let remoteWebPreview: ReturnType<typeof bindResourceWebPreview> | undefined;
+  operations.onRetire(() => { chatToast.set(null); void remoteWebPreview?.close().catch(() => {}); remoteWebPreview = undefined; });
 
   let pendingModelWrite: Promise<boolean> | undefined;
   const conversationQuotes = signal<readonly string[]>(EMPTY_COMPOSER_QUOTES);
@@ -219,7 +225,10 @@ export function Chat(props: ChatPageProps) {
   mountedChats.set(props.route, chat);
   cleanup(() => mountedChats.delete(props.route));
 
-  const forkStage = signal<Exclude<NativeForkStage, 'loading'> | null>(null);
+  const forkStage = signal<NativeForkStage | null>(null);
+  const scopedChatTarget = (target: ChatTarget): ChatTarget => target.kind === 'session' && props.target.remote
+    ? { ...target, remote: props.target.remote, remoteProject: props.target.remoteProject && { ...props.target.remoteProject, directory: target.directory } }
+    : target;
   const history = createNativeTranscriptHistory({
     chat,
     target: props.target,
@@ -229,11 +238,9 @@ export function Chat(props: ChatPageProps) {
       ? JSON.stringify([epoch(), ...mode.remoteIdentityParts, props.target.directory, props.target.id])
       : `${epoch()}:${props.target.kind}:${props.target.directory}:${props.target.id}`,
     storageKey: encodeURIComponent(JSON.stringify([app.connection()?.id, ...mode.remoteIdentityParts, props.target.directory, props.target.kind, props.target.id])),
-    onOpenChat: target => { if (current() && chat.active()) openChat(target, { forked: true }); },
+    onOpenChat: target => { if (current() && chat.active()) openChat(scopedChatTarget(target), { forked: true }); },
     onForkStage: forkStage.set,
   });
-  // The loading step is the opened page's own: it covers the cold first page until history resolves.
-  const forkProgressStage = computed<NativeForkStage | null>(() => forkStage() ?? (props.route.forked && chat.initialHistoryPending() && !chat.historySeedShown() ? 'loading' : null));
   effect(() => { if (forkStage() === 'opening' && !isRouteOnTop()) forkStage.set(null); });
   operations.onRetire(() => forkStage.set(null));
 
@@ -245,7 +252,7 @@ export function Chat(props: ChatPageProps) {
     const owner = createSessionOwnershipIndex([item], registry, new Map(), false).bySessionId.get(item.id);
     return projects.find(project => project.id === owner?.projectId);
   });
-  const workspaceDirectories = computed(() => getWorkspacePaths(sessionProject()));
+  const workspaceDirectories = computed(() => getWorkspacePaths(props.target.remoteProject?.project ?? sessionProject()));
   const projectHistoryRows = createNativeHistoryRows(mode.isAssistant ? props.target.id : undefined, session ? props.target.directory : undefined);
   const contactBranches = mode.isAssistant ? createContactCardBranches(operations.operation) : undefined;
 
@@ -642,6 +649,7 @@ export function Chat(props: ChatPageProps) {
     overlays.modelPicker.set(null);
     overlays.changesSource.set({
       ...source,
+      ...(props.target.remote ? { remote: props.target.remote } : {}),
       loadFile: secondary?.length ? async path => {
         const file = secondary.find(item => item.file === path);
         if (!file) return undefined;
@@ -696,13 +704,11 @@ export function Chat(props: ChatPageProps) {
     openChatResource({ directory: props.target.directory, media });
   }
   function openChatLinkedFile(path: string, directory: string, targetLine?: number) {
-    if (remote) return;
     const project = directory.startsWith('/') ? resourcePath(directory) : undefined;
     const root = project && resourceWithin(path, project) ? project : resourceParent(path, '/') ?? '/';
     openChatResource({ directory: root, path, targetLine });
   }
   function openChatFile(path: string | undefined, directory: string, targetLine?: number) {
-    if (remote) return;
     if (!session) {
       if (path === undefined) nav.push({ kind: 'files', directory, path: directory });
       else openResourceFile(path, directory, targetLine);
@@ -716,6 +722,12 @@ export function Chat(props: ChatPageProps) {
     const lane = operations.operation();
     const linkCurrent = () => lane === operations.operation() && !!lane?.current() && statusCurrent() && isRouteOnTop();
     if (!lane?.scope || !linkCurrent()) return;
+    if (props.target.remote && resourceWebPreviewIntent({ directory: props.target.directory, href }).supported) {
+      remoteWebPreview ??= bindResourceWebPreview(lane.scope, (name, body) => name === 'resources.web.present'
+        ? native(name, body, { timeout: 0 }) : native(name, body), id, props.target.remote);
+      void remoteWebPreview.present({ directory: props.target.directory, href }).catch(() => { if (linkCurrent()) showChatError('mobile.files.error.readUnavailable'); });
+      return;
+    }
     const link = nativeMarkdownLink(href, props.target, lane.scope.hostID, app.connection()?.url);
     if (link?.kind === 'file') void run(async () => openChatLinkedFile(link.path, props.target.directory, link.line), { current: linkCurrent });
     else if (link?.kind === 'inlineMedia' || link?.kind === 'publicMedia' || link?.kind === 'remoteMedia') openChatMedia(link);
@@ -731,7 +743,10 @@ export function Chat(props: ChatPageProps) {
     } else if (!readOnlyPrompt()) overlays.modelPicker.set('model');
   }
   function openNewSessionDraft() {
-    if (remote) return;
+    if (remote) {
+      if (props.target.remoteProject) nav.push({ kind: 'new-session', remote: props.target.remoteProject });
+      return;
+    }
     nav.push({ kind: 'new-session', project: sessionProject(), directory: props.target.directory });
   }
   const contactBot = computed(() => app.bots().find(bot => bot.id === props.target.id) ?? { ...headerSelection(), id: props.target.id, name: props.target.title });
@@ -750,19 +765,6 @@ export function Chat(props: ChatPageProps) {
   const coldHistoryError = () => !chat.historySeedShown() && !hasTranscript() && !chat.messagesResolved() && !!chat.messageReadError() && !chat.loading();
   const transcriptListReady = () => !coldHistoryError() && !openingHistory()
     && (hasTranscript() || chat.more() || !!chat.historyError() || !!chat.revert() || chat.historyRepairPending());
-
-  const syncingHistory = signal(false);
-  const waitingForHistory = computed(() => !chat.historySeedShown() && !chat.messagesResolved() && !hasTranscript() && (openingHistory() || chat.streamState() === 'disconnected'));
-  effect(() => {
-    if (!session || !current() || !chat.active() || lifecycle() !== 'active') {
-      syncingHistory.set(false);
-      return;
-    }
-    const cold = waitingForHistory();
-    if (cold === untracked(syncingHistory)) return;
-    const timer = setTimeout(() => syncingHistory.set(cold), cold ? 250 : 1000);
-    return () => clearTimeout(timer);
-  });
 
   const sessionSheet = createSessionSwitcherSheet(
     () => session && (ios || androidSession) && operations.current() && chat.active()
@@ -792,7 +794,6 @@ export function Chat(props: ChatPageProps) {
       operation={operations.operation}
       history={headerHistory}
       autoRead={voice.autoReadHeader()}
-      subtitle={syncingHistory() ? t('mobile.chat.syncingMessages') : undefined}
       chrome={androidSession ? scroll.chromeState() : undefined}
       onBack={goBack}
       onOptions={headerOptions}
@@ -806,7 +807,7 @@ export function Chat(props: ChatPageProps) {
 
   function renderPage(content: JSX.Element) {
     return (
-      <NavPage
+      <Page
         title={session && !ios ? chat.title() : ''}
         hidesBottomBarWhenPushed
         animation={dispatch.enteringFromDraft() ? 'none' : undefined}
@@ -823,7 +824,7 @@ export function Chat(props: ChatPageProps) {
         class="flex-1 bg-background"
       >
         {content}
-      </NavPage>
+      </Page>
     );
   }
 
@@ -900,7 +901,7 @@ export function Chat(props: ChatPageProps) {
         onClose={overlays.closeSearch}
       />
       <NativeToast testID="chat-toast" active={current() && chat.active() && !overlays.goalPanel()} message={chatToast()} topInset={mode.headerBottom()} />
-      <If when={forkProgressStage()}>{stage => <NativeForkProgress stage={stage} current={() => current() && chat.active()} />}</If>
+      <If when={forkStage()}>{stage => <NativeForkProgress stage={stage} current={() => current() && chat.active()} />}</If>
       <If when={!!chat.error()}>
         <View class="px-3 py-2">
           <Text class="text-sm text-destructive">{chat.error()}</Text>
@@ -1024,16 +1025,16 @@ export function Chat(props: ChatPageProps) {
                 const presentation = computed(() => session ? nativeRowTurnPresentation(row(), working()) : undefined);
                 const hasTurnHeader = () => row().head.role === 'assistant' && presentation()?.header === true;
                 const hasPendingHeader = () => session && latestRowKey() !== row().key && pendingHeaders().has(row().head.id);
-                const hasReplyFooter = () => session && !remote && presentation()?.footer === true;
+                const hasReplyFooter = () => session && presentation()?.footer === true;
                 const followedByStatus = () => latestRowKey() === row().key && statusBelowRows();
                 const provisionalActions = () => item().role === 'user' && (dispatch.sendFlight.hidden(item().id) || dispatch.optimisticMessage()?.id === item().id);
-                const cardTurn = () => session && !remote && nativeAppearance.current()?.showTurnChangedFiles !== false && presentation()?.changes ? row().turn : undefined;
+                const cardTurn = () => session && nativeAppearance.current()?.showTurnChangedFiles !== false && presentation()?.changes ? row().turn : undefined;
                 const renderActions = (footer?: { followsChanges: boolean }) => (
                   /* A sent message holds its footer's footprint from the start; the actions stay inert until the Host echo. */
                   <NativeMessageActions
                     history={history}
                     message={item}
-                    speech={voice.messageSpeech}
+                    speech={remote ? undefined : voice.messageSpeech}
                     tps={presentation()?.tps}
                     duration={presentation()?.duration}
                     provisional={provisionalActions()}
@@ -1081,6 +1082,7 @@ export function Chat(props: ChatPageProps) {
                       <NativeTranscriptBody
                         row={row()}
                         sendFlight={dispatch.sendFlight}
+                        stagedAttachmentPreview={!!props.route.firstSend?.previewed && dispatch.optimisticMessage()?.id === row().head.id}
                         contactBot={mode.isAssistant ? contactBot() : undefined}
                         live={working()}
                         activityMaterialization={chat.activityMaterialization}
@@ -1106,18 +1108,18 @@ export function Chat(props: ChatPageProps) {
                           activityChoices.set({ ...Object.fromEntries(Object.entries(activityChoices()).filter(([k]) => present.has(k))), [turnID]: expanded });
                         }}
                         childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
-                        onOpenChat={remote ? undefined : target => openChat(target)}
+                        onOpenChat={target => openChat(scopedChatTarget(target))}
                         onOpenFile={(path, target, line) => { void run(async () => { if (current() && chat.active()) openChatFile(path, target.directory, line); }); }}
                         onOpenReadImageFile={(path, directory) => { void run(async () => { if (statusCurrent()) openChatLinkedFile(path, directory); }); }}
                         onOpenLink={openChatMarkdownLink}
                         onOpenDiff={(path, target, messageID, files) => {
-                          if (remote || !current() || !chat.active() || target.kind !== 'session') return;
+                          if (!current() || !chat.active() || target.kind !== 'session') return;
                           overlays.modelPicker.set(null);
-                          overlays.changesSource.set({ kind: 'turn', directory: target.directory, sessionID: target.id, messageID, files, path });
+                          overlays.changesSource.set({ kind: 'turn', directory: target.directory, sessionID: target.id, messageID, files, path, ...(props.target.remote ? { remote: props.target.remote } : {}) });
                         }}
                       />
                     </AssistantTranscriptRow>
-                    <If when={session && !remote && nativeUserActionsVisible(row())}>{renderActions()}</If>
+                    <If when={session && nativeUserActionsVisible(row())}>{renderActions()}</If>
                     <If when={hasPendingHeader()}><View style={{ marginTop: 28 }}><NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} /></View></If>
                     <If when={session}><NativeTurnError row={row()} executionError={row().isLastTurn && chat.active() && !readOnlyPrompt() ? chat.executionError() : undefined} /></If>
                     <If when={cardTurn()}>{turn => (
@@ -1197,15 +1199,15 @@ export function Chat(props: ChatPageProps) {
       <If when={!openingHistory() && scroll.historyLoadingVisible() && chat.olderLoading() && statusCurrent() && !overlays.resizedComposer() && !sessionSheet.modal() && !overlays.voiceOverlayVisible()}>
         <NativeHistoryLoading topInset={mode.headerBottom()} />
       </If>
-      <If when={!!focusState() && !['idle', 'revealed', 'cancelled'].includes(focusState()!.status)}>
+      <If when={!!focusState() && !['idle', 'loading', 'revealed', 'cancelled'].includes(focusState()!.status)}>
         <View class="px-3 py-2 gap-2">
-          <Text testID="history-focus-status" class="text-sm text-muted-foreground">{t(focusState()?.status === 'not-found' ? 'chat.history.focusMissing' : focusState()?.status === 'hidden' ? 'chat.history.focusHidden' : focusState()?.status === 'loading' ? 'mobile.chat.syncingMessages' : 'commandPalette.error.messages')}</Text>
+          <Text testID="history-focus-status" class="text-sm text-muted-foreground">{t(focusState()?.status === 'not-found' ? 'chat.history.focusMissing' : focusState()?.status === 'hidden' ? 'chat.history.focusHidden' : 'commandPalette.error.messages')}</Text>
           <If when={focusState()?.status === 'error'}><Button testID="history-focus-retry" class={appClass.quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
         </View>
       </If>
       <If when={!session && !overlays.voiceOverlayVisible()}><AssistantConversationHeader bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} onBack={goBack} onOpenSettings={openSelection} /></If>
       <If when={statusCurrent() && scroll.chromeState().swap.phase === 'rest' && voice.speechFollow.visible()}>
-        <View class="absolute" style={{ right: safeArea().right + 16, bottom: scroll.composerHeight() + 8, pointerEvents: 'box-none' }}>
+        <View class="absolute" style={{ right: safeArea().right + 16, bottom: scroll.composerHeight() + 8, zIndex: 1, pointerEvents: 'box-none' }}>
           <NativeSpeechFollowButton speech={voice.messageSpeech} resume={voice.speechFollow.resume} />
         </View>
       </If>
@@ -1253,7 +1255,6 @@ export function Chat(props: ChatPageProps) {
             onFocusChange={focused => editorFocused.set(focused)}
             onCompositionChange={composing => contactComposing.set(composing)}
             onChange={dispatch.setComposerText}
-            onSubmit={() => { if (!dispatch.sendDisabled()) dispatch.sendDraft(); }}
             holdToTalk={<If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID="composer-voice-hold" /></If>}
           >
             <If when={voice.voiceEnabled()}>
@@ -1294,7 +1295,7 @@ export function Chat(props: ChatPageProps) {
               <Button testID="compact-latest" class="size-8 android:w-6 android:h-9 shrink-0 items-center justify-center" hitSlop={androidSession ? { top: 4, bottom: 4 } : undefined} accessibilityLabel={t('chat.scrollToBottom.aria')} onPress={scroll.resumeLatest}>
                 <Icon name="arrow-down-s" size={androidSession ? 18 : 20} />
               </Button>
-              <NativeComposerSend testIDPrefix="compact-" compact optimistic={!!dispatch.sendDispatch()} canAbort={chat.busy()} hasContent={dispatch.hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending() && !dispatch.btwDraft()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+              <NativeComposerSend testIDPrefix="compact-" compact optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={dispatch.hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending() && !dispatch.btwDraft()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
             </>
           }
         >
@@ -1352,7 +1353,6 @@ export function Chat(props: ChatPageProps) {
                     chat={chat}
                     heldSource={dispatch.heldQueueSource()}
                     onFlightSource={dispatch.bindQueueFlightSource}
-                    takeEntrance={dispatch.takeQueueEntrance}
                     trailingVisible={session && goalEnabled() && !!chat.goal.state().goal}
                     trailing={<NativeGoalRow owner={chat.goal} enabled={goalEnabled()} active={chat.active()} open={overlays.goalPanel()} notification={chatToast()} onOpenChange={open => { if (open) overlays.statusPopovers.close(); overlays.goalPanel.set(open); }} />}
                   />
@@ -1383,7 +1383,7 @@ export function Chat(props: ChatPageProps) {
                 onChange={e => {
                   if (readOnlyPrompt()) return;
                   const value = dispatch.referenceKeyboard.beforeChange(e.value);
-                  if (!remote && session && dispatch.inputMode() === 'normal' && !dispatch.displayedDraft() && value.startsWith('!')) {
+                  if (session && dispatch.inputMode() === 'normal' && !dispatch.displayedDraft() && value.startsWith('!')) {
                     dispatch.inputMode.set('shell');
                     dispatch.setComposerText(value.slice(1));
                   } else dispatch.setComposerText(value);
@@ -1430,7 +1430,7 @@ export function Chat(props: ChatPageProps) {
               >
                 <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
                 <NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} />
-                <If when={session && !remote}>
+                <If when={session}>
                   <NativeComposerSelection
                     target={props.target}
                     active={chat.active()}
@@ -1439,7 +1439,7 @@ export function Chat(props: ChatPageProps) {
                     onModelWrite={pending => { pendingModelWrite = pending; }}
                     onSelection={authority => {
                       headerSelection.set(authority);
-                      if (!current() || !chat.active()) return;
+                      if (remote || !current() || !chat.active()) return;
                       const model = record(authority.model);
                       botCreationContext.update(props.target.directory, {
                         providerID: text(model.providerID) || text(authority.providerID),
@@ -1451,7 +1451,7 @@ export function Chat(props: ChatPageProps) {
                 </If>
                 <NativeComposerSend
                   filledWhenDisabled
-                  optimistic={!!dispatch.sendDispatch()}
+                  optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()}
                   canAbort={chat.busy()}
                   hasContent={dispatch.hasComposerContent()}
                   onStop={voice.stopReply}
@@ -1508,10 +1508,11 @@ export function Chat(props: ChatPageProps) {
         return (
           <SessionResourceSheet
             {...file}
+            remote={props.target.remote}
             sessionId={session ? props.target.id : undefined}
             speech={voice.messageSpeech}
             active={chat.active()}
-            connectionExit={owner => resourceConnectionClear.register(props.route, owner)}
+            connectionExit={owner => resourceConnectionClear.register(pageRoute, owner)}
             onClose={() => { if (overlays.sessionResource() === file) overlays.sessionResource.set(null); }}
             onOpen={path => {
               if (sameRuntimeScope(file.expectedHost, app.runtimeScope()) && resourceWithin(path, file.directory)) {
@@ -1526,7 +1527,7 @@ export function Chat(props: ChatPageProps) {
       )}</If>
       <If when={overlays.voiceOverlayVisible()}><NativeHoldToTalkOverlay owner={voice.holdToTalk} /></If>
       <If when={session && (ios || androidSession)}>
-        <NativeSessionSwitcherSheet sheet={sessionSheet} currentTarget={props.target} onOpenChat={openChat} onNewSession={(project, directory) => nav.push({ kind: 'new-session', project, directory })} />
+        <NativeSessionSwitcherSheet sheet={sessionSheet} currentTarget={props.target} onOpenChat={openChat} onNewSession={(project, directory, remote) => nav.push({ kind: 'new-session', project, directory, remote })} />
       </If>
     </>
   );

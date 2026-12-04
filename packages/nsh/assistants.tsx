@@ -1,5 +1,5 @@
-import { cleanup, computed, effect, host, lifecycle, List, signal, Text, token, untracked, View, type InputRef } from 'nsh';
-import { AlertDialog, Button, Input } from 'nsh/base';
+import { cleanup, computed, effect, host, lifecycle, List, signal, Text, token, untracked, View } from 'nsh';
+import { AlertDialog, Button } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
 import { Icon } from './Icon';
@@ -35,12 +35,11 @@ export function AssistantHome(props: AssistantHomeProps) {
   cleanup(() => { alive = false; swr.suspend(); });
   const fence = { current: () => alive && operations.current() };
   const capture = (): AssistantFence => { const lane = operations.capture(); return { current: () => alive && lane.current(), request: lane.request }; };
-  const loading = signal(false), busy = signal(false), error = signal(''), search = signal(''), searching = signal(false), capability = signal<Row | null>(null), enabled = signal<boolean | null>(null), pullRefreshing = signal(false);
+  const loading = signal(false), busy = signal(false), error = signal(''), capability = signal<Row | null>(null), enabled = signal<boolean | null>(null), pullRefreshing = signal(false);
   const resolved = () => enabled() !== null;
   const revealed = signal<string | null>(null);
-  let searchInput: InputRef | undefined;
-  operations.onRetire(() => { swr.suspend(); loading.set(false); busy.set(false); pullRefreshing.set(false); revealed.set(null); searchInput?.blur(); });
-  const catalog = computed(() => assistantContacts(app.bots(), search()));
+  operations.onRetire(() => { swr.suspend(); loading.set(false); busy.set(false); pullRefreshing.set(false); revealed.set(null); });
+  const catalog = computed(() => assistantContacts(app.bots()));
   const visibleIDs = signal(new Set<string>());
   const entries = computed(() => capability()?.supported !== true || capability()?.enabled !== true || enabled() !== true ? [] : [
     ...(catalog().pinned ? [{ bot: catalog().pinned!, pinned: true }] : []),
@@ -158,13 +157,10 @@ export function AssistantHome(props: AssistantHomeProps) {
       return [{ testID: 'assistants-option-create', label: t('assistants.settings.create'), icon: 'add', symbol: 'plus', onSelect: () => props.onCreate() }] as const;
     },
   };
-  const hasNotice = () => searching() || capability()?.supported === false || enabled() === false;
+  const hasNotice = () => capability()?.supported === false || enabled() === false;
   return <View class="flex-1" testID="assistant-home">
     <If when={props.wallpaper !== false}><AssistantWallpaper /></If>
-    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} topInset={props.topInset} loading={!resolved() && loading()}>
-      <OuterHeaderAction testID="assistant-toggle-search" accessibilityLabel={t('chat.timeline.searchPlaceholder')} onPress={() => searching.set(!searching())}>
-        <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
-      </OuterHeaderAction>
+    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} topInset={props.topInset}>
       <If when={app.bots().some(bot => Number(bot.unreadCount) > 0)}><OuterHeaderAction disabled={busy()} accessibilityLabel={t('assistants.unread.markAll')} onPress={() => { void perform(async fence => {
         const failed = await markAssistantCatalogRead(fence, app.bots());
         if (!fence.current()) return;
@@ -180,10 +176,9 @@ export function AssistantHome(props: AssistantHomeProps) {
       if (next.size !== visibleIDs().size || [...next].some(id => !visibleIDs().has(id))) visibleIDs.set(next);
     }} viewabilityConfig={{ itemVisibleThreshold: 0.01 }}
       header={hasNotice() ? () => <View class="gap-4">
-        <If when={searching()}><Input ref={node => { searchInput = node; }} testID="assistant-search" class="p-3 bg-secondary rounded-xl text-foreground android:placeholder:text-foreground/70" value={search()} onChange={event => search.set(event.value)} accessibilityLabel={t('chat.timeline.searchPlaceholder')} placeholder={t('chat.timeline.searchPlaceholder')} /></If>
         <If when={capability()?.supported === false || enabled() === false}><View class="p-5 rounded-3xl bg-card gap-3"><Icon name="ai-agent" size={32} /><Text class="text-xl text-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedTitle' : 'assistants.guide.disabledTitle')}</Text><Text class="text-muted-foreground">{t(capability()?.supported === false ? 'assistants.state.unsupportedDescription' : 'assistants.guide.disabledDescription')}</Text><If when={capability()?.supported === true && !!props.onOpenSettings}><Button onPress={props.onOpenSettings}><Text class="text-foreground">{t('assistants.guide.enableAction')}</Text></Button></If></View></If>
       </View> : undefined}
-      empty={<If when={enabled() === true && !catalog().pinned}><If when={!!search().trim()} else={
+      empty={<If when={enabled() === true && !catalog().pinned}>
         <View testID="assistant-onboarding" class="rounded-3xl bg-card p-6">
           <View class="size-9 items-center justify-center rounded-xl bg-accent"><Icon name="ai-agent" size={20} color={token('accent-foreground')} /></View>
           <Text role="header" class="mt-5 text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), fontSize: 18, lineHeight: 23.4, fontWeight: '650', letterSpacing: -.45 }}>{t('assistants.onboarding.title')}</Text>
@@ -192,7 +187,7 @@ export function AssistantHome(props: AssistantHomeProps) {
             <Icon name="add" size={18} /><Text class="font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('assistants.onboarding.action')}</Text>
           </Button>
         </View>
-      }><Text class="text-muted-foreground p-5">{t('commandPalette.empty.noResults')}</Text></If></If>}>
+      </If>}>
       {entry => card(entry)}
     </List>
   </View>;

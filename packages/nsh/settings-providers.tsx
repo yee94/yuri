@@ -75,7 +75,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     }
   });
   const removalHint = () => removalMetadataFailed() ? t('settings.providers.page.toast.providerSourcesLoadFailed')
-    : !removalSnapshot() ? t('settings.providers.page.state.loading')
+    : !removalSnapshot() ? ''
       : removalSnapshot()?.environment ? t('settings.providers.delete.environmentHint')
         : !removalStarted() && providerRemovalBlock(removalSnapshot()!) ? t('settings.providers.delete.runtimeHint') : '';
   async function deleteProvider(operation: SettingsOperation | null = state.operation()) {
@@ -257,7 +257,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     <If when={!!props.entity && !!currentProvider() && !edit()}>
       <SettingsPageActions register={props.registerHeader}><Button testID="settings-provider-delete" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')}
         accessibilityLabel={t(removalStarted() ? 'settings.voice.volcengine.retry' : 'mobile.instances.delete')}
-        disabled={state.busy() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} color={removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
+        disabled={state.busy() || !removalSnapshot() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={removalStarted() ? 'refresh' : 'delete-bin'} color={removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
     </If>
     <SettingsFeedback state={state} retry={!state.ready() ? () => { void load(); } : undefined} />
     <If when={!props.entity && !props.create}>

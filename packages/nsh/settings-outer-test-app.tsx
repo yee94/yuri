@@ -14,7 +14,7 @@ function SettingsOuterTestApp() {
   const callbacks = {
     onOpen: (route: SettingsRoute) => nav.push(route),
     onBack: () => nav.pop(),
-    onConnect: () => instanceAction.set('connect'),
+    onConnect: () => undefined,
     onEditConnection: (id: string) => instanceAction.set(`edit:${id}`),
   };
   return <If when={boot.mounted()}><View class="flex-1"><View class="gap-2 p-2">

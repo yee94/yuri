@@ -14,7 +14,7 @@ import {
 } from 'nsh';
 import { Haptics } from 'nsh/mobile';
 import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
-import { nav, retainedChatRoute, voiceSettingsBridge, type Route } from './app-navigation';
+import { displayedRoute, nav, retainedChatRoute, voiceSettingsBridge, type Route } from './app-navigation';
 import { createAttachmentPick } from './attachment-pick';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { t } from './i18n';
@@ -214,7 +214,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   function pressDictation() { holdToTalk.toggle(); }
 
   effect(() => {
-    const top = nav.routes().at(-1);
+    const top = displayedRoute(nav.routes().at(-1));
     batch(() => {
       const retained = retainedChatRoute();
       chat.syncActive.set(top !== deps.route && retained === deps.route && current());

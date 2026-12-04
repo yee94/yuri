@@ -7,7 +7,6 @@ import type { ChangesSource } from './chat-changes-model';
 import { createBotCreationContext, type BotDefaultContext } from './features-bot-defaults';
 import type { TaskEditorCreationContext } from './task-editor-defaults';
 import type { ConnectionEditorMutation } from './connection-editor-core';
-import type { HistoryImportController } from './history-import-core';
 import { t } from './i18n';
 import type { ChatTarget, ContactAttachment, Project, Row } from './model';
 import type { NativeNewSessionPageHandoff } from './new-session';
@@ -18,6 +17,7 @@ import type { ProjectSearchCommand } from './projects-search';
 import { createReadSWR } from './read-swr';
 import { createResourceConnectionClear } from './resource-retirement';
 import { resourcePath, resourceWithin } from './resources-model';
+import type { RemoteRuntimeTarget } from './runtime';
 import type { RuntimeScope } from './runtime-scope';
 import { SETTINGS_ENTRIES, type SettingsCallbacks, type SettingsRoute } from './settings';
 import type { QuotaCredentialProvider } from './settings-quota-credentials-core';
@@ -52,14 +52,14 @@ export type Route =
   | { kind: 'connection-editor'; id: string }
   | { kind: 'project'; project: Project; createWorktree?: boolean }
   | { kind: 'chat'; target: ChatTarget; messageID?: string; handoff?: NativeNewSessionPageHandoff; firstSend?: NativeFirstSendPresentation; forked?: boolean }
-  | { kind: 'new-session'; project?: Project; directory?: string }
+  | { kind: 'new-session'; project?: Project; directory?: string; remote?: import('./projects-remote-catalog').RemoteProjectDraftTarget }
   | { kind: 'project-directory' }
   | { kind: 'remote-desktop' }
   | { kind: 'project-search'; directory?: string }
   | { kind: 'session-switcher'; source?: ChatTarget }
-  | { kind: 'files'; directory: string; path: string; registering?: boolean; sessionId?: string }
+  | { kind: 'files'; directory: string; path: string; registering?: boolean; sessionId?: string; remote?: RemoteRuntimeTarget; workspaceDirectories?: readonly string[] }
   | { kind: 'preview'; title: string; content: string }
-  | { kind: 'resource-preview'; directory: string; path: string; targetLine?: number; expectedHost?: RuntimeScope | null; tourOwner?: TourOwner; sessionId?: string }
+  | { kind: 'resource-preview'; directory: string; path: string; targetLine?: number; expectedHost?: RuntimeScope | null; tourOwner?: TourOwner; sessionId?: string; remote?: RemoteRuntimeTarget }
   | { kind: 'contact-attachment-preview'; file: ContactAttachment; expectedHost: RuntimeScope }
   | { kind: 'task'; item: Row }
   | { kind: 'bot-editor'; bot?: Row; defaultContext?: BotDefaultContext }
@@ -67,7 +67,6 @@ export type Route =
   | { kind: 'settings'; route: SettingsRoute; tourOwner?: TourOwner }
   | { kind: 'setup-tour'; owner: TourOwner }
   | { kind: 'setup-tour-detail'; owner: TourOwner; detail: SetupTourDetail }
-  | { kind: 'history-import-tasks'; history: HistoryImportController; owner?: TourOwner }
   | { kind: 'settings-home'; directory?: string }
   | { kind: 'settings-quota'; provider: QuotaCredentialProvider; providerName: string; directory?: string; hostID: string; generation: number }
   | { kind: 'context-usage'; source: Extract<Route, { kind: 'chat' }>; chat: ReturnType<typeof createChat>; current: () => boolean }
@@ -86,6 +85,23 @@ export type Route =
   | { kind: 'models'; target: ChatTarget };
 
 export const nav = createNavStack<Route>([{ kind: 'root' }]);
+type DraftRoute = Extract<Route, { kind: 'new-session' }>;
+type ChatRoute = Extract<Route, { kind: 'chat' }>;
+const draftChats = new WeakMap<DraftRoute, ReturnType<typeof signal<ChatRoute | undefined>>>();
+
+export function draftChatRoute(route: DraftRoute) {
+  let chat = draftChats.get(route);
+  if (!chat) {
+    chat = signal<ChatRoute | undefined>(undefined);
+    draftChats.set(route, chat);
+  }
+  return chat;
+}
+
+export function displayedRoute(route: Route | undefined): Route | undefined {
+  return route?.kind === 'new-session' ? draftChatRoute(route)() ?? route : route;
+}
+
 export const resourceConnectionClear = createResourceConnectionClear(nav);
 export const mountedChats = new WeakMap<Extract<Route, { kind: 'chat' }>, ReturnType<typeof createChat>>();
 export const retentionController = signal<RetentionController | undefined>(undefined);
@@ -112,14 +128,14 @@ export const voiceSettingsBridge = {
 };
 
 export function retainedChatRoute(): Extract<Route, { kind: 'chat' }> | undefined {
-  const routes = nav.routes(), top = routes.at(-1);
+  const routes = nav.routes(), top = displayedRoute(routes.at(-1));
   if (top?.kind === 'chat') return top;
   if (top?.kind === 'context-usage') return top.source;
   if (top?.kind === 'btw') return top.source;
-  const source = top?.kind === 'project-search' ? routes.at(-2) : top;
+  const source = top?.kind === 'project-search' ? displayedRoute(routes.at(-2)) : top;
   if (source?.kind === 'chat') return source;
   if (source?.kind === 'session-switcher') {
-    const chat = routes.at(top?.kind === 'project-search' ? -3 : -2);
+    const chat = displayedRoute(routes.at(top?.kind === 'project-search' ? -3 : -2));
     if (chat?.kind === 'chat' && chat.target === source.source) return chat;
   }
 }
@@ -152,13 +168,14 @@ export function openChat(target: ChatTarget, options?: { messageID?: string; for
   showChat({ kind: 'chat', target, messageID: options?.messageID, ...(options?.forked ? { forked: true } : {}) });
 }
 
-export function openResourceFile(path: string, directory: string, targetLine?: number) {
+export function openResourceFile(path: string, directory: string, targetLine?: number, remote?: RemoteRuntimeTarget) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
   if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
-  const source = nav.routes().at(-1);
+  const source = displayedRoute(nav.routes().at(-1));
   const sessionId = source?.kind === 'chat' && source.target.kind === 'session' && resourcePath(source.target.directory) === root ? source.target.id
     : (source?.kind === 'resource-preview' || source?.kind === 'files') && resourcePath(source.directory) === root ? source.sessionId : undefined;
-  nav.push({ kind: 'resource-preview', directory: root, path: absolute, targetLine, ...(sessionId ? { sessionId } : {}) });
+  const target = remote ?? (source?.kind === 'chat' ? source.target.remote : source?.kind === 'files' || source?.kind === 'resource-preview' ? source.remote : undefined);
+  nav.push({ kind: 'resource-preview', directory: root, path: absolute, targetLine, sessionId, remote: target });
 }
 
 export function replaceCollectionDirectory(directory: string | undefined, route: SettingsRoute) {
@@ -169,10 +186,10 @@ export function replaceCollectionDirectory(directory: string | undefined, route:
 
 export const settingsCallbacks: SettingsCallbacks = {
   onOpen: route => {
-    const source = nav.routes().at(-1);
+    const source = displayedRoute(nav.routes().at(-1));
     const directory = route.directory ?? (source?.kind === 'settings' ? source.route.directory
       : source?.kind === 'settings-home' || source?.kind === 'project-search' ? source.directory
-      : source?.kind === 'chat' ? source.target.directory
+      : source?.kind === 'chat' ? source.target.remote ? undefined : source.target.directory
       : source?.kind === 'new-session' ? source.directory ?? source.project?.path
       : source?.kind === 'project' ? source.project.path
       : source?.kind === 'setup-tour' || source?.kind === 'setup-tour-detail' ? source.owner.directory : undefined);
@@ -218,7 +235,7 @@ export function pageScope() {
 export function projectSearchCommands(options: { directory?: string; onOpenSetupTour: (directory?: string) => Promise<void> }): ProjectSearchCommand[] {
   const { directory, onOpenSetupTour } = options;
   const project = directory ? app.projects().filter(project => resourceWithin(directory, project.path)).sort((a, b) => b.path.length - a.path.length)[0] : undefined;
-  const previous = nav.routes().at(-2);
+  const previous = displayedRoute(nav.routes().at(-2));
   const source = previous?.kind === 'chat' ? previous.target : undefined;
   const sourceRoute = retainedChatRoute();
   const sourceChat = sourceRoute ? mountedChats.get(sourceRoute) : undefined;

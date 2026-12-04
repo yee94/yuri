@@ -45,6 +45,8 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
     private static final int MAX_RECEIPTS = 64;
     private static final int MAX_PHOTOS = 10;
     private static final int MAX_BYTES = 25 * 1024 * 1024;
+    private static final int MAX_ICON_BYTES = 5 * 1024 * 1024;
+    private static final String PROJECT_ICON = "project-icon";
 
     private final Activity activity;
     private final HostLeaseProvider leases;
@@ -306,7 +308,10 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
             throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.INVALID);
         }
         Object kind = args.get("kind");
-        if (!"images".equals(kind) && !"files".equals(kind)) throw new Failure("无效的附件类型");
+        boolean projectIcon = PROJECT_ICON.equals(kind);
+        if (!"images".equals(kind) && !"files".equals(kind) && !(projectIcon && assistantValue == null)) {
+            throw new Failure("无效的附件类型");
+        }
         Session next;
         synchronized (lock) {
             if (invalidated) throw new Cancelled();
@@ -360,7 +365,13 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
             }
             if (invalidated || next.cancelled) throw new Cancelled();
             if (picked.size() > 1) return stagePhotos(next, host, picked);
-            NativeAttachment attachment = read(picked.get(0));
+            NativeAttachment attachment = read(picked.get(0), projectIcon ? MAX_ICON_BYTES : MAX_BYTES);
+            if (projectIcon) {
+                if (invalidated || next.cancelled) throw new Cancelled();
+                host.validateAttachmentHost(next.expected);
+                return Map.of("name", attachment.name, "mime", attachment.mime,
+                        "base64", android.util.Base64.encodeToString(attachment.data, android.util.Base64.NO_WRAP));
+            }
             AttachmentRuntime.Operation operation = next.operation;
             try {
                 if (operation != null) return operation.upload.upload(attachment.data, attachment.name, attachment.mime);
@@ -392,7 +403,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
             for (Uri uri : picked) {
                 if (invalidated || next.cancelled) throw new Cancelled();
                 try {
-                    NativeAttachment file = read(uri);
+                    NativeAttachment file = read(uri, MAX_BYTES);
                     if (invalidated || next.cancelled) throw new Cancelled();
                     staged.add(stage(file, next.expected, host));
                 } catch (Cancelled cancelled) {
@@ -490,6 +501,9 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("images".equals(next.kind) ? "image/*" : "*/*");
+        if (PROJECT_ICON.equals(next.kind)) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/png", "image/jpeg", "image/svg+xml" });
+        }
         if (next.multiplePhotos) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         CompletableFuture<Void> launched = new CompletableFuture<>();
@@ -734,7 +748,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
     }
 
     /** No-follow regular file only: directories, empty files and >25 MiB are refused. */
-    private NativeAttachment read(Uri uri) throws Exception {
+    private NativeAttachment read(Uri uri, int maxBytes) throws Exception {
         ContentResolver resolver = activity.getContentResolver();
         String mime = resolver.getType(uri);
         String name = null;
@@ -748,23 +762,24 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
             }
         }
         if ("vnd.android.document/directory".equals(mime)) throw new Failure("不支持目录或符号链接，请选择单个文件");
-        if (declared == 0 || declared > MAX_BYTES || declared < -1) throw new Failure("附件须为非空文件，且不超过 25 MiB");
+        int maxMiB = maxBytes / (1024 * 1024);
+        if (declared == 0 || declared > maxBytes || declared < -1) throw new Failure("附件须为非空文件，且不超过 " + maxMiB + " MiB");
         byte[] data = new byte[Math.max(64 * 1024, declared > 0 ? (int) declared : 64 * 1024)];
         int read = 0;
         try (InputStream input = resolver.openInputStream(uri)) {
             if (input == null) throw new Failure("无法读取附件，请重新选择文件");
             while (true) {
                 if (read == data.length) {
-                    if (read == MAX_BYTES) {
-                        if (input.read() != -1) throw new Failure("附件超过 25 MiB 限制");
+                    if (read == maxBytes) {
+                        if (input.read() != -1) throw new Failure("附件超过 " + maxMiB + " MiB 限制");
                         break;
                     }
-                    data = Arrays.copyOf(data, Math.min(MAX_BYTES + 1, Math.max(read + 64 * 1024, read * 2)));
+                    data = Arrays.copyOf(data, Math.min(maxBytes + 1, Math.max(read + 64 * 1024, read * 2)));
                 }
-                int step = input.read(data, read, Math.min(data.length - read, MAX_BYTES + 1 - read));
+                int step = input.read(data, read, Math.min(data.length - read, maxBytes + 1 - read));
                 if (step < 0) break;
                 read += step;
-                if (read > MAX_BYTES) throw new Failure("附件超过 25 MiB 限制");
+                if (read > maxBytes) throw new Failure("附件超过 " + maxMiB + " MiB 限制");
             }
         }
         if (read == 0) throw new Failure("附件为空");

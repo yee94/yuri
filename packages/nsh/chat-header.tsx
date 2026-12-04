@@ -49,7 +49,7 @@ export function ChatHeaderTitle(props: { title: string }) {
 
 export type HeaderAutoRead = { preferred: boolean; available: boolean; onToggle: () => void };
 /** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
-export function NativeChatHeader(props: { target: ChatTarget; title?: string; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; history?: HeaderHistory; autoRead?: HeaderAutoRead; subtitle?: string; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function NativeChatHeader(props: { target: ChatTarget; title?: string; active: boolean; busy: boolean; current: () => boolean; operation?: () => PageOperation | null; history?: HeaderHistory; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
   const android = platform.os === 'android';
   const layout = android ? androidChatHeaderLayout : chatHeaderLayout;
   const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
@@ -73,7 +73,6 @@ export function NativeChatHeader(props: { target: ChatTarget; title?: string; ac
       <View class="items-start justify-center" style={{ width: layout.leadingColumn }}><ChatHeaderBack onPress={props.onBack} /></View>
       <View class="flex-1 min-w-0 items-center justify-center" style={{ paddingHorizontal: layout.titleInset }}>
         <ChatHeaderTitle title={props.title ?? props.target.title} />
-        <If when={!!props.subtitle}><Text class="text-xs text-muted-foreground text-center" style={{ numberOfLines: 1 }}>{props.subtitle}</Text></If>
       </View>
       <ChatHeaderActions target={props.target} active={props.active} busy={props.busy} current={props.current} operation={props.operation} history={props.history} autoRead={props.autoRead} onOptions={props.onOptions} />
     </View>
@@ -161,12 +160,12 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
   const workspaceItems = () => ([
     { id: 'new-session', label: t('mobile.menu.newSession'), icon: 'chat-new', symbol: 'bubble.left.and.bubble.right' },
     { id: 'files', label: t('mobile.menu.files'), icon: 'file-text', symbol: 'doc.text' },
-    { id: 'changes', label: t('mobile.menu.changes'), icon: 'git-branch', symbol: metadata().dirty ? 'exclamationmark.circle.fill' : 'arrow.triangle.branch' },
+    { id: 'changes', label: t('mobile.menu.changes'), icon: 'file-edit', symbol: 'square.and.pencil' },
     { id: 'mcp', label: t('mobile.menu.mcp'), icon: 'mcp', symbol: 'puzzlepiece.extension' },
     { id: 'refresh', label: t('sessions.sidebar.session.menu.refreshTranscript'), icon: 'refresh', symbol: 'arrow.clockwise' },
     { id: 'remote-desktop', label: t('remoteDesktop.title'), icon: 'computer', symbol: 'desktopcomputer' },
     ...(props.autoRead ? [{ id: 'auto-read', label: t('mobile.menu.autoRead'), icon: 'volume-up', symbol: 'speaker.wave.2', checked: props.autoRead.preferred, disabled: !props.autoRead.available } as const] : []),
-  ] as const).filter(item => !props.target.remote || item.id === 'refresh');
+  ] as const).filter(item => !props.target.remote || item.id === 'refresh' || item.id === 'files' || item.id === 'changes' || item.id === 'new-session' && !!props.target.remoteProject);
   const contextLabel = () => metadata().pending ? t('contextUsage.pending') : metadata().tokens === undefined ? t('common.unavailable') : `${formatContextTokens(metadata().tokens!)}/${metadata().limit === undefined ? '—' : formatContextTokens(metadata().limit!)}`;
   const percentage = () => metadata().tokens !== undefined && metadata().limit !== undefined && !metadata().pending ? `${(metadata().tokens! / metadata().limit! * 100).toFixed(1)}%` : '';
   const panel = () => chatMetadataGeometry(windowSize().width, windowSize().height, safeArea().top, safeArea().bottom);
@@ -188,7 +187,6 @@ export function ChatHeaderActions(props: { native?: boolean; target: ChatTarget;
       <View class="flex-row items-center gap-3 px-3 py-3"><Icon name="git-branch" size={18} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.branch')}</Text><Text class="text-sm font-semibold text-foreground flex-1 text-right" style={{ numberOfLines: 1 }}>{metadata().branch || t(metadata().repository ? 'gitView.branch.detachedHead' : 'common.unavailable')}</Text></View>
       <View class="flex-row items-center gap-3 px-3 py-3"><ContextRing metadata={metadata()} /><Text class="text-sm text-muted-foreground">{t('mobile.header.metadata.context')}</Text><View class="flex-row flex-1 items-baseline justify-end gap-2"><Text class="text-sm font-semibold" style={{ color: contextColor(metadata().contextStale || metadata().pending || metadata().tokens === undefined || metadata().limit === undefined ? undefined : metadata().tokens! / metadata().limit!) }}>{percentage()}</Text><Text testID="chat-metadata-context" class="text-sm text-muted-foreground">{contextLabel()}</Text></View></View>
       <If when={!metadata().loading && !!metadata().model && metadata().limit === undefined}><Text class="text-sm text-muted-foreground">{t('chat.modelControls.metadataUnavailable')}</Text></If>
-      <If when={metadata().loading}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If>
       <HeaderQuotaPanel snapshot={metadata().quota} />
       </Scroll>
     </ChatHeaderPopup></If>

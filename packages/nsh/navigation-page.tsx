@@ -1,4 +1,4 @@
-import { host, platform, safeArea, Text, View, type NativeComponentRef } from 'nsh';
+import { host, platform, safeArea, split, Text, View, type NativeComponentRef } from 'nsh';
 import { Button, NavPage as BaseNavPage, type NavPageProps } from 'nsh/base';
 import { androidChatHeaderLayout } from './chat-header-layout';
 import { NativeChatBackButton } from './chat-chrome-native';
@@ -78,7 +78,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
       if (props.popOnBack === false) { props.onBackPress?.(); return; }
       void host.call('navigation.back').catch(() => props.onBackPress?.());
     }
-    const { fixedBack: _fixedBack, overlayContent: _overlayContent, ...pageProps } = props;
+    const [, pageProps] = split(props, ['fixedBack', 'overlayContent']);
     return <BaseNavPage {...pageProps} headerVisible={false} headerTransparent headerLeft={undefined} headerRight={undefined} headerTitle={undefined}>
       <AndroidNavigationHeaderInsetProvider value={() => overlayContent() ? headerHeight() : 0}>
         <View class="flex-1" style={visible() && !overlayContent() ? { paddingTop: headerHeight() } : undefined}>
@@ -101,7 +101,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
     props.onBackPress?.();
     if (shouldPop) button?.command('pop');
   }
-  const { fixedBack: _fixedBack, overlayContent: _overlayContent, ...pageProps } = props;
+  const [, pageProps] = split(props, ['fixedBack', 'overlayContent']);
   return <BaseNavPage {...pageProps} headerBackVisible={fixed() ? false : props.headerBackVisible} headerLeft={props.fixedBack ? undefined : props.headerLeft}>
     <If when={fixed()}>
       <NativeChatBackButton

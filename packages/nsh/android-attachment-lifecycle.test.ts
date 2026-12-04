@@ -23,7 +23,7 @@ test('production Android attachment picker reopens after runtime invalidation an
     'android/content/Intent.java': `package android.content;
       public class Intent {
         public static final String ACTION_OPEN_DOCUMENT="open", CATEGORY_OPENABLE="openable";
-        public static final String EXTRA_ALLOW_MULTIPLE="multiple";
+        public static final String EXTRA_ALLOW_MULTIPLE="multiple", EXTRA_MIME_TYPES="mimeTypes";
         public static final int FLAG_GRANT_READ_URI_PERMISSION=1;
         public android.net.Uri data;
         public ClipData clip;
@@ -32,6 +32,7 @@ test('production Android attachment picker reopens after runtime invalidation an
         public android.net.Uri getData() { return data; }
         public ClipData getClipData() { return clip; }
         public Intent putExtra(String key, boolean value) { return this; }
+        public Intent putExtra(String key, String[] value) { return this; }
       }`,
     'android/content/ClipData.java': `package android.content;
       public class ClipData {
@@ -47,6 +48,7 @@ test('production Android attachment picker reopens after runtime invalidation an
         public java.io.InputStream openInputStream(android.net.Uri uri) { return new java.io.ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
       }`,
     'android/util/Log.java': 'package android.util; public class Log { public static int w(String tag, String message, Throwable error) { return 0; } }',
+    'android/util/Base64.java': 'package android.util; public class Base64 { public static final int NO_WRAP=2; public static String encodeToString(byte[] data, int flags) { return java.util.Base64.getEncoder().encodeToString(data); } }',
     'com/longbridge/nsh/NshHostReply.java': `package com.longbridge.nsh;
       public interface NshHostReply { void resolve(Object value); void reject(String error); }`,
     'com/longbridge/nsh/NshView.java': `package com.longbridge.nsh;
@@ -124,6 +126,17 @@ test('production Android attachment picker reopens after runtime invalidation an
             bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
           };
           if (!((pick(view, "images")) instanceof List<?> batch) || batch.size() != 2 || runtime.uploads != 1) throw new AssertionError("photo batch must stage without uploading");
+          activity.onPick = () -> {
+            if (!ForegroundHold.held()) throw new AssertionError("icon picker must preserve the foreground lease");
+            bridge.onActivityResult(0x5101,0,null);
+          };
+          if (pick(view, "project-icon") != null || ForegroundHold.held()) throw new AssertionError("icon cancellation must release the hold");
+          activity.onPick = () -> {
+            if (!ForegroundHold.held()) throw new AssertionError("icon picker must preserve the foreground lease");
+            android.content.Intent result = new android.content.Intent("result"); result.data = new android.net.Uri();
+            bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
+          };
+          if (!(pick(view, "project-icon") instanceof Map<?,?> icon) || !"Zml4dHVyZQ==".equals(icon.get("base64")) || icon.get("uri") != null || runtime.uploads != 1) throw new AssertionError("icon must return only selected bytes and metadata");
           if (ForegroundHold.held()) throw new AssertionError("picker hold leaked");
           System.out.println("picker reopening, cancelled/stale selections, exact file upload and hold cleanup passed");
         }

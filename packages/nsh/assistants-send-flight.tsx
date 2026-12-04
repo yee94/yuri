@@ -1,4 +1,4 @@
-import { Animated, batch, cleanup, computed, createAnimatedValue, effect, keyboardFrame, nativeComponent, platform, reduceMotion, signal, Text, View, windowSize, type AnimatedNode, type CompositeAnimation, type JSX, type ListRef, type ViewRef, type ViewStyle } from 'nsh';
+import { Animated, batch, cleanup, computed, createAnimatedValue, effect, keyboardFrame, nativeComponent, platform, reduceMotion, signal, Text, View, windowSize, type AnimatedNode, type CompositeAnimation, type JSX, type ListRef, type TextStyle, type ViewRef, type ViewStyle } from 'nsh';
 import { nativeChatSurfaceStyle, nativeChatTextStyle } from './appearance';
 import { createSendFlightPlan, initialSendRowHeight, sendFlightDuration, sendFlightEase, sendFlightLayoutDeadline, sendFlightPreviousRowOffset, type SendFlightSurface, type TranscriptViewport } from './send-flight-plan';
 
@@ -351,12 +351,12 @@ export function NativeSendFlightRow(props: { flight: ReturnType<typeof createNat
   </View>;
 }
 
-export function NativeSubmittedComposerText(props: { text?: string; multiline?: boolean }) {
+export function NativeSubmittedComposerText(props: { text?: string; multiline?: boolean; textStyle?: TextStyle }) {
   return <If when={!!props.text}>
     <View class="absolute inset-0 overflow-hidden" accessible={false} accessibilityElementsHidden
       style={{ pointerEvents: 'none', justifyContent: props.multiline ? 'flex-end' : 'center', paddingVertical: props.multiline ? 10 : 0 }}>
       <Text class="text-foreground"
-        style={{ ...nativeChatTextStyle('composer'), flexShrink: 0, numberOfLines: props.multiline ? undefined : 1 }}>
+        style={{ ...(props.textStyle ?? nativeChatTextStyle('composer')), flexShrink: 0, numberOfLines: props.multiline ? undefined : 1 }}>
         {props.text}
       </Text>
     </View>

@@ -3,8 +3,8 @@ import { nativeChatTextStyle } from './appearance';
 import { t } from './i18n';
 import { NativeShimmerText } from './text-motion';
 
-/** Same four steps as the WebView `ForkTransitionStage`. */
-const NATIVE_FORK_STAGES = ['preparing', 'copying', 'opening', 'loading'] as const;
+/** The WebView `ForkTransitionStage` steps without its history-loading one. */
+const NATIVE_FORK_STAGES = ['preparing', 'copying', 'opening'] as const;
 export type NativeForkStage = typeof NATIVE_FORK_STAGES[number];
 
 /** Full-page fork progress, sized like WebView's centered status: shimmering step label over a `current / total` counter. */

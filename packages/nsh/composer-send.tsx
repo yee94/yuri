@@ -4,6 +4,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { nativeDensity } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
+import { nativeControlScale } from './native-density';
 
 export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean; optimistic?: boolean; onPress: () => void; canAbort?: boolean; hasContent?: boolean; onStop?: () => void; testIDPrefix?: string; filledWhenDisabled?: boolean; compact?: boolean }) {
   const id = (name: string) => `${props.testIDPrefix ?? ''}${name}`;
@@ -13,12 +14,12 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
   const showStop = () => props.canAbort && !props.hasContent && !!props.onStop;
   const showLoading = () => props.inFlight && !props.optimistic;
   const target = () => {
-    if (androidExpanded()) return { width: 32, height: 32 };
-    if (androidCompact()) return { width: 24, height: 36 };
+    if (androidExpanded()) return { width: 32 * nativeControlScale, height: 32 * nativeControlScale };
+    if (androidCompact()) return { width: 24 * nativeControlScale, height: 36 * nativeControlScale };
     if (props.filledWhenDisabled) return { width: Math.max(36, geometry().target), height: Math.max(44, geometry().target) };
     return { width: geometry().target, height: geometry().target };
   };
-  const disc = () => androidExpanded() || androidCompact() ? 24 : props.filledWhenDisabled ? Math.max(26, geometry().disc) : geometry().disc;
+  const disc = () => androidExpanded() || androidCompact() ? 24 * nativeControlScale : props.filledWhenDisabled ? Math.max(26, geometry().disc) : geometry().disc;
   const hitSlop = () => androidExpanded() ? { top: 2, bottom: 2, right: 5 } : androidCompact() ? { top: 4, bottom: 4, right: 5 } : props.filledWhenDisabled ? { left: 3, right: 5 } : geometry().hitSlop;
   const send = () => { if (!props.disabled && !props.inFlight) { chatPressFeedback(); props.onPress(); } };
   const stop = () => { if (props.onStop) { chatPressFeedback(); props.onStop(); } };

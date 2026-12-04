@@ -85,7 +85,7 @@ function MediaFlightFixture(props: { contact: boolean }) {
         <Input testID="composer" class="flex-1 min-h-11" multiline value={draft()} ref={bind} onChange={event => draft.set(event.value)}
           onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} />{button}
       </View>}><AssistantComposerField value={draft()} placeholder="Message" editorRef={bind} onChange={value => draft.set(value)}
-        onFocusChange={value => focused.set(value)} attachment={() => null} onSubmit={send}>{button}</AssistantComposerField></If>
+        onFocusChange={value => focused.set(value)} attachment={() => null}>{button}</AssistantComposerField></If>
     </View>
     <If when={started()}><View testID="media-flight-started" style={{ position: 'absolute', bottom: 0, left: 0, width: 1, height: 1 }} /></If>
     <If when={echoKeptFlight()}><View testID="media-echo-kept-flight" style={{ position: 'absolute', bottom: 0, left: 2, width: 1, height: 1 }} /></If>
@@ -365,8 +365,10 @@ mount(() => <NavStack state={nav} class="flex-1">{route => {
     <AssistantConversationHeader bot={bot} active={false} onBack={() => nav.pop()} onOpenSettings={() => nav.push('settings')} />
     <View class="absolute inset-x-0 bottom-0 px-3" style={{ paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 8px)' : 'calc(env(safe-area-inset-bottom) + 8px)' }}>
       <Text testID="workspace-header-sent">{sent()}</Text>
-      <AssistantComposerField value={draft()} placeholder="Message" onChange={draft.set} onSubmit={() => { sent.set(draft()); draft.set(''); }}
-        attachment={merged => <NativeComposerAttachmentMenu glass={merged() ? 'grouped' : 'standalone'} testID="composer-attach" disabled={false} onSelect={sent.set} />} />
+      <AssistantComposerField value={draft()} placeholder="Message" onChange={draft.set}
+        attachment={merged => <NativeComposerAttachmentMenu glass={merged() ? 'grouped' : 'standalone'} testID="composer-attach" disabled={false} onSelect={sent.set} />}>
+        <NativeComposerSend disabled={!draft().trim()} inFlight={false} onPress={() => { sent.set(draft()); draft.set(''); }} />
+      </AssistantComposerField>
     </View>
   </NavPage>;
 }}</NavStack>);

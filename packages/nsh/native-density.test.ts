@@ -7,20 +7,24 @@ const fonts = { uiFontFamily: 'system-ui', monoFontFamily: 'monospace', assistan
 const scope = { hostID: 'host-a', generation: 1, url: 'https://host.invalid' };
 
 describe('canonical padding geometry', () => {
-  it('compacts Android spacing while preserving platform geometry and touch floors', () => {
+  it('enlarges both mobile platforms while preserving insets and touch floors', () => {
     const android = nativeLayoutDensity(100, 'android');
     const ios = nativeLayoutDensity(100, 'ios');
-    expect(ios).toEqual(nativeLayoutDensity());
-    expect(android.settings.page).toMatchObject({ paddingHorizontal: 18, gap: 18 });
-    expect(android.settings.row.minHeight).toBeCloseTo(46.8);
-    expect(android.settings.row.paddingVertical).toBe(10);
-    expect(android.chat.transcript).toMatchObject({ gap: 18, paddingTop: 26 });
+    expect(android.settings.page.paddingHorizontal).toBe(18);
+    expect(android.settings.page.gap).toBeCloseTo(21.2);
+    expect(ios.settings.page).toEqual(android.settings.page);
+    expect(android.settings.row.minHeight).toBe(52);
+    expect(ios.settings.row.minHeight).toBeCloseTo(55.12);
+    expect(android.settings.row.paddingVertical).toBeCloseTo(11.66);
+    expect(android.chat.transcript).toMatchObject({ gap: 20, paddingTop: 26 });
+    expect(ios.chat.transcript.gap).toBeCloseTo(21.2);
     expect(android.chat.input).toEqual(ios.chat.input);
     expect(nativeLayoutDensity(50, 'android').settings.field.minHeight).toBe(44);
-    expect(nativeLayoutDensity(200, 'android').scale).toBeCloseTo(Math.sqrt(2) * 0.9);
+    expect(nativeLayoutDensity(200, 'android').scale).toBeCloseTo(Math.sqrt(2));
+    expect(nativeLayoutDensity(200, 'ios').scale).toBeCloseTo(Math.sqrt(2) * 1.06);
     const projects = projectHomeDensityGeometry(100, 'android');
-    expect(projects).toMatchObject({ pageGap: 18, pageInset: 18, rowHeight: 36, action: 36 });
-    expect(projectHomeDensityGeometry(100, 'ios')).toEqual(projectHomeDensityGeometry());
+    expect(projects).toMatchObject({ pageGap: 20, pageInset: 18, rowHeight: 40, action: 36 });
+    expect(projectHomeDensityGeometry(100, 'ios').rowHeight).toBeCloseTo(42.4);
   });
 
   it.each([50, 100, 105, 200])('projects %s%% into real layout while preserving independent geometry', async padding => {
@@ -42,7 +46,7 @@ describe('canonical padding geometry', () => {
     expect(layout.settings.radio.minHeight).toBeGreaterThanOrEqual(36);
     expect(layout.chat.transcript).toEqual({ paddingHorizontal: 12 * scale, paddingTop: 26, gap: 20 * scale });
     expect(layout.chat.composerSurface).toEqual({ paddingHorizontal: 12 * scale, paddingTop: 4 * scale, paddingBottom: 4 * scale });
-    expect(layout.chat.input).toEqual({ maxHeight: 104 * scale });
+    expect(layout.chat.input).toEqual({ minHeight: 52, maxHeight: 104 * scale });
     expect(layout.chat.welcome).toEqual({ paddingHorizontal: 24 * scale, paddingVertical: 16 * scale, gap: 16 * scale });
     expect(projects.radius).toBe(24); expect(projects.groupRadius).toBe(16);
     expect(projects.title).toBe(projectHomeGeometry.title);

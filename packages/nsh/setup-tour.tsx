@@ -18,19 +18,16 @@ import { nativeCodeTextViewStyles } from './appearance';
 import { SettingsGroup, settingsAction } from './settings-controls';
 import { app, captureHostOperation } from './state';
 import { createSetupTour, setupTourHasPlugin, setupTourPlugins, setupTourProviders, setupTourSteps, type SetupTourController, type SetupTourMetadata, type SetupTourStep } from './setup-tour-core';
-import { createNativeHistoryImport, NativeHistoryImportStep } from './history-import';
-import type { HistoryImportController } from './history-import-core';
 import type { SetupTourLane } from './setup-tour-operation';
 
 export type SetupTourDetail =
   | { kind: 'provider'; providerID?: string }
   | { kind: 'voice'; section: 'asr' | 'tts' | 'doubao' };
 const logos = { openai, anthropic, google, 'github-copilot': copilot, deepseek, openrouter };
-const stepKeys: Record<SetupTourStep, I18nKey> = { models: 'tour.models', plugins: 'tour.plugins', import: 'tour.import', voice: 'tour.voice' };
+const stepKeys: Record<SetupTourStep, I18nKey> = { models: 'tour.models', plugins: 'tour.plugins', voice: 'tour.voice' };
 
 /** Capture once at route/controller construction, never at press/retry time. */
-export function createNativeSetupTour(input: { directory?: string; step?: SetupTourStep; onMove?: (step: SetupTourStep) => void; onClose?: () => void; onHistoryJobsSettled?: (ids: readonly string[]) => void; historyImport?: HistoryImportController; operation?: ReturnType<typeof captureHostOperation> }) {
-  if (input.historyImport && (!input.historyImport.current() || input.historyImport.directory !== (input.directory ?? null))) throw new Error('import_owner_scope_mismatch');
+export function createNativeSetupTour(input: { directory?: string; step?: SetupTourStep; onMove?: (step: SetupTourStep) => void; onClose?: () => void; operation?: ReturnType<typeof captureHostOperation> }) {
   const connection = app.connection(), hostID = connection?.id, origin = connection?.url, authorizationID = connection?.authorizationID;
   let retiredIdentity = false;
   const identityCurrent = () => {
@@ -39,39 +36,31 @@ export function createNativeSetupTour(input: { directory?: string; step?: SetupT
   };
   const operation = input.operation ?? captureHostOperation();
   const tour = createSetupTour({ ...input, send: operation.request, displayCurrent: identityCurrent, current: () => identityCurrent() && operation.current() });
-  const historyImport = input.historyImport ?? createNativeHistoryImport({ directory: input.directory, onJobsSettled: input.onHistoryJobsSettled, operation });
-  const stopCompletion = historyImport.observeCompletion(() => tour.completeImport());
-  return { ...tour, historyImport, async replaceLane(next: ReturnType<typeof captureHostOperation> | SetupTourLane) {
+  return { ...tour, async replaceLane(next: ReturnType<typeof captureHostOperation> | SetupTourLane) {
     if (!identityCurrent()) { tour.dispose(); return false; }
     if (!next.current()) return false;
     await tour.replaceLane({ send: 'request' in next ? next.request : next.send, current: () => identityCurrent() && next.current() }); return tour.current();
-  }, dispose() { stopCompletion(); if (!input.historyImport) historyImport.dispose(); tour.dispose(); } };
+  } };
 }
 
 /** Owns one native NavPage, not a NavStack or a WebView. Main keeps the controller
  * across pushed settings pages and supplies real top-route activity. */
 export function NativeSetupTourPage(props: {
-  controller: SetupTourController & { historyImport: HistoryImportController }; active: boolean;
+  controller: SetupTourController; active: boolean;
   onOpenDetail: (detail: SetupTourDetail) => void;
-  onOpenHistoryTasks: () => void;
   onOpenReadmeLink: (url: string) => Promise<void>;
 }) {
   const state = signal(props.controller.snapshot()), readme = signal<SetupTourMetadata | null>(null), linkError = signal(false);
   const selectedStep = computed(() => state().step);
   const writing = computed(() => state().busy);
-  const history = props.controller.historyImport;
-  const historyState = signal(history.snapshot());
-  const stopHistory = history.subscribe(value => { if (props.active && state().step === 'import' && lifecycle() === 'active') historyState.set(value); });
-  cleanup(stopHistory);
   const unsubscribe = props.controller.subscribe(value => state.set(value));
   cleanup(() => { unsubscribe(); props.controller.activate(false); });
   const active = () => props.active && lifecycle() === 'active' && props.controller.current();
   effect(() => {
     const visible = active(), step = selectedStep(), busy = writing();
-    untracked(() => { props.controller.activate(visible); if (!visible) readme.set(null); else if (step === 'import') historyState.set(history.snapshot()); else if (!busy) void props.controller.refresh(); });
+    untracked(() => { props.controller.activate(visible); if (!visible) readme.set(null); else if (!busy) void props.controller.refresh(); });
   });
-  const blocked = () => !active() || state().busy || historyState()?.writing === true;
-  const historyPrimary = () => { historyState(); return history.primary(); };
+  const blocked = () => !active() || state().busy;
   function detail(value: SetupTourDetail) { if (!blocked()) { if (value.kind === 'provider') props.controller.selectProvider('other'); props.onOpenDetail(value); } }
   async function docs(url: string) {
     if (blocked()) return;
@@ -85,7 +74,7 @@ export function NativeSetupTourPage(props: {
     try { if (!props.onOpenReadmeLink) throw new Error('Resource route unavailable'); await props.onOpenReadmeLink(url); }
     catch { if (active()) linkError.set(true); }
   }
-  return <NavPage testID="setup-tour-page" title={t('tour.title')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnBack={!state().busy && !historyState().writing} onDismiss={() => props.controller.dismissNavigation()}>
+  return <NavPage testID="setup-tour-page" title={t('tour.title')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnBack={!state().busy} onDismiss={() => props.controller.dismissNavigation()}>
     <Scroll class="flex-1" contentClass="p-5 gap-5 pb-6" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}>
       <Text class="text-sm text-muted-foreground">{t('tour.description')}</Text>
       <View class="flex-row flex-wrap gap-2"><Each of={setupTourSteps}>{step => <Button testID={`setup-tour-step-${step()}`} class={settingsAction + ' selected:bg-accent'} selected={state().step === step()} disabled={blocked()} accessibilityLabel={t(stepKeys[step()])} onPress={() => props.controller.move(step())}><Text class="text-foreground">{setupTourSteps.indexOf(step()) + 1} · {t(stepKeys[step()])}</Text></Button>}</Each></View>
@@ -116,13 +105,12 @@ export function NativeSetupTourPage(props: {
           </Button>
           <Text class="text-xs text-muted-foreground">{spec()}</Text>
           <If when={!!state().metadata[spec()]?.latestVersion}><Text class="text-xs text-muted-foreground">{state().metadata[spec()]?.latestVersion}</Text></If>
-          <Text class="text-sm text-muted-foreground">{state().metadata[spec()]?.description || t(state().loading ? 'common.loading' : 'tour.metadataUnavailable')}</Text>
+          <Text class="text-sm text-muted-foreground">{state().metadata[spec()]?.description || (state().loading ? '' : t('tour.metadataUnavailable'))}</Text>
           <If when={!!state().entries && setupTourHasPlugin(state().entries || [], spec())}><Text class="text-xs text-muted-foreground">{t('tour.saved')}</Text></If>
           <Button testID={`setup-tour-readme-${spec()}`} class={settingsAction} disabled={blocked() || !state().metadata[spec()]} onPress={() => readme.set(state().metadata[spec()] || null)}><Text class="text-foreground">README</Text></Button>
         </SettingsGroup>}</Each>
         <Button class={settingsAction} disabled={blocked()} onPress={() => { void docs('https://opencode.ai/docs/ecosystem/#plugins'); }}><Text class="text-foreground">{t('tour.morePlugins')}</Text></Button>
       </If>
-      <If when={state().step === 'import'}><NativeHistoryImportStep controller={history} active={active() && state().step === 'import'} onOpenTasks={props.onOpenHistoryTasks} /></If>
       <If when={state().step === 'voice'}>
         <Text class="text-base text-foreground">{t('tour.voiceHeading')}</Text><Text class="text-sm text-muted-foreground">{t('tour.voiceIntro')}</Text>
         <SettingsGroup title={t('settings.voice.page.section.speechRecognition')}>
@@ -145,8 +133,7 @@ export function NativeSetupTourPage(props: {
     </Scroll>
     <View class="flex-row flex-wrap justify-end gap-2 p-4" style={{ glassEffect: 'regular' }}>
       <Button testID="setup-tour-later" class={settingsAction} disabled={blocked()} onPress={() => props.controller.later()}><Text class="text-foreground">{t('tour.later')}</Text></Button>
-      <If when={state().step === 'import'}><Button testID="setup-tour-import-next" class={settingsAction} disabled={blocked() || historyPrimary().disabled} onPress={() => { void history.proceed(); }}><Text class="text-foreground">{t(historyPrimary().background ? 'historyImport.background' : 'historyImport.next')}</Text></Button></If>
-      <If when={state().step !== 'import'}><Button testID="setup-tour-continue" class={settingsAction} disabled={blocked() || (state().step === 'models' || state().step === 'plugins') && !state().entries} onPress={() => { void props.controller.proceed(); }}><Text class="text-foreground">{t(state().step === 'voice' ? 'tour.finish' : 'tour.continue')}</Text></Button></If>
+      <Button testID="setup-tour-continue" class={settingsAction} disabled={blocked() || (state().step === 'models' || state().step === 'plugins') && !state().entries} onPress={() => { void props.controller.proceed(); }}><Text class="text-foreground">{t(state().step === 'voice' ? 'tour.finish' : 'tour.continue')}</Text></Button>
     </View>
     <Sheet testID="setup-tour-readme" open={!!readme()} detents={[.85]} viewportDetents closeOnSwipe onOpenChange={event => { if (!event.open) readme.set(null); }} popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50">
       <Scroll class="flex-1" contentClass="p-5 gap-4 pb-10"><Text class="text-base text-foreground">{readme()?.name} · README</Text><TextView markdown={readme()?.readme || t('tour.metadataUnavailable')} selectable styles={nativeCodeTextViewStyles()} links="report" onLinkPress={event => { void readmeLink(event.url); }} class="text-foreground" /><If when={linkError()}><Text class="text-sm text-destructive">{t('tour.operationFailed')}</Text></If><Button class={settingsAction} onPress={() => readme.set(null)}><Text class="text-foreground">{t('onboarding.common.actions.back')}</Text></Button></Scroll>

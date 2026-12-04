@@ -102,7 +102,7 @@ describe('NativeSelect production callbacks without engine', () => {
     page.effects();
     expect(has('projects-worktree-no-matches')).toBe(true);
     expect((page.find('List').props.each as Array<{ value: string }>).map(item => item.value)).toEqual(['main', 'remotes/origin/release']);
-    loading = true; branches = []; expect(has('projects-worktree-branches-loading')).toBe(true); expect(has('projects-worktree-no-branches')).toBe(false);
+    loading = true; branches = []; expect(has('projects-worktree-no-branches')).toBe(false);
     loading = false; error = 'isolated read failure'; expect(has('projects-worktree-picker-error')).toBe(true); expect(has('projects-worktree-no-branches')).toBe(false);
     (page.nodes().find(node => node.props.testID === 'projects-worktree-picker-retry-existing')!.props.onPress as () => void)(); expect(prepare).toHaveBeenCalledTimes(1);
     error = ''; expect(has('projects-worktree-no-branches')).toBe(true); expect(has('projects-worktree-no-matches')).toBe(false);

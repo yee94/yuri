@@ -255,11 +255,11 @@ const optionsMaxWidth = 512;
 const pairingInputRowID = 'welcome-pairing-input-row';
 const pairingInputID = 'welcome-pairing-link';
 
-function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
+export function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
   active: () => boolean;
-  onOpenHistory: () => void;
+  onOpenHistory?: () => void;
   onPresenceChange: (present: boolean) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const c = props.controller;
   const android = platform.os === 'android';
@@ -309,7 +309,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
     expanded.set(false);
     displayed.set(null);
     props.onPresenceChange(false);
-    if (notify) props.onClose();
+    if (notify) props.onClose?.();
   }
 
   function animate(target: 0 | 1, from: number) {
@@ -505,7 +505,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
     if (!sheetOpen() || disabled() || props.pendingConnection() || c.panel() !== 'more') return;
     props.setError(null);
     c.pasteError.set('');
-    props.onOpenHistory();
+    props.onOpenHistory?.();
   };
 
   const triggerScan = async () => {
@@ -565,7 +565,9 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
     });
   };
 
-  const title = computed(() => sheetTitleText(pending(), panel()));
+  const title = computed(() => panel() === 'more' && !pending() && !props.onOpenHistory
+    ? t('mobile.connect.link.useLink')
+    : sheetTitleText(pending(), panel()));
   const content = () => <>
           <View
             testID="welcome-sheet-header"
@@ -865,9 +867,9 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
             <If when={!pending() && panel() === 'more'}>
               <View style={{ gap: 24 }}>
                 <View panActivation={bodyPan()} {...bodyResponder}>
-                  <Text role="header" style={{ color: p().foreground, fontSize: 17, lineHeight: 24, fontWeight: '600', marginBottom: 8 }}>
+                  <If when={!!props.onOpenHistory}><Text role="header" style={{ color: p().foreground, fontSize: 17, lineHeight: 24, fontWeight: '600', marginBottom: 8 }}>
                     {t('mobile.connect.link.useLink')}
-                  </Text>
+                  </Text></If>
                   <Text testID="welcome-pairing-help" style={{ color: p()['muted-foreground'], fontSize: 16, lineHeight: 25 }}>
                     {t('mobile.connect.link.help')}
                   </Text>
@@ -957,7 +959,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                   </Button>
                 </View>
 
-                <View panActivation={bodyPan()} {...bodyResponder} style={{ gap: 24 }}>
+                <If when={!!props.onOpenHistory}><View panActivation={bodyPan()} {...bodyResponder} style={{ gap: 24 }}>
                 <Button
                   testID="welcome-open-history"
                   disabled={disabled()}
@@ -984,7 +986,7 @@ function WelcomeOptionsSheet(props: MobileConnectionWelcomeProps & {
                 <Text style={{ color: p()['muted-foreground'], fontSize: 16, lineHeight: 26 }}>
                   {t('mobile.connect.welcome.scanHint')}
                 </Text>
-                </View>
+                </View></If>
               </View>
             </If>
             </View>

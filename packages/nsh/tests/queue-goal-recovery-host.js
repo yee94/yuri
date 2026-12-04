@@ -76,6 +76,16 @@ export function createHost(options = {}, player) {
       return { status: 204, body: null };
     }
     if (path === `${session}/prompt${query}` && method === 'POST') {
+      if (options.queueAdmission) {
+        const expected = `${'Long queue preview '.repeat(12)}\nSecond authored line`;
+        if (body.delivery !== 'queue' || body.text !== expected || typeof body.id !== 'string') throw new Error('Unexpected queued prompt');
+        return new Promise(resolve => setTimeout(() => {
+          if (options.queueAdmission === 'reject') { resolve({ status: 422, body: { message: 'Fixture rejected prompt' } }); return; }
+          const item = { id: body.id, sessionID: 'ses_1', type: 'user', delivery: 'queue', payload: { text: body.text } };
+          items = [...items, item];
+          resolve(ok(item));
+        }, 1500));
+      }
       if (items.some(item => item.id === 'q-recover') || body?.text !== 'Recover queued input' || body.delivery !== 'queue'
         || typeof body.id !== 'string' || JSON.stringify(body.files) !== JSON.stringify([wireFile])
         || Object.keys(body).sort().join(',') !== 'delivery,files,id,text') throw new Error('Unsafe queue recovery dispatch');

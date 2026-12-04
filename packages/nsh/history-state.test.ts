@@ -43,6 +43,30 @@ beforeEach(() => {
 afterEach(() => { h.disposers.forEach(stop => stop()); h.cleanups.forEach(stop => stop()); vi.useRealTimers(); });
 async function open(loadLatestUser = false, beforeOlderHistoryCommit?: () => Promise<void> | undefined) { const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target, { loadLatestUser, beforeOlderHistoryCommit }); await flush(); return { state, chat }; }
 
+it('deduplicates turn changes only within the same remote target and authorization generation', async () => {
+  const { state } = await open();
+  const remote = { hubId: 'hub', hostId: 'remote', instanceId: 'instance', scopeGeneration: 'first' };
+  const first = { ...target, remote };
+  const renewed = { ...target, remote: { ...remote, scopeGeneration: 'second' } };
+  const otherHost = { ...target, remote: { ...remote, hostId: 'other' } };
+  const gate = deferred<{ path: string }[]>();
+  const read = vi.fn(() => gate.promise);
+  const firstRead = state.loadTurnChanges(first, 'turn', read);
+  const duplicate = state.loadTurnChanges(first, 'turn', read);
+
+  await state.loadTurnChanges(renewed, 'turn', async () => [{ path: 'renewed.txt' }]);
+  await state.loadTurnChanges(otherHost, 'turn', async () => [{ path: 'other.txt' }]);
+  await state.loadTurnChanges(target, 'turn', async () => [{ path: 'local.txt' }]);
+  gate.resolve([{ path: 'remote.txt' }]);
+  await Promise.all([firstRead, duplicate]);
+
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(state.cachedTurnChanges(first, 'turn')).toEqual([{ path: 'remote.txt' }]);
+  expect(state.cachedTurnChanges(renewed, 'turn')).toEqual([{ path: 'renewed.txt' }]);
+  expect(state.cachedTurnChanges(otherHost, 'turn')).toEqual([{ path: 'other.txt' }]);
+  expect(state.cachedTurnChanges(target, 'turn')).toEqual([{ path: 'local.txt' }]);
+});
+
 it('searches serially for an authored user across a cursor-only page and releases at the window budget', async () => {
   const assistantPage = (start: number, next: string) => ({ data: rows(start).reverse().map(row => ({ ...row, type: 'assistant' })), cursor: { next } });
   read = url => {

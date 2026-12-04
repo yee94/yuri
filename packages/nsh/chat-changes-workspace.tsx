@@ -5,6 +5,7 @@ import { t } from './i18n';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { app, captureHostRequest } from './state';
+import { bindRemoteRequest } from './runtime';
 import { changeGroups, type ChangesReader } from './chat-changes-model';
 import { changesWriteJournal, createChangesActions } from './chat-changes-actions';
 import { createChangesGeneration, type createChangesDraft, type ChangesGenerationContext } from './chat-changes-generation';
@@ -15,13 +16,15 @@ const iconAction = 'min-h-9 min-w-9 items-center justify-center rounded-lg activ
 const action = 'min-h-11 px-3 rounded-xl bg-secondary active:bg-accent disabled:opacity-40 items-center justify-center';
 
 export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; bottomInset: number; generationContext?: ChangesGenerationContext }) {
-  const request = captureHostRequest();
   const { reader, state } = props.owner;
+  const remote = reader.source.remote;
+  const request = remote ? bindRemoteRequest(app.runtimeScope(), remote) : captureHostRequest();
   const version = signal(0), tree = signal(true), collapsed = signal(new Set<string>()), collapsedGroups = signal(new Set<boolean>()), inputHeight = signal(88), deferredLoaded = signal(false), remotes = signal<string[] | null>(null), remoteError = signal('');
   let alive = true, remoteSerial = 0, resize: { y: number; height: number } | undefined;
   const current = () => alive && props.active !== false && reader.current();
   const changed = () => untracked(() => version.set(version() + 1));
-  const journal = changesWriteJournal(app.runtimeScope()?.hostID ?? '', reader.source.directory, Storage);
+  const hostID = app.runtimeScope()?.hostID ?? '';
+  const journal = changesWriteJournal(remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID, reader.source.directory, Storage);
   const actions = createChangesActions(reader, request, current, changed, journal);
   const generation = createChangesGeneration(reader, request, current, changed, () => props.generationContext ?? {}, props.owner.draft);
   const generated = () => { version(); return generation.state(); };
@@ -99,7 +102,6 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
   return <View class="flex-1">
     <View class="px-4 py-2 gap-2">
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{state().snapshot?.current || reader.source.directory}</Text><Button testID="changes-sync" class={iconAction} disabled={disabled() || dirtyBehind() || !remotes()?.length || !!remoteError()} accessibilityLabel={syncLabel()} onPress={() => { void actions.sync(); }}><Icon name={status().pending ? 'loader-4' : 'refresh'} size={16} /></Button><Button testID="changes-refresh" class={iconAction} disabled={state().loading || status().pending} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => { void reader.refresh(); void refreshRemotes(); }}><Icon name="refresh" size={18} /></Button></View>
-      <If when={state().loading || status().pending}><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></If>
       <If when={!!state().error}><Text role="alert" class="text-sm text-destructive">{state().error}</Text></If>
       <If when={!!remoteError()}><Text role="alert" class="text-sm text-destructive">{remoteError()}</Text></If>
       <If when={!!status().error}><Text role="alert" class="text-sm text-destructive">{actionError()}</Text></If>

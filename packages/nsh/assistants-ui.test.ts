@@ -4,21 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-it('native engine renders real AssistantHome and details without React/DOM; local search issues no HTTP', () => {
+it('native engine renders real AssistantHome and details without catalog search', () => {
   const steps = [
     'await app.waitFor("text:Research Bot");',
     'await app.waitFor("text:Authoritative latest reply");',
     'expect(app.texts().join("\\n")).not.toContain("Never use personality as preview");',
-    'await app.press("id:assistant-toggle-search");',
-    'await app.press("id:assistants-fixture-audit");',
-    'await app.waitUntil(() => app.texts().some(text => text.startsWith("{\\"requests\\":")));',
-    'const searchAudit = JSON.parse(app.texts().find(text => text.startsWith("{\\"requests\\":")));',
-    'const before=app.host.calls().length;',
-    'await app.type("id:assistant-search","Research");',
-    'expect(app.host.calls().length).toBe(before);',
-    'await app.press("id:assistants-fixture-audit");',
-    'await app.waitUntil(() => app.texts().some(text => text.includes("\\"auditReads\\":2")));',
-    'expect(JSON.parse(app.texts().find(text => text.startsWith("{\\"requests\\":")))).toEqual({...searchAudit,auditReads:2});',
+    'expect(app.shows("id:assistant-toggle-search")).toBe(false);',
+    'expect(app.shows("id:assistant-search")).toBe(false);',
     'await app.press("id:assistant-open-a");',
     'expect(app.texts().join("\\n")).toContain("a");',
     'await app.drag("id:assistant-open-a",{x:2,y:45});',
@@ -31,7 +23,7 @@ it('native engine renders real AssistantHome and details without React/DOM; loca
     'expect(app.host.calls().length).toBe(beforeCancel);',
     'expect(app.shows("id:assistant-open-a")).toBe(true);',
     'await app.press("id:assistants-fixture-audit");',
-    'await app.waitUntil(() => app.texts().some(text => text.includes("\\"auditReads\\":3")));',
+    'await app.waitUntil(() => app.texts().some(text => text.includes("\\"auditReads\\":1")));',
     'expect(JSON.parse(app.texts().find(text => text.startsWith("{\\"requests\\":")))).toMatchObject({deleteAttempts:0});',
     'await app.drag("id:assistant-open-a",{x:-100,y:0});',
     'app.onDialog(()=>"Delete");',

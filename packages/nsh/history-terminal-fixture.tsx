@@ -205,7 +205,7 @@ mount(() => {
           const height = event.bounds.size.height, admitted = source.onLayout(event);
           recordFooter('footer-layout', { measurement: { source: 'natural.onLayout', scope: footerScope, contentKey: key, height, admitted } });
         }}>
-        <If when={snapshot()!.more}><Button testID="history-load-older" class={action} disabled={snapshot()!.footerEnabled && snapshot()!.loading} onPress={() => { void run('page', 'footer-button'); }}><Text class="text-muted-foreground">{snapshot()!.footerEnabled && snapshot()!.loading ? '加载中…' : '载入较早记录'}</Text></Button></If>
+        <If when={snapshot()!.more}><Button testID="history-load-older" class={action} disabled={snapshot()!.footerEnabled && snapshot()!.loading} onPress={() => { void run('page', 'footer-button'); }}><Text class="text-muted-foreground">载入较早记录</Text></Button></If>
         </View></View>; }}
       each={rows()} keyExtractor={row => row.key} keyboardDismissMode="interactive">
       {row => {

@@ -29,12 +29,6 @@ describe('native assistant contracts', () => {
     expect(assistantContacts(source).pinned?.id).toBe('a');
     expect(assistantContacts(source).others.map(item => item.id)).toEqual(['b', 'c']);
   });
-  it('searches name and preview, never personality prompt or credentials', () => {
-    const source = [{ id: 'a', name: 'Research', defaultPrompt: 'hidden prompt', latestMessagePreview: { text: 'Latest Answer' } }];
-    expect(assistantContacts(source, 'answer').others).toHaveLength(1);
-    expect(assistantContacts(source, 'RESEARCH').others).toHaveLength(1);
-    expect(assistantContacts(source, 'hidden').others).toHaveLength(0);
-  });
   it('normalizes visible message text, never falls back to model or prompt', () => {
     expect(assistantPreview({ latestMessagePreview: { text: '  Ready\n\n now ' } }, key => key)).toBe('Ready now');
     expect(assistantPreview({ modelID: 'model', defaultPrompt: 'secret' }, key => key)).toBe('assistants.contact.empty');

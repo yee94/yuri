@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { nativeLayoutDensity } from './native-density';
+import { nativeControlScale, nativeLayoutDensity } from './native-density';
 
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -14,11 +14,12 @@ function load(file: string, padding: number) {
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
   }).outputText, { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
-    if (id === 'nsh') return { View: 'View', Text: 'Text', platform: { os: 'ios' }, computed: (read: () => unknown) => read, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
+    if (id === 'nsh') return { View: 'View', Text: 'Text', token: () => '#ffffffff', platform: { os: 'ios' }, computed: (read: () => unknown) => read, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
     if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding) };
+    if (id === './native-density') return { nativeControlScale };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
@@ -55,7 +56,9 @@ it.each([50, 100, 105, 200])('composer chrome %s%% retains its sole measured-hei
   const onHeight = vi.fn();
   const tree = controls.NativeComposerChrome({ state: { swap: { progress: 0, phase: 'tracking' } } as Parameters<typeof controls.NativeComposerChrome>[0]['state'], bottom: 29, children: 'same-editor', compact: 'compact-controls', onHeight }) as Node;
   const expanded = tree.children[0] as Node, compact = tree.children[1] as Node;
-  expect(expanded.children).toEqual(['same-editor']);
+  const [scrim, editor] = expanded.children as [Node, string];
+  expect(editor).toBe('same-editor');
+  expect(scrim.props.style).toMatchObject({ top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: 'linear-gradient(to bottom, #ffffff00 0%, #ffffff99 11.76%, #ffffffe6 29.41%, #ffffffe6 100%)' });
   const style = compact.props.style as Record<string, unknown>;
   expect(style.height).toBe(44); expect(style.bottom).toBe(29);
   expect(style.paddingHorizontal).toBeCloseTo(10 * Math.sqrt(padding / 100));
@@ -68,16 +71,18 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   const controls = load('composer-send.tsx', padding) as unknown as typeof import('./composer-send');
   const send = vi.fn(), stop = vi.fn();
   const tree = controls.NativeComposerSend({ disabled: false, inFlight: false, onPress: send, canAbort: true, hasContent: false, onStop: stop }) as Node;
-  const sendButton = tree.props.else as Node, stopButton = tree.children[0] as Node;
-  expect(tree.props.when).toBe(true);
+  const state = tree.children[0] as Node;
+  const sendButton = state.props.else as Node, stopButton = state.children[0] as Node;
+  expect(state.props.when).toBe(true);
   expect(sendButton.props.style).toEqual(stopButton.props.style);
   const size = sendButton.props.style as { width: number; height: number };
   expect(size.width).toBeCloseTo(32 * Math.sqrt(padding / 100));
   expect(size.height + 2 * Number(sendButton.props.hitSlop)).toBeGreaterThanOrEqual(44);
   (stopButton.props.onPress as () => void)(); expect(stop).toHaveBeenCalledOnce();
   const pending = controls.NativeComposerSend({ disabled: false, inFlight: true, onPress: send, canAbort: true, hasContent: true, onStop: stop }) as Node;
-  expect(pending.props.when).toBe(false);
-  expect((pending.props.else as Node).props.disabled).toBe(true);
+  const pendingState = pending.children[0] as Node;
+  expect(pendingState.props.when).toBe(false);
+  expect((pendingState.props.else as Node).props.disabled).toBe(true);
   expect(send).not.toHaveBeenCalled();
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
 });

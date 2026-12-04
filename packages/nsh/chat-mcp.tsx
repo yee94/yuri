@@ -46,7 +46,6 @@ export function NativeChatMcp(props: { directory: string; active: boolean; open:
       <Button testID="chat-mcp-refresh" class="size-11 items-center justify-center disabled:opacity-40" disabled={!operations.current() || state().loading} accessibilityLabel={t('mcpDropdown.actions.refreshAria')} onPress={() => { void model.refresh(); }}><Icon name="refresh" size={20} /></Button>
       <Button testID="chat-mcp-close" class="size-11 items-center justify-center" accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => props.onOpenChange(false)}><Icon name="close" size={20} /></Button>
     </View>
-    <If when={state().loading}><Text class="text-sm text-muted-foreground px-4">{t('common.loading')}</Text></If>
     <Each of={state().errors}>{error => <Text role="alert" class="text-sm text-destructive px-4">{error()}</Text>}</Each>
     <If when={state().unconfirmed.length > 0}><Text testID="chat-mcp-unconfirmed" role="alert" class="text-sm text-muted-foreground px-4">{t('mcpDropdown.status.unconfirmed')}</Text></If>
     <Scroll class="flex-1" contentClass="gap-1 pt-3" contentStyle={{ paddingBottom: Math.max(safeArea().bottom, 12 + 16 * nativeDensity().scale) }}>

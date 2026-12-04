@@ -198,14 +198,14 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
     if (active) untracked(() => { void load(); });
     else if (timer) { clearTimeout(timer); timer = undefined; }
   });
-  const statusKey = (): I18nKey => {
+  const statusKey = (): I18nKey | undefined => {
     const status = text(state()?.status);
     if (weixin) {
       const keys: Record<string, I18nKey> = { disconnected: 'assistants.weixin.status.disconnected', waiting: 'assistants.weixin.status.waiting', scanned: 'assistants.weixin.status.scanned', verify: 'assistants.weixin.status.verify', connected: 'assistants.weixin.status.connected', reconnecting: 'assistants.weixin.status.reconnecting', expired: 'assistants.weixin.status.expired', error: 'assistants.weixin.status.error', unsupported: 'assistants.weixin.status.unsupported', disabled: 'assistants.weixin.status.disabled' };
-      return keys[status] || 'common.loading';
+      return keys[status];
     }
     const keys: Record<string, I18nKey> = { disabled: 'assistants.channels.status.disabled', unsupported: 'assistants.channels.status.unsupported', disconnected: 'assistants.channels.status.disconnected', connecting: 'assistants.channels.status.connecting', connected: 'assistants.channels.status.connected', reconnecting: 'assistants.channels.status.reconnecting', error: 'assistants.channels.status.error' };
-    return keys[status] || 'common.loading';
+    return keys[status];
   };
   const field = (name: 'clientID' | 'secret' | 'ownerID') => t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.${name}`);
   const canClose = () => !busy();
@@ -217,7 +217,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
         disabled={busy() || discovering() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim()} onPress={() => { void save(); }} /></If>
     } />
     <Scroll class="flex-1" contentStyle={settingsPageContent(safeArea().bottom)} keyboardShouldPersistTaps="handled">
-    <If when={!!state()}><Text class="text-muted-foreground">{t(statusKey())}</Text></If>
+    <If when={!!statusKey()}><Text class="text-muted-foreground">{t(statusKey()!)}</Text></If>
     <If when={!!error() || !!state()?.error}><Text class="text-destructive">{t(errorKey(error() || text(state()?.error), weixin))}</Text></If>
     <If when={(!state() || !!error()) && !loading()}><Button testID="assistant-channel-refresh" class={action} disabled={busy() || discovering()} onPress={() => { void load(); }}><Text class="text-foreground">{t('assistants.actions.retry')}</Text></Button></If>
     <If when={!unavailable() && !weixin}>

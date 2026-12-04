@@ -50,17 +50,22 @@ test.each(['chat-models-fixture.tsx', 'chat-composer-selection-fixture.tsx'])('p
   const purePathDependency = /^node_modules\/\.bun\/pathe@[^/]+\/node_modules\/pathe\/dist\/(?:index|shared\/pathe\.[\w-]+)\.mjs$/;
   const pureModules = new Map<string, string[]>([
     ['packages/ui/src/components/chat/attachmentCitations.ts', ['../../composer/inline-attachment-sync']],
+    ['packages/ui/src/components/chat/fileReferenceParser.ts', ['../../lib/path-utils']],
+    ['packages/ui/src/components/chat/video.ts', []],
     ['packages/ui/src/components/chat/insertionBoundaries.ts', []],
     ['packages/ui/src/components/ui/heightSnapPhysics.ts', []],
     ['packages/ui/src/composer/inline-attachment-sync.ts', []],
     ['packages/ui/src/composer/inline-visual.ts', ['../sync/input-draft-types']],
+    ['packages/ui/src/composer/session-mention-instruction.ts', []],
     ['packages/ui/src/lib/draftStarters.ts', []],
     ['packages/ui/src/lib/modelIdentifier.ts', []],
     ['packages/ui/src/lib/modelVariantOrder.ts', []],
+    ['packages/ui/src/lib/path-utils.ts', []],
     ['packages/ui/src/lib/projectId.ts', []],
     ['packages/ui/src/lib/remote-projects/location.ts', []],
     ['packages/ui/src/lib/slimActivityPart.ts', []],
     ['packages/ui/src/lib/unicodeMetrics.ts', []],
+    ['packages/ui/src/mobile/mobileTabHeaderGeometry.ts', []],
     ['packages/ui/src/stores/composerQuotes.ts', []],
     ['packages/ui/src/sync/context-usage-projection.ts', ['./session-tool-content']],
     ['packages/ui/src/sync/conversation-order.ts', []],
@@ -68,6 +73,7 @@ test.each(['chat-models-fixture.tsx', 'chat-composer-selection-fixture.tsx'])('p
     ['packages/ui/src/sync/question-form.ts', []],
     ['packages/ui/src/sync/session-compaction.ts', []],
     ['packages/ui/src/sync/session-tool-content.ts', []],
+    ['packages/ui/src/sync/streaming-haptic-events.ts', []],
   ]);
   for (const [file, module] of Object.entries(modules)) {
     expect(file.startsWith('packages/nsh/') || allowedShared.test(file) || pureModules.has(file) || pureSearchDependency.test(file) || file === 'packages/ui/src/lib/pathNormalization.ts' || purePathDependency.test(file), `Non-native runtime dependency: ${file}`).toBe(true);
@@ -81,7 +87,12 @@ test.each(['chat-models-fixture.tsx', 'chat-composer-selection-fixture.tsx'])('p
     if (file === 'packages/ui/src/lib/opencode/goal.ts' || file === 'packages/ui/src/lib/followUpBehavior.ts' || file === 'packages/ui/src/components/chat/todo/todoStatus.ts') expect(module.imports).toEqual([]);
     for (const dependency of module.imports) {
       expect(dependency.original?.startsWith('@'), `Unresolved alias in ${file}: ${dependency.original}`).not.toBe(true);
-      if (dependency.external) expect(dependency.path, `Unsupported external runtime in ${file}`).toMatch(/^nsh(?:\/|$)/);
+      if (dependency.external) {
+        // Bun can mark a relative edge to a module in another bundle chunk as external in its metafile.
+        const resolved = dependency.path.startsWith('.') ? path.posix.resolve('/', path.posix.dirname(file), dependency.path).slice(1) : '';
+        if ([resolved, `${resolved}.ts`, `${resolved}.tsx`].some(candidate => Object.hasOwn(modules, candidate))) continue;
+        expect(dependency.path, `Unsupported external runtime in ${file}`).toMatch(/^nsh(?:\/|$)/);
+      }
     }
   }
 });

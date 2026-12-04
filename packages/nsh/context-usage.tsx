@@ -72,7 +72,6 @@ function ContextUsageContent(props: NativeContextUsageProps & { scope: ContextUs
   const ids = computed(() => { version(); return owner.order(); });
   return <List testID="context-usage-list" class="flex-1 bg-background" contentClass="px-5 pb-6 gap-1" each={ids()} keyExtractor={id => id}
     header={<View class="pt-6" style={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 24 + androidNavigationHeaderTopInset() } : undefined}>
-      <If when={state().loading}><Text class={small}>{t('common.loading')}</Text></If>
       <If when={state().error}><View class="gap-2 pb-3"><Text class="text-xs text-destructive">{t('contextSidebar.error.load')}</Text><Text testID="context-usage-error" class="text-xs text-destructive">{state().error}</Text><Button testID="context-usage-retry" class="min-h-11 bg-secondary rounded-lg px-3 items-center justify-center" onPress={props.onRetry}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
       <If when={copyError()}><View><Text class="text-xs text-destructive">{t('memoryDebugPanel.streaming.copy.failed')}</Text><Text class="text-xs text-destructive">{copyError()}</Text></View></If>
       <If when={state().resolved}><ContextUsageSummary owner={owner} revision={version()} showAssistantTps={props.showAssistantTps} locale={props.locale} timeFormat={props.timeFormat} palette={props.palette} /></If>

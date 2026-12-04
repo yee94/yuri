@@ -3,7 +3,7 @@
 await app.waitFor('id:terminal-counters');
 await app.press('id:terminal-toggle-metadata');
 await app.press('id:terminal-probe');
-await app.waitFor('text:加载中…');
+await app.waitUntil(() => app.texts().some(text => text.includes('loading:true')));
 await app.press('id:terminal-commit');
 await app.waitFor('text:已处理');
 expect(app.texts().some(text => text.includes('p1/20 n20 req0 adopt0'))).toBe(true);

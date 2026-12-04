@@ -86,8 +86,8 @@ export function createChatModeAdapter(target: ChatTarget, options?: ChatModeOpti
   }
 
   function headerPaddingTop(): number {
-    if (!isSession) return assistantTopInset(safeArea().top);
-    return usesAndroidSessionHeader ? headerBottom() : 0;
+    // NSH scroll views never take UIKit's automatic insets, so a transparent navigation bar needs this too.
+    return headerBottom();
   }
 
   return Object.freeze({

@@ -11,9 +11,10 @@ export type ChangesSnapshot = {
   diffStats?: Record<string, { insertions: number; deletions: number }>;
 };
 export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
-export type ChangesSource =
+export type ChangesSource = (
   | { kind: 'workspace'; directory: string; workspaceDirectories?: readonly string[]; path?: string; staged?: boolean; targetLine?: number }
-  | { kind: 'turn'; directory: string; sessionID: string; messageID: string; files: HistoricalChange[]; path?: string; targetLine?: number; revision?: string | number; loadFile?: (path: string) => Promise<HistoricalChange | undefined> };
+  | { kind: 'turn'; directory: string; sessionID: string; messageID: string; files: HistoricalChange[]; path?: string; targetLine?: number; revision?: string | number; loadFile?: (path: string) => Promise<HistoricalChange | undefined> }
+) & { remote?: import('./runtime').RemoteRuntimeTarget };
 export type ChangesRead = (path: string) => Promise<unknown>;
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
 let authorityRevision = 0;

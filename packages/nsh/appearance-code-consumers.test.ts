@@ -99,7 +99,7 @@ const stableProps = (props: Record<string, unknown>) => JSON.parse(JSON.stringif
 
 it('discovers every production TextView, including import aliases, and explicitly accounts for all code and literal consumers', () => {
   expect(Object.fromEntries(codeConsumers.map(({ file, renders }) => [file, renders.length]))).toEqual({
-    'application.tsx': 1, 'chat-btw.tsx': 1, 'history-import.tsx': 1, 'resources.tsx': 1, 'schedules.tsx': 1, 'settings-archive.tsx': 2,
+    'application.tsx': 1, 'chat-btw.tsx': 1, 'resources.tsx': 1, 'schedules.tsx': 1, 'settings-archive.tsx': 2,
     'settings-collections.tsx': 1, 'settings-plugin-runtime.tsx': 1, 'settings-skill-files.tsx': 1,
     'setup-tour.tsx': 1, 'transcript-body.tsx': 6, 'transcript-tools.tsx': 2, 'message-text.tsx': 1, 'message-mermaid.tsx': 1,
   });

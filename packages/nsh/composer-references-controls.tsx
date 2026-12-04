@@ -73,7 +73,6 @@ export function NativeReferencePicker(props: {
   });
   return <If when={props.open}>
     <View testID="reference-picker" style={{ ...nativeAutocompleteSurface, ...androidFloatingSurface(), paddingVertical: referenceRowDensity.panelPadding }}>
-      <If when={state().busy && !state().rows.length}><Text class="px-3 py-2 text-xs text-muted-foreground">{t('common.loading')}</Text></If>
       <If when={state().failed}><Button testID="reference-retry" class="min-h-8 px-3 py-1" onPress={() => retry.set(retry() + 1)}><Text class="text-xs text-destructive">{t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
       <If when={!!state().rows.length}>
         <List testID="reference-mixed-list" ref={node => listRef.set(node)} keyboardDismissMode="none" keyboardShouldPersistTaps="always" viewabilityConfig={{ itemVisibleThreshold: 1 }} onViewableItemsChange={info => { visible = new Set(info.viewableItems.filter(item => item.isViewable).map(item => item.key)); }} each={state().rows} keyExtractor={row => row.presentation.id} style={{ height: referencePanelMetrics(state().rows, windowSize().height, props.maxHeight).listHeight }}>{item => {

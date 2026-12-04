@@ -34,9 +34,10 @@ struct NativeAppearanceContract {
         }
         return colors
     }
-    static func validateReset(_ input: Any?, selectedHost: String?) throws {
+    @discardableResult static func validateReset(_ input: Any?, selectedHost: String?) throws -> String? {
         let data = try payload(input, keys: ["hostID"])
         guard data["hostID"] is NSNull || (data["hostID"] as? String).map({ !$0.isEmpty && $0.utf8.count <= 512 && $0 == selectedHost }) == true else { throw Failure.invalid }
+        return data["hostID"] as? String
     }
     static func decode(_ input: Any?, selectedHost: String?, revision: Int) throws -> NativeAppearanceContract {
         let data = try payload(input, keys: ["hostID", "revision", "mode", "cssVars", "fonts"])
@@ -66,11 +67,13 @@ import NativeShell
     private let selectedHost: () -> String?
     private var revision = 0
     private var contract: NativeAppearanceContract?
+    private var appliedHost: String?
+    private var renderedColors: [String: [String: String]]?
     private let fontRegistry: NativeFontRegistry
     private lazy var fonts = NativeFontOwner(dependencies: .registry(fontRegistry)) { [weak self] hostID, revision, projection in
-        guard let self, hostID == self.selectedHost(), revision == self.revision, self.contract != nil else { return }
+        guard let self, hostID == self.selectedHost(), revision == self.revision, let contract = self.contract else { return }
         do {
-            try self.renderFonts(projection)
+            try self.renderFonts(contract, projection)
             self.app?.send("appearance.fonts", projection.value.merging(["hostID": hostID, "fontRevision": revision]) { _, new in new })
         } catch { self.app?.send("appearance.error", ["message": "原生字体应用失败"]) }
     }
@@ -78,8 +81,9 @@ import NativeShell
         self.app = app; self.selectedHost = selectedHost; self.fontRegistry = fontRegistry ?? .shared
         app.handle("appearance.reset") { [weak self] input async throws -> Any? in
             guard let self else { throw CancellationError() }
-            try NativeAppearanceContract.validateReset(input, selectedHost: self.selectedHost())
-            try self.invalidate()
+            let hostID = try NativeAppearanceContract.validateReset(input, selectedHost: self.selectedHost())
+            if let hostID, hostID == self.appliedHost { self.retireRevision() }
+            else { try self.invalidate() }
             return ["revision": self.revision]
         }
         app.handle("appearance.apply") { [weak self] input async throws -> Any? in
@@ -93,32 +97,42 @@ import NativeShell
                   let ticket = data["fontTicket"] as? NSNumber, CFGetTypeID(ticket) != CFBooleanGetTypeID(), ticket.doubleValue == Double(self.fonts.projection.ticket),
                   let contract = self.contract else { throw CancellationError() }
             let projection = self.fonts.select(hostID: hostID, revision: self.revision, fonts: contract.fonts, retry: true)
-            try self.renderFonts(projection)
+            try self.renderFonts(contract, projection)
             return projection.value.merging(["hostID": hostID, "fontRevision": self.revision]) { _, new in new }
         }
     }
+    func retireRevision() {
+        revision += 1
+        fonts.retireSelection()
+    }
     func invalidate() throws {
         revision += 1
+        let hadAppearance = contract != nil || renderedColors != nil
         contract = nil
+        appliedHost = nil
         fonts.invalidate()
+        guard hadAppearance else { return }
         try app?.setThemeOverrides(nil)
-        app?.fontScale = nil
+        renderedColors = nil
         app?.overrideUserInterfaceStyle = .unspecified
     }
     private func apply(_ input: Any?) throws -> [String: Any] {
         let contract = try NativeAppearanceContract.decode(input, selectedHost: selectedHost(), revision: revision)
         guard let app, let hostID = selectedHost() else { throw CancellationError() }
         // Validate the entire contract before changing any previously valid native appearance.
-        self.contract = contract
+        let previousMode = self.contract?.mode
         let projection = fonts.select(hostID: hostID, revision: revision, fonts: contract.fonts)
-        try renderFonts(projection)
-        app.fontScale = 1 // Host percentages are applied to semantic TextStyle sizes, not twice via Dynamic Type.
-        app.overrideUserInterfaceStyle = contract.mode == "system" ? .unspecified : contract.mode == "dark" ? .dark : .light
+        try renderFonts(contract, projection)
+        self.contract = contract
+        appliedHost = hostID
+        if previousMode != contract.mode {
+            app.overrideUserInterfaceStyle = contract.mode == "system" ? .unspecified : contract.mode == "dark" ? .dark : .light
+        }
         return projection.value.merging(["fontRevision": revision,
             "systemColorScheme": UIScreen.main.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"]) { _, new in new }
     }
-    private func renderFonts(_ projection: NativeFontProjection) throws {
-        guard let app, let contract else { throw CancellationError() }
+    private func renderFonts(_ contract: NativeAppearanceContract, _ projection: NativeFontProjection) throws {
+        guard let app else { throw CancellationError() }
         // setThemeOverrides replaces the override document. Merge font tokens into
         // the CURRENT contract; a font completion never captures/replays a palette.
         var cssVars = contract.cssVars
@@ -126,9 +140,11 @@ import NativeShell
             cssVars[variant]?["font-sans"] = projection.ui
             cssVars[variant]?["font-mono"] = projection.mono
         }
+        guard cssVars != renderedColors else { return }
         let encoded = try JSONSerialization.data(withJSONObject: ["cssVars": cssVars])
         guard let json = String(data: encoded, encoding: .utf8) else { throw CancellationError() }
         try app.setThemeOverrides(json)
+        renderedColors = cssVars
     }
 }
 #endif

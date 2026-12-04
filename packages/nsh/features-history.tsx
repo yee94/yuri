@@ -37,7 +37,6 @@ export function FeaturesTaskHistory(props: { identity: TaskIdentity; active: boo
     <List testID="features-history" class="flex-1" contentClass="px-3 pb-6 gap-3" contentStyle={nativeDensity().pages.taskHistory} contentInset={{ bottom: safeArea().bottom }} each={history.runs()} keyExtractor={run => run.id} refreshing={history.loading()} onRefresh={() => { void history.load(); }}
       header={() => <If when={!!history.error()}><Text testID="features-history-error" class="text-destructive">{history.error()}</Text><Button testID="features-history-retry" class="min-h-11 px-3 bg-secondary" disabled={history.loading()} onPress={() => { void history.retry(); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.retry')}</Text></Button></If>}
       empty={() => <>
-        <If when={!history.loaded() && history.loading()}><Text class="p-3 text-muted-foreground">{t('sessions.scheduledTasks.history.loading')}</Text></If>
         <If when={history.loaded() && !history.error()}><ScheduledHistoryEmpty /></If>
       </>}
       footer={() => <If when={history.loaded() && !history.complete()}><Button testID="features-history-more" class="min-h-11 px-3 bg-secondary" disabled={history.loading()} onPress={() => { void history.load(true); }}><Text class="text-foreground">{t('sessions.scheduledTasks.history.loadMore')}</Text></Button></If>}

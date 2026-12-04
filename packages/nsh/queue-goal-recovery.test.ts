@@ -7,7 +7,7 @@ import { createHost } from './tests/queue-goal-recovery-host.js';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const session = '/api/session/ses_1', query = '?directory=%2Fworkspace%2Fproject';
-function run(steps: string[], options?: { promoteSteer?: boolean; firstSend?: boolean }) {
+function run(steps: string[], options?: { promoteSteer?: boolean; firstSend?: boolean; queueAdmission?: 'accept' | 'reject' }) {
   const driver = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/queue-goal-recovery-host.js', [
     'await app.waitFor("text:Native conversation");',
     ...(options?.firstSend ? [] : [
@@ -66,6 +66,34 @@ test('production App recovers cancelled queue input and files beside a live Goal
     'expect(app.shows("id:chat-goal-row")).toBe(true);',
     ...receipt('delete=1 remove=0 steer=0 prompt=1'),
   ]);
+}, 75_000);
+
+test.each(['accept', 'reject'] as const)('production App paints a single-line pending queue row before Host %s', queueAdmission => {
+  const body = `${'Long queue preview '.repeat(12)}\nSecond authored line`;
+  run([
+    'await app.setViewport(320, 874);',
+    'await app.waitFor("id:stop");',
+    `await app.type("id:composer", ${JSON.stringify(body)});`,
+    'await app.press("id:send");',
+    'expect(app.value("id:composer")).toBe("");',
+    'expect(app.shows("id:chat-queue >> text:Queuing…")).toBe(true);',
+    'expect(app.shows("id:send-loading")).toBe(false);',
+    'expect(app.shows("id:session-send-flight")).toBe(false);',
+    'const preview = "text:" + "Long queue preview ".repeat(12) + "...";',
+    'expect(app.count("id:chat-queue >> " + preview)).toBe(1);',
+    'expect(app.layout("id:chat-queue >> " + preview).height).toBeLessThanOrEqual(20);',
+    'expect(app.shows("text:Second authored line")).toBe(false);',
+    ...(queueAdmission === 'accept' ? ['await app.type("id:composer", "Next draft while queuing");'] : []),
+    'await app.waitFor("text:Queuing…", { state: "gone" });',
+    ...(queueAdmission === 'accept' ? [
+      'expect(app.count("id:chat-queue >> " + preview)).toBe(1);',
+      'expect(app.layout("id:chat-queue >> " + preview).height).toBeLessThanOrEqual(20);',
+      'expect(app.value("id:composer")).toBe("Next draft while queuing");',
+    ] : [
+      `await app.waitUntil(() => app.value("id:composer") === ${JSON.stringify(body)});`,
+      'expect(app.count("id:chat-queue >> " + preview)).toBe(0);',
+    ]),
+  ], { queueAdmission });
 }, 75_000);
 
 test('production App starts the steer flight on delayed delivery and keeps typing in the same editor', () => {

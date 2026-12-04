@@ -2,11 +2,9 @@ import { splitPluginSpec } from '../ui/src/components/sections/plugins/pluginPre
 import { parseSpeechSettings, type SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import type { Row } from './model';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsRows, type SettingsRequest } from './settings-protocol';
-import type { HistoryImportController } from './history-import-core';
 import type { SetupTourLane } from './setup-tour-operation';
 
-// Current Web has four steps: history import was added between tools and voice.
-export const setupTourSteps = ['models', 'plugins', 'import', 'voice'] as const;
+export const setupTourSteps = ['models', 'plugins', 'voice'] as const;
 export type SetupTourStep = typeof setupTourSteps[number];
 export const setupTourPlugins = ['opencode-magpie-plugin', '@eficy/opencode2-plugin', '@yee94/opencode-profile'] as const;
 export const setupTourProviders = [
@@ -158,8 +156,6 @@ export function createSetupTour(input: {
           if (data.partial || !providers.some(provider => provider.models && typeof provider.models === 'object' && !Array.isArray(provider.models) && Object.keys(provider.models).length)) { publish({ error: 'tour.noModels' }); return; }
         }
       } else if (state.step === 'plugins') { if (!await savePlugins(state.selected, generation, captured)) return; }
-      // Import has its own confirmed/background job owner; never silently skip it.
-      else if (state.step === 'import') return;
       if (current(generation)) next();
     }),
     later() { if (current() && !flight) next(); },
@@ -168,10 +164,6 @@ export function createSetupTour(input: {
     reopen() { if (!displayCurrent() || flight) return false; turn++; publish({ closed: false, loading: false }); return true; },
     // Explicit detail-owner callbacks may navigate while the Tour is covered.
     // They never mutate a Host and still belong to this captured Host lifetime.
-    completeImport() {
-      if (!hostCurrent() || state.closed || flight || state.step !== 'import') return;
-      turn++; publish({ step: 'voice', loading: false, error: null }); input.onMove?.('voice');
-    },
     completeVoice() {
       if (!hostCurrent() || state.closed || flight || state.step !== 'voice') return;
       turn++; publish({ closed: true, loading: false }); input.onClose?.();
@@ -180,4 +172,4 @@ export function createSetupTour(input: {
   };
   return controller;
 }
-export type SetupTourController = ReturnType<typeof createSetupTour> & { historyImport?: HistoryImportController };
+export type SetupTourController = ReturnType<typeof createSetupTour>;

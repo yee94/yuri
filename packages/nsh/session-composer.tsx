@@ -3,7 +3,7 @@ import { Button, Input, type InputProps } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
-import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
+import { androidChatComposerSurface, composerResizeHandleHeight, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
 import { t } from './i18n';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
@@ -57,7 +57,7 @@ export function NativeSessionComposer(props: {
     return {
       ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
-      paddingTop: props.resizeHandle ? Math.max(spacing.paddingTop, 10) : spacing.paddingTop,
+      paddingTop: props.resizeHandle ? Math.max(spacing.paddingTop, composerResizeHandleHeight()) : spacing.paddingTop,
     };
   };
   return <View class={resizedClass()}>

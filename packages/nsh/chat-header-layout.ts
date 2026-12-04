@@ -1,3 +1,5 @@
+import { nativeControlScale } from './native-density';
+
 /** MobileDetailNavigation: 2.5rem disc, 2.75rem leading column, 3.5rem content,
  * .25rem top/column gap/title inset, 1rem edges. Native keeps the measured 41pt disc.
  */
@@ -15,9 +17,9 @@ export const chatHeaderLayout = {
 /** Web's default mobile detail navigation, in Android density-independent units. */
 export const androidChatHeaderLayout = {
   ...chatHeaderLayout,
-  button: 40,
-  leadingColumn: 44,
-  contentHeight: 56,
+  button: 40 * nativeControlScale,
+  leadingColumn: 44 * nativeControlScale,
+  contentHeight: 56 * nativeControlScale,
   top: 4,
   columnGap: 4,
   titleInset: 4,

@@ -258,7 +258,7 @@ export function createNativeAppearanceSync(deps: {
   function pause() {
     generation++; flight = undefined; paused = true;
   }
-  /** Native transport invalidation fences revisions even for background; restore this Host's valid palette before GET. */
+  /** Renew the native revision and confirm the retained appearance before the next GET. */
   function rebind(hold = false, next?: { scope: AppearanceScope; readSettings: () => Promise<unknown>; readThemes: () => Promise<unknown> }) {
     if (!scope) return;
     if (next) {

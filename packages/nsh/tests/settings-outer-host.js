@@ -9,6 +9,7 @@ export function createHost() {
   let failPreferenceConfirmation = false;
   let failVisibilityPreflight = false, visibilityPreflightArmed = false;
   let notificationWrites = 0, notificationConfigurations = 0, authorization = 'denied';
+  let instanceSelectAttempts = 0;
   const archiveDirectory = '/fixture/archived-worktree';
   let archiveRestored = false, failArchiveVerification = false;
   const archivedSession = () => ({
@@ -32,6 +33,12 @@ export function createHost() {
   let content = 'Original rules\n';
   return { call(name, input) {
     if (name === 'connection.list') return scope.connection(input);
+    if (name === 'connection.select') {
+      if (Object.keys(input).join(',') !== 'id' || input.id !== 'outer-settings-fixture-other') throw new Error('Unexpected saved connection selection');
+      if (++instanceSelectAttempts === 1) throw new Error('host_unavailable');
+      scope.control({ mode: 'other' });
+      return scope.connection({});
+    }
     if (name === 'settings.fixture.scope') return scope.control(input);
     if (name === 'settings.fixture.scopeAudit') return scope.audit(input);
     if (name === 'notification.status' || name === 'notification.openSettings') {
@@ -49,6 +56,11 @@ export function createHost() {
     scope.admit(input);
     const { path, method, body } = input;
     if (method === 'GET' && body !== undefined) throw new Error('Unexpected outer settings read body');
+    if (instanceSelectAttempts >= 2 && method === 'GET') {
+      if (path === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [] } };
+      if (path === '/api/yuri/assistants/snapshot') return { status: 200, body: { assistants: [] } };
+      if (path === '/api/yuri/scheduled-tasks') return { status: 200, body: { tasks: [] } };
+    }
     if (path === '/api/small-model/test' && method === 'POST') {
       if (!body || Object.keys(body).sort().join(',') !== 'mode,modelID,providerID' ||
           body.mode !== 'provider' || body.providerID !== settings.summaryProviderID || body.modelID !== settings.summaryModelID) {

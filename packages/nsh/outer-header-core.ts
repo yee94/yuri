@@ -1,7 +1,10 @@
 import { mobileTabHeader } from '../ui/src/mobile/mobileTabHeaderGeometry';
+import { nativeControlScale } from './native-density';
+
+export const outerHeaderActionSize = mobileTabHeader.actionSize * nativeControlScale;
 
 export function outerHeaderHeight(topInset = 0) {
-  return topInset + mobileTabHeader.topPadding + mobileTabHeader.actionSize + mobileTabHeader.expandedShift;
+  return topInset + mobileTabHeader.topPadding + outerHeaderActionSize + mobileTabHeader.expandedShift;
 }
 
 export function outerHeaderContentTop(topInset = 0) {

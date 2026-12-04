@@ -6,13 +6,16 @@ export function nativePadding(value: unknown): number {
   return Math.round(value);
 }
 
+export const nativeControlScale = 1.06;
+
 export function nativeDensityScale(padding = 100, os?: string): number {
-  return Math.sqrt(padding / 100) * (os === 'android' ? 0.9 : 1);
+  return Math.sqrt(padding / 100) * (os === 'ios' ? nativeControlScale : 1);
 }
 
 export function nativeLayoutDensity(padding = 100, os?: string) {
   const scale = nativeDensityScale(padding, os);
-  const settingsPageGap = os === 'android' ? 18 : 20;
+  const controlScale = os === 'ios' || os === 'android' ? nativeControlScale : 1;
+  const settingsPageGap = 20 * controlScale;
   // Mobile Settings uses literal rem tokens except the row minimum, which opts into --padding-scale.
   const settingsPage = { paddingHorizontal: 18, paddingTop: 12 * scale, paddingBottom: 24, gap: settingsPageGap };
   return {
@@ -66,22 +69,22 @@ export function nativeLayoutDensity(padding = 100, os?: string) {
     },
     settings: {
       page: { ...settingsPage, paddingTop: 12 },
-      group: { gap: 8 },
+      group: { gap: 8 * controlScale },
       groupCaption: { paddingHorizontal: 8 },
       groupMaterial: { borderRadius: 16, borderWidth: 1 },
       actionHeader: { gap: 12, paddingVertical: 12 },
       actionCluster: { gap: 8, maxWidth: '70%' as const },
-      row: { minHeight: Math.max(36, 52 * scale), paddingHorizontal: 14, paddingVertical: os === 'android' ? 10 : 11, gap: 8 },
+      row: { minHeight: Math.max(36, 52 * scale), paddingHorizontal: 14, paddingVertical: 11 * controlScale, gap: 8 * controlScale },
       rowColumns: { gap: 10 },
       rowCopy: { gap: 2, maxWidth: 320 },
       rowValue: { gap: 8 },
       rowValueLimit: 320,
       dividerWidth: 1,
-      control: { minHeight: 36, paddingHorizontal: 8, borderRadius: 10, gap: 8 },
+      control: { minHeight: 36 * controlScale, paddingHorizontal: 8 * controlScale, borderRadius: 10, gap: 8 * controlScale },
       inputWidth: 160,
       multiline: { minHeight: 160, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
       switchTrack: { padding: 3, gap: 2, borderRadius: 10 },
-      switchOption: { minWidth: 44, minHeight: 36, paddingHorizontal: 8, borderRadius: 7 },
+      switchOption: { minWidth: 44 * controlScale, minHeight: 36 * controlScale, paddingHorizontal: 8, borderRadius: 7 },
       section: { gap: 8 * scale }, label: { paddingHorizontal: 4 * scale },
       card: { padding: 16 * scale, gap: 12 * scale },
       field: { minHeight: Math.max(44, 48 * scale), paddingHorizontal: 12 * scale, paddingVertical: 12 * scale },
@@ -101,9 +104,9 @@ export function nativeLayoutDensity(padding = 100, os?: string) {
       status: { gap: 8 * scale, paddingHorizontal: 12 * scale, paddingVertical: 2 * scale },
       actions: { minHeight: Math.max(36, 40 * scale), gap: 6 * scale },
       composerActionMargin: -2 * scale,
-      input: { maxHeight: 104 * nativeDensityScale(padding) },
+      input: { minHeight: 52 * controlScale, maxHeight: 104 * nativeDensityScale(padding) * controlScale },
       welcome: { paddingHorizontal: 24 * scale, paddingVertical: 16 * scale, gap: 16 * scale },
-      compact: { paddingHorizontal: 10 * scale, gap: 12 * scale },
+      compact: { paddingHorizontal: 10 * scale, gap: 12 * scale, height: 44 * controlScale },
       send: { target: 32 * scale, disc: 24 * scale, ghost: 16 * scale, hitSlop: Math.max(6, (44 - 32 * scale) / 2) },
     },
   };

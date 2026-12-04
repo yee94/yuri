@@ -1,10 +1,11 @@
 import { cleanup, effect, lifecycle, signal, untracked } from 'nsh';
 import { app, captureHostOperation, epoch } from './state';
+import type { RemoteRuntimeTarget } from './runtime';
 
 export type PageOperation = ReturnType<typeof captureHostOperation>;
 
 /** Display identity survives suspension. Only explicit operation objects may resume. */
-export function createPageOperations(active: () => boolean = () => true) {
+export function createPageOperations(active: () => boolean = () => true, remote?: RemoteRuntimeTarget) {
   const connection = app.connection();
   const identity = connection && { id: connection.id, url: connection.url, authorizationID: connection.authorizationID };
   const operation = signal<PageOperation | null>(null);
@@ -28,7 +29,7 @@ export function createPageOperations(active: () => boolean = () => true) {
     const visible = active();
     // current() tracks the root's confirmed-readiness signal, including verified
     // legacy snapshots whose null runtimeScope itself does not change on resume.
-    const candidate = captureHostOperation();
+    const candidate = captureHostOperation(remote);
     const admitted = candidate.current();
     untracked(() => {
       if (!displayed || !visible || lifecycle() !== 'active' || !admitted) { retire(); return; }

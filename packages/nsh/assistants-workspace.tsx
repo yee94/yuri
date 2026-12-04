@@ -77,9 +77,9 @@ export function AssistantConversationHeader(props: { bot: Row; active: boolean; 
     <View class="absolute top-0 left-0 right-0" accessible={false} accessibilityElementsHidden style={{ height: scrimHeight(), pointerEvents: 'none', ...(platform.os === 'android'
       ? { backgroundImage: `linear-gradient(to bottom, ${scrimColor()}f2, ${scrimColor()}cc 35%, ${scrimColor()}73 65%, ${scrimColor()}00)` }
       : { backgroundColor: String(token('background')), maskImage: 'linear-gradient(to bottom, #000000f2, #000000cc 35%, #00000073 65%, #00000000)' }) }} />
-    <If when={platform.os !== 'ios'}><View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
+    <View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
       <ChatHeaderBack onPress={props.onBack} />
-    </View></If>
+    </View>
     <AssistantIdentity bot={props.bot} active={props.active} pauseAvatar={props.pauseAvatar} onPress={props.onOpenSettings} />
   </View>;
 }
