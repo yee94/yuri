@@ -1,4 +1,5 @@
 import { record, type ChatTarget, type Connection, type Message, type MessagePage, type Row } from './model';
+import { sessionDraftHost } from './runtime';
 import type { NativeRevert } from './transcript-actions-core';
 import type { HistoricalChange } from './chat-changes-model';
 
@@ -33,9 +34,19 @@ function authorizationOf(key: string): string | undefined {
   try { const value: unknown = JSON.parse(key); if (Array.isArray(value) && typeof value[0] === 'string' && typeof value[1] === 'string') return JSON.stringify(value.slice(0, 2)); } catch { /* Legacy non-JSON keys have no authorization owner. */ }
 }
 
-/** Authorization generation, not endpoint or short-lived runtime lease, partitions disk data. */
+/**
+ * Authorization generation, not endpoint or short-lived runtime lease, partitions disk data. A remote session reads
+ * through its own Hub lease, so its partition also carries the remote Host/instance identity; without it a remote
+ * transcript would collide with a local session sharing its directory and id. The first two entries stay the
+ * authorization pair, which is what exact retirement matches on.
+ */
 export function nativeHistoryCacheKey(connection: Connection | null, target: ChatTarget): string | null {
-  return connection?.authorizationID ? JSON.stringify([connection.id, connection.authorizationID, target.kind, target.directory, target.id]) : null;
+  if (!connection?.authorizationID) return null;
+  const remote = target.remote;
+  return remote
+    ? JSON.stringify([connection.id, connection.authorizationID, target.kind, target.directory, target.id,
+      sessionDraftHost(connection, connection.id, remote), remote.scopeGeneration ?? null])
+    : JSON.stringify([connection.id, connection.authorizationID, target.kind, target.directory, target.id]);
 }
 
 /** Only a fully settled window may skip the Host read; unsettled rows are still displayed. */

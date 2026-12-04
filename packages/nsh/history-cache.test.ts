@@ -9,6 +9,20 @@ function storageFixture() {
   return { values, getItem: vi.fn(async (key: string) => values.get(key) ?? null), setItem: vi.fn(async (key: string, value: string) => { values.set(key, value); }), removeItem: vi.fn(async (key: string) => { values.delete(key); }) };
 }
 const authorizationKey = (connection = 'host', authorization = 'auth', id = 'session') => JSON.stringify([connection, authorization, 'session', '/repo', id]);
+it('partitions a remote display seed by its Hub authorization and remote Host identity', () => {
+  const connection = { id: 'fixture', label: 'Fixture', url: 'https://fixture.example', lastUsedAt: 0, authorizationID: 'fixture-authorization' };
+  const target = { kind: 'session' as const, id: 'history-scope', title: 'History fixture', directory: '/fixture' };
+  const remote = { hubId: 'hub', hostId: 'remote', instanceId: 'instance', scopeGeneration: 'first' };
+  const local = nativeHistoryCacheKey(connection, target)!;
+  const remoteKey = nativeHistoryCacheKey(connection, { ...target, remote })!;
+  expect(remoteKey).not.toBe(local);
+  // Exact retirement matches the first two entries, so a remote record stays inside its Hub authorization domain.
+  expect(JSON.parse(remoteKey).slice(0, 2)).toEqual(['fixture', 'fixture-authorization']);
+  expect(nativeHistoryCacheKey(connection, { ...target, remote: { ...remote, hostId: 'other' } })).not.toBe(remoteKey);
+  expect(nativeHistoryCacheKey(connection, { ...target, remote: { ...remote, scopeGeneration: 'second' } })).not.toBe(remoteKey);
+  expect(nativeHistoryCacheKey({ ...connection, authorizationID: undefined }, { ...target, remote })).toBeNull();
+  expect(nativeHistoryCacheKey(null, target)).toBeNull();
+});
 it('publishes validation in memory only and does not revive it after an in-flight disk write', async () => {
   const storage = storageFixture(), cache = createNativeHistoryCache(storage), key = authorizationKey();
   const validation = { generation: 2, at: 100 };

@@ -108,6 +108,29 @@ it('keeps a short cold opening pending until the earlier clipped turn can be sho
   expect(requests()).toHaveLength(2);
 });
 
+it('shows an authoritative first page that already starts at an authored user while the opening fill continues', async () => {
+  const context = deferred<unknown>();
+  read = url => url.searchParams.has('cursor') ? context.promise : shortOpening();
+  const { chat } = await open(true);
+  expect(chat.messagesResolved()).toBe(true);
+  expect(chat.initialHistoryPending()).toBe(true);
+  // The reader sees the newest turn now; the fill keeps paging above it instead of holding the transcript back.
+  expect(chat.historyDisplayable()).toBe(true);
+  expect(chat.presentedMessages().map(row => row.id)).toEqual(['row-100', 'reply-100']);
+});
+
+it('keeps a first page without an authored user hidden until the opening fill finds one', async () => {
+  const context = deferred<unknown>();
+  read = url => url.searchParams.has('cursor') ? context.promise : { data: Array.from({ length: 20 }, (_, index) => toolStep(`step-${index}`)).reverse(), cursor: { next: token } };
+  const { chat } = await open(true);
+  expect(chat.messagesResolved()).toBe(true);
+  expect(chat.initialHistoryPending()).toBe(true);
+  expect(chat.historyDisplayable()).toBe(false);
+  context.resolve(window([rows(0, 1)[0], ...Array.from({ length: 18 }, (_, index) => toolStep(`prior-${index}`))], null)); await flush();
+  expect(chat.initialHistoryPending()).toBe(false);
+  expect(chat.historyDisplayable()).toBe(true);
+});
+
 it('stops after the newest page when one turn already has enough visible CJK body text', async () => {
   read = url => {
     if (url.searchParams.has('cursor')) throw new Error('Unexpected older read');
