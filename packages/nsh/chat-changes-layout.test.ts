@@ -33,6 +33,7 @@ function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight
     '../ui/src/components/chat/changedFiles': { extractGitChangedFiles: () => [], summarizeGitChangedFiles: () => ({ count: 1, insertions: 1, deletions: 1 }) },
     '../ui/src/components/chat/lib/turns/workspaceTurnChanges': {},
     './chat-haptics': { chatPressFeedback: () => {} }, './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
+    './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './state': { epoch: () => 1 },
     './appearance': { nativeChatTextStyle: () => ({ fontFamily: 'monospace', fontSize: 13 }) },
     './chat-changes-model': model, './chat-changes-layout': layout,
@@ -188,6 +189,50 @@ test('historical on-demand added status remains owned metadata for dynamic layou
   await reader.select('new.ts'); expect(reader.state().diff?.status).toBe('added');
   const f = fixture({ reader, state: reader.state, snapshot: () => null, draft: createChangesDraft() }, 1600);
   try { expect(f.render('sheet', 'dynamic').props.layout).toBe('unified'); expect(calls).toEqual(['/api/yuri/sessions/s/changes?directory=%2Ffixture&messageID=m&file=new.ts']); } finally { f.dispose(); }
+});
+
+test('historical diff failures render the shared unavailable banner without raw Host text', async () => {
+  let fail: () => never = () => { throw Object.assign(new Error('HTTP 502: upstream'), { status: 502 }); };
+  const reads: string[] = [];
+  const reader = model.createChangesReader({ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', files: [{ path: 'notes.md', after: 'written body' }] }, async path => { reads.push(path); return fail(); });
+  await reader.select('notes.md');
+  const f = fixture({ reader, state: reader.state, snapshot: () => null, draft: createChangesDraft() }, 402);
+  try {
+    const texts = (root: Element) => f.nodes(root).filter(node => node.type === 'Text').map(node => node.children.join(''));
+    let nodes = f.nodes(f.sheet('inline', () => {}));
+    let banner = nodes.find(node => node.type === 'NativeFilePreviewUnavailable')!;
+    expect(banner.props).toMatchObject({ testID: 'changes-diff-unavailable', error: true, message: 'diffView.state.failedToLoadDiff', retryTestID: 'changes-diff-refresh' });
+    expect(texts(f.sheet('inline', () => {})).some(text => text.includes('HTTP 502'))).toBe(false);
+    expect(nodes.some(node => node.type === 'Button' && node.props.testID === 'changes-diff-refresh')).toBe(false);
+    fail = () => { throw Object.assign(new Error('HTTP 400: messageID is required'), { status: 400 }); };
+    (banner.props.retry as () => void)(); await settle();
+    expect(reads).toHaveLength(2);
+    nodes = f.nodes(f.sheet('inline', () => {}));
+    banner = nodes.find(node => node.type === 'NativeFilePreviewUnavailable')!;
+    expect(banner.props.message).toBe('mobile.changes.diffDetail.historyUnavailable');
+    expect(banner.props.retry).toBeUndefined();
+    expect(nodes.some(node => node.props.testID === 'changes-diff-refresh')).toBe(false);
+    expect(texts(f.sheet('inline', () => {})).some(text => text.includes('HTTP 400') || text.includes('messageID'))).toBe(false);
+  } finally { f.dispose(); }
+});
+
+test('a retained diff keeps a localized inline notice instead of the banner when its refresh fails', async () => {
+  let fail = false;
+  const reader = model.createChangesReader({ kind: 'workspace', directory: '/fixture' }, async path => {
+    if (path.startsWith('/api/git/status?')) return { isClean: false, files: [{ path: 'a.ts', index: 'M', working_dir: 'M' }] };
+    if (fail) throw Object.assign(new Error('HTTP 503: Neutral diff offline'), { status: 503 });
+    return { original: 'old', modified: 'new' };
+  });
+  await reader.refresh(); await reader.select('a.ts'); fail = true; await reader.retryDiff();
+  const f = fixture({ reader, state: reader.state, snapshot: () => reader.state().snapshot, draft: createChangesDraft() }, 402);
+  try {
+    const nodes = f.nodes(f.sheet('inline', () => {}));
+    expect(nodes.some(node => node.type === 'NativeFilePreviewUnavailable')).toBe(false);
+    expect(nodes.some(node => node.type === 'DiffView')).toBe(true);
+    const alerts = nodes.filter(node => node.type === 'Text' && node.props.role === 'alert').map(node => node.children.join(''));
+    expect(alerts).toEqual(['diffView.state.failedToLoadDiff']);
+    expect(nodes.some(node => node.type === 'Button' && node.props.testID === 'changes-diff-refresh')).toBe(true);
+  } finally { f.dispose(); }
 });
 
 test.each(['inline', 'side-by-side'] as const)('production %s diff retains native hunk ref, target navigation and stale-completion fence', async preference => {

@@ -22,6 +22,8 @@ let authorityRevision = 0;
 export const nextChangesAuthorityRevision = () => ++authorityRevision;
 
 class DiffTooLarge extends Error {}
+/** The turn recorded no authoritative body for this file; retrying the same read cannot produce one. */
+export class HistoricalDiffUnavailable extends Error {}
 
 // Check before splitting a patch or creating DiffView's virtual rows and intraline data.
 function requireBoundedDiff(raster: boolean, ...texts: string[]) {
@@ -88,7 +90,7 @@ async function historicalFile(source: Extract<ChangesSource, { kind: 'turn' }>, 
     const legacy = object(await read(`/api/session/${encodeURIComponent(source.sessionID)}/diff?${query}`));
     diff = object(Array.isArray(legacy.data) ? legacy.data.find(value => object(value).file === path) : undefined);
   }
-  if (diff.file !== path) throw new Error('Historical diff body unavailable');
+  if (diff.file !== path) throw new HistoricalDiffUnavailable('Historical diff body unavailable');
   const status = diff.status === 'added' || diff.status === 'deleted' || diff.status === 'modified' || diff.status === 'renamed' ? diff.status : undefined;
   return { path, ...(typeof diff.patch === 'string' ? { patch: diff.patch } : {}), ...(typeof diff.before === 'string' ? { before: diff.before } : {}), ...(typeof diff.after === 'string' ? { after: diff.after } : {}), ...(typeof diff.isBinary === 'boolean' ? { isBinary: diff.isBinary } : {}), ...(status ? { status } : {}) };
 }
@@ -137,13 +139,15 @@ export function patchLines(patch: string): PatchLine[] {
   });
 }
 
-type ChangesState = { snapshot: ChangesSnapshot | null; statusAuthorityRevision: number; gitRepository: boolean | null; loading: boolean; error: string; path: string; staged: boolean; diff: HistoricalChange | null; diffLoading: boolean; diffError: string; diffTooLarge: boolean };
+type ChangesState = { snapshot: ChangesSnapshot | null; statusAuthorityRevision: number; gitRepository: boolean | null; loading: boolean; error: string; path: string; staged: boolean; diff: HistoricalChange | null; diffLoading: boolean; diffError: string; diffUnavailable: boolean; diffTooLarge: boolean };
 /** A page-owned reader, not a second cache: close/Host/selection fences all awaits. */
 export function createChangesReader(source: ChangesSource, read: ChangesRead, current: () => boolean = () => true, notify: () => void = () => {}) {
-  let state: ChangesState = { snapshot: null, statusAuthorityRevision: 0, gitRepository: null, loading: false, error: '', path: '', staged: false, diff: null, diffLoading: false, diffError: '', diffTooLarge: false };
+  let state: ChangesState = { snapshot: null, statusAuthorityRevision: 0, gitRepository: null, loading: false, error: '', path: '', staged: false, diff: null, diffLoading: false, diffError: '', diffUnavailable: false, diffTooLarge: false };
   let statusSerial = 0, diffSerial = 0;
   const update = (next: Partial<ChangesState>) => { state = { ...state, ...next }; notify(); };
   const failure = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+  // A Host that rejects the historical request (400) or no longer has it (404) answers the same on retry.
+  const unavailable = (cause: unknown) => source.kind === 'turn' && (cause instanceof HistoricalDiffUnavailable || [400, 404].includes(Number(object(cause).status)));
   async function refresh() {
     if (!current() || source.kind === 'turn') return;
     const serial = ++statusSerial;
@@ -168,7 +172,7 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
     if (!current()) return;
     const serial = ++diffSerial;
     const same = state.path === path && state.staged === staged;
-    update({ path, staged, diff: same ? state.diff : null, diffLoading: true, diffError: '', diffTooLarge: false });
+    update({ path, staged, diff: same ? state.diff : null, diffLoading: true, diffError: '', diffUnavailable: false, diffTooLarge: false });
     try {
       let diff: HistoricalChange;
       if (source.kind === 'workspace') {
@@ -178,24 +182,24 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
         diff = { path, before: body.original, after: body.modified, isBinary: body.isBinary === true };
       } else {
         const file = source.files.find(file => file.path === path);
-        if (!file) throw new Error('Historical file unavailable');
+        if (!file) throw new HistoricalDiffUnavailable('Historical file unavailable');
         const available = historicalBody(file);
         const loaded = available ? undefined : await source.loadFile?.(path);
         const body = available ?? historicalBody(loaded ?? await historicalFile(source, file.repoRelativePath ?? path, read, () => current() && serial === diffSerial).then(diff => ({ ...diff, path })));
-        if (!body || body.path !== path) throw new Error('Historical diff body unavailable');
+        if (!body || body.path !== path) throw new HistoricalDiffUnavailable('Historical diff body unavailable');
         diff = body;
       }
       if (current() && serial === diffSerial) update({ diff, diffError: '' });
     } catch (cause) {
       if (current() && serial === diffSerial) {
         if (cause instanceof DiffTooLarge) update({ diff: null, diffTooLarge: true });
-        else update({ diffError: failure(cause) });
+        else update({ diffError: failure(cause), diffUnavailable: unavailable(cause) });
       }
     }
     finally { if (current() && serial === diffSerial) update({ diffLoading: false }); }
   }
   return { source, current, state: () => state, refresh, select, retryDiff: () => select(state.path, state.staged),
-    back() { diffSerial++; update({ path: '', diff: null, diffLoading: false, diffError: '', diffTooLarge: false }); },
+    back() { diffSerial++; update({ path: '', diff: null, diffLoading: false, diffError: '', diffUnavailable: false, diffTooLarge: false }); },
     cancel() { statusSerial++; diffSerial++; update({ loading: false, diffLoading: false }); },
   };
 }

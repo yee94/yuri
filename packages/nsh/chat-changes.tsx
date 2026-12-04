@@ -7,6 +7,7 @@ import { buildWorkspaceRepoLabels, prefixWorkspaceFilePath } from '../ui/src/com
 import { t } from './i18n';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
+import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
 import { epoch } from './state';
 import { nativeChatTextStyle } from './appearance';
 import { nativeChangeLocation, nativeSourceHunks, type ChangesSource, type HistoricalChange } from './chat-changes-model';
@@ -311,6 +312,8 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
     void wrapPreferenceSave.catch(cause => { if (wrapAlive) wrapError.set(String(cause)); });
   }
   const image = () => isImageFile(state().path);
+  // Raw failure text stays diagnostic state; a retained diff keeps only a localized inline notice.
+  const inlineError = () => state().diffError && state().diff ? t('diffView.state.failedToLoadDiff') : viewError() || wrapError();
   const textDiff = () => !!state().diff && !state().diff?.isBinary && !image();
   const isNew = computed(() => nativeDiffIsNew(reader.source, state().snapshot, state().path, state().diff));
   const layoutChoice = signal(diffLayoutOverride);
@@ -331,7 +334,12 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
   return <View class="flex-1">
     <NativeChangesHeader owner={props.owner} repoLabel={props.repoLabel} onClose={props.onClose} actions={actions} />
     <If when={state().diffTooLarge}><Text testID="changes-diff-too-large" role="alert" class="px-4 text-sm text-muted-foreground">{t('mobile.changes.diffDetail.tooLarge')}</Text></If>
-    <If when={!!state().diffError || !!viewError() || !!wrapError()}><Text role="alert" class="px-4 text-sm text-destructive">{state().diffError || viewError() || wrapError()}</Text><Button testID="changes-diff-refresh" class={action} disabled={state().diffLoading} onPress={() => { void reader.retryDiff(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
+    <If when={!!state().diffError && !state().diff}>
+      <NativeFilePreviewUnavailable error testID="changes-diff-unavailable"
+        message={t(state().diffUnavailable ? 'mobile.changes.diffDetail.historyUnavailable' : 'diffView.state.failedToLoadDiff')}
+        retry={state().diffUnavailable ? undefined : () => { void reader.retryDiff(); }} retryTestID="changes-diff-refresh" retryLabel={t('diffView.actions.retry')} />
+    </If>
+    <If when={!!inlineError()}><Text role="alert" class="px-4 text-sm text-destructive">{inlineError()}</Text><Button testID="changes-diff-refresh" class={action} disabled={state().diffLoading} onPress={() => { void reader.retryDiff(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></If>
     <If when={state().diff?.isBinary}><Text class="p-4 text-muted-foreground">{t('diffView.binary.unavailable')}</Text></If>
     <If when={!!state().diff && !state().diff?.isBinary && image()}>
       <If when={reader.source.kind === 'turn' && [state().diff?.before, state().diff?.after].some(value => typeof value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value))} else={<Text testID="changes-image-unavailable" class="p-4 text-muted-foreground">{t('mobile.changes.diffDetail.imageUnavailable')}</Text>}>
