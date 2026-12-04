@@ -39,7 +39,7 @@ function load(os = 'ios', installed = true, options?: { safeTop?: number; inShee
     './chat-header-layout': { androidChatHeaderLayout },
     './chat-chrome-native': { NativeChatBackButton: 'FixedBack' },
     './chat-haptics': { chatPressFeedback: haptic },
-    './glass-surface': { androidFloatingSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }) },
+    './glass-surface': { androidFloatingSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }), androidFlatSurface: () => ({ backgroundColor: '#111111', borderWidth: 0.5 }) },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key },
     './navigation-inset': {

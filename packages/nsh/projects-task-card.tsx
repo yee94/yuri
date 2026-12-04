@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, computed, effect, Image, lifecycle, PanResponder, reduceMotion, signal, Text, token, untracked, View } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, Image, lifecycle, PanResponder, reduceMotion, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { IconName } from '../ui/src/components/icon/icons';
@@ -28,6 +28,12 @@ export type TaskRailAction = {
 const inset = 18, bodyInset = inset + 54, actionSize = 36, railActionWidth = 64;
 const meta = { fontSize: 11, lineHeight: 14, numberOfLines: 1 } as const;
 const noActions: readonly TaskRailAction[] = [];
+/** The platform decides on the main thread, so the scroll view around a row waits for it: sideways past 10pt is the row's drag, 12pt down first stays with the scroll. */
+const swipeActivation = { activeOffsetX: 10, failOffsetY: 12 } as const;
+/** A closed rail only opens to the left; an open one also closes to the right. */
+const revealActivation = { ...swipeActivation, direction: 'left' } as const;
+/** How far the row still follows past its rail, asymptotically. */
+const rubberBand = 56;
 
 /** Same configured project accents as Web TaskProjectBadge; task surfaces stay neutral. */
 export function taskProjectIconColor(key: string | undefined): string {
@@ -92,20 +98,47 @@ export function ProjectsTaskCard(props: {
   const progress = () => full() ? Math.max(0, Math.min(1, (-offset() - railWidth()) / (fullDistance() - railWidth()))) : 0;
   const fullWidth = () => railActionWidth + (Math.max(railWidth(), -offset()) - railActionWidth) * progress();
   const availability = computed(() => actions().map(action => `${action.id}:${action.label}:${!!action.disabled}:${!!action.fullSwipe}`).join('|'));
-  let start = 0, suppress = false, vertical = false, claimed = false, impactDelivered = false;
+  let start = 0, base = 0, suppress = false, claimed = false, impactDelivered = false, fingerX: number | undefined, grabbed = '';
   const close = () => {
     claimed = false;
     if (offset() !== 0) offset.set(0);
     if (dragging()) dragging.set(false);
   };
+  /** The row follows the finger: a full swipe travels its whole way, anything else resists past the rail instead of stopping dead. */
+  const follow = (raw: number) => {
+    const primary = full(), rail = railWidth();
+    const limit = primary ? Math.max(rail + 96, width()) : rail;
+    let next = Math.min(0, raw);
+    const over = -next - limit;
+    if (over > 0) next = -limit - over / (1 + over / rubberBand);
+    if (primary && !impactDelivered && -next >= fullDistance()) {
+      impactDelivered = true;
+      Haptics.impact('medium');
+    }
+    offset.set(next);
+  };
+  /** The drag is over without its release (a second finger, a retired lane, another row revealed): back to where it was granted. */
+  const abandon = () => {
+    if (!claimed) return;
+    claimed = false;
+    dragging.set(false);
+    offset.set(start);
+    if (!start) props.onReveal?.(null);
+  };
   effect(() => {
-    props.identity; props.current; availability();
-    if (claimed) suppress = true;
+    const identity = props.identity, current = props.current;
+    availability();
+    // A live update while dragging must not pull the row out from under the finger: only a row that is no longer this one, or no longer current, ends the drag.
+    if (claimed) {
+      suppress = true;
+      if (identity !== grabbed || !current) untracked(abandon);
+      return;
+    }
     untracked(close);
   });
   effect(() => {
     if (props.revealed !== props.identity) {
-      if (claimed) suppress = true;
+      if (claimed) { suppress = true; untracked(abandon); return; }
       untracked(close);
     }
   });
@@ -116,49 +149,40 @@ export function ProjectsTaskCard(props: {
     props.onReveal?.(null);
     props.onAction?.(id);
   };
-  const pan = props.onReveal && PanResponder.create({
-    onStartShouldSetPanResponder: () => {
-      if (props.revealed && props.revealed !== props.identity) props.onReveal?.(null);
-      suppress = false; vertical = false; return false;
-    },
-    onMoveShouldSetPanResponder: (_, g) => {
-      if (!props.current || vertical || g.numberActiveTouches !== 1 || !railWidth()) return false;
-      if (Math.abs(g.dy) > 10 && Math.abs(g.dy) > Math.abs(g.dx)) {
-        vertical = true; suppress = true; close();
-        if (props.revealed === props.identity) props.onReveal?.(null);
-        return false;
-      }
-      return Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) && (offset() !== 0 || g.dx < 0);
-    },
-    onPanResponderGrant: () => { start = offset(); suppress = true; claimed = true; impactDelivered = false; dragging.set(true); props.onReveal?.(props.identity); },
-    onPanResponderMove: (_, g) => {
-      if (!claimed || !props.current) return;
-      if (g.numberActiveTouches !== 1) { close(); props.onReveal?.(null); return; }
-      const primary = full();
-      const limit = primary ? Math.max(railWidth() + 96, width()) : railWidth();
-      const next = Math.max(-limit, Math.min(0, start + g.dx));
-      if (primary && !impactDelivered && -next >= fullDistance()) {
-        impactDelivered = true;
-        Haptics.impact('medium');
-      }
-      offset.set(next);
-    },
-    onPanResponderRelease: () => {
-      if (!claimed || !props.current) return;
-      const primary = full();
-      if (primary && -offset() >= fullDistance()) { action(primary.id); return; }
-      claimed = false;
+  /** Where the row rests once the finger lifts: a flick counts as much as the distance. */
+  const settle = (terminated: boolean, vx: number) => {
+    if (!claimed) return;
+    const at = offset(), rail = railWidth(), primary = full(), wasOpen = start !== 0, released = !terminated && props.current;
+    claimed = false;
+    if (released && primary && -at >= fullDistance()) { action(primary.id); return; }
+    const rest = !released ? start
+      : wasOpen ? (at - start > 10 || vx >= 600 ? 0 : -rail)
+      : at < -rail * .35 || (vx <= -600 && at <= -rail * .2) ? -rail : 0;
+    batch(() => {
       dragging.set(false);
-      const open = !(start !== 0 && offset() - start > 10) && offset() < -railWidth() * .35;
-      offset.set(open ? -railWidth() : 0);
-      if (!open) props.onReveal?.(null);
+      offset.set(rest);
+      if (!rest) props.onReveal?.(null);
+    });
+  };
+  // `panActivation` gates the row: the platform activates it, so these `…ShouldSetPanResponder` handlers are never asked and the row is the responder exactly while its pan is active.
+  const pan = props.onReveal && PanResponder.create({
+    onPanResponderGrant: event => {
+      start = offset();
+      // The gesture state starts at the grant, so the distance the finger already travelled would be lost: follow it here instead of leaving a dead zone.
+      base = start + (fingerX === undefined ? 0 : event.pageX - fingerX);
+      grabbed = props.identity;
+      suppress = true; claimed = true; impactDelivered = false;
+      if (!props.current) { abandon(); return; }
+      batch(() => { dragging.set(true); props.onReveal?.(props.identity); follow(base); });
     },
-    onPanResponderTerminate: () => {
+    onPanResponderMove: (_, g) => {
       if (!claimed) return;
-      claimed = false; dragging.set(false); offset.set(start);
-      if (!start) props.onReveal?.(null);
+      if (!props.current || g.numberActiveTouches !== 1) { abandon(); return; }
+      follow(base + g.dx);
     },
-    onPanResponderTerminationRequest: () => true,
+    onPanResponderRelease: (_, g) => settle(false, g.vx),
+    onPanResponderTerminate: () => settle(true, 0),
+    onPanResponderTerminationRequest: () => !claimed,
     onShouldBlockNativeResponder: () => claimed,
   });
   const openMenu = () => {
@@ -169,9 +193,13 @@ export function ProjectsTaskCard(props: {
   const waitingLabel = () => t(props.indicator === 'question' ? 'sessions.sidebar.session.status.questionRequired' : 'sessions.sidebar.session.status.permissionRequired');
   const transition = () => dragging() || reduceMotion() ? 0 : 150;
   const muted = () => String(token('muted-foreground'));
-  return <View {...pan?.panHandlers} class="relative flex-col overflow-hidden" testID={`projects-task-row-${props.id}`} onLayout={pan ? event => width.set(event.bounds.size.width) : undefined}>
+  const activation = () => !pan || !props.current ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation;
+  return <View {...pan?.panHandlers} panActivation={activation()} class="relative flex-col overflow-hidden" testID={`projects-task-row-${props.id}`}
+    onTouchStart={event => { fingerX = event.pageX; suppress = false; if (props.revealed && props.revealed !== props.identity) props.onReveal?.(null); }}
+    onTouchCancel={() => { if (!claimed && offset() !== 0) { close(); props.onReveal?.(null); } }}
+    onLayout={pan ? event => width.set(event.bounds.size.width) : undefined}>
     <If when={offset() < 0}>
-      <View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: Math.max(railWidth(), -offset()), transform: [{ translateX: Math.max(0, railWidth() + offset()) }] }}>
+      <View class="absolute right-0 top-0 bottom-0 flex-row" style={{ width: full() ? Math.max(railWidth(), -offset()) : railWidth(), transform: [{ translateX: Math.max(0, railWidth() + offset()) }] }}>
         <Each of={actions()} key={entry => entry.id}>{entry => {
           const isFull = () => !!entry().fullSwipe && !entry().disabled;
           const foreground = () => entry().destructive ? projectArchiveRailColors.foreground : String(token('foreground'));

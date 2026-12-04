@@ -6,7 +6,7 @@ import { Haptics } from 'nsh/mobile';
 import { NativeSheet as Sheet } from './native-sheet';
 import { Icon } from './Icon';
 import { NativeToast, type ToastMessage } from './error-notice';
-import { androidFloatingSurface } from './glass-surface';
+import { androidFlatSurface } from './glass-surface';
 import { navigationIconActionClass } from './navigation-actions';
 import { t } from './i18n';
 import { activeFrom, createSessionStatusEventFence, eventBusy, eventSessionID, list, messagesFrom, nameOf, projectsFrom, record, runtimeEventFrom, sessionWorkLifecycleEvent, text, unwrap, type ChatTarget, type Project, type Session } from './model';
@@ -2026,9 +2026,9 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const homeWidth = () => homeView() === 'projects' ? 452 : undefined;
   const dark = () => colorScheme() === 'dark';
   const android = platform.os === 'android';
-  const cardMaterial = computed(() => android ? { ...androidFloatingSurface(), borderRadius: geometry.radius } : projectHomeSurface(token('card'), dark()));
+  const cardMaterial = computed(() => android ? { ...androidFlatSurface(), borderRadius: geometry.radius } : projectHomeSurface(token('card'), dark()));
   const iconMaterial = computed(() => ({
-    ...(android ? androidFloatingSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon,
+    ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon,
   }));
   return <View class="flex-1 bg-background">
     <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>

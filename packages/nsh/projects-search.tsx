@@ -5,7 +5,7 @@ import { rankCommandPaletteResults } from '../ui/src/lib/search/commandPaletteRa
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { nativeAppearance } from './appearance';
-import { androidFloatingSurface } from './glass-surface';
+import { androidFlatSurface } from './glass-surface';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { nameOf, type ChatTarget, type Project } from './model';
@@ -197,7 +197,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   });
   const marked = (value: string) => searchMarks(value, pattern(), markColor());
   const timeFormat = computed(() => searchTimeFormatter(language() === 'system' ? locale() : language()));
-  const material = computed(() => platform.os === 'android' ? androidFloatingSurface() : projectHomeControl(colorScheme() === 'dark'));
+  const material = computed(() => platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark'));
   const active = () => props.active !== false && lifecycle() === 'active';
   const busy = () => controller.term() !== input().trim() || controller.pending().length > 0 || remotePending();
   function activate(row: SearchRow) {

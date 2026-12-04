@@ -77,7 +77,7 @@ function productionSearchCallbacks(send: (path: string) => Promise<unknown>, os:
     'nsh/base': { Button: 'Button', Input: 'Input' }, './navigation-page': { NavPage: 'NavPage', hasFixedNavigationBack: () => false }, './Icon': { Icon: 'Icon' }, './i18n': { language: () => 'en', t: (key: string) => key },
     '../ui/src/lib/search/commandPaletteRank': { rankCommandPaletteResults }, '../ui/src/lib/pathNormalization': { normalizePath }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
     './appearance': { nativeAppearance: { current: () => null } }, './projects-icon': { NativeProjectIcon: 'NativeProjectIcon' }, './projects-presentation': { projectHomeControl: () => ({}) },
-    './glass-surface': { androidFloatingSurface: () => ({}) },
+    './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
     './model': model, './projects-search-core': projectsSearchCore, './runtime': { request: send }, './state': { captureHostRequest: () => send, captureHostOperation: () => ({ generation: 1, scope: null, current: () => true, request: send }), epoch: () => 1, app: { connection: () => ({ id: 'settings-navigation-production' }), runtimeScope: () => null, projects: () => [] } },
   };
   const pageOperationsSource = ts.transpileModule(readFileSync(path.join(root, 'page-operations.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;

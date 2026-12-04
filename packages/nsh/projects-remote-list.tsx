@@ -3,7 +3,7 @@ import { AlertDialog, Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { Icon } from './Icon';
 import { nativeAppearance, nativeDensity } from './appearance';
-import { androidFloatingSurface } from './glass-surface';
+import { androidFlatSurface } from './glass-surface';
 import { t } from './i18n';
 import { id, nameOf, record, runtimeEventFrom, text } from './model';
 import { createPageOperations } from './page-operations';
@@ -674,7 +674,7 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
     props.list.setCollapsed(project().id, expanded());
   }
   const android = platform.os === 'android';
-  return <View testID={props.taskRow ? `projects-remote-task-${project().id}-${props.taskRow.id}` : `projects-remote-card-${project().id}`} style={props.taskRow ? undefined : android ? { ...androidFloatingSurface(), borderRadius: projectHomeGeometry.radius } : projectHomeSurface(token('card'), dark())}>
+  return <View testID={props.taskRow ? `projects-remote-task-${project().id}-${props.taskRow.id}` : `projects-remote-card-${project().id}`} style={props.taskRow ? undefined : android ? { ...androidFlatSurface(), borderRadius: projectHomeGeometry.radius } : projectHomeSurface(token('card'), dark())}>
      <If when={!!props.taskRow} else={<>
     <View class="flex-row items-center">
     <View accessible role="button" testID={`projects-remote-toggle-${project().id}`} class="min-w-0 flex-1 flex-row items-center"
@@ -683,7 +683,7 @@ export function RemoteProjectCard(props: { entry: RemoteProjectEntry; list: Remo
        onPress={() => { if (suppressToggle) { suppressToggle = false; return; } toggle(); }}
        accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={event => { if (event.actionName === 'activate') toggle(); }}
       activeStyle={rowPress()} style={{ minHeight: dimensions().headerHeight, padding: dimensions().headerInset, gap: dimensions().headerGap, borderRadius: projectHomeGeometry.radius }}>
-       <View class="rounded-full shrink-0 items-center justify-center" style={{ ...(android ? androidFloatingSurface(token('secondary')) : projectHomeControl(dark())),
+       <View class="rounded-full shrink-0 items-center justify-center" style={{ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())),
          ...(iconBackground() ? { backgroundColor: iconBackground() } : {}), width: dimensions().icon, height: dimensions().icon }}>
          <NativeProjectIcon project={mark()} active={state().online && props.list.current()} size={24}
            fallback={<Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={dimensions().glyph} color={taskProjectIconColor(project().color ?? undefined)} />} />

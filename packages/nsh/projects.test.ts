@@ -88,7 +88,7 @@ beforeEach(() => {
         './projects-task-presentation': {},
         './projects-icon': {},
         './navigation-actions': {},
-       './glass-surface': { androidFloatingSurface: () => ({}) },
+       './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
   };
