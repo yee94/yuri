@@ -1,5 +1,4 @@
 import type { ProjectEntry } from '@/lib/api/types';
-import type { Session } from '@/lib/opencode/v2-types';
 import { normalizePath } from './pathNormalization';
 import { wrapSystemReminder } from './systemReminder';
 
