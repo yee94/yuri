@@ -327,6 +327,7 @@ export function Chat(props: ChatPageProps) {
     showChatError,
     replyStatusLabel: () => replyStatusAccessor?.()?.label,
   });
+  const hasComposerContent = computed(dispatch.hasComposerContent);
 
   let priorContactTail: string | undefined;
   let enteringContactRows = new Set<string>();
@@ -398,7 +399,6 @@ export function Chat(props: ChatPageProps) {
   const compactionDisclosure = computed(() => { compactionScope(); return createNativeCompactionDisclosure(); });
   const composerAnchor = signal<ViewRef | null>(null);
   const composerActionsAnchor = signal<ViewRef | null>(null);
-  const canExpandComposer = computed(() => session && (dispatch.displayedDraft().length > 0 || !!dispatch.submittedText()));
   const suggestionsAnchor = () => overlays.resizedComposer() ? composerActionsAnchor() : composerAnchor();
 
   const canEditDraft = () => current() && chat.active() && lifecycle() === 'active' && !readOnlyPrompt();
@@ -443,7 +443,6 @@ export function Chat(props: ChatPageProps) {
     current,
     active: () => chat.active(),
     readOnlyPrompt,
-    canExpandComposer,
     goalEnabled,
     onGoalDisabled: () => chat.goal.controller.setArmed(false),
     editorFocused,
@@ -596,6 +595,7 @@ export function Chat(props: ChatPageProps) {
       dispatch.dismissReferences();
     },
   });
+  const composerDictation = { enabled: voice.voiceEnabled, recording: overlays.tapRecording, onPress: voice.pressDictation };
   const previewDraft = computed(() => editorExpanded() ? '' : voice.composerText().trim() || dispatch.submittedText());
 
   // History focus reveal (deep-link messageID / timeline jump).
@@ -790,6 +790,7 @@ export function Chat(props: ChatPageProps) {
   }
 
   const openingHistory = () => session && !dispatch.sendDispatch() && !props.route.firstSend && !chat.historyDisplayable() && chat.active() && lifecycle() === 'active' && chat.initialHistoryPending();
+  const firstAdmissionPending = () => Boolean(props.handoff && ['idle', 'sending'].includes(dispatch.admissionState()));
   const coldHistoryError = () => !chat.historySeedShown() && !hasTranscript() && !chat.messagesResolved() && !!chat.messageReadError() && !chat.loading();
   const transcriptListReady = () => !coldHistoryError() && !openingHistory()
     && (hasTranscript() || chat.more() || !!chat.historyError() || !!chat.revert() || chat.historyRepairPending());
@@ -957,7 +958,7 @@ export function Chat(props: ChatPageProps) {
           <Text class="text-sm text-destructive">{chat.error()}</Text>
         </View>
       </If>
-      <If when={!readOnlyPrompt() && !chat.sending() && ((!!chat.pendingSend() && !uncertainGoal()) || ['unconfirmed', 'error'].includes(dispatch.admissionState()))}>
+      <If when={!readOnlyPrompt() && !chat.sending() && !firstAdmissionPending() && ((!!chat.pendingSend() && !uncertainGoal()) || ['unconfirmed', 'error'].includes(dispatch.admissionState()))}>
         <Button
           testID="chat-send-retry"
           class={appClass.quiet}
@@ -1131,7 +1132,7 @@ export function Chat(props: ChatPageProps) {
                       <NativeTranscriptBody
                         row={row()}
                         sendFlight={dispatch.sendFlight}
-                        stagedAttachmentPreview={!!props.route.firstSend?.previewed && dispatch.optimisticMessage()?.id === row().head.id}
+                        stagedAttachmentPreview={props.route.firstSend?.preview?.id === row().head.id && dispatch.optimisticMessage()?.id === row().head.id}
                         contactBot={mode.isAssistant ? contactBot() : undefined}
                         live={working()}
                         activityMaterialization={chat.activityMaterialization}
@@ -1314,7 +1315,7 @@ export function Chat(props: ChatPageProps) {
                 <NativeVoiceActivityIcon kind="mic" active={overlays.recording()} size={18} />
               </Button>
             </If>
-            <NativeComposerSend canAbort={chat.busy()} hasContent={dispatch.hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+            <NativeComposerSend canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
           </AssistantComposerField>
         </View>
       </If>
@@ -1342,17 +1343,12 @@ export function Chat(props: ChatPageProps) {
                 </Button>
                 <If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID="compact-voice-hold" /></If>
               </View>
-              <If when={voice.voiceEnabled()}>
-                <Button testID="compact-dictation" class="size-8 android:w-6 android:h-9 shrink-0 items-center justify-center" hitSlop={androidSession ? { top: 4, bottom: 4 } : undefined} accessibilityLabel={t(overlays.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={voice.pressDictation}>
-                  <NativeVoiceActivityIcon kind="mic" active={overlays.recording()} size={18} />
-                </Button>
-              </If>
               <If when={scroll.chromeState().dock > 0}>
                 <Button testID="compact-latest" class="size-8 android:w-6 android:h-9 shrink-0 items-center justify-center" hitSlop={androidSession ? { top: 4, bottom: 4 } : undefined} accessibilityLabel={t('chat.scrollToBottom.aria')} onPress={scroll.resumeLatest}>
                   <Icon name="arrow-down-s" size={androidSession ? 18 : 20} />
                 </Button>
               </If>
-              <NativeComposerSend testIDPrefix="compact-" compact optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={dispatch.hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending() && !dispatch.btwDraft()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+              <NativeComposerSend testIDPrefix="compact-" compact dictation={composerDictation} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} inFlight={chat.sending() && !dispatch.btwDraft()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
             </>
           }
           accessories={
@@ -1400,7 +1396,6 @@ export function Chat(props: ChatPageProps) {
               <NativeSessionComposer
                 inputID="composer"
                 attachID="composer-attach"
-                dictationID="composer-dictation"
                 resized={overlays.resizedComposer()}
                 surfaceRef={view => composerAnchor.set(view)}
                 actionsRef={view => composerActionsAnchor.set(view)}
@@ -1430,15 +1425,12 @@ export function Chat(props: ChatPageProps) {
                 }}
                 onAttach={voice.chooseAttachment}
                 attachDisabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell' || !editorExpanded()}
-                voiceVisible={voice.voiceEnabled()}
-                recording={overlays.recording()}
-                onDictation={voice.pressDictation}
                 voiceTouch={<If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID="composer-voice-hold" /></If>}
                 modeControl={<If when={dispatch.inputMode() === 'shell'}><Button testID="composer-normal-mode" class={appClass.quiet} accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => dispatch.inputMode.set('normal')}><Text class="text-foreground text-xs">! ×</Text></Button></If>}
                 resizeHandle={
-                  <If when={editorFocused() || overlays.resizedComposer()}>
+                  <If when={editorExpanded()}>
                     <NativeComposerResizeHandle
-                      active={canExpandComposer() && statusCurrent()}
+                      active={canEditDraft() && !selection.selectionBar() && !voice.voiceReadonly()}
                       fullscreen={overlays.fullscreenComposer()}
                       top={mode.headerBottom()}
                       restingTop={Math.max(mode.headerBottom(), windowSize().height - scroll.composerHeight() + overlays.composerAccessoriesHeight())}
@@ -1489,9 +1481,10 @@ export function Chat(props: ChatPageProps) {
                 </If>
                 <NativeComposerSend
                   filledWhenDisabled
+                  dictation={composerDictation}
                   optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()}
                   canAbort={chat.busy()}
-                  hasContent={dispatch.hasComposerContent()}
+                  hasContent={hasComposerContent()}
                   onStop={voice.stopReply}
                   inFlight={chat.sending() && !dispatch.btwDraft()}
                   disabled={dispatch.sendDisabled()}

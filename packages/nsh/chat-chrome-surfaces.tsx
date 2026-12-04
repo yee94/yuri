@@ -45,8 +45,8 @@ export function NativeComposerResizeHandle(props: {
     ], gesture.fullscreen, -top, velocity, travel);
     batch(() => { props.onSnap(fullscreen); cancel(); });
   }
-  return <View testID="composer-resize-handle" focusable={platform.desktop ? false : undefined} class="absolute top-0 z-10 w-20 ios:w-32 self-center items-center justify-center"
-    style={{ height: 10, pointerEvents: props.active ? 'auto' : 'none' }}
+  return <View testID="composer-resize-handle" focusable={platform.desktop ? false : undefined} class="absolute top-0 z-10 self-center items-center"
+    style={{ width: 128, height: 20, pointerEvents: props.active ? 'auto' : 'none' }}
     accessible role="adjustable" accessibilityLabel={t('textarea.resizeHandleAria')}
     accessibilityState={{ disabled: !props.active }}
     accessibilityValue={{ min: 0, max: 1, now: props.fullscreen ? 1 : 0 }}
@@ -56,7 +56,7 @@ export function NativeComposerResizeHandle(props: {
     onStartShouldSetResponder={event => props.active && event.touches.length === 1}
     onResponderGrant={start} onResponderMove={event => move(event, false)} onResponderRelease={event => move(event, true)}
     onResponderTerminate={cancel}>
-    <View class="w-9 h-1 rounded-full bg-foreground/40" style={{ pointerEvents: 'none' }} />
+    <View class="absolute rounded-full bg-foreground/40" style={{ top: 8, width: 36, height: 4, pointerEvents: 'none' }} />
   </View>;
 }
 

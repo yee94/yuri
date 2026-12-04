@@ -16,7 +16,6 @@ import type { NativeReference } from './composer-references';
 export function NativeSessionComposer(props: {
   inputID: string;
   attachID: string;
-  dictationID: string;
   active: boolean;
   decorate: boolean;
   resized?: boolean;
@@ -38,10 +37,7 @@ export function NativeSessionComposer(props: {
   onChange: NonNullable<InputProps['onChange']>;
   onAttach: (kind: 'images' | 'files') => void;
   attachDisabled: boolean;
-  voiceVisible: boolean;
-  voiceDisabled?: boolean;
-  recording: boolean;
-  onDictation: () => void;
+  dictation?: { id: string; disabled: boolean; recording: boolean; onPress: () => void };
   accessories?: JSX.Element;
   resizeHandle?: JSX.Element;
   voiceTouch?: JSX.Element;
@@ -53,9 +49,11 @@ export function NativeSessionComposer(props: {
   const glassID = `${props.inputID}-glass`, editorID = `${props.inputID}-editor`;
   const resizedClass = () => props.resized ? 'flex-1 min-h-0' : undefined;
   const surfaceStyle = () => {
+    const spacing = nativeDensity().chat.composerSurface;
     return {
       ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
-      ...nativeDensity().chat.composerSurface,
+      ...spacing,
+      paddingTop: spacing.paddingTop + (props.resizeHandle ? 4 : 0),
     };
   };
   return <View class={resizedClass()}>
@@ -86,9 +84,9 @@ export function NativeSessionComposer(props: {
         {/* Adjacent targets keep attachment and dictation hit areas separate. */}
         <View class="flex-row items-center android:gap-2">
           <NativeComposerAttachmentMenu testID={props.attachID} expanded disabled={props.attachDisabled} onSelect={props.onAttach} />
-          <If when={props.voiceVisible}><Button testID={props.dictationID} class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
-            hitSlop={{ right: 4 }} disabled={props.voiceDisabled} accessibilityLabel={t(props.recording ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={props.onDictation}>
-            <NativeVoiceActivityIcon kind="mic" active={props.recording} size={platform.os === 'android' ? 18 : 20} />
+          <If when={props.dictation}><Button testID={props.dictation?.id} class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
+            hitSlop={{ right: 4 }} disabled={props.dictation?.disabled} accessibilityLabel={t(props.dictation?.recording ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={props.dictation?.onPress}>
+            <NativeVoiceActivityIcon kind="mic" active={!!props.dictation?.recording} size={platform.os === 'android' ? 18 : 20} />
           </Button></If>
         </View>
         {props.modeControl}

@@ -311,6 +311,19 @@ describe('application stable display and replaceable operation owners (no engine
     expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(2);
   });
 
+  it.each([
+    ['cancelled', false],
+    ['speech_unavailable', true],
+  ])('a prepare rejected with %s presents a voice failure only when the user can act on it', async (code, presented) => {
+    const h = setup(), operations = h.createPageOperations(), onError = vi.fn();
+    const native = async (name: string) => { if (name === 'speech.prepare') throw new Error(code); return {}; };
+    const make = production('speech.tsx', 'createNativeSpeech', { ...h, createSpeechController, retrySpeechSettingsRead, sameRuntimeScope, native, owners: 0, knownSettings: undefined, host: { on: () => () => {} } });
+    make({ current: operations.displayCurrent, operation: operations.operation, onError });
+    // The settings read retries once 400ms after its first failure.
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(onError.mock.calls).toEqual(presented ? [['voice.status.error']] : []);
+  });
+
   it.each(['session', 'assistant'] as const)('actual %s Chat assembly retains Chat/window/List ref and UI choices while retiring an attachment and dictation continuation', async kind => {
     const h = setup(), route = { kind: 'chat', target: { kind, id: kind === 'assistant' ? 'actual-bot' : 's', title: 'Retained', directory: '/neutral' } };
     const messages = [{ id: 'retained-row', role: 'user' }], rows = [{ key: 'retained-row', head: messages[0], tail: messages[0], messages }];

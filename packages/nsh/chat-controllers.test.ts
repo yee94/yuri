@@ -316,7 +316,6 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     const current = mockNsh.signal(true);
     const active = mockNsh.signal(true);
     const readOnlyPrompt = mockNsh.signal(false);
-    const canExpandComposer = mockNsh.signal(true);
     const goalEnabled = mockNsh.signal(true);
     const editorFocused = mockNsh.signal(false);
     const selectedQuote = mockNsh.signal<unknown>(null);
@@ -330,7 +329,6 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       current,
       active,
       readOnlyPrompt,
-      canExpandComposer,
       goalEnabled,
       onGoalDisabled,
       editorFocused,
@@ -346,7 +344,6 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       current,
       active,
       readOnlyPrompt,
-      canExpandComposer,
       goalEnabled,
       editorFocused,
       selectedQuote,
@@ -453,7 +450,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
   });
 
   it('enforces mutual exclusion in openHeaderOption and auto-closes panels on lifecycle/dock changes', async () => {
-    const { coordinator, goalEnabled, onGoalDisabled, chromeDock, canExpandComposer } = setupOverlay();
+    const { coordinator, goalEnabled, onGoalDisabled, chromeDock, readOnlyPrompt } = setupOverlay();
 
     coordinator.modelPicker.set('model');
     coordinator.statusPopovers.tasks(true);
@@ -496,7 +493,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
 
     coordinator.fullscreenComposer.set(true);
     coordinator.composerDragTop.set(80);
-    canExpandComposer.set(false);
+    readOnlyPrompt.set(true);
     expect(coordinator.fullscreenComposer()).toBe(false);
     expect(coordinator.composerDragTop()).toBeNull();
   });
@@ -538,7 +535,6 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       current: () => true,
       active: () => true,
       readOnlyPrompt: () => false,
-      canExpandComposer: () => true,
       goalEnabled: () => false,
       editorFocused: () => false,
       selectedQuote: () => null,

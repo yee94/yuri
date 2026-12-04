@@ -75,7 +75,6 @@ export type ChatOverlayCoordinatorDeps = {
   current: () => boolean;
   active: () => boolean;
   readOnlyPrompt: () => boolean;
-  canExpandComposer: () => boolean;
   goalEnabled: () => boolean;
   onGoalDisabled?: () => void;
   editorFocused: () => boolean;
@@ -364,7 +363,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps): 
     }
   });
   effect(() => {
-    if (deps.readOnlyPrompt() || !deps.canExpandComposer()) {
+    if (deps.readOnlyPrompt()) {
       fullscreenComposer.set(false);
       composerDragTop.set(null);
     }
