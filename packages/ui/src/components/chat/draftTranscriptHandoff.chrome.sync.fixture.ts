@@ -1,4 +1,5 @@
 import React from 'react';
+import { createStore } from 'zustand/vanilla';
 import type { Message, Part } from '@/lib/opencode/v2-types';
 
 type MessageRecord = { info: Message; parts: Part[] };
@@ -80,4 +81,8 @@ export const useCurrentSessionEntity = (sessionID?: string | null) => (
   sessionID ? { id: sessionID, directory: '/fixture/project', title: 'Fixture session' } : null
 );
 export const setActiveSession = () => undefined;
+export const releaseActiveSession = () => undefined;
+const directoryStore = createStore(() => ({ session: [], session_status: {}, message: {}, part: {} }));
+export const useDirectoryStore = () => directoryStore;
+export const useRunningSessionShells = () => [];
 export const resyncBlockingRequestsForDirectory = async () => undefined;

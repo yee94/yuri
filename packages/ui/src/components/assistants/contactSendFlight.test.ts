@@ -94,6 +94,25 @@ test('transcript scroll moves only the destination, not the flight origin', () =
   expect(animations[0].keyframes.at(-1)?.transform).toBe('translateY(-24px)')
 })
 
+test('a replacement bubble takes over the running flight without appearing underneath it', async () => {
+  const { field, bubble } = mount()
+  const flight = startContactSendFlight(captureContactSendFlightSource(field)!, bubble)
+  flushFrame()
+  const replacement = bubble.cloneNode(true) as HTMLElement
+  replacement.style.opacity = ''
+  replacement.getBoundingClientRect = rect(280, 576, 90, 44)
+  bubble.replaceWith(replacement)
+  flight.retarget(replacement)
+
+  expect(animations).toHaveLength(1)
+  expect(replacement.style.opacity).toBe('0')
+  expect(animations[0].keyframes.at(-1)).toMatchObject({ translate: '-10px 0px', transform: 'translateY(-24px)' })
+  animations[0].finish()
+  await settle()
+  expect(replacement.style.opacity).toBe('')
+  expect(overlay()).toBeNull()
+})
+
 test('waits at the composer when the transcript has to bring the row up into reach', () => {
   const { field, bubble } = mount()
   bubble.getBoundingClientRect = rect(290, 1020, 90, 44)

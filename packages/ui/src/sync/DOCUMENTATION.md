@@ -2300,15 +2300,17 @@ modes, and older runtimes keep the regular SDK sequence.
 The client generates the message ID before the request. The server/runtime host
 uses it as the bounded operation key, so reconnect retries reuse the in-flight
 or completed operation instead of creating another session. ChatInput publishes
-the stable-ID pending user-message presentation while it sets `draftEstablishing`,
-before response-style preprocessing. The row contains the captured
-visible text, primary and per-part attachments, synthetic parts, and agent mention.
+the stable-ID pending user-message presentation while it sets `draftEstablishing`
+in the submit event, before clearing the editor, flushing selection or compiling
+the prompt. The initial row uses the visible text, attachments, and available
+model selection. Claim can enrich the same row with compiled parts and mentions.
 `claimDraftSubmission` reuses that message identity and promotes the draft to
 `draftSubmitting`. The shared MessageList renders the pending presentation while
 create+prompt remains in flight, with the establishing status below it. On
 success that same presentation is retained against the new session id until its
 authoritative record lands, so the row never blinks out during the handover.
-Definitive failure clears the pending row and restores the claimed draft input.
+Definitive failure clears only that submission's pending row and restores its
+draft input, including when preparation fails before the claim.
 
 Send-path prep must not compete for Chromium's per-origin HTTP/1.1 sockets:
 `fetchResponseStyleInstruction` reads an in-memory cache warmed by settings

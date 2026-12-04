@@ -1581,6 +1581,21 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
     );
     const activeSessionViewKey = resolveActiveSessionViewKey(renderedSessionViews, selectionKey);
     const isMaterializingSessionView = Boolean(selectionKey && !activeSessionViewKey);
+    const draftViewSequence = React.useRef(0);
+    const promotedViewKeys = React.useRef(new Map<string, string>());
+    const draftViewKey = `draft-view:${draftViewSequence.current}`;
+    const promotedSessionKey = immediateHandoffRenderEntry?.key;
+
+    useIsomorphicLayoutEffect(() => {
+        const keys = promotedViewKeys.current;
+        if (promotedSessionKey && !keys.has(promotedSessionKey)) {
+            keys.set(promotedSessionKey, draftViewKey);
+            draftViewSequence.current++;
+        }
+        for (const key of keys.keys()) {
+            if (!renderedSessionViews.some((view) => view.key === key)) keys.delete(key);
+        }
+    }, [draftViewKey, promotedSessionKey, renderedSessionViews]);
 
     useIsomorphicLayoutEffect(() => {
         committedSelectionIntentRef.current = selectionIntent;
@@ -1667,9 +1682,9 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
     return (
         <div className="h-full bg-background" aria-busy={isMaterializingSessionView || undefined}>
             {isMaterializingSessionView ? <SessionViewLoadingPlaceholder key={selectionKey} /> : null}
-            {renderedSessionViews.map((view) => (
+            {(selectionKey ? renderedSessionViews : [...renderedSessionViews, null]).map((view) => view ? (
                 <React.Activity
-                    key={view.key}
+                    key={promotedViewKeys.current.get(view.key) ?? (view.key === promotedSessionKey ? draftViewKey : view.key)}
                     name={`chat-session-${view.sessionId}`}
                     mode={activeSessionViewKey === view.key ? 'visible' : 'hidden'}
                 >
@@ -1684,14 +1699,15 @@ const RuntimeScopedChatContainer: React.FC<ChatContainerProps & { runtimeKey: st
                             : null}
                     />
                 </React.Activity>
+            ) : (
+                <React.Activity key={draftViewKey} name="chat-draft" mode="visible">
+                    <MemoizedChatContainerContent
+                        {...props}
+                        sessionId={null}
+                        sessionDirectory={selectedSession.directory}
+                    />
+                </React.Activity>
             ))}
-            {!selectionKey ? (
-                <MemoizedChatContainerContent
-                    {...props}
-                    sessionId={null}
-                    sessionDirectory={selectedSession.directory}
-                />
-            ) : null}
         </div>
     );
 };

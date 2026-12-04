@@ -831,7 +831,11 @@ const activateConfigForDirectory = async (
 const DEFAULT_DRAFT: NewSessionDraftState = {
   open: false,
   draftID: null,
+  selectedProjectId: null,
   directoryOverride: null,
+  pendingWorktreeRequestId: null,
+  bootstrapPendingDirectory: null,
+  preserveDirectoryOverride: false,
   parentID: null,
   draftSubmitting: false,
   draftEstablishing: false,
@@ -969,11 +973,10 @@ const isCurrentClaimDraft = (draft: NewSessionDraftState, claim: DraftSubmission
     && sameRuntimeCapture(useInputStore.getState().captureDraftRuntime(), claim.runtime)
 
 /**
- * Paint the full-screen "establishing conversation" page before ChatInput's
- * network preamble (response-style fetch). Does not claim
- * submission — claimDraftSubmission still owns idempotency.
+ * Publish the draft transcript in the submit event. claimDraftSubmission
+ * still owns admission and idempotency.
  */
-export async function beginDraftEstablishingPaint(input?: {
+export function beginDraftEstablishingPaint(input?: {
   messageID: string
   providerID: string
   modelID: string
@@ -982,7 +985,7 @@ export async function beginDraftEstablishingPaint(input?: {
   attachments?: readonly AttachedFile[]
   additionalParts?: readonly { text: string; attachments?: readonly AttachedFile[]; synthetic?: boolean }[]
   agentMentionName?: string
-}): Promise<boolean> {
+}): boolean {
   let started = false
   useSessionUIStore.setState((s) => {
     const d = s.newSessionDraft
@@ -996,18 +999,14 @@ export async function beginDraftEstablishingPaint(input?: {
     writeRuntimeSessionMemory(runtimeMemoryKey(), { draft: nextDraft })
     return { newSessionDraft: nextDraft }
   })
-  if (!started) return false
-  // Same paint gate as claimDraftSubmission / forkTransition.
-  await new Promise<void>((resolve) => setTimeout(resolve, 0))
-  const currentDraft = useSessionUIStore.getState().newSessionDraft
-  return currentDraft.open === true && currentDraft.draftEstablishing === true
+  return started
 }
 
-export function clearDraftEstablishingPaint(): void {
+export function clearDraftEstablishingPaint(messageID?: string): void {
   useSessionUIStore.setState((s) => {
     const d = s.newSessionDraft
-    if (!d?.draftEstablishing) return {}
-    const nextDraft: NewSessionDraftState = { ...d, draftEstablishing: false }
+    if (!d?.draftEstablishing || (messageID && d.pendingUserMessage?.info.id !== messageID)) return {}
+    const nextDraft: NewSessionDraftState = { ...d, draftEstablishing: false, pendingUserMessage: undefined }
     writeRuntimeSessionMemory(runtimeMemoryKey(), { draft: nextDraft })
     return { newSessionDraft: nextDraft }
   })
@@ -1664,9 +1663,6 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       // an ordinary message, never a delete of a turn the user forgot about.
       set({ stagedMessageEdit: null, messageEditCommitting: null })
     }
-    if (id) {
-      get().closeNewSessionDraft()
-    }
     useInputStore.getState().setActiveAttachmentDraft(
       id ? sessionDraftKey({ transportIdentity: getRuntimeTransportIdentity() }, id) : null,
     )
@@ -1698,8 +1694,9 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
     // Set the directory together with the session id so chat hooks read the
     // same child store that send/SSE events will update during startup races.
-    set({ currentSessionId: id, currentSessionDirectory: id ? resolvedDir ?? null : null })
-    writeRuntimeSessionMemory(key, { sessionId: id, directory: resolvedDir ?? null })
+    const closedDraft = id ? { newSessionDraft: cloneDraft(DEFAULT_DRAFT) } : undefined
+    set({ currentSessionId: id, currentSessionDirectory: id ? resolvedDir ?? null : null, ...closedDraft })
+    writeRuntimeSessionMemory(key, { sessionId: id, directory: resolvedDir ?? null, ...(closedDraft ? { draft: closedDraft.newSessionDraft } : {}) })
 
     // Workspace panels (context/subagent/file preview + right sidebar git/files)
     // are session-correlated: hide when leaving, restore when returning.
@@ -2043,22 +2040,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
   // closeNewSessionDraft
   // ---------------------------------------------------------------------------
   closeNewSessionDraft: () => {
-    const nextDraft: NewSessionDraftState = {
-        open: false,
-        draftID: null,
-        selectedProjectId: null,
-        directoryOverride: null,
-        pendingWorktreeRequestId: null,
-        bootstrapPendingDirectory: null,
-        preserveDirectoryOverride: false,
-        parentID: null,
-        title: undefined,
-        initialPrompt: undefined,
-        syntheticParts: undefined,
-        targetFolderId: undefined,
-        draftSubmitting: false,
-        draftEstablishing: false,
-      }
+    const nextDraft = cloneDraft(DEFAULT_DRAFT)
     set({
       newSessionDraft: nextDraft,
     })

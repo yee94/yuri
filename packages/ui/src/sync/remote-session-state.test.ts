@@ -17,6 +17,7 @@ import { useProjectsStore } from '@/stores/useProjectsStore'
 import { applySessionInboxEvent, cancelUnpromotedInboxItem, capturePromptCommitScope, postSessionPrompt } from './session-prompt-api'
 import { selectInboxOverlayChips, useSessionInboxOverlayStore } from './session-inbox-overlay'
 import { createRuntimeTranscriptDurableStore, resolveTranscriptDurableRuntimeKind } from './transcript-durable-store-runtime'
+import { createPendingUserMessagePresentation } from './session-ui-store'
 
 const remote = (hostId: string, hubId = 'hub'): HostLocation => ({ hubId, hostId, directory: 'C:\\workspace\\repo' })
 const response = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
@@ -71,6 +72,26 @@ afterEach(() => {
 })
 
 describe('explicit remote session state', () => {
+  it('transfers a local first-prompt preview to its created session and rolls back only that message', () => {
+    const f = fixture();
+    const a = f.state(remote('a')), b = f.state(remote('b'));
+    const message = createPendingUserMessagePresentation({ messageID: 'msg_draft', sessionID: 'draft', providerID: 'p', modelID: 'm', text: 'Draft' });
+    const rollback = a.presentComposerSend('draft', message);
+    expect(a.getSnapshot('draft').pendingComposerMessage).toBe(message);
+    expect(b.getSnapshot('draft').pendingComposerMessage).toBeUndefined();
+    expect(f.fetch).not.toHaveBeenCalled();
+
+    a.moveComposerSend('msg_draft', 'same');
+    expect(a.getSnapshot('draft').pendingComposerMessage).toBeUndefined();
+    expect(a.getSnapshot('same').pendingComposerMessage?.info).toMatchObject({ id: 'msg_draft', sessionID: 'same' });
+    const next = createPendingUserMessagePresentation({ messageID: 'msg_next', sessionID: 'same', providerID: 'p', modelID: 'm', text: 'Next' });
+    const finishNext = a.presentComposerSend('same', next);
+    rollback();
+    expect(a.getSnapshot('same').pendingComposerMessage).toBe(next);
+    finishNext();
+    expect(a.getSnapshot('same').pendingComposerMessage).toBeUndefined();
+  });
+
   it('promotes the owning remote project on send and live transitions, but not duplicate status events', async () => {
     const f = fixture();
     const previous = useProjectsStore.getState();

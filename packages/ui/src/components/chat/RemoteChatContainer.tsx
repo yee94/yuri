@@ -14,6 +14,7 @@ import { RemoteChatContext, getRemoteChatOwner } from '@/sync/remote-chat-contex
 import { getRemoteInputStore, remoteSessionDraftKey, useRemotePendingComposer, remotePendingComposerKey, consumeRemoteComposerResource, requestRemoteComposerInput, seedRemoteDraftSyntheticParts } from '@/sync/remote-input-store';
 import { draftKeyString, type DraftSyntheticPart } from '@/sync/input-draft-types';
 import { useSelectionStore } from '@/sync/selection-store';
+import { createPendingUserMessagePresentation } from '@/sync/session-ui-store';
 import { readSessionModelId, readSessionModelProviderId, readSessionModelVariant } from '@/sync/session-send-selection';
 import { getRuntimeGeneration, getRuntimeTransportIdentity } from '@/lib/runtime-switch';
 import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
@@ -25,6 +26,7 @@ import { postSessionRevertStage, postSessionRevertClear, postSessionRevertCommit
 import { useSessionInboxOverlayStore } from '@/sync/session-inbox-overlay';
 import { cancelUnpromotedInboxItem, steerSessionInbox, queueSessionInbox } from '@/sync/session-prompt-api';
 import { ChatInput } from './ChatInput';
+import { mergePendingUserMessagePresentations } from './chatContainerHost';
 import type { ChatInputSurface, ChatInputDeliveryRequest } from './chatInputSurface';
 import { SessionSurfaceContext, PRIMARY_SESSION_SURFACE_CAPABILITIES, STRICT_READ_ONLY_SESSION_SURFACE_CAPABILITIES } from './SessionSurfaceContext';
 import { Button } from '@/components/ui/button';
@@ -43,7 +45,6 @@ import type { I18nKey } from '@/lib/i18n';
 import { NativeSessionInboxChips } from './QueuedMessageChips';
 import { StatusRow } from './StatusRow';
 import { ReadOnlyPromptBanner } from './ReadOnlyPromptBanner';
-import { DraftComposerFoot } from './ComposerFoot';
 import { ChatSessionFoot, ChatSessionFrame, ChatSessionScrollControls, ChatSessionTimelineDialog, ChatTranscript } from './ChatSessionFrame';
 import { useChatSessionShell } from './useChatSessionShell';
 import { parseSlashCommandInvocation } from '@/composer/inline-visual';
@@ -66,8 +67,6 @@ const EMPTY_INBOX: never[] = [];
 const EMPTY_QUESTIONS: never[] = [];
 const EMPTY_PERMISSIONS: never[] = [];
 const EMPTY_FORMS: never[] = [];
-/** The new-session draft has no session ID; its (empty) mobile transcript still needs a stable viewport identity. */
-const REMOTE_DRAFT_VIEWPORT_ID = 'remote-new-session';
 const EMPTY_INLINE: InlineCommentDraft[] = [];
 
 /** Main ChatContainer's remote branch: the existing message list/editor, explicit Host authority. */
@@ -99,7 +98,23 @@ function RemoteChatOwner(props: Props & { registry: HostRuntimeRegistry }) {
   React.useEffect(() => owner.retain(), [owner]);
   const state = owner.state;
   useRemoteSessionViewed(props.registry, state.entry, props.sessionId, props.active !== false);
-  return <RemoteChatContext.Provider value={state}><RemoteChatView key={JSON.stringify([runtime.entry.queryScope, props.sessionId])} {...props} state={state} /></RemoteChatContext.Provider>;
+  return <RemoteChatContext.Provider value={state}>
+    <RemoteChatLocation key={JSON.stringify(runtime.entry.queryScope)} {...props} state={state} />
+  </RemoteChatContext.Provider>;
+}
+
+function RemoteChatLocation(props: Props & { state: ReturnType<typeof createRemoteSessionState> }) {
+  const { sessionId, state } = props;
+  const sessionViewKey = state.sessionKey(sessionId ?? REMOTE_NEW_SESSION_DRAFT_ID);
+  const [previousView, setPreviousView] = React.useState({ sessionId, key: sessionViewKey });
+  let view = previousView;
+  if (previousView.sessionId !== sessionId) {
+    // The transferred row identifies this draft's own session claim.
+    const claimedDraft = previousView.sessionId === null && sessionId !== null && state.getSnapshot(sessionId).pendingComposerFromDraft;
+    view = { sessionId, key: claimedDraft ? previousView.key : sessionViewKey };
+    setPreviousView(view);
+  }
+  return <RemoteChatView key={view.key} viewKey={view.key} {...props} />;
 }
 
 function RemoteTranscriptStatus({ state, sessionId }: { state: ReturnType<typeof createRemoteSessionState>; sessionId: string }) {
@@ -125,7 +140,7 @@ function RemoteTranscriptStatus({ state, sessionId }: { state: ReturnType<typeof
   </div>;
 }
 
-function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadOnly = false, composerPresentation = 'panel', contextPanel, onNavigateSession, state }: Props & { state: ReturnType<typeof createRemoteSessionState> }) {
+function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadOnly = false, composerPresentation = 'panel', contextPanel, onNavigateSession, state, viewKey }: Props & { state: ReturnType<typeof createRemoteSessionState>; viewKey: string }) {
   const { t } = useI18n();
   const isMounted = useMountedState();
   const entry = state.entry;
@@ -157,7 +172,8 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
     ? state.repository.subscribe(state.scope(sessionId), notify) : () => {}, [state, sessionId]);
   const getTranscript = React.useMemo(() => () => sessionId ? state.repository.getTranscript(state.scope(sessionId)) : null, [state, sessionId]);
   const data = React.useSyncExternalStore(subscribe, getTranscript, getTranscript);
-  const snapshot = React.useSyncExternalStore(state.subscribeSnapshot, () => state.getSnapshot(sessionId ?? ''), () => state.getSnapshot(sessionId ?? ''));
+  const getSnapshot = () => state.getSnapshot(sessionId ?? REMOTE_NEW_SESSION_DRAFT_ID);
+  const snapshot = React.useSyncExternalStore(state.subscribeSnapshot, getSnapshot, getSnapshot);
   const session = snapshot.session;
   const panelSubagent = Boolean(contextPanel && session?.parentID);
   const readOnly = panelSubagent ? !contextPanel?.allowPromptingSubagentSessions : tabReadOnly;
@@ -168,13 +184,15 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
   const setTimelineOpen = contextPanel ? setPanelTimelineOpen : setGlobalTimelineOpen;
   const openTimeline = useEvent(() => setTimelineOpen(true));
   const inbox = useSessionInboxOverlayStore((store) => sessionId ? store.bySession[state.sessionKey(sessionId)] ?? EMPTY_INBOX : EMPTY_INBOX);
-  const sending = Boolean(snapshot.pendingSendMessageID) || inbox.some((item) => item.delivery === 'steer' && Boolean(data?.messagesByID[item.id]));
+  const pendingComposerMessage = snapshot.pendingComposerMessage;
+  const sending = Boolean(pendingComposerMessage || snapshot.pendingSendMessageID) || inbox.some((item) => item.delivery === 'steer' && Boolean(data?.messagesByID[item.id]));
   const messages = React.useMemo(() => {
-    if (!data) return [];
+    const order = data?.messageOrder ?? [];
     const boundary = snapshot.session?.revert?.messageID;
-    const cut = boundary ? data.messageOrder.indexOf(boundary) : -1;
-    return (cut >= 0 ? data.messageOrder.slice(0, cut) : data.messageOrder).map((id) => ({ info: data.messagesByID[id], parts: (data.partsByMessageID[id] ?? []) as import('@/lib/opencode/v2-types').Part[] }));
-  }, [data, snapshot.session?.revert?.messageID]);
+    const cut = boundary ? order.indexOf(boundary) : -1;
+    const rows = data ? (cut >= 0 ? order.slice(0, cut) : order).map((id) => ({ info: data.messagesByID[id], parts: (data.partsByMessageID[id] ?? []) as import('@/lib/opencode/v2-types').Part[] })) : [];
+    return pendingComposerMessage ? mergePendingUserMessagePresentations(rows, [pendingComposerMessage]) : rows;
+  }, [data, snapshot.session?.revert?.messageID, pendingComposerMessage]);
   const busy = sending || snapshot.status?.type === 'busy' || snapshot.status?.type === 'retry';
   const retryActionCopy = React.useMemo(() => resolveRetryActionCopy(snapshot.status, (key) => t(key as I18nKey)), [snapshot.status, t]);
   const [catalogDemand, setCatalogDemand] = React.useState(false);
@@ -332,6 +350,7 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
         state.selectModel(id, sendSelection.providerID, sendSelection.modelID);
         if (sendSelection.agent) state.selectAgent(id, sendSelection.agent);
       }
+      if (request.options?.messageID) state.moveComposerSend(request.options.messageID, id);
       navigate(id, location.directory, draftOptions);
     }
     if (draftOptions) {
@@ -486,12 +505,19 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
     openTimeline: contextPanel ? openTimeline : undefined,
     nativeInbox: null,
     kind: 'secondary', surfaceID: state.sessionKey(sessionId ?? 'new'), active: active && !readOnly,
-    sessionID: sessionId ?? 'remote-new-session', directory: location.directory, draftKey, transportIdentity, runtimeGeneration,
+    sessionID: sessionId ?? REMOTE_NEW_SESSION_DRAFT_ID, directory: location.directory, draftKey, transportIdentity, runtimeGeneration,
     deliveryTarget: { kind: 'primary' }, queue: { scope: null },
     commands: { sessionID: sessionId, hasMessages: messages.length > 0, hasNewDraft: !sessionId },
     selection: { value: selection, change, requestCatalog, favorites, flush: async () => { assertWritable(); }, catalog: { providers, agents: agentsQuery.data ?? [], ready: !catalogDemand && !modelPickerOpen || providersQuery.isSuccess && agentsQuery.isSuccess, error: providersQuery.isError || agentsQuery.isError } },
     resources, activity: { phase: snapshot.status?.type ?? 'unknown', canAbort: busy },
     permissionPolicy: sessionId && policy.data ? { enabled: policy.data[sessionId] === true, saving: policyMutation.isPending, change: (enabled) => policyMutation.mutateAsync(enabled) } : undefined,
+    presentSend: ({ sessionID, messageID, providerID, modelID, ...message }) => {
+      assertWritable();
+      const target = sessionID ?? REMOTE_NEW_SESSION_DRAFT_ID;
+      return state.presentComposerSend(target, createPendingUserMessagePresentation({
+        ...message, messageID, sessionID: target, providerID: providerID ?? '', modelID: modelID ?? '',
+      }));
+    },
     backend: { send, sendQueued: send, create: send,
       compact: async () => { assertWritable(); if (sessionId) await postSessionCompact({ scope: entry, sessionID: sessionId, directory: location.directory }); },
       abort: async () => { assertWritable(); if (sessionId) await state.interrupt(sessionId); } },
@@ -562,11 +588,11 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
   const loadMore = useEvent(async () => { if (sessionId) await state.repository.fetchPreviousPage(state.scope(sessionId)); });
   const boundary = data?.boundary;
   const historyMeta = React.useMemo(() => boundary ? { limit: boundary.loadedTurns, cursor: boundary.kind === 'has-more' ? boundary.cursor : undefined,
-    complete: boundary.kind === 'exhausted', loading: false, canLoadEarlier: boundary.kind !== 'exhausted' } : null, [boundary]);
+    complete: boundary.kind === 'exhausted', loading: false, canLoadEarlier: boundary.kind === 'has-more' } : null, [boundary]);
   const questions = !readOnly && active ? snapshot.questions : EMPTY_QUESTIONS;
   const permissions = !readOnly && active ? snapshot.permissions : EMPTY_PERMISSIONS;
   const forms = !readOnly && active ? snapshot.forms : EMPTY_FORMS;
-  const shell = useChatSessionShell({ active, sessionId, viewKey: state.sessionKey(sessionId ?? 'new'),
+  const shell = useChatSessionShell({ active, sessionId, viewKey,
     directory: location.directory, messages, messageCount: messages.length, working: busy, hydrating: false, expandedInput: expanded,
     historyMeta, loadMoreMessages: loadMore, questions, permissions, promptNavigator: !contextPanel, onLoadEarlierError: report });
   const inboxAction = useEvent(async (action: 'steer' | 'queue' | 'cancel', inboxID: string) => {
@@ -587,25 +613,25 @@ function RemoteChatView({ location, sessionId, active = true, readOnly: tabReadO
   const nativeInboxAction = useEvent((action: 'edit' | 'steer' | 'queue' | 'cancel', id: string) => action === 'edit' ? editInbox(id) : inboxAction(action, id));
   surface.nativeInbox = <NativeSessionInboxChips items={inbox.filter((item) => !data?.messagesByID[item.id])} readOnly={readOnly || !active} onAction={nativeInboxAction} />;
   const transcriptStatusRow = <StatusRow isWorking={busy} isGenericStatus={!sending} showTodos={false}
-    statusText={busy ? t(sending ? 'chat.assistantStatus.sendingMessage' : 'chat.assistantStatus.working') : null}
+    statusText={busy ? t(sending ? sessionId ? 'chat.assistantStatus.sendingMessage' : 'chat.emptyState.establishingConversation' : 'chat.assistantStatus.working') : null}
     isWaitingForPermission={snapshot.permissions.length > 0} isTurnSettled={!sending && snapshot.status?.type === 'idle'}
     retryInfo={snapshot.status?.type === 'retry' ? snapshot.status : null} agentName={selection.agent}
     showAssistantStatus={busy || snapshot.permissions.length > 0} />;
+  const transcriptVisible = Boolean(sessionId || pendingComposerMessage);
   return <SessionSurfaceContext.Provider value={sessionSurface}>
-    <ChatSessionFrame shell={shell} swap={Boolean(sessionId) && composerPresentation === 'primary'} className="min-h-0" data-remote-chat={locationKey(location)}>
-      {active && !isMobile && sessionId ? <RemoteTranscriptStatus state={state} sessionId={sessionId} /> : null}
-      {sessionId || isMobile ? <ChatTranscript shell={shell} active={active} expandedInput={expanded}
-        sessionId={sessionId ?? REMOTE_DRAFT_VIEWPORT_ID} viewKey={surface.surfaceID} directory={location.directory} searchMessages={messages}
+    <ChatSessionFrame shell={shell} swap={transcriptVisible && composerPresentation === 'primary'} className="min-h-0" data-remote-chat={locationKey(location)}>
+      {active && !isMobile && sessionId && !pendingComposerMessage ? <RemoteTranscriptStatus state={state} sessionId={sessionId} /> : null}
+      {transcriptVisible || isMobile ? <ChatTranscript shell={shell} active={active} expandedInput={expanded}
+        sessionId={sessionId ?? REMOTE_NEW_SESSION_DRAFT_ID} viewKey={viewKey} directory={location.directory} searchMessages={messages}
         working={busy} streamingMessageId={null} activeStreamingPhase={null}
         retryOverlay={sessionId && snapshot.status?.type === 'retry' ? { sessionId, message: snapshot.status.message } : null}
         retryActionCopy={retryActionCopy} questions={questions} permissions={permissions} forms={forms}
-        transcriptStatusRow={transcriptStatusRow} /> : null}
+        initialPinRevealComplete={Boolean(pendingComposerMessage)} transcriptStatusRow={transcriptStatusRow} /> : null}
       {session?.revert && sessionId && !readOnly && active ? <Button size="xs" onClick={() => { assertWritable(); void postSessionRevertClear({ scope: entry, sessionID: sessionId }).then(() => state.refreshMetadata(sessionId)).catch(report); }}>{t('chat.revertIndicator.redo')}</Button> : null}
       {panelSubagent && readOnly && session ? <ReadOnlyPromptBanner agentName={session.agent} providerId={readSessionModelProviderId(session)}
-        modelId={readSessionModelId(session)} modelName={readSessionModelId(session)} /> : !sessionId ? <DraftComposerFoot isMobile={isMobile} expanded={expanded} compact={isMobile}>
-        <ChatInput surface={surface} scrollToBottom={shell.scrollViewportOnSend} />
-      </DraftComposerFoot> : <ChatSessionFoot isMobile={isMobile} expanded={expanded}
-        scrollControls={<ChatSessionScrollControls shell={shell} active={active && !expanded} messageCount={messages.length} />}>
+        modelId={readSessionModelId(session)} modelName={readSessionModelId(session)} /> : <ChatSessionFoot key="composer-foot" isMobile={isMobile} expanded={expanded} overlay={transcriptVisible}
+        className={transcriptVisible ? undefined : !expanded && !isMobile ? 'flex min-h-0 flex-1 items-center justify-center px-0 pb-[6vh]' : 'flex min-h-0'}
+        scrollControls={sessionId ? <ChatSessionScrollControls shell={shell} active={active && !expanded} messageCount={messages.length} /> : undefined}>
         <ChatInput surface={surface} scrollToBottom={shell.scrollViewportOnSend} />
       </ChatSessionFoot>}
       {sessionId ? <ChatSessionTimelineDialog shell={shell} open={timelineOpen && active && (!contextPanel || !readOnly)} onOpenChange={setTimelineOpen}

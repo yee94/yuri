@@ -230,6 +230,8 @@ type ChatInputSurfaceBase = {
   queue?: ChatInputQueueChips;
   commands?: ChatInputCommandContext;
   backend: ChatInputBackend;
+  /** Present a direct send during surface-owned preparation. Returns per-message cleanup. */
+  presentSend?: (message: Pick<ChatInputDeliveryRequest, 'sessionID' | 'text' | 'attachments' | 'providerID' | 'modelID' | 'agent'> & { messageID: string }) => () => void;
   commandPolicy?: (command: Pick<CommandInfo, 'name' | 'source' | 'isBuiltIn' | 'isSkill'>) => boolean;
   activity?: { phase: 'idle' | 'busy' | 'retry' | 'unknown'; canAbort?: boolean };
   /** Required for secondary surfaces so every mutable composer resource is scoped. */

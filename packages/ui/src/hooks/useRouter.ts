@@ -19,6 +19,7 @@ import {
 import { notifySessionOpenFailed } from '@/sync/openSessionWithFeedback';
 import { useSessionNavigationStore } from '@/stores/useSessionNavigationStore';
 import { applyRemoteProjectRoute } from '@/lib/remote-projects/navigation';
+import { locationKey } from '@/lib/remote-projects/location';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { normalizeDirectoryKey } from '@/lib/pathNormalization';
 
@@ -457,7 +458,14 @@ export function useRouter(): void {
   React.useEffect(() => {
     if (isVSCode || isEmbeddedChat) return;
     return useSessionNavigationStore.subscribe((state, previous) => {
-      if (state.remoteSession !== previous.remoteSession && !isApplyingRouteRef.current) syncURLFromState();
+      const next = state.remoteSession;
+      const before = previous.remoteSession;
+      if (next === before || isApplyingRouteRef.current) return;
+      const path = parseRoute();
+      const replace = Boolean(next?.sessionId && before && !before.sessionId
+        && next.projectId === before.projectId && locationKey(next.location) === locationKey(before.location)
+        && path.isNewSession && path.hostId === before.location.hostId);
+      syncURLFromState({ replace });
     });
   }, [isVSCode, isEmbeddedChat, syncURLFromState]);
 
@@ -469,10 +477,13 @@ export function useRouter(): void {
 
     let prevSessionId: string | null = useSessionUIStore.getState().currentSessionId;
     let prevDraftOpen = Boolean(useSessionUIStore.getState().newSessionDraft?.open);
+    let prevDraftSubmitting = Boolean(useSessionUIStore.getState().newSessionDraft?.draftSubmitting);
 
     const unsubscribe = useSessionUIStore.subscribe((state) => {
       const sessionId = state.currentSessionId;
       const draftOpen = Boolean(state.newSessionDraft?.open);
+      const wasSubmitting = prevDraftSubmitting;
+      prevDraftSubmitting = Boolean(state.newSessionDraft?.draftSubmitting);
 
       // Skip if no relevant change or if we're currently applying a route
       if (
@@ -482,9 +493,12 @@ export function useRouter(): void {
         return;
       }
 
+      const path = parseRoute();
+      const replace = Boolean(sessionId && !prevSessionId && !draftOpen && prevDraftOpen
+        && wasSubmitting && path.isNewSession && !path.hostId);
       prevSessionId = sessionId;
       prevDraftOpen = draftOpen;
-      syncURLFromState();
+      syncURLFromState({ replace });
       setRoute(readRoute());
     });
 

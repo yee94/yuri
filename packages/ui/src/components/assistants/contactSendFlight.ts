@@ -103,10 +103,10 @@ const proxy = (bubble: HTMLElement, rect: DOMRect, text: string): HTMLElement =>
 }
 
 // Separate transform properties let the browser ease each axis on one shared clock.
-const flightKeyframes = (dx: number, dy: number, landingY = 0): Keyframe[] => [
+const flightKeyframes = (dx: number, dy: number, landingX = 0, landingY = 0): Keyframe[] => [
   { offset: 0, translate: `${dx}px 0px`, easing: HORIZONTAL_EASE },
   { offset: 0, transform: `translateY(${dy}px)`, easing: VERTICAL_EASE },
-  { offset: 1, translate: '0px 0px', transform: `translateY(${landingY}px)` },
+  { offset: 1, translate: `${landingX}px 0px`, transform: `translateY(${landingY}px)` },
 ]
 
 /**
@@ -120,19 +120,22 @@ const flightKeyframes = (dx: number, dy: number, landingY = 0): Keyframe[] => [
  */
 export const startContactSendFlight = (
   source: ContactSendFlightSource,
-  bubble: HTMLElement,
-  hidden: HTMLElement = bubble,
+  initialBubble: HTMLElement,
+  initialHidden: HTMLElement = initialBubble,
   onSettled?: () => void,
-): (() => void) => {
+) => {
+  let bubble = initialBubble
+  let hidden = initialHidden
   let stopped = false
   let playing = false
   let startFrame = 0
   let landingWait: ReturnType<typeof setTimeout> | undefined
   let clone: HTMLElement | null = null
   let animation: Animation | null = null
-  let origin: { top: number; dx: number; dy: number } | null = null
+  let origin: { left: number; top: number; dx: number; dy: number } | null = null
+  let landingX = 0
   let landingY = 0
-  const stop = () => {
+  const stop = Object.assign(() => {
     if (stopped) return
     stopped = true
     cancelAnimationFrame(startFrame)
@@ -142,7 +145,7 @@ export const startContactSendFlight = (
     clone?.remove()
     hidden.style.opacity = ''
     onSettled?.()
-  }
+  }, { retarget })
   // Anchor the clone on the bubble's current slot and start the path on the
   // composer text. Returns false when there is nowhere to fly.
   const aim = (): boolean => {
@@ -151,7 +154,7 @@ export const startContactSendFlight = (
     const dx = source.textBox.left - target.left
     const dy = source.textBox.top - target.top
     if (!dx && !dy) return false
-    origin = { top: rect.top, dx, dy }
+    origin = { left: rect.left, top: rect.top, dx, dy }
     clone!.style.left = `${rect.left}px`
     clone!.style.top = `${rect.top}px`
     const keyframes = flightKeyframes(dx, dy)
@@ -198,12 +201,29 @@ export const startContactSendFlight = (
       else startWhenReachable()
       return
     }
+    updateLanding()
+  }
+
+  function updateLanding() {
     const effect = animation?.effect as KeyframeEffect | null | undefined
     if (!origin || !effect?.setKeyframes) return
-    const nextLandingY = bubble.getBoundingClientRect().top - origin.top
-    if (nextLandingY === landingY) return
-    landingY = nextLandingY
-    effect.setKeyframes(flightKeyframes(origin.dx, origin.dy, landingY))
+    const rect = bubble.getBoundingClientRect()
+    const nextX = rect.left - origin.left
+    const nextY = rect.top - origin.top
+    if (nextX === landingX && nextY === landingY) return
+    landingX = nextX
+    landingY = nextY
+    effect.setKeyframes(flightKeyframes(origin.dx, origin.dy, landingX, landingY))
+  }
+
+  function retarget(next: HTMLElement) {
+    if (stopped || next === bubble) return
+    hidden.style.opacity = ''
+    bubble = hidden = next
+    hidden.style.opacity = '0'
+    if (playing) updateLanding()
+    else if (landingWait !== undefined) startWhenReachable()
+    else aim()
   }
 
   // Not `visibility`: iOS WebKit repaints a bubble revealed that way as an unpadded,

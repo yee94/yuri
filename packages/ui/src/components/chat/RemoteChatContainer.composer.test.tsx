@@ -706,10 +706,12 @@ test.each([false, true])('raw catalog default → real picker (%s) → create �
       wire.restoreModel();
       failedDelivery.mockRestore();
     }
+    const editorBeforeSend = node.querySelector('textarea');
     const releasePrompt = wire.holdPrompt();
     try {
       await act(async () => node.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
       await vi.waitFor(() => expect(wire.requests.some((request) => request.path.endsWith('/prompt'))).toBe(true));
+      expect(node.querySelector('textarea')).toBe(editorBeforeSend);
       expect(node.querySelector('textarea')?.value).toBe('');
       expect(getRemoteInputStore(wire.location).getState().getDraft(remoteSessionDraftKey(wire.location, createdID))?.text).toBe('');
       if (!pickModel) await act(async () => requestRemoteComposerInput(wire.location, createdID, { text: 'Wire first message', mode: 'replace' }));

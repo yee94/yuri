@@ -1143,11 +1143,14 @@ describe('draftEstablishing paint prelude', () => {
     expect(await paint).toBe(true);
   });
 
-  test('clearDraftEstablishingPaint drops the prelude', async () => {
+  test('clears only the failed first-prompt prelude and its pending row', () => {
     useSessionUIStore.getState().openNewSessionDraft();
-    await beginDraftEstablishingPaint();
-    clearDraftEstablishingPaint();
+    expect(beginDraftEstablishingPaint({ messageID: 'msg_current', providerID: '', modelID: '', text: 'Draft' })).toBe(true);
+    clearDraftEstablishingPaint('msg_stale');
+    expect(useSessionUIStore.getState().newSessionDraft.pendingUserMessage?.info.id).toBe('msg_current');
+    clearDraftEstablishingPaint('msg_current');
     expect(useSessionUIStore.getState().newSessionDraft.draftEstablishing).toBe(false);
+    expect(useSessionUIStore.getState().newSessionDraft.pendingUserMessage).toBeUndefined();
   });
 
   test('second begin is rejected while establishing', async () => {

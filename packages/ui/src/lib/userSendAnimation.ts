@@ -21,12 +21,14 @@ const lastUserOrders = new Map<string, readonly string[]>();
 /*
  * User send flight, applied as an aspect over the transcript DOM. Senders
  * register a source frame at send time; no message or composer component
- * carries flight state, hooks or effects. A MutationObserver exists only while
- * a flight waits for its bubble (at most USER_SEND_FLIGHT_TTL_MS) and
- * disconnects as soon as nothing is pending, so idle rendering pays nothing.
+ * carries flight state, hooks or effects. A MutationObserver runs only while
+ * a flight is waiting for its bubble or flying into it, so it can follow a
+ * replacement during the draft-to-session handoff without any idle work.
  */
 type PendingUserSendFlight = { source: ContactSendFlightSource; expiresAt: number };
+type ActiveUserSendFlight = { bubble: HTMLElement; stop: ReturnType<typeof startContactSendFlight> | null };
 const pendingSendFlights = new Map<string, PendingUserSendFlight>();
+const activeSendFlights = new Map<string, ActiveUserSendFlight>();
 const USER_SEND_FLIGHT_TTL_MS = 1500;
 // Messages that already flew. A queued chip can outlive its admitted row, so a
 // later registration must not replay the flight.
@@ -47,7 +49,7 @@ const rememberFlown = (messageId: string): void => {
 };
 
 const disarmIfIdle = (): void => {
-    if (pendingSendFlights.size > 0) return;
+    if (pendingSendFlights.size > 0 || activeSendFlights.size > 0) return;
     observer?.disconnect();
     observer = null;
     if (expiryTimer) clearTimeout(expiryTimer);
@@ -67,6 +69,17 @@ const settleEntrance = (bubble: HTMLElement): void => {
 
 // Runs as a microtask after the commit that inserted the row, before paint.
 const launchReady = (): void => {
+    for (const [messageId, active] of activeSendFlights) {
+        if (active.bubble.isConnected) continue;
+        const replacement = findBubble(messageId);
+        if (!replacement) {
+            active.stop?.();
+            continue;
+        }
+        settleEntrance(replacement);
+        active.bubble = replacement;
+        active.stop?.retarget(replacement);
+    }
     const now = Date.now();
     for (const [messageId, pending] of pendingSendFlights) {
         if (now > pending.expiresAt) {
@@ -78,7 +91,12 @@ const launchReady = (): void => {
         pendingSendFlights.delete(messageId);
         rememberFlown(messageId);
         settleEntrance(bubble);
-        startContactSendFlight(pending.source, bubble);
+        const active: ActiveUserSendFlight = { bubble, stop: null };
+        activeSendFlights.set(messageId, active);
+        active.stop = startContactSendFlight(pending.source, bubble, bubble, () => {
+            activeSendFlights.delete(messageId);
+            disarmIfIdle();
+        });
     }
     disarmIfIdle();
 };
@@ -145,6 +163,8 @@ export const resetUserSendAnimationForTests = (): void => {
     lastConsumedSends.clear();
     lastUserOrders.clear();
     pendingSendFlights.clear();
+    for (const active of activeSendFlights.values()) active.stop?.();
+    activeSendFlights.clear();
     flownSendFlights.clear();
     disarmIfIdle();
 };
