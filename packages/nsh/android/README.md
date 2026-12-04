@@ -66,7 +66,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `navigation.keyboard-handoff` | 窗口临时接管已可见的输入法，首条消息换页后由会话编辑器接管焦点 |
 | `feedback.layout` | 只读顶部 inset/平台 Toolbar 几何 |
 | `schedule.dateContext` | IANA 时区偏移与 DST transition，`java.time` |
-| `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS |
+| `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS。项目图标单选复用前台保留，读取不超过 5 MiB，直接返回选中的字节与类型 |
 | `runtime.uploadStagedAttachment` / `previewStagedAttachment` / `discardStagedAttachment` | 普通会话只在提交时上传本机草稿附件，沿用 25 MiB 校验、SHA-256 和目标 Host 授权。图片预览读取本机缩略图，草稿移除后释放设备副本 |
 | `camera.scan` | `QrScanner` 提供 Camera2 预览、取景框和左上角圆形返回。`backLabel` 从客户端字典传入。取消、权限和扫码结果仍交给原连接流程 |
 
@@ -86,8 +86,8 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 `MainActivity` 装配全部 Bridge（含其他文件的 `RuntimeBridge`、`Resource*`、
 `GuiPlugin*`、`Terminal*`、`RemoteDesktop*`、`VoiceRecognition*`、`SpeechPlayback*`、
 `Passkey*`、`Notification*`、`AuthorizationCacheCleanup*`），
-`RuntimeBridge.setOnInvalidate` 统一调用 `NativeHandlers.invalidate()`，
-`onResume/onPause` 转 `setForeground`。`TerminalBridge` 自己创建并注册
+`RuntimeBridge.setOnInvalidate` 把失效原因交给 `NativeHandlers`。`onResume/onPause` 转
+`setForeground`，仅退役外观请求的 revision，已绘制的主题继续显示。`TerminalBridge` 自己创建并注册
 `NativeTerminalPreview`（不另建）。听写前先停止朗读
 （`VoiceRecognitionBridge.setBeforeCapture(speech::invalidate)`），退出时
 `SpeechPlaybackBridge.release()`。
@@ -103,8 +103,15 @@ staging 到 APK `assets/gui-plugin-preview`，首次使用复制到 `files/gui-p
 Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈现 WebView。
 匹配插件的文件预览共用该入口，库存和目录探测仍离屏执行。
 标准 Sheet 完成关闭后回传当前呈现票据，原生桥据此释放 WebView 和租约并结算调用。
-`HostLease` 尚无 GUI read lane，因此 GUI capture 的 `readGui` 为 `null`，
-仅 `openGui` 的读取按合同报告 `unsupported`。
+远程文件的 GUI 预览使用目标 Host 的插件清单、bundle 和文件读取，RPC 经同一目标的授权通道转发。
+
+### 远程 localhost 预览
+
+远程会话和资源页面打开 HTTP localhost 链接时，由现有 `resources.web.present` 资源 owner 创建一次性回环监听和 WebView。会话链接与资源页使用相同的长驻呈现调用，时限由原生租约持有。浏览器可访问同 origin 的 GET、HEAD、定长 POST 及 WebSocket，支持相对路径、根相对路径、同源重定向和 WS 子协议。上游固定为目标 Host 上选中的一个回环地址与端口。`RuntimeBridge` 重新核对 Hub、目标 instance 和 scope 后，直连使用原生 Bearer 和 Hub Origin。E2EE Relay 使用独立 carrier 与在该通道签发的 URL auth token。二者经已有目标 GUI-network v1 通道，目标授权和 scope 退休沿用服务端校验。
+
+每次预览使用随机 `.localhost` origin 和原生设置的 HttpOnly 会话 cookie。监听校验精确 Host、Origin 和 cookie。预览 cookie、Yuri 凭据和浏览器转发头均不递交给目标应用。页面受限于该 origin，DOM storage、第三方 cookie、worker 和 HTTP 缓存关闭，IndexedDB 按每次预览的 origin 隔离。关闭、切 Host、退后台或五分钟到期时终止监听、通道和 WebView，并请求清除该 origin 的 cookie 与 Web Storage。WebView 的磁盘回收由平台负责。
+
+普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。通用 GUI 插件网络、SOCKS 或 HTTPS 动态转发需要单独的传输与 WebView 能力。
 
 Passkey 的 RP 校验读取 manifest meta-data
 `com.yee94.yuri.nsh.associatedDomains`（逗号分隔 `webcredentials:<host>`）。

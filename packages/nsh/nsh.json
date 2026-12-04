@@ -5,6 +5,7 @@
   "build": 1,
   "appearance": "system",
   "theme": "theme.json",
+  "tailwind": { "spacing": 4.24 },
   "capabilities": {
     "application": true,
     "clipboard": true,

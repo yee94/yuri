@@ -597,7 +597,7 @@ describe('native chat authority and lifecycle', () => {
     handle = (path, method, body) => path.includes('/prompt?') ? { id: (body as { id: string }).id, sessionID: 's', type: 'user' } : normal(path, method, body);
     const capture = vi.fn();
     const sending = chat.send({ onDraftCaptured: capture });
-    expect(capture).toHaveBeenCalledExactlyOnceWith(revision, originalText);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(revision, originalText, false);
     chat.setDraftText(''); chat.setDraftText(originalText); chat.attachments.set([original, next]);
     const admitted = await sending;
     expect(admitted, chat.error()).toBe(true);
@@ -628,6 +628,28 @@ describe('native chat authority and lifecycle', () => {
       expect(chat.draft()).toBe('Use the selected model');
       expect(chat.pendingSend()).toBeNull();
     }
+  });
+  it('retires a pending queue preview on delivery and ignores the late prompt response', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const chat = state.createChat(target); await chat.draftReady; await flush();
+    emit('server.connected', {}); await flush();
+    chat.busy.set(true);
+    const post = deferred<unknown>(), inboxRead = deferred<unknown>(), normal = handle;
+    handle = (path, method, body) => path.includes('/prompt?') ? post.promise : path.includes('/inbox?') ? inboxRead.promise : normal(path, method, body);
+    chat.setDraftText('Queued during a running turn');
+    const send = chat.send();
+    const pending = chat.pendingInboxAdmission();
+    expect(pending?.payload.text).toBe('Queued during a running turn');
+    expect(chat.inbox()).toEqual([]);
+    await flush();
+    expect(requests().find(input => input.path.includes('/prompt?'))?.body).toMatchObject({ id: pending!.id, delivery: 'queue' });
+    emit('session.inbox.delivered', { sessionID: 's', inboxID: pending!.id });
+    expect(chat.pendingInboxAdmission()).toBeNull();
+    post.resolve({ ...pending, sessionID: 's', type: 'user' });
+    expect(await send).toBe(true);
+    expect(chat.inbox()).toEqual([]);
+    expect(chat.draft()).toBe('');
+    inboxRead.resolve([]);
   });
   it('owns five-domain reference documents in the production chat draft and restores them with Host/draft scope', async () => {
     let state = await import('./state'); await state.loadConnections(); const first = state.createChat(target); await first.draftReady;

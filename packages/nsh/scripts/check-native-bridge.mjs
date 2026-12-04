@@ -80,6 +80,18 @@ const server = createServer(async (req, res) => {
       && body.title === 'remote';
     return json({ verified }, verified ? 200 : 409);
   }
+  if (url.pathname === '/api/hosts/fixture-host/api/projects/fixture-project/icon' || url.pathname === '/api/hosts/fixture-host/api/plugin/gui') {
+    if (req.headers.authorization !== `Bearer ${credential}` || req.headers['x-yuri-target-instance'] !== 'fixture-instance'
+      || req.headers['x-yuri-target-scope-generation'] !== 'fixture-scope') return json({}, 403);
+    res.setHeader('X-Yuri-Target-Scope-Generation', 'fixture-scope');
+    if (url.pathname.endsWith('/icon')) {
+      if (url.searchParams.get('v') !== '123') return json({}, 400);
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+      return res.end('<svg><title>remote icon</title></svg>');
+    }
+    if (req.headers['x-opencode-directory'] !== '/fixture' || url.searchParams.get('id') !== 'fixture-plugin') return json({}, 400);
+    return json({ bundle: { code: 'remote GUI fixture' } });
+  }
   if (url.pathname === '/api/global/event') {
     if (req.headers.authorization !== `Bearer ${credential}`) return json({ error: 'unauthorized' }, 401);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -118,10 +130,17 @@ const server = createServer(async (req, res) => {
   }
   const remoteMedia = url.pathname === '/api/hosts/fixture-host/api/fs/raw' || url.pathname === '/api/hosts/fixture-host/api/fs/stat';
   if (remoteMedia) {
+    const path = url.searchParams.get('path');
     if (req.headers.authorization !== `Bearer ${credential}` || req.headers['x-yuri-target-instance'] !== 'fixture-instance'
         || req.headers['x-yuri-target-scope-generation'] !== 'fixture-scope' || url.searchParams.get('directory') !== '/fixture'
-        || url.searchParams.get('path') !== '/fixture/录音 + clip.mp3') return json({ error: 'invalid_media_target' }, 409);
+        || !['/fixture/录音 + clip.mp3', '/fixture/report.html'].includes(path)) return json({ error: 'invalid_media_target' }, 409);
     res.setHeader('X-Yuri-Target-Scope-Generation', 'fixture-scope');
+    if (path === '/fixture/report.html') {
+      const document = '<p>remote-only preview</p>';
+      if (url.pathname.endsWith('/stat')) return json({ isFile: true, size: Buffer.byteLength(document), mimeType: 'text/html' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(document);
+    }
     if (url.pathname.endsWith('/stat')) return json({ isFile: true, isBinary: true, size: 31457280, mimeType: 'audio/mpeg' });
   }
   if (url.pathname === '/api/fs/raw' || remoteMedia) {
@@ -152,6 +171,9 @@ const server = createServer(async (req, res) => {
     return res.end('<svg xmlns="http://www.w3.org/2000/svg"/>');
   }
   if (url.pathname === '/api/plain') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('not JSON'); }
+  if (url.pathname === '/api/hosts/fixture%3Aoffline/projects/remote-fixture' && req.method === 'DELETE') {
+    return json({ removed: true });
+  }
   if (url.pathname === '/api/redirect') { res.writeHead(302, { Location: '/api/config/settings' }); return res.end(); }
   if (url.pathname === '/api/event') {
     const old = url.searchParams.get('directory') === '/old';
@@ -347,7 +369,7 @@ final class ProbeProtocol: URLProtocol {
             throw NativeFailure.message("Expected editor rejection")
         }
         var editorInvalidations = 0
-        bridge.onInvalidate = { editorInvalidations += 1 }
+        bridge.onInvalidate = { _ in editorInvalidations += 1 }
         let original = store.selected!, oldVersion = try store.editor(savedID)["version"] as! String
         let stillCurrent = try bridge.resourceTransport()
         let beforeMetadataNetwork = try await networkCount()
@@ -408,6 +430,11 @@ final class ProbeProtocol: URLProtocol {
                 try await rejected("runtime.remoteRequest", args.merging(["path": path]) { _, new in new })
             }
             try await rejected("runtime.request", ["path": "/api/hosts/fixture-host/api/session", "expectedHost": scope])
+            let reference: [String: Any] = ["path": "/api/hosts/fixture%3Aoffline/projects/remote-fixture", "expectedHost": scope, "method": "DELETE"]
+            let closed = try await call("runtime.request", reference) as? [String: Any]
+            try require((closed?["body"] as? [String: Bool])?["removed"] == true, "Hub project removal failed: \\(label)")
+            try await rejected("runtime.request", reference.merging(["method": "PATCH"]) { _, new in new })
+            try await rejected("runtime.request", reference.merging(["path": "/api/hosts/fixture%3Aoffline/projects/remote-fixture/api/session"]) { _, new in new })
             let key = "remote-global:" + label
             _ = try await call("runtime.stream", ["path": "/api/global/event", "key": key, "expectedHost": scope])
             try await eventually("Remote stream did not emit: \\(label)") {
@@ -432,6 +459,15 @@ final class ProbeProtocol: URLProtocol {
             let stat = try await remote.read("/api/fs/stat?path=%2Ffixture%2F%E5%BD%95%E9%9F%B3%20%2B%20clip.mp3", 64 * 1024)
             let remoteMedia = try await remoteRange("/fixture/录音 + clip.mp3", 1_048_576, 2_097_151)
             try require(stat.status == 200 && remoteMedia.status == 206 && remoteMedia.data == media.data && remoteMedia.etag == media.etag, "remote media range failed: \\(label)")
+            let htmlRoute = try ResourceWebPreviewScope.remoteFileRoute("/api/fs/serve/fixture/report.html", directory: "/fixture")
+            let html = try await remote.read(htmlRoute, 1024)
+            try require(html.status == 200 && html.mime.hasPrefix("text/html") && String(decoding: html.data, as: UTF8.self) == "<p>remote-only preview</p>", "remote HTML bytes failed: \\(label)")
+            let receipt = try RuntimeHostScope(bridge.snapshot["runtimeScope"])
+            let remoteIcon = try await bridge.readRemoteProjectIcon(expectedHost: receipt, input: target, path: "/api/projects/fixture-project/icon?v=123", limit: 1024)
+            try require(remoteIcon.0 == 200 && remoteIcon.1 == "image/svg+xml" && String(decoding: remoteIcon.2, as: UTF8.self).contains("remote icon"), "remote icon failed: \\(label)")
+            let gui = try bridge.guiPluginPreviewCapture(expectedHost: receipt, remote: target, directory: "/fixture")
+            let bundle = try await gui.readGui(receipt, GuiPluginPreviewRequest(["method": "GET", "route": "/api/plugin/gui?id=fixture-plugin"]), 1024)
+            try require(bundle.status == 200 && String(decoding: bundle.data, as: UTF8.self).contains("remote GUI fixture"), "remote GUI bundle failed: \\(label)")
             let value = try await transport.read("/api/fs/serve/fixture/neutral.txt", 1024)
             try require(value.status == 200 && String(decoding: value.data, as: UTF8.self) == "neutral resource 文本", "resource bearer/body failed: \\(label)")
             let imageStat = try await transport.read("/api/fs/stat?path=%2Fprivate%2Fvar%2Ffolders%2Ffixture%2Fread%20screenshot.png", 1024)
@@ -453,7 +489,7 @@ final class ProbeProtocol: URLProtocol {
         let staleResource = Task { try await capturedResource.read("/api/fs/serve/fixture/slow", 1024) }
         try await Task.sleep(nanoseconds: 30_000_000)
         var invalidations = 0
-        bridge.onInvalidate = { invalidations += 1 }
+        bridge.onInvalidate = { _ in invalidations += 1 }
         _ = try await call("connection.select", ["id": savedID])
         do { _ = try await staleResource.value; throw NativeFailure.message("Stale resource was accepted") } catch is CancellationError {} catch { try require(!capturedResource.isCurrent(), "Resource scope remained current") }
         try require(!capturedResource.isCurrent() && invalidations == 1, "Resource invalidation hook failed")

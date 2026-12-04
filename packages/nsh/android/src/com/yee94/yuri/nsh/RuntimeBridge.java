@@ -95,7 +95,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private int connectionAttempt;
     private volatile NshView view;
     private volatile boolean destroyed;
-    private Runnable onInvalidate;
+    private java.util.function.Consumer<Boolean> onInvalidate;
     private volatile AuthorizationRetired onAuthorizationRetired;
     private final Map<String, PasskeyManagementSession> passkeySessions = new LinkedHashMap<>();
     private final Set<ConnectionEditorRetirement> failedRetirements = new LinkedHashSet<>();
@@ -120,7 +120,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
     public ConnectionStore store() { return store; }
 
-    public void setOnInvalidate(Runnable value) { onInvalidate = value; }
+    void setOnInvalidate(java.util.function.Consumer<Boolean> value) { onInvalidate = value; }
 
     public void setOnAuthorizationRetired(AuthorizationRetired value) { onAuthorizationRetired = value; }
 
@@ -178,7 +178,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         QrScannerBridge scanner = qrScanner;
         if (scanner != null) scanner.invalidate();
         RetiredResources retired;
-        synchronized (stateLock) { retired = detachResources(); }
+        synchronized (stateLock) { retired = detachResources(false); }
         retired.close();
     }
 
@@ -188,7 +188,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         synchronized (stateLock) {
             if (destroyed) return;
             if (!authority.setForeground(active, selectedID())) return;
-            retired = detachResources();
+            retired = detachResources(true);
         }
         retired.close();
     }
@@ -198,7 +198,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         synchronized (stateLock) {
             if (destroyed) return;
             authority.rotate(selectedID());
-            retired = detachResources();
+            retired = detachResources(false);
         }
         retired.close();
     }
@@ -217,7 +217,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             activity = null;
             scanner = qrScanner;
             qrScanner = null;
-            retired = detachResources();
+            retired = detachResources(false);
         }
         worker.shutdownNow();
         for (java.net.Socket socket : directRequests) closeSocket(socket);
@@ -601,7 +601,15 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
      * capture still reports unsupported instead of pretending to stream.
      */
     public GuiPluginPreviewBridge.Capture guiPluginPreviewCapture(RuntimeHostScope expectedHost) throws Exception {
+        return guiPluginPreviewCapture(expectedHost, null, null);
+    }
+
+    public GuiPluginPreviewBridge.Capture guiPluginPreviewCapture(RuntimeHostScope expectedHost, Object remote, String directory) throws Exception {
         final HostAdmission admission = admit(expectedHost, true);
+        final RemoteTarget target = remote == null ? null : new RemoteTarget(remote);
+        if (target != null && (target.scopeGeneration == null || directory == null)) throw ResourceFailure.invalid();
+        final String partition = target == null ? null : "remote-" + AttachmentUploadPolicy.sha256(
+            String.join("\0", target.hubId, target.hostId, target.instanceId, target.scopeGeneration).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         final Lease lease = new Lease(admission.connection, admission.generation, admission.expectedHost);
         leases.add(lease);
         if (!lease.isCurrent()) {
@@ -635,7 +643,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 }
                 try {
                     if (result.isCancelled() || !lease.isCurrent()) throw ResourceFailure.stale();
-                    result.complete(guiPluginRead(request, connection, leaseGeneration, expected, limit, opened -> {
+                    if (remote != null) lease.confirmRemote(remote);
+                    result.complete(guiPluginRead(request, connection, leaseGeneration, expected, limit, target, directory, opened -> {
                         socket.set(opened);
                         if (result.isCancelled()) closeSocket(opened);
                     }));
@@ -655,16 +664,23 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             return result;
         };
 
+        ResourceWebPreviewScope.ResourceWebPreviewTransport resource = target == null ? ResourceWebPreviewBridge.transport(lease)
+            : new ResourceWebPreviewScope.ResourceWebPreviewTransport((path, limit) -> {
+                try {
+                    return readGui.read(expected, GuiPluginPreviewBridge.Request.parse(Map.of("route", path, "method", "GET")), limit)
+                        .thenApply(value -> new ResourceWebPreviewScope.ResourceWebPreviewResponse(value.status, value.mime, value.data));
+                } catch (Exception failure) { return ResourceWebPreviewScope.failedFuture(failure); }
+            }, lease, lease.remotePreviewSender(target));
         GuiPluginPreviewBridge.Capture capture = new GuiPluginPreviewBridge.Capture(expected,
-            host -> lease.isCurrent(),
-            ResourceWebPreviewBridge.transport(lease),
+            host -> lease.isCurrent(), resource,
             (path, limit) -> {
                 throw ResourceFailure.unavailable();
             });
         capture.readGui = readGui;
+        capture.partition = partition;
         capture.retire = () -> { leases.remove(lease); lease.retire(); };
         capture.isHostResourceURL = url -> {
-            if (!lease.isCurrent()) return false;
+            if (target != null || !lease.isCurrent()) return false;
             RuntimeHostUri.Parts parts = RuntimeHostUri.parse(url);
             return parts != null && parts.userInfo == null && parts.host != null && parts.scheme != null
                 && ("http".equals(parts.scheme) || "https".equals(parts.scheme))
@@ -675,11 +691,21 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     }
 
     private GuiPluginPreviewBridge.Response guiPluginRead(GuiPluginPreviewBridge.Request input,
-            ConnectionEditorConnection connection, int leaseGeneration, RuntimeHostScope expected, int limit,
+            ConnectionEditorConnection connection, int leaseGeneration, RuntimeHostScope expected, int limit, RemoteTarget target, String directory,
             java.util.function.Consumer<java.net.Socket> onSocket)
             throws Exception {
         checkHost(connection, leaseGeneration, expected);
-        Request wire = makeRequest(input.route, connection, input.method, null, false);
+        String path = input.route;
+        if (target != null && path.startsWith("/api/fs/")) {
+            String[] segments = path.split("\\?", 2);
+            java.util.List<String> query = new ArrayList<>();
+            if (segments.length > 1) for (String pair : segments[1].split("&")) {
+                if (!"directory".equals(java.net.URLDecoder.decode(pair.split("=", 2)[0], java.nio.charset.StandardCharsets.UTF_8))) query.add(pair);
+            }
+            query.add("directory=" + AttachmentUploadPolicy.encode(directory));
+            path = segments[0] + "?" + String.join("&", query);
+        }
+        Request wire = target == null ? makeRequest(path, connection, input.method, null, false) : remoteWire(target, path, input.method, connection, null);
         if (input.body != null) {
             wire.body = input.body;
             if (!wire.headers.containsKey("Content-Type")) {
@@ -687,12 +713,14 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             }
         }
         applyHeaders(wire, input.headers);
+        if (target != null) wire.headers.put("x-opencode-directory", directory);
         wire.timeoutMs = input.route.equals("/api/plugin") || input.route.startsWith("/api/plugin/gui?") ? 25_000 : 300_000;
         GuiPluginPreviewBridge.Response response;
         if (connection.relay != null) {
             final java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
             RelayTunnel.Response result = tunnelFor(connection.relay).stream(route(wire), wire.method,
                 wire.headers, wire.body, wire.timeoutMs / 1000, (status, headers) -> {
+                    if (target != null && !target.scopeGeneration.equals(header(headers, "x-yuri-target-scope-generation"))) throw ResourceFailure.stale();
                     String declared = header(headers, "content-length");
                     if (declared != null) {
                         try {
@@ -711,6 +739,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 head.headers);
         } else {
             RuntimeBridgeHttp.Response result = readDirect(wire, limit, onSocket);
+            if (target != null && !target.scopeGeneration.equals(result.header("x-yuri-target-scope-generation"))) throw ResourceFailure.stale();
             GuiPluginRuntime.Head head = new GuiPluginRuntime.Head(result.status,
                 normalizeHeaders(result.headers));
             response = new GuiPluginPreviewBridge.Response(head.status, head.mime, result.data, head.headers);
@@ -853,18 +882,93 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             return readMediaRange(path, start, end, null, null);
         }
 
-        @Override public RemoteMedia remoteMedia(Object input, String directory) throws Exception {
+        private RemoteTarget confirmRemote(Object input) throws Exception {
             RemoteTarget target = new RemoteTarget(input);
             HostAdmission admission = new HostAdmission(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
             Request discovery = makeRequest("/api/hosts", connection, "GET", null, false);
             JsonResponse catalog = executeScopedJSON(discovery, admission);
             if (catalog.status != 200 || target.scopeGeneration == null) throw RuntimeHostScopeFailure.stale();
             target.confirm(catalog.body);
+            return target;
+        }
+
+        @Override public RawResponse readRemoteProjectIcon(Object input, String path, int limit) throws Exception {
+            return readBlocking(path, limit, null, null, confirmRemote(input));
+        }
+
+        @Override public ResourceWebPreviewScope.ResourceWebPreviewTransport remoteWebPreview(Object input) throws Exception {
+            return new ResourceWebPreviewScope.ResourceWebPreviewTransport(null, this, remotePreviewSender(confirmRemote(input)));
+        }
+
+        @Override public Socket openRemotePreviewNetwork(Object input, SocketListener listener,
+                java.util.function.Consumer<Runnable> cancel) throws Exception {
+            RemoteTarget target = confirmRemote(input);
+            Request wire = remoteWire(target, "/api/gui-network/ws", "GET", connection, null);
+            RuntimeHostScope expected = RuntimeHostScope.fromLeaseScope(scope);
+            AtomicListener bridge = new AtomicListener() {
+                @Override public void check() throws RuntimeBridgeFailure {
+                    checkHost(connection, leaseGeneration, expected);
+                }
+            };
+            bridge.listener = listener;
+            bridge.check();
+            if (connection.relay != null) {
+                ConnectionEditorRelay relay = connection.relay;
+                RelayTunnel tunnel = new RelayTunnel(relay.relayUrl, relay.serverId, relay.hostEncPubJwk);
+                cancel.accept(tunnel::close);
+                try {
+                    SessionMessageStream.UrlToken token = mintUrlToken(connection, tunnel, 10000);
+                    RelayTunnel.WebSocket opened = tunnel.openRemotePreviewNetwork(route(wire),
+                            token.value(System.nanoTime() / 1_000_000L), target.instanceId, target.scopeGeneration);
+                    bridge.check();
+                    return new RelaySocket(opened, bridge, leaseGeneration);
+                } catch (Exception failure) {
+                    tunnel.close();
+                    throw failure;
+                }
+            }
+            wire.headers.put("Origin", connection.url.replaceAll("/+$", ""));
+            return openDirectSocket(wire.url.replaceFirst("^http", "ws"), wire.headers, bridge,
+                    16 * 1024 + 4, true, cancel);
+        }
+
+        private ResourceWebPreviewScope.ResourceWebPreviewTransport.Send remotePreviewSender(RemoteTarget target) {
+            return (method, path, body, headers, limit) -> {
+                CompletableFuture<ResourceWebPreviewScope.ResourceWebPreviewResponse> result = new CompletableFuture<>();
+                if (!submit(() -> {
+                    try {
+                        boolean registration = method.equals("POST") && path.equals("/api/preview/targets");
+                        boolean read = method.equals("GET") && path.startsWith("/api/preview/proxy/");
+                        if (!alive() || !(registration || read) || limit <= 0 || limit > ResourceWebPreviewScope.RESPONSE_LIMIT
+                                || !"1".equals(headers.get("X-Yuri-Native-Preview"))
+                                || !Set.of("X-Yuri-Native-Preview", "X-Yuri-Preview-Token").containsAll(headers.keySet())) throw ResourceFailure.invalid();
+                        Request wire = remoteWire(target, path, method, connection, null);
+                        wire.body = body;
+                        wire.headers.put("Accept", registration ? "application/json" : "*/*");
+                        if (body != null) wire.headers.put("Content-Type", "application/json");
+                        wire.headers.putAll(headers);
+                        wire.timeoutMs = 60_000;
+                        RawResponse response = readWire(wire, limit, null, null, target);
+                        result.complete(new ResourceWebPreviewScope.ResourceWebPreviewResponse(response.status, response.mime, response.data, response.header("content-security-policy")));
+                    } catch (Exception failure) { result.completeExceptionally(failure); }
+                })) result.completeExceptionally(RuntimeHostScopeFailure.stale());
+                return result;
+            };
+        }
+
+        @Override public RemoteMedia remoteMedia(Object input, String directory) throws Exception {
+            RemoteTarget target = confirmRemote(input);
             String directoryQuery = "&directory=" + ResourceWebPreviewScope.percentEncode(directory);
             return new RemoteMedia() {
                 @Override public RawResponse stat(String path) throws Exception {
                     return readBlocking("/api/fs/stat?path=" + ResourceWebPreviewScope.percentEncode(path) + directoryQuery,
                         64 * 1024, null, null, target);
+                }
+
+                @Override public RawResponse read(String path, int limit) throws Exception {
+                    if (limit <= 0 || limit > ResourceMediaPolicy.BINARY_LIMIT) throw RuntimeHostScopeFailure.stale();
+                    return readBlocking("/api/fs/raw?path=" + ResourceWebPreviewScope.percentEncode(path) + directoryQuery,
+                        limit, null, null, target);
                 }
 
                 @Override public CompletableFuture<RawResponse> range(String path, long start, long end) {
@@ -917,18 +1021,22 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             // exact iOS allowlist and the contact-attachment route stays query-free.
             boolean allowed = icon || "/api/fs/stat".equals(route) || "/api/fs/read".equals(route)
                 || route.startsWith("/api/fs/serve/")
-                || range != null && "/api/fs/raw".equals(route)
+                || (range != null || target != null) && "/api/fs/raw".equals(route)
                 || (parts.query == null && route.matches("/api/yuri/assistants/[^/]+/contact/attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,127}"));
             if (!allowed) throw new RuntimeBridgeFailure("invalid_read_request", "无效的文件读取请求");
             Request request = target == null ? makeRequest(path, connection, "GET", null, false) : remoteWire(target, path, "GET", connection, null);
             request.headers.put("Accept", icon ? "image/*" : "*/*");
             if (range != null) request.headers.put("Range", range);
             request.timeoutMs = range == null ? 60000 : 30000;
+            return readWire(request, limit, range, onSocket, target);
+        }
+
+        private RawResponse readWire(Request request, int limit, String range, java.util.function.Consumer<java.net.Socket> onSocket, RemoteTarget target) throws Exception {
             checkHost(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
             if (connection.relay != null) {
                 final java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
                 RelayTunnel.Response response = tunnelFor(connection.relay).stream(route(request), request.method,
-                    request.headers, null, request.timeoutMs / 1000, (status, headers) -> {
+                    request.headers, request.body, request.timeoutMs / 1000, (status, headers) -> {
                         if (range != null && status != 206) throw RuntimeHostScopeFailure.stale();
                         if (target != null && !target.scopeGeneration.equals(header(headers, "x-yuri-target-scope-generation"))) throw RuntimeHostScopeFailure.stale();
                         String declared = header(headers, "content-length");
@@ -1098,10 +1206,15 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             String url = connection.url.startsWith("https")
                 ? "wss" + connection.url.substring(5)
                 : "ws" + connection.url.substring(4);
+            return openDirectSocket(url + path, headers, bridge, 1024 * 1024, false, null);
+        }
+
+        private Socket openDirectSocket(String url, Map<String, String> headers, AtomicListener bridge,
+                int maxMessageBytes, boolean verifyEndpoint, java.util.function.Consumer<Runnable> cancel) throws Exception {
             java.util.concurrent.atomic.AtomicReference<java.net.Socket> opened = new java.util.concurrent.atomic.AtomicReference<>();
             try {
-                RuntimeBridgeWebSocket client = RuntimeBridgeWebSocket.connect(url + path, headers, CONNECT_TIMEOUT,
-                    1024 * 1024, new RuntimeBridgeWebSocket.Listener() {
+                RuntimeBridgeWebSocket client = RuntimeBridgeWebSocket.connect(url, headers, CONNECT_TIMEOUT,
+                    maxMessageBytes, new RuntimeBridgeWebSocket.Listener() {
                         @Override public void onOpen() { /* listener sees text/binary frames */ }
 
                         @Override public void onText(String text) { bridge.onText(text); }
@@ -1114,9 +1227,10 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                                 ? new RuntimeBridgeFailure("authentication_required")
                                 : failure);
                         }
-                    }, false, socket -> {
+                    }, verifyEndpoint, socket -> {
                         opened.set(socket);
                         trackDirectSocket(socket);
+                        if (cancel != null) cancel.accept(() -> closeSocket(socket));
                     });
                 return new DirectSocket(client);
             } catch (Exception failure) {
@@ -1343,7 +1457,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         String decoded = parts == null ? null : RuntimeHostUri.percentDecode(parts.path);
         String endpoint = decoded == null ? "" : decoded.toLowerCase(Locale.ROOT);
         if (endpoint.startsWith("/api/hosts/") && !("GET".equals(method) && "/api/hosts/projects".equals(endpoint))
-                && !("POST".equals(method) && endpoint.matches("/api/hosts/[^/]+/connect"))) {
+                && !("POST".equals(method) && endpoint.matches("/api/hosts/[^/]+/connect"))
+                && !("DELETE".equals(method) && args.get("body") == null
+                        && path.matches("/api/hosts/(?:[A-Za-z0-9_.:-]|%3[Aa])+/projects/[A-Za-z0-9._~-]+"))) {
             throw new RuntimeBridgeFailure("remote_target_required");
         }
         if (isPasskeyManagement(path, method)) {
@@ -2479,7 +2595,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     }
 
     /** Called under stateLock, together with any authority change. */
-    private RetiredResources detachResources() {
+    private RetiredResources detachResources(boolean preserveAppearance) {
         generation += 1;
         voiceSettingsFlight = null;
         connectionAttempt += 1;
@@ -2497,7 +2613,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         tunnels.clear();
         List<PasskeyManagementSession> management = new ArrayList<>(passkeySessions.values());
         passkeySessions.clear();
-        return new RetiredResources(jobs, retired, tunnelsToClose, management, onInvalidate);
+        var listener = onInvalidate;
+        return new RetiredResources(jobs, retired, tunnelsToClose, management,
+                listener == null ? null : () -> listener.accept(preserveAppearance));
     }
 
     private record RetiredResources(List<StreamJob> jobs, List<Lease> leases, List<RelayTunnel> tunnels,

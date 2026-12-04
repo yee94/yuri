@@ -23,6 +23,7 @@ struct SpeechStreamSession {
     let run: @MainActor (_ onAudio: @escaping (Data) async throws -> Void, _ onSubtitle: @escaping ([String: Any]) -> Void) async throws -> Void
 }
 @MainActor struct ResourceTransport {
+    nonisolated static let binaryLimit = 25 * 1024 * 1024
     let read: (_ route: String, _ limit: Int) async throws -> (status: Int, mime: String, data: Data)
     let isCurrent: () -> Bool
     var speech: ((_ route: String, _ text: String?) async throws -> SpeechResourceResponse)? = nil
@@ -80,6 +81,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var resourceTasks: [UUID: Task<(status: Int, mime: String, data: Data), Error>] = [:]
     private var guiResources: [UUID: () -> Void] = [:]
     private let guiNetworkLeases = GuiNetworkLeases()
+    private let remoteGuiNetworkLeases = GuiNetworkLeases()
+    private var remoteGuiNetworkTarget: RemoteTarget?
     private var speechTasks: [UUID: Task<SpeechResourceResponse, Error>] = [:]
     private var voiceSettingsFlight: (id: UUID, task: Task<SpeechResourceResponse, Error>)?
     private var desktopSockets: [UUID: () -> Void] = [:]
@@ -92,7 +95,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private let hostAuthority = RuntimeHostAuthority()
     private var runtimeRequests: [UUID: Task<(Int, Any), Error>] = [:]
     private var passkeySessions: [String: PasskeyManagementSession] = [:]
-    var onInvalidate: (() -> Void)?
+    var onInvalidate: ((_ preserveAppearance: Bool) -> Void)?
     /// Native-only exact old authorization cleanup. Never fired for ordinary
     /// invalidation, rename/select, background, or an uncommitted store write.
     var onAuthorizationRetired: ((String, String) async throws -> Void)?
@@ -229,16 +232,19 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     /// Native lifecycle only. Default admission is closed, including queued JS
     /// calls before main has supplied the app's actual foreground state.
+    var isForeground: Bool { hostAuthority.isForeground }
     func setForeground(_ active: Bool) {
         guard hostAuthority.setForeground(active, hostID: store.selected?.id) else { return }
-        retireResources()
+        retireResources(preserveAppearance: true)
     }
     func stop() {
         hostAuthority.rotate(hostID: store.selected?.id)
         retireResources()
     }
-    private func retireResources() {
+    private func retireResources(preserveAppearance: Bool = false) {
         guiNetworkLeases.revoke()
+        remoteGuiNetworkLeases.revoke()
+        remoteGuiNetworkTarget = nil
         let management = passkeySessions; passkeySessions.removeAll(); management.values.forEach { $0.retire() }
         let gui = guiResources; guiResources.removeAll(); gui.values.forEach { $0() }
         generation += 1; connectionAttempt += 1; streams.values.forEach { $0.cancel() }; streams.removeAll(); streamTokens.removeAll()
@@ -255,7 +261,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         previousRecognition.forEach { $0() }
         let previousTerminal = Array(terminalResources.values); terminalResources.removeAll()
         previousTerminal.forEach { $0() }
-        onInvalidate?()
+        onInvalidate?(preserveAppearance)
         let previous = Array(tunnels.values); tunnels.removeAll()
         Task { for tunnel in previous { await tunnel.close() } }
     }
@@ -505,7 +511,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         if let route = URLComponents(string: path)?.path.lowercased(), route.hasPrefix("/api/hosts/"),
            !(method == "GET" && route == "/api/hosts/projects"),
-           !(method == "POST" && route.range(of: #"^/api/hosts/[^/]+/connect$"#, options: .regularExpression) != nil) {
+           !(method == "POST" && route.range(of: #"^/api/hosts/[^/]+/connect$"#, options: .regularExpression) != nil),
+           !(method == "DELETE" && args["body"] == nil && path.range(of: #"^/api/hosts/(?:[A-Za-z0-9_.:-]|%3[Aa])+/projects/[A-Za-z0-9._~-]+\z"#, options: .regularExpression) != nil) {
             throw NativeFailure.message("remote_target_required")
         }
         if PasskeyWire.management(path, method) {
@@ -572,7 +579,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         return wire
     }
 
-    private struct RemoteTarget {
+    private struct RemoteTarget: Equatable {
         let hubId: String
         let hostId: String
         let instanceId: String
@@ -1103,9 +1110,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     /// Synchronous admission captures the same receipt for GUI and resource I/O.
     /// UI bootstrap and presentation ownership remain with the caller.
-    func guiPluginPreviewCapture(expectedHost: RuntimeHostScope) throws -> GuiPluginRuntimeCapture {
+    func guiPluginPreviewCapture(expectedHost: RuntimeHostScope, remote input: [String: Any]? = nil, directory: String? = nil) throws -> GuiPluginRuntimeCapture {
         let admission = try admit(expectedHost, required: true)
-        let resource = try resourceWebPreviewTransport(expectedHost: admission.expectedHost)
+        let target = try input.map(RemoteTarget.init)
+        if target != nil && (target?.scopeGeneration == nil || directory == nil) { throw GuiPluginPreviewFailure.invalid }
         let current = { [weak self] in
             guard let self else { return false }
             return (try? self.checkHost(admission.connection, generation: admission.generation, expected: admission.expectedHost)) != nil
@@ -1114,16 +1122,22 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let capturedHost = admission.connection.url.host?.lowercased()
         let capturedPort = admission.connection.url.port ?? (capturedScheme == "https" ? 443 : 80)
         let isHostResourceURL: (URL) -> Bool = { url in
-            guard current(), url.user == nil, url.password == nil,
+            guard target == nil, current(), url.user == nil, url.password == nil,
                   let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
                   let host = url.host?.lowercased(), scheme == capturedScheme, host == capturedHost else { return false }
             return (url.port ?? (scheme == "https" ? 443 : 80)) == capturedPort
         }
         let open: (RuntimeHostScope, GuiPluginPreviewRequest) async throws -> GuiPluginPreviewByteStream = { [weak self] expected, request in
             guard let self, expected == admission.expectedHost else { throw CancellationError() }
-            return try await self.openGuiPlugin(request, admission: admission)
+            if let target {
+                let (status, catalog) = try await self.scopedJSON(self.makeRequest("/api/hosts", connection: admission.connection), connection: admission.connection,
+                    scope: admission.generation, expectedHost: expected)
+                guard status == 200 else { throw GuiPluginPreviewFailure.stale }
+                try target.confirm(catalog)
+            }
+            return try await self.openGuiPlugin(request, admission: admission, target: target, directory: directory)
         }
-        return GuiPluginRuntimeCapture(expectedHost: admission.expectedHost, resource: resource, isCurrent: current, readGui: { expected, request, limit in
+        let readGui: (RuntimeHostScope, GuiPluginPreviewRequest, Int) async throws -> GuiPluginPreviewResponse = { expected, request, limit in
             guard limit > 0, limit <= GuiPluginPreviewScope.replyLimit else { throw GuiPluginPreviewFailure.limit }
             let stream = try await open(expected, request)
             defer { stream.cancel() }
@@ -1132,21 +1146,83 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             let data = await buffer.value()
             guard current() else { throw CancellationError() }
             return GuiPluginPreviewResponse(status: stream.status, mime: stream.mime, data: data, headers: stream.headers)
-        }, openGui: open, isHostResourceURL: isHostResourceURL)
+        }
+        var resource = try target == nil ? resourceWebPreviewTransport(expectedHost: admission.expectedHost)
+            : ResourceWebPreviewTransport(readFile: { route, limit in
+                let request = try GuiPluginPreviewRequest(["route": route, "method": "GET"])
+                let response = try await readGui(expectedHost, request, limit)
+                return ResourceWebPreviewResponse(status: response.status, mime: response.mime, data: response.data)
+            }, isCurrent: current)
+        if let input {
+            resource.prepareLoopback = { [weak self] value in
+                guard let self, current() else { throw CancellationError() }
+                let transport = try await self.remoteResourceWebPreviewTransport(expectedHost: expectedHost, input: input)
+                guard let prepare = transport.prepareLoopback else { throw ResourceWebPreviewFailure.unsupported }
+                return try await prepare(value)
+            }
+        }
+        return GuiPluginRuntimeCapture(expectedHost: admission.expectedHost, resource: resource, isCurrent: current, readGui: readGui, openGui: open, isHostResourceURL: isHostResourceURL)
     }
-    func acquireGuiNetwork(expectedHost: RuntimeHostScope) async throws -> GuiNetworkLease {
+    func acquireGuiNetwork(expectedHost: RuntimeHostScope, remote input: [String: Any]? = nil) async throws -> GuiNetworkLease {
+        try await acquireGuiNetwork(expectedHost: expectedHost, remote: input, previewLeases: nil)
+    }
+
+    func acquireLoopbackWebSocketNetwork(expectedHost: RuntimeHostScope, remote input: [String: Any], url: URL) async throws -> ResourceWebPreviewNetworkLease {
+        guard let alias = GuiNetworkWire.LoopbackWebSocketAlias(url: url) else { throw ResourceWebPreviewFailure.invalid }
+        let leases = GuiNetworkLeases(webSocketAlias: alias)
+        let id = UUID()
+        guiResources[id] = { leases.revoke() }
+        do {
+            let lease = try await acquireGuiNetwork(expectedHost: expectedHost, remote: input, previewLeases: leases)
+            guard let port = lease.port, guiResources[id] != nil else { throw CancellationError() }
+            let adapted = ResourceWebPreviewNetworkLease(port: port) { [weak self] in
+                leases.revoke()
+                self?.guiResources.removeValue(forKey: id)
+            }
+            lease.onPortChanged = { [weak adapted] port in adapted?.update(port) }
+            return adapted
+        } catch {
+            guiResources.removeValue(forKey: id)?()
+            throw error
+        }
+    }
+
+    private func acquireGuiNetwork(expectedHost: RuntimeHostScope, remote input: [String: Any]?, previewLeases: GuiNetworkLeases?) async throws -> GuiNetworkLease {
         let admission = try admit(expectedHost, required: true)
         let connection = admission.connection
+        let target = try input.map(RemoteTarget.init)
+        let dedicatedPreview = previewLeases != nil
+        let leases: GuiNetworkLeases
+        let path: String
+        let remoteScope: [String: String]?
+        if let target {
+            guard let generation = target.scopeGeneration, !connection.token.isEmpty else { throw GuiPluginPreviewFailure.invalid }
+            let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
+                scope: admission.generation, expectedHost: expectedHost)
+            guard status == 200 else { throw GuiPluginPreviewFailure.stale }
+            try target.confirm(catalog)
+            try checkHost(connection, generation: admission.generation, expected: expectedHost)
+            if let previewLeases { leases = previewLeases }
+            else {
+                if remoteGuiNetworkTarget != target { remoteGuiNetworkLeases.revoke(); remoteGuiNetworkTarget = target }
+                leases = remoteGuiNetworkLeases
+            }
+            path = try target.route(GuiNetworkWire.path, method: "GET")
+            remoteScope = ["x-yuri-target-instance": target.instanceId, "x-yuri-target-scope-generation": generation]
+        } else {
+            leases = guiNetworkLeases
+            path = GuiNetworkWire.path
+            remoteScope = nil
+        }
         let current = { [weak self] in
-            guard let self else { return false }
+            guard let self, target == nil || dedicatedPreview || self.remoteGuiNetworkTarget == target else { return false }
             return (try? self.checkHost(connection, generation: admission.generation, expected: admission.expectedHost)) != nil
         }
         let relayURL = connection.relay.flatMap { URL(string: $0.relayUrl) }
-        let direct = Set([connection.relay == nil ? connection.url : nil, relayURL].compactMap { $0 }.compactMap(GuiNetworkWire.Target.init))
-        return try await guiNetworkLeases.acquire(direct: direct, current: current, open: { @MainActor [weak self] in
+        let direct = target == nil ? Set([connection.relay == nil ? connection.url : nil, relayURL].compactMap { $0 }.compactMap(GuiNetworkWire.Target.init)) : []
+        return try await leases.acquire(direct: direct, current: current, open: { @MainActor [weak self] in
             try Task.checkCancellation()
             guard let self, current() else { throw CancellationError() }
-            let path = GuiNetworkWire.path
             if let relay = connection.relay {
                 let tunnel = try RelayTunnel(relayUrl: relay.relayUrl, serverId: relay.serverId, hostEncPubJwk: relay.hostEncPubJwk)
                 do {
@@ -1158,7 +1234,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     let token = try TerminalTransportWire.token(TerminalHTTPResponse(status: response.status, headers: response.headers, data: await buffer.value()), credential: connection.token)
                     try Task.checkCancellation()
                     guard current() else { throw CancellationError() }
-                    let socket = try await tunnel.openWebSocket(path: path, urlToken: token, timeout: 10)
+                    let socket = try await tunnel.openWebSocket(path: path, urlToken: token, timeout: 10, remoteScope: remoteScope)
                     try Task.checkCancellation()
                     guard current() else { throw CancellationError() }
                     return GuiNetworkWire.Socket(receive: {
@@ -1179,6 +1255,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 }
             }
             var request = try self.makeRequest(path, connection: connection)
+            for (name, value) in remoteScope ?? [:] { request.setValue(value, forHTTPHeaderField: name) }
             guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
             parts.scheme = connection.url.scheme == "https" ? "wss" : "ws"
             request.url = parts.url
@@ -1187,15 +1264,27 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             return GuiNetworkWire.directSocket(request)
         })
     }
-    private func openGuiPlugin(_ input: GuiPluginPreviewRequest, admission: HostAdmission) async throws -> GuiPluginPreviewByteStream {
+    private func openGuiPlugin(_ input: GuiPluginPreviewRequest, admission: HostAdmission, target: RemoteTarget?, directory: String?) async throws -> GuiPluginPreviewByteStream {
         let check = { [self] in try checkHost(admission.connection, generation: admission.generation, expected: admission.expectedHost) }
         try check()
         // Match the native GUI surface's existing eight-request/reader budget;
         // independent paired lanes must not turn into unbounded connections.
         guard guiResources.count < 8 else { throw GuiPluginPreviewFailure.busy }
-        var request = try makeRequest(input.route, connection: admission.connection, method: input.method)
+        var routePath = input.route
+        if target != nil, var route = URLComponents(string: input.route), route.path.hasPrefix("/api/fs/"), let directory {
+            route.queryItems = (route.queryItems ?? []).filter { $0.name != "directory" } + [URLQueryItem(name: "directory", value: directory)]
+            route.percentEncodedQuery = route.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let scoped = route.string else { throw GuiPluginPreviewFailure.invalid }
+            routePath = scoped
+        }
+        var request = try target.map { try remoteWire($0, path: routePath, method: input.method, connection: admission.connection) }
+            ?? makeRequest(routePath, connection: admission.connection, method: input.method)
         request.httpBody = input.body
         for (name, value) in input.headers { request.setValue(value, forHTTPHeaderField: name) }
+        if target != nil { request.setValue(directory, forHTTPHeaderField: "x-opencode-directory") }
+        @Sendable func checkTarget(_ headers: [String: String]) throws {
+            if let expected = target?.scopeGeneration, headers.first(where: { $0.key.lowercased() == "x-yuri-target-scope-generation" })?.value != expected { throw GuiPluginPreviewFailure.stale }
+        }
         let id = UUID()
         var stopped = false, reading = false, sourceCancelled = false
         let head: GuiPluginRuntimeHead
@@ -1213,7 +1302,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 do {
                     try check()
                     _ = try await tunnel.stream(path: path, method: method, headers: headers, body: payload, timeout: 300,
-                        onResponse: { status, headers in try await body.response(status, headers) },
+                        onResponse: { status, headers in try checkTarget(headers); try await body.response(status, headers) },
                         onData: { data in try await body.receive(data) })
                     await body.finish()
                 } catch {
@@ -1247,7 +1336,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 guard let response = response as? HTTPURLResponse else { cancel(); throw GuiPluginPreviewFailure.response }
                 var headers: [String: String] = [:]
                 for (key, value) in response.allHeaderFields { if let key = key as? String { headers[key] = String(describing: value) } }
-                do { head = try GuiPluginRuntimeHead(status: response.statusCode, headers: headers) } catch { cancel(); throw error }
+                do { try checkTarget(headers); head = try GuiPluginRuntimeHead(status: response.statusCode, headers: headers) } catch { cancel(); throw error }
                 read = { limit in
                     try await withTaskCancellationHandler(operation: { try await body.read(limit) }, onCancel: { bytes.task.cancel(); Task { await body.cancel() } })
                 }
@@ -1269,7 +1358,19 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }, cancel: close, headers: head.headers)
     }
 
+    func remoteResourceWebPreviewTransport(expectedHost: RuntimeHostScope, input: [String: Any]) async throws -> ResourceWebPreviewTransport {
+        let admission = try admit(expectedHost, required: true), connection = admission.connection
+        let target = try RemoteTarget(input)
+        let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
+            scope: admission.generation, expectedHost: expectedHost)
+        guard status == 200, target.scopeGeneration != nil else { throw RuntimeHostScopeFailure.invalid }
+        try target.confirm(catalog)
+        return try resourceWebPreviewTransport(expectedHost: expectedHost, target: target)
+    }
     func resourceWebPreviewTransport(expectedHost: RuntimeHostScope? = nil) throws -> ResourceWebPreviewTransport {
+        try resourceWebPreviewTransport(expectedHost: expectedHost, target: nil)
+    }
+    private func resourceWebPreviewTransport(expectedHost: RuntimeHostScope?, target: RemoteTarget?) throws -> ResourceWebPreviewTransport {
         let admission = try admit(expectedHost, required: expectedHost != nil)
         let connection = admission.connection, scope = admission.generation
         guard !connection.token.isEmpty else { throw ResourceWebPreviewFailure.unavailable }
@@ -1279,6 +1380,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             return (try? self.checkHost(connection, generation: scope, expected: admission.expectedHost)) != nil
         }
         return ResourceWebPreviewTransport.authorized(readFile: { path, limit in
+            guard target == nil else { throw ResourceWebPreviewFailure.invalid }
             let response = try await resource.read(path, limit)
             return ResourceWebPreviewResponse(status: response.status, mime: response.mime, data: response.data)
         }, isCurrent: current, send: { [weak self] path, method, body, headers, limit in
@@ -1286,7 +1388,8 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard limit > 0, limit <= ResourceWebPreviewScope.responseLimit,
                   (method == "POST" && path == "/api/preview/targets") || (method == "GET" && path.hasPrefix("/api/preview/proxy/")),
                   headers["X-Yuri-Native-Preview"] == "1", Set(headers.keys).isSubset(of: ["X-Yuri-Native-Preview", "X-Yuri-Preview-Token"]) else { throw ResourceWebPreviewFailure.invalid }
-            var request = try self.makeRequest(path, connection: connection, method: method)
+            var request = try target.map { try self.remoteWire($0, path: path, method: method, connection: connection) }
+                ?? self.makeRequest(path, connection: connection, method: method)
             request.httpBody = body; request.timeoutInterval = 60
             request.setValue(method == "POST" ? "application/json" : "*/*", forHTTPHeaderField: "Accept")
             if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
@@ -1301,12 +1404,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     let response = try await self.tunnel(for: relay).stream(path: self.route(request), method: method, headers: request.allHTTPHeaderFields ?? [:], body: body, timeout: 60,
                         onResponse: { status, headers in
                             guard (200..<300).contains(status) else { throw ResourceWebPreviewFailure.response }
+                            if let expected = target?.scopeGeneration, headers.first(where: { $0.key.lowercased() == "x-yuri-target-scope-generation" })?.value != expected { throw ResourceWebPreviewFailure.stale }
                             if let raw = headers.first(where: { $0.key.lowercased() == "content-length" })?.value, let length = Int(raw), length > limit { throw ResourceWebPreviewFailure.limit }
                         }, onData: { try await buffer.receive($0) })
                     policy = response.headers.first(where: { $0.key.lowercased() == "content-security-policy" })?.value
                     result = (response.status, response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? "application/octet-stream", await buffer.value())
                 } else {
                     let (response, data) = try await Self.boundedBytes(request, session: self.session, limit: limit)
+                    if let expected = target?.scopeGeneration, response.value(forHTTPHeaderField: "X-Yuri-Target-Scope-Generation") != expected { throw ResourceWebPreviewFailure.stale }
                     policy = response.value(forHTTPHeaderField: "Content-Security-Policy")
                     result = (response.statusCode, response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream", data)
                 }
@@ -1499,7 +1604,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         guard status == 200, let scope = target.scopeGeneration else { throw RuntimeHostScopeFailure.invalid }
         try target.confirm(catalog)
         let transport = ResourceTransport(read: { [weak self] path, limit in
-            guard let self, var stat = URLComponents(string: path), stat.path == "/api/fs/stat", limit == 64 * 1024 else { throw RuntimeHostScopeFailure.invalid }
+            guard let self, var stat = URLComponents(string: path), ["/api/fs/stat", "/api/fs/raw"].contains(stat.path),
+                  stat.queryItems?.count == 1, stat.queryItems?.first?.name == "path",
+                  limit > 0, limit <= (stat.path == "/api/fs/stat" ? 64 * 1024 : ResourceTransport.binaryLimit) else { throw RuntimeHostScopeFailure.invalid }
             let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
             stat.percentEncodedQuery = [stat.percentEncodedQuery ?? "", "directory=" + directory.addingPercentEncoding(withAllowedCharacters: allowed)!].joined(separator: "&")
             let wire = try self.remoteWire(target, path: stat.string!, method: "GET", connection: connection)
@@ -1512,6 +1619,19 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             return (try? self.checkHost(connection, generation: admission.generation, expected: expectedHost)) != nil
         })
         return (transport, try resourceMediaTransport(expectedHost: expectedHost, remote: input, directory: directory))
+    }
+    func readRemoteProjectIcon(expectedHost: RuntimeHostScope, input: [String: Any], path: String, limit: Int) async throws -> (Int, String, Data) {
+        let admission = try admit(expectedHost, required: true), connection = admission.connection
+        let target = try RemoteTarget(input)
+        let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
+            scope: admission.generation, expectedHost: expectedHost)
+        guard status == 200, let scope = target.scopeGeneration else { throw RuntimeHostScopeFailure.invalid }
+        try target.confirm(catalog)
+        var wire = try remoteWire(target, path: path, method: "GET", connection: connection)
+        wire.setValue("image/*", forHTTPHeaderField: "Accept")
+        let reply = try await resourceMediaBytes(wire, connection: connection, limit: limit, status: 200, scope: scope)
+        try checkHost(connection, generation: admission.generation, expected: expectedHost)
+        return (reply.0, reply.1["content-type"] ?? "", reply.2)
     }
     nonisolated private static func resourceBytes(_ request: URLRequest, session: URLSession, limit: Int) async throws -> (status: Int, mime: String, data: Data) {
         let (response, data) = try await boundedBytes(request, session: session, limit: limit)

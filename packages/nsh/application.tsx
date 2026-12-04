@@ -19,6 +19,8 @@ import { firstAssistantNavigationContact } from '../ui/src/components/assistants
 import {
   botCreationContext,
   createProjectsNavigation,
+  displayedRoute,
+  draftChatRoute,
   nav,
   openBotEditor,
   openChat,
@@ -60,7 +62,6 @@ import { observeAndroidGlassMotion } from './glass-surface';
 import { createGuiAppsController, type GuiAppsController, type GuiAppsSource } from './gui-apps';
 import { createNativeGuiAppsSource } from './gui-apps-native';
 import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-sheet';
-import { NativeHistoryImportTaskEntry, NativeHistoryImportTasksPage } from './history-import';
 import { language, t } from './i18n';
 import { installIosLiveActivity } from './ios-live-activity';
 import { parseDirectOrPairingScan } from './mobile-init-model';
@@ -94,7 +95,6 @@ import {
   openSetupTour,
   SetupTourDetailRoutePage,
   SetupTourRoutePage,
-  tourHistoryMonitor,
 } from './setup-tour-surface';
 import { invalidateNativeSpeechSettings } from './speech';
 import {
@@ -129,13 +129,16 @@ function ProjectsHomeSurface(props: { active: boolean; topInset?: number; bottom
   const appsAction = props.guiApps ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {};
   return <>
     <ProjectsHome {...projectsNavigation} {...appsAction} active={props.active} topInset={props.topInset} bottomInset={props.bottomInset}
-      onOpenRemoteSession={({ sessionId, title, directory, hubId, hostId, instanceId, scopeGeneration }) => openChat({ kind: 'session', id: sessionId, title, directory, remote: { hubId, hostId, instanceId, ...(scopeGeneration ? { scopeGeneration } : {}) } })}
+      onOpenRemoteSession={({ sessionId, title, directory, hubId, hostId, instanceId, scopeGeneration }, remoteProject) => openChat({ kind: 'session', id: sessionId, title, directory, remoteProject, remote: { hubId, hostId, instanceId, ...(scopeGeneration ? { scopeGeneration } : {}) } })}
+      onNewRemoteSession={remote => nav.push({ kind: 'new-session', remote })}
+      onRemoteFiles={({ directory, project, remote }) => nav.push({ kind: 'files', directory, path: directory, remote, workspaceDirectories: project.paths })}
+      onRemoteChanges={({ directory, project, remote }) => projectChangesSource.set({ kind: 'workspace', directory, remote, workspaceDirectories: project.paths })}
       onOpenProject={project => open({ kind: 'worktrees', project })}
       onEditProject={project => open({ kind: 'edit', project })}
       onAddProject={() => open({ kind: 'directory' })}
       onNewWorktree={project => open({ kind: 'new-worktree', project })}
       instanceOptions={app.connections().map(connection => ({ id: connection.id, label: connection.label, active: connection.id === app.connection()?.id, disabled: false }))} />
-    <If when={!!sheet()}><ProjectsHomeSheet intent={sheet()!} active={props.active} navigation={projectsNavigation} onReplace={intent => sheet.set(intent)} onClosed={() => sheet.set(null)} /></If>
+    <If when={!!sheet()}><ProjectsHomeSheet intent={sheet()!} active={props.active} navigation={projectsNavigation} onNewRemoteSession={remote => nav.push({ kind: 'new-session', remote })} onReplace={intent => sheet.set(intent)} onClosed={() => sheet.set(null)} /></If>
   </>;
 }
 
@@ -154,7 +157,6 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
     <View class="flex-1" style={{ paddingTop: platform.os === 'ios' ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
       <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}>
         <ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} guiApps={props.guiApps} />
-        <If when={!!tourHistoryMonitor()}><View class="px-5 pb-2"><NativeHistoryImportTaskEntry controller={tourHistoryMonitor()!} active={active(0)} onOpen={() => { const history = tourHistoryMonitor(); if (history?.current()) nav.push({ kind: 'history-import-tasks', history }); }} /></View></If>
       </View></If>
       <If when={mounted(1)}><View class="flex-1 flex-col" style={{ display: shown(1) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(1)}>
         <AssistantHome wallpaper={false} topInset={topInset()} bottomInset={props.bottomInset} active={active(1)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} />
@@ -229,7 +231,7 @@ function NativeRetentionRoot(props: { hostID: string; generation: number }) {
     scope: hostID,
     current,
     active: () => current() && lifecycle() === 'active',
-    protectedIDs: () => new Set(nav.routes().flatMap(route => route.kind === 'chat' && route.target.kind === 'session' ? [route.target.id] : [])),
+    protectedIDs: () => new Set(nav.routes().map(displayedRoute).flatMap(route => route?.kind === 'chat' && route.target.kind === 'session' ? [route.target.id] : [])),
     autoRun: true,
   });
   retentionController.set(controller);
@@ -256,21 +258,20 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
 
   cleanup(keymap.bind('mod+p', () => untracked(() => {
     if (lifecycle() !== 'active' || !app.connection()) return;
-    const top = nav.routes().at(-1);
+    const top = displayedRoute(nav.routes().at(-1));
     if (top?.kind === 'project-search') { nav.pop(); return; }
-    const directory = top?.kind === 'chat' ? top.target.directory
+    const directory = top?.kind === 'chat' ? top.target.remote ? undefined : top.target.directory
       : top?.kind === 'new-session' ? top.directory ?? top.project?.path
       : top?.kind === 'project' ? top.project.path
       : top?.kind === 'settings' ? top.route.directory
       : top?.kind === 'settings-home' ? top.directory
       : top?.kind === 'setup-tour' || top?.kind === 'setup-tour-detail' ? top.owner.directory
-      : top?.kind === 'history-import-tasks' ? top.owner?.directory ?? top.history.directory ?? undefined
       : top?.kind === 'session-switcher' ? top.source?.directory : undefined;
     nav.push({ kind: 'project-search', directory });
   })));
   cleanup(keymap.bind('mod+b', () => untracked(() => {
     if (lifecycle() !== 'active' || !app.connection()) return;
-    const top = nav.routes().at(-1);
+    const top = displayedRoute(nav.routes().at(-1));
     if (top?.kind === 'session-switcher') nav.pop();
     else if (top?.kind === 'chat') nav.push({ kind: 'session-switcher', source: top.target });
   })));
@@ -356,7 +357,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   effect(() => {
     app.runtimeScope();
     const scope = JSON.stringify([epoch(), app.connection()?.id]);
-    const route = nav.routes().at(-1);
+    const route = displayedRoute(nav.routes().at(-1));
     if (attentionScope && attentionScope !== scope) projectsAttention.setViewedSession(attentionScope, null);
     attentionScope = scope;
     projectsAttention.setViewedSession(scope, lifecycle() === 'active' && route?.kind === 'chat' && route.target.kind === 'session' && !route.target.remote ? route.target.id : null);
@@ -414,11 +415,11 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     connect: route => route.edit ? <ReauthorizeConnection edit={route.edit} /> : <AddConnectionPage route={route} />,
     'connection-editor': route => <ConnectionEditorPage route={route} />,
     project: (route, ctx) => <ProjectDetail project={route.project} initialCreateWorktree={route.createWorktree} {...projectsNavigation} active={ctx.active} />,
-    'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (!options.openDraft) return; nav.replace({ kind: 'new-session', project }); }} />,
-    'new-session': (route, ctx) => <NativeNewSessionPage project={route.project} directory={route.directory} deviceChatPreferences={deviceChatPreferences} active={ctx.active} onSelection={(directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenChat={(target, handoff, firstSend) => showChat({ kind: 'chat', target, handoff, firstSend })} />,
+    'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', project }); }} onRemoteAdded={(remote, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', remote }); }} />,
+    'new-session': (route, ctx) => <DraftConversationPage route={route} active={ctx.active} />,
     'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={hasUIKitNavigation()} headerBackTitle="" headerTransparent headerClass="tint-foreground" class="flex-1 bg-background"><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} nativeBack={hasUIKitNavigation()} onClose={() => nav.pop()} /></NavPage>,
-    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
-    'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory) => nav.push({ kind: 'new-session', project, directory })} />,
+    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
+    'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => nav.push({ kind: 'new-session', project, directory, remote })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,
     btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,
     'context-usage': (route, ctx) => <ContextUsageRoute chat={route.chat} target={route.source.target} scope={route.chat.messageScope} current={route.current} active={ctx.active} appearance={nativeAppearance.current()} />,
@@ -430,7 +431,6 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'settings-quota': route => <SettingsQuotaOperationPage route={route} />,
     'setup-tour': route => <SetupTourRoutePage route={route} />,
     'setup-tour-detail': route => <SetupTourDetailRoutePage route={route} />,
-    'history-import-tasks': (route, ctx) => <NativeHistoryImportTasksPage controller={route.history} active={ctx.active} />,
     'assistant-details': (route, ctx) => <AssistantDetails bot={route.bot} active={ctx.active} onDone={() => nav.pop()} onOpenTask={item => nav.push({ kind: 'task', item })} historyActions={{ clearLabel: t('assistants.contact.clearHistory'), confirmDescription: t('assistants.contact.clearHistoryConfirm'), clearedLabel: t('assistants.contact.historyCleared') }} />,
     'bot-editor': route => <BotEditor bot={route.bot} defaultContext={route.defaultContext} onDone={() => { if (route.bot && !app.bots().some(bot => bot.id === route.bot?.id)) nav.popToRoot(); else nav.pop(); }} />,
     'task-editor': (route, ctx) => <TaskEditor item={route.item} creationContext={route.creationContext} active={ctx.active} onOpenSession={openChat} syncPendingDescription={t('sessions.scheduledTasks.editor.toast.schedulerSyncPending')} onDone={() => { if (route.item && !app.tasks().some(item => item.projectId === route.item?.projectId && record(item.task).id === record(route.item?.task).id)) nav.pop(2); else nav.pop(); }} />,
@@ -438,12 +438,12 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'contact-attachment-preview': (route, ctx) => <NavPage title={route.file.name} headerBackTitle="" class="flex-1 bg-background"><View class="flex-1 p-4"><ContactAttachmentPreview file={route.file} expectedHost={route.expectedHost} active={ctx.active} onClose={ctx.close} /></View></NavPage>,
     files: (route, ctx) => route.registering
       ? <Files directory={route.directory} path={route.path} registering={route.registering} />
-      : <ResourceFilesPage title={t('mobile.menu.files')} directory={route.directory} path={route.path} sessionId={route.sessionId} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} />,
-    'resource-preview': (route, ctx) => <ResourcePreviewPage title={nameOf(route.path)} directory={route.directory} path={route.path} sessionId={route.sessionId} targetLine={route.targetLine} expectedHost={route.expectedHost} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} onOpen={path => { void run(async () => {
+      : <ResourceFilesPage title={t('mobile.menu.files')} directory={route.directory} workspaceDirectories={route.workspaceDirectories} path={route.path} sessionId={route.sessionId} remote={route.remote} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} />,
+    'resource-preview': (route, ctx) => <ResourcePreviewPage title={nameOf(route.path)} directory={route.directory} path={route.path} sessionId={route.sessionId} targetLine={route.targetLine} remote={route.remote} expectedHost={route.expectedHost} active={ctx.active} connectionExit={owner => resourceConnectionClear.register(route, owner)} onClose={ctx.close} onOpen={path => { void run(async () => {
       if (route.expectedHost !== undefined) {
         const absolute = resourcePath(path.startsWith('/') ? path : route.directory + '/' + path);
         if (!resourceWithin(absolute, route.directory)) throw new Error(t('mobile.files.error.readUnavailable'));
-        nav.push({ kind: 'resource-preview', directory: route.directory, path: absolute, expectedHost: route.expectedHost, tourOwner: route.tourOwner });
+        nav.push({ ...route, path: absolute, targetLine: undefined });
       } else openResourceFile(path, route.directory);
     }); }} />,
     preview: route => <NavPage title={route.title} overlayContent class="flex-1 bg-background"><Scroll class="flex-1" contentClass="p-5" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 20 + androidNavigationHeaderTopInset() } : undefined}><TextView markdown={route.content} styles={nativeCodeTextViewStyles()} selectable class="text-foreground" /></Scroll></NavPage>,
@@ -461,10 +461,43 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       <NavStack state={nav} class="flex-1">
         {renderRoute}
       </NavStack>
-      <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={source => source.directory}>{value => {
+      <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={source => JSON.stringify([source.remote, source.directory])}>{value => {
         const source = value();
-        return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { void run(async () => openResourceFile(path, directory ?? source.directory, line)); }} />;
+        return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openResourceFile(path, directory ?? source.directory, line, source.remote)); }} />;
       }}</Each>
     </View>
   );
+}
+
+function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-session' }>; active: boolean }) {
+  const route = props.route;
+  const established = draftChatRoute(route);
+  const chrome = signal<Parameters<typeof NavPage>[0] | undefined>(undefined);
+
+  // Keep the native page registered while its draft and chat bodies exchange ownership.
+  function PageContent(page: Parameters<typeof NavPage>[0]) {
+    queueMicrotask(() => chrome.set(page));
+    return <View class="flex-1">{page.children}</View>;
+  }
+
+  const body = <View class="flex-1">
+    <If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory}
+      remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active}
+      onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)}
+      onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
+      {session => {
+        const chat = untracked(session);
+        return <Chat page={PageContent} pageRoute={route} route={chat} target={chat.target} handoff={chat.handoff} footerExperiment={footerExperiment} />;
+      }}
+    </If>
+  </View>;
+
+  return <NavPage testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle=""
+    title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed}
+    headerTransparent headerClass={chrome()?.headerClass} headerVisible={chrome()?.headerVisible}
+    headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header}
+    popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe}
+    onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
+    {body}
+  </NavPage>;
 }

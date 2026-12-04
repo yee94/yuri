@@ -97,6 +97,12 @@ GUI 文件内容使用独立 `GuiPluginPreviewBridge`，由主控制器注册；
 
 iOS 17 及以上的 GUI 预览可用原生租约给该预览的非持久 `WKWebsiteDataStore` 安装回环 SOCKS5 代理。网关先监听，首条非直连 SOCKS 流再建立认证 gui-network v1 通道。监听丢失时重绑，期间内容规则恢复禁网。Host 失效、进入后台或预览关闭会退役对应租约。bootstrap 的 `network.ready` 来自该文档的代理和内容策略状态。旧系统和网关启动失败时继续使用原禁网规则。iOS 26.5 模拟器中的 `127.0.0.1` / `[::1]` 代理绕行仍是已知平台限制。接线、测试结果和平台边界见 [GUI WebView 对齐计划](../GUI-WEBVIEW-PARITY-PLAN.md#w1-ios-网关)。
 
+浏览 `localhost` 链接时，自定义 scheme 文档中的相对 WebSocket 地址及 Vite 按当前页面生成的握手地址还原到原始 localhost 源，由同一 SOCKS 租约处理。此转换仅在主文档安装代理成功后启用。iOS 模拟器已通过隔离的真实 Yuri Hub、目标 Host 和 OpenCode 会话验证直连与 E2EE Relay 下的相对 GET、绝对 POST、相对与绝对 WebSocket 回包，以及 Vite 保存后的模块更新。
+
+Remote Project 的 HTTP 预览以 `127.0.0.1` 或 `[::1]` 为目标时，iOS 使用独立 WK 存储和专属 SOCKS 租约。相对及同目标绝对 `ws:` 使用 `localhost` 别名，网关仅接受捕获端口的别名请求，经认证连接交给目标 Host 拨原始 IP，并在转发握手时恢复原 `Host`。同协议、主机和端口的绝对 GET `fetch` 在主文档 DocumentStart 映射到当前预览的只读 scheme，与相对 GET 共用原生票据、有效期和响应校验。页面策略只开放该 WebSocket 别名和原有同源资源，禁止外部 frame、worker 和字面量直连。监听失败时关闭网络。HTTPS 字面量无法在保持证书身份的同时复用此别名，继续通过受限的资源读取加载文档。字面量 POST 和 `wss:` 不在映射范围内。
+
+文件 HTML 预览将子资源读取错误交给 WebKit。主文档读取或导航失败时，原生预览才显示整页错误。iOS 模拟器已验证远程 HTML 在一张图片返回 404 后仍可渲染，并执行相对路径上的脚本。
+
 Projects 的 Apps 库存和完整目录在独立 WK 中离屏读取。库存只允许读取全局插件库存和禁用偏好，无需申请租约。完整目录执行插件 setup，成功、失败或 30 秒超时均退休确切 ticket 后结算。App 页面挂载后进入与文件预览共用的原生 modal，失败时复用 Error/Retry，关闭等待 UIKit completion。没有 `directory` 时禁用工作区 scheme resolver。验证范围见 [W4 验收记录](../GUI-WEBVIEW-PARITY-PLAN.md#w4-swift-pagecatalog-桥)。
 
 单日期选择器由 `DatePicker.swift` 的系统 inline `UIDatePicker` 所有。NSH wrapper 传应用 locale、0–6 的周起始和 before/after 日期界限；Swift 转换为 Calendar.firstWeekday、minimumDate/maximumDate，严格验证 ISO 日期。range、自定义离散禁选或时间编辑继续交 NSH 原有 DatePicker，避免静默忽略 UIKit 无对应的合同。系统日历实际禁选、语言与周起始布局仍需 UIKit 验收。

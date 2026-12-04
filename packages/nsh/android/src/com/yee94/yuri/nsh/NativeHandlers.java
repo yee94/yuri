@@ -88,7 +88,7 @@ public final class NativeHandlers {
             Log.w(TAG, "runtime bridge unavailable: host calls will report runtime_unavailable");
         }
         appearance = new AppearanceBridge(activity, leases, view);
-        add(appearance);
+        appearance.install();
         add(new DiagnosticsBridge(activity, leases, view));
         add(new ScheduleDateBridge(activity, leases, view));
         add(new NavigationBridge(activity, leases, view));
@@ -144,14 +144,14 @@ public final class NativeHandlers {
         try {
             GuiPluginPreviewBridge.Resources guiResources = new GuiPluginPreviewBridge.Resources(
                 stagedGuiPreview(), new java.io.File(activity.getFilesDir(), "gui-plugin-storage"));
-            guiPreview.setCaptureProvider(expectedHost -> {
+            GuiPluginPreviewBridge.RemoteCaptureProvider capture = (expectedHost, target, directory) -> {
                 // The runtime owns the GUI read lane; the app-owned Resources keep
                 // assets, storage, context and labels exactly as before.
                 GuiPluginPreviewBridge.Capture io = runtime instanceof RuntimeBridge
-                    ? ((RuntimeBridge) runtime).guiPluginPreviewCapture(expectedHost) : null;
+                    ? ((RuntimeBridge) runtime).guiPluginPreviewCapture(expectedHost, target, directory) : null;
                 if (io == null) throw ResourceFailure.unavailable();
                 try {
-                    GuiPluginPreviewBridge.Capture captured = guiResources.capture(expectedHost, io.isCurrent, io.resource, io.readGui);
+                    GuiPluginPreviewBridge.Capture captured = guiResources.capture(expectedHost, io.isCurrent, io.resource, io.readGui, io.partition);
                     captured.isHostResourceURL = io.isHostResourceURL;
                     captured.retire = io.retire;
                     return captured;
@@ -159,7 +159,9 @@ public final class NativeHandlers {
                     io.retire.run();
                     throw failure;
                 }
-            });
+            };
+            guiPreview.setCaptureProvider(expectedHost -> capture.capture(expectedHost, null, null));
+            guiPreview.setRemoteCaptureProvider(capture);
         } catch (Exception error) {
             Log.w(TAG, "GUI plugin preview bundle unavailable", error);
         }
@@ -236,6 +238,14 @@ public final class NativeHandlers {
     }
 
     public void invalidate() {
+        invalidate(false);
+    }
+
+    private void invalidate(boolean preserveAppearance) {
+        if (appearance != null) {
+            if (preserveAppearance) appearance.retireRevision();
+            else appearance.invalidate();
+        }
         if (voice != null) voice.retireStaleCapture();
         if (attachments != null) attachments.invalidate();
         if (resources != null) resources.invalidate();
@@ -297,6 +307,12 @@ public final class NativeHandlers {
     }
 
     private void attachInvalidation(Object target) {
+        if (target instanceof RuntimeBridge bridge) {
+            bridge.setOnInvalidate(preserveAppearance -> post(() -> {
+                if (!activity.isDestroyed() && !shuttingDown) invalidate(preserveAppearance);
+            }));
+            return;
+        }
         Runnable cleanup = () -> post(() -> {
             if (!activity.isDestroyed() && !shuttingDown) invalidate();
         });
