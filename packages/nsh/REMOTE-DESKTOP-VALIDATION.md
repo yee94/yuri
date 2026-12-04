@@ -372,7 +372,7 @@ fixture 操作 ID：
 | `fixture-fail-input` | 设置下一条 input 失败，JSON 的 failNextInput=true |
 | `fixture-reopen` | 真正卸载原页，50ms后重新挂载新 page-owner；用于 Host fence/Back 后继续独立验收 |
 
-生产控件 ID 保持原样：`remote-desktop-back/rotate/drag/cursor/keyboard/text/send/key-Enter` 等。`remote-desktop-controls-live/pending` 是 View 状态标记；AX 若不列普通容器，使用 `fixture-snapshot.live` + `remote-desktop-keyboard` enabled 共同判断，不能仅用 frame 节点是否存在。
+生产控件 ID：胶囊工具条 `remote-desktop-bar/fold/unfold/health/mode/fit/keyboard/rotate/back`，隐藏输入 `remote-desktop-text`，键盘上方按键行 `remote-desktop-keyboard-footer` 与 `remote-desktop-key-Escape/Tab/ArrowLeft/ArrowDown/ArrowUp/ArrowRight/hide`；旧的 `drag/cursor/send/key-Enter/key-Backspace` 已移除。`remote-desktop-controls-live/pending` 是 View 状态标记；AX 若不列普通容器，使用 `fixture-snapshot.live` + `remote-desktop-keyboard` enabled 共同判断，不能仅用 frame 节点是否存在。
 
 ### 建议 main 在独立 QA 模拟器串行检查的步骤（未执行）
 
