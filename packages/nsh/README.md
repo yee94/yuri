@@ -42,7 +42,7 @@ bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过
 - 热更新会重启 JS 状态（回到首屏），不保留当前页面；原生桥与已保存的连接不受影响。
 - 仅用于模拟器，不能与 `--device` 同用；`ios:build:dev` 只构建不启动。
 
-设备架构构建使用 `ios:build:device`。未提供开发签名配置时产物为 unsigned；`NSH_SIGN_IDENTITY` 和 `NSH_PROVISIONING_PROFILE` 指定开发证书与匹配的 development profile。构建脚本校验 application identifier、开发设备和到期时间，不自动发布或上传 TestFlight。
+设备架构构建使用 `ios:build:device`。未提供签名配置时产物为 unsigned。开发签名由 `NSH_SIGN_IDENTITY` 和 `NSH_PROVISIONING_PROFILE` 指定，构建脚本校验 application identifier、开发设备和到期时间。App Store 签名为主 App 和 Live Activity 扩展写入当前工具链的 Xcode、iOS SDK 元数据和 arm64 设备要求。构建脚本不自动发布或上传 TestFlight。
 
 ## iOS 通知与实时活动
 

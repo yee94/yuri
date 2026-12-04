@@ -69,7 +69,7 @@ import { MobileConnectionWelcome, StartupConnectionSplash } from './mobile-welco
 import { nameOf, record, text } from './model';
 import { NativeTabBar } from './native-tab-bar';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
-import { hasUIKitNavigation, NavPage } from './navigation-page';
+import { NavPage } from './navigation-page';
 import { NativeNewSessionPage } from './new-session-page';
 import { createNativeNotificationRoot, nativeNotificationScope } from './notification-root';
 import { nativeNotificationAuthorization } from './notification-runtime';
@@ -78,6 +78,7 @@ import { projectsAttention } from './projects-attention';
 import { ProjectDirectoryPage } from './projects-directory';
 import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-sheet';
 import { ProjectsSearchPage } from './projects-search';
+import { onQuestionDelegateEvent } from './question-delegate';
 import { NativeRemoteDesktopPage } from './remote-desktop';
 import { ResourceFilesPage, ResourcePreviewPage } from './resource-navigation';
 import { ContactAttachmentPreview } from './resources';
@@ -345,6 +346,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       invalidateNativeSpeechSettings();
     }
     notifications.onEvent(event, scope);
+    onQuestionDelegateEvent(event);
     iosLiveActivity.onEvent(event);
     diagnostics.onEvent(event, scope);
   });
@@ -417,7 +419,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     project: (route, ctx) => <ProjectDetail project={route.project} initialCreateWorktree={route.createWorktree} {...projectsNavigation} active={ctx.active} />,
     'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', project }); }} onRemoteAdded={(remote, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', remote }); }} />,
     'new-session': (route, ctx) => <DraftConversationPage route={route} active={ctx.active} />,
-    'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={hasUIKitNavigation()} headerBackTitle="" headerTransparent headerClass="tint-foreground" class="flex-1 bg-background"><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} nativeBack={hasUIKitNavigation()} onClose={() => nav.pop()} /></NavPage>,
+    'remote-desktop': (_route, ctx) => <NavPage title="" headerVisible={false} statusBar={{ hidden: true, foreground: 'light' }} class="flex-1" style={{ backgroundColor: '#000000' }}><NativeRemoteDesktopPage scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} onClose={() => nav.pop()} /></NavPage>,
     'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChat} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openResourceFile(path, directory); }); }} />,
     'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => nav.push({ kind: 'new-session', project, directory, remote })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,

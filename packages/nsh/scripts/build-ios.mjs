@@ -20,7 +20,10 @@ if (args.includes('--help')) {
 if (args.some(arg => arg !== '--device' && arg !== '--dev')) throw new Error('Only --device and --dev are supported; see --help');
 const device = args.includes('--device');
 const dev = args.includes('--dev');
+const identity = process.env.NSH_SIGN_IDENTITY;
+const store = process.env.NSH_IOS_SIGNING_MODE === 'app-store';
 if (dev && device) throw new Error('--dev builds the simulator host only; it cannot be combined with --device');
+if (store && (!device || !identity || !process.env.NSH_PROVISIONING_PROFILE)) throw new Error('App Store signing requires a device build, signing identity and profile');
 function run(command, args, capture = false, cwd = workspaceRoot) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' });
   if (result.error) throw result.error;
@@ -34,6 +37,24 @@ const sdkName = device ? 'iphoneos' : 'iphonesimulator';
 const sdk = run('xcrun', ['--sdk', sdkName, '--show-sdk-path'], true);
 const sdkVersion = run('xcrun', ['--sdk', sdkName, '--show-sdk-version'], true);
 if (Number(sdkVersion.split('.')[0]) < 26) throw new Error(`iOS 26+ SDK required; found ${sdkVersion}`);
+const storeMetadata = {};
+if (store) {
+  const xcode = /^Xcode (\d+)\.(\d+)(?:\.(\d+))?\nBuild version (\w+)$/m.exec(run('xcodebuild', ['-version'], true));
+  if (!xcode) throw new Error('Unable to read the selected Xcode version and build');
+  const [, major, minor, patch = '0', xcodeBuild] = xcode;
+  const sdkBuild = run('xcrun', ['--sdk', sdkName, '--show-sdk-build-version'], true);
+  Object.assign(storeMetadata, {
+    BuildMachineOSBuild: run('sw_vers', ['-buildVersion'], true),
+    DTPlatformBuild: sdkBuild,
+    DTPlatformName: sdkName,
+    DTPlatformVersion: run('xcrun', ['--sdk', sdkName, '--show-sdk-platform-version'], true),
+    DTSDKBuild: sdkBuild,
+    DTSDKName: `${sdkName}${sdkVersion}`,
+    DTXcode: `${major.padStart(2, '0')}${minor}${patch}`,
+    DTXcodeBuild: xcodeBuild,
+    UIRequiredDeviceCapabilities: ['arm64'],
+  });
+}
 // The Dev framework adds NshAppView.connectDevServer; production keeps the release framework.
 const frameworkDir = path.join(dist, `embed/ios/${dev ? 'NativeShellDev' : 'NativeShell'}.xcframework`, device ? 'ios-arm64' : 'ios-arm64-simulator');
 await access(path.join(frameworkDir, 'NativeShell.framework/NativeShell'));
@@ -102,6 +123,7 @@ run('xcrun', ['--sdk', sdkName, 'swiftc', '-parse-as-library', '-application-ext
   '-o', path.join(widget, 'YuriLiveActivity')]);
 const widgetInfo = path.join(widget, 'Info.plist');
 await writeFile(widgetInfo, JSON.stringify({
+  ...storeMetadata,
   CFBundleDevelopmentRegion: 'en', CFBundleDisplayName: 'Yuri Live Activity', CFBundleExecutable: 'YuriLiveActivity', CFBundleIdentifier: widgetBundleID,
   CFBundleInfoDictionaryVersion: '6.0', CFBundleName: 'YuriLiveActivity', CFBundlePackageType: 'XPC!',
   CFBundleShortVersionString: release.version.split('-')[0], CFBundleVersion: String(release.build),
@@ -140,6 +162,7 @@ for (const locale of photoLocales) {
   await writeFile(path.join(localized, 'InfoPlist.strings'), `"NSPhotoLibraryAddUsageDescription" = ${JSON.stringify(photoUsage[locale])};\n`);
 }
 const plist = {
+  ...storeMetadata,
   CFBundleDevelopmentRegion: 'en', CFBundleDisplayName: 'Yuri Native', CFBundleExecutable: 'YuriNative',
   CFBundleIdentifier: 'com.yee94.yuri.nsh', CFBundleInfoDictionaryVersion: '6.0', CFBundleName: 'YuriNative',
   CFBundlePackageType: 'APPL', CFBundleShortVersionString: release.version.split('-')[0], CFBundleVersion: String(release.build),
@@ -148,6 +171,10 @@ const plist = {
   CADisableMinimumFrameDurationOnPhone: true,
   UIAppFonts: fontNames,
   UISupportedInterfaceOrientations: ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
+  'UISupportedInterfaceOrientations~ipad': [
+    'UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown',
+    'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight',
+  ],
   NSCameraUsageDescription: '扫描 Yuri Host 配对二维码，扫描后由你确认连接。',
   NSMicrophoneUsageDescription: '使用麦克风将语音输入为聊天文字。',
   NSSpeechRecognitionUsageDescription: '使用系统语音识别将语音转换为聊天文字。',
@@ -164,9 +191,6 @@ await writeFile(info, JSON.stringify({ ...plist, ...compiledIconInfo }));
 run('plutil', ['-convert', 'xml1', info]);
 await access(path.join(staging, 'Assets.car'));
 if (compiledIconInfo.CFBundleIcons?.CFBundlePrimaryIcon?.CFBundleIconName !== 'AppIcon') throw new Error('Compiled asset catalog does not declare the primary AppIcon');
-const identity = process.env.NSH_SIGN_IDENTITY;
-const store = process.env.NSH_IOS_SIGNING_MODE === 'app-store';
-if (store && (!device || !identity || !process.env.NSH_PROVISIONING_PROFILE)) throw new Error('App Store signing requires a device build, signing identity and profile');
 const requestedWebcredentials = (process.env.NSH_WEBCREDENTIALS_DOMAINS ?? '').split(',').map(value => value.trim()).filter(Boolean);
 if (new Set(requestedWebcredentials).size !== requestedWebcredentials.length || requestedWebcredentials.some(domain => {
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(domain) || domain.length > 253 || domain.split('.').some(label => !label || label.length > 63 || label.startsWith('-') || label.endsWith('-'))) return true;
