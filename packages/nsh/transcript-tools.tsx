@@ -35,6 +35,8 @@ export type NativeToolRowProps = {
   materializeReadImage?: () => Promise<Row | undefined>;
   /** Held by the turn so a row rebuilt by virtualization keeps its disclosure. */
   disclosure?: Signal<boolean>;
+  /** Under a parallel-Agent header the task description leads and the repeated Agent name recedes. */
+  agentGroup?: boolean;
   onOpenLink?: (href: string) => void;
   /** Patch is historical tool data, never substituted with the current working-tree diff. */
   onOpenDiff?: (path: string | undefined, target: ChatTarget, files: NativeToolFile[]) => void;
@@ -158,6 +160,9 @@ export function NativeToolRow(props: NativeToolRowProps) {
     const row = details();
     return row.task && !failed() && (active() || !props.target.remote && !!row.sessionID && props.childExecuting?.(row.sessionID) === true);
   };
+  const grouped = () => props.agentGroup === true && details().task;
+  const titleColor = () => grouped() ? palette()?.description : palette()?.title;
+  const descriptionColor = () => grouped() ? palette()?.title : palette()?.description;
   const icon = () => toolIconSpec(details().name);
   const skillName = computed(() => details().name === 'skill' ? getSkillNameFromToolPart(props.tool) : null);
   const hasSkillOutput = () => details().name === 'skill' && details().status === 'completed' && !!details().output.trim();
@@ -258,11 +263,11 @@ export function NativeToolRow(props: NativeToolRowProps) {
     <View class="flex-row items-center gap-1">
       <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${String(props.tool.id || details().name)}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-6 min-w-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
         <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
-        <If when={taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : palette()?.title, flexShrink: 0 }} text={title()} current={current} />}>
-          <NativeShimmerText testID={details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: palette()?.title, flexShrink: 0 }} current={current} />
+        <If when={taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : titleColor(), flexShrink: 0 }} text={title()} current={current} />}>
+          <NativeShimmerText testID={details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} style={{ ...rowStyle(), color: titleColor(), flexShrink: 0 }} current={current} />
         </If>
         <If when={shell() && !!nativeToolDuration(details().start, details().end, active() ? now() : undefined)}><NativeAnimatedNumber testID={`tool-duration-${String(props.tool.id || details().name)}`} class="text-muted-foreground" style={{ ...rowStyle(), color: token('muted-foreground'), opacity: .8 }} text={nativeToolDuration(details().start, details().end, active() ? now() : undefined)} active={active()} current={current} /></If>
-        <If when={multi().length > 0} else={<><If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If><NativeFadeInText class="text-muted-foreground flex-1" style={{ ...rowStyle(), color: palette()?.description, numberOfLines: 1 }} text={skillName() || nativeToolDescription(details(), props.target.directory)} current={current} /></>}>
+        <If when={multi().length > 0} else={<><If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If><NativeFadeInText class="text-muted-foreground flex-1" style={{ ...rowStyle(), color: descriptionColor(), numberOfLines: 1 }} text={skillName() || nativeToolDescription(details(), props.target.directory)} current={current} /></>}>
           <Each of={multi()} key={entry => entry.path}>{entry => <View class="flex-row items-center gap-1" style={{ maxWidth: '100%', flexShrink: 1, minWidth: 0 }}>
             <NativeFileTypeIcon path={entry().path} size={13} />
             <Text class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.description, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{entry().name}</Text>
@@ -273,7 +278,7 @@ export function NativeToolRow(props: NativeToolRowProps) {
         <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={rowStyle()}>{details().todos.filter(todo => todo.status === 'completed' || todo.status === 'cancelled').length}/{details().todos.length}</Text></If>
         <If when={!navigation()}><NativeToolChevron expanded={expanded()} /></If>
       </Button>
-      <If when={navigation() && details().task}><Button testID={`tool-details-${String(props.tool.id || details().name)}`} class="min-h-0 h-6 w-6 items-center justify-center rounded-lg active:bg-foreground/6" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => setExpanded(!expanded())}><NativeToolChevron expanded={expanded()} /></Button></If>
+      <If when={navigation() && details().task}><Button testID={`tool-details-${String(props.tool.id || details().name)}`} class="min-h-0 h-6 w-6 items-end justify-center rounded-lg active:bg-foreground/6" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => setExpanded(!expanded())}><NativeToolChevron expanded={expanded()} /></Button></If>
     </View>
     <If when={expanded()}>
       <If when={shell()}><View selectable class="ml-2 pl-3 border-l py-1 gap-1" style={nativeToolRailStyle()}>

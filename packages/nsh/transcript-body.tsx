@@ -6,7 +6,7 @@ import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { Icon } from './Icon';
 import { NativeToolChevron, NativeToolOrb, NativeToolRow, nativeToolLabelStyle, type NativeToolRowProps } from './transcript-tools';
-import type { NativeToolFile } from './transcript-tools-model';
+import { nativeToolDetails, type NativeToolFile } from './transcript-tools-model';
 import { NativeAutoReadBody, type NativeAutoRead } from './native-auto-read';
 import { contactParts, nativeBodyPlan, nativeMessageEntry, nativeMessageRole, type NativeBodyNode, type NativeBodyPart, type NativeBodyRow } from './transcript-body-model';
 import { PROCESS_TOOL_COUNT_ORDER } from '../ui/src/components/chat/message/parts/processToolGrouping';
@@ -33,6 +33,7 @@ import { createSendFlightLayoutGate } from './send-flight-plan';
 
 type ProcessNode = Extract<NativeBodyNode, { kind: 'process' }>;
 type ToolGroupNode = Extract<NativeBodyNode, { kind: 'process' | 'skill' }>;
+type AgentGroupNode = Extract<NativeBodyNode, { kind: 'agents' }>;
 export function createNativeCompactionDisclosure() {
   const expanded = signal<ReadonlySet<string>>(new Set());
   return {
@@ -46,7 +47,7 @@ export function createNativeCompactionDisclosure() {
   };
 }
 
-type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage' | 'disclosure'> & {
+type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage' | 'disclosure' | 'agentGroup'> & {
   speech?: import('./speech').NativeSpeech;
   speechFollow?: ReturnType<typeof import('./speech').createNativeSpeechFollow>;
   onOpenDiff?: (path: string | undefined, target: ChatTarget, messageID: string, files: NativeToolFile[]) => void;
@@ -168,7 +169,43 @@ function ToolGroup(props: { node: ToolGroupNode; body: BodyProps }) {
     </View></If>
   </View>;
 }
-function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
+/** Parallel subagents read as one delegation: a counted header over rail-indented rows, open by default. */
+function AgentGroup(props: { node: AgentGroupNode; body: BodyProps }) {
+  const create = () => signal(true);
+  const expandedSignal = computed(() => props.body.retained?.(`group:${props.node.key}`, create) ?? create());
+  const expanded = () => expandedSignal()();
+  const palette = nativeToolPaletteTokens;
+  // Child identity, not call count: a resumed call to the same child paints one face.
+  const members = computed(() => {
+    const byID = new Map<string, { id: string; seed?: string; busy: boolean }>();
+    for (const part of props.node.parts) {
+      const details = nativeToolDetails(part.source), id = details.sessionID || part.key;
+      const busy = !['error', 'failed'].includes(details.status) && (details.active || !props.body.target.remote && !!details.sessionID && props.body.childExecuting?.(details.sessionID) === true);
+      const known = byID.get(id);
+      if (known) known.busy ||= busy;
+      else byID.set(id, { id, seed: details.sessionID || details.agent, busy });
+    }
+    return [...byID.values()];
+  });
+  const busyCount = () => members().filter(member => member.busy).length;
+  const label = () => t(busyCount() > 0 ? 'chat.activity.agentsWorking' : 'chat.activity.agentsInvolved', { count: busyCount() > 0 ? busyCount() : members().length });
+  return <View>
+    <Button testID={`body-${props.node.key}`} class="min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6" hitSlop={8}
+      accessibilityLabel={t(expanded() ? 'chat.usedGroup.collapseAria' : 'chat.usedGroup.expandAria')}
+      onPress={() => { if (props.body.current()) { chatPressFeedback(); expandedSignal().set(!expanded()); } }}>
+      <View class="items-center justify-center" style={{ width: 16, height: 16 }}><If when={busyCount() > 0} else={<Icon name="ai-agent" size={14} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
+      <NativeShimmerText testID={`body-${props.node.key}-${busyCount() > 0 ? 'active' : 'settled'}`} class="text-muted-foreground font-medium" active={busyCount() > 0}
+        text={label()} style={{ ...nativeToolLabelStyle(), color: palette()?.title, flexShrink: 1, minWidth: 0, numberOfLines: 1 }} current={props.body.current} />
+      <View class="flex-1" />
+      <If when={!expanded()}><View class="flex-row gap-0.5"><Each of={members().slice(0, 3)} key={member => member.id}>{member => <NativeAgentAvatar name={member().seed} size={12} />}</Each></View></If>
+      <NativeToolChevron expanded={expanded()} />
+    </Button>
+    <If when={expanded()}><View class="ml-2 pl-3 pt-2 border-l gap-2" style={nativeToolRailStyle()}>
+      <NativeVirtualRows each={props.node.parts} rowKey={part => part.key} estimatedHeight={24} gap={8}>{part => <Tool part={part()} body={props.body} agentGroup />}</NativeVirtualRows>
+    </View></If>
+  </View>;
+}
+function Tool(props: { part: NativeBodyPart; body: BodyProps; agentGroup?: boolean }) {
   async function materializeReadImage() {
     const messageID = props.part.messageID, partID = props.part.source.id;
     if (typeof partID !== 'string' || !partID) return;
@@ -176,7 +213,7 @@ function Tool(props: { part: NativeBodyPart; body: BodyProps }) {
     return props.body.row.messages.find(message => message.id === messageID)?.content?.find(part => part.id === partID && part.slim !== true);
   }
   const disclosure = computed(() => props.body.retained?.(`tool:${props.part.key}`, () => signal(false)));
-  return <NativeToolRow disclosure={disclosure()} tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting}
+  return <NativeToolRow disclosure={disclosure()} tool={props.part.source} target={props.body.target} current={props.body.current} childExecuting={props.body.childExecuting} agentGroup={props.agentGroup}
     onOpenChat={target => props.body.onOpenChat?.(target)} onOpenFile={props.body.onOpenFile}
     onOpenReadImageFile={props.body.onOpenReadImageFile} materializeReadImage={props.body.activityMaterialization ? materializeReadImage : undefined}
     onOpenLink={props.body.onOpenLink}
@@ -450,7 +487,8 @@ function Nodes(props: { nodes: NativeBodyNode[]; body: BodyProps; inActivity?: b
         {props.replyNodes?.get(node().key) || t('chat.fileAttachment.fileFallback')}
       </Text>
     </If>
-    <If when={node().kind !== 'part'}><ToolGroup node={node() as ToolGroupNode} body={props.body} /></If>
+    <If when={node().kind === 'process' || node().kind === 'skill'}><ToolGroup node={node() as ToolGroupNode} body={props.body} /></If>
+    <If when={node().kind === 'agents'}><AgentGroup node={node() as AgentGroupNode} body={props.body} /></If>
     <If when={node().kind === 'part'}><Part part={(node() as Extract<NativeBodyNode, { kind: 'part' }>).part} body={props.body} inActivity={props.inActivity === true} filesHidden={props.filesHidden === true} joinedBefore={joins().get(node().key)?.before} joinedAfter={joins().get(node().key)?.after} onClamp={(key, value) => props.onClamp?.(key, value)} /></If>
   </View>}</NativeVirtualRows>;
 }

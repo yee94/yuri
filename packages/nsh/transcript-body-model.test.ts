@@ -19,6 +19,14 @@ describe('native original-order turn body', () => {
     expect(plan.materializationMessageIDs).toEqual(['tools']);
     expect(row.messages[0]!.content).toEqual([...tasks, edit]);
   });
+  it('adjacent subagent calls share one agents node while a lone or separated call stays a plain part', () => {
+    const task = (id: string, name = 'task'): Row => ({ id, type: 'tool', name, state: { status: 'completed', input: {}, metadata: { sessionID: `child-${id}` } } });
+    const row = nativeBodyRows([msg('tools', [task('a'), task('b', 'functions.subagent:1'), task('c'), txt('note'), task('d'), tool('sh'), task('e'), task('f')], { finish: 'stop' })])[0]!;
+    const nodes = nativeBodyPlan(row, { mode: 'live' }).inline;
+    expect(nodes.map(node => node.kind)).toEqual(['agents', 'part', 'part', 'process', 'agents']);
+    expect(nodes[0]).toMatchObject({ key: 'agents:tools:a' });
+    expect(order(nodes)).toEqual(['a', 'b', 'c', 'note', 'd', 'sh', 'e', 'f']);
+  });
   it('bodyless slim reasoning still owns an expandable Activity and exact-fill source', () => {
     const row = nativeBodyRows([msg('trace', [{ id: 'thought', type: 'reasoning', slim: true }, txt('answer')])])[0]!;
     expect(nativeBodyPlan(row)).toMatchObject({ hasActivity: true, activity: [], materializationMessageIDs: ['trace'] });

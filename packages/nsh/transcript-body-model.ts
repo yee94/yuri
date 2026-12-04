@@ -5,6 +5,7 @@ import { hasVisibleText } from '../ui/src/components/chat/message/partUtils';
 import { collectConsecutiveProcessTools, isProcessSuccessorPart, isProcessGroupActive, summarizeProcessTools, summarizeUsedToolDiffs } from '../ui/src/components/chat/message/parts/processToolGrouping';
 import { isProcessGroupTool, isSkillGroupTool, isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
 import { collectConsecutiveSkillTools, getSkillNameFromToolPart, summarizeSkillNames } from '../ui/src/components/chat/message/parts/skillToolGrouping';
+import { isTaskToolName } from '../ui/src/components/chat/message/parts/taskToolModel';
 import { projectTurnRecords } from '../ui/src/components/chat/lib/turns/projectTurnRecords';
 import { projectTurnIndexes } from '../ui/src/components/chat/lib/turns/projectTurnIndexes';
 import type { ChatMessageEntry, TurnRecord } from '../ui/src/components/chat/lib/turns/types';
@@ -22,7 +23,9 @@ import { sameContactLocalDay } from '../ui/src/components/assistants/contactMess
 export type NativeBodyRow = { key: string; head: Message; tail: Message; messages: Message[]; startedAt?: number; isLastTurn: boolean; turn?: TurnRecord; contactReplies?: ReadonlyMap<string, string>;
   contact?: { date?: number; joinedBefore: boolean; joinedAfter: boolean } };
 export type NativeBodyPart = { key: string; messageID: string; source: Row; projection: Part };
-export type NativeBodyNode = { kind: 'part'; key: string; part: NativeBodyPart } | { kind: 'process'; key: string; parts: NativeBodyPart[]; active: boolean; counts: ReturnType<typeof summarizeProcessTools>; diffs: ReturnType<typeof summarizeUsedToolDiffs> } | { kind: 'skill'; key: string; parts: NativeBodyPart[]; active: boolean; names: ReturnType<typeof summarizeSkillNames> };
+export type NativeBodyNode = { kind: 'part'; key: string; part: NativeBodyPart } | { kind: 'process'; key: string; parts: NativeBodyPart[]; active: boolean; counts: ReturnType<typeof summarizeProcessTools>; diffs: ReturnType<typeof summarizeUsedToolDiffs> } | { kind: 'skill'; key: string; parts: NativeBodyPart[]; active: boolean; names: ReturnType<typeof summarizeSkillNames> }
+  /** Adjacent subagent calls (parallel delegation); a lone call stays a plain part. */
+  | { kind: 'agents'; key: string; parts: NativeBodyPart[] };
 
 // Immutable Message identity owns adaptation; WeakMap entries leave with their source.
 const entries = new WeakMap<Message, ChatMessageEntry>();
@@ -169,6 +172,7 @@ function projectPart(message: Message, source: Row, index: number): NativeBodyPa
   else projection = { ...source, ...base } as Part;
   return { key, messageID: message.id, source, projection };
 }
+const isTaskPart = (part: NativeBodyPart) => part.projection.type === 'tool' && isTaskToolName(part.projection.tool);
 function nodes(parts: NativeBodyPart[], live: boolean): NativeBodyNode[] {
   const result: NativeBodyNode[] = [];
   const successor: boolean[] = [];
@@ -192,6 +196,12 @@ function nodes(parts: NativeBodyPart[], live: boolean): NativeBodyNode[] {
       result.push({ kind: 'skill', key: `skill:${part.key}`, parts: group.items,
         active: group.items.some(entry => isToolPartActive(entry.projection)), names: summarizeSkillNames(group.items.map(entry => getSkillNameFromToolPart(entry.projection))) });
       index = group.end;
+    } else if (isTaskPart(part)) {
+      let end = index + 1;
+      while (end < parts.length && isTaskPart(parts[end]!)) end++;
+      if (end - index > 1) result.push({ kind: 'agents', key: `agents:${part.key}`, parts: parts.slice(index, end) });
+      else result.push({ kind: 'part', key: part.key, part });
+      index = end;
     } else { result.push({ kind: 'part', key: part.key, part }); index++; }
   }
   return result;
