@@ -243,6 +243,8 @@ gh run watch <run-id> --repo yee94/yuri
 
 ### iOS 外测自动发布
 
+`mobile-release.yml` 的 iOS 发布任务使用 GitHub 托管的 `xcode-27` 镜像，在安装签名材料前检查实际选中的 iPhoneOS SDK 至少为 27。Apple 的 ITMS-90725 通知指出，2027 年 4 月起上传 iOS 和 iPadOS 构建须使用 Xcode 27 和 iOS 27 SDK 或更新版本。此处的 SDK 版本是编译要求，设备最低系统版本仍由 Xcode 工程的 Deployment Target 定义。
+
 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 设置：
 
 - `TESTFLIGHT_EXTERNAL_BETA_GROUP_ID`：App Store Connect 外测群组 UUID。
