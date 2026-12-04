@@ -61,7 +61,6 @@ export function NativeWorktreeFields(props: {
       </View>
     </Scroll>
     <ModelPickerFooter sheet={props.sheet}>{() => <View testID="projects-worktree-footer" class="border-t border-border/50" style={footerStyle()}>
-      <If when={form.validating()}><Text testID="projects-worktree-validating" class="text-muted-foreground" style={{ ...labelStyle(), textAlign: 'center' }}>{t('common.loading')}</Text></If>
       <View class="flex-row" style={formLayout().inline}>
         <Button testID="projects-worktree-cancel" class={`flex-1 ${action}`} style={formLayout().control} disabled={worktreePending()} onPress={props.onClose}><Text class="font-medium text-foreground" style={labelStyle()}>{t('gitView.common.cancel')}</Text></Button>
         <Button testID="projects-worktree-create" class={`flex-1 ${action}`} style={formLayout().control} disabled={!normalizeBranchName(selectedBranch()) || !slugifyWorktreeName(selectedFolder()) || worktreePending() || !form.ready() || form.validating() || !!form.errors().branch || !!form.errors().folder} onPress={props.onSubmit}><Text class="font-medium text-foreground" style={labelStyle()}>{t(worktreePending() ? 'session.newWorktree.actions.creating' : form.confirmedPath() ? 'layout.browserProvider.retry' : 'session.newWorktree.actions.createWorktree')}</Text></Button>

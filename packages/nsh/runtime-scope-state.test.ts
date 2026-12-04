@@ -101,6 +101,37 @@ async function open() {
   const chat = state.createChat(target); await chat.draftReady; await ticks(); return { state, chat };
 }
 
+it('reuses the mounted home snapshot and fetches the catalog once when the foreground stream opens promptly', async () => {
+  const state = await import('./state');
+  await state.loadConnections(); state.runtimeLifecycle(); await ticks();
+  const projects = state.app.projects();
+  background(); h.call.mockClear(); foreground(); await ticks();
+  expect(state.app.projects()).toBe(projects);
+  const catalogReads = () => requests().filter(input => input.path === '/api/yuri/session-index');
+  expect(catalogReads()).toHaveLength(0);
+  for (const listener of h.listeners.get('runtime.event') ?? []) {
+    listener({ key: 'global', type: 'reconnected', expectedHost: nativeScope });
+  }
+  await vi.advanceTimersByTimeAsync(500);
+  expect(catalogReads()).toHaveLength(1);
+  expect(state.app.online()).toBe(true);
+});
+
+it('reads the catalog when the foreground stream is slow and reconciles again when it opens', async () => {
+  const state = await import('./state');
+  await state.loadConnections(); state.runtimeLifecycle(); await ticks();
+  background(); h.call.mockClear(); foreground(); await ticks();
+  await vi.advanceTimersByTimeAsync(500);
+  const catalogReads = () => requests().filter(input => input.path === '/api/yuri/session-index');
+  expect(catalogReads()).toHaveLength(1);
+  expect(state.app.online()).toBe(true);
+  for (const listener of h.listeners.get('runtime.event') ?? []) {
+    listener({ key: 'global', type: 'reconnected', expectedHost: nativeScope });
+  }
+  await ticks();
+  expect(catalogReads()).toHaveLength(2);
+});
+
 it('keeps the last running projection across same-Host leases and clears it on a Host change', async () => {
   const state = await import('./state');
   const fallback = handler;
@@ -139,8 +170,12 @@ it('keeps the last running projection across same-Host leases and clears it on a
 
 it('uses the same remote authority for history, prompts, interrupt and content events even when session and directory match', async () => {
   const state = await import('./state'); await state.loadConnections(); state.runtimeLifecycle(); await ticks();
-  const remoteA = { hubId: 'hub', hostId: 'remote-a', instanceId: 'instance-a' };
-  const remoteB = { hubId: 'hub', hostId: 'remote-b', instanceId: 'instance-b' };
+  const remoteA = { hubId: 'hub', hostId: 'remote-a', instanceId: 'instance-a', scopeGeneration: 'scope-a' };
+  const remoteB = { hubId: 'hub', hostId: 'remote-b', instanceId: 'instance-b', scopeGeneration: 'scope-b' };
+  const fallback = handler;
+  handler = (path, method, body) => path === '/api/hosts' ? { supported: true, hubId: 'hub', hosts: [remoteA, remoteB].map((remote, index) => ({
+    id: remote.hostId, instanceId: remote.instanceId, scopeGeneration: remote.scopeGeneration, state: 'connected', generation: index ? 'wire-b' : 'wire-a',
+  })) } : fallback(path, method, body);
   const subscription = deferred<{ id: string; channelId: string }>();
   remoteHandler = ({ path, method, body, remoteTarget }) => {
     if (path === '/subscriptions') {
@@ -148,12 +183,13 @@ it('uses the same remote authority for history, prompts, interrupt and content e
       return remoteTarget.hostId === remoteA.hostId ? subscription.promise : { id: 'lease-b', channelId: 'channel-b' };
     }
     if (path.startsWith('/subscriptions/')) return null;
+    if (path.startsWith('/api/sessions/s/delivery?')) return { compactionRunning: false, data: [] };
     if (path.startsWith('/api/session/s/message?')) return { data: [{ id: 'same-id', type: 'user', text: `${remoteTarget.hostId} history` }], cursor: { next: null } };
     return handler(path, method, body);
   };
   const first = state.createChat({ ...target, remote: remoteA });
   await first.draftReady; await ticks();
-  const localReads = requests().length;
+  const localReads = requests().filter(input => input.path !== '/api/hosts').length;
   const stream = () => {
     const call = h.call.mock.calls.findLast(([name, input]) => name === 'runtime.stream' && input.path === '/api/global/event');
     expect(call).toBeDefined(); return { key: call![1].key, expectedHost: call![1].expectedHost };
@@ -179,13 +215,10 @@ it('uses the same remote authority for history, prompts, interrupt and content e
   hostEvent(remoteA.hostId, delta());
   await vi.advanceTimersByTimeAsync(40);
   expect(first.visibleMessages().map(message => message.text)).toEqual(['remote-a history', 'live']);
-  expect(first.captureAttachment().current()).toBe(false);
-  expect(first.historyActionStorageKey).toBeNull();
-  first.setDraftText('/btw literal');
-  const unsafePrepare = vi.fn();
-  expect(await first.send({ prepare: unsafePrepare })).toBe(false);
-  expect(unsafePrepare).not.toHaveBeenCalled();
-  expect(await first.send()).toBe(true);
+  expect(first.captureAttachment().current()).toBe(true);
+  expect(first.historyActionStorageKey).toContain('remote-a');
+  first.setDraftText('remote draft');
+  expect(await first.send({ prepare: async input => ({ text: `${input.text} compiled` }) })).toBe(true);
   await first.stop();
   first.setDraftText('unsent remote A'); await first.flushDraft();
   const firstOperation = first.captureOperation(), oldStream = stream();
@@ -201,10 +234,10 @@ it('uses the same remote authority for history, prompts, interrupt and content e
   await vi.advanceTimersByTimeAsync(40);
   expect(second.visibleMessages().map(message => message.text)).toEqual(['remote-b history', 'remote-b live']);
   const scopedCalls = h.call.mock.calls.filter(([name]) => name === 'runtime.remoteRequest').map(([, input]) => input);
-  expect(scopedCalls.find(input => input.path.includes('/prompt?'))).toMatchObject({ remoteTarget: remoteA, method: 'POST', body: { text: '/btw literal' } });
+  expect(scopedCalls.find(input => input.path.includes('/prompt?'))).toMatchObject({ remoteTarget: remoteA, method: 'POST', body: { text: 'remote draft compiled' } });
   expect(scopedCalls.find(input => input.path.includes('/interrupt?'))).toMatchObject({ remoteTarget: remoteA, method: 'POST' });
   expect(scopedCalls.find(input => input.path === '/subscriptions/lease-a')).toMatchObject({ remoteTarget: remoteA, method: 'DELETE' });
-  expect(requests()).toHaveLength(localReads);
+  expect(requests().filter(input => input.path !== '/api/hosts')).toHaveLength(localReads);
   expect(h.call.mock.calls.filter(([name, input]) => name === 'runtime.stream' && input.key === 'chat')).toHaveLength(0);
 });
 

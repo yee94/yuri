@@ -1,17 +1,19 @@
-import { cleanup, effect, safeArea, Scroll, signal, Text, untracked, View, windowSize, type GestureResponderEvent, type ScrollRef } from 'nsh';
+import { cleanup, effect, safeArea, Scroll, signal, Text, untracked, View, windowSize, type GestureResponderEvent } from 'nsh';
 import { NativeSheet } from './native-sheet';
 import { NavPage } from './navigation-page';
 import { t } from './i18n';
 import { Icon } from './Icon';
 import type { ChatTarget, Project } from './model';
 import { app } from './state';
-import { createProjectsController, ProjectsTaskList, type TaskListViewport } from './projects';
+import { createProjectsController, createProjectsScroll, ProjectsTaskList, type TaskListViewport } from './projects';
 import { OuterHeaderAction } from './outer-header';
 import { createSessionSwitcherSelection, isSessionSwitcherTarget } from './session-switcher-actions';
+import { createRemoteProjectsList, RemoteProjectCard } from './projects-remote-list';
+import type { RemoteProjectDraftTarget, RemoteProjectSessionTarget } from './projects-remote-catalog';
 
 interface SessionSwitcherActions {
   onOpenChat: (target: ChatTarget) => void;
-  onNewSession?: (project?: Project, directory?: string) => void;
+  onNewSession?: (project?: Project, directory?: string, remote?: RemoteProjectDraftTarget) => void;
 }
 
 interface NativeSessionSwitcherProps extends SessionSwitcherActions {
@@ -158,12 +160,30 @@ function SessionSwitcherTasks(props: SessionSwitcherActions & {
 }) {
   const controller = props.controller;
   const current = () => props.active && controller.current();
+  const remote = createRemoteProjectsList(() => props.active);
   const select = createSessionSwitcherSelection({ currentTarget: props.currentTarget, current, close: props.close, openChat: props.onOpenChat });
-  let scroll: ScrollRef | undefined;
-  const viewport: TaskListViewport = { measure: () => scroll?.measure() };
+  const remoteActiveSession = () => {
+    const target = props.currentTarget;
+    return target?.kind === 'session' && target.remote ? { id: target.id, directory: target.directory, remote: target.remote } : undefined;
+  };
+  const remoteChatTarget = (target: RemoteProjectSessionTarget, remoteProject?: RemoteProjectDraftTarget): ChatTarget => ({
+    kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target, remoteProject,
+  });
+  const newRemoteSession = (draft: RemoteProjectDraftTarget) => {
+    if (current()) props.close(() => props.onNewSession?.(draft.project, draft.directory, draft));
+  };
+  const scroll = createProjectsScroll();
+  const viewport: TaskListViewport = { measure: scroll.measure };
   function add() {
     if (!current()) return;
     const source = props.currentTarget;
+    if (source?.remote) {
+      const entry = remote.entries().find(({ target, project }) => target?.hubId === source.remote?.hubId && target?.hostId === source.remote?.hostId
+        && target?.instanceId === source.remote?.instanceId && target?.scopeGeneration === source.remote?.scopeGeneration && project.remoteProjectId === source.remoteProject?.project.id);
+      const draft = entry && remote.draft(entry.key, source.directory);
+      if (draft) newRemoteSession(draft);
+      return;
+    }
     const local = source?.kind === 'session' && !source.remote ? source : undefined;
     const owner = local && controller.projectOwnership().bySessionId.get(local.id);
     const project = owner && app.projects().find(project => project.id === owner.projectId);
@@ -175,10 +195,20 @@ function SessionSwitcherTasks(props: SessionSwitcherActions & {
       <If when={props.onNewSession}><OuterHeaderAction testID="session-switcher-new"
         accessibilityLabel={t('mobile.sessions.newChat')} onPress={add}><Icon name="add" size={20} /></OuterHeaderAction></If>
     </View>
-    <Scroll testID="session-switcher-tasks" class="flex-1" ref={ref => { scroll = ref; }} onScroll={event => viewport.onScroll?.(event)}
+    <Scroll testID="session-switcher-tasks" class="flex-1" ref={scroll.ref}
+      onScroll={event => { scroll.onScroll(event); viewport.onScroll?.(event); }} onScrollDragStart={scroll.onScrollDragStart}
+      onTouchStartCapture={scroll.onTouchStartCapture} scrollEventThrottle={16} scrollable={!scroll.dragging()}
       contentStyle={{ paddingBottom: safeArea().bottom + 12 }}>
-      <ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport}
-        selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} />
+      <View ref={scroll.contentRef} onLayout={scroll.onContentLayout}>
+        <ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport}
+          hideEmpty={remote.entries().length > 0 || !remote.ready()} selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} />
+        <Each of={remote.entries()} key={entry => entry.key}>{entry => <RemoteProjectCard entry={entry()} list={remote} scroll={scroll}
+          activeSession={remoteActiveSession()}
+          onNewRemoteSession={props.onNewSession ? newRemoteSession : undefined}
+          onOpenRemoteSession={(target, remoteProject) => {
+            if (remoteProject) select(remoteChatTarget(target, remoteProject));
+          }} />}</Each>
+      </View>
     </Scroll>
   </View>;
 }

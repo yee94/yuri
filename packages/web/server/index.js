@@ -1837,11 +1837,17 @@ async function main(options = {}) {
   const remoteHostStore = createRemoteHostStore(path.join(YURI_DATA_DIR, 'remote-hosts.sqlite'));
   remoteHostInstanceId = remoteHostStore.hubId;
   let remoteHostRuntime;
+  const broadcastRemoteProjectEvent = (payload, eventOptions) => {
+    if (payload.type === 'yuri:project-order-changed') {
+      broadcastYuriEvent({ type: payload.type, properties: { occurredAt: payload.properties.occurredAt } });
+    }
+    broadcastGlobalUiEvent(payload, eventOptions);
+  };
   const remoteHostGateway = createRemoteHostGateway({
     store: remoteHostStore,
     indexDbPath: resolveSessionIndexDbPath({ sessionIndexDbPath: options.sessionIndexDbPath }, YURI_DATA_DIR),
     adapter: options.remoteHostsAdapter || null,
-    broadcast: (payload, eventOptions) => broadcastGlobalUiEvent(payload, { ...eventOptions,
+    broadcast: (payload, eventOptions) => broadcastRemoteProjectEvent(payload, { ...eventOptions,
       targetFilter: (resource) => remoteHostRuntime?.canReceiveHostEvents(resource) === true }),
     onNotification: typeof options.onDesktopNotification === 'function' ? options.onDesktopNotification : null,
   });
@@ -1849,7 +1855,8 @@ async function main(options = {}) {
     gateway: remoteHostGateway, getAuth: () => uiAuthController, server, isRequestOriginAllowed,
     remoteClientAuthRuntime, readSettings: readSettingsFromDiskMigrated,
     persistSettings, validateDirectoryPath, globalEventHub: globalMessageStreamHub,
-    broadcaster: broadcastGlobalUiEvent, supportedRemote: isRelayHostRuntime(), version: YURI_VERSION,
+    broadcaster: Object.assign(broadcastRemoteProjectEvent, { subscribe: broadcastGlobalUiEvent.subscribe }),
+    supportedRemote: isRelayHostRuntime(), version: YURI_VERSION,
     getOpenCodeCompatibility: () => ({ version: openCodeServeVersion, ready: isOpenCodeReady,
       minimumVersion: RUNTIME_CONTRACT_MIN_VERIFIED,
       compatible: openCodeServeVersion ? classifyRuntimeVersionBand(openCodeServeVersion) === 'verified' : null }),

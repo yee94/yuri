@@ -38,10 +38,10 @@ function controllerFor(host: Host, focus: () => string | undefined) {
   const source = ts.transpileModule(readFileSync(path.join(root, 'projects-search.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
   const scope = createProjectsScopeVM((name, input) => host.call(name, input), 'search-fixture', host.call('connection.list', {}));
   const imports: Record<string, unknown> = {
-    nsh: scope.native, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
+    nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
     './state': scope.state, './page-operations': scope.operations,
     '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
-    './navigation-page': {},
+    './navigation-page': {}, './glass-surface': {}, './projects-remote-list': {},
   };
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Unexpected controller dependency: ' + id); return imports[id]; } });

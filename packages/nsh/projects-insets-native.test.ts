@@ -5,9 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import ts from 'typescript';
+import { outerHeaderHeight } from './outer-header-core';
 import { withProjectsNativeFixture } from './tests/projects-native-runner.js';
 
-test.each(['empty', 'visible', 'absent'] as const)('actual Home Projects Tab gives ProjectsHome full width with a %s history-task entry', taskState => {
+test('actual Home Projects Tab gives ProjectsHome full width', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(path.join(root, 'application.tsx'), 'utf8');
   const ast = ts.createSourceFile('application.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -19,6 +20,8 @@ test.each(['empty', 'visible', 'absent'] as const)('actual Home Projects Tab giv
     ts.forEachChild(node, visit);
   };
   visit(home); expect(tab).toBeDefined();
+  const inset = 62;
+  const headerHeight = Math.round(outerHeaderHeight(inset));
   withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string; host: string }) => {
     writeFileSync(path.join(fixture.directory, fixture.entry), `
 import { mount, signal, Text, View } from 'nsh';
@@ -31,10 +34,7 @@ const openChat = noop, GuiAppsButton = noop;
 const projectsNavigation = { onOpenChat: noop, onOpenProject: noop, onOpenFiles: noop, onOpenChanges: noop, onAddProject: noop, onEditProject: noop };
 const nav = { routes: () => [{}], push: noop };
 const props = { bottomInset: 0 }, shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
-const topInset = () => 62;
-const tourHistoryMonitor = signal(${taskState === 'absent' ? 'null' : '{ current: () => true }'});
-// Match the real task entry's conditional footprint; task data/lifecycle belong to its own owner.
-function NativeHistoryImportTaskEntry() { return <If when={${taskState === 'visible'}}><View class="min-h-11"><Text>Visible synthetic task entry</Text></View></If>; }
+const topInset = () => ${inset};
 ${surface.getText(ast)}
 function Fixture() {
   const admission = projectsFixtureAdmission(() => app.projects.set([{ id: 'p', name: 'Home entry geometry', path: '/repo' }]));
@@ -45,8 +45,8 @@ mount(Fixture);`);
 await app.waitFor("id:projects-menu-p");
 await app.setViewport(402, 874);
 expect(app.layout("id:projects-home-scroll").y).toBe(0);
-expect(app.layout("id:outer-header").height).toBe(124);
-expect(app.layout("id:projects-card-p").y).toBeGreaterThan(124);
+expect(app.layout("id:outer-header").height).toBe(${headerHeight});
+expect(app.layout("id:projects-card-p").y).toBeGreaterThan(${headerHeight});
 ` });
     expect(result.error, result.stdout + result.stderr).toBeUndefined(); expect(result.status, result.stdout + result.stderr).toBe(0);
     const frames = new Map<number, { x: number; width: number }>(), ids = new Map<string, number>();

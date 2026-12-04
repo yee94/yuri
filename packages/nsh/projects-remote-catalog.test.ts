@@ -34,15 +34,100 @@ test('returning to the same Hub keeps the loaded rows and skips a fresh catalog 
   const lane = () => ({ cacheKey: 'same-hub-lease', current: () => true, readCatalog, readPage });
   catalog.bind(lane());
   await catalog.refresh(false);
+  expect(catalog.observationHub()).toBe('hub-fixture');
   const [entry] = catalog.entries();
   catalog.bind(undefined);
+  expect(catalog.observationHub()).toBeUndefined();
   catalog.bind(lane());
+  expect(catalog.observationHub()).toBe('hub-fixture');
   expect(readCatalog).toHaveBeenCalledTimes(1);
   const [row] = catalog.projectState(entry!.key).rows;
   expect(catalog.open(entry!.key, row!)?.sessionId).toBe('cached');
   catalog.invalidate();
   await catalog.refresh(false);
   expect(readCatalog).toHaveBeenCalledTimes(2);
+});
+
+test('observes a registered project while idle and releases the feed after its last reference is removed', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const hosts = [host('a', 'offline')];
+  let snapshot = payload(hosts, []);
+  catalog.bind({ current: () => true, readCatalog: async () => snapshot, readPage: async () => [] });
+  await catalog.refresh(false);
+  expect(catalog.observationHub()).toBeUndefined();
+  snapshot = payload(hosts, [project('a', 'solo')]);
+  await catalog.refresh();
+  expect(catalog.observationHub()).toBe('hub-fixture');
+  expect(catalog.entries()[0]?.online).toBe(false);
+  snapshot = payload(hosts, []);
+  await catalog.refresh();
+  expect(catalog.observationHub()).toBeUndefined();
+});
+
+test('a replacement Hub lease has its own catalog and observation identity', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const lane = (hubId: string) => ({ cacheKey: hubId, current: () => true,
+    readCatalog: async () => ({ ...payload([host('a', 'idle')], [project('a', hubId)]), hubId }), readPage: async () => [] });
+  catalog.bind(lane('first'));
+  await catalog.refresh(false);
+  expect(catalog.observationHub()).toBe('first');
+  catalog.bind(lane('replacement'));
+  expect(catalog.entries()).toEqual([]);
+  expect(catalog.observationHub()).toBeUndefined();
+  await catalog.refresh(false);
+  expect(catalog.observationHub()).toBe('replacement');
+  expect(catalog.entries().map(entry => entry.project.id)).toEqual(['replacement']);
+});
+
+test('Hub layout keeps acknowledged mixed ordering and collapse through a stale refresh', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const initial = { hubId: 'hub-fixture', order: ['local', 'solo'], collapsed: { solo: false } };
+  const saved = { hubId: 'hub-fixture', order: ['solo', 'local'], collapsed: { local: false, solo: true } };
+  let readLayout = async (): Promise<unknown> => ({ hubProjectLayout: initial });
+  catalog.bind({ current: () => true, readCatalog: async () => payload([], []), readPage: async () => [], readLayout: () => readLayout() });
+  await vi.waitFor(() => expect(catalog.layout()).toEqual(initial));
+  let complete!: (value: unknown) => void;
+  readLayout = () => new Promise(resolve => { complete = resolve; });
+  const refresh = catalog.refresh();
+  await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
+  catalog.acceptLayout(saved, 'hub-fixture');
+  complete({ hubProjectLayout: initial });
+  await refresh;
+  expect(catalog.layout()).toEqual(saved);
+  expect(() => catalog.acceptLayout({ ...saved, hubId: 'other' }, 'hub-fixture')).toThrow('Hub mismatch');
+  readLayout = async () => { throw new Error('temporarily offline'); };
+  await catalog.refresh();
+  expect(catalog.layout()).toEqual(saved);
+});
+
+test('reads project sorting on a Host without Hub project layout', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  catalog.bind({ current: () => true, readCatalog: async () => ({ ...payload([], []), supported: false }), readPage: async () => [],
+    readLayout: async () => ({ projectSortOrder: 'a-z' }) });
+  await catalog.refresh(false);
+  expect(catalog.layout()).toBeNull();
+  expect(catalog.sortOrder()).toBe('a-z');
+});
+
+test('loads another page only for the selected remote workspace directory', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const directories = ['/repo', '/member two'];
+  const readPage = vi.fn(async (_target, path: string) => {
+    if (path.startsWith('/api/git/worktrees')) return [];
+    const parameters = new URL(path, 'https://fixture.invalid').searchParams;
+    const directory = parameters.get('directory')!;
+    const cursor = parameters.get('cursor');
+    return page([session(`${directory}-${cursor ?? 'first'}`, directory, 20, 'remote-workspace')], cursor ? undefined : 'next');
+  });
+  catalog.bind({ current: () => true, readCatalog: async () => payload([host('a')], [project('a', 'workspace', '/repo', directories)]), readPage });
+  await catalog.refresh(false);
+  const [entry] = catalog.entries();
+  expect(catalog.projectState(entry!.key).moreDirectories).toEqual(new Set(directories));
+  readPage.mockClear();
+  await catalog.more(entry!.key, '/member two');
+  expect(readPage.mock.calls.map(([, path]) => path)).toEqual(['/api/session?directory=%2Fmember%20two&parentID=null&limit=20&order=desc&cursor=next']);
+  expect(catalog.projectState(entry!.key).moreDirectories).toEqual(new Set(['/repo']));
+  expect(catalog.projectState(entry!.key).rows.map(row => row.id)).toContain('/member two-next');
 });
 
 test('opens the correct Host instance and raw member directory even when IDs and paths collide', async () => {
@@ -74,6 +159,25 @@ test('opens the correct Host instance and raw member directory even when IDs and
     ['instance-a', '/api/session?directory=%2Fexternal&parentID=null&limit=20&order=desc'],
     ['instance-b', '/api/session?directory=%2Frepo&parentID=null&limit=20&order=desc'],
   ]);
+});
+
+test('binds a linked worktree action to its actual checkout and refuses stale topology', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  let fail = false;
+  const readPage = async (_: unknown, path: string) => {
+    if (!path.startsWith('/api/git/worktrees')) return page([]);
+    if (fail) throw new Error('Unavailable');
+    return [{ path: '/repo', branch: 'main' }, { path: '/linked', branch: 'feature' }];
+  };
+  catalog.bind({ current: () => true, readCatalog: async () => payload([host('a')], [project('a', 'nested', '/repo/member')]), readPage });
+  await catalog.refresh(false);
+  const key = catalog.entries()[0]!.key;
+  expect(catalog.worktree(key, '/repo/member')).toBeUndefined();
+  expect(catalog.worktree(key, '/linked/member')).toEqual({ projectDirectory: '/repo/member', directory: '/linked/member', path: '/linked', branch: 'feature' });
+  fail = true;
+  await catalog.refresh();
+  expect(catalog.projectState(key).paths).toContain('/linked/member');
+  expect(catalog.worktree(key, '/linked/member')).toBeUndefined();
 });
 
 test('preserves successful members through partial failure, disables offline navigation, and scrubs denied scope', async () => {
@@ -118,8 +222,9 @@ test('retired lane completions cannot publish or navigate after a fresh director
   const readCatalog = async () => payload([host('a')], [project('a', 'solo')]);
   catalog.bind({ current: () => true, readCatalog, readPage: async (_, path) => path.startsWith('/api/session') ? oldPage() : [] });
   await vi.waitFor(() => expect(oldPage).toHaveBeenCalledOnce());
-  catalog.bind({ current: () => true, readCatalog, readPage: async (_, path) => path.startsWith('/api/session') ? page([session('new', '/repo', 4)], 'next-cursor') : [] });
   const [entry] = catalog.entries();
+  catalog.bind({ current: () => true, readCatalog, readPage: async (_, path) => path.startsWith('/api/session') ? page([session('new', '/repo', 4)], 'next-cursor') : [] });
+  expect(catalog.entries()).toEqual([]);
   await vi.waitFor(() => expect(catalog.projectState(entry!.key).rows.map(row => row.id)).toEqual(['new']));
   release(page([session('stale', '/repo', 8)]));
   await Promise.resolve();
@@ -127,4 +232,36 @@ test('retired lane completions cannot publish or navigate after a fresh director
   catalog.bind(undefined);
   const [row] = catalog.projectState(entry!.key).rows;
   expect(catalog.open(entry!.key, row!)).toBeUndefined();
+});
+
+test('uses scoped Hub summaries for the visible directory, pages archive separately, and filters remote title results by ownership', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const readPage = vi.fn(async (_, path: string) => {
+    if (path.startsWith('/api/git/worktrees')) return [];
+    if (path.includes('search=')) return page([{ ...session('found', '/repo', 11), title: 'Needle' }, session('outside', '/outside', 12)]);
+    if (path.includes('archived=true')) {
+      return path.includes('cursor=older')
+        ? page([{ ...session('old', '/repo', 5), time: { archived: 8, updated: 5 } }])
+        : page([], 'older');
+    }
+    throw new Error('Directory already covered by the Hub index');
+  });
+  const lane = { cacheKey: 'test-lease', current: () => true, readCatalog: async () => payload([host('a')], [project('a', 'solo')]), readPage,
+    readSummary: async () => ({ hubId: 'hub-fixture', hostId: 'a', stale: false, revision: 1, pinnedSessionIds: ['new'],
+      unread: { revision: 2, sessions: { new: { directory: '/repo', unreadCount: 1, revision: 2 } } },
+      directories: [{ directory: '/repo', sessions: [session('new', '/repo', 10)], lastSyncedAt: 1 }] }) };
+  catalog.bind(lane);
+  await catalog.refresh(false);
+  const [entry] = catalog.entries();
+  expect(catalog.projectState(entry!.key)).toMatchObject({ complete: true, rows: [{ id: 'new' }], summary: { pinnedSessionIds: ['new'], unread: { sessions: { new: { unreadCount: 1 } } } } });
+  expect(readPage.mock.calls.map(([, path]) => path)).toEqual(['/api/git/worktrees?directory=%2Frepo']);
+  expect(await catalog.search('Needle')).toMatchObject([{ target: { hostId: 'a', sessionId: 'found', directory: '/repo' }, draft: { project: { id: 'remote-solo' } } }]);
+  catalog.bind({ ...lane, archived: true });
+  await catalog.refresh(false);
+  expect(catalog.projectState(entry!.key)).toMatchObject({ rows: [], hasMore: true });
+  await catalog.more(entry!.key);
+  expect(catalog.projectState(entry!.key).hasMore).toBe(false);
+  const archived = catalog.projectState(entry!.key).rows;
+  expect(archived).toMatchObject([{ id: 'old', archived: true }]);
+  expect(catalog.open(entry!.key, archived[0]!)).toMatchObject({ sessionId: 'old' });
 });

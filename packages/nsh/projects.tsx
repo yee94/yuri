@@ -36,12 +36,12 @@ import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } fro
 import { createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
+import { sortProjectEntries } from '../ui/src/lib/projectOrder';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
 import { ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
-import { createRemoteProjectsList, RemoteProjectsList } from './projects-remote-list';
-import type { RemoteProjectSessionTarget } from './projects-remote-catalog';
+import { createRemoteProjectsList, RemoteProjectCard, type RemoteList, type RemoteProjectNavigation } from './projects-remote-list';
 
 export interface ProjectsNavigation {
   active?: boolean;
@@ -63,7 +63,7 @@ export interface ProjectsNavigation {
   activeProjectId?: string;
   instanceOptions?: Array<{ id: string; label: string; active: boolean; disabled: boolean }>;
 }
-export type ProjectsHomeProps = ProjectsNavigation & { topInset?: number; bottomInset?: number; onOpenRemoteSession?: (target: RemoteProjectSessionTarget) => void };
+export type ProjectsHomeProps = ProjectsNavigation & Partial<RemoteProjectNavigation> & { topInset?: number; bottomInset?: number };
 export type ProjectDetailProps = Omit<ProjectsNavigation, 'onOpenProject' | 'onAddProject'> & { project: Project; initialCreateWorktree?: boolean; sheet?: boolean; onSheetClose?: () => void; onPendingChange?: (pending: boolean) => void; onOrderGesture?: (phase: ProjectsOrderGesturePhase) => void };
 type ProjectSession = Session & { pinned: boolean; archived: boolean; archivedAt?: number; settledAt?: number; activity?: number; created?: number; changes?: string };
 type OrderSnapshot = { revision: number; sessionOrderByScope: Record<string, string[]>; sessionOrderActivityByScope: Record<string, Record<string, number>> };
@@ -1056,7 +1056,7 @@ function ProjectsMutationRecovery(props: { controller: Controller }) {
   return <View class="gap-2"><Each of={props.controller.deleteBatches()}>{batch => <View class="gap-1 rounded-2xl bg-secondary px-3 py-2">
     <Text class="text-sm text-foreground">{batch().phase === 'failed' ? t('sessions.sidebar.session.delete.error') : batch().rows.length === 1 ? t('sessions.sidebar.session.delete.success') : t('sessions.sidebar.bulkActions.deletedPlural', { count: batch().rows.length })}</Text>
     <If when={batch().phase === 'failed'}><Text class="text-sm text-destructive">{batch().error}</Text></If>
-    <Button testID={`projects-delete-${batch().phase}-${batch().id}`} class={quiet} disabled={batch().phase === 'committing'} onPress={() => { if (batch().phase === 'undo') props.controller.undoDelete(batch().id); else if (batch().phase === 'failed') void props.controller.retryDelete(batch().id); }}><Text class="text-foreground">{t(batch().phase === 'undo' ? 'sessions.sidebar.undo' : batch().phase === 'failed' ? 'layout.browserProvider.retry' : 'common.loading')}</Text></Button>
+    <Button testID={`projects-delete-${batch().phase}-${batch().id}`} class={quiet} disabled={batch().phase === 'committing'} onPress={() => { if (batch().phase === 'undo') props.controller.undoDelete(batch().id); else if (batch().phase === 'failed') void props.controller.retryDelete(batch().id); }}><Text class="text-foreground">{t(batch().phase === 'undo' ? 'sessions.sidebar.undo' : batch().phase === 'failed' ? 'layout.browserProvider.retry' : 'sessions.sidebar.undo')}</Text></Button>
   </View>}</Each><Each of={props.controller.archiveFailures()}>{row => <Button class={action} disabled={props.controller.pending().includes(row().id)} onPress={() => { void props.controller.mutate(row(), 'archive'); }}><Text class="text-foreground">{t('sessions.sidebar.bulkActions.archive')} · {row().title} · {t('layout.browserProvider.retry')}</Text></Button>}</Each></View>;
 }
 
@@ -1088,7 +1088,7 @@ function ProjectsArchiveToast(props: { controller: Controller; active?: boolean;
   const active = () => props.active !== false && controller.current();
   return <NativeToast testID={feedback() ? 'projects-archive-undo-error' : 'projects-archive-toast'} active={active()} message={feedback() ?? message()} />;
 }
-function createProjectsScroll() {
+export function createProjectsScroll() {
   const dragging = signal(false);
   const cancellations = new Set<() => void>();
   const cancel = () => cancellations.forEach(stop => stop());
@@ -1373,7 +1373,7 @@ function DirectoryRows(props: { directory: string; controller: Controller; scrol
     <Each of={[props.directory]}>{scope => <ProjectsSessionGroup controller={props.controller} scope={scope()} rows={visible} scroll={props.scroll} onOpen={props.onOpenChat} home={props.home} />}</Each>
     <If when={count() > 3 && rows().length > 3}><Button testID={`projects-fewer-${props.directory}`} class={props.home ? 'flex-row items-center' : quiet} style={props.home ? paginationStyle(rows().length > 0) : nativeDensity().forms.quiet} onPress={() => props.controller.showFewer(props.directory)}><Text class={props.home ? 'flex-1 font-medium text-muted-foreground' : 'text-sm text-muted-foreground'} style={props.home ? { numberOfLines: 1, fontSize: 12, lineHeight: 16 } : undefined}>{t('sessions.sidebar.group.showFewer')}</Text><If when={!!props.home}><Icon name="arrow-up-s" size={16} /></If></Button></If>
     <If when={rows().length > count() || props.controller.buckets()[props.directory]?.hasMore || !props.controller.buckets()[props.directory]}>
-      <Button testID={`projects-more-${props.directory}`} class={props.home ? 'flex-row items-center' : quiet} style={props.home ? paginationStyle(rows().length > 0 && !(count() > 3 && rows().length > 3)) : nativeDensity().forms.quiet} disabled={props.controller.pending().includes(props.directory)} onPress={() => props.controller.showMore(props.directory)}><Text class={props.home ? 'flex-1 font-medium text-muted-foreground' : 'text-sm text-muted-foreground'} style={props.home ? { numberOfLines: 1, fontSize: 12, lineHeight: 16 } : undefined}>{props.controller.pending().includes(props.directory) ? t('common.loading') : t('sessions.sidebar.group.showMore')}</Text><If when={!!props.home}><Icon name="arrow-right-s" size={16} /></If></Button>
+      <Button testID={`projects-more-${props.directory}`} class={props.home ? 'flex-row items-center' : quiet} style={props.home ? paginationStyle(rows().length > 0 && !(count() > 3 && rows().length > 3)) : nativeDensity().forms.quiet} disabled={props.controller.pending().includes(props.directory)} onPress={() => props.controller.showMore(props.directory)}><Text class={props.home ? 'flex-1 font-medium text-muted-foreground' : 'text-sm text-muted-foreground'} style={props.home ? { numberOfLines: 1, fontSize: 12, lineHeight: 16 } : undefined}>{t('sessions.sidebar.group.showMore')}</Text><If when={!!props.home}><Icon name="arrow-right-s" size={16} /></If></Button>
     </If>
   </View>;
 }
@@ -1508,7 +1508,7 @@ export type TaskListViewport = {
   onScroll?: (event: ScrollEvent) => void;
 };
 
-export function ProjectsTaskList(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter?: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; selected?: (target: ChatTarget) => boolean; onArchive?: () => void; onNewSession?: () => void; archiveRefresh?: number; inset?: number; viewport: TaskListViewport }) {
+export function ProjectsTaskList(props: { active: boolean; controller: Controller; filter: TaskFilter; onFilter?: (filter: TaskFilter) => void; onOpen: ProjectsNavigation['onOpenChat']; selected?: (target: ChatTarget) => boolean; onArchive?: () => void; onNewSession?: () => void; archiveRefresh?: number; inset?: number; viewport: TaskListViewport; remote?: RemoteList; onOpenRemoteSession?: RemoteProjectNavigation['onOpenRemoteSession']; hideEmpty?: boolean }) {
   const { controller } = props;
   const archiveLane = createPageOperations(() => props.active && props.filter === 'archived');
   const taskLane = createPageOperations(() => props.active);
@@ -1619,13 +1619,39 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
     }
     return displayRows;
   });
-  const visible = computed(() => rows().slice(0, windowLimit()));
-  const hasMore = () => rows().length > windowLimit() || (props.filter === 'archived' && !!archives()?.cursor && !archiveFailure());
+  const remotePage = computed(() => props.active && props.remote?.entries().find(entry => {
+    const state = props.remote!.state(entry.key);
+    return state.online && !state.loading && state.hasMore;
+  }));
+  const taskRows = computed(() => {
+    const filter = props.filter, pins = new Set(controller.pins()), requests = taskBlocking();
+    const local = rows().map(row => {
+      const blocked = readProjectsBlocking(requests, row.directory, row.id);
+      return { key: taskArchiveKey(row), id: row.id, local: row, remote: undefined, pinned: pins.has(row.id),
+        pending: blocked.hasPendingQuestion || blocked.hasPendingPermission, created: row.created ?? 0, activity: row.activity ?? row.updated,
+        archivedAt: row.archivedAt ?? row.settledAt ?? 0 };
+    });
+    const remote = (props.active ? props.remote?.taskRows() ?? [] : []).filter(item => item.row.archived === (filter === 'archived') && (filter !== 'unread' || item.unread))
+      .map(item => ({ key: item.key, id: item.key, local: undefined, remote: item, pinned: item.pinned, pending: false,
+        created: item.row.created, activity: item.row.activity, archivedAt: item.row.archivedAt }));
+    if (!remote.length) return local;
+    const order = new Map(controller.order()?.sessionOrderByScope.__pinned__?.map((id, index) => [id, index]));
+    return [...local, ...remote].sort((a, b) => {
+      if (filter === 'archived') return b.archivedAt - a.archivedAt || b.activity - a.activity;
+      if (a.pinned && b.pinned) return (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created;
+      return Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity;
+    });
+  });
+  const display = computed(() => taskRows().slice(0, windowLimit()));
+  const visible = computed(() => display().flatMap(item => item.local ? [item.local] : []));
+  const hasMore = () => taskRows().length > windowLimit() || (props.filter === 'archived' && !!archives()?.cursor && !archiveFailure()) || !!remotePage();
+  const remoteLoading = () => !!props.active && !!props.remote?.entries().some(entry => props.remote!.state(entry.key).loading);
   function loadMore() {
     if (!props.active || !controller.current() || !hasMore()) return;
     const limit = props.filter === 'archived' ? archiveLimit : taskLimit;
-    if (rows().length > limit()) limit.set(limit() + taskPageSize);
-    else void loadArchive(false);
+    if (taskRows().length > limit()) limit.set(limit() + taskPageSize);
+    else if (props.filter === 'archived' && archives()?.cursor && !archiveFailure()) void loadArchive(false);
+    else { const next = remotePage(); if (next) void props.remote?.more(next.key); }
   }
   const viewport = props.viewport;
   viewport.onScroll = event => {
@@ -1793,7 +1819,12 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
       </Button>}</Each>
     </View></If>
     <View class="flex-col" style={{ marginHorizontal: -(props.inset ?? geometry.pageInset) }}>
-      <Each of={visible()} key={taskArchiveKey}>{row => {
+      <Each of={display()} key={item => item.key}>{item => {
+        if (item().remote && props.remote && props.onOpenRemoteSession) return <RemoteProjectCard entry={item().remote!.entry}
+          list={props.remote} taskRow={item().remote!.row} onOpenRemoteSession={props.onOpenRemoteSession}
+          revealed={revealed()} onReveal={value => revealed.set(value)}
+          selected={target => props.selected?.({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }) === true} />;
+        const row = () => item().local!;
         const details = () => metadata().get(taskArchiveKey(row()));
         const actions = computed(() => taskActions(row()));
         const identity = () => `${props.filter}:${taskArchiveKey(row())}:${row().archived}`;
@@ -1820,7 +1851,7 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
       <Button class={action} disabled={!draft().trim() || renameBusy()} onPress={() => { void (async () => { const row = renameRow(); if (row && await controller.mutate(row, 'rename', draft())) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
       <Button class={quiet} disabled={renameBusy()} onPress={() => { void (async () => { const row = renameRow(); if (row && await controller.smartTitle(row)) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text></Button>
     </Sheet>
-    <If when={props.active && (isArchived() ? archiveBusy() : !visible().length && controller.loading())}>
+    <If when={props.active && (isArchived() ? archiveBusy() : !display().length && (controller.loading() || remoteLoading()))}>
       <View testID="projects-task-loading" class="min-h-8 items-center justify-center" role="progressbar" accessibilityLabel={t('common.loading')}>
         <View accessibilityElementsHidden class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View>
       </View>
@@ -1828,8 +1859,8 @@ export function ProjectsTaskList(props: { active: boolean; controller: Controlle
     <If when={props.filter === 'archived' && archiveFailure()}><Button testID="projects-task-archive-retry" class={quiet}
       disabled={archiveBusy() || !!restoring()}
       onPress={() => { void loadArchive(archiveFailure() !== 'more'); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
-    <If when={allDone()}><ProjectsTasksEmpty onNewSession={props.onNewSession} disabled={!current()} /></If>
-    <If when={props.filter !== 'active' && !rows().length && (props.filter === 'archived' ? archives() && !archiveFailure() && !archiveBusy() : shelfReady())}>
+    <If when={!props.hideEmpty && allDone() && !display().some(item => item.remote && !item.pinned) && !remoteLoading() && !remotePage()}><ProjectsTasksEmpty onNewSession={props.onNewSession} disabled={!current()} /></If>
+    <If when={props.filter !== 'active' && !display().length && !remoteLoading() && !remotePage() && (props.filter === 'archived' ? archives() && !archiveFailure() && !archiveBusy() : shelfReady())}>
       <ProjectsTasksEmpty filtered />
     </If>
     <If when={props.filter === 'archived' && props.onArchive}><Button class={quiet} onPress={() => props.onArchive?.()}><Text class="text-foreground">{t('settings.yuri.archivedSessions.actions.view')}</Text></Button></If>
@@ -1842,7 +1873,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const taskViewport: TaskListViewport = { measure: scroll.measure };
   const controller = createProjectsController(() => props.active !== false, true), collapsed = signal<string[]>([]), pinnedClosed = signal(false), searching = signal(false), term = signal(''), newChat = signal(false), newSessionPending = signal(false);
   const homeView = signal<'projects' | 'tasks'>('projects'), tasksVisited = signal(false), taskFilter = signal<TaskFilter>('active'), archiveRefresh = signal(0), pullRefreshing = signal(false);
-  const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && homeView() === 'projects' && !searching());
+  const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && !searching(), () => homeView() === 'tasks' && taskFilter() === 'archived');
   let viewChanged = false, disposed = false;
   void Storage.getItem('yuri.mobile.homeView').then(value => {
     if (!disposed && !viewChanged && value === 'tasks') { tasksVisited.set(true); homeView.set('tasks'); }
@@ -1881,8 +1912,34 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     if (!pins.length) return [];
     return orderedProjectSessions(controller.sessions().filter(row => pins.includes(row.id)), '__pinned__', controller.order(), pins);
   });
+  const remotePins = computed(() => homeView() === 'projects' ? remote.taskRows().filter(item => item.pinned && !item.row.archived).sort((a, b) => b.row.created - a.row.created) : []);
+  const pinnedCount = () => pinnedRows().length + remotePins().length;
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
-  const toggle = (project: Project) => collapsed.set(collapsed().includes(project.id) ? collapsed().filter(id => id !== project.id) : [...collapsed(), project.id]);
+  const isCollapsed = (project: Project) => remote.layout()?.collapsed[project.id] ?? collapsed().includes(project.id);
+  const toggle = (project: Project) => {
+    if (remote.setCollapsed(project.id, !isCollapsed(project))) return;
+    collapsed.set(collapsed().includes(project.id) ? collapsed().filter(id => id !== project.id) : [...collapsed(), project.id]);
+  };
+  const homeProjects = computed(() => {
+    const local = app.projects().map(project => ({ ...project, label: project.name, iconImage: undefined, key: `local:${project.id}`, project, entry: undefined }));
+    const hosted = remote.entries().map(entry => ({ ...entry.project, key: entry.key, project: undefined, entry }));
+    const rank = new Map(remote.layout()?.order.map((id, index) => [id, index]));
+    const manual = [...local, ...hosted].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
+    return sortProjectEntries(manual, remote.sortOrder());
+  });
+  function projectMove(id: string) {
+    const items = homeProjects(), position = items.findIndex(item => item.id === id);
+    if (!remote.canOrder() || position < 0) return;
+    return { up: position > 0, down: position < items.length - 1, move(delta: -1 | 1) {
+      if (!remote.canOrder()) return;
+      const order = homeProjects().map(item => item.id);
+      const from = order.indexOf(id), to = from + delta;
+      if (from < 0 || to < 0 || to >= order.length) return;
+      order.splice(from, 1);
+      order.splice(to, 0, id);
+      remote.saveOrder(order);
+    } };
+  }
   const homeTitle = () => t(homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks');
   function switchHomeView(view: 'projects' | 'tasks') {
     if (!controller.current() || view === homeView()) return;
@@ -1918,6 +1975,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     const current = () => operation.current() && homeView() === 'projects' && app.projects().some(item => item.id === project.id && item.path === project.path);
     const gitRepository = await controller.loadRepository(project);
     if (!current()) return;
+    const move = projectMove(project.id);
     const items = buildProjectMenuItems({
       gitRepository: gitRepository === true,
       onNewSession: () => { void create(project); },
@@ -1934,9 +1992,12 @@ export function ProjectsHome(props: ProjectsHomeProps) {
         { id: 'changes', labelKey: 'mobile.menu.changes', icon: 'git-branch', onClick: () => props.onOpenChanges(project.path, project) },
       ],
     });
-    const result = await showRowOptions('project', project.name, items, current);
+    const orderItems: ProjectsRowMenuItem[] = [];
+    if (move?.up) orderItems.push({ id: 'move-up', labelKey: 'mobile.sessions.moveUpAria', label: t('mobile.sessions.moveUpAria', { label: project.name }), icon: 'arrow-up', onClick: () => move.move(-1) });
+    if (move?.down) orderItems.push({ id: 'move-down', labelKey: 'mobile.sessions.moveDownAria', label: t('mobile.sessions.moveDownAria', { label: project.name }), icon: 'arrow-down', onClick: () => move.move(1) });
+    const result = await showRowOptions('project', project.name, [...items.slice(0, -1), ...orderItems, ...items.slice(-1)], current);
     if (!current()) return;
-    items.find(item => item.id === result.action)?.onClick();
+    [...items, ...orderItems].find(item => item.id === result.action)?.onClick();
   }
   function openNewSession() {
     if (!controller.current()) return;
@@ -1974,7 +2035,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     ...(android ? androidFloatingSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon,
   }));
   return <View class="flex-1 bg-background">
-    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset} loading={homeView() === 'projects' && !hasProjectSnapshot() && controller.loading()}>
+    <OuterHeader title={homeTitle()} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>
         {props.leadingActions?.()}
         <OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { searching.set(true); void controller.search(term()); } }}>
           <View style={{ opacity: .55 }}><Icon name="search" size={16} /></View>
@@ -1989,25 +2050,32 @@ export function ProjectsHome(props: ProjectsHomeProps) {
         <If when={controller.remoteDeletes().length > 0}><RemoteDeleteRetries controller={controller} /></If>
        <If when={tasksVisited()}><View class="flex-col self-stretch" style={{ display: homeView() === 'tasks' ? 'flex' : 'none' }}>
           <ProjectsTaskList active={props.active !== false && homeView() === 'tasks' && !searching()} controller={controller} filter={taskFilter()} onFilter={filter => taskFilter.set(filter)}
-            viewport={taskViewport} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={archiveRefresh()} />
+            viewport={taskViewport} inset={homeGeometry().pageInset} onOpen={props.onOpenChat} onArchive={props.onOpenArchivedSessions} onNewSession={openNewSession} archiveRefresh={archiveRefresh()}
+            remote={props.onOpenRemoteSession ? remote : undefined} onOpenRemoteSession={props.onOpenRemoteSession} />
        </View></If>
        <View class="flex-col self-stretch" style={{ display: homeView() === 'projects' ? 'flex' : 'none', gap: homeGeometry().pageGap }}>
-        <If when={pinnedRows().length > 0}><View testID="projects-pinned-card" style={cardMaterial()}>
-         <View class="flex-row items-center" role="button" accessible accessibilityLabel={`${t('directoryTree.section.pinned')}, ${sessionCount(pinnedRows().length)}`}
+        <If when={pinnedCount() > 0}><View testID="projects-pinned-card" style={cardMaterial()}>
+         <View class="flex-row items-center" role="button" accessible accessibilityLabel={`${t('directoryTree.section.pinned')}, ${sessionCount(pinnedCount())}`}
            style={{ minHeight: homeGeometry().headerHeight, padding: homeGeometry().headerInset, gap: homeGeometry().headerGap, borderRadius: geometry.radius }}
            activeStyle={homePressStyle()} accessibilityState={{ expanded: !pinnedClosed() }} onPress={() => pinnedClosed.set(!pinnedClosed())}>
            <View class="rounded-full shrink-0 items-center justify-center" style={iconMaterial()}><Icon name="pushpin" size={homeGeometry().glyph} color={mutedIcon()} /></View>
-           <View class="flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{t('directoryTree.section.pinned')}</Text><Text class="text-muted-foreground" style={geometry.meta}>{sessionCount(pinnedRows().length)}</Text></View>
+           <View class="flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...geometry.title, numberOfLines: 1 }}>{t('directoryTree.section.pinned')}</Text><Text class="text-muted-foreground" style={geometry.meta}>{sessionCount(pinnedCount())}</Text></View>
            <View class="shrink-0" style={{ transform: [{ rotate: pinnedClosed() ? '-90deg' : '0deg' }] }}><Icon name="arrow-down-s" size={geometry.chevron} color={mutedIcon()} /></View>
          </View>
         <If when={!pinnedClosed()}><View style={{ paddingHorizontal: homeGeometry().groupsInset, paddingTop: homeGeometry().groupsTop, paddingBottom: homeGeometry().groupsBottom, gap: homeGeometry().groupGap }}>
-          <View style={homeGroupStyle()}><ProjectsSessionGroup controller={controller} scope="__pinned__" rows={pinnedRows} scroll={scroll} onOpen={props.onOpenChat} showRowOptions={showRowOptions} home subtitle={row => app.projects().find(project => project.path === row.directory)?.name || nameOf(row.directory)} /></View>
+          <View style={homeGroupStyle()}><If when={pinnedRows().length > 0}><ProjectsSessionGroup controller={controller} scope="__pinned__" rows={pinnedRows} scroll={scroll} onOpen={props.onOpenChat} showRowOptions={showRowOptions} home subtitle={row => app.projects().find(project => project.path === row.directory)?.name || nameOf(row.directory)} /></If>
+            <Each of={remotePins()} key={item => item.key}>{item => <RemoteProjectCard entry={item().entry} list={remote} taskRow={item().row} compact onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} />}</Each>
+          </View>
         </View></If>
       </View></If>
        <ProjectCollapsePreference collapsed={collapsed} controller={controller} />
-       <Each of={app.projects()} key={project => project.id}>{project => {
+       <NativeToast testID="projects-layout-notice" message={remote.layoutError()} active={props.active !== false} />
+       <Each of={homeProjects()} key={item => item.key}>{item => {
+         if (item().entry) return <If when={homeView() === 'projects' && !!props.onOpenRemoteSession}><RemoteProjectCard entry={item().entry!} list={remote} scroll={scroll} projectMove={projectMove(item().id)}
+           onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} onNewRemoteSession={props.onNewRemoteSession} onRemoteFiles={props.onRemoteFiles} onRemoteChanges={props.onRemoteChanges} /></If>;
+         const project = () => item().project!;
          let suppressToggle = false;
-         const expanded = () => !collapsed().includes(project().id);
+         const expanded = () => !isCollapsed(project());
          const summary = () => projectSummaries().get(project().id);
          const count = () => sessionCount(summary()?.count ?? 0) + (summary()?.partial ? '+' : '');
          const activity = () => relative(summary()?.latest ?? 0);
@@ -2054,7 +2122,6 @@ export function ProjectsHome(props: ProjectsHomeProps) {
         </View></If>
       </View>;
       }}</Each>
-       <If when={!!props.onOpenRemoteSession}><RemoteProjectsList list={remote} onOpenRemoteSession={target => props.onOpenRemoteSession?.(target)} /></If>
        <If when={app.projects().length === 0 && remote.ready() && remote.entries().length === 0}>
          <View testID="projects-home-empty" class="items-center justify-center px-6" style={{ minHeight: windowSize().height * .52 }}>
            <View class="mb-4 size-14 items-center justify-center rounded-2xl bg-secondary"><Icon name="folder-add" size={24} color={token('muted-foreground')} /></View>
@@ -2080,7 +2147,6 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       <If when={controller.notice()}><Text class="text-sm text-muted-foreground">{controller.notice()}</Text></If>
       <ProjectsMutationRecovery controller={controller} />
       <ProjectsArchiveToast controller={controller} active={searching()} />
-      <If when={controller.searching()}><Text class="text-muted-foreground">{t('common.loading')}</Text></If>
       <If when={!controller.searching() && !controller.error() && controller.searchResults().length === 0}><Text class="text-muted-foreground">{t('mobile.sessions.empty.searchTitle')}</Text></If>
       <If when={controller.error()}><Button class={quiet} style={nativeDensity().forms.quiet} onPress={() => { void controller.search(term()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
       <List class="flex-1" contentInset={{ bottom: Math.max(16 * nativeDensity().scale, safeArea().bottom) }} each={controller.searchResults()} keyExtractor={row => row.id} onLoadMore={() => { if (controller.searchMore() && !controller.searching()) void controller.search(term(), true); }}>

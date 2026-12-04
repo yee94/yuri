@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from 'nsh';
+import { cleanup, computed, effect, reduceMotion, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
@@ -12,6 +12,7 @@ import { t } from './i18n';
 import { list, nameOf, projectsFrom, record, text, unwrap, type Project } from './model';
 import { app, captureHostRequest, epoch } from './state';
 import { bindRemoteRequest, type RemoteRuntimeTarget } from './runtime';
+import { remoteProjectDraft, type RemoteProjectDraftTarget } from './projects-remote-catalog';
 
 type Entry = { name: string; path: string };
 type Identity = { id: string; name: string };
@@ -113,9 +114,10 @@ export function createProjectDirectoryController() {
   }
   function enterDirectory(target: RemoteRuntimeTarget | null) {
     const previous = remoteTarget();
-    if (previous?.hubId !== target?.hubId || previous?.hostId !== target?.hostId || previous?.instanceId !== target?.instanceId) {
+    if (previous?.hubId !== target?.hubId || previous?.hostId !== target?.hostId || previous?.instanceId !== target?.instanceId || previous?.scopeGeneration !== target?.scopeGeneration) {
       home.set(''); input.set('~/'); entries.set([]); listedPath.set(''); browseError.set(''); missingPath.set('');
-      workspacePaths.set([]); clone.set(false); remote.set(''); identity.set(null); identities.set([]); prepared.set(null);
+      workspace.set(false); workspaceName.set(''); workspacePaths.set([]);
+      clone.set(false); remote.set(''); identity.set(null); identities.set([]); prepared.set(null);
       workspaceRequest = undefined;
     }
     remoteTarget.set(target);
@@ -141,7 +143,7 @@ export function createProjectDirectoryController() {
         throw new Error(t('remoteProjects.host-unavailable'));
       }
       catalog.set(confirmed);
-      enterDirectory({ hubId: confirmed.hubId, hostId: machineID, instanceId: host.instanceId });
+      enterDirectory({ hubId: confirmed.hubId, hostId: machineID, instanceId: host.instanceId, ...(host.scopeGeneration ? { scopeGeneration: host.scopeGeneration } : {}) });
       await initialize();
     } catch (failure) { if (valid()) error.set(failure instanceof Error ? failure.message : String(failure)); }
     finally { if (valid()) pending.set(false); }
@@ -172,8 +174,10 @@ export function createProjectDirectoryController() {
     workspacePaths.set(paths.includes(normalized) ? paths.filter(entry => entry !== normalized) : [...paths, normalized]);
     error.set('');
   }
+  const canAddWorkspace = () => current() && !pending() && workspace() && !machineStep()
+    && (!remoteTarget() || (!!home() && workspacePaths().length > 0));
   async function addWorkspace() {
-    if (!current() || pending() || !workspace() || remoteTarget() || machineStep()) return;
+    if (remoteTarget() || !canAddWorkspace()) return;
     const label = workspaceName().trim();
     if (!label) { error.set(t('workspace.create.nameRequired')); return; }
     const valid = scope(), paths = workspacePaths();
@@ -208,13 +212,13 @@ export function createProjectDirectoryController() {
     const valid = scope(), send = bindRemoteRequest(hubScope, target);
     const paths = workspacePaths(), label = workspaceName().trim(), workspaceMode = workspace();
     const selectedPath = normalizeWorkspacePath(path);
+    if (workspaceMode ? !canAddWorkspace() : !isAbsoluteDirectory(selectedPath)) return;
     if (workspaceMode && !label) { error.set(t('workspace.create.nameRequired')); return; }
-    if (workspaceMode ? !paths.length : !isAbsoluteDirectory(selectedPath)) return;
     pending.set(true); error.set('');
     try {
       let body: { path: string } | { paths: string[]; label: string; workspaceRequestId: string } = { path: selectedPath };
       if (workspaceMode) {
-        const payload = JSON.stringify([target.hubId, target.hostId, target.instanceId, paths, label]);
+        const payload = JSON.stringify([target.hubId, target.hostId, target.instanceId, target.scopeGeneration, paths, label]);
         if (workspaceRequest?.payload !== payload) workspaceRequest = { payload, id: crypto.randomUUID().replace(/-/g, '') };
         body = { paths, label, workspaceRequestId: workspaceRequest.id };
       } else if (prepared()?.path !== selectedPath) {
@@ -294,13 +298,14 @@ export function createProjectDirectoryController() {
   }
   function dispose() { alive = false; browseRevision++; }
   cleanup(dispose);
-  return { home, input, entries, listedPath, loading, pending, error, browseError, clone, remote, identity, identities, showHidden, prepared, missingPath, workspace, workspaceName, workspacePaths, location, visibleEntries, current, initialize, browse, edit, navigate, parent, add, addWorkspace, toggleWorkspace, toggleWorkspacePath, loadIdentities, dispose,
+  return { home, input, entries, listedPath, loading, pending, error, browseError, clone, remote, identity, identities, showHidden, prepared, missingPath, workspace, workspaceName, workspacePaths, location, visibleEntries, current, initialize, browse, edit, navigate, parent, add, addWorkspace, canAddWorkspace, toggleWorkspace, toggleWorkspacePath, loadIdentities, dispose,
     machines, findingMachines, machineStep, selectedMachine, remoteTarget, discoverMachines, openMachinePicker, chooseMachine, enterMachine, addRemoteProject };
 }
 
 export interface ProjectDirectoryProps {
   /** Quick-add keeps this page; a confirmed primary add opens the native new-session draft. */
   onAdded: (project: Project, options: { openDraft: boolean }) => void;
+  onRemoteAdded?: (draft: RemoteProjectDraftTarget, options: { openDraft: boolean }) => void;
   headerVisible?: boolean;
   onPendingChange?: (pending: boolean) => void;
 }
@@ -308,17 +313,23 @@ export interface ProjectDirectoryProps {
 export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
   const controller = createProjectDirectoryController();
   effect(() => { props.onPendingChange?.(controller.pending()); });
-  effect(() => { app.connection(); untracked(() => { void controller.initialize(); }); });
-  const added = (path: string) => app.projects().some(project => isSingleProject(project) && normalize(project.path) === normalize(path));
+  effect(() => { app.connection(); untracked(() => { void (props.onRemoteAdded ? controller.discoverMachines() : controller.initialize()); }); });
+  const added = (path: string) => !controller.remoteTarget() && app.projects().some(project => isSingleProject(project) && normalize(project.path) === normalize(path));
+  const machineLabel = () => controller.machines().find(host => host.id === controller.remoteTarget()?.hostId)?.name ?? t('remoteProjects.local');
   const staged = (path: string) => controller.workspacePaths().includes(normalizeWorkspacePath(path));
   async function submit(path: string, quick = false) {
+    const remote = controller.remoteTarget();
+    if (remote) {
+      const project = await controller.addRemoteProject(path);
+      if (project && controller.current() && controller.remoteTarget() === remote) props.onRemoteAdded?.(remoteProjectDraft(project, remote, machineLabel()), { openDraft: !quick });
+      return;
+    }
     const project = !quick && controller.workspace() ? await controller.addWorkspace() : await controller.add(path, { clone: !quick && controller.clone(), quick });
     if (project && controller.current()) props.onAdded(project, { openDraft: !quick });
   }
   const createTarget = () => controller.missingPath() === controller.location().target || (controller.listedPath() === controller.location().parent && !!controller.location().filter && !controller.entries().some(entry => entry.name === controller.location().filter));
-  const submitDisabled = () => controller.pending() || (!controller.workspace() && (
-    !controller.home() || !controller.location().target || added(controller.location().target) || (controller.clone() && !controller.remote().trim())
-  ));
+  const submitDisabled = () => controller.workspace() ? !controller.canAddWorkspace()
+    : controller.pending() || !controller.home() || !controller.location().target || added(controller.location().target) || (controller.clone() && !controller.remote().trim());
   const submitLabel = () => {
     if (controller.pending()) return t(controller.clone() ? 'directoryExplorerDialog.actions.cloning' : 'directoryExplorerDialog.actions.adding');
     if (controller.workspace()) return t('workspace.create.submit');
@@ -327,17 +338,19 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
     return t(createTarget() ? 'directoryExplorerDialog.actions.createAndAdd' : 'directoryExplorerDialog.actions.addProject');
   };
   return <NavPage title={t('directoryExplorerDialog.title')} headerVisible={props.headerVisible} overlayContent={props.headerVisible !== false} headerBackTitle="" popOnBack={!controller.pending()} popOnSwipe={!controller.pending()} class="flex-1 bg-background">
+    <If when={controller.findingMachines() || controller.machineStep()} else={() => <>
     <Scroll class="flex-1" contentClass="p-4 gap-4" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 16 + androidNavigationHeaderTopInset() } : undefined}>
       <Text class="text-sm text-muted-foreground">{t('directoryExplorerDialog.description')}</Text>
+      <If when={controller.machines().length > 0}><Button testID="projects-directory-machine" class={`${quiet} flex-row gap-2`} disabled={controller.pending()} onPress={controller.openMachinePicker}><Icon name="computer" size={16} /><Text class="text-foreground">{machineLabel()}</Text></Button></If>
       <View testID="projects-directory-workspace-toggle" role="checkbox" accessible class={`${quiet} flex-row gap-2`} disabled={controller.pending()}
         accessibilityLabel={t('directoryExplorerDialog.toggle.multipleProjects')} accessibilityState={{ checked: controller.workspace() }} onPress={controller.toggleWorkspace}>
         <Icon name={controller.workspace() ? 'checkbox' : 'checkbox-blank'} size={16} />
         <Text class="text-foreground">{t('directoryExplorerDialog.toggle.multipleProjects')}</Text>
       </View>
       <If when={controller.workspace()}><View class="gap-2">
-        <Text class="text-sm text-muted-foreground">{app.connection()?.label}</Text>
+        <Text class="text-sm text-muted-foreground">{controller.remoteTarget() ? machineLabel() : app.connection()?.label}</Text>
         <Text class="text-sm text-muted-foreground">{t('workspace.paths.sameMachineHint')}</Text>
-        <Input testID="projects-directory-workspace-name" class={field} value={controller.workspaceName()} disabled={controller.pending()}
+        <Input testID="projects-directory-workspace-name" class={field} value={controller.workspaceName()} disabled={controller.pending()} maxLength={80}
           accessibilityLabel={t('workspace.create.namePlaceholder')} placeholder={t('workspace.create.namePlaceholder')}
           onChange={event => { controller.workspaceName.set(event.value); controller.error.set(''); }} />
       </View></If>
@@ -355,7 +368,7 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
             accessibilityLabel={t('workspace.paths.removeAria', { path: path() })} onPress={() => controller.toggleWorkspacePath(path())}><Icon name="close" size={16} /></Button>
         </View>}</Each>
       </If>
-      <If when={!controller.workspace()}><Button testID="projects-directory-mode-toggle" class={quiet} disabled={controller.pending()} onPress={() => { controller.clone.set(!controller.clone()); if (controller.clone()) void controller.loadIdentities(); }}><Text class="text-foreground">{t(controller.clone() ? 'directoryExplorerDialog.actions.addLocalProject' : 'directoryExplorerDialog.actions.cloneRepository')}</Text></Button></If>
+      <If when={!controller.workspace() && !controller.remoteTarget()}><Button testID="projects-directory-mode-toggle" class={quiet} disabled={controller.pending()} onPress={() => { controller.clone.set(!controller.clone()); if (controller.clone()) void controller.loadIdentities(); }}><Text class="text-foreground">{t(controller.clone() ? 'directoryExplorerDialog.actions.addLocalProject' : 'directoryExplorerDialog.actions.cloneRepository')}</Text></Button></If>
       <If when={controller.clone()}><View class="gap-3">
         <Input testID="projects-clone-url" class={field} value={controller.remote()} disabled={controller.pending()} autoCapitalize="none" autoCorrect={false} placeholder={t('directoryExplorerDialog.clone.remoteUrlPlaceholder')} onChange={event => controller.remote.set(event.value)} />
         <Select value={controller.identity()} items={controller.identities().map(identity => ({ value: identity.id, title: identity.name }))} cleanable searchable disabled={controller.pending()} accessibilityLabel={t('gitView.header.identityTooltip')} onChange={event => controller.identity.set(event.value)} trigger={<View class={action}><Text class="text-foreground">{controller.identities().find(identity => identity.id === controller.identity())?.name || t('gitView.header.noIdentity')}</Text></View>} popupClass="bg-background rounded-t-3xl p-4" />
@@ -367,16 +380,27 @@ export function ProjectDirectoryPage(props: ProjectDirectoryProps) {
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-sm text-muted-foreground">{t('directoryExplorerDialog.browse.directories')}</Text><Button class={quiet} onPress={() => controller.showHidden.set(!controller.showHidden())}><Text class="text-foreground">{t('directoryExplorerDialog.toggle.showHidden')}{controller.showHidden() ? ' ✓' : ''}</Text></Button></View>
       <If when={controller.location().parent !== '/' && !!controller.location().parent}><Button class={quiet} disabled={controller.pending()} onPress={controller.parent}><Icon name="arrow-up-s" size={18} /><Text class="text-foreground">{t('directoryExplorerDialog.browse.parentDirectory')}</Text></Button></If>
       <Each of={controller.visibleEntries()}>{entry => <View class="flex-row items-center gap-2 bg-card rounded-xl">
-        <Button class={`flex-1 ${quiet}`} disabled={controller.pending()} onPress={() => controller.navigate(entry().path)}><Text class="text-foreground">{entry().name}</Text></Button>
+        <Button testID={`projects-directory-browse:${entry().path}`} class={`flex-1 ${quiet}`} disabled={controller.pending()} onPress={() => controller.navigate(entry().path)}><Text class="text-foreground">{entry().name}</Text></Button>
         <If when={controller.workspace()} else={() => <Button class={quiet} disabled={controller.pending() || added(entry().path)} onPress={() => { void submit(entry().path, true); }}><Text class="text-foreground">{t(added(entry().path) ? 'directoryExplorerDialog.browse.addedBadge' : 'directoryExplorerDialog.browse.quickAdd')}</Text></Button>}>
           <View testID={`projects-directory-stage:${entry().path}`} role="checkbox" accessible class={`${quiet} min-w-11`} disabled={controller.pending()} accessibilityState={{ checked: staged(entry().path) }}
             accessibilityLabel={staged(entry().path) ? t('workspace.paths.removeAria', { path: entry().path }) : t('workspace.create.stageDirAria', { name: entry().name })}
             onPress={() => controller.toggleWorkspacePath(entry().path)}><Icon name={staged(entry().path) ? 'checkbox' : 'checkbox-blank'} size={18} /></View>
         </If>
       </View>}</Each>
-      <If when={controller.loading()}><Text class="text-muted-foreground">{t('directoryExplorerDialog.browse.loading')}</Text></If>
       <If when={!controller.loading() && !controller.browseError() && controller.visibleEntries().length === 0}><Text class="text-muted-foreground">{t('directoryExplorerDialog.browse.empty')}</Text></If>
     </Scroll>
     <View class="p-4 border-t border-border"><Button testID="projects-directory-submit" class={action} disabled={submitDisabled()} onPress={() => { void submit(controller.location().target); }}><Text class="text-foreground">{submitLabel()}</Text></Button></View>
+    </>}>
+      <Scroll class="flex-1" contentClass="p-4 gap-2" contentStyle={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 16 + androidNavigationHeaderTopInset() } : undefined}>
+        <If when={controller.findingMachines()} else={() => <>
+          <Text class="text-sm text-muted-foreground">{t('remoteProjects.machine')}</Text>
+          <Button testID="projects-directory-machine-local" class={action} disabled={controller.pending()} selected={!controller.selectedMachine()} onPress={() => { controller.chooseMachine(''); void controller.enterMachine(); }}><Text class="text-foreground">{t('remoteProjects.local')}</Text></Button>
+          <Each of={controller.machines()} key={machine => machine.id}>{machine => <Button testID={`projects-directory-machine-${machine().id}`} class={action} disabled={controller.pending() || !canSelectMachine(machine())} selected={controller.selectedMachine() === machine().id} onPress={() => { controller.chooseMachine(machine().id); void controller.enterMachine(); }}>
+            <Text class="text-foreground">{machine().name}</Text><Text class="text-xs text-muted-foreground">{t(`remoteProjects.state.${machine().state}`)}</Text>
+          </Button>}</Each>
+          <If when={!!controller.error()}><Text class="text-sm text-destructive">{controller.error()}</Text></If>
+        </>}><View role="progressbar" accessibilityLabel={t('common.loading')} class="items-center py-4"><View class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={16} /></View></View></If>
+      </Scroll>
+    </If>
   </NavPage>;
 }

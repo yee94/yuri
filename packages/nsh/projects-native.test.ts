@@ -614,7 +614,7 @@ test.each([320, 402])('task cards use full-width flat rows with an inset filter 
   });
 }, 60000);
 
-test.each([true, false])('task branches keep a loading placeholder until the project read resolves (Git = %s)', isGit => {
+test.each([true, false])('task branches show no loading caption before the project read resolves (Git = %s)', isGit => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const steps = [
     'await app.waitFor("id:projects-home-view");',
@@ -622,7 +622,7 @@ test.each([true, false])('task branches keep a loading placeholder until the pro
     'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
     'await app.waitFor("id:projects-task-branch-fixture_extra_1");',
     'expect(app.shows("id:projects-task-path-fixture_extra_1")).toBe(false);',
-    'expect(app.texts()).toContain("Loading...");',
+    'expect(app.texts()).not.toContain("Loading...");',
     'await app.press("id:fixture-projects-audit"); await app.waitFor("text:task branch reads:1");',
     'await app.press("id:projects-home-view"); await app.press("id:projects-option-projects");',
     'await app.press("id:projects-home-view"); await app.press("id:projects-option-tasks");',
@@ -784,7 +784,7 @@ test('native global search isolates content failure, retries and forwards the ex
     'await app.waitFor("text:Native global title hit");',
     'await app.waitFor("text:src/native.ts");',
     'await app.press("id:projects-search-retry");',
-    'await app.waitFor("text:Native body match");',
+    'await app.waitFor("text:Assistant: Native body match");',
     'await app.press("id:projects-search-message:fixture-session:fixture-message");',
     'await app.waitFor("text:fixture-session:fixture-message");',
     'await app.back();',

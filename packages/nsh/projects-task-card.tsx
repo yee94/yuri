@@ -8,7 +8,6 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { projectsStatusColor } from './projects-attention-indicator';
 import { NativeProjectIcon } from './projects-icon';
-import type { Project } from './model';
 import { configuredProjectIcon, projectArchiveRailColors } from './projects-presentation';
 import { nativeAppearance } from './appearance';
 import { androidMotionInFlight } from './glass-surface';
@@ -31,7 +30,7 @@ const meta = { fontSize: 11, lineHeight: 14, numberOfLines: 1 } as const;
 const noActions: readonly TaskRailAction[] = [];
 
 /** Same configured project accents as Web TaskProjectBadge; task surfaces stay neutral. */
-function taskProjectIconColor(key: string | undefined): string {
+export function taskProjectIconColor(key: string | undefined): string {
   const variant = colorScheme();
   const colors: Theme['colors'] = (nativeAppearance.current()?.webTheme?.[variant] ?? (variant === 'dark' ? yuriDark : yuriLight)).colors;
   switch (key) {
@@ -79,7 +78,7 @@ function TaskRunningStatus(props: { startedAt?: number; observedRunningAt?: numb
 /** Full-width flat task row; only this row's transform changes while panning. */
 export function ProjectsTaskCard(props: {
   id: string; identity: string; title: string; project?: string; projectIcon?: string; projectColor?: string;
-  projectMark?: Pick<Project, 'id' | 'iconImage'>;
+  projectMark?: Parameters<typeof NativeProjectIcon>[0]['project'];
   branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
   activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
@@ -228,7 +227,7 @@ export function ProjectsTaskCard(props: {
             </If>
           }>
             <Icon name="git-branch" size={12} color={muted()} />
-            <Text testID={`projects-task-branch-${props.id}`} class="flex-1 text-muted-foreground" style={{ ...meta, opacity: props.branch ? 1 : .6 }}>{props.branch || t('common.loading')}</Text>
+            <Text testID={`projects-task-branch-${props.id}`} class="flex-1 text-muted-foreground" style={{ ...meta, opacity: props.branch ? 1 : .6 }}>{props.branch}</Text>
           </If>
           <If when={props.pinned}><View class="items-center justify-center" style={{ width: actionSize, marginRight: -inset }} accessibilityLabel={t('sessions.sidebar.session.actions.pinned')}><Icon name="pushpin-2-fill" size={12} color={muted()} /></View></If>
         </View>

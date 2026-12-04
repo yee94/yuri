@@ -3,6 +3,7 @@ import request from 'supertest';
 import { createGlobalUiEventBroadcaster } from '../event-stream/runtime.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
 import { createRequestSecurityRuntime } from '../security/request-security.js';
 import { createUiAuth } from '../ui-auth/ui-auth.js';
 
@@ -63,6 +64,38 @@ const mountProxy = (options = {}) => {
   });
   return app;
 };
+
+it.each([{ title: '远程会话' }, {}])('forwards a parsed streamed session creation body %j to OpenCode', async body => {
+  const upstream = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ path: req.url, body: JSON.parse(bytes), length: Number(req.headers['content-length']) }));
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const port = upstream.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  const app = mountProxy({
+    beforeProxy: app => app.use(express.json()),
+    getRuntime: () => ({ ...readyRuntime(), openCodeBaseUrl: base, openCodePort: port, runtimeContract: { executionAllowed: true } }),
+    buildOpenCodeUrl: path => `${base}${path}`,
+  });
+  const server = await new Promise(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  try {
+    const encoded = JSON.stringify(body);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/session`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, duplex: 'half',
+      body: Readable.from([encoded.slice(0, 1), encoded.slice(1)]),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ path: '/api/session', body, length: Buffer.byteLength(encoded) });
+  } finally {
+    await Promise.all([server, upstream].map(listener => new Promise(resolve => listener.close(resolve))));
+  }
+});
 
 describe('approved client provenance at the upstream boundary', () => {
   it.each(['/api/session/ses_1/message', '/api/agent', '/api/event', '/api/plugin/gui?id=fixture'])(
@@ -800,6 +833,45 @@ describe('registerOpenCodeProxy session metadata overlay', () => {
     expect(list.body.cursor).toBe('next-page');
     expect(list.body.data[0].time.archived).toBe(99);
     expect(list.body.data[0].metadata.yuri.archive.archivedAt).toBe(99);
+  });
+
+  it.each([
+    { platform: 'darwin', directory: '/repo' },
+    { platform: 'win32', directory: null },
+  ])('filters archived pages after Host projection and preserves cursors on $platform', async ({ platform, directory }) => {
+    const upstream = vi.fn(async (url) => {
+      const query = new URL(url).searchParams;
+      expect(query.has('archived')).toBe(false);
+      expect(query.get('directory')).toBe(directory);
+      expect(query.get('limit')).toBe('2');
+      const cursor = query.get('cursor');
+      return {
+        ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify(cursor ? {
+          data: [{ id: 'host-archived', time: { updated: 3 } }, { id: 'legacy-archived', time: { updated: 2, archived: 7 } }], cursor: {},
+        } : {
+          data: [{ id: 'active', time: { updated: 5 } }, { id: 'host-restored', time: { updated: 4, archived: 8 } }], cursor: { next: 'page-2' },
+        }),
+      };
+    });
+    globalThis.fetch = upstream;
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    let app;
+    try {
+      Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
+      app = mountProxyWithMetadata(async () => ({
+        'host-archived': { yuri: { archive: { archivedAt: 9 } } },
+        'host-restored': { yuri: { archive: { archivedAt: 0 } } },
+      }));
+    } finally {
+      Object.defineProperty(process, 'platform', platformDescriptor);
+    }
+    const path = `/api/session?limit=2&archived=true${directory ? `&directory=${encodeURIComponent(directory)}` : ''}`;
+    const first = await request(app).get(path).expect(200);
+    expect(first.body).toEqual({ data: [], cursor: { next: 'page-2' } });
+    const second = await request(app).get(`${path}&cursor=${first.body.cursor.next}`).expect(200);
+    expect(second.body.data.map(session => [session.id, session.time.archived])).toEqual([['host-archived', 9], ['legacy-archived', 7]]);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 
   it('explicit Host archivedAt 0 clears upstream historical time.archived', async () => {

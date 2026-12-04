@@ -17,17 +17,21 @@ const deferred = () => { let resolve!: (value: unknown) => void; const promise =
 let module: typeof import('./projects-directory'), generation: number;
 let handle: (path: string, method?: string, body?: unknown) => unknown;
 let request: ReturnType<typeof vi.fn>;
-let app: { projects: ReturnType<typeof signal<model.Project[]>> };
+let remoteRequest: ReturnType<typeof vi.fn>;
+let app: { projects: ReturnType<typeof signal<model.Project[]>>; runtimeScope: () => { hostID: string; lease: string } | null };
 beforeEach(() => {
   generation = 1; app = { projects: signal([]), runtimeScope: () => null } as typeof app;
   handle = (path, method, body) => path === '/api/fs/home' ? { home: '/workspace' } : path.startsWith('/api/fs/list') ? { entries: [] } : method === 'PUT' ? body : { projects: [] };
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
+  remoteRequest = vi.fn(async (_host: string, ...args: [string, string?, unknown?]) => handle(...args));
   const exports = {}, imports: Record<string, unknown> = {
     nsh: { signal, computed: (work: () => unknown) => work, cleanup: () => {} }, 'nsh/base': {}, './native-select': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
-    '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath }, './runtime': { request, bindRemoteRequest: () => request }, '../ui/src/lib/remote-projects/types': remoteProjectTypes, './state': { app, epoch: () => generation, captureHostRequest: () => request },
+    '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath }, './runtime': { request, bindRemoteRequest: (_scope: unknown, target: { hostId: string }) => (...args: [string, string?, unknown?]) => remoteRequest(target.hostId, ...args) }, '../ui/src/lib/remote-projects/types': remoteProjectTypes, './state': { app, epoch: () => generation, captureHostRequest: () => request },
     '../ui/src/lib/workspacePaths': workspacePaths,
+    './projects-remote-catalog': {},
+    './navigation-inset': {}, './navigation-page': {},
   };
-  vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console });
+  vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console, crypto });
   module = exports as typeof module;
 });
 
@@ -80,6 +84,48 @@ describe('current Host workspace creation', () => {
     expect(await work).toBeUndefined();
     expect(app.projects()).toEqual([]);
   });
+});
+
+it('only submits a named remote workspace with paths staged on the current machine', async () => {
+  app.runtimeScope = () => ({ hostID: 'hub', lease: 'lease' });
+  const hosts = ['a', 'b'].map(id => ({ id, name: id, instanceId: `instance-${id}`, scopeGeneration: `scope-${id}`, source: 'direct', state: 'connected' }));
+  handle = (route, method, body) => {
+    if (route === '/api/hosts') return { supported: true, hubId: 'hub', hosts, projects: [] };
+    if (route.endsWith('/connect')) return { host: hosts.find(host => route === `/api/hosts/${host.id}/connect`) };
+    if (route === '/api/fs/home') return { home: '/workspace' };
+    if (route.startsWith('/api/fs/list')) return { entries: [] };
+    if (route === '/projects' && method === 'POST') {
+      const { paths, label, workspaceRequestId } = body as { paths: string[]; label: string; workspaceRequestId: string };
+      return { project: { id: 'hub-ref', path: paths[0], paths, label, hostId: 'b', remoteProjectId: `ws_${workspaceRequestId}`, remoteState: 'ok' } };
+    }
+    throw new Error(`Unhandled test route ${route}`);
+  };
+  const controller = module.createProjectDirectoryController();
+  await controller.discoverMachines();
+  controller.chooseMachine('a'); await controller.enterMachine();
+  controller.toggleWorkspace();
+  expect(controller.canAddWorkspace()).toBe(false);
+  expect(await controller.addRemoteProject('')).toBeUndefined();
+  controller.toggleWorkspacePath('/workspace/only-a');
+  expect(controller.canAddWorkspace()).toBe(true);
+  expect(await controller.addRemoteProject('')).toBeUndefined();
+  expect(controller.error()).toBe('workspace.create.nameRequired');
+  controller.workspaceName.set('Host A');
+  controller.openMachinePicker();
+  expect(await controller.addRemoteProject('')).toBeUndefined();
+  controller.chooseMachine('b'); await controller.enterMachine();
+  expect(controller.workspace()).toBe(false);
+  expect(controller.workspaceName()).toBe('');
+  expect(controller.workspacePaths()).toEqual([]);
+  expect(remoteRequest.mock.calls.filter(([, route]) => route === '/projects')).toEqual([]);
+  controller.toggleWorkspace();
+  controller.workspaceName.set(' Host B ');
+  controller.toggleWorkspacePath('/workspace/Code');
+  controller.toggleWorkspacePath('/workspace/code');
+  expect(await controller.addRemoteProject('')).toMatchObject({ hostId: 'b', path: '/workspace/Code', paths: ['/workspace/Code', '/workspace/code'], label: 'Host B' });
+  expect(remoteRequest.mock.calls.filter(([, route]) => route === '/projects')).toEqual([['b', '/projects', 'POST', {
+    paths: ['/workspace/Code', '/workspace/code'], label: 'Host B', workspaceRequestId: expect.stringMatching(/^[0-9a-f]{32}$/),
+  }]]);
 });
 
 describe('native project directory acquisition (no NSH engine)', () => {

@@ -8,6 +8,7 @@
 - 边界自动滚动采用已安装 dnd-kit 6.3.1 的 pointer / 20% threshold / 移动方向意图，按 16ms 原生命令预算缩放其 10pt/5ms 速度；只有采用实际 native offset 后才继续发下一条。指针帧不读布局、不发网络、不遍历 session catalog；停在普通区域无持续 timer。
 - release 采用最新松手坐标及已确认 scroll offset 重算落点，再至多提交一次。提交携带手势可见 IDs，controller 重新读 Host order 后仅重排该子集，并保留隐藏 ranks、完整 activity 和其它 scope。drop 的身份/隐藏 rank 验证使用 Set，避免 500 行子集二次方扫描。
 - 多指（包括第二指落在别行）、原生 scrollstart、内容尺寸变化、成员/顺序变化、epoch/current 失效、terminate、卸载、测量缺失/失败均取消，不猜几何、不遗留滚动锁。拖排激活清掉旧横滑偏移；拖后只吞一次点击。
+- UIKit 独立舍入的行原点和高度允许最多 0.01pt 的边缘误差，行顶仍须按严格递增排列。远程相邻行样本复现了 0.000019pt 的测量差。修复后在 iOS 模拟器通过真实长按拖动，测试 Host 收到一次顺序写入，重启后保留新顺序。移动 Web 前端拖动同一组样本得到相同写入。
 - controller.scope 同时检查 alive，dispose 后晚到目录读取不落地。ACK 后读取失败只允许读取恢复；旧 Host 排队事件不访问新 Host。未修改这些协议的 metadata 或未知结果语义。
 
 ## 红绿与独立 review 证据

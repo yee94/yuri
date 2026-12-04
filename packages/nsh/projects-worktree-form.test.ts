@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 vi.mock('nsh', () => ({ signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set(next: unknown) { value = next; } }); }, effect: vi.fn(), cleanup: vi.fn(), untracked: vi.fn(), Storage: { setItem: vi.fn() } }));
 vi.mock('./i18n', () => ({ t: (key: string) => key }));
 import { Storage } from 'nsh';
-import { createWorktreeForm, uniqueWorktreeName } from './projects-worktree-form';
+import { archiveWorktreeSessions, createWorktreeForm, uniqueWorktreeName } from './projects-worktree-form';
 import type { PageOperation } from './page-operations';
 
 test('known worktree and branch names are skipped without renaming a user draft', () => {
@@ -35,4 +35,37 @@ test('a context that never became ready cannot submit a worktree through the cor
   const create = vi.fn(async () => '/unexpected');
   expect(await form.submit(create)).toBeUndefined();
   expect(create).not.toHaveBeenCalled();
+});
+
+test('worktree removal archives every page for the actual checkout and ignores unrelated or archived rows', async () => {
+  const directory = '/linked worktree';
+  const row = (id: string, path: string, archived?: number) => ({ id, location: { directory: path }, time: { archived } });
+  const request = vi.fn()
+    .mockResolvedValueOnce({ data: [row('parent', directory), row('unrelated', '/main'), row('saved', directory, 7)], cursor: { next: 'next page' } })
+    .mockResolvedValueOnce({ data: [row('child', directory), row('parent', directory)], cursor: {} })
+    .mockResolvedValueOnce({ session: row('parent', directory, 12) })
+    .mockResolvedValueOnce({ session: row('child', directory, 12) });
+  expect(await archiveWorktreeSessions({ current: () => true, request }, directory)).toBe(true);
+  expect(request.mock.calls).toEqual([
+    ['/api/session?directory=%2Flinked%20worktree&limit=50&order=desc'],
+    ['/api/session?directory=%2Flinked%20worktree&limit=50&order=desc&cursor=next%20page'],
+    ['/api/yuri/sessions/parent/archive', 'PUT', { directory, archivedAt: expect.any(Number) }],
+    ['/api/yuri/sessions/child/archive', 'PUT', { directory, archivedAt: expect.any(Number) }],
+  ]);
+});
+
+test('worktree removal never archives an incomplete inventory after a failed page', async () => {
+  const directory = '/linked';
+  const request = vi.fn().mockResolvedValueOnce({ data: [{ id: 'parent', directory }], cursor: { next: 'more' } })
+    .mockRejectedValueOnce(new Error('Unavailable'));
+  await expect(archiveWorktreeSessions({ current: () => true, request }, directory)).rejects.toThrow('Unavailable');
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+test('worktree removal fails closed on a mismatched archive receipt', async () => {
+  const directory = '/linked';
+  const request = vi.fn().mockResolvedValueOnce({ data: [{ id: 'parent', directory }], cursor: {} })
+    .mockResolvedValueOnce({ session: { id: 'other', directory, time: { archived: 7 } } });
+  await expect(archiveWorktreeSessions({ current: () => true, request }, directory)).rejects.toThrow('archive was not confirmed');
+  expect(request).toHaveBeenCalledTimes(2);
 });

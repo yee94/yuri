@@ -2,16 +2,16 @@ import { cleanup, computed, effect, Image, lifecycle, signal, untracked, View } 
 import type { JSX } from 'nsh/types';
 import { id, type Project } from './model';
 import { scheduleResourceRead } from './resources-request';
-import { native } from './runtime';
+import { native, type RemoteRuntimeTarget } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { app } from './state';
 
-type ProjectMark = Pick<Project, 'id' | 'iconImage'>;
+type ProjectMark = Pick<Project, 'id' | 'iconImage'> & { remote?: RemoteRuntimeTarget };
 type Flight = { scope: RuntimeScope; readers: number; requestId?: string; result: Promise<string | null> };
 type IconCache = { revision: number; images: Map<string, string>; characters: number; flights: Map<string, Flight> };
 let cache: IconCache | undefined;
 
-function subscribe(scope: RuntimeScope, revision: number, key: string, projectID: string, updatedAt: number) {
+function subscribe(scope: RuntimeScope, revision: number, key: string, projectID: string, updatedAt: number, remote?: RemoteRuntimeTarget) {
   if (cache?.revision !== revision) {
     cache = { revision, images: new Map(), characters: 0, flights: new Map() };
   }
@@ -27,7 +27,7 @@ function subscribe(scope: RuntimeScope, revision: number, key: string, projectID
       const requestId = id();
       pending.requestId = requestId;
       const source = await native<unknown>('resources.read', {
-        source: { kind: 'projectIcon', projectID, updatedAt }, expectedHost: scope, requestId,
+        source: { kind: 'projectIcon', projectID, updatedAt, ...(remote ? { remote } : {}) }, expectedHost: scope, requestId,
       });
       if (!current() || typeof source !== 'string'
         || !/^data:image\/(?:png|jpeg|svg\+xml|webp|x-icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(source)) return null;
@@ -60,10 +60,12 @@ function subscribe(scope: RuntimeScope, revision: number, key: string, projectID
 export function NativeProjectIcon(props: { project?: ProjectMark; active: boolean; size: number; fallback: JSX.Element }) {
   const identity = computed(() => {
     const projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
-    return app.connection() && projectID && version ? JSON.stringify([app.hostDisplayRevision(), projectID, version]) : '';
+    const remote = props.project?.remote;
+    return app.connection() && projectID && version ? JSON.stringify([app.hostDisplayRevision(), projectID, version, remote?.hubId, remote?.hostId, remote?.instanceId, remote?.scopeGeneration]) : '';
   });
   return <Each of={[identity()]} key={key => key}>{binding => {
     const projectID = props.project?.id, version = props.project?.iconImage?.updatedAt;
+    const remote = props.project?.remote;
     if (!binding() || !projectID || !version) return props.fallback;
     const key = binding(), revision = app.hostDisplayRevision();
     const cached = cache?.revision === revision ? cache.images.get(key) : undefined;
@@ -76,7 +78,7 @@ export function NativeProjectIcon(props: { project?: ProjectMark; active: boolea
     effect(() => {
       const scope = app.runtimeScope();
       if (!scope || !props.active || lifecycle() !== 'active' || !current() || untracked(source)) return;
-      const subscription = subscribe(scope, revision, key, projectID, version);
+      const subscription = subscribe(scope, revision, key, projectID, version, remote);
       let reading = true;
       void subscription.result.then(value => { if (reading && current()) source.set(value); });
       return () => { reading = false; subscription.release(); };

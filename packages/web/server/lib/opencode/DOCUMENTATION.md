@@ -123,6 +123,8 @@ encoding, not removed V1 endpoints.
 - `packages/web/server/lib/opencode/settings-normalization-runtime.js`: path/settings normalization and sanitization helpers runtime used by settings/routes/config wiring.
 - `packages/web/server/lib/opencode/theme-runtime.js`: custom theme JSON validation and theme directory loading runtime for settings utility routes.
 - `packages/web/server/lib/opencode/proxy.js`: OpenCode API/SSE forwarding and readiness-gate route registration.
+  - When replaying a parsed request body, the proxy sends the serialized bytes with their exact length and removes the original transfer framing. Remote Host session creation accepts streamed JSON forwarded by the Hub, including an empty JSON object.
+  - Archived session lists apply `archived=true` after projecting Host archive metadata. Each response preserves the upstream cursor, including pages with zero matching rows.
   - After the existing UI/tunnel authentication middleware, the proxy checks
     browser provenance against the existing `isRequestOriginAllowed` policy.
     Only approved origins have Fetch Metadata removed from the upstream copy:

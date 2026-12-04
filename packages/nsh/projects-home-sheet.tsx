@@ -10,6 +10,7 @@ import { app, epoch } from './state';
 import type { Project } from './model';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { createSettingsHeader, SettingsEditorSheetHeader } from './settings-controls';
+import type { RemoteProjectDraftTarget } from './projects-remote-catalog';
 
 export type ProjectHomeSheetIntent = { kind: 'edit' | 'worktrees' | 'new-worktree'; project: Project } | { kind: 'directory' };
 
@@ -20,6 +21,7 @@ export function ProjectsHomeSheet(props: {
   onReplace: (intent: ProjectHomeSheetIntent) => void;
   onClosed: () => void;
   navigation: ProjectsNavigation;
+  onNewRemoteSession?: (draft: RemoteProjectDraftTarget) => void;
 }) {
   const open = signal(true), guard = signal<ProjectSettingsNavigation>({ blocked: false, back: () => {} });
   const header = createSettingsHeader();
@@ -48,6 +50,7 @@ export function ProjectsHomeSheet(props: {
         registerHeader={header.register} onNavigation={onNavigation} onBack={() => close()} onOpen={() => {}} onConnect={() => {}} />;
       return <NavStack state={navigation} class="flex-1">{() => target.kind === 'directory'
         ? <ProjectDirectoryPage headerVisible={false} onPendingChange={pending => onNavigation({ blocked: pending, back: () => {} })}
+          onRemoteAdded={props.onNewRemoteSession ? (draft, options) => { if (options.openDraft && props.intent === target && current()) close(() => props.onNewRemoteSession?.(draft)); } : undefined}
           onAdded={(project, options) => { if (options.openDraft && props.intent === target && current()) close(() => props.navigation.onNewSession?.(project)); }} />
         : <ProjectDetail {...props.navigation} project={target.project} initialCreateWorktree={target.kind === 'new-worktree'} sheet
           onSheetClose={() => close()} onPendingChange={pending => onNavigation({ blocked: pending, back: () => {} })}

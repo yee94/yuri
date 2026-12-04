@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
+import { projectHomeDensityGeometry, projectHomeGeometry } from './projects-presentation';
 import { withProjectsNativeFixture } from './tests/projects-native-runner.js';
 
 test('the native file tree shows an external worktree branch before opening the chat', () => {
@@ -127,6 +128,9 @@ test('the native project card lays out primary, attached and worktree roots in o
       'await app.waitFor("id:projects-option-newWorktree");',
       'await app.press("id:projects-action-options-close");',
       'await app.waitFor("id:project-session-attached-session");',
+      'await app.press("id:project-session-menu-projects_session");',
+      'await app.press("id:projects-session-option-pin");',
+      'await app.waitFor("id:projects-pinned-card");',
       'await app.press("id:projects-toggle-p");',
       'await app.waitFor("id:project-session-attached-session", { state: "gone" });',
       'const collapseKey = "yuri.mobile.project-collapse:" + encodeURIComponent(JSON.stringify(["fixture", "projects-fixture-authorization"]));',
@@ -137,10 +141,14 @@ test('the native project card lays out primary, attached and worktree roots in o
       'expect(app.shows("id:project-session-attached-session")).toBe(false);',
       'await app.press("id:projects-toggle-p");',
       'await app.waitFor("id:project-session-attached-session");',
+      'await app.press("id:project-session-menu-projects_session >> nth=0");',
+      'await app.press("id:projects-session-option-pin");',
+      'await app.waitFor("id:projects-pinned-card", {state:"gone"});',
       'await app.press("id:projects-more-/repo");',
       'await app.waitFor("id:project-session-branch-linked-session");',
       'const fewer = app.layout("id:projects-fewer-/repo"), more = app.layout("id:projects-more-/repo");',
-      'expect([fewer.height, more.height, more.y - fewer.y]).toEqual([40, 40, 40]);',
+      'expect(Math.abs(fewer.height - more.height) <= 1).toBe(true);',
+      'expect(more.y - fewer.y).toBe(fewer.height);',
       'expect(app.texts()).toContain("native-first-branch · first");',
       'expect(app.shows("id:project-worktree-/linked/first")).toBe(false);',
       'await app.press("id:project-session-linked-session");',
@@ -157,6 +165,8 @@ test('the native project card lays out primary, attached and worktree roots in o
       'expect(app.shows("id:project-session-attached-session")).toBe(true);',
       'await app.drop();',
       'await app.waitFor("id:project-session-attached-session", { state: "gone" });',
+      'await app.press("id:projects-archive-toast-secondary");',
+      'await app.waitFor("id:projects-archive-toast", { state: "gone" });',
       'await app.press("id:fixture-projects-audit");',
       'await app.waitFor("text:Archive writes: attached-session");',
       'expect(app.texts()).toContain("Archive writes: attached-session");',
@@ -170,7 +180,7 @@ test('the native project card lays out primary, attached and worktree roots in o
       'expect(app.storage()[collapseKey]).toBe("[\\"p\\"]");',
     ].join('\n');
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', host, '--trace'], {
-      cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000,
+      cwd: fixture.directory, input: script, encoding: 'utf8', timeout: 45000, maxBuffer: 8 * 1024 * 1024,
     });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout.slice(-6500)).toBe(0);
@@ -188,11 +198,16 @@ test('the native project card lays out primary, attached and worktree roots in o
       expect(frame, key).toBeDefined();
       return frame!;
     };
+    const geometry = projectHomeDensityGeometry(100, 'ios');
+    const near = (actual: number, expected: number) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
     expect(bounds('projects-card-p').width).toBe(366);
-    expect(bounds('projects-toggle-p').height).toBe(74);
-    expect(bounds('projects-menu-p')).toMatchObject({ width: 36, height: 36 });
-    expect(bounds('project-session-attached-session').height).toBe(40);
-    expect(bounds('project-session-branch-linked-session')).toMatchObject({ y: 18, height: 14 });
-    expect(bounds('project-session-linked-session').height).toBe(42);
+    near(bounds('projects-toggle-p').height, geometry.headerHeight);
+    near(bounds('projects-menu-p').width, geometry.action);
+    near(bounds('projects-menu-p').height, geometry.action);
+    near(bounds('project-session-attached-session').height, geometry.rowHeight);
+    const branch = bounds('project-session-branch-linked-session');
+    near(branch.y, projectHomeGeometry.sessionTitle.lineHeight + 2);
+    near(branch.height, projectHomeGeometry.branch.lineHeight);
+    near(bounds('project-session-linked-session').height, branch.y + branch.height + 2 * geometry.sessionMain.paddingVertical);
   });
 }, 60000);

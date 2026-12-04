@@ -15,6 +15,10 @@ export type RawNativeResponse = { status: number; body: unknown };
 export type NativeMessageStreamTransport = 'auto' | 'ws' | 'sse';
 export type RemoteRuntimeTarget = Readonly<{ hubId: string; hostId: string; instanceId: string; scopeGeneration?: string }>;
 
+export function sessionDraftHost(connection: Connection | null | undefined, hostID: string, remote?: RemoteRuntimeTarget) {
+  return remote ? JSON.stringify(['remote-chat', hostID, connection?.transportID ?? null, connection?.authorizationID ?? null, remote.hubId, remote.hostId, remote.instanceId]) : hostID;
+}
+
 function assertRawResponse(result: RawNativeResponse): RawNativeResponse {
   if (!result || !Number.isInteger(result.status) || result.status < 100 || result.status > 599 || !Object.prototype.hasOwnProperty.call(result, 'body')) throw new Error('Invalid native response');
   return result;
@@ -63,6 +67,7 @@ type RemoteEventFeed = {
   connected: boolean;
   hosts: Map<string, Record<string, unknown>>;
   observers: Set<RemoteFeedObserver>;
+  catalogObservers: Set<() => void>;
   stop: () => void;
 };
 const remoteFeeds = new Map<string, RemoteEventFeed>();
@@ -84,14 +89,22 @@ function updateRemoteObserver(feed: RemoteEventFeed, observer: RemoteFeedObserve
 
 /** A single authenticated Hub feed for all active remote owners on its native lease. */
 export function observeRemoteEvents(scope: RuntimeScope, target: RemoteRuntimeTarget, callbacks: RemoteEventObserver): () => void {
+  return retainRemoteFeed(scope, target.hubId, { target: Object.freeze({ ...target }), callbacks, retired: false, ready: false });
+}
+
+export function observeRemoteCatalog(scope: RuntimeScope, hubId: string, invalidate: () => void): () => void {
+  return retainRemoteFeed(scope, hubId, invalidate);
+}
+
+function retainRemoteFeed(scope: RuntimeScope, hubId: string, observer: RemoteFeedObserver | (() => void)): () => void {
   const expectedHost = runtimeScopeFrom(scope);
   if (!expectedHost) throw new Error('scope_required');
-  const identity = JSON.stringify([expectedHost.hostID, expectedHost.lease, target.hubId]);
-  const observer: RemoteFeedObserver = { target: Object.freeze({ ...target }), callbacks, retired: false, ready: false };
+  const identity = JSON.stringify([expectedHost.hostID, expectedHost.lease, hubId]);
   let feed = remoteFeeds.get(identity);
   if (!feed) {
     const key = `remote-global:${Date.now()}-${++remoteStreamSequence}`;
-    const active: RemoteEventFeed = { connected: false, hosts: new Map(), observers: new Set(), stop: () => {} };
+    const active: RemoteEventFeed = { connected: false, hosts: new Map(), observers: new Set(), catalogObservers: new Set(), stop: () => {} };
+    const invalidateCatalog = () => { for (const invalidate of active.catalogObservers) invalidate(); };
     let connectionEpoch = 0;
     let catalogRetry: ReturnType<typeof setTimeout> | undefined;
     const catalogRequest = bindRequest(expectedHost);
@@ -122,12 +135,13 @@ export function observeRemoteEvents(scope: RuntimeScope, target: RemoteRuntimeTa
         observer.ready = false;
         if (!observer.retired) observer.callbacks.onDisconnected?.(reason);
       }
+      invalidateCatalog();
     };
     const loadCatalog = (epoch: number, delay: number) => {
       void catalogRequest('/api/hosts').then(value => {
         if (remoteFeeds.get(identity) !== active || epoch !== connectionEpoch) return;
         const catalog = record(value);
-        if (catalog.supported !== true || catalog.hubId !== target.hubId || !Array.isArray(catalog.hosts)) {
+        if (catalog.supported !== true || catalog.hubId !== hubId || !Array.isArray(catalog.hosts)) {
           disconnected('remote_hub_mismatch');
           return;
         }
@@ -137,6 +151,7 @@ export function observeRemoteEvents(scope: RuntimeScope, target: RemoteRuntimeTa
         }
         active.connected = true;
         for (const observer of active.observers) updateRemoteObserver(active, observer);
+        invalidateCatalog();
       }, (error: unknown) => {
         if (remoteFeeds.get(identity) !== active || epoch !== connectionEpoch) return;
         const status = record(error).status;
@@ -164,7 +179,7 @@ export function observeRemoteEvents(scope: RuntimeScope, target: RemoteRuntimeTa
       try { wire = record(JSON.parse(event.data)); } catch { return; }
       const tip = record(wire.payload ?? wire);
       const properties = record(tip.properties);
-      if (properties.hubId !== target.hubId || typeof properties.hostId !== 'string') return;
+      if (properties.hubId !== hubId || typeof properties.hostId !== 'string') return;
       const hostId = properties.hostId;
       if (tip.type === 'yuri:host-status') {
         const host = record(properties.host);
@@ -176,6 +191,7 @@ export function observeRemoteEvents(scope: RuntimeScope, target: RemoteRuntimeTa
         if (previous?.scopeGeneration !== host.scopeGeneration) rememberRetired(retiredScopes, hostId, previous?.scopeGeneration);
         if (previous?.generation !== host.generation) rememberRetired(retiredWireGenerations, hostId, previous?.generation);
         active.hosts.set(hostId, host);
+        if (active.connected) invalidateCatalog();
         for (const observer of active.observers) {
           if (observer.target.hostId !== hostId || !observer.ready || observer.retired) continue;
           observer.callbacks.onHostStatus?.(host);
@@ -198,6 +214,9 @@ export function observeRemoteEvents(scope: RuntimeScope, target: RemoteRuntimeTa
           || (host?.scopeGeneration && host.generation === undefined)) return;
       const payload = record(properties.payload);
       if (typeof payload.type !== 'string') return;
+      if (active.catalogObservers.size && /^(session\.(created|updated|deleted|renamed|moved|status|idle|error|execution\.(started|succeeded|failed|interrupted))|yuri:session-((index|unread|folders|order)-changed|status|activity|metadata)|yuri:project.*|yuri:worktree-topology-changed)$/.test(payload.type.replace(/\.\d+$/, ''))) {
+        invalidateCatalog();
+      }
       for (const observer of active.observers) {
         if (!observer.ready || observer.target.hostId !== hostId) continue;
         observer.callbacks.onEvent({ generation: properties.generation, payload,
@@ -220,12 +239,16 @@ export function observeRemoteEvents(scope: RuntimeScope, target: RemoteRuntimeTa
     };
   }
   const active = feed;
-  active.observers.add(observer);
-  if (active.connected) void Promise.resolve().then(() => {
-    if (active.observers.has(observer)) updateRemoteObserver(active, observer);
-  });
+  if (typeof observer === 'function') active.catalogObservers.add(observer);
+  else {
+    active.observers.add(observer);
+    if (active.connected) void Promise.resolve().then(() => {
+      if (active.observers.has(observer)) updateRemoteObserver(active, observer);
+    });
+  }
   return () => {
-    if (!active.observers.delete(observer) || active.observers.size) return;
+    const removed = typeof observer === 'function' ? active.catalogObservers.delete(observer) : active.observers.delete(observer);
+    if (!removed || active.observers.size || active.catalogObservers.size) return;
     remoteFeeds.delete(identity);
     active.stop();
   };

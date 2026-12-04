@@ -75,6 +75,22 @@ describe('homepage body hold-to-sort production owner', () => {
     const f = fixture(); f.geometry.delete('s1'); await f.hold();
     expect(f.drag.claimed('s0')).toBe(false); expect(f.locked()).toBe(false); expect(f.commit).not.toHaveBeenCalled();
   });
+  it('allows native rounding at adjacent row edges and still rejects overlapping rows', async () => {
+    const adjacent = fixture(2);
+    Object.assign(adjacent.frames[0]!, { y: 391, height: 42.33333206176758 });
+    Object.assign(adjacent.frames[1]!, { y: 433.33331298828125, height: 42.33333206176758 });
+    adjacent.viewport.mockResolvedValue({ top: 0, height: 874 });
+    await adjacent.hold('s0', 412);
+    adjacent.drag.finish('s0', touch(454, 20, 0));
+    expect(adjacent.commit).toHaveBeenCalledExactlyOnceWith('s0', 's1', ['s0', 's1']);
+
+    const overlapping = fixture(2);
+    overlapping.frames[1]!.y = 45;
+    await overlapping.hold();
+    overlapping.drag.finish('s0', touch(100, 20, 0));
+    expect(overlapping.commit).not.toHaveBeenCalled();
+    expect(overlapping.locked()).toBe(false);
+  });
   it('does not let late measurement revive a released, closed, or newer gesture', async () => {
     const f = fixture(); let resolve!: (value: Awaited<ReturnType<typeof f.viewport>>) => void;
     f.viewport.mockImplementation(() => new Promise(done => { resolve = done; }));

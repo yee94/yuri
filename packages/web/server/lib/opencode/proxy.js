@@ -30,6 +30,7 @@ import {
   stripIncludeReasoningParam,
 } from '../event-stream/reasoning-projection.js';
 import {
+  isSessionArchived,
   isSessionLifecycleEventType,
   projectSessionLifecyclePayload,
   projectSessionWithStoredMap,
@@ -507,7 +508,7 @@ export const registerOpenCodeProxy = (app, deps) => {
     if (req.method === 'GET' || req.method === 'HEAD') return null;
     if (req.body === undefined || req.body === null) return null;
     const originalContentLength = Number.parseInt(req.headers?.['content-length'] || '0', 10) || 0;
-    if (!hasParsedBodyValue(req.body) && originalContentLength <= 0) return null;
+    if (!hasParsedBodyValue(req.body) && originalContentLength <= 0 && !req.headers?.['transfer-encoding']) return null;
 
     const contentType = getContentType(proxyReq, req).toLowerCase();
     if (Buffer.isBuffer(req.body)) return req.body;
@@ -520,6 +521,8 @@ export const registerOpenCodeProxy = (app, deps) => {
   const replayParsedBody = (proxyReq, req) => {
     const body = serializeParsedBody(req, proxyReq);
     if (!body) return;
+    proxyReq.removeHeader('transfer-encoding');
+    proxyReq.removeHeader('trailer');
     proxyReq.setHeader('content-length', String(body.length));
     proxyReq.write(body);
   };
@@ -891,7 +894,13 @@ export const registerOpenCodeProxy = (app, deps) => {
   const forwardSanitizedSessionListRequest = async (req, res, next, logLabel) => {
     try {
       const upstreamPath = stripIncludeReasoningParam(await getRequestUpstreamPath(req));
-      const result = await fetchSessionListPayload(upstreamPath, { req });
+      const url = new URL(upstreamPath, 'http://opencode.invalid');
+      const archivedOnly = url.searchParams.get('archived') === 'true';
+      if (archivedOnly) {
+        // OpenCode cannot filter on Yuri-owned archive metadata. Filter the projected page below.
+        url.searchParams.delete('archived');
+      }
+      const result = await fetchSessionListPayload(archivedOnly ? url.pathname + url.search : upstreamPath, { req });
 
       res.status(result.upstream.status);
       applyForwardProxyResponseHeaders(result.upstream.headers, res);
@@ -913,7 +922,10 @@ export const registerOpenCodeProxy = (app, deps) => {
       if (!overlaid.ok) {
         return metadataUnavailableResponse(res, overlaid.error);
       }
-      res.json(overlaid.payload);
+      const page = overlaid.payload;
+      if (!archivedOnly) return res.json(page);
+      const archived = sessionListRecords(page).filter(isSessionArchived);
+      return res.json(Array.isArray(page) ? archived : { ...page, data: archived });
     } catch (error) {
       if (isAbortError(error)) {
         return;
@@ -1101,7 +1113,8 @@ export const registerOpenCodeProxy = (app, deps) => {
   if (process.platform === 'win32') {
     app.get('/api/session', async (req, res, next) => {
       const rawUrl = req.originalUrl || req.url || '';
-      if (rawUrl.includes('directory=')) return next();
+      // Archived lists need the upstream cursor, which the legacy merge does not provide.
+      if (rawUrl.includes('directory=') || new URL(rawUrl, 'http://opencode.invalid').searchParams.get('archived') === 'true') return next();
 
       const fetchWindowsSessionList = async (sessionPath) => {
         const result = await fetchSessionListPayload(sessionPath, { req, timeoutMs: 10000 });

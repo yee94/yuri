@@ -2,6 +2,7 @@ import { cleanup, effect, signal, Storage, untracked } from 'nsh';
 import { normalizeBranchName, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { resolveWorktreeSourceBranchPreference, resolveWorktreeSourceBranchToPersist } from '../ui/src/lib/worktrees/worktreeSourceBranchPreference';
 import { generateBranchSlug } from '../ui/src/lib/git/branchNameGenerator';
+import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
 import { record, text } from './model';
 import { query } from './runtime';
 import { t } from './i18n';
@@ -38,6 +39,38 @@ export async function requestWorktree(operation: Pick<PageOperation, 'current' |
   const path = text(record(await operation.request(`/api/git/worktrees?${query(directory)}`, 'POST', body)).path);
   if (!path) throw new Error(t('session.newWorktree.error.createWorktreeFailed'));
   return path;
+}
+
+export async function archiveWorktreeSessions(operation: Pick<PageOperation, 'current' | 'request'>, directory: string) {
+  const scope = normalizeDirectoryKey(directory);
+  const sessions = new Set<string>(), cursors = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    if (!operation.current()) return false;
+    const page = record(await operation.request(`/api/session?${query(directory)}&limit=50&order=desc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
+    if (!Array.isArray(page.data)) throw new Error('Invalid worktree session inventory');
+    for (const input of page.data) {
+      const row = record(input);
+      const path = text(record(row.location).directory) || text(row.directory);
+      const sessionId = text(row.id);
+      if (!path || !sessionId) throw new Error('Invalid worktree session identity');
+      if (normalizeDirectoryKey(path) === scope && !(Number(record(row.time).archived) > 0)) sessions.add(sessionId);
+    }
+    cursor = text(record(page.cursor).next) || null;
+    if (cursor && cursors.has(cursor)) throw new Error('Worktree session cursor did not advance');
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+  const archivedAt = Date.now();
+  for (const session of sessions) {
+    if (!operation.current()) return false;
+    const result = record(await operation.request(`/api/yuri/sessions/${encodeURIComponent(session)}/archive`, 'PUT', { directory, archivedAt }));
+    const archived = record(result.session);
+    const receipt = record(archived.time).archived;
+    if (archived.id !== session || typeof receipt !== 'number' || !Number.isFinite(receipt) || receipt <= 0) {
+      throw new Error('Worktree session archive was not confirmed');
+    }
+  }
+  return operation.current();
 }
 
 /** One open form owns defaults, device preference and bounded, stale-fenced validation. */

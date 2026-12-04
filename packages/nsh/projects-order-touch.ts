@@ -96,7 +96,13 @@ export function createProjectsSessionDrag(options: {
         })), options.scroll.viewport(),
       ]);
       if (!valid(value)) return;
-      if (!viewport || viewport.height <= 0 || options.scroll.offset() !== value.originOffset || frames.some((frame, i) => ![frame.x, frame.y, frame.width, frame.height].every(Number.isFinite) || frame.width <= 0 || frame.height <= 0 || (i > 0 && frame.y < frames[i - 1]!.y + frames[i - 1]!.height))) { cancel(); return; }
+      const invalidFrames = frames.some((frame, index) => {
+        const previous = frames[index - 1];
+        if (![frame.x, frame.y, frame.width, frame.height].every(Number.isFinite) || frame.width <= 0 || frame.height <= 0) return true;
+        // UIKit can round the row's page origin and its bounds independently.
+        return !!previous && (frame.y <= previous.y || previous.y + previous.height - frame.y > .01);
+      });
+      if (!viewport || viewport.height <= 0 || options.scroll.offset() !== value.originOffset || invalidFrames) { cancel(); return; }
       value.frames = frames; value.own = frames.find(frame => frame.id === value.id); value.viewport = viewport; project(value); tick = setTimeout(autoScroll, 16);
     } catch { if (active === value) cancel(); }
   }

@@ -13,6 +13,7 @@ import { app } from './state';
 import { createPageOperations } from './page-operations';
 import { NativeProjectIcon } from './projects-icon';
 import { projectHomeControl } from './projects-presentation';
+import { createRemoteProjectsList } from './projects-remote-list';
 import { previewSearchGroup, projectSearchGroups, searchFilesFrom, searchMessagesFrom, searchSessionsFrom, type ProjectSearchCommand, type SearchFile, type SearchGroup, type SearchMessage, type SearchSession } from './projects-search-core';
 
 export type { ProjectSearchCommand } from './projects-search-core';
@@ -103,6 +104,7 @@ export interface ProjectsSearchProps {
   projects?: Project[];
   /** Like Web handleOpenProject: main opens the unsent draft for this project/path. */
   onOpenProject?: (project: Project) => void;
+  remoteProjects?: boolean;
   active?: boolean;
   onOpenChat: (target: ChatTarget, options?: { messageID?: string }) => void;
   onOpenFile: (directory: string, path: string) => void;
@@ -111,13 +113,25 @@ export interface ProjectsSearchProps {
 
 export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const controller = createProjectsSearchController(() => props.focusDirectory), input = signal('');
+  const remote = createRemoteProjectsList(() => props.remoteProjects === true && props.active !== false);
+  const remoteResults = signal<Awaited<ReturnType<typeof remote.search>>>([]), remotePending = signal(false);
   const expanded = signal<SearchGroup[]>([]);
   const category = signal<SearchCategory>('all');
   let list: ListRef | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  effect(() => { const active = controller.current(); props.focusDirectory; untracked(() => { if (timer) clearTimeout(timer); if (active) void controller.search(input()); }); });
-  cleanup(() => { if (timer) clearTimeout(timer); });
-  function select(work: () => void) { if (timer) clearTimeout(timer); controller.cancel(); work(); }
+  let remoteRevision = 0;
+  async function search(value: string) {
+    const revision = ++remoteRevision;
+    void controller.search(value);
+    if (!value.trim() || !remote.current()) return;
+    remotePending.set(true);
+    const results = await remote.search(value);
+    if (revision !== remoteRevision) return;
+    remoteResults.set(results); remotePending.set(false);
+  }
+  effect(() => { const active = controller.current(); remote.current(); props.focusDirectory; untracked(() => { if (timer) clearTimeout(timer); if (active) void search(input()); }); });
+  cleanup(() => { remoteRevision++; if (timer) clearTimeout(timer); });
+  function select(work: () => void) { remoteRevision++; if (timer) clearTimeout(timer); controller.cancel(); work(); }
   const groups = computed(() => {
     const settledQuery = controller.current() && input().trim() === controller.term();
     return projectSearchGroups({ query: input(), commands: props.commands, projects: props.onOpenProject ? props.projects ?? app.projects() : [], sessions: settledQuery ? controller.sessions() : [], messages: settledQuery ? controller.messages() : [], files: settledQuery ? controller.files().filter(row => row.directory === props.focusDirectory?.trim()) : [] });
@@ -144,6 +158,11 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
           select: () => props.onOpenChat({ kind: 'session', id: session.id, title: hit?.title || session.title, directory }, hit ? { messageID: hit.messageID } : undefined),
         };
       }),
+      ...remoteResults().map(({ target, draft }): SearchRow => ({
+        group: 'sessions', key: JSON.stringify([target.hubId, target.hostId, target.instanceId, target.directory, target.sessionId]),
+        title: target.title || t('commandPalette.session.untitled'), projectLabel: `${draft.project.name} · ${draft.hostLabel}`,
+        select: () => props.onOpenChat({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: draft.remote, remoteProject: draft }),
+      })),
       ...[...value.commands, ...value.settings].map((command): SearchRow => ({ group: command.group, key: `command:${command.id}`, title: command.title, detail: `${command.title} ${command.keywords ?? ''}`, select: command.onSelect })),
       ...value.files.map((file): SearchRow => ({ group: 'files', key: `file:${file.directory}:${file.path}`, title: nameOf(file.path), detail: file.path, select: () => props.onOpenFile(file.directory, file.path) })),
       ...value.projects.map((project): SearchRow => ({ group: 'projects', key: `project:${project.id}`, title: project.name || nameOf(project.path), detail: project.path, select: () => props.onOpenProject?.(project) })),
@@ -180,15 +199,16 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const timeFormat = computed(() => searchTimeFormatter(language() === 'system' ? locale() : language()));
   const material = computed(() => platform.os === 'android' ? androidFloatingSurface() : projectHomeControl(colorScheme() === 'dark'));
   const active = () => props.active !== false && lifecycle() === 'active';
-  const busy = () => controller.term() !== input().trim() || controller.pending().length > 0;
+  const busy = () => controller.term() !== input().trim() || controller.pending().length > 0 || remotePending();
   function activate(row: SearchRow) {
     if (row.key.startsWith('more:')) row.select();
     else select(row.select);
   }
   function changeInput(value: string) {
+    remoteRevision++; remoteResults.set([]); remotePending.set(false);
     input.set(value); expanded.set([]); controller.cancel(); list?.scrollToOffset({ offset: 0, animated: false });
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => { void controller.search(input()); }, 250);
+    timer = setTimeout(() => { void search(input()); }, 250);
   }
   function submitSearch() {
     if (!active() || busy()) return;
@@ -227,7 +247,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
       </View></If>
     </View>
     <List testID="projects-search-results" ref={node => { list = node; }} class="flex-1" style={{ marginTop: 15, marginHorizontal: 9 }} contentInset={{ bottom: safeArea().bottom + 12 }} keyboardShouldPersistTaps="always" each={rows()} keyExtractor={row => row.key}
-      empty={() => <View class="py-8 items-center"><If when={busy()} else={<If when={Object.keys(visibleErrors()).length === 0}><Text class="text-xs text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></If></View>}>{(row, index) => {
+      empty={() => <View class="py-8 items-center"><If when={!busy() && Object.keys(visibleErrors()).length === 0}><Text class="text-xs text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If></View>}>{(row, index) => {
       const more = () => row().key.startsWith('more:');
       const session = () => row().group === 'sessions' && !more();
       const detail = () => more() || row().group === 'files' || row().group === 'projects' ? row().detail

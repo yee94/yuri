@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { bindRemoteRawRequest, bindRemoteRequest, observeRemoteEvents } from './runtime';
+import { bindRemoteRawRequest, bindRemoteRequest, observeRemoteCatalog, observeRemoteEvents } from './runtime';
 
 const h = vi.hoisted(() => ({ call: vi.fn(), listeners: new Map<string, Set<(value: unknown) => void>>() }));
 vi.mock('nsh', () => ({ host: { available: () => true, call: h.call, on: (name: string, callback: (value: unknown) => void) => {
@@ -71,6 +71,45 @@ it('shares an authorized Hub feed and drops unrelated, stale-lease and disconnec
     dispose(); disposeOther();
   }
   await vi.waitFor(() => expect(h.call).toHaveBeenLastCalledWith('runtime.stop', { key: expect.stringMatching(/^remote-global:/), expectedHost: scope }));
+});
+
+it('observes project availability before opening a session and shares the feed with chat', async () => {
+  const invalidate = vi.fn(), received = vi.fn();
+  h.call.mockImplementation(async (command: string) => command === 'runtime.request' ? { status: 200, body: {
+    supported: true, hubId: 'hub', hosts: [{ id: 'host', state: 'idle', instanceId: 'instance', scopeGeneration: 'scope-1' }],
+  } } : true);
+  const disposeCatalog = observeRemoteCatalog(scope, 'hub', invalidate);
+  const envelope = { key: h.call.mock.calls[0]![1].key, expectedHost: scope };
+  const update = (type: string, properties: Record<string, unknown>, hubId = 'hub') => emit('runtime.event', {
+    ...envelope, data: JSON.stringify({ payload: { type, properties: { hubId, hostId: 'host', ...properties } } }),
+  });
+  let disposeChat: (() => void) | undefined;
+  try {
+    emit('runtime.event', { ...envelope, type: 'reconnected' });
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledOnce());
+    const online = { id: 'host', state: 'connected', instanceId: 'instance', scopeGeneration: 'scope-1', generation: 'wire-1' };
+    update('yuri:host-status', { host: online }, 'another-hub');
+    expect(invalidate).toHaveBeenCalledOnce();
+    update('yuri:host-status', { host: online });
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    const connected = vi.fn();
+    disposeChat = observeRemoteEvents(scope, target, { onEvent: received, onConnected: connected });
+    await vi.waitFor(() => expect(connected).toHaveBeenCalledOnce());
+    expect(h.call.mock.calls.filter(([name]) => name === 'runtime.stream')).toHaveLength(1);
+    update('yuri:host-event', { generation: 'wire-1', payload: { type: 'message.updated' } });
+    update('yuri:host-event', { generation: 'old-wire', payload: { type: 'session.updated.1' } });
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    update('yuri:host-event', { generation: 'wire-1', payload: { type: 'session.updated.1' } });
+    expect(invalidate).toHaveBeenCalledTimes(3);
+    disposeCatalog();
+    update('yuri:host-event', { generation: 'wire-1', payload: { type: 'session.deleted' } });
+    expect(invalidate).toHaveBeenCalledTimes(3);
+    expect(received).toHaveBeenCalledTimes(3);
+    expect(h.call.mock.calls.some(([name]) => name === 'runtime.stop')).toBe(false);
+  } finally {
+    disposeCatalog(); disposeChat?.();
+  }
+  await vi.waitFor(() => expect(h.call).toHaveBeenLastCalledWith('runtime.stop', envelope));
 });
 
 it('retires old observers after a new authorization for the same instance', async () => {

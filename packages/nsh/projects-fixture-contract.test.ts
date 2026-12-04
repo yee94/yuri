@@ -23,7 +23,7 @@ describe('Projects native fixture bundle and authority (no NSH engine)', () => {
     const { scope, host, resource } = withProjectsNativeFixture(root, kind, (fixture: Fixture) => {
       directory = fixture.directory;
       const config = JSON.parse(readFileSync(path.join(directory, 'nsh.json'), 'utf8'));
-      expect(config.capabilities.host).toEqual(['connection.list', 'runtime.request', 'resources.read', 'resources.cancel']);
+      expect(config.capabilities.host).toEqual(['connection.list', 'runtime.request', 'runtime.stream', 'runtime.stop', 'resources.read', 'resources.cancel']);
       const host = standalone(fixture.host), snapshot = host.call('connection.list', {});
       const scope = createProjectsScopeVM((name, input) => host.call(name, input), 'fixture', snapshot);
       const resource = kind === 'home' ? '/api/yuri/session-index' : '/api/fs/home';
