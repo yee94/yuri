@@ -33,10 +33,90 @@ for (const [name, steps] of Object.entries(newSessionUIScenarios)) {
   }, 95_000);
 }
 
+test('production remote project picks the target model and agent and sends the first message on that machine', () => {
+  run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("id:projects-remote-card-remote-project");',
+    'await app.waitFor("id:projects-remote-new-remote-project");',
+    'await app.press("id:projects-remote-new-remote-project");',
+    'await app.waitFor("id:new-session-composer");',
+    'await app.press("id:new-session-model");',
+    'await app.waitFor("text:Remote model only");',
+    'expect(app.shows("text:Claude fixture")).toBe(false);',
+    'await app.press("id:model-remote-remote-model >> nth=0");',
+    'await app.waitFor("id:new-session-selection-search", { state: "gone" });',
+    'await app.longPress("id:new-session-agent");',
+    'await app.waitFor("id:model-agent-plan");',
+    'await app.press("id:model-agent-plan");',
+    'await app.waitFor("id:new-session-selection-search", { state: "gone" });',
+    'await app.type("id:new-session-composer", "Send through the remote project");',
+    'await app.press("id:send");',
+    'await app.waitFor("text:complete");',
+    'await app.press("id:new-session-production-audit");',
+    'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0 remote prompt selected model and agent");',
+  ]);
+}, 95_000);
+
+test('production add project browses and registers on the selected machine before opening its draft', () => {
+  run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("id:projects-open-menu");',
+    'await app.press("id:projects-open-menu");',
+    'await app.press("id:projects-option-project");',
+    'await app.waitFor("id:projects-directory-machine-remote-host");',
+    'await app.press("id:projects-directory-machine-remote-host");',
+    'await app.waitFor("text:new-project");',
+    'await app.press("id:projects-directory-browse:/remote-home/new-project");',
+    'await app.press("id:projects-directory-submit");',
+    'await app.waitFor("id:new-session-composer");',
+    'await app.press("id:new-session-model");',
+    'await app.waitFor("text:Remote model only");',
+    'await app.press("id:model-remote-remote-model >> nth=0");',
+    'await app.waitFor("id:new-session-selection-search", { state: "gone" });',
+    'await app.press("id:new-session-production-audit");',
+    'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0 registered on remote machine");',
+  ]);
+}, 95_000);
+
+test('production new-session project picker adds a brand new project and switches the draft to it', () => {
+  run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("text:Native draft project");',
+    'await app.press("id:projects-menu-fixture-project");',
+    'await app.waitFor("id:projects-option-newSession");',
+    'await app.press("id:projects-option-newSession");',
+    'await app.waitFor("id:new-session-composer");',
+    'await app.press("id:new-session-project");',
+    'await app.waitFor("id:new-session-add-project");',
+    'await app.waitUntil(() => app.enabled("id:new-session-add-project"));',
+    'await app.press("id:new-session-add-project");',
+    'await app.waitFor("id:projects-directory-machine-remote-host");',
+    // The headless sheet reports onClose only after its entrance has finished.
+    'await app.wait(1000);',
+    'await app.press("id:projects-directory-machine-remote-host");',
+    'await app.waitFor("text:new-project");',
+    'await app.press("id:projects-directory-browse:/remote-home/new-project");',
+    'await app.press("id:projects-directory-submit");',
+    'await app.waitFor("id:projects-directory-submit", { state: "gone" });',
+    'await app.waitFor("id:new-session-remote-host");',
+    'await app.press("id:new-session-model");',
+    'await app.waitFor("text:Remote model only");',
+  ]);
+}, 95_000);
+
+test('production model picker writes the existing session selection to the target machine', () => {
+  run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
+    'await app.waitFor("id:projects-remote-session-remote-project-existing-remote");',
+    'await app.press("id:projects-remote-session-remote-project-existing-remote");',
+    'await app.waitFor("text:Remote model only");',
+    'await app.press("id:model-remote-remote-model >> nth=0");',
+    'await app.waitFor("id:projects-remote-card-remote-project");',
+    'await app.press("id:new-session-production-audit");',
+    'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0 existing remote session changed model");',
+  ]);
+}, 95_000);
+
 test('production Projects opens a local new-session page without POST and Back/reopen preserves its draft', () => {
   run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
     'await app.waitFor("text:Native draft project");',
-    'await app.press("label:Project menu");',
+    'await app.press("id:projects-menu-fixture-project");',
     'await app.waitFor("id:projects-option-newSession");',
     'await app.press("id:projects-option-newSession");',
     'await app.waitFor("id:new-session-composer");',
@@ -44,8 +124,8 @@ test('production Projects opens a local new-session page without POST and Back/r
     'await app.waitFor("text:audit:1 writes:0 creates:0 prompts:0");',
     'await app.type("id:new-session-composer", "Production Projects draft survives Back");',
     'await app.back();',
-    'await app.waitFor("label:Project menu");',
-    'await app.press("label:Project menu");',
+    'await app.waitFor("id:projects-menu-fixture-project");',
+    'await app.press("id:projects-menu-fixture-project");',
     'await app.waitFor("id:projects-option-newSession");',
     'await app.press("id:projects-option-newSession");',
     'await app.waitFor("id:new-session-composer");',

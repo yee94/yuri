@@ -29,8 +29,8 @@ export function createNewSessionAdmission(input: {
     replaced ||= hasAssigned;
     if (!next || !source.replaceOperation(next)) { input.changed('unconfirmed'); return false; }
     assigned = next;
+    if (hasAssigned) input.changed('unconfirmed');
     hasAssigned = true;
-    input.changed('unconfirmed');
     return true;
   }
   source.replaceOperation(assigned);

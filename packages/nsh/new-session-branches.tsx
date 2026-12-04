@@ -26,7 +26,7 @@ const card = 'bg-card rounded-2xl overflow-hidden p-1';
 const field = 'min-h-12 rounded-xl bg-secondary px-3 text-foreground android:placeholder:text-foreground/70';
 
 export function createDraftBranchCatalog(owner: NativeNewSessionOwner, root: string, active: () => boolean) {
-  const key = (domain: 'branches' | 'worktrees' | 'remotes', directory: string) => JSON.stringify([owner.hostID, owner.generation, directory, domain]);
+  const key = (domain: 'branches' | 'worktrees' | 'remotes', directory: string) => JSON.stringify([owner.hostID, owner.generation, directory, domain, owner.remoteProject?.remote.scopeGeneration ?? null]);
   const rootBranches = signal(nativeCatalogCache.peek<Branches>(key('branches', root)));
   const currentBranches = root === owner.directory ? rootBranches : signal(nativeCatalogCache.peek<Branches>(key('branches', owner.directory)));
   const worktrees = signal(nativeCatalogCache.peek<Worktree[]>(key('worktrees', root)));
@@ -228,7 +228,6 @@ export function NewSessionBranches(props: {
         accessibilityLabel={t('chat.chatInput.draftPicker.searchBranches')} placeholder={t('chat.chatInput.draftPicker.searchBranches')}
         registration={<NativeNewSessionInputAX field="branch" label={t('chat.chatInput.draftPicker.searchBranches')} />}
         onChange={event => { if (props.active()) search.set(event.value); }} onClear={() => search.set('')} />
-      <If when={loading() && !catalog.rootBranches()}><View class="px-3 flex-row items-center gap-2"><View class="animate-spin"><Icon name="loader-4" size={16} /></View><Text class="text-sm text-muted-foreground">{t('common.loading')}</Text></View></If>
       <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-2" contentStyle={props.sheet.native ? { paddingBottom: 8 + props.sheet.clippedBottom() } : undefined}>
         <If when={ranked().matching.length || ranked().otherLocal.length || ranked().otherRemote.length || visibleTargets().length}><View class={card}>
           <If when={search().trim()} else={<>
@@ -297,7 +296,8 @@ function DraftWorktreeForm(props: {
 }) {
   const { owner, catalog } = props;
   const connection = app.connection();
-  const form = createWorktreeForm({ directory: catalog.root, hostKey: JSON.stringify([connection?.id, connection?.url, connection?.authorizationID]), active: props.active, current: owner.current,
+  const remote = owner.remoteProject?.remote;
+  const form = createWorktreeForm({ directory: catalog.root, hostKey: JSON.stringify([connection?.id, connection?.url, connection?.authorizationID, remote?.hubId, remote?.hostId, remote?.instanceId]), active: props.active, current: owner.current,
     capture: owner.captureOperation, worktrees: catalog.worktrees });
   async function submit() {
     if (!props.active() || form.submitting()) return;

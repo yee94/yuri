@@ -292,9 +292,9 @@ describe('navigation-owned new-session admission', () => {
     const expectedHost = host.call('connection.list', {}).runtimeScope;
     const read = (path: string) => host.call('runtime.request', { path, method: 'GET' }).body;
     expect(read('/api/config/settings').projects).toEqual([project]);
-    expect(read('/__fixture/new-session-production/audit')).toEqual({ writes: 0, creates: 0, prompts: 0 });
+    expect(read('/__fixture/new-session-production/audit')).toMatchObject({ writes: 0, creates: 0, prompts: 0 });
     const created = host.call('runtime.request', { path: '/api/session', method: 'POST', expectedHost, body: { location: { directory: project.path } } }).body.data;
     host.call('runtime.request', { path: `/api/session/${created.id}/prompt?directory=%2Ffixture%2Fproject`, method: 'POST', expectedHost, body: { id: 'audit-input', text: 'Fixture only', delivery: 'steer' } });
-    expect(read('/__fixture/new-session-production/audit')).toEqual({ writes: 2, creates: 1, prompts: 1 });
+    expect(read('/__fixture/new-session-production/audit')).toMatchObject({ writes: 2, creates: 1, prompts: 1 });
   });
 });

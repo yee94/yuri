@@ -104,7 +104,7 @@ describe('new-session fake Host without browser URL globals', () => {
     expect(read(host, '/api/config/settings').body).toMatchObject({ projects: [{ path: '/fixture/project' }] });
     expect(read(host, '/api/yuri/message-queue/worktrees/order?projectDirectory=%2Ffixture%2Fproject').body).toMatchObject({ projectDirectory: '/fixture/project' });
     expect(read(host, '/api/git/check?directory=%2Ffixture%2Fproject').body).toMatchObject({ isGitRepository: false });
-    expect(read(host, '/__fixture/new-session-production/audit').body).toEqual({ writes: 0, creates: 0, prompts: 0 });
+    expect(read(host, '/__fixture/new-session-production/audit').body).toEqual({ writes: 0, creates: 0, prompts: 0, remote: '' });
   });
 
   it('decodes bracketed keys, Unicode, plus and encoded separators with a query parser, not browser APIs', () => {

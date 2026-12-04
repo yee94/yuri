@@ -65,6 +65,38 @@ afterEach(async () => {
 
 describe('native new-session durable draft and handoff', () => {
   const deviceChatPreferences = () => ({ allowPromptingSubagentSessions: false, persistChatDraft: false });
+  it('previews an attachment-only first send before storage or Host replies and preserves it on failure', async () => {
+    const draft = await open(); await draft.ready;
+    draft.setAttachments([file]);
+    const persist = deferred<void>();
+    const normal = harness.set.getMockImplementation()!;
+    harness.set.mockImplementation(async (key: string, value: string) => {
+      await persist.promise;
+      return normal(key, value);
+    });
+    const create = deferred<void>();
+    const respond = handle;
+    handle = async (path, method, body) => {
+      if (path !== '/api/session' || method !== 'POST') return respond(path, method, body);
+      await create.promise;
+      throw new Error('lost creation response');
+    };
+    const preview = vi.fn();
+    const send = draft.submit({ onPreview: preview });
+    const failure = expect(send).rejects.toThrow('lost creation response');
+    try {
+      expect(preview).toHaveBeenCalledOnce();
+      expect(preview).toHaveBeenCalledWith({ id: draft.inputID(), text: '', files: [file] });
+      expect(creates()).toHaveLength(0);
+    } finally {
+      persist.resolve();
+      await flush();
+      create.resolve();
+      await failure;
+    }
+    expect(draft.durable.attachments()).toEqual([file]);
+    expect(draft.creationUnknown()).toBe(true);
+  });
   it('disabled ordinary persistence preserves created receipt, frozen sidecars and actual Chat handoff after reopening', async () => {
     const draft = await open({ project, active: () => true, deviceChatPreferences }); await draft.ready;
     draft.setDraftText('Read '); draft.insertReference({ kind: 'file', value: 'a.ts', label: 'a.ts', scope: draft.durable.scope }); draft.setAttachments([file]);

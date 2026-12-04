@@ -6,7 +6,8 @@ import { compileNativePrompt, magicCommand } from './composer';
 import { referenceRoute, sameReferenceScope, validateNativeReferences, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 import { app, captureHostRequest, epoch, isCurrentHostScope, type createChat, type SendOptions } from './state';
 import { createPageOperations, type PageOperation } from './page-operations';
-import { native, query, sessionPath } from './runtime';
+import { native, query, sessionDraftHost, sessionPath } from './runtime';
+import type { RemoteProjectDraftTarget } from './projects-remote-catalog';
 import { activeFrom, id, inboxFrom, nameOf, record, rowsFrom, slashCommand, text, unwrap, type Attachment, type ChatTarget, type Project, type Row, type Submission } from './model';
 
 export type NativeNewSessionSelection = { model?: { providerID: string; id: string; variant?: string }; agent?: string };
@@ -27,7 +28,7 @@ function selectionFrom(value: unknown): NativeNewSessionSelection {
   if (row.model !== undefined && (!text(model.providerID) || !text(model.id) || model.variant !== undefined && typeof model.variant !== 'string')) throw new Error('new-session-invalid-selection');
   return { ...(row.agent ? { agent: text(row.agent) } : {}), ...(row.model !== undefined ? { model: { providerID: text(model.providerID), id: text(model.id), ...(model.variant !== undefined ? { variant: text(model.variant) } : {}) } } : {}) };
 }
-function receiptFrom(raw: string | null, directory: string): Receipt {
+function receiptFrom(raw: string | null, directory: string, remoteProject?: RemoteProjectDraftTarget): Receipt {
   if (raw === null) return { version: 1, revision: 0, phase: 'draft', selection: {} };
   const row = record(JSON.parse(raw));
   if (row.version !== 1 || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0) throw new Error('new-session-invalid-receipt');
@@ -45,7 +46,8 @@ function receiptFrom(raw: string | null, directory: string): Receipt {
   if (row.phase === 'creating') return { ...base, phase: 'creating', inputID: text(row.inputID) };
   const target = record(row.target);
   if ((row.phase !== 'created' && row.phase !== 'installed') || target.kind !== 'session' || !text(target.id) || target.directory !== directory || typeof target.title !== 'string') throw new Error('new-session-invalid-receipt');
-  return { ...base, phase: row.phase, inputID: text(row.inputID), target: { kind: 'session', id: text(target.id), title: target.title, directory } };
+  return { ...base, phase: row.phase, inputID: text(row.inputID), target: { kind: 'session', id: text(target.id), title: target.title, directory,
+    ...(remoteProject ? { remote: remoteProject.remote, remoteProject } : {}) } };
 }
 function relocate(document: ScopedReferenceDocument, scope: ReferenceScope): ScopedReferenceDocument {
   validateNativeReferences(document);
@@ -134,23 +136,28 @@ export async function sendNewSessionHandoff(chat: NativeChat, handoff: NativeNew
 }
 
 /** Headless draft owner. Opening/typing/selecting never creates a remote session. */
-export function openNativeNewSession(options: { project?: Project; directory?: string; sessionMetadata?: Row; active: () => boolean; operation?: () => PageOperation | null; deviceChatPreferences?: () => { persistChatDraft: boolean } | null }) {
-  const lifetime = createPageOperations();
+export function openNativeNewSession(options: { project?: Project; directory?: string; remote?: RemoteProjectDraftTarget; sessionMetadata?: Row; active: () => boolean; operation?: () => PageOperation | null; deviceChatPreferences?: () => { persistChatDraft: boolean } | null }) {
+  const remoteProject = options.remote, remote = remoteProject?.remote;
+  const lifetime = createPageOperations(undefined, remote);
   const operation = signal<PageOperation | null>(null);
   const connection = app.connection();
   if (!connection) throw new Error('new-session-no-host');
-  const hostID = connection.id;
-  const generation = epoch(), directory = options.directory ?? getWorkspacePrimaryPath(options.project);
-  const project: Project = options.project ? { ...options.project, ...(options.project.paths ? { paths: [...options.project.paths] } : {}) } : { id: '', name: nameOf(directory), path: directory };
+  const connectionID = connection.id;
+  const hostID = remote ? sessionDraftHost(connection, connectionID, remote) : connectionID;
+  const sourceProject = remoteProject?.project ?? options.project;
+  const generation = epoch(), directory = options.directory ?? remoteProject?.directory ?? getWorkspacePrimaryPath(sourceProject);
+  const project: Project = sourceProject ? { ...sourceProject, ...(sourceProject.paths ? { paths: [...sourceProject.paths] } : {}) } : { id: '', name: nameOf(directory), path: directory };
   const workspaceId = project.id.trim() || undefined;
   const draftWorkspaceId = isWorkspaceId(project.id) || isMultiPathWorkspace(project) || isBlankWorkspace(project) ? workspaceId : undefined;
+  const folderId = remoteProject?.folderId;
+  const draftContext = folderId ? JSON.stringify([project.id, folderId]) : draftWorkspaceId;
   const draftOptions = options.deviceChatPreferences ? { persistChatDraft: () => options.deviceChatPreferences!()?.persistChatDraft ?? null } : {};
-  const durable = openDraft(hostID, localTarget(directory, draftWorkspaceId), { ...draftOptions,
+  const durable = openDraft(hostID, localTarget(directory, draftContext), { ...draftOptions,
     discardLocalAttachment: async uri => {
       const lane = operation();
       if (lane?.current() && lane.scope) await native('runtime.discardStagedAttachment', { uri, expectedHost: lane.scope });
     },
-  }), key = receiptKey(hostID, directory, draftWorkspaceId), owner = ++nextOwner;
+  }), key = receiptKey(hostID, directory, draftContext), owner = ++nextOwner;
   const lane = lanes.get(key) ?? { tail: Promise.resolve(), owner };
   lane.owner = owner; lanes.set(key, lane);
   const receipt = signal<Receipt>({ version: 1, revision: 0, phase: 'draft', selection: {} });
@@ -170,7 +177,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
   };
   const current = () => ownedScope() && operation()?.current() === true && options.active();
   function assignOperation(next: PageOperation | null) {
-    if (!ownedScope() || next && (!next.current() || next.scope?.hostID && next.scope.hostID !== hostID)) { operation.set(null); return false; }
+    if (!ownedScope() || next && (!next.current() || next.scope?.hostID && next.scope.hostID !== connectionID)) { operation.set(null); return false; }
     if (operation() === next) return true;
     operation.set(next); return true;
   }
@@ -192,7 +199,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
   }
   const restore = () => enqueue(async () => {
     try {
-      const saved = receiptFrom(await draftStorage.getItem(key), directory);
+      const saved = receiptFrom(await draftStorage.getItem(key), directory, remoteProject);
       if (!hydrated) restoredRemote = saved.phase !== 'draft';
       receipt.set(saved); hydrated = true; status.set('ready'); error.set('');
     }
@@ -206,7 +213,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
       if (!hydrated) throw new Error('new-session-not-restored');
       if (!(allowRetired ? lane.owner === owner : ownsJournal())) throw new Error('new-session-source-retired');
       if (!allowRetired) assertCurrent(captured);
-      const stored = receiptFrom(await draftStorage.getItem(key), directory);
+      const stored = receiptFrom(await draftStorage.getItem(key), directory, remoteProject);
       if (!allowRetired) assertCurrent(captured);
       if (stored.revision !== next.revision) throw new Error('new-session-receipt-conflict');
       const saved: Receipt = { ...next, revision: stored.revision + 1 };
@@ -249,7 +256,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
     const model = record(authority.model);
     if (authority.id !== target.id || selection.agent && authority.agent !== selection.agent || selection.model && (model.id !== selection.model.id || model.providerID !== selection.model.providerID || variantOf(model.variant) !== variantOf(selection.model.variant))) throw new Error('new-session-selection-not-confirmed');
   }
-  function submit(sendOptions: Pick<SendOptions, 'inputMode'> & { presetText?: string; onPreview?: (submission: Pick<Submission, 'id' | 'text'>) => void } = {}): Promise<NativeNewSessionHandoff | null> {
+  function submit(sendOptions: Pick<SendOptions, 'inputMode'> & { presetText?: string; onPreview?: (submission: Pick<Submission, 'id' | 'text' | 'files'>) => void } = {}): Promise<NativeNewSessionHandoff | null> {
     if (submitFlight) return submitFlight;
     let captured: ReturnType<typeof captureOperation>;
     try { captured = captureOperation(); } catch (failure) { return Promise.reject(failure); }
@@ -259,7 +266,8 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
     const flight = (async () => {
       submitting.set(true); error.set('');
       try {
-        await restoration; assertCurrent(captured);
+        if (!hydrated || durable.status() !== 'ready') await restoration;
+        assertCurrent(captured);
         if (!directory) throw new Error('new-session-directory-required');
         let value = receipt();
         if (value.phase === 'draft') { firstOperation = assigned; restoredRemote = false; }
@@ -280,9 +288,9 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
               if (command) submission.command = command;
             }
             durable.pendingSend.set(submission);
-            if (mode === 'normal' && !submission.command && !submission.files.length && capturedText.trim()) {
-              try { sendOptions.onPreview?.({ id: submission.id, text: document.text || capturedText }); } catch { /* The draft receipt owns submission. */ }
-            }
+          }
+          if (submission.inputMode !== 'shell' && !submission.command && (submission.text.trim() || submission.preparedText?.trim() || submission.files.length)) {
+            try { sendOptions.onPreview?.({ id: submission.id, text: submission.text || submission.preparedText || '', files: submission.files }); } catch { /* The draft receipt owns submission. */ }
           }
           // Persist exact text/sidecars/files before the create write-ahead record.
           await durable.flush(); assertCurrent(captured);
@@ -296,7 +304,8 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
           knownCreated.set(null);
           const response = record(unwrap(await captured.request('/api/session', 'POST', { location: { directory }, ...(metadata ? { metadata } : {}) })));
           if (!text(response.id)) throw new Error('Server returned no session ID');
-          const created: ChatTarget = { kind: 'session', id: text(response.id), title: text(response.title) || project.name, directory };
+          const created: ChatTarget = { kind: 'session', id: text(response.id), title: text(response.title) || project.name, directory,
+            ...(remoteProject ? { remote, remoteProject: { ...remoteProject, folderId: undefined } } : {}) };
           knownCreated.set(created);
           // Retain a known target even if this page was closed during creation.
           value = await write({ ...value, phase: 'created', inputID: submission.id, target: created }, captured, true);
@@ -313,6 +322,19 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
           const submission = durable.pendingSend();
           if (!submission || submission.id !== value.inputID || !submission.references) throw new Error('new-session-snapshot-missing');
           await configure(value.target, value.selection, captured, readOnly); assertCurrent(captured);
+          if (folderId) {
+            const snapshot = record(await captured.request('/api/session-folders'));
+            const foldersMap = record(snapshot.foldersMap), folders = foldersMap[directory];
+            if (!Array.isArray(folders) || !Array.isArray(snapshot.collapsedFolderIds)) throw new Error('Invalid remote session folders');
+            const destination = folders.find(folder => folder.id === folderId);
+            if (!destination) throw new Error('Remote target folder no longer exists');
+            const sessionID = value.target.id;
+            if (!Array.isArray(destination.sessionIds) || !destination.sessionIds.includes(sessionID)) {
+              const next = folders.map(folder => ({ ...folder, sessionIds: [...(Array.isArray(folder.sessionIds) ? folder.sessionIds.filter((id: unknown) => id !== sessionID) : []), ...(folder.id === folderId ? [sessionID] : [])] }));
+              await captured.request('/api/session-folders', 'POST', { ...snapshot, foldersMap: { ...foldersMap, [directory]: next }, updatedAt: Date.now() });
+              assertCurrent(captured);
+            }
+          }
           const destination = openDraft(hostID, value.target, draftOptions);
           try {
             await destination.ready; assertCurrent(captured);
@@ -408,7 +430,8 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
     if (authority.id !== selectedID || (text(record(authority.location).directory) || text(authority.directory)) !== directory) throw new Error('new-session-recovery-directory-mismatch');
     if (value.workspaceId && readSessionWorkspaceId(authority) !== value.workspaceId) throw new Error('new-session-recovery-directory-mismatch');
     if (rowsFrom(messages).length || rowsFrom(inbox).length || activeFrom(active, selectedID)) throw new Error('new-session-recovery-not-empty');
-    const target: ChatTarget = { kind: 'session', id: selectedID, title: text(authority.title) || project.name, directory };
+    const target: ChatTarget = { kind: 'session', id: selectedID, title: text(authority.title) || project.name, directory,
+      ...(remoteProject ? { remote, remoteProject } : {}) };
     knownCreated.set(target);
     await write({ ...value, phase: 'created', target }, captured);
     status.set('ready'); error.set('');
@@ -428,7 +451,7 @@ export function openNativeNewSession(options: { project?: Project; directory?: s
     try { await write({ ...value, admission: phase }, captured); }
     catch (failure) { if (captured.current()) admissionWriteUnknown = true; throw failure; }
   }
-  return { directory, hostID, generation, project: { ...project }, durable, ready, status, error, submitting, current, replaceOperation, captureOperation, operation, ownedScope, noteAdmission, admission: () => admissionWriteUnknown ? 'unknown' as const : receipt().admission,
+  return { directory, hostID, generation, project: { ...project }, remoteProject, durable, ready, status, error, submitting, current, replaceOperation, captureOperation, operation, ownedScope, noteAdmission, admission: () => admissionWriteUnknown ? 'unknown' as const : receipt().admission,
     selection: () => selectionFrom(receipt().selection),
     phase: () => receipt().phase, target: () => { const value = receipt(); return value.phase === 'created' || value.phase === 'installed' ? { ...value.target } : null; },
     creationUnknown: () => receipt().phase === 'creating' && !knownCreated(), inputID: () => { const value = receipt(); return value.phase === 'draft' ? durable.pendingSend()?.id : value.inputID; },

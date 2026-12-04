@@ -77,6 +77,7 @@ export function createHost({ hostID = 'new-session-fixture', lease = 'new-sessio
           || !input.expectedHost || Object.keys(input.expectedHost).sort().join(',') !== 'hostID,lease'
           || input.expectedHost.hostID !== hostID || input.expectedHost.lease !== lease) throw new Error('Invalid new-session fixture attachment pick');
         attachmentPicks.set(input.requestId, { ...input.expectedHost });
+        if (input.kind === 'images') return { uri: 'attachment://fixture/photo', name: 'fixture-photo.png', mime: 'image/png' };
         return { uri: 'attachment://fixture/note', name: 'fixture-note.txt', mime: 'text/plain' };
       }
       if (name === 'runtime.cancelAttachment') {

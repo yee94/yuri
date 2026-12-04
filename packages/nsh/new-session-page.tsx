@@ -1,8 +1,9 @@
-import { cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type ViewRef } from 'nsh';
 import { Speech, type SpeechSession } from './system-speech';
 import { Button, Input } from 'nsh/base';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
+import { chatHeaderLayout } from './chat-header-layout';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
 import { ChatModels } from './chat-models';
@@ -32,9 +33,12 @@ import { ModelPickerFooter } from './model-picker-footer';
 import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { native } from './runtime';
-import { app, captureHostRequest, reportOwnedError } from './state';
+import { app, captureHostOperation, reportOwnedError } from './state';
+import { remoteProjectDraft, remoteProjectEntries, type RemoteProjectDraftTarget } from './projects-remote-catalog';
+import { ProjectDirectorySheet } from './project-directory-sheet';
 import { createAttachmentPick } from './attachment-pick';
 import { NativeAttachmentCard } from './attachment-card';
+import { pickedAttachmentsFrom } from './attachments';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
 import { createNewSessionCatalog } from './new-session-selection';
 import { agentDraftSelection, closestStarter, defaultDraftSelection, findDraftAgent, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
@@ -50,34 +54,37 @@ export interface NativeNewSessionPageProps {
   deviceChatPreferences?: Parameters<typeof createNativeNewSessionOwnership>[0]['deviceChatPreferences'];
   project?: Project;
   directory?: string;
+  remote?: RemoteProjectDraftTarget;
   sessionMetadata?: Parameters<typeof createNativeNewSessionOwnership>[0]['sessionMetadata'];
   active: boolean;
   projects?: Project[];
   /** Current active owner only; undefined clears the model but retains directory. */
   onSelection?: (directory: string, selection?: { providerID: string; modelID: string; variant?: string }, agent?: string) => void;
   onOpenChat: (target: ChatTarget, handoff: NativeNewSessionPageHandoff, presentation?: NativeFirstSendPresentation) => void;
+  page?: typeof NavPage;
   /** Notification only: native NavStack has already popped. Do not pop again. */
   onBack?: () => void;
 }
 
 export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
+  const Page = props.page ?? NavPage;
   let alive = true;
   const current = () => alive && props.active && lifecycle() === 'active';
   const ownership = signal<Ownership | null>(null), switching = signal(false), notice = signal<ToastMessage | null>(null), starterGesture = signal(false);
   const branchNotice = signal<ToastMessage | null>(null);
-  function open(project?: Project, directory?: string) {
+  function open(project?: Project, directory?: string, remote?: RemoteProjectDraftTarget) {
     try {
       const initialDirectory = props.directory ?? getWorkspacePrimaryPath(props.project);
       const sessionMetadata = project?.id === props.project?.id && (directory ?? getWorkspacePrimaryPath(project)) === initialDirectory ? props.sessionMetadata : undefined;
-      const next = createNativeNewSessionOwnership({ project, directory, sessionMetadata, active: current, deviceChatPreferences: props.deviceChatPreferences });
+      const next = createNativeNewSessionOwnership({ project, directory, remote, sessionMetadata, active: current, deviceChatPreferences: props.deviceChatPreferences });
       ownership.set(next);
       // A receipt left in `installed` by an interrupted handoff would freeze Agent/Model forever.
-      void next.owner.ready.then(() => next.owner.phase() === 'installed' && !next.transferred() ? next.owner.discardStale() : false).catch(() => {});
+      if (!remote) void next.owner.ready.then(() => next.owner.phase() === 'installed' && !next.transferred() ? next.owner.discardStale() : false).catch(() => {});
     }
     catch { notice.set({ kind: 'error', title: t('common.unavailable') }); }
   }
-  open(props.project, props.directory);
-  async function changeProject(project: Project | undefined, directory: string) {
+  open(props.remote?.project ?? props.project, props.remote?.directory ?? props.directory, props.remote);
+  async function changeProject(project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) {
     const previous = ownership();
     if (!current() || switching() || !previous || previous.owner.phase() !== 'draft' || previous.owner.submitting()) return;
     const operation = previous.owner.operation()!;
@@ -89,7 +96,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
       if (!current() || !operation.current()) return;
       await previous.disposePage();
       if (!alive || !operation.current()) return;
-      open(project, directory);
+      open(project, directory, remote);
     } catch (failure) {
       reportOwnedError(failure, { scope: operation.scope, current: () => current() && operation.current() });
     }
@@ -98,51 +105,60 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   effect(() => {
     const entry = ownership();
     if (!current() || !entry?.transferred() || !entry.released()) return;
-    open(entry.owner.project.id ? entry.owner.project : undefined, entry.owner.directory);
+    open(entry.owner.project.id ? entry.owner.project : undefined, entry.owner.directory, entry.owner.remoteProject);
   });
   cleanup(() => { alive = false; void ownership()?.disposePage().catch(() => {}); });
-  return <NavPage testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !starterGesture()} onDismiss={() => { starterGesture.set(false); void ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
+  return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !starterGesture()} onDismiss={() => { starterGesture.set(false); void ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
     <NativeToast testID="new-session-branch-complete" message={branchNotice()} active={current()} />
      <NativeToast testID="new-session-open-notice" message={notice()} active={current()} />
-    <Each of={ownership() ? [ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onSelection={props.onSelection} onStarterGestureChange={active => starterGesture.set(active)} onBranchNotice={branchNotice.set} />}</Each>
-  </NavPage>;
+    <Each of={ownership() ? [ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onSelection={props.onSelection} onStarterGestureChange={active => starterGesture.set(active)} onBranchNotice={branchNotice.set} transparentHeader={!!props.page} />}</Each>
+  </Page>;
 }
 
-function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void }) {
-  const request = captureHostRequest();
+function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean }) {
   const ownership = props.ownership, owner = ownership.owner;
+  const remote = owner.remoteProject?.remote;
+  const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
   const panel = signal<'model' | 'agent' | 'project' | 'branch' | null>(null), mode = signal<'normal' | 'shell'>('normal');
-  const branchBusy = signal(false);
+  const branchBusy = signal(false), addingProject = signal(false);
+  let addProjectRequested = false;
   const notice = signal<ToastMessage | null>(null), pending = signal(false), attaching = signal(false), recording = signal(false), commands = signal<Row[]>([]);
   const anchor = signal<ViewRef | null>(null);
   let editor: ViewRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false;
   let alive = true, speech: SpeechSession | undefined, speechOperation = 0;
-  let pendingProject: { project: Project | undefined; directory: string } | undefined;
+  let pendingProject: { project: Project | undefined; directory: string; remote?: RemoteProjectDraftTarget } | undefined;
   const current = () => alive && props.active() && owner.current() && !props.switching();
-  const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory };
+  const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory, ...(remote ? { remote } : {}) };
   const preview = signal<ReturnType<typeof nativeBodyRows>[number] | null>(null);
+  const headerInset = () => props.transparentHeader && platform.os === 'ios'
+    ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight
+    : androidNavigationHeaderTopInset();
   const previewFlight = createNativeSendFlight(false);
   const submittedText = () => {
     const message = preview()?.head;
     return message ? previewFlight.composerSnapshot('', true, message) : '';
+  };
+  const showDraftAttachments = () => {
+    const row = preview();
+    return !row || previewFlight.awaitsReveal(row.head.id);
   };
   const previewStatus = createNativeReplyStatusPresentation(() => {
     const row = preview();
     return row ? { turnID: row.key, label: t('chat.assistantStatus.sendingMessage'), generic: false } : null;
   }, current);
   const showError = (title: string) => notice.set({ kind: 'error', title });
-  const attachmentPicker = createAttachmentPick({ target: { kind: 'session', id: 'new-session-draft' }, current, call: native,
-    busy: value => attaching.set(value), receive: attachment => owner.setAttachments([...owner.durable.attachments(), attachment]),
+  const attachmentPicker = createAttachmentPick({ target: previewTarget, current, call: native,
+    busy: value => attaching.set(value),
     failed: (phase, failure, retirement) => { if (current()) showError(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
   const selectionEnabled = () => current() && owner.phase() === 'draft' && !owner.submitting();
   const branchRoot = isBlankWorkspace(owner.project) || isMultiPathWorkspace(owner.project) ? '' : getWorkspacePrimaryPath(owner.project);
   const branches = createDraftBranchCatalog(owner, branchRoot, current);
   const pickerLabelStyle = { fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, flexShrink: 1, numberOfLines: 1 } as const;
   const pickerChip = 'h-[26px] px-1.5 flex-row items-center gap-1.5 rounded-lg active:bg-accent disabled:opacity-40';
-  const catalog = createNewSessionCatalog(owner.directory, () => alive && owner.current(), request, app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined);
+  const catalog = createNewSessionCatalog(owner.directory, () => alive && owner.current(), request, remote ? JSON.stringify([app.runtimeScope(), remote]) : app.runtimeScope() ? JSON.stringify(app.runtimeScope()) : undefined, !!remote);
   let publishedSelection: string | undefined;
   effect(() => {
-    if (!props.onSelection || !current()) { publishedSelection = undefined; return; }
+    if (remote || !props.onSelection || !current()) { publishedSelection = undefined; return; }
     const draftSelection = owner.selection(), model = draftSelection.model;
     const selection = model?.providerID && model.id ? { providerID: model.providerID, modelID: model.id, ...(model.variant !== undefined ? { variant: model.variant } : {}) } : undefined;
     const signature = JSON.stringify([owner.directory, selection, draftSelection.agent]);
@@ -171,6 +187,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     submitPass: presetText => { void submit(presetText); },
   });
   const keyboard = createNativeReferenceKeyboard({ active: () => current() && !panel() && mode() === 'normal' && !recording(), scope: () => owner.durable.scope, text: owner.durable.draft, references: owner.durable.references, insert: owner.insertReference,
+    editAttachmentCitations: owner.durable.editAttachmentCitations,
     chooseCommand: commandRouter.choose,
     commandActions: () => ['new', 'model', 'compact'],
     commandOwner: owner.operation,
@@ -208,15 +225,21 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     const pressedSource = pressedFiles.length ? attachmentStrip : starter ?? editor;
     const pressedViewport = windowSize();
     const pressedMeasurement = pressedSource?.measure().catch(() => null);
-    await perform(async () => {
+    await batch(() => perform(async () => {
       const receipt = await owner.submit({ inputMode: mode(), ...(presetText !== undefined ? { presetText } : {}), onPreview: input => {
         if (!current()) return;
         const selection = owner.selection();
-        const message = messageFrom({ id: input.id, role: 'user', parts: [{ type: 'text', text: input.text }], model: selection.model, agent: selection.agent, time: { created: Date.now() } });
+        const media = input.files.length > 0;
+        const message = messageFrom({ id: input.id, role: 'user', parts: [
+          ...(input.text.trim() ? [{ type: 'text', text: input.text }] : []),
+          ...input.files.map(file => ({ ...file, type: 'file', filename: file.name })),
+        ], model: selection.model, agent: selection.agent, time: { created: Date.now() } });
         const row = message && nativeBodyRows([message])[0];
         if (!row) return;
-        if (pressedMeasurement) previewFlight.begin(input.id, pressedMeasurement, { sourceInset: starter ? 0 : 10, requireUpward: false });
-        preview.set(row);
+        batch(() => {
+          if (pressedMeasurement) previewFlight.begin(input.id, pressedMeasurement, { sourceInset: media || starter ? 0 : 10, requireUpward: false, media });
+          preview.set(row);
+        });
       } });
       if (!receipt || !current()) return;
       const pending = owner.durable.pendingSend();
@@ -247,15 +270,31 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         cancelKeyboardHandoff();
         throw failure;
       }
-    });
-    previewFlight.cancel();
-    preview.set(null);
+    }));
+    if (!ownership.transferred()) batch(() => { previewFlight.cancel(); preview.set(null); });
   }
+  const attachDisabled = () => !current() || !!preview() || attaching() || mode() === 'shell' || owner.durable.status() !== 'ready';
   async function attach(kind: 'images' | 'files') {
-    if (!current() || attaching() || mode() === 'shell') return;
+    if (attachDisabled()) return;
     const captured = owner.captureOperation();
-    const added = await attachmentPicker.pick(captured, kind);
-    if (added && captured.current() && current() && !panel() && mode() === 'normal' && !recording()) keyboard.focus();
+    if (!captured.scope) return;
+    const attachmentOwner = { hostID: captured.scope.hostID, target: previewTarget };
+    const selection = keyboard.selection(), revision = owner.durable.draftRevision();
+    let caret: number | undefined, insertedRevision: number | undefined;
+    const added = await attachmentPicker.pick(captured, kind, {
+      adopt(raw) {
+        let files;
+        try { files = pickedAttachmentsFrom(raw, attachmentOwner); }
+        catch { return false; }
+        caret = owner.durable.addPickedAttachments(files, revision === owner.durable.draftRevision() ? selection : undefined);
+        insertedRevision = owner.durable.draftRevision();
+        return true;
+      },
+      retire() {},
+    });
+    if (!added || !captured.current() || !current() || panel() || mode() !== 'normal' || recording()) return;
+    if (caret !== undefined && insertedRevision === owner.durable.draftRevision()) keyboard.restoreSelection(caret, true);
+    else keyboard.focus();
   }
   async function dictate() {
     if (recording()) { speech?.stop(); return; }
@@ -281,25 +320,25 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const projectTitleIndex = () => owner.project.name ? welcomeTitle().indexOf(owner.project.name) : -1;
   return <View class="flex-1">
     <NativeToast testID="new-session-action-notice" message={notice()} active={current()} />
-    <If when={ownership.transferred()} else={<>
+    <If when={ownership.transferred() && !preview()} else={<>
       <View class="flex-1" ref={previewFlight.transcriptRef}>
-      <If when={preview()} else={<Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + androidNavigationHeaderTopInset() }}>
+      <If when={preview()} else={<Scroll class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
         <View class="items-center">
           <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
-          <NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {
+          <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {
             if (!selectionEnabled() || pending() || recording() || attaching()) return;
             const draft = owner.durable.draft();
             mode.set('normal');
             if (item.ref.type === 'skill') owner.insertReference({ kind: 'skill', value: item.ref.name, label: item.ref.name, scope: owner.durable.scope }, 0, 0);
             else owner.setDraftText(`${item.submitText}${draft.trim() ? `\n${draft}` : ''}`);
             void submit(undefined, source);
-          }} />
+          }} /></If>
         </View>
         <If when={owner.creationUnknown() && !owner.submitting()}><NewSessionRecovery owner={owner} current={current} pending={pending} perform={perform} /></If>
         <If when={owner.phase() !== 'draft' && !owner.submitting() && !!owner.durable.pendingSend()}><View testID="new-session-captured-input" class="rounded-xl bg-card p-3 gap-2"><Text class="text-xs text-muted-foreground">{newSessionText('capturedInput')}</Text><Text class="text-sm text-foreground">{owner.durable.pendingSend()?.text}</Text><Each of={owner.durable.pendingSend()?.files ?? []}>{file => <Text class="text-xs text-muted-foreground">{file().name}</Text>}</Each></View></If>
         <If when={!!owner.target()}><Text testID="new-session-existing-target" class="text-sm text-muted-foreground">{newSessionText('selectedSession', { id: owner.target()?.id ?? '' })}</Text></If>
-      </Scroll>}>{row => <View class="px-3 pt-2" testID="new-session-send-preview" style={{ paddingTop: androidNavigationHeaderTopInset() + 8 }}>
-        <NativeSendFlightRow flight={previewFlight} id={row().head.id} render={() => <NativeTranscriptBody row={row()} sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} />} />
+      </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal, paddingTop: headerInset() + nativeDensity().chat.transcript.paddingTop + 8 }}>
+        <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} />} />
         <View class="mt-8">
           <NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(provider => provider.id === row().head.providerID), row().head.modelID)} />
           <NativeSessionReplyStatus presentation={previewStatus} current={current} />
@@ -310,9 +349,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
           <Button testID="new-session-project" class={pickerChip} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
             accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => { Keyboard.dismiss(); panel.set('project'); }}>
-            <NativeProjectIcon project={owner.project} active={current()} size={14} fallback={<Icon name="folder" size={14} />} />
+            <If when={!!remote} else={<NativeProjectIcon project={owner.project} active={current()} size={14} fallback={<Icon name="folder" size={14} />} />}><Icon name="computer" size={14} /></If>
             <Text class="text-foreground" style={pickerLabelStyle}>{owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}</Text>
           </Button>
+          <If when={!!remote}><Text testID="new-session-remote-host" class="min-w-0 shrink text-muted-foreground" style={pickerLabelStyle}>{owner.remoteProject?.hostLabel}</Text></If>
           <If when={!!branchRoot && (!!branches.branch() || branches.chipError())}>
             <Button testID="new-session-branch" class={pickerChip} style={{ maxWidth: '50%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
               accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => { Keyboard.dismiss(); panel.set('branch'); }}>
@@ -328,10 +368,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           label={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')}
           placeholder={t(mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} readonly={recording() || !current() || !!preview()}
           onChange={event => { if (preview()) return; const value = keyboard.beforeChange(event.value); if (!owner.durable.draft() && mode() === 'normal' && value.startsWith('!')) { mode.set('shell'); owner.setDraftText(value.slice(1)); } else owner.setDraftText(value); keyboard.refresh(); }}
-          onAttach={kind => { void attach(kind); }} attachDisabled={!current() || !!preview() || attaching() || mode() === 'shell'}
+           onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()}
           voiceVisible recording={recording()} voiceDisabled={!current() || owner.submitting()} onDictation={() => { void dictate(); }}
           modeControl={<If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
-          accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={owner.durable.attachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={{ kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory }} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
+          accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
            <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={value => { Keyboard.dismiss(); panel.set(value); }} onError={() => showError(newSessionText('operationFailed'))} />
           <NativeComposerSend filledWhenDisabled optimistic={!!preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={!current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || keyboard.composing() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown()} onPress={() => { void submit(); }} />
         </NativeSessionComposer>
@@ -341,14 +381,19 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     </>}><View testID="new-session-transferred" class="p-5 gap-3"><Text class="text-sm text-muted-foreground">{newSessionText('handedOff')}</Text></View></If>
     <NativeNewSessionModal value={panel()} active={selectionEnabled} dismissible={!branchBusy()} onClose={() => panel.set(null)} onDismiss={value => {
       if (value !== 'project' && value !== 'branch') return;
+      if (addProjectRequested) { addProjectRequested = false; if (selectionEnabled() && !panel()) addingProject.set(true); return; }
       const choice = pendingProject; pendingProject = undefined;
-      if (choice && selectionEnabled() && !panel() && (choice.directory !== owner.directory || choice.project?.id !== (owner.project.id || undefined))) void props.onChangeProject(choice.project, choice.directory);
+      if (choice && selectionEnabled() && !panel() && (choice.directory !== owner.directory || choice.project?.id !== (owner.project.id || undefined) || JSON.stringify(choice.remote?.remote) !== JSON.stringify(remote))) void props.onChangeProject(choice.project, choice.directory, choice.remote);
     }} height={pickerSheetHeight(windowSize().height, safeArea())}>{(value, active, close, sheet) => <>
       <If when={value === 'model' || value === 'agent'}><ChatModels draft={owner} initialTab={value === 'agent' ? 'agent' : 'model'} active={active} onDone={close} sheet={sheet} embedded /></If>
-      <If when={value === 'project'}><NewSessionProjects owner={owner} sheet={sheet} projects={props.projects} current={active} onChoose={async (project, directory) => { if (active()) { pendingProject = { project, directory }; close(); } }} /></If>
+      <If when={value === 'project'}><NewSessionProjects owner={owner} sheet={sheet} projects={props.projects} current={active} onChoose={async (project, directory, remote) => { if (active()) { pendingProject = { project, directory, remote }; close(); } }}
+        onAddProject={() => { if (active()) { addProjectRequested = true; close(); } }} /></If>
       <If when={value === 'branch'}><NewSessionBranches owner={owner} sheet={sheet} catalog={branches} active={active} close={close} onBusy={value => branchBusy.set(value)} onNotice={props.onBranchNotice}
-        onChoose={directory => { if (active()) { pendingProject = { project: owner.project.id ? owner.project : undefined, directory }; close(); } }} /></If>
+        onChoose={directory => { if (active()) { pendingProject = { project: owner.project.id ? owner.project : undefined, directory, remote: owner.remoteProject && { ...owner.remoteProject, directory, folderId: undefined } }; close(); } }} /></If>
     </>}</NativeNewSessionModal>
+    <If when={addingProject()}><ProjectDirectorySheet active={selectionEnabled} onClosed={() => addingProject.set(false)}
+      onAdded={project => { void props.onChangeProject(project, getWorkspacePrimaryPath(project)); }}
+      onRemoteAdded={draft => { void props.onChangeProject(draft.project, draft.directory, draft); }} /></If>
   </View>;
 }
 
@@ -404,7 +449,6 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
 }
 
 function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: () => boolean; visible: () => boolean; onSubmit: (item: StarterItem, source?: ViewRef | null) => void; onGestureActiveChange?: (active: boolean) => void }) {
-  const request = captureHostRequest();
   const global = signal<DraftStarterRef[]>([]), project = signal<DraftStarterRef[]>([]), commands = signal<Row[]>([]), skills = signal<Row[]>([]);
   const globalReady = signal(false), projectReady = signal(false), loading = signal(false), catalogBusy = signal(false), saving = signal(false);
   const notice = signal<ToastMessage | null>(null);
@@ -423,7 +467,7 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
   const items = computed(() => [...resolveStarters(global(), 'global', commands(), skills(), t), ...resolveStarters(project(), 'project', commands(), skills(), t)]);
   async function send(path: string, method?: string, body?: unknown) {
     if (!current()) throw new Error('new-session-stale-starters');
-    const result = await request(path, method, body);
+    const result = await props.owner.captureOperation().request(path, method, body);
     if (!current()) throw new Error('new-session-stale-starters');
     return result;
   }
@@ -564,21 +608,30 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
         <If when={overflow() || expanded()}><Button testID="new-session-presets-expand" class="size-6 rounded-md items-center justify-center active:bg-accent" hitSlop={6} accessibilityLabel={t(expanded() ? 'chat.draftStarters.collapse' : 'chat.draftStarters.expand')} onPress={() => { if (!chipsActive() || saving()) return; if (touchActive) suppressed = true; cancelDrag(); expanded.set(!expanded()); }}><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} /></Button></If>
         <View ref={ref => refs.set(STARTER_TRASH, ref)} class="absolute -top-8 right-0 h-8 w-9" style={{ pointerEvents: 'none' }}><If when={!!drag()}><View testID="new-session-presets-trash" accessibilityLabel={t('chat.draftStarters.remove')} class="flex-1 items-center justify-center rounded-md"><Icon name="delete-bin" size={14} color={token(drag()?.over === STARTER_TRASH ? 'destructive' : 'muted-foreground')} /></View></If></View>
       </View>
-      <If when={loading()}><Text class="text-xs text-muted-foreground">{t('common.loading')}</Text></If>
      </View></If>
      <NativeToast testID="new-session-presets-write-notice" message={notice()} active={props.active()} />
   </>;
 }
 
-function NewSessionProjects(props: { owner: Ownership['owner']; sheet: ModelPickerSheet; projects: () => Project[]; current: () => boolean; onChoose: (project: Project | undefined, directory: string) => Promise<void> }) {
+function NewSessionProjects(props: { owner: Ownership['owner']; sheet: ModelPickerSheet; projects: () => Project[]; current: () => boolean; onChoose: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onAddProject: () => void }) {
   const directory = signal(props.owner.directory), pending = signal(false), search = signal('');
+  const remoteProjects = signal<ReturnType<typeof remoteProjectEntries>['entries']>([]);
+  const operation = captureHostOperation();
+  if (operation.scope) void operation.request('/api/hosts').then(value => {
+    if (operation.current() && props.current()) remoteProjects.set(remoteProjectEntries(value).entries);
+  }).catch(() => {});
   const results = computed(() => scoreByFuzzyQuery(props.projects(), search().trim(), project => [project.name, ...getWorkspacePaths(project)]).map(entry => entry.item));
-  async function choose(project: Project | undefined, path: string) { if (!props.current() || pending() || !path.trim()) return; pending.set(true); try { await props.onChoose(project, path.trim()); } finally { pending.set(false); } }
+  const remoteResults = computed(() => scoreByFuzzyQuery(remoteProjects(), search().trim(), ({ project, host }) => [project.label || nameOf(project.path), project.path, host?.name ?? '']).map(entry => entry.item));
+  async function choose(project: Project | undefined, path: string, remote?: RemoteProjectDraftTarget) { if (!props.current() || pending() || !path.trim()) return; pending.set(true); try { await props.onChoose(project, path.trim(), remote); } finally { pending.set(false); } }
   function chooseDirectory() {
     const path = normalizeWorkspacePath(directory());
     const match = (project: Project) => getWorkspacePaths(project).reduce((size, root) => path === root || path.startsWith(root === '/' ? '/' : `${root}/`) ? Math.max(size, root.length) : size, 0);
     const current = props.owner.project;
-    if (current.id && (path === normalizeWorkspacePath(props.owner.directory) || match(current))) { void choose(current, path); return; }
+    if (current.id && (path === normalizeWorkspacePath(props.owner.directory) || match(current))) {
+      const remote = props.owner.remoteProject;
+      void choose(current, path, remote && { ...remote, directory: path, folderId: path === remote.directory ? remote.folderId : undefined }); return;
+    }
+    if (props.owner.remoteProject) return;
     const matches = props.projects().map(project => ({ project, size: match(project) })).filter(entry => entry.size > 0).sort((a, b) => b.size - a.size);
     const project = matches[0]?.size !== matches[1]?.size ? matches[0]?.project : undefined;
     void choose(project ?? { id: '', name: nameOf(path), path }, path);
@@ -592,18 +645,30 @@ function NewSessionProjects(props: { owner: Ownership['owner']; sheet: ModelPick
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-4" contentStyle={props.sheet.native ? { paddingBottom: 16 + props.sheet.clippedBottom() } : undefined}>
       <If when={results().length > 0}><View class="rounded-2xl bg-card overflow-hidden px-1 py-1">
       <Each of={results()}>{project => <Button testID={`new-session-project-${project().id}`} class="min-h-[64px] px-3 py-2 gap-3 flex-row items-center rounded-xl active:bg-accent disabled:opacity-40"
-        disabled={!props.current() || pending()} selected={project().id === props.owner.project.id} onPress={() => { void choose(project(), project().id === props.owner.project.id ? props.owner.directory : getWorkspacePrimaryPath(project())); }}>
+        disabled={!props.current() || pending()} selected={!props.owner.remoteProject && project().id === props.owner.project.id} onPress={() => { void choose(project(), !props.owner.remoteProject && project().id === props.owner.project.id ? props.owner.directory : getWorkspacePrimaryPath(project())); }}>
         <NativeProjectIcon project={project()} active={props.current()} size={20} fallback={<Icon name="folder" size={20} />} />
         <View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{project().name}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{getWorkspacePrimaryPath(project())}</Text></View>
-        <If when={project().id === props.owner.project.id}><Icon name="check" size={16} /></If>
+        <If when={!props.owner.remoteProject && project().id === props.owner.project.id}><Icon name="check" size={16} /></If>
       </Button>}</Each></View></If>
-      <If when={search().trim() && !results().length}><Text class="p-3 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>
+      <Each of={remoteResults()} key={entry => entry.key}>{value => {
+        const entry = value(), hostLabel = entry.host?.name ?? entry.project.hostId, label = entry.project.label || nameOf(entry.project.path);
+        return <Button testID={`new-session-remote-project-${entry.project.id}`} class="min-h-[64px] px-3 py-2 gap-3 flex-row items-center rounded-xl active:bg-accent disabled:opacity-40" disabled={!props.current() || pending() || !entry.online} onPress={() => {
+          if (!entry.target) return;
+          const draft = remoteProjectDraft(entry.project, entry.target, hostLabel);
+          void choose(draft.project, draft.directory, draft);
+        }}><Icon name="computer" size={20} /><View class="flex-1 min-w-0 gap-1"><Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{label}</Text><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{hostLabel} · {entry.project.path}</Text></View></Button>;
+      }}</Each>
+      <If when={search().trim() && !results().length && !remoteResults().length}><Text class="p-3 text-sm text-muted-foreground">{t('commandPalette.empty.noResults')}</Text></If>
     </Scroll>
-    <ModelPickerFooter sheet={props.sheet} nativeClass="px-4">{() => <View class="flex-row gap-2 pt-2" style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}>
+    <ModelPickerFooter sheet={props.sheet} nativeClass="px-4">{() => <View class="gap-1 pt-2" style={{ paddingBottom: 12 + (keyboardFrame().height > 0 ? 0 : safeArea().bottom) }}><View class="flex-row gap-2">
       <Input testID="new-session-directory" class="flex-1 min-h-11 rounded-xl bg-card px-3 text-foreground android:placeholder:text-foreground/70" value={directory()} onChange={event => directory.set(event.value)} readonly={!props.current()}
         placeholder={t('directoryExplorerDialog.pathInput.placeholder')} accessibilityLabel={t('directoryExplorerDialog.pathInput.placeholder')} autoCapitalize="none" autoCorrect={false} />
       <NativeNewSessionInputAX field="directory" label={t('directoryExplorerDialog.pathInput.placeholder')} />
       <Button testID="new-session-directory-choose" class={action} disabled={!props.current() || pending() || !directory().trim()} onPress={chooseDirectory}><Text class="text-foreground">{t('directoryExplorerDialog.footer.select')}</Text></Button>
+    </View>
+      <Button testID="new-session-add-project" class="min-h-11 px-2 flex-row items-center gap-2 rounded-xl active:bg-accent disabled:opacity-40" disabled={!props.current() || pending()} onPress={props.onAddProject}>
+        <Icon name="folder-add" size={16} /><Text class="text-sm text-foreground">{t('chat.chatInput.draftPicker.newProject')}</Text>
+      </Button>
     </View>}</ModelPickerFooter>
   </View>;
 }

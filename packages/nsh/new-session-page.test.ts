@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NativeNewSessionPageHandoff } from './new-session';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
+import type { RemoteProjectDraftTarget } from './projects-remote-catalog';
 
 const harness = vi.hoisted(() => ({
   call: vi.fn(), get: vi.fn(), set: vi.fn(), storage: new Map<string, string>(),
@@ -23,7 +24,8 @@ type Node = { type: string | ((props: Record<string, unknown>) => unknown); prop
 const project = { id: 'p', name: 'Project', path: '/repo' };
 let receipt: NativeNewSessionPageHandoff | undefined;
 const flush = async () => { for (let index = 0; index < 160; index++) await Promise.resolve(); };
-const requests = () => harness.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && !input.path.startsWith('/api/git/branches?')).map(([, input]) => input);
+const isPageCatalogRequest = (path: string) => path.startsWith('/api/config/') || path.startsWith('/api/fs/');
+const requests = () => harness.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && !isPageCatalogRequest(input.path) && !input.path.startsWith('/api/git/branches?') && input.path !== '/api/hosts').map(([, input]) => input);
 beforeEach(async () => {
   vi.resetModules(); vi.useFakeTimers(); receipt = undefined; harness.storage.clear(); harness.cleanups = []; harness.effects = []; harness.stops = [];
   harness.get.mockReset().mockImplementation(async (key: string) => harness.storage.get(key) ?? null);
@@ -46,7 +48,7 @@ beforeEach(async () => {
 afterEach(async () => { harness.stops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); await receipt?.release(); await flush(); vi.useRealTimers(); });
 
 /** Actual production page callbacks, not an NSH renderer/layout simulation. */
-async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true) {
+async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true, remote?: RemoteProjectDraftTarget) {
   const api = await import('./new-session'), model = await import('./model'), state = await import('./state');
   const mobileControls = await import('../ui/src/components/chat/mobileControlsUtils'), touchGestures = await import('../ui/src/lib/touch-gestures/tap');
   const pickerHelpers = await import('./chat-models-helpers'), starters = await import('./new-session-ui-helpers'), selection = await import('./new-session-selection');
@@ -60,16 +62,24 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   };
   const active = source(true), keyboardHeight = source(0), lifecycle = source('active'), onBack = vi.fn(), nativeCommand = vi.fn(), keyboardDismiss = vi.fn(), firstSend = vi.fn();
   const uiRequest = vi.fn(async (path: string, method?: string, body?: unknown) => uiResponse(path, method, body));
-  const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), composing: () => false, selectedRange: () => undefined, onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
+  const hostRequest = harness.call.getMockImplementation()!;
+  harness.call.mockImplementation(async (name, input) => {
+    if (name === 'runtime.request' && isPageCatalogRequest(input.path)) {
+      return { status: 200, body: await uiRequest(input.path, input.method, input.body) };
+    }
+    return hostRequest(name, input);
+  });
+  const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), composing: () => false, selectedRange: () => undefined, selection: () => undefined, restoreSelection: vi.fn(), onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
   const commandPorts: Array<Parameters<typeof createNativeReferenceKeyboard>[0]> = [];
   const imports: Record<string, unknown> = {
-    nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
+    nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
       if (name !== 'yuri.sheet.presentation') throw new Error(`Unexpected native leaf ${name}`);
       expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissed', 'cancel'] });
       return name;
     }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: 390, height: 844 }), Keyboard: { dismiss: keyboardDismiss }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
     'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog' },
     './navigation-page': { NavPage: 'NavPage' },
+    './chat-header-layout': await import('./chat-header-layout'),
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0, AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children },
     './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => density.nativeLayoutDensity() }, './native-density': density, './chat-identity': { NativeAgentAvatar: 'Avatar', NativeModelLogo: 'Logo', nativeAgentAccent: () => 'foreground' }, './chat-models-helpers': pickerHelpers, './system-speech': { Speech: { available: async () => false } },
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,
@@ -79,8 +89,12 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,
+    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: vi.fn(), cancel: vi.fn(), awaitsReveal: () => false, composerSnapshot: () => '' }), NativeSendFlightRow: 'SendFlightRow', NativeSubmittedComposerText: 'SubmittedComposerText' },
+    './transcript-body': { NativeTranscriptBody: 'TranscriptBody' },
+    './transcript-body-model': await import('./transcript-body-model'),
+    './transcript-tools-turn': { createNativeReplyStatusPresentation: (read: () => unknown) => read, NativeSessionReplyStatus: 'ReplyStatus', NativeTurnHeader: 'TurnHeader' },
     './new-session': { ...api, createNativeNewSessionOwnership: (...args: Parameters<typeof api.createNativeNewSessionOwnership>) => { const owner = api.createNativeNewSessionOwnership(...args); owners.push(owner); return owner; } },
-    './new-session-copy': { newSessionText: (key: string) => key }, './chat-models': { ChatModels: 'Models' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest, query: (directory: string) => `directory=${encodeURIComponent(directory)}` }, './state': { ...state, captureHostRequest: () => uiRequest },
+    './new-session-copy': { newSessionText: (key: string) => key }, './chat-models': { ChatModels: 'Models' }, './project-directory-sheet': { ProjectDirectorySheet: 'ProjectDirectorySheet' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest, query: (directory: string) => `directory=${encodeURIComponent(directory)}` }, './state': { ...state, captureHostRequest: () => uiRequest },
     './new-session-native-owners': { NativeNewSessionPresentation: 'NativePresentation', NativeNewSessionInputAX: 'NativeInputAX' },
     './native-input-metadata': { NativeInputMetadata: 'NativeInputMetadata' }, './native-composer-spellcheck': { NativeComposerSpellcheck: 'NativeComposerSpellcheck' },
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
@@ -89,6 +103,8 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './voice-activity-icon': { NativeVoiceActivityIcon: 'VoiceActivityIcon' },
     './chat-haptics': { chatPressFeedback: () => {} }, './page-operations': {}, './catalog-cache': await import('./catalog-cache'), './model-variant-memory': {},
     './projects-icon': { NativeProjectIcon: 'ProjectIcon' }, './sheet-search': { NativeSheetSearch: 'Input' },
+    './projects-remote-catalog': { remoteProjectDraft: () => null, remoteProjectEntries: () => [] },
+    './attachments': await import('./attachments'),
     './error-notice': { NativeToast: 'Toast' },
     './projects-worktree-fields': { NativeWorktreeFields: 'WorktreeFields' },
     './model-picker-footer': { ModelPickerFooter: (p: { children: unknown }) => [p.children].flat().map(child => (child as () => unknown)()) },
@@ -135,7 +151,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const js = transpile(sourceFile);
   const exports: { NativeNewSessionPage?: (props: Record<string, unknown>) => Node } = {};
   vm.runInNewContext(js, { exports, ...ports }, { filename: 'new-session-page.tsx' });
-  const props = { project, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
+  const props = { project, remote, get active() { return active(); }, onBack, onOpenChat: (_target: unknown, next: NativeNewSessionPageHandoff, presentation: unknown) => { receipt = next; firstSend(presentation); } };
   const root = exports.NativeNewSessionPage!(props);
   if (waitForRestore) await owners[0]!.owner.ready;
   const cache = new Map<Node['type'], Map<unknown, unknown>>();
@@ -157,7 +173,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
       const content = nodes(instances.get(key));
       return node.type === nativeSheet.NativeSheet ? [node, ...content] : content;
     }
-    if (node.type === 'If') return nodes(node.props.when ? node.children : node.props.else);
+    if (node.type === 'If') return nodes(node.props.when ? node.children.map(child => typeof child === 'function' ? child(() => node.props.when) : child) : node.props.else);
     if (node.type === 'Each') {
       const child = node.children[0] as (item: () => unknown) => unknown;
       let items = eachCache.get(node); if (!items) { items = new Map(); eachCache.set(node, items); }
@@ -231,7 +247,7 @@ describe('new-session production page callback boundary', () => {
     expect(page.keyboard.focus).not.toHaveBeenCalled();
     select('files'); await flush();
     expect(page.owners[0].owner.durable.attachments()).toEqual([file]);
-    expect(page.keyboard.focus).toHaveBeenCalledTimes(1);
+    expect(page.keyboard.restoreSelection).toHaveBeenCalledExactlyOnceWith(expect.any(Number), true);
     page.unmount();
   });
   it.each(['hidden', 'unmount'])('actual attachment callback captures original session scope and exactly cancels on %s', async reason => {
@@ -393,8 +409,7 @@ describe('new-session production page callback boundary', () => {
     expect(measure).toHaveBeenCalledTimes(1);
     expect(page.keyboardDismiss).not.toHaveBeenCalled();
     expect(call).toHaveBeenCalledExactlyOnceWith('navigation.keyboard-handoff', {}, { timeout: 250 });
-    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, keyboardHandoff: 42, sourceInset: 10 }));
-    await expect(page.firstSend.mock.calls[0]![0].source).resolves.toEqual(geometry);
+    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, keyboardHandoff: 42, sourceInset: 10, previewed: true, source: undefined }));
     expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1); page.unmount(); expect(receipt!.released()).toBe(false);
     const state = await import('./state'), api = await import('./new-session'), chat = state.createChat(receipt!.receipt.target); await chat.draftReady; await flush();
     expect(await api.sendNewSessionHandoff(chat, receipt!.receipt)).toBe(true); await receipt!.owner.complete(receipt!.receipt); expect(receipt!.owner.durable.draft()).toBe('');
@@ -408,6 +423,26 @@ describe('new-session production page callback boundary', () => {
     expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: false }));
     expect(call).not.toHaveBeenCalled();
     page.unmount(); await receipt!.release();
+  });
+  it('resumes an installed remote draft with the same session and input after reopening', async () => {
+    const remote = { project, directory: project.path, hostLabel: 'Remote', remote: { hubId: 'hub', hostId: 'target', instanceId: 'target-instance', scopeGeneration: 'target-scope' } };
+    const base = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => base(name === 'runtime.remoteRequest' ? 'runtime.request' : name, input));
+    const { createNativeNewSessionOwnership } = await import('./new-session');
+    const previous = createNativeNewSessionOwnership({ remote, active: () => true });
+    await previous.owner.ready;
+    previous.owner.setDraftText('First remote input');
+    const first = (await previous.owner.submit())!;
+    await previous.disposePage();
+
+    const reopened = await pageFixture(undefined, undefined, true, remote);
+    await flush();
+    expect(reopened.owners[0].owner.phase()).toBe('installed');
+    (reopened.find('send').props.onPress as () => void)();
+    await flush();
+    expect(receipt?.receipt).toMatchObject({ target: { id: first.target.id, directory: first.target.directory, remote: remote.remote }, inputID: first.inputID });
+    expect(harness.call.mock.calls.filter(([name, input]) => name === 'runtime.remoteRequest' && input.method === 'POST' && input.path === '/api/session')).toHaveLength(1);
+    reopened.unmount();
   });
   it('native header owns Back and inactive page callbacks cannot edit or create', async () => {
     const page = await pageFixture(); expect(page.root.type).toBe('NavPage'); expect(page.root.props.headerLeft).toBeUndefined(); expect(page.root.props.popOnBack).toBeUndefined();

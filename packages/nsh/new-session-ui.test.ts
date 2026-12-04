@@ -49,7 +49,7 @@ function starters() {
     throw new Error('unexpected fixture request');
   });
   const factory = componentClosures('new-session-page.tsx', 'NativeNewSessionStarters', 'load, persist, startDrag, moveDrag, finishDrag, cancelDrag, layoutChip, global, project, items, refs, drag, notice, loading, saving', { ...basePorts, captureHostRequest: () => request, newSessionText: (key: string) => key });
-  const api = factory({ owner: { project: { id: 'root', path: '/workspace/root' }, directory: '/workspace/root/worktree', current: () => sameHost }, active: () => active, visible: () => true, onSubmit: vi.fn() });
+  const api = factory({ owner: { project: { id: 'root', path: '/workspace/root' }, directory: '/workspace/root/worktree', current: () => sameHost, captureOperation: () => ({ request }) }, active: () => active, visible: () => true, onSubmit: vi.fn() });
   return { api, request, files, location, settings: () => settings, setActive: (next: boolean) => { active = next; }, switchHost: () => { sameHost = false; }, handle: (next: typeof handler) => { handler = next; } };
 }
 afterEach(() => vi.useRealTimers());
@@ -131,6 +131,7 @@ describe('new-session composer selection notification (no native engine)', () =>
     const untracked = vi.fn((work: () => void) => work());
     const factory = componentClosures('new-session-page.tsx', 'NewSessionBody', '', {
       ...basePorts, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, createDraftBranchCatalog: () => ({}), createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
+      createNativeSendFlight: () => ({}), createNativeReplyStatusPresentation: () => ({}),
     });
     factory({ ownership: { owner: { directory, current: () => currentHost, selection: readSelection, durable: { draft } } }, active: () => active, switching: () => switching, onSelection: publish });
     return { run: effects[0], dispose: cleanups[0], publish, request, draft, readSelection, untracked,

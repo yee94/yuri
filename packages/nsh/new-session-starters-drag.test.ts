@@ -48,12 +48,12 @@ async function fixture(options: { global?: helpers.DraftStarterRef[]; project?: 
     return ts.visitNode(syntax, visit) as ts.SourceFile;
   };
   const ports = { ...helpers, ...picker, ...model, signal, computed: (work: () => unknown) => work, untracked: (work: () => unknown) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work),
-    captureHostRequest: () => request, t: (key: string) => key, token: (key: string) => key, h, Fragment: 'Fragment', If: 'If', Each: 'Each', View: 'View', Text: 'Text', Button: 'Button', Icon: 'Icon',
+    t: (key: string) => key, token: (key: string) => key, h, Fragment: 'Fragment', If: 'If', Each: 'Each', View: 'View', Text: 'Text', Button: 'Button', Icon: 'Icon',
     NativeToast: 'Toast', newSessionText: (key: string) => key,
   };
   const js = ts.transpileModule(declaration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' }, transformers: { before: [observe] } }).outputText;
   const create = new Function(...Object.keys(ports), `${js}; return NativeNewSessionStarters;`)(...Object.values(ports));
-  const tree: Node = create({ owner: { project: { id: 'fixture', path: '/fixture/project' }, directory: '/fixture/project', current: () => true }, active, visible, onSubmit: submit, onGestureActiveChange: gesture });
+  const tree: Node = create({ owner: { project: { id: 'fixture', path: '/fixture/project' }, directory: '/fixture/project', current: () => true, captureOperation: () => ({ request }) }, active, visible, onSubmit: submit, onGestureActiveChange: gesture });
   const instances = new WeakMap<Node, Map<unknown, unknown>>();
   const nodes = (value: unknown): Node[] => {
     if (Array.isArray(value)) return value.flatMap(nodes);

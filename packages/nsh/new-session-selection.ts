@@ -8,7 +8,7 @@ import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
 import { t } from './i18n';
 
 /** One present picker owns its reads. No session reads or selection mutations. */
-export function createNewSessionCatalog(directory: string, current: () => boolean, send: typeof request, scope?: string) {
+export function createNewSessionCatalog(directory: string, current: () => boolean, send: typeof request, scope?: string, remote = false) {
   type Providers = { providers: Row[]; partial: boolean; complete: boolean };
   const cache = scope ? nativeCatalogCache : createNativeCatalogCache();
   const key = (domain: string) => JSON.stringify([scope ?? null, domain === 'preferences' ? null : directory, domain]);
@@ -27,11 +27,13 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     cache.write(key('preferences'), picked); preferences.set(picked); preferencesReady.set(true);
   }
   async function persistPreference(action: 'favorite' | 'recent', entry: ModelRef, valid = current, request = send) {
-    const latest = pickerPreferences(await request('/api/config/settings'));
+    if (remote && action === 'recent') return;
+    const path = remote ? '/model-favorites' : '/api/config/settings';
+    const latest = pickerPreferences(await request(path));
     if (!valid()) return;
     if (!latest) throw new Error(t('assistants.state.invalidConfiguration'));
     const patch = preferenceUpdate(latest, action, entry);
-    const response = record(await request('/api/config/settings', 'PUT', patch));
+    const response = record(await request(path, 'PUT', patch));
     if (!valid()) return;
     if (response.ok === false || response.success === false) throw new Error(t('assistants.composer.selectionSaveFailed'));
     setPreferences({ ...latest, ...patch });
@@ -61,7 +63,7 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
         return { providers: retainComplete ? previous.providers : list(body.providers), partial, complete: !partial || retainComplete === true };
        }, value => { providers.set(value.providers); partial.set(value.partial); providersReady.set(value.complete || populated(value.providers)); }),
       apply<Row>('preferences', async () => {
-        const value = pickerPreferences(await send('/api/config/settings'));
+        const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));
         if (!value || value.failed === true || value.partial === true || value.complete === false) throw new Error('new-session-invalid-settings');
         return Object.fromEntries(['favoriteModels', 'recentModels', 'hiddenModels', 'providerOrder', 'defaultVariant', 'defaultModel', 'defaultAgent'].filter(name => value[name] !== undefined).map(name => [name, value[name]]));
       }, value => { preferences.set(value); preferencesReady.set(true); }),

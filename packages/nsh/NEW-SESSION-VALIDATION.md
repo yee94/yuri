@@ -82,7 +82,7 @@ import { sendNewSessionHandoff, type NativeNewSessionPageHandoff } from './new-s
 />
 ```
 
-- `onOpenChat` 是同步的导航接收回调；页面已完成 staging 才调用。Main 接收后可 push Chat，也可 replace draft route。不要提前挂空 Chat 与 staging 竞争同一个 Storage owner。
+- `onOpenChat` 是同步的交接回调；页面已完成 staging 才调用。生产入口在原 `NavPage` 内挂载 Chat，避免提前打开 Chat 与 staging 竞争同一个 Storage owner。
 - `NavPage` 使用系统 header/Back、默认 native pop/swipe，无自绘返回按钮。`onBack` 是 **onDismiss 通知**，不是请求 main 执行 pop 的命令。
 - Host 必须已选中。主路由换 Host/目标 props 时应重建页面；旧 owner 被 generation + `switching` fence 禁止编辑/请求，不能重用旧 page/receipt 当新 Host 的草稿。
 - 两个目标参数都没有时是本地 unbound draft：可写文本、可打开项目 Sheet，不能创建 session。不猜当前目录。Web 的完整项目/会话默认优先级仍由 main 路由解析后传入。
@@ -191,7 +191,7 @@ Main 窗口可用后：`new-session-ui-steps.ts` 的三个场景分别提供草�
 ## Main 生产接线追记
 
 - `application.tsx` 已接 `new-session` route；Projects 的 `onNewSession`、`onWorktreeCreated`、目录主要添加、项目页与 Chat 菜单均进入未发送草稿，不调用 eager `createSession`。
-- 页面先 staging/transfer，再 `nav.replace` 为携带 handoff 的 Chat，避免同时打开同目标 durable owner。首发由 `new-session-admission.ts` 负责 single flight、一次自动尝试及明确 retry；已确认 admission 与源 CAS 清理分开，清理失败只重试清理。
+- 页面点击发送时立即显示首条消息，完成 staging/transfer 后，在同一 `NavPage` 内将稳定 inputID 和 handoff 交给 Chat。首发由 `new-session-admission.ts` 负责 single flight、一次自动尝试及明确 retry；已确认 admission 与源 CAS 清理分开，清理失败只重试清理。
 - Chat 销毁时等待进行中的 admission 再释放；覆盖、临时 inactive 不调用 release。首发未确认前允许继续编辑但不能另发一条，保留原 pending/新文本。
 - 生产接线后的定向引擎、UIKit、真实 Host 与输入性能验收仍待执行；不触发付费模型调用来凑验收。原各项 full parity 缺口不因接线自动关闭。
 
