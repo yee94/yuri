@@ -31,11 +31,13 @@ import NativeShell
     private let registration = ComposerInlineChipsRegistration(frame: .zero)
     var view: UIView { registration }
     private var plan: ComposerInlineChipPlan.Config?
+    private var foreground: UIColor?
     private weak var editor: UITextView?
     private var changeObserver: NSObjectProtocol?
     private var applied: [(start: Int, label: NSRange, plan: ComposerInlineChipPlan.Chip)] = []
     private var appliedLength = -1
     private var appliedFont: UIFont?
+    private var appliedForeground: UIColor?
     private var iconViews: [UIImageView] = []
     private var boundsObserver: NSKeyValueObservation?
     private var scheduled = false, removed = false, applying = false, retried = false
@@ -54,10 +56,16 @@ import NativeShell
     }
 
     func setProp(_ name: String, _ value: Any?) {
-        guard name == "config", !removed else { return }
-        plan = ComposerInlineChipPlan.parse(value)
-        retried = false
-        if plan == nil { clear() }
+        guard !removed else { return }
+        switch name {
+        case "config":
+            plan = ComposerInlineChipPlan.parse(value)
+            retried = false
+            if plan == nil { clear() }
+        case "foreground":
+            foreground = (value as? String).flatMap { UIColor(composerHex: $0) }
+        default: return
+        }
         schedule()
     }
 
@@ -129,10 +137,13 @@ import NativeShell
             let trigger = ns.character(at: chip.start)
             return chip.kind == "attachment" ? trigger == 91 && ns.character(at: chip.end - 1) == 93 : trigger == 64
         }
+        if chips.isEmpty { clear(); return }
         let font = editor.font ?? UIFont.preferredFont(forTextStyle: .body)
-        if appliedLength == length, appliedFont?.isEqual(font) == true, chips.count == plan.chips.count, isApplied(chips) { positionIcons(); return }
+        // UIKit can report the caret's chip color as textColor after a native edit.
+        let base = foreground ?? appliedForeground ?? editor.textColor ?? UIColor.label
+        if appliedLength == length, appliedFont?.isEqual(font) == true, appliedForeground?.isEqual(base) == true,
+           chips.count == plan.chips.count, isApplied(chips) { positionIcons(); return }
         let em = font.pointSize
-        let base = editor.textColor ?? UIColor.label
         applying = true
         let storage = editor.textStorage
         storage.beginEditing()
@@ -167,9 +178,11 @@ import NativeShell
             next.append((chip.start, label, chip))
         }
         storage.endEditing()
+        restoreTypingColor(editor, base)
         applied = next
         appliedLength = length
         appliedFont = font
+        appliedForeground = base
         applying = false
         editor.invalidateIntrinsicContentSize()
         positionIcons()
@@ -220,8 +233,8 @@ import NativeShell
     }
 
     private func clear() {
-        guard let editor else { applied = []; appliedLength = -1; return }
-        let base = editor.textColor ?? UIColor.label
+        guard let editor, !applied.isEmpty else { return }
+        let base = foreground ?? appliedForeground ?? UIColor.label
         applying = true
         let storage = editor.textStorage
         storage.beginEditing()
@@ -231,11 +244,22 @@ import NativeShell
         storage.removeAttribute(Self.marker, range: all)
         storage.addAttribute(.foregroundColor, value: base, range: all)
         storage.endEditing()
+        if editor.markedTextRange == nil { restoreTypingColor(editor, base) }
         applying = false
         applied = []
         appliedLength = -1
         appliedFont = nil
+        appliedForeground = nil
         for icon in iconViews { icon.removeFromSuperview() }; iconViews = []
+    }
+
+    private func restoreTypingColor(_ editor: UITextView, _ color: UIColor) {
+        var attributes = editor.typingAttributes
+        guard (attributes[.foregroundColor] as? UIColor)?.isEqual(color) != true || attributes[Self.marker] != nil else { return }
+        attributes[.foregroundColor] = color
+        attributes[Self.marker] = nil
+        attributes[.kern] = nil
+        editor.typingAttributes = attributes
     }
 
     private func icon(_ kind: String, color: UIColor, em: CGFloat) -> UIImage? {
@@ -268,14 +292,15 @@ import NativeShell
 
 private extension UIColor {
     convenience init?(composerHex: String) {
-        guard composerHex.first == "#", composerHex.count == 7 else { return nil }
+        guard composerHex.first == "#", composerHex.count == 7 || composerHex.count == 9 else { return nil }
         let value = String(composerHex.dropFirst())
         guard let number = UInt32(value, radix: 16) else { return nil }
+        let rgba = value.count == 8 ? number : (number << 8) | 0xff
         self.init(
-            red: CGFloat((number >> 16) & 0xff) / 255,
-            green: CGFloat((number >> 8) & 0xff) / 255,
-            blue: CGFloat(number & 0xff) / 255,
-            alpha: 1
+            red: CGFloat(rgba >> 24) / 255,
+            green: CGFloat((rgba >> 16) & 0xff) / 255,
+            blue: CGFloat((rgba >> 8) & 0xff) / 255,
+            alpha: CGFloat(rgba & 0xff) / 255
         )
     }
 }
