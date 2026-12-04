@@ -3,6 +3,7 @@ import { orderQuotaProviders, QUOTA_PROVIDERS } from '../ui/src/lib/quota/provid
 import { getDisplayModelName } from '../ui/src/lib/quota/model-families';
 import type { UsageWindow } from '../ui/src/types/quota';
 import { record, text, type Row } from './model';
+import { createReadSWR } from './read-swr';
 
 export type HeaderQuotaRow = { key: string; label: string; subtitle?: string; window: UsageWindow; accountHeading?: string; stale?: boolean; accountError?: string };
 export type HeaderQuotaGroup = { id: string; name: string; logoID: string; sourceId?: string; rows: HeaderQuotaRow[]; error?: string; stale?: boolean; fetchedAt?: number };
@@ -57,23 +58,24 @@ function quotaPreferences(payload: unknown): Row {
   };
 }
 
-export function createHeaderQuotas(options: { directory: string; read: (path: string) => Promise<unknown>; current: () => boolean; changed: (snapshot: HeaderQuotaSnapshot) => void; now?: () => number }) {
-  let alive = true, serial = 0, flight: Promise<void> | undefined;
+export function createHeaderQuotas(options: { directory: string; remote?: boolean; read: (path: string) => Promise<unknown>; current: () => boolean; changed: (snapshot: HeaderQuotaSnapshot) => void; now?: () => number }) {
+  let alive = true;
+  const swr = createReadSWR(options.current, undefined, options.now);
   let snapshot: HeaderQuotaSnapshot = { loading: false, groups: [], errors: [], displayMode: 'usage', timeFormat: 'auto' };
   let preferences: Row = {};
-  const valid = (revision: number) => alive && revision === serial && options.current();
   const publish = (value: HeaderQuotaSnapshot) => { snapshot = value; options.changed(value); };
-  async function refresh(force = false) {
-    if (flight || !alive || !options.current()) return flight;
-    const revision = ++serial;
-    publish({ ...snapshot, loading: true, errors: [] });
-    const work = (async () => {
+  function refresh(force = false) {
+    if (!alive || !options.current()) return Promise.resolve();
+    return swr.load(async current => {
+      const valid = () => current() && alive && options.current();
+      publish({ ...snapshot, loading: true });
       const [settings, configured, magpie] = await Promise.allSettled([
         options.read('/api/config/settings'),
-        options.read('/api/quota/providers'),
-        options.read(`/api/quota/magpie?directory=${encodeURIComponent(options.directory)}${force ? '&refresh=1' : ''}`),
+        // Remote project hosts expose configured providers through individual quota results.
+        options.remote ? undefined : options.read('/api/quota/providers'),
+        options.read(`/api/quota/magpie?directory=${encodeURIComponent(options.directory)}${force && !options.remote ? '&refresh=1' : ''}`),
       ]);
-      if (!valid(revision)) return;
+      if (!valid()) return false;
       const errors: string[] = [];
       if (settings.status === 'fulfilled') preferences = quotaPreferences(settings.value);
       else errors.push(errorText(settings.reason));
@@ -81,7 +83,10 @@ export function createHeaderQuotas(options: { directory: string; read: (path: st
       const hidden = Array.isArray(preferences.magpieHiddenProviders) ? preferences.magpieHiddenProviders : [];
       const next = new Map(snapshot.groups.map(group => [group.id, group]));
       let ids: string[] = [];
-      if (configured.status === 'fulfilled' && Array.isArray(record(configured.value).providers)) {
+      if (options.remote) {
+        if (settings.status === 'fulfilled') ids = [...knownProviders.keys()].filter(id => dropdown.includes(id)).slice(0, 32);
+        else for (const [id, group] of next) if (!group.sourceId) next.set(id, { ...group, stale: true });
+      } else if (configured.status === 'fulfilled' && Array.isArray(record(configured.value).providers)) {
         const configuredIDs = record(configured.value).providers as unknown[];
         ids = [...knownProviders.keys()].filter(id => configuredIDs.includes(id) && dropdown.includes(id)).slice(0, 32);
         for (const [id, group] of next) if (!group.sourceId && !ids.includes(id)) next.delete(id);
@@ -94,7 +99,7 @@ export function createHeaderQuotas(options: { directory: string; read: (path: st
       for (let start = 0; start < ids.length; start += 4) {
         const batch = ids.slice(start, start + 4);
         const results = await Promise.allSettled(batch.map(id => options.read(`/api/quota/${encodeURIComponent(id)}`)));
-        if (!valid(revision)) return;
+        if (!valid()) return false;
         results.forEach((result, index) => {
           const id = batch[index];
           try {
@@ -102,6 +107,7 @@ export function createHeaderQuotas(options: { directory: string; read: (path: st
             if (record(result.value).providerId !== id) throw new Error('Invalid quota provider identity');
             if (record(result.value).ok === false && record(result.value).configured === false && text(record(result.value).error)) throw new Error(text(record(result.value).error));
             const group = headerQuotaGroup(result.value, record(preferences.usageSelectedModels), options.now?.());
+            if (group?.error && !group.rows.length) throw new Error(group.error);
             if (group) next.set(id, group); else next.delete(id);
           } catch (cause) {
             const previous = next.get(id);
@@ -145,8 +151,8 @@ export function createHeaderQuotas(options: { directory: string; read: (path: st
         errors.push(magpie.status === 'rejected' ? errorText(magpie.reason) : 'Invalid Magpie quota response');
         for (const [id, group] of next) if (group.sourceId) next.set(id, { ...group, stale: true });
       }
-      for (const [id] of next) if (hidden.includes(id)) next.delete(id);
-      if (!valid(revision)) return;
+      for (const [id, group] of next) if (hidden.includes(id) || (options.remote && !group.sourceId && !dropdown.includes(id))) next.delete(id);
+      if (!valid()) return false;
       const builtIn = QUOTA_PROVIDERS.flatMap(({ id, name }) => {
         const group = next.get(id);
         return group && dropdown.includes(id) ? [{ ...group, name }] : [];
@@ -155,11 +161,10 @@ export function createHeaderQuotas(options: { directory: string; read: (path: st
       const order = Array.isArray(preferences.usageProviderOrder) ? preferences.usageProviderOrder : [];
       const groups = orderQuotaProviders([...builtIn, ...magpieGroups], order);
       publish({ loading: false, loaded: true, groups, errors, displayMode: preferences.usageDisplayMode === 'remaining' ? 'remaining' : 'usage', timeFormat: preferences.timeFormatPreference === '12h' || preferences.timeFormatPreference === '24h' ? preferences.timeFormatPreference : 'auto' });
-    })();
-    flight = work;
-    try { await work; } finally { if (flight === work) flight = undefined; }
+      return errors.length === 0 && !groups.some(group => group.error || group.rows.some(row => row.accountError));
+    }, force);
   }
-  return { refresh, cancel() { serial++; flight = undefined; }, dispose() { alive = false; serial++; flight = undefined; preferences = {}; snapshot = { loading: false, groups: [], errors: [], displayMode: 'usage', timeFormat: 'auto' }; } };
+  return { refresh, dispose() { alive = false; swr.suspend(); preferences = {}; snapshot = { loading: false, groups: [], errors: [], displayMode: 'usage', timeFormat: 'auto' }; } };
 }
 
 export function headerQuotaValue(row: HeaderQuotaRow, mode: 'usage' | 'remaining') {

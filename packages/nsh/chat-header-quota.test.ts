@@ -88,6 +88,20 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
     await controller.refresh(true);
     expect(read.mock.calls.some(([path]) => path === '/api/quota/magpie?directory=%2Fworkspace%2Fa%20b&refresh=1')).toBe(true);
   });
+  test('remote project refresh uses only the quota routes allowed by the Host gateway', async () => {
+    let latest: HeaderQuotaSnapshot | undefined;
+    const read = vi.fn(async (path: string) => {
+      if (path === '/api/config/settings') return { usageDropdownProviders: ['codex'], usageDisplayMode: 'remaining' };
+      if (path === '/api/quota/magpie?directory=%2Fremote%2Fproject') return source();
+      if (path === '/api/quota/codex') return quota('codex', null);
+      throw new Error('Unexpected remote quota route');
+    });
+    const controller = createHeaderQuotas({ directory: '/remote/project', remote: true, read, current: () => true, now: () => 1000, changed: value => { latest = value; } });
+    await controller.refresh(true);
+    expect(read.mock.calls.flat()).toEqual(['/api/config/settings', '/api/quota/magpie?directory=%2Fremote%2Fproject', '/api/quota/codex']);
+    expect(latest).toMatchObject({ displayMode: 'remaining', errors: [] });
+    expect(latest?.groups.map(group => group.id)).toEqual(expect.arrayContaining(['codex', 'magpie:neutral:cursor']));
+  });
   test('mobile dropdown/hidden-provider contract yields Cursor Magpie then Codex Magpie, not raw configured providers', async () => {
     let latest: HeaderQuotaSnapshot | undefined;
     const read = vi.fn(async (path: string) => {
@@ -103,20 +117,26 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
     expect(latest?.errors).toEqual([]);
   });
   test('transient aggregate failure retains last complete accounts; successful empty clears them', async () => {
-    let phase = 0, latest: HeaderQuotaSnapshot | undefined;
-    const controller = createHeaderQuotas({ directory: '/workspace', current: () => true, now: () => 1000, changed: value => { latest = value; }, read: async path => {
+    let phase = 0, now = 1000, latest: HeaderQuotaSnapshot | undefined;
+    const read = vi.fn(async (path: string) => {
       if (path === '/api/config/settings') return {};
       if (path === '/api/quota/providers') return { providers: [] };
       if (phase === 1) throw new Error('offline');
       return phase === 2 ? { sources: [] } : source();
-    } });
+    });
+    const controller = createHeaderQuotas({ directory: '/workspace', current: () => true, now: () => now, changed: value => { latest = value; }, read });
     await controller.refresh();
+    await controller.refresh();
+    expect(read).toHaveBeenCalledTimes(3);
+    now += 10_000;
     phase = 1; await controller.refresh();
     expect(latest?.groups[0]).toMatchObject({ stale: true, rows: [{ window: { usedPercent: 8 } }, { window: { usedPercent: 16 } }] });
     expect(latest?.errors).toEqual(['offline']);
     phase = 2; await controller.refresh();
     expect(latest?.groups).toEqual([]);
     expect(latest?.errors).toEqual([]);
+    await controller.refresh();
+    expect(read).toHaveBeenCalledTimes(9);
   });
   test('source failure, malformed source result and incomplete discovery preserve prior source identity', async () => {
     let phase = 0, latest: HeaderQuotaSnapshot | undefined;
@@ -130,7 +150,7 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
     } });
     await controller.refresh();
     for (phase = 1; phase <= 3; phase++) {
-      await controller.refresh();
+      await controller.refresh(true);
       expect(latest?.groups).toHaveLength(1);
       expect(latest?.groups[0].rows).toHaveLength(2);
       expect(latest?.groups[0].stale).toBe(true);
@@ -148,8 +168,21 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
     expect(latest?.groups.some(group => group.id === 'codex')).toBe(false);
     expect(latest?.errors).toContain('provider offline');
     expect(latest?.groups.find(group => group.sourceId === 'neutral')?.rows).toHaveLength(2);
-    hidden = true; await controller.refresh();
+    hidden = true; await controller.refresh(true);
     expect(latest?.groups.some(group => group.sourceId === 'neutral')).toBe(false);
+  });
+  test('a configured provider error without quota rows retains the last reading', async () => {
+    let failed = false, latest: HeaderQuotaSnapshot | undefined;
+    const controller = createHeaderQuotas({ directory: '/workspace', current: () => true, changed: value => { latest = value; }, read: async path => {
+      if (path === '/api/config/settings') return {};
+      if (path === '/api/quota/providers') return { providers: ['codex'] };
+      if (path === '/api/quota/codex') return failed ? { providerId: 'codex', configured: true, ok: false, error: 'Provider offline' } : quota('codex', null);
+      return { sources: [] };
+    } });
+    await controller.refresh();
+    failed = true;
+    await controller.refresh(true);
+    expect(latest?.groups[0]).toMatchObject({ id: 'codex', stale: true, error: 'Provider offline', rows: [{ window: { usedPercent: 8 } }, { window: { usedPercent: 16 } }] });
   });
   test('credential expiry explicitly clears prior account data but surfaces the Host failure', async () => {
     let expired = false, latest: HeaderQuotaSnapshot | undefined;
@@ -159,7 +192,7 @@ describe('Native header quotas use Host provider/aggregate contracts', () => {
       return expired ? { sources: [{ id: 'neutral', name: 'Neutral', results: [], clearPrevious: true, error: 'Magpie quota access denied' }] } : source();
     } });
     await controller.refresh();
-    expired = true; await controller.refresh();
+    expired = true; await controller.refresh(true);
     expect(latest?.groups).toEqual([]);
     expect(latest?.errors).toEqual(['Magpie quota access denied']);
   });

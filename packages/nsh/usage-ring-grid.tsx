@@ -31,12 +31,15 @@ export function UsageRingGrid(props: {
     <View testID={props.testIDPrefix ? `${props.testIDPrefix}-rings` : undefined} class="gap-3">
       <Each of={sections()} key={(_, index) => String(index)}>{(section, sectionIndex) => {
         const resetLine = () => usageRingResetSummary(section().rings, props.formatReset, props.resetsAt, props.now);
-        const divided = () => sectionIndex() > 0 && !!section().heading;
+        const divided = () => !chatHeader() && sectionIndex() > 0 && !!section().heading;
+        const valueRows = () => chatHeader()
+          ? [...section().rings.flatMap(({ item, percent }) => {
+            const valueLabel = item.window.valueLabel;
+            return valueLabel && valueLabel !== '-' && valueLabel !== `${percent}%` ? [{ item, percent, valueLabel }] : [];
+          }), ...section().overflowRows]
+          : section().overflowRows;
         return (
-          <View class={divided() ? chatHeader() ? 'gap-2 pt-3' : 'gap-2 pt-2 border-t border-border' : 'gap-2'}>
-            <If when={chatHeader() && divided()}>
-              <View class="absolute left-0 right-0 top-0 bg-foreground" style={{ height: 0.5, opacity: colorScheme() === 'dark' ? 0.08 : 0.06, pointerEvents: 'none' }} />
-            </If>
+          <View class={divided() ? 'gap-2 pt-2 border-t border-border' : 'gap-2'}>
             <View class={chatHeader() ? 'flex-row items-center justify-between gap-3' : 'flex-row items-start justify-between gap-3'}
               style={{ display: chatHeader() && !section().heading && !resetLine() && !section().rings.length ? 'none' : 'flex' }}>
               <View class={chatHeader() ? 'flex-1 min-w-0 gap-1.5' : 'flex-1 min-w-0 gap-1'}>
@@ -89,7 +92,7 @@ export function UsageRingGrid(props: {
             </View>
             <If when={!!section().accountError}><Text class="text-xs text-destructive">{section().accountError}</Text></If>
             <If when={section().stale}><Text class="text-xs text-muted-foreground">{props.staleLabel}</Text></If>
-            <Each of={section().overflowRows} key={row => row.item.key}>{row => (
+            <Each of={valueRows()} key={row => row.item.key}>{row => (
               <View class={chatHeader() ? 'flex-row items-baseline justify-between gap-3' : 'flex-row items-baseline justify-between gap-2'}>
                 <Text class="text-xs text-muted-foreground flex-1" style={{ numberOfLines: 1, ...(chatHeader() ? { fontSize: 11.2, lineHeight: 16 } : {}) }}>
                   {row().item.subtitle ? `${row().item.subtitle} · ${row().item.label}` : row().item.label}
@@ -98,7 +101,7 @@ export function UsageRingGrid(props: {
                   class={chatHeader() ? 'text-xs font-medium text-foreground' : 'text-xs font-semibold text-foreground'}
                   style={{
                     maxWidth: chatHeader() ? '55%' : '60%',
-                    numberOfLines: 1,
+                    numberOfLines: chatHeader() ? 2 : 1,
                     ...(chatHeader() ? { fontSize: 11.2, lineHeight: 16, opacity: 0.8 } : {}),
                   }}
                 >

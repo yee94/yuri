@@ -5,31 +5,33 @@ import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
 import { formatContextTokens } from '../ui/src/mobile/chat/mobileContextUsage';
 import { messageWork } from './chat-background-work';
 import { chatHeaderContextRatio, createChatHeaderMetadata, type ChatHeaderMetadata } from './chat-header-metadata';
+import { createHeaderQuotas, type HeaderQuotaSnapshot } from './chat-header-quota';
 import { NativeAgentAvatar } from './chat-identity';
+import { ChatSessionUsage } from './chat-session-usage';
 import { summarizeTasks, type NativeTask } from './chat-tasks-model';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { nameOf, record, text, unwrap, type ChatTarget, type Message, type Project } from './model';
 import { NativeSheet } from './native-sheet';
 import type { PageOperation } from './page-operations';
+import { createReadSWR } from './read-swr';
 import { sessionWork } from './state';
 
 function InfoRow(props: { testID?: string; icon: Parameters<typeof Icon>[0]['name']; label: string; value: string; detail?: string }) {
-  return <View testID={props.testID} class="min-h-11 flex-row items-center gap-3 py-2">
-    <Icon name={props.icon} size={17} color={token('muted-foreground')} />
-    <View class="flex-1 min-w-0 gap-0.5">
-      <View class="flex-row items-center justify-between gap-3">
-        <Text class="text-sm text-muted-foreground">{props.label}</Text>
-        <Text class="flex-1 min-w-0 text-right text-sm font-medium text-foreground">{props.value}</Text>
-      </View>
-      <If when={!!props.detail}><Text class="text-right text-xs text-muted-foreground" style={{ numberOfLines: 3 }}>{props.detail}</Text></If>
+  return <View testID={props.testID} class="min-h-11 justify-center gap-0.5 py-2">
+    <View class="flex-row items-center gap-3">
+      <Icon name={props.icon} size={17} color={token('muted-foreground')} />
+      <Text class="text-sm text-muted-foreground" style={{ lineHeight: 20 }}>{props.label}</Text>
+      <Text class="flex-1 min-w-0 text-right text-sm font-medium text-foreground" style={{ lineHeight: 20, numberOfLines: 1 }}>{props.value}</Text>
     </View>
+    <If when={!!props.detail}><Text class="pl-7 text-right text-xs text-muted-foreground" style={{ numberOfLines: 3 }}>{props.detail}</Text></If>
   </View>;
 }
 
 type Child = { id: string; title: string; directory: string };
 type Worktree = { name: string; path: string };
 const emptyMetadata: ChatHeaderMetadata = { loading: false, errors: [] };
+const emptyQuota: HeaderQuotaSnapshot = { loading: false, groups: [], errors: [], displayMode: 'usage', timeFormat: 'auto' };
 
 export function createChatHeaderDisplay(props: {
   target: ChatTarget; current: () => boolean; operation: () => PageOperation | null;
@@ -104,43 +106,65 @@ export function ChatSessionInfoSheet(props: {
   };
   const children = signal<readonly Child[]>([]), worktree = signal<Worktree | null>(null);
   const childrenState = signal<'loading' | 'ready' | 'error'>('loading');
-  const worktreeLoading = signal(false);
+  const worktreeLoading = signal(true);
+  const quota = signal(emptyQuota);
   const remoteActive = signal<ReadonlySet<string> | null>(null);
+  const childrenSWR = createReadSWR(props.operation), worktreeSWR = createReadSWR(props.operation);
+  const interactiveNow = () => props.open && interactive() && props.current();
   let selected: { target: ChatTarget; operation: PageOperation } | undefined;
   let assigned: PageOperation | null = null;
+  let quotas: ReturnType<typeof createHeaderQuotas> | undefined;
+  cleanup(() => { quotas?.dispose(); childrenSWR.suspend(); worktreeSWR.suspend(); });
   effect(() => {
-    const lane = props.operation(), open = props.open && interactive() && props.current();
+    const lane = props.operation(), open = interactiveNow();
+    const authorized = () => props.operation() === lane && props.current() && lane?.current() === true;
     untracked(() => {
       if (lane !== assigned) {
+        quotas?.dispose(); childrenSWR.suspend(); worktreeSWR.suspend();
         assigned = lane;
         children.set([]); worktree.set(null); remoteActive.set(null);
-        childrenState.set('loading'); worktreeLoading.set(false);
+        childrenState.set('loading'); worktreeLoading.set(true); quota.set(emptyQuota);
+        quotas = lane ? createHeaderQuotas({ directory: props.target.directory, remote: !!props.target.remote, read: lane.request,
+          current: authorized, changed: value => quota.set(value) }) : undefined;
       }
     });
     if (!open || !lane?.current()) return;
-    let live = true;
-    const current = () => live && props.open && props.current() && lane.current();
+    void quotas?.refresh();
     const directory = encodeURIComponent(props.target.directory);
     const parentID = encodeURIComponent(props.target.id);
-    childrenState.set('loading'); worktreeLoading.set(true);
-    void lane.request(`/api/session?directory=${directory}&parentID=${parentID}&limit=200`).then(value => {
-      if (!current()) return;
-      children.set(readChildren(value, props.target)); childrenState.set('ready');
-    }).catch(() => { if (current()) childrenState.set('error'); });
-    void lane.request(`/api/git/worktrees?directory=${directory}`).then(value => {
-      if (!current()) return;
-      worktree.set(readWorktree(value, props.target.directory));
-    }).catch(() => {}).finally(() => { if (current()) worktreeLoading.set(false); });
+    void childrenSWR.load(async current => {
+      try {
+        const value = await lane.request(`/api/session?directory=${directory}&parentID=${parentID}&limit=200`);
+        if (!current() || !authorized()) return false;
+        children.set(readChildren(value, props.target)); childrenState.set('ready');
+        return true;
+      } catch {
+        if (current() && authorized() && childrenState() !== 'ready') childrenState.set('error');
+        return false;
+      }
+    }, false);
+    void worktreeSWR.load(async current => {
+      try {
+        const value = await lane.request(`/api/git/worktrees?directory=${directory}`);
+        if (!current() || !authorized()) return false;
+        worktree.set(readWorktree(value, props.target.directory));
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (current() && authorized()) worktreeLoading.set(false);
+      }
+    }, false);
     if (props.target.remote) {
-      remoteActive.set(null);
+      let live = true;
       void lane.request('/api/session/active').then(value => {
         const data = unwrap(value);
-        if (current() && data && typeof data === 'object' && !Array.isArray(data) && Object.values(data).every(row => record(row).type === 'running')) {
+        if (live && interactiveNow() && authorized() && data && typeof data === 'object' && !Array.isArray(data) && Object.values(data).every(row => record(row).type === 'running')) {
           remoteActive.set(new Set(Object.keys(data)));
         }
       }).catch(() => {});
+      return () => { live = false; remoteActive.set(null); };
     }
-    return () => { live = false; };
   });
 
   const work = () => props.target.remote ? undefined : sessionWork();
@@ -169,13 +193,10 @@ export function ChatSessionInfoSheet(props: {
       props.onClosed?.(child?.operation.current() ? child.target : null);
     }} popupClass="bg-background rounded-t-3xl">
     <View class="flex-row items-center gap-2 px-5 pb-3">
-      <View class="flex-1 min-w-0 gap-0.5">
-        <Text role="header" class="text-lg font-semibold text-foreground" style={{ numberOfLines: 2 }}>{props.title}</Text>
-        <Text class="text-xs text-muted-foreground">{t('chat.workStatus.ariaLabel')}</Text>
-      </View>
+      <Text role="header" class="flex-1 min-w-0 text-base font-semibold text-foreground" style={{ numberOfLines: 2 }}>{props.title}</Text>
       <Button testID="chat-metadata-close" class="size-10 items-center justify-center rounded-full bg-secondary active:bg-accent" accessibilityLabel={t('mobile.surface.closeAria')} onPress={close}><Icon name="close" size={18} /></Button>
     </View>
-    <Scroll class="flex-1" contentStyle={{ paddingHorizontal: 20, paddingBottom: 20 + safeArea().bottom }}>
+    <Scroll class="flex-1" contentClass="gap-3" contentStyle={{ paddingHorizontal: 20, paddingBottom: 20 + safeArea().bottom }}>
       <View class="rounded-2xl bg-muted px-3">
         <InfoRow icon="folder" label={t('chat.workStatus.section.project')} value={props.project?.name || nameOf(normalizeDirectoryKey(props.target.directory))} detail={props.project?.path ?? props.target.directory} />
         <If when={!!props.target.remote}><InfoRow icon="computer" label={t('layout.services.instance')} value={props.target.remoteProject?.hostLabel || props.target.remote?.hostId || t('common.unavailable')} /></If>
@@ -187,36 +208,42 @@ export function ChatSessionInfoSheet(props: {
           value={t(metadata().changedFiles === 1 ? 'chat.workStatus.git.changedFileSingle' : 'chat.workStatus.git.changedFilePlural', { count: metadata().changedFiles! })} /></If>
       </View>
       <If when={tasks().length > 0}>
-        <Text class="pt-4 pb-1 text-sm font-semibold text-foreground">{t('chat.workStatus.todos.title')}</Text>
-        <Each of={tasks()} key={row => row.key}>{row => <View class="min-h-10 flex-row items-center gap-3 px-3 py-1">
-          <Icon name={row().status === 'completed' ? 'check' : row().status === 'in_progress' ? 'timer' : 'list-check-2'} size={16} color={token('muted-foreground')} />
-          <Text class="flex-1 text-sm text-foreground">{row().todo.content}</Text>
-        </View>}</Each>
+        <View class="rounded-2xl bg-muted px-3 py-2">
+          <Text class="pb-1 text-sm font-semibold text-foreground">{t('chat.workStatus.todos.title')}</Text>
+          <Each of={tasks()} key={row => row.key}>{row => <View class="min-h-10 flex-row items-center gap-3 py-1">
+            <Icon name={row().status === 'completed' ? 'check' : row().status === 'in_progress' ? 'timer' : 'list-check-2'} size={16} color={token('muted-foreground')} />
+            <Text class="flex-1 text-sm text-foreground">{row().todo.content}</Text>
+          </View>}</Each>
+        </View>
       </If>
       <If when={subagents().length > 0 || childrenState() !== 'ready'}>
-        <Text class="pt-4 pb-1 text-sm font-semibold text-foreground">{t('chat.workStatus.section.subagents')}</Text>
-        <Each of={subagents()} key={agent => agent.key}>{agent => {
-          const label = () => agent().label || t('chat.workStatus.subagent.untitled');
-          return <Button testID={`chat-info-subagent-${agent().key}`} class="min-h-11 flex-row items-center gap-3 px-3 py-1 rounded-lg active:bg-accent"
-            accessibilityLabel={t('chat.workStatus.action.openSubagent', { name: label() })} disabled={!agent().sessionID} onPress={() => {
-              const id = agent().sessionID;
-              const operation = props.operation();
-              if (!id || !props.open || !props.current() || !operation?.current()) return;
-              const row = childByID().get(id);
-              selected = { operation, target: { kind: 'session', id, title: row?.title || label(), directory: row?.directory || props.target.directory } };
-              close();
-            }}>
-            <NativeAgentAvatar name={agent().seed} size={26} />
-            <Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 2 }}>{label()}</Text>
-            <If when={agent().phase === 'working'}><Text class="text-xs text-muted-foreground">{t('chat.activity.active')}</Text></If>
-            <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
-          </Button>;
-        }}</Each>
-        <If when={childrenState() !== 'ready'}><Text class="px-3 py-2 text-xs text-muted-foreground">{t(childrenState() === 'loading' ? 'common.loading' : 'common.unavailable')}</Text></If>
+        <View class="rounded-2xl bg-muted px-3 py-2">
+          <Text class="pb-1 text-sm font-semibold text-foreground">{t('chat.workStatus.section.subagents')}</Text>
+          <Each of={subagents()} key={agent => agent.key}>{agent => {
+            const label = () => agent().label || t('chat.workStatus.subagent.untitled');
+            return <Button testID={`chat-info-subagent-${agent().key}`} class="min-h-11 flex-row items-center gap-3 py-1 rounded-lg active:bg-accent"
+              accessibilityLabel={t('chat.workStatus.action.openSubagent', { name: label() })} disabled={!agent().sessionID} onPress={() => {
+                const id = agent().sessionID;
+                const operation = props.operation();
+                if (!id || !props.open || !props.current() || !operation?.current()) return;
+                const row = childByID().get(id);
+                selected = { operation, target: { kind: 'session', id, title: row?.title || label(), directory: row?.directory || props.target.directory } };
+                close();
+              }}>
+              <NativeAgentAvatar name={agent().seed} size={26} />
+              <Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 2 }}>{label()}</Text>
+              <If when={agent().phase === 'working'}><Text class="text-xs text-muted-foreground">{t('chat.activity.active')}</Text></If>
+              <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
+            </Button>;
+          }}</Each>
+          <If when={childrenState() !== 'ready'}><Text class="py-2 text-xs text-muted-foreground">{t(childrenState() === 'loading' ? 'common.loading' : 'common.unavailable')}</Text></If>
+        </View>
       </If>
-      <View class="mt-3 border-t border-border/40 px-3">
+      <View class="rounded-2xl bg-muted px-3">
         <InfoRow testID="chat-info-context" icon="pie-chart" label={t('contextUsage.aria.label')} value={contextUsage()} detail={contextDetail()} />
       </View>
+      <ChatSessionUsage snapshot={quota()} active={interactiveNow()}
+        onRefresh={() => interactiveNow() ? quotas?.refresh(true) ?? Promise.resolve() : Promise.resolve()} />
     </Scroll>
   </NativeSheet>;
 }
