@@ -15,7 +15,7 @@ import {
 import { serializeAppPath } from '@/lib/router/serializeRoute';
 import { routeStateFromPath } from '@/lib/router/parseRoute';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { I18nProvider } from '@/lib/i18n';
+import { I18nProvider, useI18nStore } from '@/lib/i18n';
 import { SidebarFooter } from '@/components/session/sidebar/SidebarFooter';
 import { useUIStore } from '@/stores/useUIStore';
 import { useQuotaStore } from '@/stores/useQuotaStore';
@@ -396,5 +396,101 @@ describe('UsageInsightsView & SidebarFooter entry', () => {
       btn!.click();
     });
     expect(onOpenUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults spending to the current language and resets manual currency on language changes', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { setLocale, locale: originalLocale } = useI18nStore.getState();
+
+    try {
+      await act(async () => {
+        setLocale('zh-CN', false);
+        root!.render(
+          <I18nProvider>
+            <QueryClientProvider client={queryClient}>
+              <UsageInsightsView />
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+
+      const currencyButton = () => Array.from(container!.querySelectorAll('button')).find(
+        (button) => /^(CNY ¥|USD \$)$/.test(button.textContent ?? ''),
+      );
+      const modelRow = () => Array.from(container!.querySelectorAll('button')).find(
+        (button) => button.textContent?.includes('claude-sonnet-4.5'),
+      );
+
+      expect(currencyButton()?.textContent).toBe('CNY ¥');
+      expect(modelRow()?.textContent).toContain('¥65.25');
+
+      await act(async () => currencyButton()!.click());
+      expect(currencyButton()?.textContent).toBe('USD $');
+      expect(modelRow()?.textContent).toContain('$9.00');
+
+      await act(async () => setLocale('zh-TW', false));
+      expect(currencyButton()?.textContent).toBe('CNY ¥');
+
+      await act(async () => setLocale('en', false));
+      expect(currencyButton()?.textContent).toBe('USD $');
+
+      await act(async () => setLocale('zh-CN', false));
+      expect(currencyButton()?.textContent).toBe('CNY ¥');
+    } finally {
+      await act(async () => setLocale(originalLocale, false));
+    }
+  });
+
+  it('shows each account’s quota windows under its own identity and keeps partial results visible', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const firstWindow = {
+      label: 'Other Models',
+      usedPercent: 88,
+      remainingPercent: 12,
+      windowSeconds: null,
+      resetAfterSeconds: null,
+      resetAt: null,
+      resetAtFormatted: null,
+      resetAfterFormatted: null,
+    };
+    const secondWindow = { ...firstWindow, usedPercent: 25, remainingPercent: 75 };
+    const account = { name: 'Cursor', plan: 'Pro', kind: '', from: '', balance: '', readAt: null, stale: false };
+    useUIStore.setState({ usageInsightsView: 'limits' });
+    useQuotaStore.setState({ results: [{
+      providerId: 'magpie:test:cursor',
+      providerName: 'Cursor · Magpie',
+      configured: true,
+      ok: false,
+      fetchedAt: 0,
+      usage: {
+        windows: { flattened: { ...firstWindow, label: 'Flattened window' } },
+        accounts: [
+          { ...account, id: 'first', user: 'account-a', windows: { '0:Other Models': firstWindow } },
+          { ...account, id: 'second', user: 'account-b', windows: { '0:Other Models': secondWindow } },
+          { ...account, id: 'third', user: 'account-c', windows: {}, error: 'Unavailable' },
+        ],
+      },
+    }] });
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <UsageInsightsView />
+          </QueryClientProvider>
+        </I18nProvider>,
+      );
+    });
+
+    const first = container!.querySelector('section[aria-label="Cursor · account-a"]');
+    const second = container!.querySelector('section[aria-label="Cursor · account-b"]');
+    const third = container!.querySelector('section[aria-label="Cursor · account-c"]');
+    const meter = '[role="progressbar"][aria-label="Other Models"]';
+    expect(first?.querySelector(meter)?.getAttribute('aria-valuenow')).toBe('12');
+    expect(second?.querySelector(meter)?.getAttribute('aria-valuenow')).toBe('75');
+    expect(third?.querySelector('.us-qc-error')?.textContent).toBeTruthy();
+    expect(third?.querySelector(meter)).toBeNull();
+    expect(container!.textContent).not.toContain('Flattened window');
   });
 });

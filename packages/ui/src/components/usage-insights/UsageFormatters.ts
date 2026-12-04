@@ -1,14 +1,5 @@
 import type { UsageAnalyticsCurrency } from '@/types/usageAnalytics';
 
-export const APPLE_SPRING = {
-  type: 'spring' as const,
-  stiffness: 420,
-  damping: 34,
-  mass: 0.75,
-};
-
-export const CARD_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
-
 const USD_TO_CNY_RATE = 7.25;
 
 export function convertCurrency(usd: number, currency: UsageAnalyticsCurrency): number {
@@ -48,37 +39,10 @@ export function formatDeltaPercent(delta: number | null | undefined): string | n
   return `${rounded > 0 ? '+' : ''}${rounded}%`;
 }
 
-/**
- * Semantic theme-derived data-viz palette (zero hardcoded hex colors).
- * Uses Yuri's active theme CSS variables with clean color-mix tints.
- */
-export const USAGE_SERIES_COLORS = [
-  'var(--primary-base)',
-  'var(--status-info)',
-  'var(--status-success)',
-  'var(--status-warning)',
-  'color-mix(in srgb, var(--primary-base) 58%, var(--status-error))',
-  'color-mix(in srgb, var(--surface-mutedForeground) 70%, transparent)',
-] as const;
+/** Design-draft series palette; light/dark values live in usage-insights.css (--s0…--s5). */
+const SERIES_COLOR_COUNT = 6;
 
 export function getSeriesColor(index: number, key?: string): string {
-  if (key === '__other__') {
-    return USAGE_SERIES_COLORS[USAGE_SERIES_COLORS.length - 1];
-  }
-  return USAGE_SERIES_COLORS[index % (USAGE_SERIES_COLORS.length - 1)];
-}
-
-export function getHeatmapCellColor(level: 0 | 1 | 2 | 3 | 4): string {
-  switch (level) {
-    case 0:
-      return 'color-mix(in srgb, var(--surface-foreground) 7%, transparent)';
-    case 1:
-      return 'color-mix(in srgb, var(--primary-base) 26%, var(--surface-elevated))';
-    case 2:
-      return 'color-mix(in srgb, var(--primary-base) 48%, var(--surface-elevated))';
-    case 3:
-      return 'color-mix(in srgb, var(--primary-base) 74%, var(--surface-elevated))';
-    case 4:
-      return 'var(--primary-base)';
-  }
+  if (key === '__other__') return `var(--s${SERIES_COLOR_COUNT - 1})`;
+  return `var(--s${index % (SERIES_COLOR_COUNT - 1)})`;
 }
