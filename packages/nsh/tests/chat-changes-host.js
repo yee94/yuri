@@ -6,7 +6,7 @@ export function createHost() {
   const saved = base.call('connection.list', {});
   let reads = 0;
   const files = Array.from({ length: 300 }, (_, index) => ({ path: `neutral-${index}.txt`, index: ' ', working_dir: 'M' }));
-  const diffStats = Object.fromEntries(files.map(file => [file.path, { insertions: 1, deletions: 0 }]));
+  const diffStats = Object.fromEntries(files.map((file, index) => [file.path, { insertions: 1, deletions: index === 0 ? 2 : 0 }]));
   return { call(name, input) {
     if (name === 'runtime.request') verifyChangesFixtureScope(input, saved.runtimeScope);
     if (name === 'runtime.request' && input.path.startsWith('/api/git/status?')) {

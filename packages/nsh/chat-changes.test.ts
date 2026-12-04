@@ -33,7 +33,7 @@ test('iOS navigation keeps the Changes sheet mounted after opening a file from a
   ], { fixedNavigationBack: true });
 }, 75_000);
 
-test('Changes expansion and failed refresh leave the native transcript viewport unchanged', () => {
+test.each(['macos', 'ios'])('Changes sheet and failed refresh leave the %s transcript viewport unchanged', os => {
   run('changes-layout-fixture.tsx', 'tests/chat-changes-host.js', [
     'await app.waitFor("text:300 files");',
     'await app.wait(50);',
@@ -43,16 +43,22 @@ test('Changes expansion and failed refresh leave the native transcript viewport 
     'expect(app.shows("id:composer-changed-files")).toBe(false);',
     'expect(app.shows("id:composer-change-neutral-0.txt")).toBe(false);',
     'await app.press("id:composer-changes");',
-    'await app.waitFor("id:composer-change-neutral-0.txt");',
+    'await app.waitFor("id:composer-changes-summary >> text:+300");',
+    'await app.waitFor("id:composer-changes-summary >> text:−2");',
+    'await app.waitFor("id:composer-change-neutral-0.txt >> text:+1");',
+    'await app.waitFor("id:composer-change-neutral-0.txt >> text:−2");',
     'await app.waitFor("text:HTTP 503: Neutral status offline");',
+    'await app.scroll("id:composer-changes-list", 16000);',
+    'await app.waitFor("id:composer-change-neutral-299.txt");',
     'await app.wait(50);',
     'expect(height()).toBe(before);',
-    'await app.press("id:composer-changes");',
+    'await app.press("id:composer-changes-close");',
+    'await app.waitUntil(() => !app.shows("id:composer-changed-files"));',
     'await app.wait(50);',
     'expect(height()).toBe(before);',
     'expect(app.shows("id:composer-changed-files")).toBe(false);',
     'expect(app.shows("id:composer-change-neutral-0.txt")).toBe(false);',
-  ]);
+  ], { fixedNavigationBack: os === 'ios' });
 }, 75_000);
 
 test('isolated workspace actions preserve failed commit input and require revert confirmation', () => {
@@ -123,8 +129,9 @@ test('isolated Changes native sheet retains draft, failed authority and separate
       'expect(app.shows("text:300 files")).toBe(true);',
       'await app.press("id:composer-changes-expanded-retry");',
       'await app.waitUntil(() => !app.shows("text:HTTP 503: Neutral status offline"));',
-      'await app.press("id:composer-change-a.ts");',
-      'await app.waitFor("id:native-changes-sheet");',
+       'await app.press("id:composer-change-a.ts");',
+       'await app.waitFor("id:native-changes-sheet");',
+       'expect(app.shows("id:composer-changed-files")).toBe(false);',
       'await app.waitFor("id:changes-native-diff");',
       'await app.waitFor("text:WORKING_ONLY");',
       'await app.press("id:changes-back");',

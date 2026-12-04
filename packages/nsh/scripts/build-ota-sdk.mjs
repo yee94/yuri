@@ -387,6 +387,11 @@ if (platform === 'ios') {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (!enabled || jsBlocked || gateBlocked) return false;
+            // When the scroll view took DOWN itself, Android skips interception on MOVE.
+            // Start its drag after slop even if the sheet consumes the entire first delta.
+            if (sheet != null && owning && !sheetScrollStarted && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                sheetScrollStarted = super.onInterceptTouchEvent(e);
+            }
             boolean up = beforeTouch(e);
             boolean handled = super.onTouchEvent(e);
             if (up) released();
@@ -397,6 +402,119 @@ if (platform === 'ios') {
         public void fling(int velocity) {
             if (ScrollBox.this.fling(velocity) || getChildCount() == 0) return;
             int height = getHeight() - getPaddingBottom() - getPaddingTop();`);
+  // Forward the existing sheet handoff flag on Android only for panels with movable detents.
+  edit('crates/nsh-base/src/sheet.rs', '                .pan_scroll_handoff(draggable)',
+    '                .pan_scroll_handoff(move || if cfg!(target_os = "android") { detents.draggable() } else { draggable() })');
+  edit('crates/nsh-platform-android/src/encode.rs', '    e.int(p.key_parent.map_or(-1, |parent| parent as i32));',
+    '    e.int(p.key_parent.map_or(-1, |parent| parent as i32));\n    e.bool(p.pan_scroll_handoff);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '        int keyParent = b.getInt();',
+    '        int keyParent = b.getInt();\n        boolean sheetScrollHandoff = b.getInt() != 0;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '            box.pointerEvents = pointerEvents;',
+    '            box.pointerEvents = pointerEvents;\n            box.sheetScrollHandoff = sheetScrollHandoff;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', '    int panAxis;',
+    '    int panAxis;\n    boolean sheetScrollHandoff;\n\n    boolean acceptsSheetScroll() { return sheetScrollHandoff && panAxis == 2 && pannable(); }');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `    private final class VScroll extends ScrollView {
+        /** Its flings ({@link Glide}). */`, `    private final class VScroll extends ScrollView {
+        // Keep the scroll view as the touch target. Its native pre-scroll spends only the
+        // part of the delta that belongs to the sheet, so reversing direction needs no new touch.
+        private Box sheet;
+        private float sheetStartY, sheetOffsetY, sheetDownX, sheetDownY, sheetVelocity;
+        private boolean sheetScrollStarted, sheetMoved, sheetTookTail;
+
+        private Box findSheet() {
+            for (ViewParent parent = ScrollBox.this.getParent(); parent instanceof View; parent = parent.getParent()) {
+                if (parent instanceof ScrollBox) return null;
+                if (parent instanceof Box && ((Box) parent).acceptsSheetScroll()) return (Box) parent;
+            }
+            return null;
+        }
+
+        private void startSheetTouch(MotionEvent event) {
+            sheet = enabled && !jsBlocked && !gateBlocked ? findSheet() : null;
+            sheetDownX = event.getRawX();
+            sheetDownY = event.getRawY();
+            sheetScrollStarted = sheetMoved = sheetTookTail = false;
+            sheetVelocity = 0;
+        }
+
+        private void endSheetTouch(boolean cancelled) {
+            Box panel = sheet;
+            sheet = null;
+            if (sheetMoved && panel != null && panel.isAttachedToWindow()) {
+                mounter.pan(panel.nodeId(), cancelled ? 3 : 2, 0,
+                        (sheetOffsetY - sheetStartY) / mounter.density, 0, sheetVelocity,
+                        panel, sheetDownX, sheetDownY);
+            }
+        }
+
+        @Override
+        public boolean dispatchNestedPreScroll(int dx, int dy, int[] consumed, int[] offsetInWindow) {
+            Box panel = sheet;
+            if (panel != null && offsetInWindow != null) offsetInWindow[0] = offsetInWindow[1] = 0;
+            if (panel == null || !owning || dy == 0 || consumed == null || !panel.acceptsSheetScroll()) {
+                return super.dispatchNestedPreScroll(dx, dy, consumed, offsetInWindow);
+            }
+            float before = panel.getTranslationY();
+            int upRoom = Math.max(0, Math.round(before));
+            // Up expands the sheet first. Down spends the scroll offset first, then moves the sheet.
+            int take = dy > 0 ? Math.min(dy, upRoom) : Math.min(0, dy + Math.max(0, getScrollY()));
+            sheetTookTail = take != 0 && (dy < 0 || take == dy);
+            if (take == 0) return super.dispatchNestedPreScroll(dx, dy, consumed, offsetInWindow);
+            if (!sheetMoved) sheetStartY = before;
+            sheetOffsetY = Math.max(0, Math.min(panel.getHeight(), before - take));
+            mounter.pan(panel.nodeId(), sheetMoved ? 1 : 0, 0,
+                    (sheetOffsetY - sheetStartY) / mounter.density, 0, 0, panel, sheetDownX, sheetDownY);
+            sheetMoved = true;
+            consumed[0] = 0;
+            consumed[1] = take;
+            if (offsetInWindow != null) {
+                offsetInWindow[1] = Math.round(panel.getTranslationY()) - Math.round(before);
+            }
+            return true;
+        }
+
+        @Override
+        public boolean dispatchNestedPreFling(float velocityX, float velocityY) {
+            if (sheet != null && sheetMoved && sheetTookTail) {
+                sheetVelocity = -velocityY / mounter.density;
+                return true;
+            }
+            return super.dispatchNestedPreFling(velocityX, velocityY);
+        }
+
+        /** Its flings ({@link Glide}). */`);
+  const sheetIntercept = '            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);';
+  const scrollHandoff = `            // Handed over: the platform scroll view would start its own drag on this move and ask the
+            // views around not to intercept again, so it ends its touch here.
+            MotionEvent cancel = MotionEvent.obtain(e);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            return false;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+${sheetIntercept}`;
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `            if (!claim(this, e)) return super.dispatchTouchEvent(e);
+${scrollHandoff}`, `            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) startSheetTouch(e);
+            if (!claim(this, e)) {
+                boolean handled = super.dispatchTouchEvent(e);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    endSheetTouch(action == MotionEvent.ACTION_CANCEL);
+                }
+                return handled;
+            }
+            endSheetTouch(true);
+${scrollHandoff}`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `                if (owning) {`, `                // The sheet and this vertical scroll view split deltas inside pre-scroll.
+                boolean sharesSheet = scroller instanceof VScroll && ((VScroll) scroller).sheet != null;
+                if (owning) {`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', '                    if (along != 0 && !more && aroundTakes(mx, my)) {',
+    '                    if (!sharesSheet && along != 0 && !more && aroundTakes(mx, my)) {');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', '                if (!scrolls(dx, dy) && aroundTakes(dx, dy)) {',
+    '                if (!(sharesSheet && Math.abs(dy) > Math.abs(dx)) && !scrolls(dx, dy) && aroundTakes(dx, dy)) {');
   // Dismiss host keyboard on modal show, ignore dying host IME insets when no modal editor has focus,
   // and prevent host IME exit insets from lifting a newly shown modal sheet to its largest detent (98%)
   // and snapping back to 72%.

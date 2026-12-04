@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, Overlay, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -51,7 +51,7 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
     if (props.expanded === undefined) localExpanded.set(open);
     props.onExpandedChange?.(open);
   }
-  const anchor = signal<ViewRef | null>(null);
+  const pendingFile = signal<{ directory: string; path: string; staged: boolean } | null>(null);
   let alive = true;
   const current = () => alive && props.active && lifecycle() === 'active';
   const workspace = createWorkspaceChangesOwners({ kind: 'workspace', ...context.scope }, current);
@@ -82,6 +82,7 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
     }
     return result;
   });
+  const fileCount = () => t(summary().count === 1 ? 'chat.pendingChanges.fileCountSingle' : 'chat.pendingChanges.fileCountPlural', { count: summary().count });
   effect(() => { if (summary().count === 0) untracked(() => setExpanded(false)); });
   const failed = computed(() => [...owners].filter(([, owner]) => !!owner.state().error));
   const noSnapshot = computed(() => [...owners.values()].every(owner => !owner.snapshot()));
@@ -99,38 +100,68 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
   });
   const fileKeys = computed(() => files().map(file => file.key));
   const filesByKey = computed(() => new Map(files().map(file => [file.key, file])));
-  function open(directory: string, path: string, staged: boolean) {
-    const owner = owners.get(directory);
-    if (!current() || !owner?.reader.current()) return;
-    Keyboard.dismiss(); setExpanded(false); openedDirectory.set(directory); void owner.reader.select(path, staged);
+  function openFile(directory: string, path: string, staged: boolean) {
+    if (!expanded() || pendingFile() || !current() || !owners.get(directory)?.reader.current()) return;
+    pendingFile.set({ directory, path, staged });
+  }
+  function summaryDismissed() {
+    const file = pendingFile();
+    if (!file) return;
+    const openDiff = expanded() && current();
+    setExpanded(false);
+    pendingFile.set(null);
+    const owner = owners.get(file.directory);
+    if (!openDiff || !owner?.reader.current()) return;
+    openedDirectory.set(file.directory);
+    void owner.reader.select(file.path, file.staged);
   }
   return <View class="gap-1">
-    <If when={expanded() && !!anchor()}><Overlay anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={() => setExpanded(false)} onCancel={() => setExpanded(false)} testID="composer-changed-files" class="bg-card rounded-2xl border border-border/30 p-2 gap-2">
-      <List class="max-h-64" style={{ height: Math.min(256, fileKeys().length * 44) }} each={fileKeys()} keyExtractor={key => key}>{key => {
-        const file = () => filesByKey().get(key());
-        return <If when={!!file()}><Button testID={`composer-change-${file()?.displayPath}`} class="min-h-11 px-2 flex-row items-center gap-2 active:bg-accent rounded-xl" onPress={() => {
-          const item = file();
-          if (item) open(item.directory, item.relativePath, item.hasStagedChanges && !item.hasWorkingChanges);
-        }}><NativeFileTypeIcon path={file()?.relativePath ?? ''} size={14} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file()?.displayPath}</Text><If when={(file()?.insertions ?? 0) > 0}><Text class="text-xs text-success">+{file()?.insertions}</Text></If><If when={(file()?.deletions ?? 0) > 0}><Text class="text-xs text-destructive">−{file()?.deletions}</Text></If></Button></If>;
-      }}</List>
-      <Each of={failed()} key={([directory]) => directory}>{item => {
-        const [directory, owner] = item();
-        return <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{labels ? `${labels.get(directory) ?? directory} · ${owner.state().error}` : owner.state().error}</Text><Button testID={multi ? `composer-changes-retry-${directory}` : 'composer-changes-expanded-retry'} class={action} disabled={owner.state().loading} onPress={() => { void owner.reader.refresh(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></View>;
-      }}</Each>
-    </Overlay></If>
-    <If when={summary().count > 0}>
-      <View class="self-start max-w-full" ref={view => anchor.set(view)}>
-      <Button testID="composer-changes" class="min-h-7 min-w-0 flex-row items-center justify-start gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => {
-        if (!admitted()) return;
-        const next = !expanded(); setExpanded(next); if (next) refresh();
-      }}><Icon name="file-edit" size={12} /><Text class="text-xs text-foreground" style={{ flexShrink: 0 }}>{t(summary().count === 1 ? 'chat.pendingChanges.fileCountSingle' : 'chat.pendingChanges.fileCountPlural', { count: summary().count })}</Text><If when={summary().insertions > 0}><Text class="text-xs text-success" style={{ numberOfLines: 1 }}>+{summary().insertions}</Text></If><If when={summary().deletions > 0}><Text class="text-xs text-destructive" style={{ numberOfLines: 1 }}>-{summary().deletions}</Text></If><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={12} /></Button>
+    <Sheet testID="composer-changed-files" open={expanded() && !pendingFile()} detents={[.5, 1]} closeOnSwipe
+      onOpenChange={event => { if (!event.open && !pendingFile()) setExpanded(false); }} onClose={summaryDismissed} popupClass="bg-background">
+      <View class="flex-1" style={{ paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
+        <View testID="composer-changes-summary" class="min-h-12 shrink-0 flex-row items-center gap-2 px-4">
+          <Text class="min-w-0 shrink text-sm font-semibold text-foreground" style={{ numberOfLines: 1 }}>{fileCount()}</Text>
+          <ComposerChangeStats insertions={summary().insertions} deletions={summary().deletions} />
+          <View class="flex-1" />
+          <Button testID="composer-changes-close" class={diffAction} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => setExpanded(false)}><Icon name="close" size={20} /></Button>
+        </View>
+        <Each of={failed()} key={([directory]) => directory}>{item => {
+          const [directory, owner] = item();
+          return <View class="gap-1 px-4 pb-2"><Text role="alert" class="text-xs text-destructive">{labels ? `${labels.get(directory) ?? directory} · ${owner.state().error}` : owner.state().error}</Text><Button testID={multi ? `composer-changes-retry-${directory}` : 'composer-changes-expanded-retry'} class={action} disabled={owner.state().loading} onPress={() => { void owner.reader.refresh(); }}><Text class="text-foreground">{t('diffView.actions.retry')}</Text></Button></View>;
+        }}</Each>
+        <List testID="composer-changes-list" class="flex-1 px-2" contentInset={{ bottom: safeArea().bottom }} each={fileKeys()} keyExtractor={key => key}>{key => {
+          const file = () => filesByKey().get(key());
+          return <If when={!!file()}><Button testID={`composer-change-${file()?.displayPath}`} class="min-h-11 px-2 flex-row items-center gap-2 active:bg-accent rounded-xl" onPress={() => {
+            const item = file();
+            if (item) openFile(item.directory, item.relativePath, item.hasStagedChanges && !item.hasWorkingChanges);
+          }}>
+            <NativeFileTypeIcon path={file()?.relativePath ?? ''} size={14} />
+            <Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file()?.displayPath}</Text>
+            <ComposerChangeStats insertions={file()?.insertions ?? 0} deletions={file()?.deletions ?? 0} />
+          </Button></If>;
+        }}</List>
       </View>
+    </Sheet>
+    <If when={summary().count > 0}>
+      <Button testID="composer-changes" class="min-h-7 min-w-0 self-start max-w-full flex-row items-center justify-start gap-1" hitSlop={4} accessibilityLabel={t('chat.pendingChanges.changedInWorkspace')} onPress={() => {
+        if (expanded() || pendingFile() || openedDirectory() || !admitted()) return;
+        Keyboard.dismiss();
+        setExpanded(true);
+        refresh();
+      }}><Icon name="file-edit" size={12} /><Text class="shrink-0 text-xs text-foreground">{fileCount()}</Text><ComposerChangeStats insertions={summary().insertions} deletions={summary().deletions} /><Icon name="arrow-right-s" size={12} /></Button>
     </If>
     <If when={failed().length > 0 && (multi ? summary().count === 0 : noSnapshot()) && !expanded()}><Button testID="composer-changes-retry" class="min-h-6 px-3 flex-row items-center gap-1" disabled={failed().every(([, owner]) => owner.state().loading)} onPress={() => {
       for (const [, owner] of failed()) if (!owner.state().loading) void owner.reader.refresh();
     }}><Text class="text-xs text-muted-foreground">{t('mobile.menu.changes')} · {t('common.unavailable')} · {t('chat.questionDelegate.retry')}</Text></Button></If>
     <If when={openedDirectory() !== null}><NativeChangesSheet source={{ kind: 'workspace', directory: openedDirectory()!, workspaceDirectories: directories }} workspace={workspace} open active={props.active} onClose={() => openedDirectory.set(null)} onOpenPreview={props.onOpenPreview} generationContext={props.generationContext} diffLayoutPreference={props.diffLayoutPreference} /></If>
   </View>;
+}
+
+function ComposerChangeStats(props: { insertions: number; deletions: number }) {
+  return <>
+    <If when={props.insertions > 0}><Text class="shrink-0 text-xs font-mono text-success" style={{ numberOfLines: 1 }}>+{props.insertions}</Text></If>
+    <If when={props.deletions > 0}><Text class="shrink-0 text-xs font-mono text-destructive" style={{ numberOfLines: 1 }}>−{props.deletions}</Text></If>
+  </>;
 }
 
 /** Workspace, staged, historical turn and Host identities own separate lifetimes. */

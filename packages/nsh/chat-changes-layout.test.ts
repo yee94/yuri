@@ -46,9 +46,9 @@ function fixture(owner?: Owner, initialWidth = 402, os = 'macos', keyboardHeight
     './chat-changes-workspace': { NativeWorkspaceChanges: 'Workspace' }, '../ui/src/lib/toolHelpers': { isImageFile: () => false },
   };
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-changes.tsx');
-  const javascript = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h' } }).outputText;
+  const javascript = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } }).outputText;
   const exports: { NativeChangesSheet?: (props: Record<string, unknown>) => Element; NativeComposerChanges?: (props: Record<string, unknown>) => Element; document?: (props: DocumentProps) => Element } = {};
-  vm.runInNewContext(javascript + '\nexports.document = NativeDiffDocument;', { exports, require: (name: string) => { if (!(name in imports)) throw new Error('Unbound Changes fixture import: ' + name); return imports[name]; }, h, If: 'If', Each: 'Each', setTimeout, clearTimeout }, { filename: file });
+  vm.runInNewContext(javascript + '\nexports.document = NativeDiffDocument;', { exports, require: (name: string) => { if (!(name in imports)) throw new Error('Unbound Changes fixture import: ' + name); return imports[name]; }, h, Fragment: 'Fragment', If: 'If', Each: 'Each', setTimeout, clearTimeout }, { filename: file });
   const nodes = (value: unknown): Element[] => {
     if (Array.isArray(value)) return value.flatMap(nodes);
     if (!value || typeof value !== 'object' || !('type' in value)) return [];
