@@ -136,6 +136,46 @@ test.each([true, false])('Android resource sheet requests an embedded GUI before
   expect(sheetClose).toHaveBeenCalledTimes(matched ? 1 : 0);
   expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(matched ? 0 : 1);
 });
+test('iOS GUI file preview disables the 30s host.call timeout on present while keeping default timeout on close', async () => {
+  const f = fixture(undefined, 'ios');
+  f.call.mockResolvedValue({ closed: true, matched: true });
+  f.guiFactory.mockImplementation(input => ({
+    present: async intent => {
+      await input.call('plugins.preview.present', intent);
+      await input.call('plugins.preview.close', { expectedHost: scope(), owner: 'ios-owner' });
+      return { closed: true, matched: true };
+    },
+    close: async () => {},
+  }));
+  f.mount({ path: '/fixture/report.eficy' });
+  f.effects.forEach(effect => effect()); await flush();
+  expect(f.call.mock.calls).toContainEqual(['plugins.preview.present', { directory: '/fixture', path: '/fixture/report.eficy' }, { timeout: 0 }]);
+  expect(f.call.mock.calls.some(([name, args, options]) => name === 'plugins.preview.close' && args?.owner === 'ios-owner' && options === undefined)).toBe(true);
+});
+test('unchanged visible scope effect rerun does not bump guiCycle or interrupt an in-flight GUI preview', async () => {
+  const f = fixture(undefined, 'android'), sheetClose = vi.fn();
+  let finish!: (result: { closed: true; matched: boolean }) => void;
+  const waiting = new Promise<{ closed: true; matched: boolean }>(resolve => { finish = resolve; });
+  f.call.mockImplementationOnce(() => waiting);
+  f.guiFactory.mockImplementation(input => ({
+    present: async intent => {
+      await input.call('plugins.preview.present', intent);
+      return waiting;
+    },
+    close: async () => {},
+  }));
+  f.mount({ path: '/fixture/report.eficy', sheetClose });
+  f.effects.forEach(effect => effect()); await flush();
+  expect(f.guiFactory).toHaveBeenCalledTimes(1);
+  // Simulate an unrelated app.connection() update with identical connection id / runtimeScope while visible.
+  f.effects.forEach(effect => effect()); await flush();
+  expect(f.guiFactory).toHaveBeenCalledTimes(1);
+  expect(f.call.mock.calls.filter(([name]) => name === 'resources.read')).toHaveLength(0);
+  // Original in-flight openGUI cycle still owns completion and closes the sheet when the preview finishes.
+  finish({ closed: true, matched: true });
+  for (let turn = 0; turn < 4; turn++) await flush();
+  expect(sheetClose).toHaveBeenCalledTimes(1);
+});
 test('production ResourcePreview binds at construction; stale A-B-A cannot borrow a new lease', async () => {
   const f = fixture(), node = f.mount(), refresh = f.refresh(node);
   refresh(); expect(f.call.mock.calls[0]).toEqual(['resources.read', { path: '/fixture/file', requestId: 'fixture-read-id', expectedHost: scope() }]);
@@ -203,7 +243,7 @@ test('production HTML and Markdown loopback use their constructor receipt; backg
   const text = markdown.nodes(markdown.mount({ path: '/fixture/note.md' })).find(value => value.type === 'TextView')!;
   const link = text.props.onLinkPress as (input: { url: string }) => void;
   link({ url: 'http://localhost:3000/' }); await flush();
-  expect(markdown.call.mock.calls).toContainEqual(['resources.web.present', { kind: 'loopback', url: 'http://localhost:3000/', expectedHost: scope(), owner: 'fixture-read-id' }]);
+  expect(markdown.call.mock.calls).toContainEqual(['resources.web.present', { kind: 'loopback', url: 'http://localhost:3000/', expectedHost: scope(), owner: 'fixture-read-id' }, { timeout: 0 }]);
   markdown.background(); link({ url: 'http://localhost:3000/' }); await flush();
   expect(markdown.call.mock.calls.filter(([name]) => name === 'resources.web.present')).toHaveLength(1);
   markdown.cleanups.forEach(fn => fn()); await flush();

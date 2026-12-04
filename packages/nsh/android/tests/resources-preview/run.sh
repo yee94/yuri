@@ -16,6 +16,7 @@ javac --release 17 -d "$OUT/classes" -cp "$ANDROID_JAR" \
   src/com/yee94/yuri/nsh/YuriViewExport*.java
 
 javac --release 17 -d "$OUT/test" -cp "$OUT/classes:$ANDROID_JAR" \
-  tests/resources-preview/ResourcesPreviewTest.java
+  tests/resources-preview/ResourcesPreviewTest.java tests/resources-preview/ResourceLoopbackPreviewTest.java
 
 java -cp "$OUT/test:$OUT/classes:$ANDROID_JAR" com.yee94.yuri.nsh.ResourcesPreviewTest
+java -cp "$OUT/test:$OUT/classes:$ANDROID_JAR" com.yee94.yuri.nsh.ResourceLoopbackPreviewTest

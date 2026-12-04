@@ -7,6 +7,7 @@ struct ResourceWebPreviewRequest {
     let scope: ResourceWebPreviewScope?
     let path: String?
     let url: String?
+    let remote: [String: Any]?
     static func identity(_ input: Any?) throws -> (RuntimeHostScope, String) {
         guard let args = input as? [String: Any], let owner = args["owner"] as? String,
               !owner.isEmpty, owner.utf8.count <= 128,
@@ -17,10 +18,12 @@ struct ResourceWebPreviewRequest {
         let (expected, owner) = try Self.identity(input)
         guard let args = input as? [String: Any] else { throw ResourceWebPreviewFailure.invalid }
         expectedHost = expected; self.owner = owner
-        if args["kind"] as? String == "html", Set(args.keys) == ["kind", "directory", "path", "expectedHost", "owner"],
+        remote = args["remote"] as? [String: Any]
+        let keys = Set(args.keys).subtracting(remote == nil ? [] : ["remote"])
+        if args["kind"] as? String == "html", keys == ["kind", "directory", "path", "expectedHost", "owner"],
            let directory = args["directory"] as? String, let path = args["path"] as? String {
             scope = try .html(directory: directory, path: path); self.path = path; url = nil
-        } else if args["kind"] as? String == "loopback", Set(args.keys) == ["kind", "url", "expectedHost", "owner"], let url = args["url"] as? String {
+        } else if args["kind"] as? String == "loopback", keys == ["kind", "url", "expectedHost", "owner"], let url = args["url"] as? String {
             _ = try ResourceWebPreviewScope.loopback(url)
             scope = nil; path = nil; self.url = url
         } else { throw ResourceWebPreviewFailure.invalid }
@@ -58,10 +61,10 @@ struct ResourceWebPreviewRequest {
         rememberClosed(ticket.request.expectedHost, ticket.request.owner)
         ticket.isClosing = true; return true
     }
-    func acquireNetwork(for ticket: Ticket, current: () -> Bool) async throws -> ResourceWebPreviewNetworkLease? {
+    func acquireNetwork(for ticket: Ticket, current: () -> Bool, using acquire: (() async throws -> ResourceWebPreviewNetworkLease)?) async throws -> ResourceWebPreviewNetworkLease? {
         guard matches(ticket), current(), !Task.isCancelled else { throw CancellationError() }
         if let network = ticket.network { return network }
-        guard let acquire = ticket.transport.acquireNetwork else { return nil }
+        guard let acquire else { return nil }
         let network = try? await acquire()
         guard matches(ticket), current(), !Task.isCancelled else { network?.release(); throw CancellationError() }
         ticket.network = network
@@ -163,6 +166,7 @@ struct ResourceWebPreviewResponse {
     let isCurrent: () -> Bool
     var prepareLoopback: ((_ url: String) async throws -> ResourceWebPreviewProxy)? = nil
     var acquireNetwork: (() async throws -> ResourceWebPreviewNetworkLease)? = nil
+    var acquireLoopbackWebSocketNetwork: ((_ url: URL) async throws -> ResourceWebPreviewNetworkLease)? = nil
 
     /// send is installed only by the captured RuntimeBridge, never by resource JavaScript.
     static func authorized(readFile: @escaping (String, Int) async throws -> ResourceWebPreviewResponse, isCurrent: @escaping () -> Bool,
@@ -288,6 +292,13 @@ struct ResourceWebPreviewScope {
         return path.split(separator: "/", omittingEmptySubsequences: false).map { String($0).addingPercentEncoding(withAllowedCharacters: allowed)! }.joined(separator: "/")
     }
     static func statRoute(_ path: String) -> String { "/api/fs/stat?path=" + encodePath(path).replacingOccurrences(of: "/", with: "%2F") }
+    static func remoteFileRoute(_ route: String, directory: String) throws -> String {
+        if route.hasPrefix("/api/fs/stat?") { return route }
+        let prefix = "/api/fs/serve"
+        guard route.hasPrefix(prefix), let path = String(route.dropFirst(prefix.count)).removingPercentEncoding,
+              canonicalFile(path), within(path, directory) else { throw ResourceWebPreviewFailure.invalid }
+        return "/api/fs/raw?path=" + encodePath(path).replacingOccurrences(of: "/", with: "%2F")
+    }
     static func validateStat(_ response: ResourceWebPreviewResponse) throws {
         guard response.data.count <= 65536, (200..<300).contains(response.status), response.mime.lowercased().hasPrefix("application/json"),
               let metadata = try JSONSerialization.jsonObject(with: response.data) as? [String: Any], metadata["isFile"] as? Bool == true,
@@ -414,7 +425,7 @@ struct ResourceSVGImageCopy {
     static func localized(_ language: String = Locale.preferredLanguages.first ?? "en") -> Self {
         let key = language.lowercased().replacingOccurrences(of: "_", with: "-")
         if key.hasPrefix("zh-hant") || key.hasPrefix("zh-tw") || key.hasPrefix("zh-hk") || key.hasPrefix("zh-mo") { return .init(loading: "正在載入 SVG…", failed: "SVG 預覽失敗。請重試，或儲存／分享原始檔案。", expired: "預覽已失效，請重新開啟檔案。", retry: "重試", image: "SVG 圖片") }
-        if key.hasPrefix("zh") { return .init(loading: "正在加载 SVG…", failed: "SVG 预览失败。请重试，或保存／分享原文件。", expired: "预览已失效，请重新打开文件。", retry: "重试", image: "SVG 图片") }
+        if key.hasPrefix("zh") { return .init(loading: "", failed: "SVG 预览失败。请重试，或保存／分享原文件。", expired: "预览已失效，请重新打开文件。", retry: "重试", image: "SVG 图片") }
         if key.hasPrefix("ja") { return .init(loading: "SVG を読み込み中…", failed: "SVG をプレビューできません。再試行するか、元のファイルを保存・共有してください。", expired: "プレビューは無効になりました。ファイルを開き直してください。", retry: "再試行", image: "SVG 画像") }
         if key.hasPrefix("ko") { return .init(loading: "SVG 불러오는 중…", failed: "SVG 미리보기에 실패했습니다. 다시 시도하거나 원본 파일을 저장하거나 공유하세요.", expired: "미리보기가 만료되었습니다. 파일을 다시 여세요.", retry: "다시 시도", image: "SVG 이미지") }
         if key.hasPrefix("fr") { return .init(loading: "Chargement du SVG…", failed: "Échec de l’aperçu SVG. Réessayez ou enregistrez ou partagez le fichier original.", expired: "L’aperçu a expiré. Rouvrez le fichier.", retry: "Réessayer", image: "Image SVG") }
@@ -422,7 +433,7 @@ struct ResourceSVGImageCopy {
         if key.hasPrefix("pl") { return .init(loading: "Wczytywanie SVG…", failed: "Nie udało się wyświetlić SVG. Spróbuj ponownie lub zapisz albo udostępnij oryginalny plik.", expired: "Podgląd wygasł. Otwórz plik ponownie.", retry: "Spróbuj ponownie", image: "Obraz SVG") }
         if key.hasPrefix("pt") { return .init(loading: "Carregando SVG…", failed: "Não foi possível visualizar o SVG. Tente novamente ou salve ou compartilhe o arquivo original.", expired: "A visualização expirou. Abra o arquivo novamente.", retry: "Tentar novamente", image: "Imagem SVG") }
         if key.hasPrefix("uk") { return .init(loading: "Завантаження SVG…", failed: "Не вдалося переглянути SVG. Повторіть спробу або збережіть чи поширте оригінальний файл.", expired: "Термін дії перегляду минув. Відкрийте файл знову.", retry: "Повторити", image: "Зображення SVG") }
-        return .init(loading: "Loading SVG…", failed: "SVG preview failed. Retry, or save or share the original file.", expired: "This preview has expired. Reopen the file.", retry: "Retry", image: "SVG image")
+        return .init(loading: "", failed: "SVG preview failed. Retry, or save or share the original file.", expired: "This preview has expired. Reopen the file.", retry: "Retry", image: "SVG image")
     }
 }
 
@@ -663,6 +674,8 @@ import NativeShell
     private var preview: ResourceWebPreviewSurface?
     private weak var embedded: ResourceWebPreviewMountView?
     var initialFile: ((String, String, RuntimeHostScope) throws -> ResourceWebPreviewResponse)?
+    var remoteFile: ((RuntimeHostScope, [String: Any], String) async throws -> (String, Int) async throws -> ResourceWebPreviewResponse)?
+    var remoteLoopback: ((RuntimeHostScope, [String: Any]) async throws -> ResourceWebPreviewTransport)?
     private var cachedBlockRules: WKContentRuleList?
     private var cachedProxyRules: WKContentRuleList?
     private var sharedDataStore: WKWebsiteDataStore?
@@ -785,11 +798,41 @@ import NativeShell
         let scope: ResourceWebPreviewScope
         let read: (String, Int) async throws -> ResourceWebPreviewResponse
         var expiresAt: Date?
+        var loopbackOrigin: String?
+        var webSocketAliasPort: Int?
+        var acquireNetwork = transport.acquireNetwork
         if let html = request.scope {
-            scope = html; read = transport.readFile
+            scope = html
+            if let remote = request.remote, let directory = html.directory {
+                guard let remoteFile else { throw ResourceWebPreviewFailure.unsupported }
+                let readRemote = try await remoteFile(request.expectedHost, remote, directory)
+                acquireNetwork = nil
+                read = { route, limit in
+                    let remoteRoute = try ResourceWebPreviewScope.remoteFileRoute(route, directory: directory)
+                    return try await readRemote(remoteRoute, limit)
+                }
+            } else { read = transport.readFile }
         } else if let value = request.url {
             let target = try ResourceWebPreviewScope.loopback(value)
-            guard let prepare = transport.prepareLoopback else { throw ResourceWebPreviewFailure.unsupported }
+            let host = target.host?.lowercased()
+            var origin = target
+            origin.path = ""; origin.query = nil; origin.fragment = nil
+            if host == "localhost" { loopbackOrigin = origin.string }
+            var loopback = transport
+            if let remote = request.remote {
+                guard let remoteLoopback else { throw ResourceWebPreviewFailure.unsupported }
+                loopback = try await remoteLoopback(request.expectedHost, remote)
+                acquireNetwork = loopback.acquireNetwork
+                if ["127.0.0.1", "[::1]", "::1"].contains(host ?? "") {
+                    acquireNetwork = nil
+                    if target.scheme?.lowercased() == "http", let url = origin.url, let acquire = loopback.acquireLoopbackWebSocketNetwork {
+                        acquireNetwork = { try await acquire(url) }
+                        loopbackOrigin = origin.string
+                        webSocketAliasPort = target.port ?? 80
+                    }
+                }
+            }
+            guard let prepare = loopback.prepareLoopback else { throw ResourceWebPreviewFailure.unsupported }
             enter(.proxyPrepare)
             let proxy = try await prepare(value)
             try Task.checkCancellation(); guard admittedCurrent() else { throw CancellationError() }
@@ -823,17 +866,17 @@ import NativeShell
         }
         try Task.checkCancellation(); guard current() else { throw CancellationError() }
         var proxiedRules: WKContentRuleList?
-        if #available(iOS 17.0, *), transport.acquireNetwork != nil {
+        if #available(iOS 17.0, *), acquireNetwork != nil {
             if let cachedProxyRules { proxiedRules = cachedProxyRules }
             else {
                 let compiled = try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "yuri-resource-proxied-network", encodedContentRuleList: ResourceWebPreviewScope.proxiedNetworkRules)
                 cachedProxyRules = compiled; proxiedRules = compiled
             }
         }
-        let network = proxiedRules == nil ? nil : try await ownership.acquireNetwork(for: ticket, current: current)
+        let network = proxiedRules == nil ? nil : try await ownership.acquireNetwork(for: ticket, current: current, using: acquireNetwork)
         try Task.checkCancellation(); guard current() else { throw CancellationError() }
-        let dataStore = resolveDataStore(for: request.expectedHost)
-        return ResourceHTMLPrepared(scope: scope, owner: owner, entry: entry, initial: initial, rules: rules, proxiedRules: proxiedRules, network: network, dataStore: dataStore, current: current, read: read,
+        let dataStore = request.remote == nil ? resolveDataStore(for: request.expectedHost) : WKWebsiteDataStore.nonPersistent()
+        return ResourceHTMLPrepared(scope: scope, owner: owner, entry: entry, initial: initial, rules: rules, proxiedRules: proxiedRules, network: network, dataStore: dataStore, loopbackOrigin: loopbackOrigin, webSocketAliasPort: webSocketAliasPort, current: current, read: read,
             diagnostic: { [weak self] event in if self?.ownership.matches(ticket) == true { self?.report(event) } })
     }
     private func presenter(from root: UIViewController) -> UIViewController? {

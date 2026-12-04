@@ -39,6 +39,37 @@ enum GuiNetworkWire {
         }
     }
 
+    struct LoopbackWebSocketAlias {
+        let target: Target
+        let address: Target
+        private let originalAuthority: String
+        private let aliasAuthority: String
+        static let headerEnd = Data("\r\n\r\n".utf8)
+
+        init?(url: URL) {
+            guard url.scheme?.lowercased() == "http", let target = Target(url),
+                  ["127.0.0.1", "::1"].contains(target.host),
+                  let address = Target(host: "localhost", port: target.port) else { return nil }
+            self.target = target
+            self.address = address
+            let suffix = target.port == 80 ? "" : ":\(target.port)"
+            originalAuthority = (target.host == "::1" ? "[::1]" : target.host) + suffix
+            aliasAuthority = "localhost" + suffix
+        }
+
+        func handshake(_ bytes: Data, header: Range<Data.Index>) -> Data? {
+            guard let text = String(data: bytes[..<header.lowerBound], encoding: .utf8) else { return nil }
+            var lines = text.components(separatedBy: "\r\n")
+            guard lines.first?.hasPrefix("GET /") == true, lines.first?.hasSuffix(" HTTP/1.1") == true,
+                  lines.contains(where: { $0.lowercased() == "upgrade: websocket" }) else { return nil }
+            let hosts = lines.indices.filter { lines[$0].lowercased().hasPrefix("host:") }
+            guard hosts.count == 1, let index = hosts.first,
+                  lines[index].lowercased() == "host: \(aliasAuthority)" else { return nil }
+            lines[index] = "Host: \(originalAuthority)"
+            return Data(lines.joined(separator: "\r\n").utf8) + bytes[header.lowerBound...]
+        }
+    }
+
     static func integer(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         return Int(exactly: number.doubleValue)

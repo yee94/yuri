@@ -208,20 +208,23 @@ public final class ResourceBridge {
         static final int LIMIT = 5 * 1024 * 1024;
         private static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/svg+xml", "image/webp", "image/x-icon");
         final String route;
+        final Object remote;
 
-        private ProjectIcon(String id, long version) {
+        private ProjectIcon(String id, long version, Object remote) {
             route = "/api/projects/" + ResourceWebPreviewScope.percentEncode(id) + "/icon?v=" + version;
+            this.remote = remote;
         }
 
         static ProjectIcon parse(Map<String, Object> source) throws ResourceFailure {
             String id = ResourceJson.text(source.get("projectID"));
             Long version = ResourceJson.integer(source.get("updatedAt"), 1, 9007199254740991L);
-            if (!source.keySet().equals(Set.of("kind", "projectID", "updatedAt")) || !"projectIcon".equals(source.get("kind"))
+            if (!Set.of("kind", "projectID", "updatedAt", "remote").containsAll(source.keySet()) || !"projectIcon".equals(source.get("kind"))
+                    || (source.containsKey("remote") && ResourceJson.object(source.get("remote")) == null)
                     || id == null || id.isEmpty() || ResourceWebPreviewScope.utf8Length(id) > 8192
                     || !id.equals(id.trim()) || Character.isSpaceChar(id.charAt(0)) || Character.isSpaceChar(id.charAt(id.length() - 1))
                     || id.equals(".") || id.equals("..") || RuntimeHostText.hasControl(id)
                     || id.contains("/") || id.contains("\\") || id.contains("%") || version == null) throw ResourceFailure.invalid();
-            return new ProjectIcon(id, version);
+            return new ProjectIcon(id, version, source.get("remote"));
         }
 
         static String imageSource(HostLease.RawResponse response) throws ResourceFailure {
@@ -290,11 +293,11 @@ public final class ResourceBridge {
 
         static LinkedMedia parse(Map<String, Object> source) throws ResourceFailure {
             String kind = source == null ? null : ResourceJson.text(source.get("kind"));
-            if (kind == null || !Set.of("remoteMedia", "inlineMedia", "publicMedia").contains(kind)) return null;
+            if (kind == null || !Set.of("remoteFile", "remoteMedia", "inlineMedia", "publicMedia").contains(kind)) return null;
             String name = ResourceJson.text(source.get("name"));
             if (name == null || name.isEmpty() || ResourceWebPreviewScope.utf8Length(name) > 480 || name.contains("/")
                     || name.contains("\\") || name.equals(".") || name.equals("..") || RuntimeHostText.hasControl(name)) throw ResourceFailure.invalid();
-            if (kind.equals("remoteMedia")) {
+            if (kind.equals("remoteMedia") || kind.equals("remoteFile")) {
                 String path = ResourceJson.text(source.get("path")), directory = ResourceJson.text(source.get("directory"));
                 Object target = source.get("target");
                 if (!source.keySet().equals(Set.of("kind", "name", "path", "directory", "target")) || path == null || directory == null
@@ -1097,7 +1100,9 @@ public final class ResourceBridge {
     private Object read(ReadRequest request, int scope, HostLease transport, CompletableFuture<?> task) throws Exception {
         if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
         if (request.projectIcon != null) {
-            HostLease.RawResponse response = transport.read(request.projectIcon.route, ProjectIcon.LIMIT).get();
+            ProjectIcon icon = request.projectIcon;
+            HostLease.RawResponse response = icon.remote == null ? transport.read(icon.route, ProjectIcon.LIMIT).get()
+                : transport.readRemoteProjectIcon(icon.remote, icon.route, ProjectIcon.LIMIT);
             if (scope != generation || !transport.isCurrent()) throw new ResourceFailure("cancelled");
             return ProjectIcon.imageSource(response);
         }
@@ -1148,8 +1153,8 @@ public final class ResourceBridge {
         int limit = initialKind.equals("text") || initialKind.equals("svg")
                 ? ResourceMediaPolicy.TEXT_LIMIT : ResourceMediaPolicy.BINARY_LIMIT;
         Double declaredSize = ResourceJson.number(metadata.get("size"));
-        if (remote != null || request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
-                && declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT) {
+        if (request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
+                && (remote != null || declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT)) {
             if (declaredSize == null || declaredSize <= 0 || declaredSize != Math.floor(declaredSize) || declaredSize > 9007199254740991d) throw ResourceFailure.invalid();
             return readMediaRange(path, declaredSize.longValue(), metadata, request.expectedHost, scope, transport, task,
                 remote != null ? remote::range : transport::readMediaRange, remote != null);
@@ -1172,6 +1177,8 @@ public final class ResourceBridge {
             catch (IllegalArgumentException invalid) { throw ResourceFailure.invalid(); }
             if (decoded.length == 0 || decoded.length > 4 * 1024 * 1024) throw ResourceFailure.invalid();
             response = new HostLease.RawResponse(200, linked.mime, decoded);
+        } else if (remote != null) {
+            response = remote.read(path, limit);
         } else {
             response = transport.read(route, limit).get();
         }

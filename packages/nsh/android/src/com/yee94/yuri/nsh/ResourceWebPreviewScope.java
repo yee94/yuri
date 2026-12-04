@@ -450,7 +450,7 @@ final class ResourceWebPreviewScope {
             if (base == null || !base.equals("/api/preview/proxy/" + id)) throw ResourceFailure.response();
             if (token == null || !token.matches("^[a-f0-9]{32}$")) throw ResourceFailure.response();
             if (expiry == null) throw ResourceFailure.response();
-            long expiresAt = (long) (expiry / 1000);
+            long expiresAt = expiry.longValue();
             long now = System.currentTimeMillis();
             if (expiresAt <= now || expiresAt - now > 300_000L) throw ResourceFailure.response();
             ResourceWebPreviewScope scope = ResourceWebPreviewScope.proxy(base, target);

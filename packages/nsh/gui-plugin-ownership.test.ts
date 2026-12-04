@@ -85,8 +85,14 @@ it.skipIf(process.platform !== 'darwin')('exact native tickets and pending strea
   acquisition?.resume(returning:lateLease)
   await delay.value
   precondition(lateLease.port == nil && cLease?.port == 1080 && ownership.matches(c))
+  // A network lease whose port dropped to nil is released and replaced on retry.
+  cLease?.update(nil)
+  precondition(cLease?.port == nil)
+  ownership.releaseStaleNetwork(for:c)
+  let retriedLease = try await ownership.acquireNetwork(for:c,current:{true})
+  precondition(retriedLease?.port == 1080 && retriedLease !== cLease)
   precondition(ownership.startClosing(c)); precondition(ownership.retire(c))
-  precondition(networkEvents.suffix(3) == ["acquire-3", "release-late", "release-3"])
+  precondition(networkEvents.suffix(5) == ["acquire-3", "release-late", "release-3", "acquire-4", "release-4"])
 
   var document = "old", requestTask = UUID(), oldStops = 0, newStops = 0
   let oldTask = requestTask

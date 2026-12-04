@@ -14,6 +14,7 @@ struct GuiPluginPreviewIntent {
     let directory: String?
     let path: String?
     let context: GuiPluginNativeContext?
+    let remote: [String: Any]?
     private let explicitKind: Bool
 
     var isCatalog: Bool { if case .catalog = kind { return true }; return false }
@@ -24,7 +25,7 @@ struct GuiPluginPreviewIntent {
     init(_ input: Any?) throws {
         let identity = try Self.identity(input)
         guard let args = input as? [String: Any] else { throw GuiPluginPreviewFailure.invalid }
-        let fields = Set(args.keys).subtracting(["expectedHost", "owner", "context", "kind", "directory"])
+        let fields = Set(args.keys).subtracting(["expectedHost", "owner", "context", "kind", "directory", "remote"])
         explicitKind = args["kind"] != nil
         switch args["kind"] ?? "file" {
         case let name as String where name == "file":
@@ -56,6 +57,8 @@ struct GuiPluginPreviewIntent {
             directory = nil
         }
         self.expectedHost = identity.0; self.owner = identity.1
+        remote = args["remote"] as? [String: Any]
+        if args.keys.contains("remote"), remote == nil || kind != .file { throw GuiPluginPreviewFailure.invalid }
         context = try args.keys.contains("context") ? GuiPluginNativeContext(args["context"], expectedHost: identity.0) : nil
     }
     private static func valid(_ value: String) -> Bool {
@@ -178,6 +181,11 @@ struct GuiPluginAppCatalog {
         let ticket = Ticket(intent, captured); active = ticket; return ticket
     }
     func matches(_ ticket: Ticket) -> Bool { active === ticket && !ticket.closing }
+    func releaseStaleNetwork(for ticket: Ticket) {
+        guard matches(ticket), let network = ticket.network, network.port == nil else { return }
+        network.release()
+        ticket.network = nil
+    }
     func acquireNetwork(for ticket: Ticket, current: () -> Bool) async throws -> GuiNetworkLease? {
         guard matches(ticket), current(), !Task.isCancelled else { throw CancellationError() }
         if let network = ticket.network { return network }
@@ -401,19 +409,21 @@ struct GuiPluginPreviewResponse {
     }
     func capture(expectedHost: RuntimeHostScope, isCurrent: @escaping (RuntimeHostScope) -> Bool, resource: ResourceWebPreviewTransport,
                  readGui: ((RuntimeHostScope, GuiPluginPreviewRequest, Int) async throws -> GuiPluginPreviewResponse)?,
-                 openGui: ((RuntimeHostScope, GuiPluginPreviewRequest) async throws -> GuiPluginPreviewByteStream)?) throws -> GuiPluginPreviewCapture {
+                 openGui: ((RuntimeHostScope, GuiPluginPreviewRequest) async throws -> GuiPluginPreviewByteStream)?, partition: String? = nil) throws -> GuiPluginPreviewCapture {
         guard isCurrent(expectedHost), resource.isCurrent() else { throw GuiPluginPreviewFailure.stale }
+        let key = partition.map { expectedHost.hostID + ":" + $0 } ?? expectedHost.hostID
+        let root = partition.map { storageDirectory.appendingPathComponent($0, isDirectory: true) } ?? storageDirectory
         let storage: GuiPluginPreviewStorage
-        if let (host, existing) = selectedStorage, host == expectedHost.hostID { storage = existing }
+        if let (host, existing) = selectedStorage, host == key { storage = existing }
         else {
-            storage = try GuiPluginPreviewStorage(directory: storageDirectory, connectionID: expectedHost.hostID)
-            selectedStorage = (expectedHost.hostID, storage)
+            storage = try GuiPluginPreviewStorage(directory: root, connectionID: expectedHost.hostID)
+            selectedStorage = (key, storage)
         }
         let bundleCache: GuiPluginBundleCodeCache
-        if let (host, existing) = selectedBundleCache, host == expectedHost.hostID { bundleCache = existing }
+        if let (host, existing) = selectedBundleCache, host == key { bundleCache = existing }
         else {
-            bundleCache = try GuiPluginBundleCodeCache(directory: storageDirectory.appendingPathComponent("bundle-cache", isDirectory: true), hostID: expectedHost.hostID)
-            selectedBundleCache = (expectedHost.hostID, bundleCache)
+            bundleCache = try GuiPluginBundleCodeCache(directory: root.appendingPathComponent("bundle-cache", isDirectory: true), hostID: expectedHost.hostID)
+            selectedBundleCache = (key, bundleCache)
         }
         let assets = self.assets
         var captured = GuiPluginPreviewCapture(expectedHost: expectedHost, isCurrent: isCurrent, resource: resource, readAsset: { path, limit in try assets.read(path, limit: limit) })
@@ -759,7 +769,7 @@ import Network
 
 @MainActor final class GuiPluginPreviewBridge: NSObject, UIAdaptivePresentationControllerDelegate {
     private weak var controller: UIViewController?
-    private let capture: (RuntimeHostScope) throws -> GuiPluginPreviewCapture
+    private let capture: (RuntimeHostScope, [String: Any]?, String?) throws -> GuiPluginPreviewCapture
     private let ownership = GuiPluginPreviewOwnership()
     private let hostHints = GuiPluginHostHintCache()
     private var cachedBlockRules: WKContentRuleList?
@@ -773,7 +783,7 @@ import Network
     private var operation: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
     private var completion: CheckedContinuation<Any?, Error>?
-    init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> GuiPluginPreviewCapture) {
+    init(controller: UIViewController, capture: @escaping (RuntimeHostScope, [String: Any]?, String?) throws -> GuiPluginPreviewCapture) {
         self.controller = controller; self.capture = capture
     }
     private func resolveBlockRules() async throws -> WKContentRuleList {
@@ -790,7 +800,8 @@ import Network
     }
     func present(_ input: Any?) async throws -> Any? {
         guard UIApplication.shared.applicationState == .active else { throw GuiPluginPreviewFailure.stale }
-        let ticket = try ownership.begin(input, capture: capture, requireContext: true)
+        let intent = try GuiPluginPreviewIntent(input)
+        let ticket = try ownership.begin(input, capture: { try capture($0, intent.remote, intent.directory) }, requireContext: true)
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
                 completion = continuation
@@ -818,7 +829,7 @@ import Network
         let lease = GuiPluginPreviewLease(captured.resource, expectedHost: intent.expectedHost, isCurrent: captured.isCurrent, readGui: captured.readGui)
         let current = { [weak self] in self?.ownership.matches(ticket) == true && captured.isCurrent(intent.expectedHost) && captured.resource.isCurrent() && UIApplication.shared.applicationState == .active }
         try lease.check()
-        if intent.kind == .file, hostHints.hasConfirmedZeroEnabledPlugins(for: intent.expectedHost) {
+        if intent.kind == .file, intent.remote == nil, hostHints.hasConfirmedZeroEnabledPlugins(for: intent.expectedHost) {
             terminate(ticket, result: .success(["closed": true, "matched": false]), animated: false)
             return
         }
@@ -835,14 +846,15 @@ import Network
         let network = proxiedRules == nil ? nil : try await ownership.acquireNetwork(for: ticket, current: current)
         try Task.checkCancellation(); guard current(), canPresent(intent, from: controller) else { throw GuiPluginPreviewFailure.stale }
         if intent.isCatalog, !intent.inventoryOnly, network?.port == nil { throw GuiPluginPreviewFailure.unavailable }
-        let dataStore = intent.inventoryOnly ? WKWebsiteDataStore.nonPersistent() : resolveDataStore(for: intent.expectedHost)
+        let dataStore = intent.inventoryOnly || intent.remote != nil ? WKWebsiteDataStore.nonPersistent() : resolveDataStore(for: intent.expectedHost)
         let surface = GuiPluginPreviewSurface(intent: intent, capture: captured, labels: labels, lease: lease, entry: entry, rules: rules, proxiedRules: proxiedRules, network: network, dataStore: dataStore, current: current)
-        surface.onInventoryCount = { [weak self] count in self?.hostHints.record(scope: intent.expectedHost, enabledGuiPluginCount: count) }
+        if intent.remote == nil { surface.onInventoryCount = { [weak self] count in self?.hostHints.record(scope: intent.expectedHost, enabledGuiPluginCount: count) } }
         self.surface = surface
         surface.onClose = { [weak self] in self?.terminate(ticket, result: .success(intent.closedResult), animated: true) }
         if intent.isPage, captured.acquireNetwork != nil {
             surface.retryNetwork = { [weak self] in
                 guard let self else { throw CancellationError() }
+                self.ownership.releaseStaleNetwork(for: ticket)
                 return try await self.ownership.acquireNetwork(for: ticket, current: current)
             }
         }
@@ -865,6 +877,12 @@ import Network
             presenting = false
             let dismiss = afterPresentation; afterPresentation = nil
             dismiss?()
+        }
+        if nav.presentingViewController == nil && !nav.isBeingPresented {
+            presenting = false
+            afterPresentation = nil
+            navigation = nil
+            throw GuiPluginPreviewFailure.busy
         }
         nav.presentationController?.delegate = self
     }
@@ -898,10 +916,17 @@ import Network
             }
             guard top.isBeingPresented, let transition = top.transitionCoordinator else { return nil }
             let completed = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                let accepted = transition.animate(alongsideTransition: nil) { context in
-                    continuation.resume(returning: !context.isCancelled)
+                var pending: CheckedContinuation<Bool, Never>? = continuation
+                func finish(_ completed: Bool) {
+                    guard let continuation = pending else { return }
+                    pending = nil
+                    continuation.resume(returning: completed)
                 }
-                if !accepted { continuation.resume(returning: false) }
+                // UIKit may still invoke completion even when animate(alongsideTransition:) returns false.
+                let accepted = transition.animate(alongsideTransition: nil) { context in
+                    finish(!context.isCancelled)
+                }
+                if !accepted { finish(false) }
             }
             if !completed { return nil }
         }
@@ -924,7 +949,7 @@ import Network
         if let ticket = ownership.active { terminate(ticket, result: .failure(GuiPluginPreviewFailure.stale), animated: false) }
     }
     func close(_ input: Any?) async throws {
-        if let ticket = try ownership.closing(input, capture: capture) {
+        if let ticket = try ownership.closing(input, capture: { try capture($0, nil, nil) }) {
             let result: Result<Any?, Error> = ticket.intent.isPage && navigation != nil
                 ? .success(ticket.intent.closedResult) : .failure(CancellationError())
             terminate(ticket, result: result, animated: false)
@@ -942,11 +967,24 @@ import Network
         let settled = { [self] in if ownership.retire(ticket) { pending?.resume(with: result) } }
         let dismiss = {
             guard let nav else { settled(); return }
-            if nav.isBeingDismissed, let transition = nav.transitionCoordinator,
-               transition.animate(alongsideTransition: nil, completion: { context in
-                   if context.isCancelled { nav.dismiss(animated: animated, completion: settled) }
-                   else { settled() }
-               }) { return }
+            if nav.isBeingDismissed, let transition = nav.transitionCoordinator {
+                var dismissed = false
+                let finishDismiss = {
+                    guard !dismissed else { return }
+                    dismissed = true
+                    if nav.presentingViewController != nil { nav.dismiss(animated: animated, completion: settled) }
+                    else { settled() }
+                }
+                let accepted = transition.animate(alongsideTransition: nil, completion: { context in
+                    guard !dismissed else { return }
+                    dismissed = true
+                    if context.isCancelled { nav.dismiss(animated: animated, completion: settled) }
+                    else { settled() }
+                })
+                if accepted { return }
+                finishDismiss()
+                return
+            }
             if nav.presentingViewController != nil { nav.dismiss(animated: animated, completion: settled) }
             else { settled() }
         }
@@ -1091,7 +1129,7 @@ import Network
     }
     private func retry() {
         guard !stopped, current() else { onClose?(); return }
-        guard #available(iOS 17.0, *), network == nil, let retryNetwork else { reloadDocument(); return }
+        guard #available(iOS 17.0, *), network?.port == nil, let retryNetwork else { reloadDocument(); return }
         guard retryTask == nil else { return }
         retryButton?.isEnabled = false
         retryTask = Task { [weak self] in
@@ -1100,6 +1138,8 @@ import Network
             if proxiedRules == nil { proxiedRules = await Self.compileProxyRules() }
             guard !stopped, current(), !Task.isCancelled else { return }
             if let proxiedRules, let acquired = try? await retryNetwork(), !stopped, current(), let web {
+                network?.onPortChanged = nil
+                restoreProxy?(); restoreProxy = nil
                 network = acquired
                 installProxy(acquired, rules: proxiedRules, in: web.configuration)
             }
@@ -1255,7 +1295,10 @@ import Network
             }
             if phase == "mounted" { match.finish(.success(true)) }
             if phase == "unmatched" { match.finish(.success(false)) }
-            if phase == "closed" { match.finish(.failure(CancellationError())) }
+            if phase == "closed" {
+                match.finish(.failure(CancellationError()))
+                onClose?()
+            }
             if phase == "loading" { spinner.startAnimating() }
             else { spinner.stopAnimating(); navigationItem.titleView = nil }
             if phase == "error" || phase == "unmatched" { failed() }

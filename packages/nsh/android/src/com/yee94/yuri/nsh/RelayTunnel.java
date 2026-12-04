@@ -77,6 +77,9 @@ public final class RelayTunnel {
 
         public static Inbox sessionStream() { return new Inbox(1024 * 1024, 4096, 8L * 1024 * 1024); }
 
+        // Six preview TCP streams can return data and credit before the socket pump is scheduled.
+        static Inbox remotePreview() { return new Inbox(16 * 1024 + 4, 1024, 1024 * 1024); }
+
         public synchronized void waitUntilOpen(long timeoutMs) throws RelayTunnelFailure {
             long deadline = System.currentTimeMillis() + timeoutMs;
             while (!opened && failure == null && closeCode == null) {
@@ -310,7 +313,17 @@ public final class RelayTunnel {
     }
 
     public WebSocket openWebSocket(String path, String urlToken, long timeoutSeconds) throws RelayTunnelFailure {
-        return openSocket(path, urlToken, timeoutSeconds, false, null, 0);
+        return openSocket(path, urlToken, timeoutSeconds, false, null, 0, null);
+    }
+
+    WebSocket openRemotePreviewNetwork(String path, String urlToken, String instance, String generation)
+            throws RelayTunnelFailure {
+        if (!path.matches("/api/hosts/[A-Za-z0-9_.:-]{1,512}/api/gui-network/ws")
+                || !instance.matches("[ -~]{1,512}") || !generation.matches("[!-~]{1,512}")) {
+            throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
+        }
+        return openSocket(path, urlToken, 20, false, null, 0,
+                Map.of("x-yuri-target-instance", instance, "x-yuri-target-scope-generation", generation));
     }
 
     public WebSocket openSessionWebSocket(String lastEventID, String urlToken, long validUntilUptime, long timeoutSeconds)
@@ -319,16 +332,16 @@ public final class RelayTunnel {
                 || System.nanoTime() / 1_000_000L >= validUntilUptime) {
             throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
         }
-        return openSocket("/api/global/event/ws", urlToken, timeoutSeconds, true, lastEventID, validUntilUptime);
+        return openSocket("/api/global/event/ws", urlToken, timeoutSeconds, true, lastEventID, validUntilUptime, null);
     }
 
     private WebSocket openSocket(String path, final String urlToken, long timeoutSeconds, boolean sessionStream,
-                                 String lastEventID, long tokenDeadline) throws RelayTunnelFailure {
+                                 String lastEventID, long tokenDeadline, Map<String, String> remoteScope) throws RelayTunnelFailure {
         synchronized (lock) {
             if (closed) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED);
             if (terminalError != null) throw terminalError;
         }
-        boolean pathAllowed = sessionStream ? "/api/global/event/ws".equals(path) : allowsWebSocketPath(path);
+        boolean pathAllowed = sessionStream ? "/api/global/event/ws".equals(path) : remoteScope != null || allowsWebSocketPath(path);
         if (!pathAllowed || urlToken == null || urlToken.isEmpty() || RuntimeHostText.utf8Length(urlToken) > 8192
                 || !RuntimeHostText.printableAscii(urlToken) || timeoutSeconds <= 0 || timeoutSeconds > 600) {
             throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
@@ -342,8 +355,9 @@ public final class RelayTunnel {
             }
             id = (int) nextStream;
             nextStream += 2;
-            inbox = sessionStream ? Inbox.sessionStream()
-                : new Inbox("/api/terminal/ws".equals(path) ? 1024 * 1024 : 512 * 1024);
+            if (sessionStream) inbox = Inbox.sessionStream();
+            else if (remoteScope != null) inbox = Inbox.remotePreview();
+            else inbox = new Inbox("/api/terminal/ws".equals(path) ? 1024 * 1024 : 512 * 1024);
             sockets.put(id, inbox);
         }
         StringBuilder query = new StringBuilder();
@@ -357,6 +371,7 @@ public final class RelayTunnel {
             Map<String, Object> head = new LinkedHashMap<>();
             head.put("path", path);
             head.put("query", query.toString());
+            if (remoteScope != null) head.put("headers", remoteScope);
             byte[] payload = RuntimeBridgeJson.stringify(head).getBytes(StandardCharsets.UTF_8);
             send(6, id, payload);
             long remaining = Math.max(1, deadline - System.currentTimeMillis());
@@ -379,8 +394,10 @@ public final class RelayTunnel {
                 sendSocket(id, inbox, value, 8);
             },
             value -> {
-                if (!terminalPath) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
-                if (value.length > 1024 * 1024) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
+                if (!terminalPath && remoteScope == null) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
+                if (value.length > (terminalPath ? 1024 * 1024 : 16 * 1024 + 4)) {
+                    throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
+                }
                 sendSocket(id, inbox, value, 9);
             },
             () -> closeSocket(id, new RelayTunnelFailure(RelayTunnelFailure.Kind.CLOSED)));

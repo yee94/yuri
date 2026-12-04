@@ -82,6 +82,10 @@ public interface HostLease {
     /** Authenticated byte read bounded by `limit` bytes (fails past the limit). */
     CompletableFuture<RawResponse> read(String path, int limit);
 
+    default RawResponse readRemoteProjectIcon(Object target, String path, int limit) throws Exception {
+        throw new UnsupportedOperationException();
+    }
+
     /** One bounded range of an admitted Host filesystem media asset. */
     default CompletableFuture<RawResponse> readMediaRange(String path, long start, long end) {
         CompletableFuture<RawResponse> result = new CompletableFuture<>();
@@ -91,10 +95,20 @@ public interface HostLease {
 
     interface RemoteMedia {
         RawResponse stat(String path) throws Exception;
+        RawResponse read(String path, int limit) throws Exception;
         CompletableFuture<RawResponse> range(String path, long start, long end);
     }
 
     default RemoteMedia remoteMedia(Object target, String directory) throws Exception {
+        throw new UnsupportedOperationException();
+    }
+
+    default ResourceWebPreviewScope.ResourceWebPreviewTransport remoteWebPreview(Object target) throws Exception {
+        throw new UnsupportedOperationException();
+    }
+
+    default Socket openRemotePreviewNetwork(Object target, SocketListener listener,
+            java.util.function.Consumer<Runnable> cancel) throws Exception {
         throw new UnsupportedOperationException();
     }
 

@@ -254,13 +254,17 @@ actor RelayTunnel {
     }
 
     static func allowsWebSocketPath(_ path: String) -> Bool {
-        path == "/api/remote-desktop/ws" || path == "/api/dictation/ws" || path == "/api/terminal/ws" || path == "/api/gui-network/ws"
+        path == "/api/remote-desktop/ws" || path == "/api/dictation/ws" || path == "/api/terminal/ws" || path == "/api/gui-network/ws" || isRemoteGuiNetworkPath(path)
+    }
+
+    private static func isRemoteGuiNetworkPath(_ path: String) -> Bool {
+        path.range(of: #"^/api/hosts/[A-Za-z0-9_.:-]{1,512}/api/gui-network/ws\z"#, options: .regularExpression) != nil
     }
 
     /// Only the paired desktop, dictation and terminal endpoints are exposed. The Host independently checks
     /// the current Relay pairing grant using this freshly minted scoped token.
-    func openWebSocket(path: String, urlToken: String, timeout: TimeInterval = 20) async throws -> WebSocket {
-        try await openSocket(path: path, urlToken: urlToken, timeout: timeout)
+    func openWebSocket(path: String, urlToken: String, timeout: TimeInterval = 20, remoteScope: [String: String]? = nil) async throws -> WebSocket {
+        try await openSocket(path: path, urlToken: urlToken, timeout: timeout, remoteScope: remoteScope)
     }
 
     /// Session transport has one real endpoint and only its opaque resume cursor.
@@ -270,20 +274,25 @@ actor RelayTunnel {
         return try await openSocket(path: "/api/global/event/ws", urlToken: urlToken, timeout: 8, sessionStream: true, lastEventID: lastEventID, tokenDeadline: validUntil)
     }
 
-    private func openSocket(path: String, urlToken: String, timeout: TimeInterval, sessionStream: Bool = false, lastEventID: String? = nil, tokenDeadline: TimeInterval? = nil) async throws -> WebSocket {
+    private func openSocket(path: String, urlToken: String, timeout: TimeInterval, sessionStream: Bool = false, lastEventID: String? = nil, tokenDeadline: TimeInterval? = nil, remoteScope: [String: String]? = nil) async throws -> WebSocket {
         try Task.checkCancellation()
         guard !closed else { throw Failure.closed }
         if let terminalError { throw terminalError }
         guard (sessionStream ? path == "/api/global/event/ws" : Self.allowsWebSocketPath(path)), !urlToken.isEmpty, urlToken.utf8.count <= 8192,
               urlToken.utf8.allSatisfy({ $0 > 32 && $0 < 127 }),
               timeout.isFinite, timeout > 0, timeout <= 60 else { throw Failure.invalidRequest }
+        let remoteGuiNetwork = Self.isRemoteGuiNetworkPath(path)
+        guard remoteGuiNetwork == (remoteScope != nil) else { throw Failure.invalidRequest }
+        let guiNetwork = remoteGuiNetwork || path == "/api/gui-network/ws"
         guard webSockets.count < 4, pending.count + webSockets.count < Self.maxStreams,
               nextStream <= UInt64(UInt32.max) else { throw Failure.limit }
         let id = UInt32(nextStream); nextStream += 2
-        let inbox = sessionStream ? NativeSocketInbox.sessionStream() : path == "/api/gui-network/ws" ? NativeSocketInbox.guiNetwork() : NativeSocketInbox(maxMessageBytes: path == "/api/terminal/ws" ? 1024 * 1024 : 512 * 1024); webSockets[id] = inbox
+        let inbox = sessionStream ? NativeSocketInbox.sessionStream() : guiNetwork ? NativeSocketInbox.guiNetwork() : NativeSocketInbox(maxMessageBytes: path == "/api/terminal/ws" ? 1024 * 1024 : 512 * 1024); webSockets[id] = inbox
         var query = URLComponents(); query.queryItems = [URLQueryItem(name: "yuri_url_token", value: urlToken)]
         if let lastEventID, !lastEventID.isEmpty { query.queryItems?.append(URLQueryItem(name: "lastEventId", value: lastEventID)) }
-        let head = try JSONSerialization.data(withJSONObject: ["path": path, "query": query.percentEncodedQuery ?? ""])
+        var fields: [String: Any] = ["path": path, "query": query.percentEncodedQuery ?? ""]
+        if let remoteScope { fields["headers"] = remoteScope }
+        let head = try JSONSerialization.data(withJSONObject: fields)
         let timer = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000)) } catch { return }
             await self?.closeWebSocket(id, error: Failure.timeout)
@@ -306,8 +315,8 @@ actor RelayTunnel {
                 guard text.utf8.count <= limit else { throw Failure.limit }
                 try await self.sendWebSocket(id, inbox: inbox, bytes: Data(text.utf8), type: 8)
             }, sendBinary: { bytes in
-                guard path == "/api/terminal/ws" || path == "/api/gui-network/ws" else { throw Failure.invalidRequest }
-                guard bytes.count <= (path == "/api/gui-network/ws" ? 16 * 1024 + 4 : 1024 * 1024) else { throw Failure.limit }
+                guard path == "/api/terminal/ws" || guiNetwork else { throw Failure.invalidRequest }
+                guard bytes.count <= (guiNetwork ? 16 * 1024 + 4 : 1024 * 1024) else { throw Failure.limit }
                 try await self.sendWebSocket(id, inbox: inbox, bytes: bytes, type: 9)
             },
             close: { await self.closeWebSocket(id, error: CancellationError()) })

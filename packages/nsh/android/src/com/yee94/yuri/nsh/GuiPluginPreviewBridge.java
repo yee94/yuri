@@ -87,6 +87,7 @@ public final class GuiPluginPreviewBridge {
     interface GuiReader { CompletableFuture<Response> read(RuntimeHostScope expected, Request request, int limit); }
 
     interface CaptureProvider { Capture capture(RuntimeHostScope expectedHost) throws Exception; }
+    interface RemoteCaptureProvider { Capture capture(RuntimeHostScope expectedHost, Object target, String directory) throws Exception; }
 
     static final class Intent {
         enum Kind { FILE, CATALOG, PAGE }
@@ -102,9 +103,10 @@ public final class GuiPluginPreviewBridge {
         final String path;
         final Context context;
         final String inlineOwner;
+        final Object remote;
 
         private Intent(String owner, RuntimeHostScope expectedHost, Kind kind, boolean inventoryOnly, String key,
-                boolean explicitKind, String sessionID, String directory, String path, Context context, String inlineOwner) {
+                boolean explicitKind, String sessionID, String directory, String path, Context context, String inlineOwner, Object remote) {
             this.owner = owner;
             this.expectedHost = expectedHost;
             this.kind = kind;
@@ -116,6 +118,7 @@ public final class GuiPluginPreviewBridge {
             this.path = path;
             this.context = context;
             this.inlineOwner = inlineOwner;
+            this.remote = remote;
         }
 
         static String[] identity(Object input) throws ResourceFailure {
@@ -130,7 +133,7 @@ public final class GuiPluginPreviewBridge {
             Map<String, Object> args = ResourceJson.object(input);
             String owner = identity(input)[1];
             Set<String> fields = new HashSet<>(args.keySet());
-            fields.removeAll(Set.of("directory", "expectedHost", "owner", "context", "kind"));
+            fields.removeAll(Set.of("directory", "expectedHost", "owner", "context", "kind", "remote"));
             boolean explicitKind = args.containsKey("kind");
             String mode = ResourceJson.text(args.getOrDefault("kind", "file"));
             if (mode == null) throw ResourceFailure.invalid();
@@ -173,7 +176,9 @@ public final class GuiPluginPreviewBridge {
             Context context = args.containsKey("context") ? Context.parse(args.get("context"), expected) : null;
             String inlineOwner = ResourceJson.text(args.get("inlineOwner"));
             if (args.containsKey("inlineOwner") && (inlineOwner == null || !inlineOwner.matches("[a-zA-Z0-9_-]{1,128}"))) throw ResourceFailure.invalid();
-            return new Intent(owner, expected, kind, inventoryOnly, key, explicitKind, sessionID, directory, path, context, inlineOwner);
+            Object remote = args.get("remote");
+            if (args.containsKey("remote") && (kind != Kind.FILE || ResourceJson.object(remote) == null)) throw ResourceFailure.invalid();
+            return new Intent(owner, expected, kind, inventoryOnly, key, explicitKind, sessionID, directory, path, context, inlineOwner, remote);
         }
 
         private static boolean valid(String value) {
@@ -781,6 +786,7 @@ public final class GuiPluginPreviewBridge {
         Storage storage;
         BundleCodeCache bundleCache;
         GuiReader readGui;
+        String partition;
         Predicate<String> isHostResourceURL;
         Runnable retire = () -> {};
 
@@ -828,16 +834,22 @@ public final class GuiPluginPreviewBridge {
 
         Capture capture(RuntimeHostScope expectedHost, Current isCurrent,
                 ResourceWebPreviewScope.ResourceWebPreviewTransport resource, GuiReader readGui) throws Exception {
+            return capture(expectedHost, isCurrent, resource, readGui, null);
+        }
+
+        Capture capture(RuntimeHostScope expectedHost, Current isCurrent,
+                ResourceWebPreviewScope.ResourceWebPreviewTransport resource, GuiReader readGui, String partition) throws Exception {
             if (!isCurrent.isCurrent(expectedHost) || !resource.isCurrent()) throw ResourceFailure.stale();
+            String identity = partition == null ? expectedHost.hostID : expectedHost.hostID + ":" + partition;
             Storage storage;
             BundleCodeCache bundleCache;
-            if (expectedHost.hostID.equals(selectedHost) && selectedStorage != null) {
+            if (identity.equals(selectedHost) && selectedStorage != null) {
                 storage = selectedStorage;
                 bundleCache = selectedBundleCache;
             } else {
-                storage = new Storage(storageDirectory, expectedHost.hostID);
-                bundleCache = new BundleCodeCache(bundleCacheDirectory, expectedHost.hostID);
-                selectedHost = expectedHost.hostID;
+                storage = new Storage(partition == null ? storageDirectory : new File(storageDirectory, partition), expectedHost.hostID);
+                bundleCache = new BundleCodeCache(partition == null ? bundleCacheDirectory : new File(bundleCacheDirectory, partition), expectedHost.hostID);
+                selectedHost = identity;
                 selectedStorage = storage;
                 selectedBundleCache = bundleCache;
             }
@@ -1022,6 +1034,8 @@ public final class GuiPluginPreviewBridge {
 
     /** MainActivity installs the same Runtime capture the other bridges use. */
     public void setCaptureProvider(CaptureProvider provider) { this.provider = provider; }
+    private RemoteCaptureProvider remoteProvider;
+    public void setRemoteCaptureProvider(RemoteCaptureProvider provider) { remoteProvider = provider; }
 
     public void install() {
         view.registerComponent("yuri.gui.previewContent", ignored -> new SheetContent());
@@ -1086,12 +1100,15 @@ public final class GuiPluginPreviewBridge {
         Ownership.Ticket ticket;
         try {
             if (!foreground || executor.isShutdown() || activity.isFinishing() || activity.isDestroyed()) throw ResourceFailure.stale();
-            ticket = ownership.begin(data, provider, true);
+            Intent intent = Intent.parse(data);
+            if (intent.remote != null && remoteProvider == null) throw ResourceFailure.unsupported();
+            CaptureProvider source = intent.remote == null ? provider : scope -> remoteProvider.capture(scope, intent.remote, intent.directory);
+            ticket = ownership.begin(data, source, true);
         } catch (Exception failure) {
             reply.reject(ResourceBridge.messageOf(failure));
             return;
         }
-        if (ticket.intent.kind == Intent.Kind.FILE
+        if (ticket.intent.kind == Intent.Kind.FILE && ticket.intent.remote == null
                 && hostHints.hasConfirmedZeroEnabledPlugins(ticket.intent.expectedHost, System.currentTimeMillis())) {
             ownership.startClosing(ticket);
             ticket.captured.retire.run();
@@ -1659,7 +1676,7 @@ public final class GuiPluginPreviewBridge {
                     count++;
                 }
             }
-            hostHints.record(intent.expectedHost, count, System.currentTimeMillis());
+            if (intent.remote == null) hostHints.record(intent.expectedHost, count, System.currentTimeMillis());
         }
 
         private CompletableFuture<Response> executeRead(Request request) throws ResourceFailure {

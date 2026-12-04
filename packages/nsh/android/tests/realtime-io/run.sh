@@ -13,6 +13,7 @@ mkdir -p "$OUT"
 
 STUBS="$ROOT/stub/com/longbridge/nsh/NshView.java $ROOT/stub/com/longbridge/nsh/NshHostReply.java"
 SOURCES="$SRC/HostLease.java $SRC/HostLeaseProvider.java
+ $SRC/ResourceWebPreviewScope.java $SRC/ResourceMediaPolicy.java $SRC/ResourceJson.java $SRC/ResourceFailure.java
  $SRC/TerminalFailure.java $SRC/TerminalJson.java $SRC/TerminalProtocol.java $SRC/TerminalCatalogStore.java
  $SRC/TerminalStreamInbox.java $SRC/TerminalTransport.java $SRC/TerminalBridge.java $SRC/NativeTerminalPreview.java
  $SRC/RemoteDesktopFailure.java $SRC/RemoteDesktopInbox.java $SRC/RemoteDesktopTransport.java $SRC/RemoteDesktopBridge.java

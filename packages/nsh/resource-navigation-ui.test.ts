@@ -79,7 +79,6 @@ test('session file sheet renders Markdown and returns to the same parent after l
     input: [
       'await app.press("id:route-open-sheet");',
       'await app.waitFor("id:session-resource-sheet");',
-      'await app.waitFor("id:resource-read-loading");',
       'expect(app.shows("text:The plugin action failed.")).toBe(false);',
       'await app.waitFor("text:Session Markdown");',
       'expect(app.texts().join("\\n")).not.toContain("hidden-frontmatter");',

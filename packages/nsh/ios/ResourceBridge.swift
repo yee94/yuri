@@ -78,9 +78,10 @@ struct ContactAttachmentResource: Equatable {
 struct ProjectIconResource {
     static let limit = 5 * 1024 * 1024
     let route: String
+    let remote: [String: Any]?
 
     init(_ input: [String: Any]) throws {
-        guard Set(input.keys) == ["kind", "projectID", "updatedAt"], input["kind"] as? String == "projectIcon",
+        guard Set(input.keys).subtracting(["remote"]) == ["kind", "projectID", "updatedAt"], input["kind"] as? String == "projectIcon",
               let id = input["projectID"] as? String, !id.isEmpty, id.utf8.count <= 8192,
               id == id.trimmingCharacters(in: .whitespacesAndNewlines), id != ".", id != "..",
               !id.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || "/\\%".unicodeScalars.contains($0) }),
@@ -90,6 +91,8 @@ struct ProjectIconResource {
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
         guard let encoded = id.addingPercentEncoding(withAllowedCharacters: allowed) else { throw RuntimeHostScopeFailure.invalid }
         route = "/api/projects/\(encoded)/icon?v=\(version.int64Value)"
+        remote = input["remote"] as? [String: Any]
+        if input.keys.contains("remote"), remote == nil { throw RuntimeHostScopeFailure.invalid }
     }
 
     static func imageSource(status: Int, mime: String, data: Data) throws -> String {
@@ -144,10 +147,10 @@ struct LinkedMedia {
     let remote: (directory: String, target: [String: Any])?
 
     init?(_ source: [String: Any]) throws {
-        guard let kind = source["kind"] as? String, ["remoteMedia", "inlineMedia", "publicMedia"].contains(kind) else { return nil }
+        guard let kind = source["kind"] as? String, ["remoteFile", "remoteMedia", "inlineMedia", "publicMedia"].contains(kind) else { return nil }
         guard let name = source["name"] as? String, !name.isEmpty, name.utf8.count <= 480, !name.contains("/"), !name.contains("\\"),
               name != ".", name != "..", !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw RuntimeHostScopeFailure.invalid }
-        if kind == "remoteMedia" {
+        if kind == "remoteMedia" || kind == "remoteFile" {
             guard Set(source.keys) == ["kind", "name", "path", "directory", "target"],
                   let path = source["path"] as? String, let directory = source["directory"] as? String,
                   directory.hasPrefix("/"), !directory.contains("\\"), !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
@@ -178,7 +181,7 @@ struct LinkedMedia {
 
 /// Admission only; AVFoundation probes decoder support against the local or ranged asset.
 enum ResourceMediaPolicy {
-    static let binaryLimit = 25 * 1024 * 1024
+    static let binaryLimit = ResourceTransport.binaryLimit
     static let textLimit = 1_000_000
     static func kind(path: String, mime: String = "", binary: Bool = false, containsNull: Bool = false) -> String {
         let ext = (path as NSString).pathExtension.lowercased()
@@ -266,6 +269,7 @@ import NativeShell
     private let capture: (RuntimeHostScope) throws -> ResourceTransport
     private let captureMedia: ((RuntimeHostScope) throws -> ResourceMediaSource.Read)?
     private let captureRemoteMedia: ((RuntimeHostScope, [String: Any], String) async throws -> (ResourceTransport, ResourceMediaSource.Read))?
+    var readRemoteIcon: ((RuntimeHostScope, [String: Any], String) async throws -> String)?
     private var leases: [String: Lease] = [:]
     private var presented: String?
     private var completion: CheckedContinuation<Any?, Error>?
@@ -422,6 +426,13 @@ import NativeShell
             try Task.checkCancellation()
         }
         if let icon = request.projectIcon {
+            if let remote = icon.remote {
+                guard let readRemoteIcon else { throw RuntimeHostScopeFailure.invalid }
+                let image = try await readRemoteIcon(request.expectedHost, remote, icon.route)
+                try Task.checkCancellation()
+                guard scope == generation, transport.isCurrent() else { throw CancellationError() }
+                return image
+            }
             let reply = try await transport.read(icon.route, ProjectIconResource.limit)
             try Task.checkCancellation()
             guard scope == generation, transport.isCurrent() else { throw CancellationError() }
@@ -452,7 +463,7 @@ import NativeShell
             metadata = fields
         }
         let initialKind = ResourceMediaPolicy.kind(path: path, mime: request.contact?.mime ?? metadata["mimeType"] as? String ?? "", binary: metadata["isBinary"] as? Bool == true)
-        if request.contact == nil, remoteRead != nil || ["video", "audio"].contains(initialKind) && (metadata["size"] as? Int64 ?? 0) > ResourceMediaPolicy.binaryLimit {
+        if request.contact == nil, ["video", "audio"].contains(initialKind), remoteRead != nil || (metadata["size"] as? Int64 ?? 0) > ResourceMediaPolicy.binaryLimit {
             guard let size = metadata["size"] as? Int64, let rangeRead = try remoteRead ?? captureMedia?(request.expectedHost) else { throw RuntimeHostScopeFailure.invalid }
             let source = try await ResourceMediaSource.open(path: path, size: size, read: rangeRead)
             let loader = ResourceMediaLoader(source)
@@ -477,7 +488,9 @@ import NativeShell
         }
         let limit = ["text", "svg"].contains(initialKind) ? ResourceMediaPolicy.textLimit : ResourceMediaPolicy.binaryLimit
         if let size = metadata["size"] as? Int, size > limit { throw failure("文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件") }
-        let route = request.contact?.route ?? "/api/fs/serve" + path.split(separator: "/", omittingEmptySubsequences: false).map { String($0).addingPercentEncoding(withAllowedCharacters: allowed)! }.joined(separator: "/")
+        let route = request.contact?.route ?? (remoteRead != nil
+            ? "/api/fs/raw?path=" + path.addingPercentEncoding(withAllowedCharacters: allowed)!
+            : "/api/fs/serve" + path.split(separator: "/", omittingEmptySubsequences: false).map { String($0).addingPercentEncoding(withAllowedCharacters: allowed)! }.joined(separator: "/"))
         let response: (status: Int, mime: String, data: Data)
         if let contact = request.contact { response = try await contact.readVerified(limit: limit, current: transport.isCurrent, read: transport.read) }
         else if let media = request.linkedMedia, let encoded = media.data {

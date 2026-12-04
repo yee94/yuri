@@ -60,7 +60,7 @@ export async function startGuiPluginPreview(input: {
   const retry = document.createElement('button'), toggle = document.createElement('button');
   toolbar.className = 'gui-toolbar'; content.className = 'gui-content'; source.className = 'gui-source';
   actions.className = 'gui-actions'; status.className = 'gui-status'; status.setAttribute('role', 'status');
-  retry.textContent = labels.retry; status.textContent = labels.loading;
+  retry.textContent = labels.retry;
   source.hidden = true; retry.hidden = true;
   if (file) {
     const title = document.createElement('span');
@@ -87,7 +87,7 @@ export async function startGuiPluginPreview(input: {
     composition = createGuiPluginComposition({ scope, origin, sender: channel.sender, intent, networkReady, content, actions,
       changed(state) {
         if (intent.kind === 'catalog') return;
-        status.textContent = state.phase === 'loading' ? labels.loading : state.failure || state.phase === 'error' || state.phase === 'unmatched' ? labels.failed : '';
+        status.textContent = state.phase !== 'loading' && (state.failure || state.phase === 'error' || state.phase === 'unmatched') ? labels.failed : '';
         retry.hidden = !state.failure && state.phase !== 'error' && state.phase !== 'unmatched';
         const phase = state.refreshing && (state.phase === 'error' || state.phase === 'unmatched') ? 'loading' : state.phase;
         void channel.state(phase).catch(() => { close(); });
@@ -118,7 +118,7 @@ export async function startGuiPluginPreview(input: {
     surface.source(sourceMode); source.hidden = !sourceMode; content.hidden = sourceMode;
     setModeAction(sourceMode);
     if (!sourceMode) return;
-    source.textContent = labels.loading;
+    source.textContent = '';
     void factory?.files.readFile?.(file.path, { directory: file.directory }).then(value => {
       if (current && sourceMode && revision === attempt) source.textContent = value.content;
     }).catch(() => { if (current && sourceMode && revision === attempt) source.textContent = labels.failed; });

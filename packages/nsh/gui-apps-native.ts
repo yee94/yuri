@@ -16,7 +16,8 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
     return createGuiAppsOwner({ expectedHost, appearance: nativeAppearance.current(),
       appearanceScope: { hostID: connection.id, generation: operation.generation, url: connection.url },
       systemMode: colorScheme(), locale: catalogLocale(), t,
-      call: native, identify: id, isCurrent: expected => operation.current() && sameRuntimeScope(expected, operation.scope),
+      call: (method, args) => native(method, args, method === 'plugins.preview.present' && args.kind === 'page' ? { timeout: 0 } : undefined),
+      identify: id, isCurrent: expected => operation.current() && sameRuntimeScope(expected, operation.scope),
     });
   }
 

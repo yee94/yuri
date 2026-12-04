@@ -183,11 +183,12 @@ describe.skipIf(process.platform !== 'darwin')('NSH gui-network RuntimeBridge ca
   }, 120_000);
   afterAll(async () => { if (runtimeDirectory) await rm(runtimeDirectory, { recursive: true, force: true }); });
 
-  for (const mode of ['direct', 'relay']) {
-    it(`uses the production native ${mode} capture and revokes it in background`, async () => {
+  for (const { mode, remote } of [{ mode: 'direct', remote: false }, { mode: 'relay', remote: false },
+    { mode: 'direct', remote: true }, { mode: 'relay', remote: true }]) {
+    it(`uses the production native ${mode} ${remote ? 'remote target' : 'local Host'} capture and revokes it in background`, async () => {
       const host = await authenticatedHost();
       const target = await halfCloseTarget();
-      const runner = launch(runtimeExecutable, host.origin, 9, mode);
+      const runner = launch(runtimeExecutable, host.origin, 9, mode, ...(remote ? ['remote'] : []));
       try {
         const port = await gatewayPort(runner);
         expect(host.upgradeKinds).toEqual([]);
@@ -197,11 +198,14 @@ describe.skipIf(process.platform !== 'darwin')('NSH gui-network RuntimeBridge ca
           client.socket.end(payload);
           expect(await client.read(payload.length)).toEqual(payload);
         } finally { client.socket.destroy(); }
-        expect(host.upgradeKinds).toEqual([mode === 'direct' ? 'direct' : 'scoped']);
-        expect(host.lanes).toEqual(mode === 'direct' ? [] : [['/api/remote-desktop'], ['/auth/url-token', '/api/gui-network/ws']]);
+        expect(host.upgradeKinds).toEqual([`${remote ? 'remote-' : ''}${mode === 'direct' ? 'direct' : 'scoped'}`]);
+        expect(host.lanes).toEqual(mode === 'direct' ? [] : [
+          ['/api/remote-desktop', ...(remote ? ['/api/hosts'] : [])],
+          ['/auth/url-token', remote ? '/api/hosts/gui-remote/api/gui-network/ws' : '/api/gui-network/ws'],
+        ]);
         runner.send('background');
         expect(await runner.read()).toBe('retired');
-        await expect(socks(port, '127.0.0.1', target.port)).rejects.toThrow(/ECONNREFUSED/);
+        await expect(socks(port, '127.0.0.1', target.port)).rejects.toThrow(/ECONNREFUSED|ECONNRESET/);
       } finally { await runner.stop(); target.close(); host.close(); }
     }, 25_000);
   }

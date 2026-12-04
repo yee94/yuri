@@ -177,7 +177,7 @@ public final class ResourceSVGImageComponent implements NshComponent {
             if (tag.startsWith("zh-hant") || tag.startsWith("zh-tw") || tag.startsWith("zh-hk") || tag.startsWith("zh-mo")) {
                 return new Copy("正在載入 SVG…", "SVG 預覽失敗。請重試，或儲存／分享原始檔案。", "預覽已失效，請重新開啟檔案。", "重試", "SVG 圖片");
             }
-            if (tag.startsWith("zh")) return new Copy("正在加载 SVG…", "SVG 预览失败。请重试，或保存／分享原文件。", "预览已失效，请重新打开文件。", "重试", "SVG 图片");
+            if (tag.startsWith("zh")) return new Copy("", "SVG 预览失败。请重试，或保存／分享原文件。", "预览已失效，请重新打开文件。", "重试", "SVG 图片");
             if (tag.startsWith("ja")) return new Copy("SVG を読み込み中…", "SVG をプレビューできません。再試行するか、元のファイルを保存・共有してください。", "プレビューは無効になりました。ファイルを開き直してください。", "再試行", "SVG 画像");
             if (tag.startsWith("ko")) return new Copy("SVG 불러오는 중…", "SVG 미리보기에 실패했습니다. 다시 시도하거나 원본 파일을 저장하거나 공유하세요.", "미리보기가 만료되었습니다. 파일을 다시 여세요.", "다시 시도", "SVG 이미지");
             if (tag.startsWith("fr")) return new Copy("Chargement du SVG…", "Échec de l’aperçu SVG. Réessayez ou enregistrez ou partagez le fichier original.", "L’aperçu a expiré. Rouvrez le fichier.", "Réessayer", "Image SVG");
@@ -185,7 +185,7 @@ public final class ResourceSVGImageComponent implements NshComponent {
             if (tag.startsWith("pl")) return new Copy("Wczytywanie SVG…", "Nie udało się wyświetlić SVG. Spróbuj ponownie lub zapisz albo udostępnij oryginalny plik.", "Podgląd wygasł. Otwórz plik ponownie.", "Spróbuj ponownie", "Obraz SVG");
             if (tag.startsWith("pt")) return new Copy("Carregando SVG…", "Não foi possível visualizar o SVG. Tente novamente ou salve ou compartilhe o arquivo original.", "A visualização expirou. Abra o arquivo novamente.", "Tentar novamente", "Imagem SVG");
             if (tag.startsWith("uk")) return new Copy("Завантаження SVG…", "Не вдалося переглянути SVG. Повторіть спробу або збережіть чи поширте оригінальний файл.", "Термін дії перегляду минув. Відкрийте файл знову.", "Повторити", "Зображення SVG");
-            return new Copy("Loading SVG…", "SVG preview failed. Retry, or save or share the original file.", "This preview has expired. Reopen the file.", "Retry", "SVG image");
+            return new Copy("", "SVG preview failed. Retry, or save or share the original file.", "This preview has expired. Reopen the file.", "Retry", "SVG image");
         }
     }
 

@@ -6,7 +6,54 @@ import WebKit
 /// actual GuiPluginPreviewBridge, scheme handler, response headers and WK SOP.
 /// No NSH engine, network, real Host, photo permission or production data.
 @MainActor enum GuiPluginWKBoundaryFixture {
-    enum Failure: Error { case unattached, timeout, rootBridge, childBoundary(String), escaped, storage, rpc }
+    enum Failure: Error { case unattached, timeout, presenterTransition, rootBridge, childBoundary(String), escaped, storage, rpc }
+    private final class RejectedTransition: NSObject, UIViewControllerTransitionCoordinator {
+        let containerView = UIView()
+        let isAnimated = true, initiallyInteractive = false, isInterruptible = false, isInteractive = false, isCancelled = false
+        let presentationStyle: UIModalPresentationStyle = .pageSheet
+        let transitionDuration: TimeInterval = 0.3
+        let percentComplete: CGFloat = 1, completionVelocity: CGFloat = 1
+        let completionCurve: UIView.AnimationCurve = .easeInOut
+        let targetTransform = CGAffineTransform.identity
+        var completion: ((UIViewControllerTransitionCoordinatorContext) -> Void)?
+
+        func animate(alongsideTransition animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)?, completion: ((UIViewControllerTransitionCoordinatorContext) -> Void)?) -> Bool {
+            self.completion = completion
+            return false
+        }
+        func animateAlongsideTransition(in view: UIView?, animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)?, completion: ((UIViewControllerTransitionCoordinatorContext) -> Void)?) -> Bool { false }
+        func notifyWhenInteractionEnds(_ handler: @escaping (UIViewControllerTransitionCoordinatorContext) -> Void) {}
+        func notifyWhenInteractionChanges(_ handler: @escaping (UIViewControllerTransitionCoordinatorContext) -> Void) {}
+        func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? { nil }
+        func view(forKey key: UITransitionContextViewKey) -> UIView? { nil }
+    }
+    private final class TransitioningPresenter: UIViewController {
+        var transition: RejectedTransition?
+        override var isBeingPresented: Bool { transition != nil || super.isBeingPresented }
+        override var transitionCoordinator: UIViewControllerTransitionCoordinator? { transition ?? super.transitionCoordinator }
+    }
+    private static func verifyRejectedTransition(in controller: UIViewController, bridge: GuiPluginPreviewBridge, input: [String: Any]) async throws {
+        let presenter = TransitioningPresenter()
+        presenter.modalPresentationStyle = .pageSheet
+        await withCheckedContinuation { continuation in
+            controller.present(presenter, animated: false) { continuation.resume() }
+        }
+        let transition = RejectedTransition()
+        presenter.transition = transition
+        do {
+            _ = try await bridge.present(input)
+            throw Failure.presenterTransition
+        } catch GuiPluginPreviewFailure.stale {
+            guard let completion = transition.completion else { throw Failure.presenterTransition }
+            transition.completion = nil
+            presenter.transition = nil
+            // UIKit can still invoke completion even after animate(alongsideTransition:) returns false.
+            completion(transition)
+        }
+        await withCheckedContinuation { continuation in
+            presenter.dismiss(animated: false) { continuation.resume() }
+        }
+    }
     private final class Evidence: NSObject, WKScriptMessageHandler {
         var rows: [String: [String: Any]] = [:]
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -108,15 +155,13 @@ import WebKit
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gui-boundary-" + UUID().uuidString, isDirectory: true)
         let storage = try GuiPluginPreviewStorage(directory: directory, connectionID: scope.hostID)
         _ = try storage.transact(["method": "set", "key": preferenceKey, "value": "[]"])
-        let previousClipboard = UIPasteboard.general.items
-        UIPasteboard.general.string = "gui-boundary-baseline"
         var rpcReads = 0, hostApprovals = 0
         var transport = ResourceWebPreviewTransport(readFile: { route, _ in try resource(route, kind: route.hasPrefix("/api/fs/serve/work/reports/") ? "absoluteHost" : "workspace") }, isCurrent: { true })
         transport.prepareLoopback = { value in
             guard value == "http://localhost:3000/" else { throw GuiPluginPreviewFailure.invalid }
             return ResourceWebPreviewProxy(basePath: "/api/preview/proxy/" + String(repeating: "a", count: 32), expiresAt: Date().addingTimeInterval(120), read: { route, _ in try resource(route, kind: "loopback") })
         }
-        let bridge = GuiPluginPreviewBridge(controller: controller, capture: { expected in
+        let bridge = GuiPluginPreviewBridge(controller: controller, capture: { expected, _, _ in
             guard expected == scope else { throw GuiPluginPreviewFailure.stale }
             var capture = GuiPluginPreviewCapture(expectedHost: scope, isCurrent: { $0 == scope }, resource: transport, readAsset: { path, _ in
                 guard path == GuiPluginPreviewScope.entry else { throw GuiPluginPreviewFailure.invalid }
@@ -136,6 +181,9 @@ import WebKit
         })
         let labels = ["loading": "loading", "failed": "failed", "back": "back", "close": "close", "retry": "retry", "source": "source", "preview": "preview"]
         let context: [String: Any] = ["runtimeKey": runtimeKey, "preferenceKey": preferenceKey, "locale": "en", "mode": "light", "themeCSS": ":root{--foreground:#212121}", "labels": labels]
+        try await verifyRejectedTransition(in: controller, bridge: bridge, input: ["directory": "/work", "path": "/work/report.html", "expectedHost": scope.publicValue, "owner": owner + "-transition", "context": context])
+        let previousClipboard = UIPasteboard.general.items
+        UIPasteboard.general.string = "gui-boundary-baseline"
         let presentation = Task { try await bridge.present(["directory": "/work", "path": "/work/report.html", "expectedHost": scope.publicValue, "owner": owner, "context": context]) }
         let evidence = Evidence()
         var testedWeb: WKWebView?
@@ -232,6 +280,6 @@ import WebKit
         guard rpcReads == 1 else { throw Failure.rpc }
         guard hostApprovals >= 5 else { throw Failure.childBoundary("absoluteHost:capturedPredicate") }
         try await bridge.close(["expectedHost": scope.publicValue, "owner": owner]); _ = try? await presentation.value
-        return ["status": "passed", "cases": cases, "rootBridge": true, "rootProof": proof, "rpcReads": rpcReads, "hostApprovals": hostApprovals, "clipboardUnchanged": true, "storageUnchanged": true]
+        return ["status": "passed", "cases": cases, "presenterTransitionSettled": true, "rootBridge": true, "rootProof": proof, "rpcReads": rpcReads, "hostApprovals": hostApprovals, "clipboardUnchanged": true, "storageUnchanged": true]
     }
 }

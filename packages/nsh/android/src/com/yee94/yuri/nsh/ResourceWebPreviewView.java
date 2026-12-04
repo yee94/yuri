@@ -4,9 +4,11 @@ import android.content.Context;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -41,6 +43,7 @@ final class ResourceWebPreviewView extends FrameLayout {
         final Current current;
         final Read read;
         final Diagnostic diagnostic;
+        final ResourceLoopbackPreview loopback;
 
         Prepared(ResourceWebPreviewScope scope, String owner, String entryPath,
                 ResourceWebPreviewScope.ResourceWebPreviewResponse initial,
@@ -52,6 +55,18 @@ final class ResourceWebPreviewView extends FrameLayout {
             this.current = current;
             this.read = read;
             this.diagnostic = diagnostic;
+            this.loopback = null;
+        }
+
+        Prepared(ResourceLoopbackPreview loopback, Diagnostic diagnostic) {
+            this.scope = null;
+            this.owner = null;
+            this.entryPath = null;
+            this.initial = null;
+            this.current = loopback::active;
+            this.read = null;
+            this.diagnostic = diagnostic;
+            this.loopback = loopback;
         }
     }
 
@@ -67,7 +82,7 @@ final class ResourceWebPreviewView extends FrameLayout {
     private int bytes = 0;
     private int requests = 0;
     private int pending = 0;
-    private boolean stopped = false;
+    private volatile boolean stopped = false;
     Runnable onFailure;
     Runnable onLoaded;
 
@@ -82,7 +97,7 @@ final class ResourceWebPreviewView extends FrameLayout {
         settings.setAllowContentAccess(false);
         settings.setDomStorageEnabled(false);
         settings.setDatabaseEnabled(false);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setCacheMode(prepared.loopback == null ? WebSettings.LOAD_DEFAULT : WebSettings.LOAD_NO_CACHE);
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
@@ -91,6 +106,9 @@ final class ResourceWebPreviewView extends FrameLayout {
         created.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
+                if (prepared.loopback != null) {
+                    return stopped || !prepared.current.current() || !prepared.loopback.matches(url);
+                }
                 boolean permitted = !stopped && prepared.current.current() && "GET".equals(request.getMethod())
                         && (logicalRoute(url) != null
                                 || (!request.isForMainFrame() && (url.equals("about:blank") || url.equals("about:srcdoc")
@@ -100,6 +118,10 @@ final class ResourceWebPreviewView extends FrameLayout {
             }
 
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (prepared.loopback != null) {
+                    return !stopped && prepared.current.current() && prepared.loopback.matches(request.getUrl().toString())
+                            ? null : reject("scheme.admission", "invalid");
+                }
                 return intercept(request);
             }
 
@@ -110,11 +132,27 @@ final class ResourceWebPreviewView extends FrameLayout {
             @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
                 if (request.isForMainFrame()) fail("navigation.provisional", "OtherErrorDomain", error.getErrorCode());
             }
+
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (prepared.loopback != null && request.isForMainFrame()) {
+                    fail("navigation.provisional", "OtherErrorDomain", response.getStatusCode());
+                }
+            }
         });
         web = created;
         addView(created, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // The entry URL keeps relative subresources inside the captured owner and entry directory.
-        created.loadUrl(ORIGIN + "/" + prepared.owner + prepared.entryPath);
+        if (prepared.loopback == null) created.loadUrl(ORIGIN + "/" + prepared.owner + prepared.entryPath);
+        else {
+            CookieManager cookies = CookieManager.getInstance();
+            cookies.setAcceptThirdPartyCookies(created, false);
+            cookies.setCookie(prepared.loopback.origin(), prepared.loopback.cookie(), accepted -> {
+                if (stopped || !prepared.current.current()) {
+                    cookies.setCookie(prepared.loopback.origin(), prepared.loopback.expiredCookie());
+                } else if (Boolean.TRUE.equals(accepted)) created.loadUrl(prepared.loopback.entry());
+                else fail("scheme.admission", "invalid", 0);
+            });
+        }
     }
 
     private String logicalRoute(String url) {
@@ -230,6 +268,10 @@ final class ResourceWebPreviewView extends FrameLayout {
             closing.setWebViewClient(new WebViewClient());
             removeView(closing);
             closing.destroy();
+        }
+        if (prepared.loopback != null) {
+            CookieManager.getInstance().setCookie(prepared.loopback.origin(), prepared.loopback.expiredCookie());
+            WebStorage.getInstance().deleteOrigin(prepared.loopback.origin());
         }
     }
 

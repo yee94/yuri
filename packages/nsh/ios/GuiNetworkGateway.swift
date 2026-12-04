@@ -19,6 +19,7 @@ final class GuiNetworkGateway: @unchecked Sendable {
         var rejecting = false
         var credit = 0
         var pending = 0
+        var aliasHandshake: Data?
         init(_ socket: NWConnection) { self.socket = socket }
     }
 
@@ -39,6 +40,7 @@ final class GuiNetworkGateway: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "yuri.nsh.gui-network")
     private let direct: Set<Wire.Target>
+    private let webSocketAlias: Wire.LoopbackWebSocketAlias?
     private let open: Open
     private let idleSeconds: TimeInterval
     private var listener: NWListener?
@@ -53,9 +55,10 @@ final class GuiNetworkGateway: @unchecked Sendable {
     private var portRevision: UInt64 = 0
     private var awaitingPort: CheckedContinuation<UInt16, Error>?
 
-    init(direct: Set<Wire.Target>, idleSeconds: TimeInterval = 60, open: @escaping Open) {
+    init(direct: Set<Wire.Target>, idleSeconds: TimeInterval = 60, webSocketAlias: Wire.LoopbackWebSocketAlias? = nil, open: @escaping Open) {
         self.direct = direct
         self.idleSeconds = idleSeconds
+        self.webSocketAlias = webSocketAlias
         self.open = open
     }
 
@@ -199,9 +202,16 @@ final class GuiNetworkGateway: @unchecked Sendable {
                 self.exact(id, 2) { port in
                     guard let host, let target = Wire.Target(host: host, port: UInt16(port[0]) << 8 | UInt16(port[1])),
                           let stream = self.streams[id] else { self.reject(id); return }
-                    stream.target = target
-                    if self.direct.contains(target) { self.openDirect(id, stream, target) }
-                    else { self.openRemote(id, stream) }
+                    if let alias = self.webSocketAlias {
+                        guard target == alias.address else { self.reject(id); return }
+                        stream.target = alias.target
+                        stream.aliasHandshake = Data()
+                        self.openRemote(id, stream)
+                    } else {
+                        stream.target = target
+                        if self.direct.contains(target) { self.openDirect(id, stream, target) }
+                        else { self.openRemote(id, stream) }
+                    }
                 }
             }
             switch header[3] {
@@ -430,11 +440,26 @@ final class GuiNetworkGateway: @unchecked Sendable {
     private func read(_ id: UInt32, _ stream: Stream) {
         guard streams[id] === stream, !stream.reading, !stream.inputEnded, !stream.remoteClosed, stream.credit > 0 else { return }
         stream.reading = true
-        stream.socket.receive(minimumIncompleteLength: 1, maximumLength: min(Wire.chunk, stream.credit)) { data, _, ended, error in
+        let maximum = min(Wire.chunk - (stream.aliasHandshake?.count ?? 0), stream.credit)
+        stream.socket.receive(minimumIncompleteLength: 1, maximumLength: maximum) { data, _, ended, error in
             guard self.streams[id] === stream, !stream.remoteClosed else { return }
             stream.reading = false
             guard error == nil else { self.close(id); return }
-            if let data, !data.isEmpty {
+            var payload = data
+            if let alias = self.webSocketAlias, var handshake = stream.aliasHandshake {
+                if let data { handshake.append(data) }
+                if let header = handshake.range(of: Wire.LoopbackWebSocketAlias.headerEnd) {
+                    guard let rewritten = alias.handshake(handshake, header: header), rewritten.count <= Wire.chunk else { self.close(id); return }
+                    stream.aliasHandshake = nil
+                    payload = rewritten
+                } else {
+                    guard !ended, handshake.count < Wire.chunk else { self.close(id); return }
+                    stream.aliasHandshake = handshake
+                    self.read(id, stream)
+                    return
+                }
+            }
+            if let data = payload, !data.isEmpty {
                 stream.credit -= data.count
                 self.send(Wire.binary(id, data))
             }

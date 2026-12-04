@@ -62,6 +62,7 @@ private struct BoundaryBuild: Decodable {
                 status.text = "GUI WK BOUNDARY\nRUNNING\n" + build!.buildID
                 let evidence = try await GuiPluginWKBoundaryFixture.run(in: self, onRootProof: { [weak self] in self?.rootProof = $0 }, onRootResultType: { [weak self] in self?.rootResultType = $0 })
                 guard evidence["status"] as? String == "passed", evidence["cases"] as? [String] == build!.expectedCases,
+                      evidence["presenterTransitionSettled"] as? Bool == true,
                       evidence["rootBridge"] as? Bool == true, evidence["clipboardUnchanged"] as? Bool == true,
                       evidence["storageUnchanged"] as? Bool == true, evidence["rpcReads"] as? Int == 1,
                       (evidence["hostApprovals"] as? Int ?? 0) >= 5 else { throw SetupFailure.evidence }
@@ -74,6 +75,7 @@ private struct BoundaryBuild: Decodable {
                 switch error {
                 case .unattached: failureCase = "fixture.unattached"; failureStatus = "invalid"
                 case .timeout: failureCase = "fixture.timeout"
+                case .presenterTransition: failureCase = "fixture.presenter-transition"
                 case .rootBridge:
                     if rootProof["resultString"] != true { failureCase = "fixture.root-bridge.result-string" }
                     else if rootProof["resultDecoded"] != true { failureCase = "fixture.root-bridge.result-decode" }

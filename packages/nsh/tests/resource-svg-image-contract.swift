@@ -54,7 +54,7 @@ import Foundation
         let english = ResourceSVGImageCopy.localized("en")
         for locale in ["zh-CN", "zh-TW", "ja", "ko", "fr", "es", "pl", "pt-BR", "uk"] {
             let copy = ResourceSVGImageCopy.localized(locale)
-            require(copy.loading != english.loading && copy.failed != english.failed && copy.expired != english.expired && copy.retry != english.retry, "real native feedback translations")
+            require(copy.failed != english.failed && copy.expired != english.expired && copy.retry != english.retry, "real native feedback translations")
         }
         require(ResourceSVGImageDecodeProbe.script.contains("await image.decode()") && !ResourceSVGImageDecodeProbe.script.contains("getSVGDocument"), "fixed wrapper probe never enters SVG DOM")
         require((try? ResourceSVGImageDocument.load(URL(fileURLWithPath: "/nonexistent-fixture-parent/opaque.svg"))) == nil, "local read failure stays a failure")

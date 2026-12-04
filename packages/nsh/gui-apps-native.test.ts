@@ -17,9 +17,14 @@ test('Android Projects uses the production Apps owner when the Host has enabled 
 export function createHost() {
   const host = base();
   const probes = { inventory: 0, catalog: 0 };
+  let pagesOpened = 0;
   return { ...host, call(name, input) {
     if (name === 'plugins.preview.close') return true;
     if (name !== 'plugins.preview.present') return host.call(name, input);
+    if (input.kind === 'page') {
+      pagesOpened++;
+      return { closed: true };
+    }
     if (input.kind !== 'catalog') throw Error('Unexpected GUI intent');
     // Each discovery is confirmed once per Host lease; a repeated offscreen probe fails loudly.
     if (++probes[input.inventoryOnly ? 'inventory' : 'catalog'] > 1) throw Error('Repeated GUI discovery');
@@ -43,6 +48,11 @@ test('Android Projects displays Apps and lists registered pages', async () => {
     await app.press('id:projects-open-gui-apps');
     await app.waitFor('text:Registered app');
     expect(app.shows('id:gui-apps-loading')).toBe(false);
+    expect(app.shows('id:gui-apps-error')).toBe(false);
+    // Opening a registered GUI page succeeds and returns cleanly to Projects without showing error state.
+    await app.press('id:gui-app-["fixture","page"]');
+    await app.waitFor('id:gui-apps-sheet', { state: 'gone' });
+    await app.waitFor('id:projects-open-gui-apps');
     expect(app.shows('id:gui-apps-error')).toBe(false);
   } finally { app.dispose(); }
 });
@@ -217,3 +227,9 @@ test('old Host results cannot populate or retire the replacement Host', async ()
     rmSync(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+test('createNativeGuiAppsSource disables host.call timeout only for page present, keeping bounded timeout for catalog and close', async () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  const source = readFileSync(path.join(root, 'gui-apps-native.ts'), 'utf8');
+  expect(source).toContain("method === 'plugins.preview.present' && args.kind === 'page' ? { timeout: 0 } : undefined");
+});

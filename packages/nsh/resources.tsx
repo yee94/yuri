@@ -7,7 +7,7 @@ import { nativeMarkdownTableStyles } from './transcript-body-markdown';
 import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction, NativeSpeechFollowButton, type NativeSpeech } from './speech';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { NativeAttachmentCard } from './attachment-card';
-import { bindRequest, native } from './runtime';
+import { bindRemoteRequest, bindRequest, native, type RemoteRuntimeTarget } from './runtime';
 import { app, epoch } from './state';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { bindContactAttachmentRead, bindResourceRead, bindResourceStat } from './resources-request';
@@ -37,7 +37,7 @@ import { resourceCanPreview, resourceEntries, resourceFence, resourceFindRoute, 
 const browserIconAction = 'size-10 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40';
 const browserTitleStyle = () => ({ ...nativeChatTextStyle('uiLabel'), numberOfLines: 1, textOverflow: 'ellipsis' as const });
 const browserIconColor = () => token('muted-foreground');
-export type ResourcesBrowserProps = { directory: string; workspaceDirectories?: readonly string[]; path?: string; sessionId?: string; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void; sheetClose?: () => void; speech?: NativeSpeech };
+export type ResourcesBrowserProps = { directory: string; workspaceDirectories?: readonly string[]; path?: string; sessionId?: string; remote?: RemoteRuntimeTarget; active?: boolean; onClose?: () => void; onOpen?: (path: string) => void; expectedHost?: RuntimeScope | null; retirementOwner?: (owner: ResourceRetirementOwner) => void; sheetClose?: () => void; speech?: NativeSpeech };
 
 function createResourceNavigation(root: string, initialPath?: string) {
   const path = initialPath ? resourcePath(initialPath) : '';
@@ -142,7 +142,7 @@ function ResourceScopeBoundary(props: { expectedHost?: RuntimeScope | null; reti
 
 function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: ResourceNavigation; rootChoices?: readonly { root: string; name: string }[]; selectRoot?: (root: string) => void }) {
   const expectedHost = runtimeScopeFrom(props.expectedHost === undefined ? app.runtimeScope() : props.expectedHost);
-  const request = bindRequest(expectedHost), generation = epoch();
+  const request = props.remote ? bindRemoteRequest(expectedHost, props.remote) : bindRequest(expectedHost), generation = epoch();
   let retiring = false, previewOwner: ResourceRetirementOwner | undefined;
   const active = () => !retiring && !!expectedHost && generation === epoch() && sameRuntimeScope(expectedHost, app.runtimeScope()) && props.active !== false && lifecycle() === 'active';
   const { root, directory, search, preview } = props.navigation;
@@ -198,7 +198,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
     <View class={busy() ? 'animate-spin' : undefined}><Icon name="refresh" color={browserIconColor()} /></View>
   </Button>;
   return <View class="flex-1 bg-background">
-    <Each of={preview() ? [preview()] : []}>{path => <ResourcePreviewOwner kind="file" directory={root} path={path()} sessionId={props.sessionId} expectedHost={expectedHost} active={props.active}
+    <Each of={preview() ? [preview()] : []}>{path => <ResourcePreviewOwner kind="file" directory={root} path={path()} sessionId={props.sessionId} remote={props.remote} expectedHost={expectedHost} active={props.active}
       sheetClose={props.sheetClose} speech={props.speech} retirementOwner={value => { previewOwner = value; }} onClose={() => preview.set('')}
       onOpen={path => { void follow(path).catch(cause => error.set(String(cause))); }} />}</Each>
     <If when={!preview()}><View class="flex-1">
@@ -249,7 +249,7 @@ function ResourcesBrowserOwner(props: ResourcesBrowserProps & { navigation: Reso
         <If when={!!error() || busy() || searching()} else={<View class="mx-4 rounded-2xl border border-border/40 bg-card px-4 py-8"><Text class="text-center text-muted-foreground" style={nativeChatTextStyle('markdown')}>{t('mobile.files.empty.directory')}</Text></View>}>
           <View class={entries().length ? 'items-center px-6 pb-3' : 'flex-1 items-center justify-center gap-2 px-6'}>
             <If when={entries().length === 0}><View class={busy() ? 'animate-spin' : undefined}><Icon name={busy() ? 'loader-4' : 'folder-open-fill'} size={busy() ? 20 : 24} color={browserIconColor()} /></View></If>
-            <Text class={error() ? 'text-center text-destructive' : 'text-center font-semibold text-foreground'} style={nativeChatTextStyle('uiLabel')}>{error() || t(busy() ? 'common.loading' : 'mobile.files.search.empty')}</Text>
+            <Text class={error() ? 'text-center text-destructive' : 'text-center font-semibold text-foreground'} style={nativeChatTextStyle('uiLabel')}>{error() || (busy() ? '' : t('mobile.files.search.empty'))}</Text>
           </View>
         </If>
       </If>
@@ -285,9 +285,11 @@ type ResourcePreviewOwnerProps = (ResourcePreviewProps & { kind: 'file' })
 function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const expectedHost = runtimeScopeFrom(props.expectedHost === undefined ? app.runtimeScope() : props.expectedHost);
   const fs = () => props.kind === 'file' ? props : undefined;
-  const readFile = bindResourceRead(expectedHost, native), readContact = bindContactAttachmentRead(expectedHost, native);
-  const statFile = bindResourceStat(expectedHost, bindRequest(expectedHost));
-  const webPreview = fs() ? bindResourceWebPreview(expectedHost, native, id) : undefined;
+  const remote = fs()?.remote;
+  const readFile = bindResourceRead(expectedHost, native, remote ? { target: remote, directory: fs()!.directory } : undefined), readContact = bindContactAttachmentRead(expectedHost, native);
+  const statFile = bindResourceStat(expectedHost, remote ? bindRemoteRequest(expectedHost, remote) : bindRequest(expectedHost), remote ? fs()?.directory : undefined);
+  const webPreview = fs() ? bindResourceWebPreview(expectedHost, (name, body) => name === 'resources.web.present'
+    ? native(name, body, { timeout: 0 }) : native(name, body), id, remote) : undefined;
   const name = () => props.kind === 'contact' ? props.file.name : props.kind === 'media' ? props.media.name : resourceName(props.path);
   const sheetClose = props.kind === 'contact' ? undefined : props.sheetClose;
   const sheetPresenter = sheetClose && platform.os === 'ios' ? id() : undefined;
@@ -303,7 +305,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   let imageViewer: { close: () => Promise<void> } | undefined;
   let htmlController: ResourceHtmlViewerController | undefined;
   const presentationKey = (owner?: ResourceHtmlDialog) => owner ? `${viewerOwner}_${owner.generation}` : undefined;
-  const html = () => !!fs() && /\.html?$/i.test(name());
+  const html = () => !!webPreview && !remote && /\.html?$/i.test(name());
   let lineList: ListRef | undefined, revealedTarget = '';
   const lines = computed(() => content()?.kind === 'text' && targetLine() !== undefined ? (content()?.text ?? '').split('\n') : []);
   const targetIndex = () => { const line = targetLine(); return line !== undefined && Number.isInteger(line) && line > 0 && line <= lines().length ? line - 1 : -1; };
@@ -340,6 +342,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const appearanceScope = connection ? Object.freeze({ hostID: connection.id, generation, url: connection.url }) : null;
   const guiState = signal<ResourceGuiState>({ preparing: false, matched: false, failed: false });
   const usesGuiPreview = () => !!fs() && fs()?.guiPreview !== false && !markdown() && targetLine() === undefined
+    && (!remote || !/\.html?$/i.test(name()))
     && !['video', 'audio'].includes(content()?.kind ?? resourceKind(name()));
   const inlineOwner = platform.os === 'android' && fs() && sheetClose ? viewerOwner : undefined;
   const waitingForGui = signal(!!inlineOwner && usesGuiPreview());
@@ -360,10 +363,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (!appearanceScope) throw new Error('GUI_APPEARANCE_UNAVAILABLE');
     return bindNativeGuiPluginPreview({ expectedHost: scope, appearanceScope, appearance: nativeAppearance.current(), systemMode: colorScheme(),
       locale: language() === 'system' ? locale() : language(), t, identify: id, isCurrent: active, inlineOwner,
-      call: (method, args) => native(method, args, platform.os === 'android' && method === 'plugins.preview.present' ? { timeout: 0 } : undefined) });
+      call: (method, args) => method === 'plugins.preview.present'
+        ? native(method, remote ? { ...args, remote } : args, { timeout: 0 }) : native(method, args) });
   } }) : undefined;
   const guiIntent = () => { const file = fs(); if (!file) throw new Error('resource_path_required'); return { directory: file.directory, path: file.path, ...(file.sessionId === undefined ? {} : { sessionId: file.sessionId }) }; };
-  let readID: string | undefined, loadedScope = '', guiCycle = 0;
+  let readID: string | undefined, loadedScope = '', guiCycle = 0, lastVisible = false;
   type MarkdownMediaRead = { requestId: string; lease?: string; closing?: Promise<unknown> };
   let markdownMedia: MarkdownMediaRead | undefined;
   function cancelRead() {
@@ -454,6 +458,8 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (disposed || !readAuthority) return;
     const scope = JSON.stringify([app.connection()?.id, app.runtimeScope(), epoch(), sourceKey()]), visible = active();
     untracked(() => {
+      if (visible && lastVisible && scope === loadedScope) return;
+      lastVisible = visible;
       guiCycle++;
       watcher?.pause(); fence.cancel(); cancelRead(); busy.set(false);
       if (scope !== loadedScope && visible) {
@@ -561,6 +567,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       {readAloud()}
       <If when={!sheetClose}><Button testID="resource-preview-refresh" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button></If>
       <If when={showGuiAction()}><Button testID="resource-gui-preview" class={iconAction} disabled={busy()} accessibilityLabel={t(guiState().preparing ? 'filesView.editor.switchToEditMode' : 'filesView.editor.switchToPreviewMode')} onPress={() => { void chooseGUI(); }}><Icon name={guiState().preparing ? 'file-code' : 'eye'} size={18} /></Button></If>
+      <If when={!!remote && /\.html?$/i.test(name())}><Button testID="resource-remote-html-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.viewPreviewAria')} onPress={() => { void previewHTML(); }}><Icon name="eye" size={18} /></Button></If>
       <If when={!sheetClose && content()?.kind === 'text' && targetLine() === undefined && markdown()}><Button class={iconAction} accessibilityLabel={t(source() ? 'mobile.files.html.viewPreviewAria' : 'mobile.files.html.viewSourceAria')} onPress={() => source.set(!source())}><Icon name={source() ? 'eye' : 'file-code'} size={18} /></Button></If>
       <If when={canSystemPreview() && content()?.kind === 'svg'}><Button testID="resource-svg-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.fullscreenAria')} onPress={() => void perform('preview')}><Icon name="fullscreen" size={18} /></Button></If>
       <If when={canSystemPreview() && content()?.kind === 'pdf'}><Button testID="resource-media-preview" class={iconAction} disabled={busy()} accessibilityLabel={t('mobile.files.html.viewPreviewAria')} onPress={() => void perform('preview')}><Icon name="eye" size={18} /></Button></If>
@@ -577,7 +584,6 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     </View>;
   const blockingReadError = () => !!error() && !busy() && !content();
   const status = () => <View>
-    <If when={busy() && readID !== undefined}><Text testID="resource-read-loading" class="text-muted-foreground">{t('common.loading')}</Text></If>
     {error() && !blockingReadError() ? sheetClose ? <Button class={iconAction} accessibilityLabel={t('contextPanel.preview.actions.retry')} onPress={() => void load()}><Icon name="refresh" size={18} /></Button> : <Text class="text-destructive">{error()}</Text> : null}
     {usesGuiPreview() && guiState().failed && (!sheetClose || !content()) ? <Text class="text-muted-foreground">{t('guiPlugins.error')}</Text> : null}
   </View>;
@@ -599,7 +605,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         const file = fs();
         if (file) {
           const path = resolveResourceImagePath(file.path, image.src, file.directory);
-          if (!sheetClose && path) return <ResourcePreview directory={file.directory} path={path} expectedHost={expectedHost} guiPreview={false} />;
+          if ((!sheetClose || remote) && path) return <ResourcePreview directory={file.directory} path={path} remote={remote} expectedHost={expectedHost} guiPreview={false} />;
           const url = path ? `file://${path.split('/').map(encodeURIComponent).join('/')}` : image.src.trim();
           if (path || /^(?:https?:|data:image\/)/i.test(url)) return <NativeAttachmentCard file={{ url, filename: image.alt, mime: 'image/*' }}
             target={{ kind: 'session', directory: file.directory, id: file.sessionId ?? '', title: '' }} current={active} />;
@@ -611,11 +617,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       const file = fs();
       if (!file || !active()) return;
       const directory = resourceParent(file.path, resourcePath(file.directory)) ?? file.directory;
-      const link = expectedHost ? nativeMarkdownLink(event.url, { kind: 'session', directory, title: '', id: file.sessionId ?? '' }, expectedHost.hostID, app.connection()?.url) : null;
-      if (link?.kind === 'publicMedia' || link?.kind === 'inlineMedia') { void openMarkdownMedia(link); return; }
+      const link = expectedHost ? nativeMarkdownLink(event.url, { kind: 'session', directory, title: '', id: file.sessionId ?? '', remote }, expectedHost.hostID, app.connection()?.url) : null;
+      if (link?.kind === 'publicMedia' || link?.kind === 'inlineMedia' || link?.kind === 'remoteMedia') { void openMarkdownMedia(link); return; }
       if (link?.kind === 'file' && ['audio', 'video'].includes(resourceKind(link.path)) && resourceWithin(link.path, resourcePath(file.directory))) {
         if (file.onOpen) file.onOpen(link.path);
-        else void openMarkdownMedia({ path: link.path });
+        else if (!remote) void openMarkdownMedia({ path: link.path });
         return;
       }
       const path = resolveResourceLink(file.path, event.url, file.directory);
@@ -691,7 +697,6 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       }</Each>
       <If when={!inlineTicket()}>
         {previewHeader(null)}
-        <View class="flex-1 items-center justify-center"><Text class="text-muted-foreground">{t('guiPlugins.preview.loadingTitle')}</Text></View>
       </If>
     </If>
   </View>;

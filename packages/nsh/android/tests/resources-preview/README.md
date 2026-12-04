@@ -89,3 +89,7 @@ gui.install();
 - `runtime.guiReader()` has no equivalent yet in `HostLease`; until `RuntimeBridge`
   exposes the GUI read lane, `plugins.preview.present` fails with `unsupported`
   exactly like an iOS capture without `readGui`.
+
+## 远程 localhost 回环
+
+`run.sh` 额外运行 `ResourceLoopbackPreviewTest`。它连接实际 Java 回环监听并用替身承接目标通道，验证 Host／Origin／cookie、请求 framing、转发头、独立 origin 和退休。直连和 E2EE Relay 的 Android WebView 页面需要在隔离 Hub 与目标上另跑。

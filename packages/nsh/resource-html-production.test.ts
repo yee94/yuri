@@ -234,18 +234,15 @@ test('production fullScreen registers the exact presenter, locks Back during sav
   (dialog.props.onClose as () => void)(); await flush(); expect(f.controller().state().mount?.presentation).toBe('inline');
 });
 
-test('actual read completion settles the caption after GUI prepare and admits the dedicated viewer', async () => {
+test('actual read completion after GUI prepare and admits the dedicated viewer', async () => {
   const f = production({ pendingRead: true }); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(true);
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(true);
   expect(f.nodes().some(node => node.type === 'HTMLNative')).toBe(false);
   f.completeRead(); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(false);
   expect(f.find('HTMLNative')).toBeDefined();
 });
 
-for (const action of ['save', 'share']) test(`fullscreen ${action} keeps the native action lock without mislabelling the loaded document as Loading`, async () => {
+for (const action of ['save', 'share']) test(`fullscreen ${action} keeps the native action lock on the loaded document`, async () => {
   const f = production(); await flush();
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
   f.press(f.nodes().find(node => node.props.testID === 'resource-html-fullscreen')!); await flush();
@@ -254,13 +251,11 @@ for (const action of ['save', 'share']) test(`fullscreen ${action} keeps the nat
   (anchor.props.onOpened as (event: { owner: string }) => void)({ owner }); await flush();
   const html = f.find('HTMLNative'), system = f.system();
   f.press(f.nodes().find(node => node.props.testID === `resource-html-${action}`)!); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(false);
   expect(f.find('HTMLNative')).toBe(html);
   for (const id of ['resource-html-back', 'resource-html-mode', 'resource-html-save', 'resource-html-share']) {
     expect(f.nodes().find(node => node.props.testID === id)?.props.disabled).toBe(true);
   }
   system.resolve({ completed: false }); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(false);
   expect(f.nodes().find(node => node.props.testID === 'resource-html-back')?.props.disabled).toBe(false);
   expect(f.nodes().find(node => node.props.testID === `resource-html-${action}`)?.props.disabled).toBe(false);
   expect(f.find('HTMLNative')).toBe(html);
@@ -283,21 +278,17 @@ test('late prior-generation ready/opened/closed callbacks cannot settle a curren
   for (const callback of ['onReady', 'onOpened', 'onClosed']) (old.props[callback] as (event: { owner: string }) => void)({ owner: oldOwner });
   await flush();
   expect(f.controller().state().dialog?.generation).toBe(generation);
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(true);
   f.completeRead(); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(false);
   expect(f.nodes().find(node => node.props.testID === 'resource-html-share')?.props.disabled).toBe(true);
   expect(f.find('HTMLNative')).toBe(html);
   (current.props.onReady as (event: { owner: string }) => void)({ owner: currentOwner });
   expect(f.nodes().find(node => node.props.testID === 'resource-html-share')?.props.disabled).toBe(false);
 });
 
-test('failed read completion ends only its loading caption and preserves the real failure instead of creating a ready viewer', async () => {
+test('failed read completion preserves the real failure instead of creating a ready viewer', async () => {
   const f = production({ pendingRead: true }); await flush();
   f.guiResult.resolve({ closed: true, matched: false }); f.guiRetirement.resolve(undefined); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(true);
   f.failRead(); f.completeRead(); await flush();
-  expect(f.nodes().some(node => node.props.testID === 'resource-read-loading')).toBe(false);
   expect(f.nodes().some(node => node.type === 'HTMLNative')).toBe(false);
   expect(f.nodes().some(node => node.props.testID === 'file-preview-unavailable-artwork')).toBe(true);
   expect(f.nodes().some(node => node.type === 'Text' && node.children.some(child => typeof child === 'function' && String(child()).includes('synthetic_read_failed')))).toBe(true);

@@ -1,4 +1,5 @@
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
+import type { RemoteRuntimeTarget } from './runtime';
 
 /** Intent only; native admission requires the originating owner's receipt. */
 type ResourceWebPreviewIntent =
@@ -43,7 +44,7 @@ export function resourceWebPreviewIntent(input: { directory: string; path?: stri
 export async function presentResourceWebPreview(
   call: (name: string, input: Record<string, unknown>) => Promise<unknown>,
   input: { directory: string; path?: string; href?: string },
-  authority: { expectedHost: RuntimeScope | null; owner: string },
+  authority: { expectedHost: RuntimeScope | null; owner: string; remote?: RemoteRuntimeTarget },
 ): Promise<{ closed: true }> {
   if (!authority.expectedHost) throw new Error('resource_web_scope_required');
   const decision = resourceWebPreviewIntent(input);
@@ -58,6 +59,7 @@ export function bindResourceWebPreview(
   expected: RuntimeScope | null,
   call: (name: string, input: Record<string, unknown>) => Promise<unknown>,
   identify: () => string,
+  remote?: RemoteRuntimeTarget,
 ) {
   const expectedHost = runtimeScopeFrom(expected), pending = new Set<string>();
   const closing = new Map<string, Promise<void>>();
@@ -82,7 +84,7 @@ export function bindResourceWebPreview(
     async present(input: { directory: string; path?: string; href?: string }) {
       if (!expectedHost) throw new Error('resource_web_scope_required');
       const owner = identify(); pending.add(owner);
-      try { return await presentResourceWebPreview(call, input, { expectedHost, owner }); }
+      try { return await presentResourceWebPreview(call, input, { expectedHost, owner, ...(remote ? { remote } : {}) }); }
       finally {
         // Also covers a rejected/timeout response: cleanup is exact, never global.
         if (pending.has(owner)) await closeOwner(owner);

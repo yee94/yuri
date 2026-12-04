@@ -20,7 +20,7 @@ export function ResourceRasterPresentation(props: { config: { lease: string; exp
       style={{ position: 'absolute', width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} /></If>
     <If when={status() !== 'ready' && (!fallback() || status() === 'failed')}><View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'box-none' }}>
       <View class="rounded-xl bg-background px-4 py-3 items-center gap-2">
-        <Text class="text-sm text-foreground">{t(status() === 'loading' ? 'common.loading' : status() === 'expired' ? 'mobile.files.error.previewExpired' : 'mobile.files.error.readUnavailable')}</Text>
+        <Text class="text-sm text-foreground">{status() === 'loading' ? '' : t(status() === 'expired' ? 'mobile.files.error.previewExpired' : 'mobile.files.error.readUnavailable')}</Text>
         <If when={status() === 'failed' && props.config.active}><Button testID="raster-image-retry" class="min-h-9 px-3 rounded-lg bg-secondary" onPress={() => { if (props.config.active) { status.set('loading'); image?.command('retry'); } }}><Text class="text-sm text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
       </View>
     </View></If>

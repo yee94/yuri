@@ -46,12 +46,15 @@ export async function authenticatedHost() {
   const urlToken = randomUUID();
   const lanes = [];
   const upgrades = [];
+  const remoteTarget = { hubId: 'gui-hub', hostId: 'gui-remote', instanceId: 'gui-instance', scopeGeneration: 'gui-scope' };
+  const remotePath = `/api/hosts/${remoteTarget.hostId}/api/gui-network/ws`;
   const hasBearer = request => request.headers.authorization === bearer;
   const hasScopedToken = request => new URL(request.url, origin).searchParams.get('yuri_url_token') === urlToken && !request.headers.authorization;
   const json = (reply, value) => reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
   const server = httpServer((request, reply) => {
-    if (request.url === '/fixture') return json(reply, { origin, relayUrl, serverId, hostEncPubJwk, credential });
+    if (request.url === '/fixture') return json(reply, { origin, relayUrl, serverId, hostEncPubJwk, credential, remoteTarget });
     if (!hasBearer(request)) return reply.writeHead(401).end();
+    if (request.url === '/api/hosts') return json(reply, { supported: true, hubId: remoteTarget.hubId, hosts: [{ id: remoteTarget.hostId, instanceId: remoteTarget.instanceId, scopeGeneration: remoteTarget.scopeGeneration }] });
     if (request.url === '/api/remote-desktop') return json(reply, { supported: true, enabled: true });
     if (request.url === '/auth/url-token' && request.method === 'POST') return json(reply, { token: urlToken, expiresAt: Date.now() + 60_000 });
     return reply.writeHead(404).end();
@@ -60,12 +63,20 @@ export async function authenticatedHost() {
   const origin = `http://${local}:${port}`;
   const relayUrl = `ws://${local}:${port}/relay`;
   const relay = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket) => {
+    const url = new URL(request.url, origin);
+    if (url.pathname !== remotePath) return;
+    if (request.headers['x-yuri-target-instance'] !== remoteTarget.instanceId
+      || request.headers['x-yuri-target-scope-generation'] !== remoteTarget.scopeGeneration) return socket.destroy();
+    request.url = '/api/gui-network/ws' + url.search;
+    request.remoteGuiFixture = true;
+  });
   const gui = attachGuiNetwork({
     server,
     uiAuthController: { resolveAuthContext: request => hasBearer(request) || hasScopedToken(request) ? { type: 'client' } : null },
     isRequestOriginAllowed: request => {
       if (request.headers.origin !== origin) return false;
-      upgrades.push(hasBearer(request) ? 'direct' : 'scoped');
+      upgrades.push(`${request.remoteGuiFixture ? 'remote-' : ''}${hasBearer(request) ? 'direct' : 'scoped'}`);
       return true;
     },
   });

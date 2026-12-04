@@ -45,13 +45,15 @@ public final class ResourceWebPreviewBridge {
         final ResourceWebPreviewScope scope;
         final String path;
         final String url;
+        final Map<String, Object> remote;
 
-        private Request(RuntimeHostScope expectedHost, String owner, ResourceWebPreviewScope scope, String path, String url) {
+        private Request(RuntimeHostScope expectedHost, String owner, ResourceWebPreviewScope scope, String path, String url, Map<String, Object> remote) {
             this.expectedHost = expectedHost;
             this.owner = owner;
             this.scope = scope;
             this.path = path;
             this.url = url;
+            this.remote = remote;
         }
 
         static String[] identity(Object input) throws ResourceFailure {
@@ -67,19 +69,22 @@ public final class ResourceWebPreviewBridge {
             String owner = identity(input)[1];
             String kind = ResourceJson.text(args.get("kind"));
             RuntimeHostScope expected = ResourceBridge.scope(args.get("expectedHost"));
-            if ("html".equals(kind) && args.keySet().equals(new HashSet<>(
+            Map<String, Object> remote = ResourceJson.object(args.get("remote"));
+            Set<String> keys = new HashSet<>(args.keySet());
+            if (remote != null) keys.remove("remote");
+            if ("html".equals(kind) && keys.equals(new HashSet<>(
                     java.util.Arrays.asList("kind", "directory", "path", "expectedHost", "owner")))) {
                 String directory = ResourceJson.text(args.get("directory"));
                 String path = ResourceJson.text(args.get("path"));
                 if (directory == null || path == null) throw ResourceFailure.invalid();
-                return new Request(expected, owner, ResourceWebPreviewScope.html(directory, path), path, null);
+                return new Request(expected, owner, ResourceWebPreviewScope.html(directory, path), path, null, remote);
             }
-            if ("loopback".equals(kind) && args.keySet().equals(new HashSet<>(
+            if ("loopback".equals(kind) && keys.equals(new HashSet<>(
                     java.util.Arrays.asList("kind", "url", "expectedHost", "owner")))) {
                 String url = ResourceJson.text(args.get("url"));
                 if (url == null) throw ResourceFailure.invalid();
                 ResourceWebPreviewScope.loopback(url);
-                return new Request(expected, owner, null, null, url);
+                return new Request(expected, owner, null, null, url, remote);
             }
             throw ResourceFailure.invalid();
         }
@@ -90,6 +95,7 @@ public final class ResourceWebPreviewBridge {
         static final class Ticket {
             final Request request;
             final ResourceWebPreviewScope.ResourceWebPreviewTransport transport;
+            ResourceLoopbackPreview loopback;
             boolean closing = false;
             final List<CompletableFuture<Void>> closed = new ArrayList<>();
 
@@ -123,6 +129,12 @@ public final class ResourceWebPreviewBridge {
         }
 
         synchronized boolean matches(Ticket ticket) { return active == ticket && !ticket.closing; }
+
+        synchronized boolean adoptLoopback(Ticket ticket, ResourceLoopbackPreview loopback) {
+            if (!matches(ticket)) return false;
+            ticket.loopback = loopback;
+            return true;
+        }
 
         synchronized boolean startClosing(Ticket ticket) {
             if (!matches(ticket)) return false;
@@ -319,7 +331,7 @@ public final class ResourceWebPreviewBridge {
         column.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         sheet.setContentView(column);
-        sheet.setOnCancelListener(ignored -> terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled"))));
+        sheet.setOnCancelListener(ignored -> terminate(ticket, null));
         content.onFailure = () -> terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("response")));
         dialog = sheet;
         sheet.show();
@@ -342,7 +354,7 @@ public final class ResourceWebPreviewBridge {
             }
         });
         Button close = button("✕");
-        close.setOnClickListener(ignored -> terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled"))));
+        close.setOnClickListener(ignored -> terminate(ticket, null));
         Button retry = button("⟳");
         retry.setOnClickListener(ignored -> {
             if (!ownership.matches(ticket)) return;
@@ -383,6 +395,7 @@ public final class ResourceWebPreviewBridge {
 
     private void terminate(Ownership.Ticket ticket, Throwable failure) {
         if (!ownership.startClosing(ticket)) return;
+        if (ticket.loopback != null) ticket.loopback.close();
         ResourceWebPreviewView closingSurface = surface;
         surface = null;
         ResourceWebPreviewView.Mount closingEmbedded = embedded;
@@ -396,7 +409,10 @@ public final class ResourceWebPreviewBridge {
         if (closingDialog != null) closingDialog.dismiss();
         enter("closed");
         ownership.retire(ticket);
-        if (pending != null) pending.completeExceptionally(failure);
+        if (pending != null) {
+            if (failure == null) pending.complete(Map.of("closed", true));
+            else pending.completeExceptionally(failure);
+        }
     }
 
     // ------------------------------------------------------------------ mount
@@ -469,13 +485,38 @@ public final class ResourceWebPreviewBridge {
         final long expiresAt;
         if (request.scope != null) {
             scope = request.scope;
-            read = transport.readFile;
+            if (request.remote == null) read = transport.readFile;
+            else {
+                HostLease.RemoteMedia remote = transport.lease.remoteMedia(request.remote, scope.directory);
+                read = (route, limit) -> {
+                    try {
+                        final String stat = "/api/fs/stat?path=", serve = "/api/fs/serve";
+                        boolean metadata = route.startsWith(stat);
+                        if (!metadata && !route.startsWith(serve)) throw ResourceFailure.invalid();
+                        String path = java.net.URLDecoder.decode(route.substring(metadata ? stat.length() : serve.length()).replace("+", "%2B"), "UTF-8");
+                        if (!path.startsWith(scope.directory.equals("/") ? "/" : scope.directory + "/")) throw ResourceFailure.invalid();
+                        HostLease.RawResponse result = metadata ? remote.stat(path) : remote.read(path, limit);
+                        return CompletableFuture.completedFuture(new ResourceWebPreviewScope.ResourceWebPreviewResponse(result.status, result.mime, result.data));
+                    } catch (Exception failure) { return ResourceWebPreviewScope.failedFuture(failure); }
+                };
+            }
             expiresAt = 0;
         } else {
             ResourceWebPreviewScope.Loopback target = ResourceWebPreviewScope.loopback(request.url);
+            if (request.remote != null && "http".equals(target.parts.scheme)) {
+                enter("proxy.prepare");
+                ResourceLoopbackPreview local = new ResourceLoopbackPreview(target, admitted,
+                        () -> main.post(() -> terminate(ticket, ResourceWebPreviewScope.unchecked(new ResourceFailure("cancelled")))));
+                if (!ownership.adoptLoopback(ticket, local)) { local.close(); throw ResourceFailure.stale(); }
+                local.start(transport.lease, request.remote);
+                return new ResourceWebPreviewView.Prepared(local, (reportedStage, domain, code) -> {
+                    if (ownership.matches(ticket)) report(reportedStage, domain, code);
+                });
+            }
+            ResourceWebPreviewScope.ResourceWebPreviewTransport loopback = request.remote == null ? transport : transport.lease.remoteWebPreview(request.remote);
             enter("proxy.prepare");
             ResourceWebPreviewScope.ResourceWebPreviewProxy proxy = ResourceWebPreviewScope.checked(
-                    transport.prepareLoopback(request.url)).get();
+                    loopback.prepareLoopback(request.url)).get();
             if (!admitted.current()) throw ResourceFailure.stale();
             scope = ResourceWebPreviewScope.proxy(proxy.basePath, target);
             read = proxy.read;

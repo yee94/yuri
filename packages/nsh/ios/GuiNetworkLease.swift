@@ -32,12 +32,17 @@ import Foundation
 }
 
 @MainActor final class GuiNetworkLeases {
+    private let webSocketAlias: GuiNetworkWire.LoopbackWebSocketAlias?
     private var gateway: GuiNetworkGateway?
     private var startup: Task<UInt16, Error>?
     private var port: UInt16?
     private var portRevision: UInt64 = 0
     private var pending: Set<UUID> = []
     private var owners: [UUID: GuiNetworkLease] = [:]
+
+    init(webSocketAlias: GuiNetworkWire.LoopbackWebSocketAlias? = nil) {
+        self.webSocketAlias = webSocketAlias
+    }
 
     func acquire(direct: Set<GuiNetworkWire.Target>, current: @escaping () -> Bool, open: @escaping GuiNetworkGateway.Open) async throws -> GuiNetworkLease {
         try Task.checkCancellation()
@@ -47,7 +52,7 @@ import Foundation
         let active: GuiNetworkGateway
         if let gateway { active = gateway }
         else {
-            active = GuiNetworkGateway(direct: direct, open: open)
+            active = GuiNetworkGateway(direct: direct, webSocketAlias: webSocketAlias, open: open)
             gateway = active
             startup = Task { [weak self, weak active] in
                 guard let active else { throw CancellationError() }

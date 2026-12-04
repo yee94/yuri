@@ -60,7 +60,6 @@ export function GuiAppsSheet(props: { apps: GuiAppsController }) {
         <View testID="gui-apps-loading" role="progressbar" accessibilityLabel={t('guiPlugins.loading')}
           class="min-h-40 flex-row items-center justify-center gap-2 px-4">
           <View class={reduceMotion() ? undefined : 'animate-spin'}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View>
-          <Text class="text-sm text-muted-foreground">{t('guiPlugins.loading')}</Text>
         </View>
       </If>
       <If when={phase() === 'error' || (phase() === 'ready' && cards().length === 0)}>

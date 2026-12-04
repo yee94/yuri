@@ -21,7 +21,8 @@ import NativeShell
             let health = try await primary.capability()
             precondition(health.0 == 200)
         }
-        let lease = try await runtime.acquireGuiNetwork(expectedHost: expected)
+        let remote = CommandLine.arguments.count > 4 ? config["remoteTarget"] as? [String: Any] : nil
+        let lease = try await runtime.acquireGuiNetwork(expectedHost: expected, remote: remote)
         print("port \(lease.port!)")
         await withCheckedContinuation { reply in DispatchQueue.global().async { _ = readLine(); reply.resume() } }
         runtime.setForeground(false)

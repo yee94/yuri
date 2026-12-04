@@ -13,6 +13,7 @@ public final class RelayStreamCancellationTest {
     private static final Map<String, String> HEADERS = Map.of("Authorization", "Bearer native-relay-test-only");
 
     public static void main(String[] args) throws Exception {
+        previewInbox();
         Map<String, Object> config;
         try (var input = URI.create(args[0]).toURL().openStream()) {
             config = json(input.readAllBytes());
@@ -52,6 +53,26 @@ public final class RelayStreamCancellationTest {
             tunnel.close();
         }
         System.out.println("RelayStreamCancellationTest: 1 passed");
+    }
+
+    private static void previewInbox() throws Exception {
+        RelayTunnel.Inbox inbox = RelayTunnel.Inbox.remotePreview();
+        inbox.didOpen();
+        int frames = 6 * 8;
+        for (int index = 0; index < frames; index++) {
+            byte[] data = new byte[16 * 1024 + 4];
+            data[0] = (byte) index;
+            inbox.consume(9, data, false);
+        }
+        for (int index = 0; index < frames; index++) {
+            check(inbox.receive(100).binary[0] == index, "preview burst data must stay ordered");
+        }
+        try {
+            inbox.consume(9, new byte[16 * 1024 + 5], false);
+            throw new AssertionError("oversized preview frame was admitted");
+        } catch (RelayTunnelFailure failure) {
+            check(failure.kind == RelayTunnelFailure.Kind.LIMIT, "oversized frame must hit limit");
+        }
     }
 
     private static Map<String, Object> stats(RelayTunnel tunnel) throws Exception {
