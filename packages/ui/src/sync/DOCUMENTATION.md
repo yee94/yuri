@@ -2442,11 +2442,15 @@ spaces excluded). Runtime session memory preserves the complete draft state,
 including its identity, per runtime.
 
 Submission claims capture the draft ID, token, UI draft snapshot, input runtime
-capture, runtime-memory key, and the existing source record key/revision. The
-claim CAS gates UI restoration with draft ID, token, and runtime capture; its
+capture, runtime-memory key, fallback directory, and the existing source record
+key/revision. Composer acquires the claim in the click handler before any
+asynchronous preparation. Same-runtime navigation leaves the accepted request
+running. The claim CAS gates UI restoration with draft ID, token, and runtime capture; its
 runtime memory uses the same claim identity so a switched-away runtime cannot
 retain a submitting draft forever. A stale completion records its created remote
 session while leaving the current runtime UI and any reopened draft intact.
+Follow-ups staged during first send drain to the session acknowledged by that
+submission. A runtime change invalidates further writes.
 
 Ownership finalization calls `input.finalizeDraftOwnership` only when the
 claimed source exists. `consume` applies after a confirmed combined prompt or a

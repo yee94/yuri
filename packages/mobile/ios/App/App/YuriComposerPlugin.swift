@@ -141,7 +141,11 @@ class YuriComposerPlugin: CAPPlugin, CAPBridgedPlugin, YuriComposerViewDelegate 
     func composerViewDidRequestSend(_ view: YuriComposerView, text: String) {
         // Leave the tap / Return handler before crossing to JS so a Web
         // submit cannot deadlock the main queue on plugin.update.
-        let payload: [String: Any] = ["text": text]
+        var payload: [String: Any] = ["text": text]
+        if let webView = bridge?.webView {
+            let frame = view.sendOrigin(in: webView, text: text)
+            payload["sourceFrame"] = ["left": frame.minX, "top": frame.minY, "width": frame.width, "height": frame.height]
+        }
         DispatchQueue.main.async { [weak self] in
             self?.notifyListeners("send", data: payload)
         }

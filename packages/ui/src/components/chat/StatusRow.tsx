@@ -35,6 +35,7 @@ const EMPTY_TODOS: TodoItem[] = [];
 interface StatusRowProps {
   // Working state
   isWorking?: boolean;
+  viewKey?: string;
   statusText?: string | null;
   isGenericStatus?: boolean;
   isWaitingForPermission?: boolean;
@@ -59,6 +60,7 @@ interface StatusRowProps {
 
 export const StatusRow: React.FC<StatusRowProps> = ({
   isWorking = false,
+  viewKey,
   statusText = null,
   isGenericStatus,
   isWaitingForPermission,
@@ -297,7 +299,7 @@ export const StatusRow: React.FC<StatusRowProps> = ({
             </div>
           ) : showAssistantStatus && shouldRenderPlaceholder ? (
             <WorkingPlaceholder
-              key={currentSessionId ?? "no-session"}
+              key={viewKey ?? currentSessionId ?? "no-session"}
               isWorking={isWorking}
               isMobile={isMobile}
               statusText={statusText}

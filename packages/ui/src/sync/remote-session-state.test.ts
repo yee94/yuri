@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 import { HostRuntimeRegistry, type HostRuntimeEntry } from '@/lib/remote-projects/registry'
-import { locationCachePartition, locationSessionKey, type HostLocation } from '@/lib/remote-projects/location'
+import { locationCachePartition, locationSessionKey, REMOTE_NEW_SESSION_DRAFT_ID, type HostLocation } from '@/lib/remote-projects/location'
 import type { OpenCodeClient } from '@/lib/opencode/v2-types'
 import type { RuntimeFetchOptions } from '@/lib/runtime-fetch'
 import * as yuriEvents from '@/lib/yuriEvents'
@@ -90,6 +90,58 @@ describe('explicit remote session state', () => {
     expect(a.getSnapshot('same').pendingComposerMessage).toBe(next);
     finishNext();
     expect(a.getSnapshot('same').pendingComposerMessage).toBeUndefined();
+  });
+
+  it('retains the first photo preview after prompt acknowledgment until the Host echoes the image', async () => {
+    const f = fixture();
+    const a = f.state(remote('a'));
+    const draft = REMOTE_NEW_SESSION_DRAFT_ID;
+    const sessionID = 'same';
+    const messageID = 'msg_photo';
+    const localURL = 'data:image/png;base64,AA';
+    const uri = 'file:///workspace/photo.png';
+    const message = createPendingUserMessagePresentation({
+      messageID, sessionID: draft, providerID: 'p', modelID: 'm',
+      parts: [{ id: 'prt_photo', type: 'file', sessionID: draft, messageID, filename: 'photo.png', mime: 'image/png', url: localURL }],
+    });
+    const finish = a.presentComposerSend(draft, message);
+    a.moveComposerSend(messageID, sessionID);
+    await a.send({ sessionID, messageID, text: '[photo.png]', files: [{ name: 'photo.png', uri }], delivery: 'steer' });
+    finish();
+
+    const scope = a.scope(sessionID);
+    expect(a.getSnapshot(sessionID).pendingComposerMessage).toBeUndefined();
+    expect(a.repository.getParts(scope, messageID)).toEqual([
+      expect.objectContaining({ type: 'file', sessionID, messageID, mime: 'image/png', url: localURL, __yuriOptimistic: true }),
+    ]);
+
+    await a.repository.refreshFromAuthority(scope);
+    expect(a.repository.getParts(scope, messageID)).toEqual([
+      expect.objectContaining({ mime: 'image/png', url: localURL, __yuriOptimistic: true }),
+    ]);
+    a.repository.apply(scope, { type: 'sse-event', event: { type: 'message.part.updated', properties: {
+      sessionID, part: { id: 'prt_photo_echo', type: 'file', sessionID, messageID, filename: 'photo.png', mime: 'image/png', url: uri },
+    } } });
+    const files = a.repository.getParts(scope, messageID).filter((part) => part.type === 'file');
+    expect(files).toEqual([expect.objectContaining({ mime: 'image/png', url: uri })]);
+    expect(files[0]).not.toHaveProperty('__yuriOptimistic');
+  });
+
+  it('checks a lost remote first-prompt acknowledgment against the original input ID', async () => {
+    const f = fixture();
+    const a = f.state(remote('a'));
+    const sessionID = 'same';
+    const messageID = 'msg_first';
+    const draft = REMOTE_NEW_SESSION_DRAFT_ID;
+    const preview = createPendingUserMessagePresentation({ messageID, sessionID: draft, providerID: 'p', modelID: 'm', text: 'First' });
+    a.presentComposerSend(draft, preview);
+    a.moveComposerSend(messageID, sessionID);
+    f.fetch.mockRejectedValueOnce(new Error('Lost acknowledgment'));
+    f.fetch.mockResolvedValueOnce(response({ data: [] }));
+    f.fetch.mockResolvedValueOnce(response({ data: [{ id: messageID, type: 'user', text: 'First' }] }));
+    await expect(a.send({ sessionID, messageID, text: 'First', delivery: 'steer' })).resolves.toBe(messageID);
+    expect(f.fetch.mock.calls.filter(([path]) => path.endsWith('/prompt'))).toHaveLength(1);
+    expect(a.repository.getMessage(a.scope(sessionID), messageID)).toBeDefined();
   });
 
   it('promotes the owning remote project on send and live transitions, but not duplicate status events', async () => {

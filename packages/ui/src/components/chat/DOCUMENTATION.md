@@ -1611,7 +1611,12 @@ Primary sends reuse the Assistant send flight (`assistants/contactSendFlight.ts`
 
 When sending away from the bottom, the new row can first mount below the Composer. The stand-in holds at the visible source until the row comes up into reach, then starts the flight on the browser timeline while follow-scroll continues. If scrolling never brings it into reach within 600ms, the stand-in is removed and the real row is revealed.
 
-Remote Project sends clear the submitted Composer body before remote preparation or optimistic transcript insertion. An acknowledgement does not clear text again. On failure, the captured body is restored ahead of any newer edits; if a first send moved the draft to a newly created remote session, recovery follows that draft to its destination.
+Remote Project sends capture the flight origin and publish the optimistic transcript before remote preparation, then clear the submitted Composer body in the same event. The active draft and its new session share a keyed transcript and status slot. An acknowledgement does not clear text again. On failure, the captured body is restored ahead of any newer edits; if a first send moved the draft to a newly created remote session, recovery follows that draft to its destination.
+The remote transcript keeps the same Composer preview, including image parts and their local sources, after prompt acknowledgment. Authoritative parts replace that preview in the same message row.
+An accepted remote first send retains the captured Host chat owner through
+catalog preparation and dispatch. A late create only selects the resulting
+session if the original draft is still visible. Host authority changes still
+invalidate the retained operation.
 
 Desktop draft titles and preset chips are welcome-only chrome: they leave when `draftEstablishing` or `draftSubmitting` starts, not when the real session ID arrives. Keeping preset chips under the establishing editor reserves an extra 40px and makes the editor jump again at claim. `ChatInput.hooks.test.tsx` guards both production welcome conditions, including their return after submission failure.
 

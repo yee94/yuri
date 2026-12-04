@@ -24,6 +24,7 @@ type PaintSample = {
   phase: Phase;
   frame: number;
   userPresent: boolean;
+  sameUser: boolean;
   userTop: number | null;
   userHeight: number | null;
   userVisibility: string | null;
@@ -102,6 +103,7 @@ const rectValue = (node: Element | null, field: 'top' | 'height') => (
   node ? node.getBoundingClientRect()[field] : null
 );
 const visibility = (node: Element | null) => node ? getComputedStyle(node).visibility : null;
+let draftUser: Element | null = null;
 const sample = (phase: Phase, frame: number, expectedComposer: Element): PaintSample => {
   const user = host.querySelector(`[data-message-id="${messageID}"]`);
   const bubble = user?.querySelector('[data-user-message-bubble]');
@@ -113,6 +115,7 @@ const sample = (phase: Phase, frame: number, expectedComposer: Element): PaintSa
     phase,
     frame,
     userPresent: Boolean(user),
+    sameUser: user !== null && user === draftUser,
     userTop: rectValue(user, 'top'),
     userHeight: rectValue(user, 'height'),
     userVisibility: visibility(user),
@@ -218,6 +221,7 @@ const replay = async (claimTiming: ClaimTiming) => {
   });
 
   const composer = host.querySelector('[data-handoff-composer]')!;
+  draftUser = host.querySelector(`[data-message-id="${messageID}"]`);
   const bounds = composer.getBoundingClientRect();
   registerUserSendFlight(messageID, { text: body, textBox: { left: bounds.left + 20, top: bounds.top + 20, width: bounds.width, height: 24 } });
   const allSamples: PaintSample[] = [sample('draft', 0, composer)];

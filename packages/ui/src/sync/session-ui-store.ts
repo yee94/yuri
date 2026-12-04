@@ -213,6 +213,7 @@ function rebindPendingUserMessagePresentation(
       ...part,
       sessionID,
       messageID: presentation.info.id,
+      __yuriOptimistic: true,
     } as Part)),
   }
 }
@@ -292,9 +293,11 @@ export async function routeMessage(params: {
   ticket?: OptimisticSendTicket
   preserveOptimisticOnAmbiguous?: boolean
   onSendConfirmed?: (messageID: string) => void
+  assertRuntime?: () => void
 }): Promise<void> {
   const requestDirectory = params.directory ?? undefined
   await commitStagedRevertBeforeSend(params.sessionId, requestDirectory)
+  params.assertRuntime?.()
   const onSendConfirmed = createConfirmedSendCallback(params.sessionId, params.onSendConfirmed)
   let content = params.content
   const sendAgent = resolveAgentSendIdentity(useConfigStore.getState().agents, params.agent) ?? params.agent
@@ -333,6 +336,7 @@ export async function routeMessage(params: {
     if (applyComposerSelection && (sendSelection.model || sendSelection.agent)) {
       await opencodeClient.applySendSelection(params.sessionId, { model: sendSelection.model, agent: sendSelection.agent }, requestDirectory)
     }
+    params.assertRuntime?.()
     const messageID = await opencodeClient.sendCommand({
       id: params.sessionId, providerID: params.providerID, modelID: params.modelID,
       command: 'goal', arguments: slashInvocation.argumentsText,
@@ -371,6 +375,7 @@ export async function routeMessage(params: {
     if (getRuntimeTransportIdentity() !== transport) {
       throw new Error("Runtime changed while resolving slash command")
     }
+    params.assertRuntime?.()
 
     const skill = installedSkills.find((skill) => skill.name.toLowerCase() === cmdNameLower)
     if (skill) content = `[skill:${skill.name}]${argumentsText ? ` ${argumentsText}` : ""}`
@@ -395,6 +400,7 @@ export async function routeMessage(params: {
         preserveOptimisticOnAmbiguous: params.preserveOptimisticOnAmbiguous,
         onSendConfirmed,
         send: async (messageID) => {
+          params.assertRuntime?.()
           // Steer/idle only: switch before command so the turn runs on the pick.
           // Queue delivery must not reconfigure the active turn (ticket 01).
           if (applyComposerSelection && (sendSelection.model || sendSelection.agent)) {
@@ -404,6 +410,7 @@ export async function routeMessage(params: {
               requestDirectory,
             )
           }
+          params.assertRuntime?.()
           await opencodeClient.sendCommand({
             id: params.sessionId,
             providerID: params.providerID,
@@ -437,6 +444,7 @@ export async function routeMessage(params: {
     preserveOptimisticOnAmbiguous: params.preserveOptimisticOnAmbiguous,
     onSendConfirmed,
     send: async (messageID) => {
+      params.assertRuntime?.()
       const inboxID = await opencodeClient.sendMessage({
         id: params.sessionId,
         providerID: params.providerID,
@@ -470,6 +478,9 @@ export async function routeMessage(params: {
 type SendMessageOptions = {
   sessionId?: string
   directoryHint?: string | null
+  draftSubmission?: DraftSubmissionClaim
+  onDraftSessionSent?: (sessionId: string, directory: string | null) => void
+  onDraftMoved?: (destination: DraftKey) => void
   /** Embedded session sends do not consume the main composer's goal or promote its project. */
   preservePrimaryContext?: boolean
   delivery?: 'steer' | 'queue'
@@ -876,12 +887,14 @@ type MaterializedDraftSession = {
   workspaceContext?: string | null
 }
 
-type DraftSubmissionClaim = {
+export type DraftSubmissionClaim = {
   token: number
   draftID: string
   draft: NewSessionDraftState
   runtime: InputDraftRuntimeCapture
   runtimeMemoryKey: string
+  directoryFallback: string | null
+  goalArm: ReturnType<typeof useSessionGoalArmStore.getState>
   source: { key: DraftKey; revision: number } | null
 }
 
@@ -1012,15 +1025,15 @@ export function clearDraftEstablishingPaint(messageID?: string): void {
   })
 }
 
-async function claimDraftSubmission(pendingUserMessage?: PendingUserMessagePresentation): Promise<DraftSubmissionClaim | null> {
-  let draftID: string | null = null
-  let token: number | null = null
-  let memoryKey: string | null = null
+let lastDraftSubmissionToken = 0
+
+export function claimDraftSubmission(pendingUserMessage?: PendingUserMessagePresentation): DraftSubmissionClaim | null {
+  let claim: DraftSubmissionClaim | null = null
   useSessionUIStore.setState((s) => {
     const d = s.newSessionDraft
     // draftEstablishing is UI prelude only — still allow the real claim.
     if (!d?.open || d.draftSubmitting || !d.draftID) return {}
-    const nextToken = (d.submissionToken ?? 0) + 1
+    const nextToken = lastDraftSubmissionToken = Math.max(lastDraftSubmissionToken, d.submissionToken ?? 0) + 1
     const nextDraft: NewSessionDraftState = {
       ...d,
       draftSubmitting: true,
@@ -1028,40 +1041,32 @@ async function claimDraftSubmission(pendingUserMessage?: PendingUserMessagePrese
       submissionToken: nextToken,
       ...(pendingUserMessage ? { pendingUserMessage } : {}),
     }
-    memoryKey = runtimeMemoryKey()
-    draftID = nextDraft.draftID
-    token = nextToken
+    const memoryKey = runtimeMemoryKey()
+    const runtime = useInputStore.getState().captureDraftRuntime()
+    const sourceKey = newSessionDraftKey(runtime, d.draftID)
+    const source = useInputStore.getState().getDraft(sourceKey)
+    claim = { token: nextToken, draftID: d.draftID, draft: cloneDraft(nextDraft), runtime, runtimeMemoryKey: memoryKey,
+      directoryFallback: opencodeClient.getDirectory() ?? useDirectoryStore.getState().currentDirectory ?? null,
+      goalArm: useSessionGoalArmStore.getState(),
+      source: source ? { key: sourceKey, revision: source.revision } : null }
     writeRuntimeSessionMemory(memoryKey, { draft: nextDraft })
     return { newSessionDraft: nextDraft }
   })
-  if (!draftID || token === null || !memoryKey) return null
-  // Same paint gate as forkTransition: let React commit the full-screen
-  // establishing page before create/prompt work continues.
-  await new Promise<void>((resolve) => setTimeout(resolve, 0))
-  const currentDraft = useSessionUIStore.getState().newSessionDraft
-  // Runtime switch / reopen / close during the paint frame invalidates this claim.
-  if (
-    !currentDraft.open
-    || currentDraft.draftSubmitting !== true
-    || currentDraft.draftID !== draftID
-    || currentDraft.submissionToken !== token
-  ) {
-    return null
-  }
-  const runtime = useInputStore.getState().captureDraftRuntime()
-  const sourceKey = newSessionDraftKey(runtime, draftID)
-  const source = useInputStore.getState().getDraft(sourceKey)
-  return {
-    token,
-    draftID,
-    draft: cloneDraft(currentDraft),
-    runtime,
-    runtimeMemoryKey: memoryKey,
-    source: source ? { key: sourceKey, revision: source.revision } : null,
-  }
+  return claim
 }
 
-function restoreDraftSubmission(claim: DraftSubmissionClaim): void {
+function assertDraftSubmissionRuntime(claim: DraftSubmissionClaim): void {
+  if (!sameRuntimeCapture(useInputStore.getState().captureDraftRuntime(), claim.runtime)) throw new Error('chat-input-delivery-runtime-stale')
+}
+
+async function prepareDraftSubmission(claim: DraftSubmissionClaim, pending?: PendingUserMessagePresentation): Promise<void> {
+  if (pending) useSessionUIStore.setState((state) => isCurrentClaimDraft(state.newSessionDraft, claim)
+    ? { newSessionDraft: { ...state.newSessionDraft, pendingUserMessage: pending } } : {})
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  assertDraftSubmissionRuntime(claim)
+}
+
+export function restoreDraftSubmission(claim: DraftSubmissionClaim): void {
   useSessionUIStore.setState((s) => {
     const d = s.newSessionDraft
     if (isCurrentClaimDraft(d, claim)) {
@@ -1121,6 +1126,11 @@ async function finalizeClaimedDraftOwnership(
   return result
 }
 
+async function preserveClaimedDraft(claim: DraftSubmissionClaim, sessionID: string, onDraftMoved?: (destination: DraftKey) => void): Promise<void> {
+  const result = await finalizeClaimedDraftOwnership(claim, sessionID, "preserve")
+  if (result?.status === "committed" && result.current) onDraftMoved?.(sessionDraftKey(claim.runtime, sessionID))
+}
+
 interface FinalizeDraftSessionParams {
   directory: string | null
   agent?: string
@@ -1149,7 +1159,8 @@ async function finalizeDraftSession(
   const createdDirectory = normalizePath(params.directory ?? created.directory ?? null)
   const currentDraft = store.newSessionDraft
   const draftPermissionAutoAcceptEnabled = currentDraft.permissionAutoAcceptEnabled === true
-  const stale = claim !== undefined && !isCurrentClaimDraft(currentDraft, claim)
+  const ownsDraft = claim !== undefined && isCurrentClaimDraft(currentDraft, claim)
+  const stale = claim !== undefined && (!ownsDraft || !!useSessionNavigationStore.getState().remoteSession)
   recordCreatedSession(created, createdDirectory)
   const configState = useConfigStore.getState()
   const effectiveDraftAgent = params.agent ?? configState.currentAgentName
@@ -1179,7 +1190,10 @@ async function finalizeDraftSession(
         })
     }
   }
-  if (stale && claim) clearStaleClaimMemory(claim)
+  if (stale && claim) {
+    if (ownsDraft) store.closeNewSessionDraft()
+    else clearStaleClaimMemory(claim)
+  }
   return {
     sessionId: created.id,
     directory: createdDirectory,
@@ -1189,15 +1203,18 @@ async function finalizeDraftSession(
   }
 }
 
-async function resolveDraftDirectory(draft: NewSessionDraftState): Promise<{ directory: string | null; projectId: string | null }> {
+async function resolveDraftDirectory(claim: DraftSubmissionClaim): Promise<{ directory: string | null; projectId: string | null }> {
+  const { draft } = claim
   let directoryOverride = draft.bootstrapPendingDirectory ?? draft.directoryOverride ?? null
   let projectId = draft.selectedProjectId ?? null
   if (draft.pendingWorktreeRequestId) {
     directoryOverride = await waitForPendingDraftWorktreeRequest(draft.pendingWorktreeRequestId)
+    assertDraftSubmissionRuntime(claim)
     useSessionUIStore.getState().resolvePendingDraftWorktreeTarget(draft.pendingWorktreeRequestId, directoryOverride)
   }
   await waitForWorktreeBootstrapIfConfigured(directoryOverride, projectId)
-  const resolvedDir = directoryOverride ?? opencodeClient.getDirectory()
+  assertDraftSubmissionRuntime(claim)
+  const resolvedDir = directoryOverride ?? claim.directoryFallback
   const directory = normalizePath(resolvedDir)
   if (directory && draftLacksLocalProject(draft, directory)) {
     projectId = useProjectsStore.getState().addProject(directory)?.id ?? projectId
@@ -1207,14 +1224,15 @@ async function resolveDraftDirectory(draft: NewSessionDraftState): Promise<{ dir
 
 async function materializeClaimedDraftSession(selection: {
   providerID: string; modelID: string; agent?: string; variant?: string
-}, pendingUserMessage?: PendingUserMessagePresentation): Promise<{ materialized: MaterializedDraftSession; claim: DraftSubmissionClaim } | null> {
-  const claimed = await claimDraftSubmission(pendingUserMessage)
+}, pendingUserMessage?: PendingUserMessagePresentation, submission?: DraftSubmissionClaim): Promise<{ materialized: MaterializedDraftSession; claim: DraftSubmissionClaim } | null> {
+  const claimed = submission ?? claimDraftSubmission(pendingUserMessage)
   if (!claimed) return null
   const { draft } = claimed
   const trimmedAgent = typeof selection.agent === "string" && selection.agent.trim().length > 0 ? selection.agent.trim() : undefined
   try {
-    const { directory, projectId } = await resolveDraftDirectory(draft)
-    const dir = directory ?? opencodeClient.getDirectory()
+    await prepareDraftSubmission(claimed, pendingUserMessage)
+    const { directory, projectId } = await resolveDraftDirectory(claimed)
+    const dir = directory ?? claimed.directoryFallback ?? undefined
     const normalizedDir = normalizePath(dir)
     const projects = useProjectsStore.getState().projects
     const targetProject = (projectId ? projects.find((entry) => entry.id === projectId) : undefined)
@@ -1268,6 +1286,7 @@ async function materializeClaimedDraftSession(selection: {
       ...(sessionMetadataPatch ? { metadata: sessionMetadataPatch } : {}),
     }, dir)
     if (!created?.id) throw new Error("Failed to create session")
+    assertDraftSubmissionRuntime(claimed)
     if (matchedWorktree) {
       useSessionUIStore.getState().setWorktreeMetadata(created.id, matchedWorktree)
     }
@@ -1277,7 +1296,9 @@ async function materializeClaimedDraftSession(selection: {
       const { usePermissionStore } = await import("@/stores/permissionStore")
       await usePermissionStore.getState().setSessionAutoAccept(created.id, false)
     }
+    assertDraftSubmissionRuntime(claimed)
     if (pendingUserMessage) {
+      useSessionUIStore.getState().markMessageSending(created.id, pendingUserMessage.info.id)
       optimisticInsertUserMessage({
         sessionId: created.id,
         messageID: pendingUserMessage.info.id,
@@ -1301,7 +1322,10 @@ async function materializeClaimedDraftSession(selection: {
       draftProjectId: draft.selectedProjectId,
       targetFolderId: draft.targetFolderId,
       draftSyntheticParts: draft.syntheticParts,
-    }, claimed)
+    }, claimed).catch((error) => {
+      if (pendingUserMessage) useSessionUIStore.getState().clearMessageSending(created.id, pendingUserMessage.info.id)
+      throw error
+    })
     const workspaceContext = buildWorkspacePromptContext(targetProject, directory ?? (created as { directory?: string }).directory ?? dir)
     return { materialized: { ...finalized, workspaceContext }, claim: claimed }
   } catch {
@@ -1332,11 +1356,13 @@ async function handleCombinedDraftSend(params: {
   content: string; providerID: string; modelID: string; agent?: string; agentMentionName?: string; variant?: string
   attachments?: AttachedFile[]; additionalParts?: Array<{ text: string; attachments?: AttachedFile[]; synthetic?: boolean }>
   messageID?: string
+  draftSubmission?: DraftSubmissionClaim
+  onDraftMoved?: (destination: DraftKey) => void
   /** Apply an armed session goal after the draft materializes into a real session. */
   onSessionReady?: (sessionId: string, directory: string | null) => void
 }): Promise<void> {
   const { content, providerID, modelID, agent, agentMentionName, variant, attachments, additionalParts, onSessionReady } = params
-  const draftSnapshot = useSessionUIStore.getState().newSessionDraft
+  const draftSnapshot = params.draftSubmission?.draft ?? useSessionUIStore.getState().newSessionDraft
   const trimmedAgent = typeof agent === "string" && agent.trim().length > 0 ? agent.trim() : undefined
   const configState = useConfigStore.getState()
   // Authoritative agent id for create/prompt. Catalog name is the machine key
@@ -1358,38 +1384,35 @@ async function handleCombinedDraftSend(params: {
     additionalParts: pendingAdditionalParts,
     agentMentionName,
   })
-  const claimed = await claimDraftSubmission(pendingMessage)
+  const claimed = params.draftSubmission ?? claimDraftSubmission(pendingMessage)
   if (!claimed) throw await localizedSendError("chat.chatInput.toast.messageSendFailed")
+  let recoverySessionID: string | undefined
+  const claimRuntimeCurrent = () => sameRuntimeCapture(useInputStore.getState().captureDraftRuntime(), claimed.runtime)
   const { draft } = claimed
   try {
+    await prepareDraftSubmission(claimed, pendingMessage)
     const files: Array<{ type: "file"; mime: string; url: string; filename: string }> = attachments?.map((a: AttachedFile) => ({ type: "file" as const, mime: a.mimeType, url: a.dataUrl, filename: a.filename })) ?? []
     const mergedAdditionalParts = draft.syntheticParts?.length ? [...(additionalParts || []), ...draft.syntheticParts] : additionalParts
     const mappedAdditionalParts = mergedAdditionalParts?.map((p) => ({ text: p.text, synthetic: p.synthetic, files: p.attachments?.map((a: AttachedFile) => ({ type: "file" as const, mime: a.mimeType, url: a.dataUrl, filename: a.filename })) }))
     const agentMentions = agentMentionName ? [{ name: agentMentionName }] : undefined
-    const { directory } = await resolveDraftDirectory(draft)
-    const { projects: allProjects, activeProjectId: currentActiveProjectId } = useProjectsStore.getState()
-    const draftWorkspaceProject = (draft.selectedProjectId
-      ? allProjects.find((entry) => entry.id === draft.selectedProjectId)
-      : null)
-      ?? (currentActiveProjectId ? allProjects.find((entry) => entry.id === currentActiveProjectId) : null)
-      ?? null
-    const workspaceContext = buildWorkspacePromptContext(draftWorkspaceProject, directory ?? opencodeClient.getDirectory())
+    const { directory, projectId } = await resolveDraftDirectory(claimed)
+    const draftWorkspaceProject = useProjectsStore.getState().projects.find((entry) => entry.id === projectId) ?? null
+    const workspaceContext = buildWorkspacePromptContext(draftWorkspaceProject, directory ?? claimed.directoryFallback)
     const promptAdditionalParts = workspaceContext
       ? [...(mappedAdditionalParts ?? []), { text: workspaceContext, synthetic: true }]
       : mappedAdditionalParts
     const parts = await opencodeClient.buildMessageParts({ text: content, files: files.length > 0 ? files : undefined, additionalParts: promptAdditionalParts, agentMentions })
+    assertDraftSubmissionRuntime(claimed)
     const skills = skillAttachmentsFromText(parts.flatMap((part) => part.type === 'text' && !part.synthetic ? [part.text] : []).join('\n'))
     const api = getRegisteredRuntimeAPIs()?.conversations
     if (!api?.createWithPrompt) { throw await localizedSendError("chat.chatInput.toast.messageSendFailed") }
-    const resolvedDir = directory ?? opencodeClient.getDirectory() ?? ""
+    const resolvedDir = directory ?? claimed.directoryFallback ?? ""
     // Ensure the directory child store exists before createWithPrompt so any
     // message SSE that races the HTTP response can route into a live store.
     // bootstrap:false — only need the event target; do not start a full
     // directory bootstrap that would bypass the new-draft bootstrap gate.
     // Keep the store reference for post-success authoritative materialization.
     const preCreateStore = dirStoreForDirectory(resolvedDir, { bootstrap: false })
-    const claimRuntimeCurrent = () =>
-      sameRuntimeCapture(useInputStore.getState().captureDraftRuntime(), claimed.runtime)
     const draftWorkspaceId = resolveNewSessionWorkspaceId(
       draftWorkspaceProject,
       resolvedDir,
@@ -1399,6 +1422,7 @@ async function handleCombinedDraftSend(params: {
     let result: ConversationCreateWithPromptResult | undefined
     for (let attempt = 0; attempt <= COMBINED_RETRY_MAX; attempt++) {
       if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, COMBINED_RETRY_DELAY_MS))
+      assertDraftSubmissionRuntime(claimed)
       try {
         result = await api.createWithPrompt({ input: { type: 'prompt' }, directory: resolvedDir, ...(draft.title ? { title: draft.title } : {}), ...(draft.parentID ? { parentID: draft.parentID } : {}), ...(draftWorkspaceMetadata ? { metadata: draftWorkspaceMetadata } : {}), messageID, model: { providerID, modelID }, ...(effectiveAgent ? { agent: effectiveAgent } : {}), ...(variant ? { variant } : {}), ...(skills.length ? { skills } : {}), parts: parts as ConversationCreateWithPromptInput['parts'] })
         // Only `unavailable` (server busy) is retryable amongst structured failures
@@ -1409,7 +1433,8 @@ async function handleCombinedDraftSend(params: {
         if (attempt === COMBINED_RETRY_MAX) break
       }
     }
-    if (!result) { restoreDraftSubmission(claimed); useInputStore.getState().setPendingInputText(content, "replace"); throw await localizedSendError("chat.chatInput.toast.messageSendFailed") }
+    assertDraftSubmissionRuntime(claimed)
+    if (!result) { throw await localizedSendError("chat.chatInput.toast.messageSendFailed") }
     if (result.ok) {
       const session = result.session as Session
       const sessionDir = directory ?? (session as { directory?: string }).directory ?? null
@@ -1480,13 +1505,13 @@ async function handleCombinedDraftSend(params: {
     if (!result.ok) {
       const phase = (result as { ok: false; phase: string }).phase
       if (phase === 'create' || phase === 'validate' || phase === 'conflict' || phase === 'unavailable' || phase === 'internal') {
-        restoreDraftSubmission(claimed); useInputStore.getState().setPendingInputText(content, "replace")
         throw await localizedSendError("chat.chatInput.toast.messageSendFailed")
       }
       if (phase === 'prompt') {
         const promptResult = result as Extract<ConversationCreateWithPromptResult, { ok: false; phase: 'prompt' }>
         const session = promptResult.session as Session; const sessionDir = directory ?? (session as { directory?: string }).directory ?? null
         const finalized = await finalizeDraftSession(session, { providerID, modelID, agent: effectiveAgent, variant }, { directory: sessionDir, agent: effectiveAgent, draftProjectId: draft.selectedProjectId, targetFolderId: draft.targetFolderId, draftSyntheticParts: draft.syntheticParts }, claimed)
+        if (finalized.selected) recoverySessionID = session.id
         if (promptResult.ambiguous) {
           const records = await fetchRecentSendConfirmationRecords(session.id, messageID, sessionDir, {
             isCurrent: claimRuntimeCurrent,
@@ -1506,14 +1531,22 @@ async function handleCombinedDraftSend(params: {
             onSessionReady?.(session.id, sessionDir)
             return
           }
-          await finalizeClaimedDraftOwnership(claimed, session.id, "preserve")
-          useInputStore.getState().setPendingInputText(content, "replace"); throw await localizedSendError("chat.chatInput.toast.sendStatusUnknown")
+          await preserveClaimedDraft(claimed, session.id, params.onDraftMoved)
+          throw await localizedSendError("chat.chatInput.toast.sendStatusUnknown")
         }
-        await finalizeClaimedDraftOwnership(claimed, session.id, "preserve")
-        useInputStore.getState().setPendingInputText(content, "replace"); throw await localizedSendError("chat.chatInput.toast.messageSendFailed")
+        await preserveClaimedDraft(claimed, session.id, params.onDraftMoved)
+        throw await localizedSendError("chat.chatInput.toast.messageSendFailed")
       }
     }
-  } catch (_error) { restoreDraftSubmission(claimed); throw _error }
+  } catch (error) {
+    const state = useSessionUIStore.getState()
+    if (!params.draftSubmission && claimRuntimeCurrent()
+      && (isCurrentClaimDraft(state.newSessionDraft, claimed) || (recoverySessionID && state.currentSessionId === recoverySessionID))) {
+      useInputStore.getState().setPendingInputText(content)
+    }
+    restoreDraftSubmission(claimed)
+    throw error
+  }
 }
 
 
@@ -2302,11 +2335,11 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       set({ pendingChangesBarDismissed: map });
     }
 
-    const draft = get().newSessionDraft
+    const draft = options?.draftSubmission?.draft ?? get().newSessionDraft
     const trimmedAgent = typeof agent === "string" && agent.trim().length > 0 ? agent.trim() : undefined
 
     const goalArm = !options?.preservePrimaryContext && inputMode !== "shell" && content.trim().length > 0
-      ? useSessionGoalArmStore.getState()
+      ? options?.draftSubmission?.goalArm ?? useSessionGoalArmStore.getState()
       : { armed: false, objectiveOverride: null }
     const goalArmed = goalArm.armed
     if (goalArmed) content = `/goal ${goalArm.objectiveOverride?.trim() || content}`
@@ -2332,6 +2365,9 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
           attachments,
           additionalParts,
           messageID: options?.messageID,
+          draftSubmission: options?.draftSubmission,
+          onSessionReady: options?.onDraftSessionSent,
+          onDraftMoved: options?.onDraftMoved,
         })
         return
       }
@@ -2354,15 +2390,13 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         modelID,
         agent: trimmedAgent,
         variant,
-      }, fallbackPendingMessage)
+      }, fallbackPendingMessage, options?.draftSubmission)
       if (!materialized) throw new Error("Failed to create session")
       const { materialized: createdDraftSession, claim } = materialized
 
       const mergedAdditionalParts = createdDraftSession.syntheticParts?.length
         ? [...(additionalParts || []), ...createdDraftSession.syntheticParts]
         : additionalParts
-
-      markPendingUserSendAnimation(createdDraftSession.sessionId)
 
       const files = attachments?.map((a) => ({
         type: "file" as const,
@@ -2372,6 +2406,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       }))
 
       try {
+        assertDraftSubmissionRuntime(claim)
         await routeMessage({
         sessionId: createdDraftSession.sessionId,
         directory: createdDraftSession.directory,
@@ -2388,6 +2423,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         optimisticParts: fallbackPendingMessage.parts,
         preserveOptimisticOnAmbiguous: options?.preserveOptimisticOnAmbiguous,
         onSendConfirmed: options?.onSendConfirmed,
+        assertRuntime: () => assertDraftSubmissionRuntime(claim),
         additionalParts: !mergedAdditionalParts && !createdDraftSession.workspaceContext ? undefined : [
           ...(mergedAdditionalParts ?? []).map((p) => ({
             text: p.text,
@@ -2403,6 +2439,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         ],
         })
         await finalizeClaimedDraftOwnership(claim, createdDraftSession.sessionId, "consume")
+        options?.onDraftSessionSent?.(createdDraftSession.sessionId, createdDraftSession.directory)
       } catch (error) {
         if (
           sameRuntimeCapture(useInputStore.getState().captureDraftRuntime(), claim.runtime)
@@ -2410,13 +2447,15 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         ) {
           get().clearRetainedPendingUserMessages(createdDraftSession.sessionId, [fallbackMessageID])
         }
-        await finalizeClaimedDraftOwnership(claim, createdDraftSession.sessionId, "preserve")
+        await preserveClaimedDraft(claim, createdDraftSession.sessionId, options?.onDraftMoved)
         throw error
+      } finally {
+        get().clearMessageSending(createdDraftSession.sessionId, fallbackMessageID)
       }
-      promoteProjectForConversation(createdDraftSession.directory, get().availableWorktreesByProject,
+      if (get().currentSessionId === createdDraftSession.sessionId) promoteProjectForConversation(createdDraftSession.directory, get().availableWorktreesByProject,
         getSyncSessions(createdDraftSession.directory ?? undefined).find((session) => session.id === createdDraftSession.sessionId)
           ?? useGlobalSessionsStore.getState().sessionsByDirectory.get(createdDraftSession.directory ?? '')?.find((session) => session.id === createdDraftSession.sessionId))
-      if (goalArmed) useSessionGoalArmStore.getState().consume()
+      if (goalArmed && useSessionGoalArmStore.getState() === goalArm) useSessionGoalArmStore.getState().consume()
       return
     }
 
