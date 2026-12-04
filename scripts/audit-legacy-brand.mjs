@@ -16,7 +16,7 @@ const legacyPattern = new RegExp([
 // Only non-source dependency/build/local-state trees are outside the audit.
 // In particular, migration implementations, tests and hidden source trees are scanned.
 const excludedNames = new Set([
-  '.git', '.scratch', '.graymatter', 'node_modules', '.gradle', 'Pods',
+  '.git', '.scratch', '.graymatter', '.nsh', 'node_modules', '.gradle', 'Pods',
   'DerivedData', '.turbo', '.vite', '.cache', '.vercel', '.idea',
   'dist', 'dist-ssr', 'dist-preview', 'dist-bundle', 'dist-assistant-preview',
   'web-dist', 'build', 'release', 'coverage', 'test-results',
