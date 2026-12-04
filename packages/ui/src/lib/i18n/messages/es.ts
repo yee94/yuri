@@ -1,10 +1,12 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './es.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages.es,
+  ...usageInsightsMessages.es,
   'mobile.files.media.playAria': 'Reproducir contenido multimedia',
   'sessions.sidebar.session.menu.markUnread': 'Marcar como no leído',
   'sessions.sidebar.session.menu.markRead': 'Marcar como leído',

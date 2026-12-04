@@ -165,10 +165,13 @@ export function useRouter(): void {
           else setActiveMainTab('chat');
           return;
         }
-        if (route.tab === 'schedule' || route.tab === 'assistant') {
+        if (route.tab === 'schedule' || route.tab === 'assistant' || route.tab === 'usage') {
           setActiveMainTab(route.tab);
           if (route.tab === 'assistant' && route.assistantId) {
             useAssistantUIStore.getState().selectAssistant(route.assistantId);
+          }
+          if (route.tab === 'usage') {
+            useUIStore.getState().setUsageInsightsView(route.usageView ?? 'overview');
           }
           return;
         }
@@ -253,7 +256,7 @@ export function useRouter(): void {
     const pathState = parseRoute();
     const tab = uiState.activeMainTab;
     // Retained chat drafts must not override the active exclusive primary.
-    const isExclusive = tab === 'schedule' || tab === 'assistant' || tab === 'plugin';
+    const isExclusive = tab === 'schedule' || tab === 'assistant' || tab === 'usage' || tab === 'plugin';
     const remote = !isExclusive ? useSessionNavigationStore.getState().remoteSession : null;
     const isNewSession = !isExclusive && (remote ? !remote.sessionId : Boolean(sessionState.newSessionDraft?.open)
       && !sessionState.currentSessionId);
@@ -289,6 +292,7 @@ export function useRouter(): void {
       scheduleTaskId: isExclusive && tab === 'schedule' ? pathState.scheduleTaskId : null,
       // Prefer live store selection so /assistant/$id updates when user picks one
       assistantId,
+      usageView: isExclusive && tab === 'usage' ? uiState.usageInsightsView : null,
       focusSessionId: isExclusive && pathState.tab === tab
         && (tab !== 'assistant' || pathState.assistantId === assistantId)
         ? pathState.focusSessionId
@@ -512,6 +516,7 @@ export function useRouter(): void {
     }
 
     let prevTab: MainTab = useUIStore.getState().activeMainTab;
+    let prevUsageView = useUIStore.getState().usageInsightsView;
     let prevSettingsOpen: boolean = useUIStore.getState().isSettingsDialogOpen;
     let prevSettingsPath: string = useUIStore.getState().settingsPage;
     let prevDiffFile: string | null = useUIStore.getState().pendingDiffFile;
@@ -524,6 +529,7 @@ export function useRouter(): void {
       }
 
       const tabChanged = state.activeMainTab !== prevTab;
+      const usageViewChanged = state.usageInsightsView !== prevUsageView && state.activeMainTab === 'usage';
       const pageChanged = state.activeGuiPage !== prevGuiPage && state.activeMainTab === 'plugin';
       const settingsOpenChanged = state.isSettingsDialogOpen !== prevSettingsOpen;
       const settingsPathChanged = state.settingsPage !== prevSettingsPath;
@@ -531,13 +537,14 @@ export function useRouter(): void {
 
       // Update tracking vars
       prevTab = state.activeMainTab;
+      prevUsageView = state.usageInsightsView;
       prevGuiPage = state.activeGuiPage;
       prevSettingsOpen = state.isSettingsDialogOpen;
       prevSettingsPath = state.settingsPage;
       prevDiffFile = state.pendingDiffFile;
 
       // Only sync if something relevant changed
-      if (tabChanged || pageChanged || settingsOpenChanged || settingsPathChanged || diffFileChanged) {
+      if (tabChanged || usageViewChanged || pageChanged || settingsOpenChanged || settingsPathChanged || diffFileChanged) {
         syncURLFromState();
       }
     });

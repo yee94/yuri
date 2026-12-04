@@ -1,0 +1,69 @@
+/* Apple-native Usage & Limits page accents (strictly semantic theme tokens). */
+
+.yuri-usage-canvas {
+  position: relative;
+  isolation: isolate;
+}
+
+.yuri-usage-aura {
+  pointer-events: none;
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 220px;
+  z-index: -1;
+  opacity: 0.45;
+  background:
+    radial-gradient(62% 110% at 18% -15%, color-mix(in srgb, var(--primary-base) 16%, transparent), transparent 68%),
+    radial-gradient(50% 100% at 84% -20%, color-mix(in srgb, var(--status-info) 12%, transparent), transparent 70%);
+}
+
+/* Segmented Apple tick meter mask (resembles macOS / Hermesh allowance bars). */
+.yuri-usage-tick-track {
+  position: relative;
+  height: 11px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface-foreground) 9%, transparent);
+  overflow: hidden;
+  -webkit-mask-image: repeating-linear-gradient(
+    90deg,
+    #000 0px,
+    #000 3.5px,
+    transparent 3.5px,
+    transparent 5.5px
+  );
+  mask-image: repeating-linear-gradient(
+    90deg,
+    #000 0px,
+    #000 3.5px,
+    transparent 3.5px,
+    transparent 5.5px
+  );
+}
+
+.yuri-usage-tick-fill {
+  height: 100%;
+  border-radius: 9999px;
+  transform-origin: left center;
+}
+
+/* Subtle elapsed-time hairline bar directly beneath the allowance ticks. */
+.yuri-usage-time-track {
+  position: relative;
+  height: 3px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface-foreground) 8%, transparent);
+  overflow: hidden;
+}
+
+.yuri-usage-time-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface-mutedForeground) 62%, transparent);
+  transform-origin: left center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yuri-usage-aura {
+    opacity: 0.25;
+  }
+}

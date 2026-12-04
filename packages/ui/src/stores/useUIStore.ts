@@ -22,8 +22,9 @@ import { isCapacitorApp } from '@/lib/platform';
 import { useMobileHtmlPreviewStore } from '@/mobile/useMobileHtmlPreviewStore';
 import { normalizeLocationStateKey, parseLocationKey } from '@/lib/remote-projects/location';
 
-/** Main column tab. Product exclusive primaries: chat(session) | schedule | assistant. */
-export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'diagram' | 'schedule' | 'assistant' | 'plugin';
+/** Main column tab. Product exclusive primaries: chat(session) | schedule | assistant | usage. */
+export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'diagram' | 'schedule' | 'assistant' | 'usage' | 'plugin';
+export type UsageInsightsView = 'overview' | 'limits';
 export type PendingDiffScope = 'working' | 'staged' | 'turn';
 export type RightSidebarTab = 'git' | 'files' | 'browser';
 export type ContextPanelMode = 'diff' | 'file-diff' | 'file' | 'context' | 'chat' | 'preview' | 'browser' | 'btw';
@@ -768,6 +769,7 @@ interface UIStore {
   isSessionSwitcherOpen: boolean;
   isSessionDropdownOpen: boolean;
   activeMainTab: MainTab;
+  usageInsightsView: UsageInsightsView;
   activeGuiPage: string | null;
   guiPageReturnTab: MainTab;
   mainTabGuard: MainTabGuard | null;
@@ -960,6 +962,8 @@ interface UIStore {
   setSessionSwitcherOpen: (open: boolean) => void;
   setSessionDropdownOpen: (open: boolean) => void;
   setActiveMainTab: (tab: MainTab) => boolean;
+  setUsageInsightsView: (view: UsageInsightsView) => void;
+  openUsageInsights: (view?: UsageInsightsView) => boolean;
   openGuiPage: (key: string) => boolean;
   closeGuiPage: () => boolean;
   prepareForRuntimeSwitch: (runtimeKey?: string | null) => void;
@@ -1144,6 +1148,7 @@ export const useUIStore = create<UIStore>()(
         isSessionSwitcherOpen: false,
         isSessionDropdownOpen: false,
         activeMainTab: 'chat',
+        usageInsightsView: 'overview',
         activeGuiPage: null,
         guiPageReturnTab: 'chat',
         mainTabGuard: null,
@@ -1980,6 +1985,24 @@ export const useUIStore = create<UIStore>()(
           }
           activeMainTabByRuntime.set(runtimeMemoryKey(), tab);
           set({ activeMainTab: tab });
+          return true;
+        },
+
+        setUsageInsightsView: (view) => {
+          set({ usageInsightsView: view === 'limits' ? 'limits' : 'overview' });
+        },
+
+        openUsageInsights: (view) => {
+          const state = get();
+          if (state.mainTabGuard && !state.mainTabGuard('usage')) {
+            return false;
+          }
+          activeMainTabByRuntime.set(runtimeMemoryKey(), 'usage');
+          set({
+            activeMainTab: 'usage',
+            isSettingsDialogOpen: false,
+            ...(view ? { usageInsightsView: view === 'limits' ? 'limits' : 'overview' } : {}),
+          });
           return true;
         },
 

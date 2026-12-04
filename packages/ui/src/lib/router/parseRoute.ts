@@ -82,6 +82,12 @@ export function routeStateFromPath(pathWithSearch: string): RouteState {
         assistantId: parsed.assistantId,
         focusSessionId: parsed.focusSessionId,
       };
+    case 'usage':
+      return {
+        ...emptyRoute(),
+        tab: 'usage',
+        usageView: parsed.usageView,
+      };
     case 'settings':
       return {
         sessionId: null,
@@ -133,6 +139,7 @@ export function hasRouteParams(): boolean {
       || parsed.kind === 'new'
       || parsed.kind === 'schedule'
       || parsed.kind === 'assistant'
+      || parsed.kind === 'usage'
       || parsed.kind === 'plugin'
       || parsed.kind === 'settings'
       || parsed.kind === 'connect'

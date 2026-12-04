@@ -24,6 +24,7 @@ export interface RouteState {
   scheduleProjectId: string | null;
   scheduleTaskId: string | null;
   assistantId: string | null;
+  usageView?: 'overview' | 'limits' | null;
   /** Focused nested/subagent session under schedule or assistant primary. */
   focusSessionId: string | null;
 }
@@ -40,6 +41,7 @@ export const VALID_TABS: readonly MainTab[] = [
   'diagram',
   'schedule',
   'assistant',
+  'usage',
 ] as const;
 
 /**

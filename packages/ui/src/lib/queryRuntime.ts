@@ -18,6 +18,27 @@ export const queryKeys = {
   runtime: (): readonly [string] => [getRuntimeTransportIdentity()],
   scoped: <T extends ReadonlyArray<unknown>>(...parts: T): readonly [string, ...T] => [getRuntimeTransportIdentity(), ...parts],
   quota: (providerId: QuotaProviderId): readonly [string, QuotaProviderId] => [getRuntimeTransportIdentity(), providerId],
+  usageAnalytics: {
+    all: (transport = getRuntimeTransportIdentity()): readonly [string, 'usageAnalytics'] => [transport, 'usageAnalytics'],
+    query: (
+      params: {
+        range: string;
+        groupBy: string;
+        provider: string | null;
+        model: string | null;
+        project: string | null;
+      },
+      transport = getRuntimeTransportIdentity(),
+    ): readonly [string, 'usageAnalytics', string, string, string | null, string | null, string | null] => [
+      transport,
+      'usageAnalytics',
+      params.range,
+      params.groupBy,
+      params.provider,
+      params.model,
+      params.project,
+    ],
+  },
   commands: {
     list: (directory: string | null, transport = getRuntimeTransportIdentity()): readonly [string, 'commands', string | null] => [transport, 'commands', directory],
   },

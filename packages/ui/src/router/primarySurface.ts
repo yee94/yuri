@@ -11,6 +11,7 @@ export type PrimarySurface =
   | 'session'
   | 'schedule'
   | 'assistant'
+  | 'usage'
   | 'plugin'
   | 'settings';
 
@@ -57,6 +58,9 @@ export function resolvePrimarySurface(
   if (activeMainTab === 'assistant') {
     return { primary: 'assistant', sessionTool: null };
   }
+  if (activeMainTab === 'usage') {
+    return { primary: 'usage', sessionTool: null };
+  }
   if (activeMainTab === 'plugin') return { primary: 'plugin', sessionTool: null };
   if (SESSION_TOOLS.has(activeMainTab)) {
     return { primary: 'session', sessionTool: activeMainTab as SessionTool };
@@ -67,7 +71,7 @@ export function resolvePrimarySurface(
 
 /** True when main column must mount only that surface (no chat keep-alive under it). */
 export function isExclusiveFullMainPrimary(primary: PrimarySurface): boolean {
-  return primary === 'schedule' || primary === 'assistant' || primary === 'plugin';
+  return primary === 'schedule' || primary === 'assistant' || primary === 'usage' || primary === 'plugin';
 }
 
 /** Path / store tab id for schedule (product name: schedule, not scheduled). */

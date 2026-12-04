@@ -11,6 +11,7 @@ import { SettingsBasics } from './settings-basics';
 import { SettingsCollection, type SettingsCollectionCallbacks, type SettingsCollectionDraft, type SettingsCollectionNavigation } from './settings-collections';
 import { SettingsGit } from './settings-git';
 import { SettingsUsage } from './settings-usage';
+import { UsageInsightsPage } from './usage-insights';
 import { SettingsArchive } from './settings-archive';
 import { SettingsMagicPrompts } from './settings-magic-prompts';
 import { SettingsProjectsPage } from './settings-projects';
@@ -22,7 +23,7 @@ import type { QuotaCredentialProvider } from './settings-quota-credentials-core'
 import type { RetentionController } from './settings-retention-controller';
 import { createSettingsHeader, SettingsGroup, SettingsRow, type SettingsHeaderRegistration, type SettingsHostOperation } from './settings-controls';
 
-export type SettingsPageID = 'instances' | 'appearance' | 'chat' | 'notifications' | 'sessions' | 'archived-sessions' | 'summary-ai' | 'projects' | 'git' | 'providers' | 'agents' | 'assistants' | 'behavior' | 'commands' | 'mcp' | 'plugins' | 'magic-prompts' | 'skills.installed' | 'usage' | 'voice' | 'about';
+export type SettingsPageID = 'instances' | 'usage-insights' | 'appearance' | 'chat' | 'notifications' | 'sessions' | 'archived-sessions' | 'summary-ai' | 'projects' | 'git' | 'providers' | 'agents' | 'assistants' | 'behavior' | 'commands' | 'mcp' | 'plugins' | 'magic-prompts' | 'skills.installed' | 'usage' | 'voice' | 'about';
 export type SettingsRoute = { page: SettingsPageID; entity?: string; create?: boolean; target?: string; directory?: string; collectionDraft?: SettingsCollectionDraft };
 export type SettingsCallbacks = SettingsCollectionCallbacks & {
   onOpen: (route: SettingsRoute) => void;
@@ -38,6 +39,7 @@ export type SettingsCallbacks = SettingsCollectionCallbacks & {
 type Entry = { page: SettingsPageID; title: I18nKey; group: 'connection' | 'personalization' | 'workspace' | 'opencode' | 'content' | 'system'; icon: Parameters<typeof Icon>[0]['name'] };
 export const SETTINGS_ENTRIES: readonly Entry[] = [
   { page: 'instances', title: 'mobile.connect.saved.title', group: 'connection', icon: 'server' },
+  { page: 'usage-insights', title: 'usageInsights.title', group: 'connection', icon: 'bar-chart-2' },
   { page: 'appearance', title: 'settings.page.appearance.title', group: 'personalization', icon: 'palette' },
   { page: 'chat', title: 'settings.page.chat.title', group: 'personalization', icon: 'chat-ai-3' },
   { page: 'notifications', title: 'settings.page.notifications.title', group: 'personalization', icon: 'notification-3' },
@@ -255,13 +257,14 @@ export function SettingsPage(props: SettingsCallbacks & SettingsRoute & { direct
     <If when={props.page === 'appearance' || props.page === 'chat'}><SettingsPreferences {...props} registerHeader={header.register} onCollectionNavigation={next => { collectionNavigation.set(next); props.onCollectionNavigation?.(next); }} /></If>
     <If when={props.page === 'git'}><SettingsGit {...props} active={props.active} /></If>
     <If when={props.page === 'usage'}><SettingsUsage {...props} active={props.active} /></If>
+    <If when={props.page === 'usage-insights'}><UsageInsightsPage {...props} registerHeader={header.register} active={props.active} /></If>
     <If when={props.page === 'about'}><SettingsAbout target={props.target} active={props.active} /></If>
     <If when={props.page === 'archived-sessions'}><SettingsArchive {...props} /></If>
     <If when={props.page === 'magic-prompts'}><SettingsMagicPrompts {...props} /></If>
     <If when={['providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed'].includes(props.page)}>
       <SettingsCollection {...props} registerHeader={header.register} active={props.active} onCollectionNavigation={next => { collectionNavigation.set(next); props.onCollectionNavigation?.(next); }} />
     </If>
-    <If when={!['appearance', 'chat', 'providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed', 'git', 'usage', 'about', 'archived-sessions', 'magic-prompts', 'projects'].includes(props.page)}>
+    <If when={!['appearance', 'chat', 'providers', 'agents', 'commands', 'mcp', 'plugins', 'skills.installed', 'git', 'usage', 'usage-insights', 'about', 'archived-sessions', 'magic-prompts', 'projects'].includes(props.page)}>
       <SettingsBasics {...props} registerHeader={header.register} active={props.active} operationToken={props.operationToken} />
     </If>
   </NavPage>;

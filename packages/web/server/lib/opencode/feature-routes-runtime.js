@@ -3,6 +3,7 @@ import { registerRemoteConnectionsSkill } from '../gui-customization/remote-conn
 import { registerProjectsSkill } from '../gui-customization/projects.js';
 import { createProjectSessionLifecycle } from '../gui-customization/projects-lifecycle.js';
 import { registerQuotaRoutes } from '../quota/routes.js';
+import { createUsageAnalyticsStore, registerUsageAnalyticsRoutes } from '../usage-analytics/index.js';
 import { registerSmallModelRoutes } from '../small-model/routes.js';
 import { registerSessionMetadataRoutes } from '../session-metadata/routes.js';
 import { registerGitHubRoutes } from '../github/routes.js';
@@ -103,6 +104,7 @@ export const createFeatureRoutesRuntime = (dependencies) => {
   let assistantRoutesRuntime = null;
   let historyImportRuntime = null;
   let sessionUnreadRuntime = null;
+  let usageAnalyticsStore = null;
 
   const registerRoutes = async (app, routeDependencies) => {
     const {
@@ -538,6 +540,15 @@ export const createFeatureRoutesRuntime = (dependencies) => {
     });
 
     registerQuotaRoutes(app, { getQuotaProviders, readSettingsFromDisk });
+    const getUsageAnalyticsStore = async () => {
+      if (!usageAnalyticsStore && typeof yuriDataDir === 'string' && yuriDataDir) {
+        usageAnalyticsStore = createUsageAnalyticsStore({
+          cacheDbPath: path.join(yuriDataDir, 'usage-analytics-cache.sqlite'),
+        });
+      }
+      return usageAnalyticsStore;
+    };
+    registerUsageAnalyticsRoutes(app, { getUsageAnalyticsStore });
     const getSmallModelService = routeGetSmallModelService
       || injectedGetSmallModelService
       || (async () => {
@@ -660,6 +671,12 @@ export const createFeatureRoutesRuntime = (dependencies) => {
 
   return {
     registerRoutes,
-    close: async () => { await sessionUnreadRuntime?.close(); await historyImportRuntime?.close(); await assistantRoutesRuntime?.close(); },
+    close: async () => {
+      usageAnalyticsStore?.close();
+      usageAnalyticsStore = null;
+      await sessionUnreadRuntime?.close();
+      await historyImportRuntime?.close();
+      await assistantRoutesRuntime?.close();
+    },
   };
 };

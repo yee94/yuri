@@ -7,6 +7,7 @@ import {
   buildPluginPagePath,
   type DiffScope,
   type ScheduleView,
+  type UsageView,
 } from '@/router/pathContract';
 import { SCHEDULE_TAB_ID } from '@/router/primarySurface';
 import { routeStateFromPath } from './parseRoute';
@@ -31,6 +32,7 @@ export interface AppRouteState {
   scheduleProjectId?: string | null;
   scheduleTaskId?: string | null;
   assistantId?: string | null;
+  usageView?: UsageView | null;
   focusSessionId?: string | null;
 }
 
@@ -72,6 +74,13 @@ export function serializeAppPath(state: AppRouteState): string {
       tab: 'assistant',
       assistantId: state.assistantId,
       focusSessionId: state.focusSessionId,
+    });
+  }
+
+  if (state.tab === 'usage') {
+    return buildAppLocation({
+      tab: 'usage',
+      usageView: state.usageView,
     });
   }
 

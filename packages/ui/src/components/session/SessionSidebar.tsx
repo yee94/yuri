@@ -833,6 +833,14 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     setSettingsDialogOpen(true);
   }, [mobileVariant, setSessionSwitcherOpen, setSettingsDialogOpen]);
 
+  const usageInsightsActive = useUIStore((state) => state.activeMainTab === 'usage' && !state.isSettingsDialogOpen);
+  const handleOpenUsageInsights = useEvent(() => {
+    if (mobileVariant) {
+      setSessionSwitcherOpen(false);
+    }
+    useUIStore.getState().openUsageInsights();
+  });
+
   const handleNewTask = useEvent(() => {
     const remote = remoteProjects.find((project) => project.id === useProjectsStore.getState().activeProjectId);
     if (remote) {
@@ -2973,6 +2981,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       <SidebarMaintenance normalizedProjects={normalizedProjects} ownership={sessionOwnership} enabled={isVisible} />
       <SidebarFooter
         onOpenSettings={handleOpenSettings}
+        onOpenUsage={handleOpenUsageInsights}
+        usageActive={usageInsightsActive}
         onOpenShortcuts={toggleHelpDialog}
         onOpenUpdate={handleOpenUpdateDialog}
         showRuntimeButtons={!isVSCode}

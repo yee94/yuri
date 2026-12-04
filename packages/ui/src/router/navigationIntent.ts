@@ -3,6 +3,7 @@ import type { HostLocation } from '@/lib/remote-projects/location';
 import type {
   DiffScope,
   ScheduleView,
+  UsageView,
   WorkspaceTab,
 } from './pathContract';
 
@@ -33,6 +34,11 @@ export type NavigationIntent =
       type: 'assistant';
       assistantId?: string | null;
       focusSessionId?: string | null;
+      replace?: boolean;
+    }
+  | {
+      type: 'usage';
+      usageView?: UsageView | null;
       replace?: boolean;
     }
   | { type: 'new-session'; replace?: boolean; location?: HostLocation; projectId?: string }

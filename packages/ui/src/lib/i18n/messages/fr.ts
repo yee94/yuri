@@ -1,9 +1,11 @@
 import { settingsDict } from './fr.settings';
 import { remoteProjectMessages } from './remote-projects';
+import { usageInsightsMessages } from './usage-insights';
 import { tourMessages } from './tour';
 
 export const dict = {
   ...remoteProjectMessages.fr,
+  ...usageInsightsMessages.fr,
   'chat.find.label': 'Rechercher dans la conversation chargée',
   'chat.find.count': '{current} / {total}',
   'chat.find.previous': 'Occurrence précédente (Maj+Entrée)',

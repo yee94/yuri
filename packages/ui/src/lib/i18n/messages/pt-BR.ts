@@ -1,10 +1,12 @@
 import type { I18nKey } from './en';
 import { remoteProjectMessages } from './remote-projects';
+import { usageInsightsMessages } from './usage-insights';
 import { settingsDict } from './pt-BR.settings';
 import { tourMessages } from './tour';
 
 export const dict: Record<I18nKey, string> = {
   ...remoteProjectMessages['pt-BR'],
+  ...usageInsightsMessages['pt-BR'],
   'mobile.files.media.playAria': 'Reproduzir mídia',
   'commandPalette.filter.all': 'Tudo',
   'commandPalette.filter.label': 'Categorias de pesquisa',
