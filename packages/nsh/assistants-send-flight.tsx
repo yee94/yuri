@@ -37,6 +37,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
   let frame: number | undefined;
   let animation: CompositeAnimation | undefined;
   let unfollow: (() => void) | undefined;
+  let finishWait: (() => void) | undefined;
   function cancel() {
     unfollow?.();
     unfollow = undefined;
@@ -54,6 +55,8 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
     animation?.stop();
     animation = undefined;
     batch(() => { pending.set(null); capture.set(null); pose.set(null); moving.set(false); committed.set(false); revealed.set(false); retainedDraft.set(false); rowHeight.set(initialSendRowHeight); previousRowOffset.set(undefined); });
+    finishWait?.();
+    finishWait = undefined;
   }
   function revealNaturally(flight: Flight) {
     if (pending() !== flight || revealed()) return;
@@ -81,6 +84,9 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
   // A text row keeps its natural height once committed; later changes move through the row motion.
   const locksRow = (id: string) => reserves(id) && (!committed() || pending()?.media === true && !!rowHeight());
   const owner = { pending, pose, moving, cancel, reserves, capture,
+    whenSettled() {
+      if (pending()) return new Promise<void>(resolve => { finishWait = resolve; });
+    },
     captured(flight: Flight, size?: { width: number; height: number }) {
       if (capture() === flight) finishCapture?.(size);
     },

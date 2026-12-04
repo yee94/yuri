@@ -119,7 +119,7 @@ function decode(raw: string | null, scope: ReferenceScope, owner: AttachmentOwne
 }
 
 /** One native durable draft partition. Setters do no JSON, Storage or network work. */
-export function openDraft(hostID: string, target: ChatTarget, options: { persistChatDraft?: () => boolean | null; discardLocalAttachment?: (uri: string) => Promise<unknown> } = {}) {
+export function openDraft(hostID: string, target: ChatTarget, options: { persistChatDraft?: boolean | (() => boolean | null); discardLocalAttachment?: (uri: string) => Promise<unknown> } = {}) {
   const key = draftKey(hostID, target), owner = ++nextOwner;
   const scope: ReferenceScope = { host: hostID, draft: key, directory: target.directory };
   const attachmentOwner: AttachmentOwner = { hostID, target: { kind: target.kind, id: target.id } };
@@ -130,8 +130,9 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   lane.owner = owner; lanes.set(key, lane);
   const status = signal<'loading' | 'ready' | 'error'>('loading'), error = signal('');
   let revision = 0, storedRevision = 0, dirty = false, hydrated = false;
-  let persistence: boolean | null = options.persistChatDraft ? null : true;
-  let ordinaryResolved = false, declinedRestore = false, policyDirty = false, operationDirty = false;
+  const persistencePreference = options.persistChatDraft;
+  let persistence: boolean | null = typeof persistencePreference === 'function' ? null : persistencePreference ?? true;
+  let ordinaryResolved = false, declinedRestore = persistence === false, policyDirty = false, operationDirty = false;
   let baseline: DraftRecord | undefined;
   let closed = false;
   let restoreFlight: Promise<void>;
@@ -212,14 +213,14 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
     if (!timer) timer = setTimeout(() => { timer = undefined; void flush().catch(() => {}); }, 300);
   }
   // Subscribe only to device authority, never to text, history or catalog changes.
-  if (options.persistChatDraft) effect(() => { const next = options.persistChatDraft!(); untracked(() => applyPersistence(next)); });
+  if (typeof persistencePreference === 'function') effect(() => { const next = persistencePreference(); untracked(() => applyPersistence(next)); });
   function restore() {
     const flight = enqueue(async () => {
       try {
         const saved = decode(await draftStorage.getItem(key), scope, attachmentOwner);
         baseline = saved;
         storedRevision = saved.revision;
-        if (options.persistChatDraft) applyPersistence(options.persistChatDraft());
+        if (typeof persistencePreference === 'function') applyPersistence(persistencePreference());
         // Separate field CAS: typing during restore cannot erase a pending receipt.
         if (persistence === true && !ordinaryResolved && !versions.draft && !versions.references) batch(() => { draftField.restore(saved.draft); referenceField.restore(saved.references); });
         if (persistence !== null) ordinaryResolved = true;
@@ -236,7 +237,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   // Restoration failure is observable without an unhandled startup rejection.
   void ready.catch(() => {});
   function flush(): Promise<void> {
-    if (options.persistChatDraft) applyPersistence(options.persistChatDraft());
+    if (typeof persistencePreference === 'function') applyPersistence(persistencePreference());
     if (timer) { clearTimeout(timer); timer = undefined; }
     if (closed || lane.owner !== owner) return Promise.resolve();
     return enqueue(async () => {

@@ -85,15 +85,17 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,
     './new-session-selection': { createNewSessionCatalog: (directory: string, current: () => boolean) => selection.createNewSessionCatalog(directory, current, uiRequest) },
     './composer-controls': { NativeCommandSuggestions: 'CommandSuggestions' }, './composer-reference-keyboard-native': { createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { commandPorts.push(options); return keyboard; } }, './composer-references-controls': { NativeReferencePicker: 'ReferencePicker' },
-    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
+    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,
-    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: vi.fn(), cancel: vi.fn(), awaitsReveal: () => false, composerSnapshot: () => '' }), NativeSendFlightRow: 'SendFlightRow', NativeSubmittedComposerText: 'SubmittedComposerText' },
+    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: vi.fn(), cancel: vi.fn(), whenSettled: () => undefined, awaitsReveal: () => false, composerSnapshot: () => '' }), NativeSendFlightRow: 'SendFlightRow', NativeSubmittedComposerText: 'SubmittedComposerText' },
+    './chat-mode': { createChatModeAdapter: () => ({ headerPaddingTop: () => 0 }) },
     './transcript-body': { NativeTranscriptBody: 'TranscriptBody' },
     './transcript-body-model': await import('./transcript-body-model'),
     './transcript-tools-turn': { createNativeReplyStatusPresentation: (read: () => unknown) => read, NativeSessionReplyStatus: 'ReplyStatus', NativeTurnHeader: 'TurnHeader' },
     './new-session': { ...api, createNativeNewSessionOwnership: (...args: Parameters<typeof api.createNativeNewSessionOwnership>) => { const owner = api.createNativeNewSessionOwnership(...args); owners.push(owner); return owner; } },
+    './new-session-admission': await import('./new-session-admission'),
     './new-session-copy': { newSessionText: (key: string) => key }, './chat-models': { ChatModels: 'Models' }, './project-directory-sheet': { ProjectDirectorySheet: 'ProjectDirectorySheet' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest, query: (directory: string) => `directory=${encodeURIComponent(directory)}` }, './state': { ...state, captureHostRequest: () => uiRequest },
     './new-session-native-owners': { NativeNewSessionPresentation: 'NativePresentation', NativeNewSessionInputAX: 'NativeInputAX' },
     './native-input-metadata': { NativeInputMetadata: 'NativeInputMetadata' }, './native-composer-spellcheck': { NativeComposerSpellcheck: 'NativeComposerSpellcheck' },
@@ -409,10 +411,87 @@ describe('new-session production page callback boundary', () => {
     expect(measure).toHaveBeenCalledTimes(1);
     expect(page.keyboardDismiss).not.toHaveBeenCalled();
     expect(call).toHaveBeenCalledExactlyOnceWith('navigation.keyboard-handoff', {}, { timeout: 250 });
-    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, keyboardHandoff: 42, sourceInset: 10, previewed: true, source: undefined }));
+    expect(page.firstSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ focus: true, keyboardHandoff: 42, sourceInset: 10, preview: expect.objectContaining({ text: 'actual page send' }), source: undefined }));
     expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1); page.unmount(); expect(receipt!.released()).toBe(false);
     const state = await import('./state'), api = await import('./new-session'), chat = state.createChat(receipt!.receipt.target); await chat.draftReady; await flush();
     expect(await api.sendNewSessionHandoff(chat, receipt!.receipt)).toBe(true); await receipt!.owner.complete(receipt!.receipt); expect(receipt!.owner.durable.draft()).toBe('');
+  });
+  it.each(['storage', 'create'])('sends once after Back while first-send %s is pending', async stage => {
+    const page = await pageFixture();
+    const gate = Promise.withResolvers<void>();
+    const blocked = Promise.withResolvers<void>();
+    if (stage === 'storage') {
+      const store = harness.set.getMockImplementation()!;
+      harness.set.mockImplementationOnce(async (key, value) => {
+        blocked.resolve(); await gate.promise; return store(key, value);
+      });
+    } else {
+      const request = harness.call.getMockImplementation()!;
+      harness.call.mockImplementation(async (name, input) => {
+        if (name === 'runtime.request' && input.method === 'POST' && input.path === '/api/session') {
+          blocked.resolve(); await gate.promise;
+        }
+        return request(name, input);
+      });
+    }
+    const owner = page.owners[0].owner;
+    owner.setDraftText('Send after returning');
+    if (stage === 'create') owner.setAttachments([{ uri: 'file:///repo/context.txt', name: 'context.txt', mime: 'text/plain' }]);
+    (page.find('send').props.onPress as () => void)();
+    await blocked.promise;
+    page.active.set(false);
+    (page.root.props.onDismiss as () => void)();
+    page.unmount();
+    const waiting = (await import('./new-session')).pendingNativeNewSession({ project });
+    expect(waiting).toBeDefined();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await waiting;
+    expect(page.onBack).toHaveBeenCalledOnce();
+    expect(page.firstSend).not.toHaveBeenCalled();
+    expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1);
+    const prompts = requests().filter(request => request.method === 'POST' && request.path.includes('/prompt?'));
+    expect(prompts).toEqual([expect.objectContaining({ body: expect.objectContaining({ text: expect.stringContaining('Send after returning') }) })]);
+    if (stage === 'create') expect(prompts[0].body.files).toEqual([{ uri: 'file:///repo/context.txt', name: 'context.txt' }]);
+    expect((await import('./new-session')).pendingNativeNewSession({ project })).toBeUndefined();
+  });
+
+  it('restores a rejected creation after Back and sends the edited retry', async () => {
+    const page = await pageFixture(), create = Promise.withResolvers<void>();
+    const base = harness.call.getMockImplementation()!;
+    let reject = true;
+    harness.call.mockImplementation(async (name, input) => {
+      if (reject && name === 'runtime.request' && input.method === 'POST' && input.path === '/api/session') {
+        await create.promise;
+        return { status: 422, body: { error: 'Creation rejected' } };
+      }
+      return base(name, input);
+    });
+    page.owners[0].owner.setDraftText('Original draft');
+    (page.find('send').props.onPress as () => void)();
+    await flush();
+    expect(requests().filter(request => request.path === '/api/session')).toHaveLength(1);
+    page.active.set(false);
+    page.unmount();
+    const waiting = (await import('./new-session')).pendingNativeNewSession({ project });
+    create.resolve();
+    await waiting;
+    expect(requests().filter(request => request.path.includes('/prompt?'))).toHaveLength(0);
+
+    reject = false;
+    const reopened = await pageFixture();
+    expect(reopened.owners[0].owner.durable.draft()).toBe('Original draft');
+    reopened.owners[0].owner.setDraftText('Edited retry');
+    (reopened.find('send').props.onPress as () => void)();
+    await flush();
+    const { createChat } = await import('./state');
+    const { createNewSessionAdmission } = await import('./new-session-admission');
+    const chat = createChat(receipt!.receipt.target);
+    await createNewSessionAdmission({ chat, handoff: receipt!, current: chat.active, changed: () => {} }).run();
+    expect(requests().filter(request => request.path === '/api/session')).toHaveLength(2);
+    expect(requests().filter(request => request.method === 'POST' && request.path.includes('/prompt?')))
+      .toEqual([expect.objectContaining({ body: expect.objectContaining({ text: 'Edited retry' }) })]);
+    reopened.unmount();
   });
   it('keeps a dismissed soft keyboard closed when the draft editor still reports focus', async () => {
     const call = vi.fn(async () => 42);

@@ -191,6 +191,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     const handoff = deps.handoff;
     if (!presentation || !handoff || input.id !== handoff.receipt.inputID || !operations.current() || input.delivery !== 'steer') return;
     firstSend = undefined;
+    if (presentation.preview?.id === input.id) return;
     const original = handoff.owner.durable.pendingSend();
     const attachments = chat.attachments().filter(file => original?.files.some(sent => sameAttachment(sent, file)));
     const { width, height } = windowSize();
@@ -206,25 +207,25 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     });
   }
 
-  const firstSubmission = firstSend?.previewed ? deps.handoff?.owner.durable.pendingSend() : undefined;
-  if (firstSubmission && firstSubmission.id === deps.handoff?.receipt.inputID && current()) {
-    const files = firstSubmission.files.flatMap(file => file.kind === 'contact' ? [] : [{ uri: file.uri, name: file.name }]);
-    const message = outgoingMessage(firstSubmission.id, firstSubmission.text || firstSubmission.preparedText || '', files, firstSubmission.files, deps.handoff.owner.selection());
-    if (message) sendDispatch.set({ message, draftRevision: chat.draftRevision(), attachments: firstSubmission.files });
+  const firstPreview = firstSend?.preview;
+  if (firstPreview && firstPreview.id === deps.handoff?.receipt.inputID && current()) {
+    const attachments = deps.handoff.owner.durable.pendingSend()?.files ?? [];
+    sendDispatch.set({ message: firstPreview, draftRevision: chat.draftRevision(), attachments });
   }
 
   const admission = deps.handoff ? createNewSessionAdmission({
     chat,
     handoff: deps.handoff,
     operation: operations.operation,
+    continueAfterNavigation: true,
     current: () => current() && chat.active() && lifecycle() === 'active',
-    onPromptPreview: firstSubmission ? undefined : presentFirstSend,
+    onPromptPreview: firstPreview ? undefined : presentFirstSend,
     onPromptDispatch: presentFirstSend,
     changed: value => {
       admissionState.set(value);
-      if (value === 'sending' || sendDispatch()?.message.id !== deps.handoff?.receipt.inputID) return;
-      if (value === 'complete') keepDispatchUntilEcho();
-      else { sendFlight.cancel(); clearDispatch(); }
+      if (sendDispatch()?.message.id !== deps.handoff?.receipt.inputID) return;
+      if (value === 'error') { sendFlight.cancel(); clearDispatch(); }
+      else if (value === 'complete' && !firstPreview) keepDispatchUntilEcho();
     },
   }) : undefined;
 
@@ -286,7 +287,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     firstSend = undefined;
     heldQueueSource.set(null);
     sendFlight.cancel();
-    clearDispatch();
+    if (!firstPreview || sendDispatch()?.message.id !== firstPreview.id) clearDispatch();
   });
   cleanup(clearDispatch);
   if (contactFlight) effect(() => {
