@@ -145,6 +145,14 @@ public final class ConnectionStore {
         commit(next, null);
     }
 
+    /** Clears the selection without touching any saved credential; the records stay intact. */
+    public synchronized void unselect() throws ConnectionEditorFailure {
+        if (state.selected == null) return;
+        ConnectionEditorRecords next = state.copy();
+        next.selected = null;
+        commit(next, null);
+    }
+
     public synchronized void remove(String id) throws ConnectionEditorFailure {
         ConnectionEditorRecords next = state.copy();
         List<ConnectionEditorConnection> kept = new ArrayList<>();

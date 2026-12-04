@@ -147,6 +147,12 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             stop();
             return snapshot();
         }));
+        target.handle("connection.disconnect", (data, reply) -> async(reply, () -> {
+            requireForeground();
+            store.unselect();
+            stop();
+            return snapshot();
+        }));
         target.handle("connection.remove", (data, reply) -> async(reply, () -> {
             requireForeground();
             String id = string(data, "id");
