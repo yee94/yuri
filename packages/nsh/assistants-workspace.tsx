@@ -12,6 +12,8 @@ import { androidChatHeaderLayout, chatHeaderLayout } from './chat-header-layout'
 const assistantAvatarSize = 56;
 const assistantIdentityGap = 8;
 export const assistantTranscriptTopInset = (safeTop: number) => Math.max(10, safeTop) + 112;
+/** Offset below the safe area that centers the 44pt UIKit back button on the avatar. */
+export const assistantNativeBackTopInset = assistantIdentityGap + (assistantAvatarSize - 44) / 2;
 
 export const assistantPanelStyle = () => ({ backgroundColor: assistantPanelColor(String(token('background')), colorScheme() === 'dark') });
 export const assistantPanelShadow = () => platform.os === 'android' || colorScheme() === 'dark' ? 'none' : `0 4px 12px ${String(token('foreground')).slice(0, 7)}1f`;
@@ -67,7 +69,7 @@ export function AssistantProcessing(props: { bot: Row; active: boolean; pauseAva
   </View>;
 }
 
-export function AssistantConversationHeader(props: { bot: Row; active: boolean; pauseAvatar?: boolean; onBack: () => void; onOpenSettings: () => void }) {
+export function AssistantConversationHeader(props: { bot: Row; active: boolean; pauseAvatar?: boolean; nativeBack?: boolean; onBack: () => void; onOpenSettings: () => void }) {
   const layout = platform.os === 'android' ? androidChatHeaderLayout : chatHeaderLayout;
   const top = () => safeArea().top + assistantIdentityGap;
   const side = () => Math.max(safeArea().left, safeArea().right) + layout.edge + layout.button + assistantIdentityGap;
@@ -77,9 +79,9 @@ export function AssistantConversationHeader(props: { bot: Row; active: boolean; 
     <View class="absolute top-0 left-0 right-0" accessible={false} accessibilityElementsHidden style={{ height: scrimHeight(), pointerEvents: 'none', ...(platform.os === 'android'
       ? { backgroundImage: `linear-gradient(to bottom, ${scrimColor()}f2, ${scrimColor()}cc 35%, ${scrimColor()}73 65%, ${scrimColor()}00)` }
       : { backgroundColor: String(token('background')), maskImage: 'linear-gradient(to bottom, #000000f2, #000000cc 35%, #00000073 65%, #00000000)' }) }} />
-    <View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
+    <If when={!props.nativeBack}><View style={{ position: 'absolute', top: top() + (assistantAvatarSize - layout.button) / 2, left: safeArea().left + layout.edge }}>
       <ChatHeaderBack onPress={props.onBack} />
-    </View>
+    </View></If>
     <AssistantIdentity bot={props.bot} active={props.active} pauseAvatar={props.pauseAvatar} onPress={props.onOpenSettings} />
   </View>;
 }
