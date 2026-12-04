@@ -6,33 +6,30 @@ import { expect, test } from 'vitest';
 import { prepareInteractionEngineDriver } from './tests/chat-interaction-engine-driver';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-test('native header shows ordered account quotas through partial failures and preserves toolbar interactions', () => {
+test('native header opens context usage and work status together from the title capsule', () => {
   const steps = [
-    'await app.waitFor("id:chat-header-metadata");',
-    'await app.waitFor("text:in 1 hour");',
-    'await app.press("id:chat-header-metadata");',
-    'await app.waitFor("id:chat-quota-refreshing");',
+    'await app.waitFor("id:chat-header-details");',
+    'await app.waitFor("text:Header project");',
+    'expect(app.shows("id:chat-header-metadata")).toBe(false);',
+    'expect(app.texts()).not.toContain("—");',
+    'expect(app.texts()).not.toContain("700 / 1.0K");',
+    'expect(app.texts()).not.toContain("70%");',
+    'await app.press("id:chat-header-details");',
+    'await app.waitFor("id:chat-info-context >> text:700 / 1.0K");',
+    'await app.waitFor("id:chat-info-context >> text:70%");',
     'await app.waitFor("text:feature/header");',
-    'await app.waitFor("text:700/1.0K");',
-    'await app.waitFor("text:70.0%");',
-    'await app.waitFor("text:Cursor · Fixture");',
-    'await app.waitFor("text:Account Alpha");',
-    'await app.waitFor("text:8%");',
-    'await app.waitFor("text:Account Beta");',
-    'await app.waitFor("text:Codex · Fixture");',
-    'expect(app.shows("id:chat-quota-refreshing")).toBe(false);',
-    'const usage = app.texts();',
-    'expect(usage.filter(value => ["Cursor · Fixture", "Account Alpha", "8%", "Account Beta", "31%", "16%", "Codex · Fixture"].includes(value))).toEqual(["Cursor · Fixture", "Account Alpha", "8%", "Account Beta", "31%", "16%", "Codex · Fixture"]);',
-    'for (const hidden of ["Unable to read OpenCode credentials", "Magpie discovery is incomplete", "Account diagnostic", "Provider diagnostic", "Unlimited · Fixture"]) expect(usage.some(value => value.includes(hidden))).toBe(false);',
-    'expect(app.shows("id:chat-metadata-refresh")).toBe(false);',
-    'await app.press("id:chat-header-metadata");',
-    'await app.press("id:chat-header-metadata");',
-    'await app.waitFor("id:chat-quota-refreshing");',
-    'expect(app.shows("text:Account Beta")).toBe(true);',
-    'expect(app.shows("text:16%")).toBe(true);',
-    'await app.waitFor("text:24%");',
-    'expect(app.shows("id:chat-quota-refreshing")).toBe(false);',
-    'await app.press("id:chat-header-metadata");',
+    'await app.waitFor("text:feature tree");',
+    'await app.waitFor("text:1 file changed");',
+    'await app.waitFor("text:Review background job");',
+    'const details = app.texts();',
+    'expect(details.indexOf("Context usage")).toBeGreaterThan(details.indexOf("Review background job"));',
+    'expect(app.shows("text:Unrelated session")).toBe(false);',
+    'expect(app.shows("id:chat-quota-panel")).toBe(false);',
+    'await app.press("id:chat-metadata-close");',
+    'await app.waitFor("id:chat-metadata-close", { state: "gone" });',
+    'await app.press("id:chat-header-details");',
+    'await app.press("id:chat-info-subagent-ses_child");',
+    'await app.waitFor("text:Review background job /workspace/header/feature/nested");',
     'await app.press("id:request-count");',
     'const beforeTyping = app.texts().find(value => value.startsWith("Calls "));',
     'expect(beforeTyping).not.toBe("Calls 0");',
@@ -56,14 +53,24 @@ test('native header shows ordered account quotas through partial failures and pr
     'await app.waitFor("id:chat-menu-files");',
     'await app.press("id:chat-menu-files");',
     'await app.waitFor("text:Options files");',
-    'await app.press("id:chat-header-metadata");',
-    'await app.waitFor("text:700/1.0K");',
-    'await app.press("id:chat-header-metadata");',
+    'await app.press("id:chat-header-details");',
+    'await app.waitFor("id:chat-info-context >> text:700 / 1.0K");',
+    'await app.press("id:chat-metadata-close");',
+    'await app.waitUntil(() => !app.texts().includes("Work status"));',
     'await app.press("id:fail-anchor");',
     'await app.press("id:chat-header-options");',
     'await app.waitFor("text:Anchor unavailable");',
+    'await app.press("id:remote-header");',
+    'expect(app.texts()).not.toContain("—");',
+    'await app.press("text:Remote conversation");',
+    'await app.waitFor("text:Remote fixture host");',
+    'await app.waitFor("id:chat-info-context >> text:Unavailable");',
+    'await app.waitFor("text:remote/feature");',
+    'await app.waitFor("text:Remote tree");',
+    'await app.waitFor("text:Remote review");',
+    'await app.waitFor("text:Working");',
   ];
-  const driver = prepareInteractionEngineDriver(directory, 'chat-header-test-app.tsx', 'tests/chat-header-host.js', steps, { cursorRequiresRefresh: true });
+  const driver = prepareInteractionEngineDriver(directory, 'chat-header-test-app.tsx', 'tests/chat-header-host.js', steps);
   try {
     const fixture = driver.bundleHost();
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', fixture], { cwd: directory, encoding: 'utf8', timeout: 45000 });
@@ -80,6 +87,7 @@ test('session headers and the Bot identity use their own navigation surfaces', (
   expect(source).toContain('usesAndroidSessionHeader: androidSession');
   expect(source).toContain('headerVisible={session && !androidSession && !overlays.voiceOverlayVisible()}');
   expect(source).toContain('headerRight={session && !androidSession ? <ChatHeaderActions');
+  expect(source).toContain('title={session && mode.usesIosBackButton && isRouteOnTop()');
   expect(source).toContain('<If when={androidSession && !overlays.voiceOverlayVisible()}>{renderHeader()}</If>');
   expect(source).toContain('header={session && !androidSession ? renderHeader() : undefined}');
   expect(source).toContain('<NativeChatHeaderCollapse');

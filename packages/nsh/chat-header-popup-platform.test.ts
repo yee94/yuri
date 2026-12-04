@@ -28,7 +28,7 @@ function fixture(os: string, nativeSlot: boolean) {
   }).outputText;
   vm.runInNewContext(source, { exports, jsx, If: 'If', require: (key: string) => modules[key] });
   let triggerPress: (() => void) | undefined;
-  const props = { native: nativeSlot, anchorID: 'chat-header-metadata', open: true, current: () => true,
+  const props = { native: nativeSlot, anchorID: 'chat-header-options', open: true, current: () => true,
     popupStyle: { width: 300 }, onError: error, onOpenChange: changed,
     trigger: (press?: () => void) => { triggerPress = press; return jsx('Button', { onPress: press }); } };
   const root = exports.ChatHeaderPopup!(props) as { props: { when: boolean } };
@@ -51,7 +51,7 @@ test('iOS bar slot still requires its authoritative UIKit anchor', async () => {
   const page = fixture('ios', true);
   expect(page.root.props.when).toBe(true);
   await Promise.resolve(); await Promise.resolve();
-  expect(page.calls).toHaveBeenCalledWith('navigation.anchor', { id: 'chat-header-metadata' });
+  expect(page.calls).toHaveBeenCalledWith('navigation.anchor', { id: 'chat-header-options' });
   expect(page.changed).toHaveBeenCalledWith({ open: false, reason: 'cancel' });
   expect(page.error).toHaveBeenCalledOnce();
 });

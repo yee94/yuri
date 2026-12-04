@@ -20,7 +20,7 @@ export interface ContextUsageRouteProps {
 
 /** Owns its system NavPage; main mounts this directly, never inside a second page. */
 export function ContextUsageRoute(props: ContextUsageRouteProps) {
-  const operations = createPageOperations(() => props.active && props.current());
+  const operations = createPageOperations(() => props.active && props.current(), props.target.remote);
   const revision = signal(0);
   const route = signal<ReturnType<typeof createContextUsageRoute> | null>(null);
   let assigned: ReturnType<typeof operations.operation>;

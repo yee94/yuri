@@ -1,6 +1,5 @@
 import { scanContextTokenBaseline } from '../ui/src/sync/context-token-baseline';
 import { record, text, unwrap, type ChatTarget, type Row } from './model';
-import { createHeaderQuotas, type HeaderQuotaSnapshot } from './chat-header-quota';
 
 export type ChatHeaderMetadata = {
   loading: boolean;
@@ -9,13 +8,17 @@ export type ChatHeaderMetadata = {
   branch?: string;
   repository?: boolean;
   dirty?: boolean;
+  changedFiles?: number;
   model?: string;
   tokens?: number;
   limit?: number;
   pending?: boolean;
   contextStale?: boolean;
-  quota?: HeaderQuotaSnapshot;
 };
+
+export function chatHeaderContextRatio({ tokens, limit, pending, contextStale }: ChatHeaderMetadata) {
+  return tokens !== undefined && limit !== undefined && !pending && !contextStale ? tokens / limit : undefined;
+}
 
 /** A bounded newest-first projection page, never session.tokens (which is cumulative). */
 export function headerContextBaseline(payload: unknown) {
@@ -79,7 +82,6 @@ export function createChatHeaderMetadata(options: {
   let catalog: { limits: Map<string, number>; expires: number } | undefined;
   const current = (serial: number) => alive && serial === revision && options.current();
   function publish(value: ChatHeaderMetadata) { snapshot = value; options.changed(value); }
-  const quotas = createHeaderQuotas({ directory: target.directory, read: options.read, current: () => alive && options.current(), now: options.now, changed: quota => publish({ ...snapshot, quota }) });
   async function readCatalog(serial: number): Promise<Map<string, number>> {
     const now = options.now?.() ?? Date.now();
     if (catalog && catalog.expires > now) return catalog.limits;
@@ -118,6 +120,7 @@ export function createChatHeaderMetadata(options: {
         next.branch = text(git.current) || undefined;
         next.repository = git.isGitRepository !== false;
         next.dirty = Array.isArray(git.files) && git.files.length > 0;
+        next.changedFiles = Array.isArray(git.files) ? git.files.length : undefined;
       }
       if (pageValue !== undefined && session) {
         try {
@@ -136,8 +139,7 @@ export function createChatHeaderMetadata(options: {
   }
   return {
     refresh,
-    refreshQuotas: quotas.refresh,
-    cancel() { revision++; flight = undefined; quotas.cancel(); },
-    dispose() { alive = false; revision++; flight = undefined; quotas.dispose(); catalog = undefined; snapshot = { loading: false, errors: [] }; },
+    cancel() { revision++; flight = undefined; },
+    dispose() { alive = false; revision++; flight = undefined; catalog = undefined; snapshot = { loading: false, errors: [] }; },
   };
 }

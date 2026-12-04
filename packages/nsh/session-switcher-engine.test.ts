@@ -24,8 +24,10 @@ it.skipIf(process.env.NSH_SESSION_SWITCHER_ENGINE !== '1')('production catalog/h
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--release', '--web-host', fixture.host], { cwd: fixture.cwd, encoding: 'utf8', timeout: 75_000, input: [
       'await app.waitFor("text:ready");',
       'await app.type("id:session-switcher-draft", "Keep the original Chat draft");',
-      'await app.press("id:chat-header-metadata"); await app.waitFor("text:28.9K/400.0K");',
-      'await app.press("id:chat-header-metadata");',
+      'await app.press("id:chat-header-details");',
+      'await app.waitFor("id:chat-info-context >> text:28.9K / 400.0K");',
+      'await app.press("id:chat-metadata-close");',
+      'await app.waitFor("id:chat-metadata-close", { state: "gone" });',
       'await app.press("id:session-switcher-open"); await app.waitFor("id:projects-task-ses_a");',
       'await app.press("id:projects-task-ses_a"); await app.waitFor("id:session-switcher-draft");',
       'expect(app.value("id:session-switcher-draft")).toBe("Keep the original Chat draft");',

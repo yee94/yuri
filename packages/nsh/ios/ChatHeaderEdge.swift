@@ -1,10 +1,8 @@
 import UIKit
 import NativeShell
 
-/// iOS 26 draws a glass/blur "scroll edge effect" where scrolling content passes under a transparent
-/// navigation bar. The chat header follows Web instead: no material, only the page background fading
-/// down from the top. This owner switches that effect off for the transcript scroll view and draws the
-/// fade in its place, sized from UIKit's own top safe area (status bar + navigation bar).
+/// Owns the centered title capsule and the page-background fade under the transparent navigation bar.
+/// The transcript hides UIKit's scroll edge effect so only the controls carry glass material.
 @MainActor enum NativeChatHeaderEdge {
     static func install(on surface: NshAppView) {
         surface.register(component: "yuri.chat.headerEdge") { ChatHeaderEdgeOwner(context: $0) }
@@ -41,23 +39,73 @@ import NativeShell
     private static let transcriptID = "transcript"
     private let anchor = HeaderEdgeAnchorView(frame: .zero)
     private let fade = HeaderEdgeFadeView(frame: .zero)
+    private let context: NshComponentContext
+    private let titleButton = UIButton(type: .system)
     private let title = UILabel()
+    private let subtitle = UILabel()
+    private let contextTrack = CAShapeLayer()
+    private let contextFill = CAShapeLayer()
+    private var titleWidth: CGFloat = 0
     var view: UIView { anchor }
     private var color = ""
     /// Assistant chats draw Web's own taller header scrim, so only the scroll-edge effect is switched off there.
     private var showsFade = true
 
     init(context: NshComponentContext) {
+        self.context = context
         super.init()
         anchor.isUserInteractionEnabled = false
         anchor.accessibilityElementsHidden = true
         fade.isUserInteractionEnabled = false
-        title.font = .systemFont(ofSize: 17, weight: .semibold)
-        title.textAlignment = .center
-        title.lineBreakMode = .byTruncatingTail
-        title.accessibilityIdentifier = "chat-header-title"
-        title.accessibilityTraits.insert(.header)
-        fade.addSubview(title)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        subtitle.font = .systemFont(ofSize: 11)
+        for label in [title, subtitle] {
+            label.textAlignment = .center
+            label.lineBreakMode = .byTruncatingTail
+            label.adjustsFontForContentSizeCategory = true
+            label.isAccessibilityElement = false
+        }
+        subtitle.isHidden = true
+        var configuration: UIButton.Configuration
+        if #available(iOS 26, *) { configuration = .glass() }
+        else { configuration = .tinted(); configuration.baseBackgroundColor = .secondarySystemFill }
+        configuration.cornerStyle = .capsule
+        configuration.contentInsets = .zero
+        titleButton.configuration = configuration
+        titleButton.accessibilityIdentifier = "chat-header-details"
+        titleButton.addTarget(self, action: #selector(pressTitle), for: .touchUpInside)
+        let labels = UIStackView(arrangedSubviews: [title, subtitle])
+        labels.axis = .vertical
+        labels.isUserInteractionEnabled = false
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        titleButton.addSubview(labels)
+        let ring = UIView()
+        ring.isUserInteractionEnabled = false
+        ring.accessibilityElementsHidden = true
+        ring.translatesAutoresizingMaskIntoConstraints = false
+        titleButton.addSubview(ring)
+        let ringSize: CGFloat = 20, ringInset: CGFloat = 10, labelGap: CGFloat = 8
+        let ringCenter = ringSize / 2
+        let circle = UIBezierPath(arcCenter: CGPoint(x: ringCenter, y: ringCenter), radius: ringCenter - 2,
+                                  startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
+        for layer in [contextTrack, contextFill] {
+            layer.path = circle.cgPath
+            layer.fillColor = nil
+            layer.lineWidth = 2
+            ring.layer.addSublayer(layer)
+        }
+        contextTrack.strokeColor = UIColor.secondaryLabel.withAlphaComponent(0.4).cgColor
+        contextFill.lineCap = .round
+        contextFill.strokeEnd = 0
+        NSLayoutConstraint.activate([
+            labels.leadingAnchor.constraint(equalTo: titleButton.leadingAnchor, constant: ringInset + ringSize + labelGap),
+            labels.trailingAnchor.constraint(equalTo: ring.leadingAnchor, constant: -labelGap),
+            labels.centerYAnchor.constraint(equalTo: titleButton.centerYAnchor),
+            ring.trailingAnchor.constraint(equalTo: titleButton.trailingAnchor, constant: -ringInset),
+            ring.centerYAnchor.constraint(equalTo: titleButton.centerYAnchor),
+            ring.widthAnchor.constraint(equalToConstant: ringSize),
+            ring.heightAnchor.constraint(equalToConstant: ringSize),
+        ])
         if let gradient = fade.layer as? CAGradientLayer {
             gradient.startPoint = CGPoint(x: 0.5, y: 0)
             gradient.endPoint = CGPoint(x: 0.5, y: 1)
@@ -69,11 +117,31 @@ import NativeShell
         switch name {
         case "color": color = value as? String ?? ""; apply()
         case "fade": showsFade = value as? Bool ?? true; apply()
-        case "title": title.text = value as? String
+        case "title": title.text = value as? String; titleButton.accessibilityLabel = title.text; apply()
         case "titleColor": title.textColor = themeColor(value as? String ?? "") ?? .label
+        case "subtitle":
+            subtitle.text = value as? String
+            subtitle.isHidden = subtitle.text?.isEmpty != false
+            titleButton.accessibilityValue = subtitle.text
+        case "subtitleColor":
+            let color = themeColor(value as? String ?? "") ?? .secondaryLabel
+            subtitle.textColor = color
+            contextTrack.strokeColor = color.withAlphaComponent(0.4).cgColor
+        case "titleHint": titleButton.accessibilityHint = value as? String
+        case "titleEnabled": titleButton.isEnabled = value as? Bool ?? false
+        case "titleWidth": titleWidth = max(0, CGFloat((value as? NSNumber)?.doubleValue ?? 0)); apply()
+        case "contextProgress":
+            let ratio = (value as? NSNumber)?.doubleValue ?? 0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            contextFill.strokeEnd = ratio.isFinite ? CGFloat(min(1, max(0, ratio))) : 0
+            CATransaction.commit()
+        case "contextColor": contextFill.strokeColor = themeColor(value as? String ?? "")?.cgColor
         default: break
         }
     }
+
+    @objc private func pressTitle() { context.emit("press", [:]) }
 
     private func themeColor(_ color: String, alpha: CGFloat = 1) -> UIColor? {
         let digits = color.hasPrefix("#") ? String(color.dropFirst()) : color
@@ -90,9 +158,28 @@ import NativeShell
         }
         guard anchor.window != nil, let owner, let root = owner.viewIfLoaded,
               let navigation = owner.navigationController, navigation.topViewController === owner else {
-            fade.removeFromSuperview(); return
+            fade.removeFromSuperview(); titleButton.removeFromSuperview(); return
         }
         hideScrollEdgeEffect(in: root, inside: false)
+        let bar = navigation.navigationBar
+        if showsFade, title.text?.isEmpty == false, titleWidth > 0, bar.bounds.width > 0 {
+            let center = bar.bounds.midX
+            let gap: CGFloat = 8
+            let menuItem = owner.navigationItem.rightBarButtonItem
+            if #available(iOS 26, *), let menuItem, !menuItem.hidesSharedBackground {
+                // The MenuButton supplies its own circular glass.
+                menuItem.hidesSharedBackground = true
+            }
+            let trailing = menuItem?.customView.flatMap { view in
+                view.isDescendant(of: bar) && view.bounds.width > 0 ? view.convert(view.bounds, to: bar).minX : nil
+            }
+            let available = trailing.map { max(0, 2 * ($0 - center - gap)) } ?? titleWidth
+            let width = min(titleWidth, available)
+            if titleButton.superview !== bar { bar.addSubview(titleButton) }
+            titleButton.frame = CGRect(x: center - width / 2, y: bar.bounds.minY, width: width, height: 44)
+        } else {
+            titleButton.removeFromSuperview()
+        }
         guard showsFade else { fade.removeFromSuperview(); return }
         let solid = root.safeAreaInsets.top
         guard solid > 0, root.bounds.width > 0 else { fade.removeFromSuperview(); return }
@@ -100,8 +187,7 @@ import NativeShell
         // Web: `linear-gradient(fade 0%, fade calc(safe-area-top + 35%), transparent 100%)` over safe-top + bar + 1.75rem.
         let hold = min(total, (root.window?.safeAreaInsets.top ?? 0) + total * 0.35)
         let base = themeColor(color, alpha: Self.fadeOpacity) ?? .systemBackground
-        // Keep the actions above the title and scrim; the collapse moves the scrim and its title together.
-        let bar = navigation.navigationBar
+        // Keep the bar controls above the scrim. The collapse moves both together.
         if fade.superview !== root { fade.transform = bar.transform; fade.alpha = bar.alpha; root.addSubview(fade) }
         else if root.subviews.last !== fade { root.bringSubviewToFront(fade) }
         NativeChatHeaderFade.register(fade, for: bar)
@@ -109,11 +195,6 @@ import NativeShell
         fade.transform = .identity
         fade.frame = CGRect(x: 0, y: 0, width: root.bounds.width, height: total)
         fade.transform = identity
-        let barFrame = bar.convert(bar.bounds, to: root)
-        let insets = root.safeAreaInsets
-        // Match the wider side: navigation margin, two 32pt controls with their gap, and clearance from the glass.
-        let lane = max(insets.left, insets.right) + 16 + 32 * 2 + 8 + 8
-        title.frame = CGRect(x: lane, y: barFrame.minY - bar.transform.ty, width: max(0, root.bounds.width - lane * 2), height: barFrame.height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let gradient = fade.layer as? CAGradientLayer {

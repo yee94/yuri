@@ -202,7 +202,7 @@ function SessionSwitcherTasks(props: SessionSwitcherActions & {
       <View ref={scroll.contentRef} onLayout={scroll.onContentLayout}>
         <ProjectsTaskList controller={controller} active={props.active} filter="active" inset={0} viewport={viewport}
           hideEmpty={remote.entries().length > 0 || !remote.ready()} selected={target => isSessionSwitcherTarget(props.currentTarget, target)} onOpen={select} />
-        <Each of={remote.entries()} key={entry => entry.key}>{entry => <RemoteProjectCard entry={entry()} list={remote} scroll={scroll}
+        <Each of={remote.orderedEntries()} key={entry => entry.key}>{entry => <RemoteProjectCard entry={entry()} list={remote} scroll={scroll}
           activeSession={remoteActiveSession()}
           onNewRemoteSession={props.onNewSession ? newRemoteSession : undefined}
           onOpenRemoteSession={(target, remoteProject) => {

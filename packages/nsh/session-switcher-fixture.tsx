@@ -1,10 +1,13 @@
 import { cleanup, effect, host, List, mount, Scroll, signal, Text, View, type GestureResponderEvent } from 'nsh';
 import { Button, createNavStack, Input, NavPage, NavStack } from 'nsh/base';
-import { ChatHeaderActions } from './chat-header';
+import { ChatHeaderActions, ChatHeaderTitle } from './chat-header';
+import { chatHeaderContextRatio } from './chat-header-metadata';
+import { ChatSessionInfoSheet, createChatHeaderDisplay } from './chat-session-info';
 import { language } from './i18n';
 import type { ChatTarget, Project } from './model';
 import { app, createChat, loadConnections } from './state';
 import { createSessionSwitcherSheet, NativeSessionSwitcherPage, NativeSessionSwitcherSheet } from './session-switcher';
+import { createPageOperations } from './page-operations';
 
 const initial: ChatTarget = { kind: 'session', id: 'ses_a', title: 'First conversation', directory: '/workspace/second' };
 type Route = { kind: 'chat'; target: ChatTarget; messageID?: string } | { kind: 'sessions'; source: ChatTarget };
@@ -17,6 +20,9 @@ function ChatFixture(props: { route: Extract<Route, { kind: 'chat' }>; onNewSess
   effect(() => { chat.active.set(active()); });
   const current = () => app.connection()?.id === 'session-switcher-fixture';
   const sheet = createSessionSwitcherSheet(() => active() && current());
+  const infoOpen = signal(false);
+  const operations = createPageOperations(() => active() && current());
+  const header = createChatHeaderDisplay({ target: props.route.target, current: operations.current, operation: operations.operation });
   const scrollOffset = signal(0);
   const horizontalOffset = signal(0);
   const interruptSwipe = () => {
@@ -25,7 +31,10 @@ function ChatFixture(props: { route: Extract<Route, { kind: 'chat' }>; onNewSess
     sheet.transcript.onResponderGrant({ ...point, pageX: 250, touches: [point] } as GestureResponderEvent);
   };
   return <NavPage title={props.route.target.title} headerBackTitle="" class="flex-1 bg-background">
-    <ChatHeaderActions target={props.route.target} active={active()} busy={false} current={current} onOptions={() => {}} />
+    <ChatHeaderTitle title={props.route.target.title} contextRatio={chatHeaderContextRatio(header.metadata())} open={infoOpen()} onPress={() => infoOpen.set(true)} />
+    <ChatHeaderActions target={props.route.target} current={operations.current} onOptions={() => {}} />
+    <ChatSessionInfoSheet target={props.route.target} title={props.route.target.title} header={header} open={infoOpen()} current={operations.current}
+      operation={operations.operation} onRequestClose={() => infoOpen.set(false)} />
     <Input testID="session-switcher-draft" class="min-h-12 text-foreground" value={chat.draft()} onChange={event => chat.setDraftText(event.value)} />
     <Text testID={`session-switcher-target-${props.route.target.id}`} class="text-foreground">{chat.draftStatus()}</Text>
     <Text testID="session-switcher-chat-error" class="text-destructive">{chat.error()}</Text>

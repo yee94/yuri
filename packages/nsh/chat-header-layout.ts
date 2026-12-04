@@ -27,23 +27,9 @@ export const androidChatHeaderLayout = {
   titleMaxWidth: 288,
 };
 
-/** Testable sizing contract; no fixed title cap, overlap, font shrinking or visual translation. */
-export function chatHeaderGeometry(width: number, actions = 2, leftInset = 0, rightInset = 0) {
-  const layout = chatHeaderLayout;
-  const left = Math.max(layout.edge, leftInset), right = Math.max(layout.edge, rightInset);
-  const trailingWidth = actions * layout.button + Math.max(0, actions - 1) * layout.actionGap;
-  const titleLeft = left + layout.leadingColumn + layout.columnGap + layout.titleInset;
-  const trailingLeft = width - right - trailingWidth;
-  const titleRight = trailingLeft - layout.columnGap - layout.titleInset;
-  return { left, right, trailingLeft, trailingWidth, titleLeft, titleRight, titleWidth: Math.max(0, titleRight - titleLeft), buttonTop: layout.top + (layout.contentHeight - layout.button) / 2, height: layout.top + layout.contentHeight };
-}
-
-/** Popover chrome is included in the 72%-of-content cap, never added above it. */
-export function chatMetadataGeometry(width: number, height: number, topInset: number, bottomInset: number) {
-  const margin = chatHeaderLayout.button * .75 / 2.5;
-  const offset = margin;
-  const contentHeight = Math.max(0, height - topInset - bottomInset);
-  const top = chatHeaderGeometry(width).buttonTop + chatHeaderLayout.button + offset;
-  const maxHeight = Math.max(0, Math.min(contentHeight * .72, contentHeight - top - margin));
-  return { margin, offset, width: Math.max(0, width - margin * 2), top, contentHeight, maxHeight, scrollMaxHeight: Math.max(0, maxHeight - 16) };
+/** Keep the capsule centered on the screen while reserving the same space on both sides. */
+export function chatHeaderTitleWidth(width: number, leftInset: number, rightInset: number) {
+  const edge = Math.max(chatHeaderLayout.edge, leftInset, rightInset);
+  const side = edge + 44 + chatHeaderLayout.actionGap;
+  return Math.max(0, Math.min(320, width * .56, width - 2 * side));
 }
