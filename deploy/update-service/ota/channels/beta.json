@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generation": 279,
+  "generation": 280,
   "activeBundle": {
     "applicationId": "com.yee94.yuri",
-    "bundleId": "c0216ea5abfa220b",
-    "releaseVersion": "0.3.11",
-    "url": "/ota/bundles/c0216ea5abfa220b.zip",
-    "size": 10951269,
-    "checksum": "c0216ea5abfa220b423310cd42b3117a9c860473598921a49579a06ac10efb5c",
+    "bundleId": "f04b902207626e0c",
+    "releaseVersion": "0.4.0-beta.1",
+    "url": "/ota/bundles/f04b902207626e0c.zip",
+    "size": 11038815,
+    "checksum": "f04b902207626e0c5938c68197d0ea42ed5a98f9ac17174aafe40a89d0d3d350",
     "rolloutPercent": 100,
-    "rolloutSalt": "stable-30",
+    "rolloutSalt": "beta-280",
     "minShellApiVersion": 4,
-    "minShellReleaseVersion": "0.2.38",
+    "minShellReleaseVersion": "0.4.0-beta.1",
     "platforms": {
       "ios": {
         "minNativeBuild": 1
@@ -22,41 +22,71 @@
       }
     },
     "desktop": {
-      "bundleId": "d709a6bd0ced2f36",
-      "url": "/ota/bundles/d709a6bd0ced2f36.zip",
-      "checksum": "d709a6bd0ced2f363b2ef1a50bf248ac00d2fdfe1efe9a6eecea2b17c07d3716",
-      "size": 12705262,
-      "shellFingerprint": "12cd9b5ec29234cf8ec382df0387a2e514dc06c5e0f506e1d417250e02adfedc",
-      "minShellReleaseVersion": "0.3.11-beta.10",
+      "bundleId": "7970c2026b676c38",
+      "url": "/ota/bundles/7970c2026b676c38.zip",
+      "checksum": "7970c2026b676c38a0429eae3df528fc53bd981b0d95d8000194ac79ef2b5345",
+      "size": 12834438,
+      "shellFingerprint": "3bc518a35598cbd187d4c2ed7e6e93b6afb99ff494a3eda15b05d3dd7c6e7fd4",
+      "minShellReleaseVersion": "0.4.0-beta.1",
       "applicationId": "dev.yuri.desktop",
       "minShellApiVersion": 2
     }
   },
   "nativeTargets": {
     "ios": {
-      "version": "0.3.11",
-      "build": 1098,
+      "version": "0.4.0-beta.1",
+      "build": 1099,
       "status": "published",
       "installUrl": "https://testflight.apple.com/join/pN5SSHeg"
     },
     "android": {
-      "version": "0.2.38",
-      "build": 962,
+      "version": "0.4.0-beta.1",
+      "build": 1099,
       "status": "published",
-      "installUrl": "https://github.com/yee94/yuri/releases/tag/v0.2.38"
+      "installUrl": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.1"
     },
     "desktop": {
-      "version": "0.3.11",
-      "build": 1098,
+      "version": "0.4.0-beta.1",
+      "build": 1099,
       "status": "published",
-      "installUrl": "https://github.com/yee94/yuri/releases/tag/v0.3.11"
+      "installUrl": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.1"
     }
   },
   "rollbackBundleIds": [
-    "a17e7538c1c53403",
-    "b01ba442a4bdd7a5"
+    "c0216ea5abfa220b",
+    "a17e7538c1c53403"
   ],
   "rollbackBundles": {
+    "c0216ea5abfa220b": {
+      "applicationId": "com.yee94.yuri",
+      "bundleId": "c0216ea5abfa220b",
+      "releaseVersion": "0.3.11",
+      "url": "/ota/bundles/c0216ea5abfa220b.zip",
+      "size": 10951269,
+      "checksum": "c0216ea5abfa220b423310cd42b3117a9c860473598921a49579a06ac10efb5c",
+      "rolloutPercent": 100,
+      "rolloutSalt": "stable-30",
+      "minShellApiVersion": 4,
+      "minShellReleaseVersion": "0.2.38",
+      "platforms": {
+        "ios": {
+          "minNativeBuild": 1
+        },
+        "android": {
+          "minNativeBuild": 1
+        }
+      },
+      "desktop": {
+        "bundleId": "d709a6bd0ced2f36",
+        "url": "/ota/bundles/d709a6bd0ced2f36.zip",
+        "checksum": "d709a6bd0ced2f363b2ef1a50bf248ac00d2fdfe1efe9a6eecea2b17c07d3716",
+        "size": 12705262,
+        "shellFingerprint": "12cd9b5ec29234cf8ec382df0387a2e514dc06c5e0f506e1d417250e02adfedc",
+        "minShellReleaseVersion": "0.3.11-beta.10",
+        "applicationId": "dev.yuri.desktop",
+        "minShellApiVersion": 2
+      }
+    },
     "a17e7538c1c53403": {
       "applicationId": "com.yee94.yuri",
       "bundleId": "a17e7538c1c53403",
@@ -83,36 +113,6 @@
         "size": 12705522,
         "shellFingerprint": "12cd9b5ec29234cf8ec382df0387a2e514dc06c5e0f506e1d417250e02adfedc",
         "minShellReleaseVersion": "0.3.11-beta.10",
-        "applicationId": "dev.yuri.desktop",
-        "minShellApiVersion": 2
-      }
-    },
-    "b01ba442a4bdd7a5": {
-      "applicationId": "com.yee94.yuri",
-      "bundleId": "b01ba442a4bdd7a5",
-      "releaseVersion": "0.3.11-beta.9",
-      "url": "/ota/bundles/b01ba442a4bdd7a5.zip",
-      "size": 10977720,
-      "checksum": "b01ba442a4bdd7a58cff919333b36a0d526271093ff563d3893ce0dccc36780a",
-      "rolloutPercent": 100,
-      "rolloutSalt": "beta-277",
-      "minShellApiVersion": 4,
-      "minShellReleaseVersion": "0.2.38",
-      "platforms": {
-        "ios": {
-          "minNativeBuild": 1
-        },
-        "android": {
-          "minNativeBuild": 1
-        }
-      },
-      "desktop": {
-        "bundleId": "dbe558ef91a0c5b8",
-        "url": "/ota/bundles/dbe558ef91a0c5b8.zip",
-        "checksum": "dbe558ef91a0c5b8d2a024b41d0ce99887547c05bef6e6f2f38a1266e90539c8",
-        "size": 12770504,
-        "shellFingerprint": "d0b786058722273252963a758f6ae9575dd2f25c0b92e07e61723c9b8ddefdb1",
-        "minShellReleaseVersion": "0.3.11-beta.9",
         "applicationId": "dev.yuri.desktop",
         "minShellApiVersion": 2
       }
