@@ -64,7 +64,6 @@ const render = async (overrides: Record<string, unknown>) => {
         draftOpen: false, draftSubmitting: false, draftEstablishing: false,
         active: true,
         useCompactDraftLayout: true, newSessionDraft: { draftID: 'draft' },
-        NewChatHistoryImportEntry: () => <button type="button">Import history</button>,
         DraftPresetChips: Empty, renderDraftTitle: (title: string) => title, BusyDots: Empty,
         hasSessionHistoryLoadError: false, isSessionHydrating: false, sessionIsWorking: false,
         renderedViewportMessages: [{}], HYDRATING_SKELETON_ITEMS: [],
@@ -95,21 +94,6 @@ const render = async (overrides: Record<string, unknown>) => {
 };
 
 describe('session loading composer continuity', () => {
-    test.each([true, false])('renders one history entry in the active new draft (compact=%s)', async (useCompactDraftLayout) => {
-        const draft = { useCompactDraftLayout, currentSessionId: null, draftOpen: true };
-        const entries = () => [...host.querySelectorAll('button')].filter((button) => button.textContent === 'Import history');
-        await render(draft);
-        expect(entries()).toHaveLength(1);
-        for (const state of [
-            { active: false }, { readOnly: true }, { isVSCode: true }, { isDesktopExpandedInput: true },
-            { draftEstablishing: true }, { newSessionDraft: { draftID: 'draft', parentID: 'parent' } },
-            { currentSessionId: 'existing' },
-        ]) {
-            await render({ ...draft, ...state });
-            expect(entries()).toHaveLength(0);
-        }
-    });
-
     test.each([
         { isMobile: true, isDesktopExpandedInput: false, useCompactDraftLayout: true },
         { isMobile: false, isDesktopExpandedInput: false, useCompactDraftLayout: false },

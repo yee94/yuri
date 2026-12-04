@@ -46,7 +46,7 @@ test('opens one native guide for the workspace and returns the draft action to i
   expect(windows).toHaveLength(2);
   invoke(guide, 'ready');
   expect(guide.show).toHaveBeenCalledOnce();
-  const action = { kind: 'chat', initialPrompt: 'Set up my project', importHistory: false };
+  const action = { kind: 'chat', initialPrompt: 'Set up my project' };
   invoke(guide, 'finish', action);
   expect(owner.focus).toHaveBeenCalledOnce();
   await expect(result).resolves.toEqual(action);
@@ -87,7 +87,7 @@ test('startup guide waits for native verification and leaves itself available wh
   expect(invoke(guide, 'context')).toEqual({ directory: null, runtimeKey: 'local', firstRun: true });
   invoke(guide, 'ready');
   expect(() => invoke(guide, 'finish')).toThrow('Complete startup');
-  const action = { kind: 'chat', initialPrompt: 'Set up my project', importHistory: false };
+  const action = { kind: 'chat', initialPrompt: 'Set up my project' };
   await expect(invoke(guide, 'finish', action)).rejects.toThrow('OpenCode is not ready');
   expect(guide.isDestroyed()).toBe(false);
   await invoke(guide, 'finish', action);

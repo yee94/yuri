@@ -28,7 +28,6 @@ vi.mock('@/lib/desktop', () => ({
 }));
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/mobile/useMobileNavigationStore', () => ({ openNewSessionDraftForActiveLayout: vi.fn() }));
-vi.mock('@/components/chat/newChatHistoryImport', () => ({ openNewChatHistoryImport: vi.fn() }));
 vi.mock('@/stores/useUIStore', () => ({ useUIStore: { getState: () => ({ setActiveMainTab: vi.fn(), setSessionSwitcherOpen: vi.fn() }) } }));
 vi.mock('@/hooks/useRuntimeAPIs', () => ({ useIsVSCodeRuntime: () => fixture.vscode }));
 vi.mock('@/lib/settingsStartup', () => ({ getSettingsHydrationPromise: () => fixture.hydrate }));

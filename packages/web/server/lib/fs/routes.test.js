@@ -284,6 +284,74 @@ const callMkdir = async (handler, body) => {
   return res;
 };
 
+describe('fs recent repositories', () => {
+  let root;
+  let home;
+  let discover;
+
+  beforeEach(async () => {
+    root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'yuri-recent-repositories-'));
+    home = path.join(root, 'home');
+    await fs.promises.mkdir(home);
+    const { app, getRoute } = createRouteRegistry();
+    registerFsRoutes(app, {
+      os: { homedir: () => home, platform: () => 'darwin' }, path, fsPromises: fs.promises,
+      listProjectPaths: () => [path.join(root, 'volume', 'projects', 'registered')],
+    });
+    discover = async () => {
+      const events = new EventEmitter();
+      const response = Object.assign(createMockResponse(), {
+        once: events.once.bind(events),
+        set(name, value) { this.setHeader(name, value); return this; },
+      });
+      await getRoute('GET', '/api/fs/recent-repositories')({}, response);
+      return response;
+    };
+  });
+
+  afterEach(async () => {
+    await fs.promises.rm(root, { force: true, recursive: true });
+  });
+
+  async function writeRepo(directory, branch, headTime) {
+    const git = path.join(directory, '.git');
+    await fs.promises.mkdir(git, { recursive: true });
+    const head = path.join(git, 'HEAD');
+    await fs.promises.writeFile(head, `ref: refs/heads/${branch}\n`);
+    await fs.promises.utimes(head, headTime, headTime);
+    return git;
+  }
+
+  it('reads metadata without a Git command, includes an unborn branch, and ranks by activity', async () => {
+    const ordinary = path.join(home, 'Code', 'group', 'ordinary');
+    const fresh = path.join(home, 'Code', 'fresh');
+    const sibling = path.join(root, 'volume', 'projects', 'sibling');
+    const git = await writeRepo(ordinary, 'feature/editor', 1000);
+    await fs.promises.mkdir(path.join(git, 'logs'));
+    await fs.promises.writeFile(path.join(git, 'logs', 'HEAD'), 'reflog');
+    await fs.promises.utimes(path.join(git, 'logs', 'HEAD'), 3000, 3000);
+    await writeRepo(fresh, 'main', 2000);
+    await writeRepo(sibling, 'dev', 1500);
+    await writeRepo(path.join(home, 'Documents', 'protected'), 'main', 4000);
+    await writeRepo(path.join(home, 'Code', 'node_modules', 'ignored'), 'main', 4000);
+    await writeRepo(path.join(home, 'Code', 'group', 'deep', 'too-deep'), 'main', 4000);
+    const response = await discover();
+    expect(response.statusCode).toBe(200);
+    expect(response.getHeader('cache-control')).toBe('no-store');
+    expect(response.body).toEqual({ repositories: [
+      { path: ordinary, branch: 'feature/editor' }, { path: fresh, branch: 'main' }, { path: sibling, branch: 'dev' },
+    ] });
+  });
+
+  it('distinguishes an ordinary folder from a failed home scan', async () => {
+    await fs.promises.mkdir(path.join(home, 'notes'));
+    expect((await discover()).body).toEqual({ repositories: [] });
+    await fs.promises.rmdir(path.join(home, 'notes'));
+    await fs.promises.rmdir(home);
+    expect((await discover()).statusCode).toBe(500);
+  });
+});
+
 describe('fs stat', () => {
   it.each([
     ['two-byte code point split after byte 1', Buffer.from('a'.repeat(8191) + 'é'), false],

@@ -223,12 +223,12 @@ export default function SetupTourWindow({ apis }: { apis: RuntimeAPIs }) {
   const handleStartupConnect = useEvent(async (host: SetupTourRemoteHost) => {
     if (bridge?.surface === 'guide') await bridge.finish({ kind: 'remote', ...host });
   });
-  const handleStartChat = useEvent(async (initialPrompt?: string, importHistory?: boolean) => {
+  const handleStartChat = useEvent(async (initialPrompt?: string) => {
     if (bridge?.surface !== 'guide' || finishing) return;
     setFinishError(false);
     setFinishing(true);
     try {
-      await bridge.finish({ kind: 'chat', initialPrompt, importHistory });
+      await bridge.finish({ kind: 'chat', initialPrompt });
     } catch {
       setFinishError(true);
     } finally {
@@ -308,7 +308,7 @@ export default function SetupTourWindow({ apis }: { apis: RuntimeAPIs }) {
                   finishError={finishError ? t('tour.operationFailed') : undefined}
                   onBeforeLeaveWelcome={context.firstRun && !openCodeStageDismissed ? handleBeforeLeaveWelcome : undefined}
                   onClose={() => { void bridge.finish(); }}
-                  onStartChat={(initialPrompt, importHistory) => void handleStartChat(initialPrompt, importHistory)}
+                  onStartChat={(initialPrompt) => void handleStartChat(initialPrompt)}
                 />
               )}
             </SessionAuthGate>

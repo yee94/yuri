@@ -134,7 +134,6 @@ export function createSetupTourWindowHost({ BrowserWindow, shell, authorize, fro
           handoff = {
             kind: 'chat',
             initialPrompt: typeof input.initialPrompt === 'string' ? input.initialPrompt.slice(0, 4096) : undefined,
-            importHistory: input.importHistory === true,
           };
         } else if (record.completeStartup && input?.kind === 'remote') {
           handoff = {

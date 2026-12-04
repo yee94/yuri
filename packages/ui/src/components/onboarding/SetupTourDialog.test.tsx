@@ -24,7 +24,6 @@ const fixture = vi.hoisted(() => ({
   setActiveMainTab: vi.fn(),
   setSessionSwitcherOpen: vi.fn(),
   openNewSessionDraft: vi.fn(),
-  openHistoryImport: vi.fn(),
   stageFx: {
     gather: vi.fn(),
     burst: vi.fn(),
@@ -81,9 +80,7 @@ vi.mock('@/stores/useUIStore', () => ({
 vi.mock('@/mobile/useMobileNavigationStore', () => ({
   openNewSessionDraftForActiveLayout: (...args: unknown[]) => fixture.openNewSessionDraft(...args),
 }));
-vi.mock('@/components/chat/newChatHistoryImport', () => ({
-  openNewChatHistoryImport: () => fixture.openHistoryImport(),
-}));
+
 vi.mock('@/stores/useDirectoryStore', () => ({
   useDirectoryStore: (select: (state: { currentDirectory: string }) => unknown) => select({ currentDirectory: '/workspace' }),
 }));
@@ -275,7 +272,6 @@ beforeEach(() => {
   fixture.setActiveMainTab.mockReset();
   fixture.setSessionSwitcherOpen.mockReset();
   fixture.openNewSessionDraft.mockReset();
-  fixture.openHistoryImport.mockReset();
   fixture.stageFx.gather.mockReset();
   fixture.stageFx.burst.mockReset();
   fixture.stageFx.confetti.mockReset();
@@ -593,7 +589,6 @@ test('Act 4 Ready fires confetti, shows honest summary, and starts clean new cha
     directoryOverride: '/workspace',
     initialPrompt: undefined,
   });
-  expect(fixture.openHistoryImport).not.toHaveBeenCalled();
 });
 
 test('Act 4 starter suggestions close the tour and prefill an editable prompt in a new chat draft', async () => {
@@ -627,20 +622,7 @@ test('Act 4 starter suggestions close the tour and prefill an editable prompt in
       directoryOverride: '/workspace',
       initialPrompt: en[promptKey],
     });
-    expect(fixture.openHistoryImport).not.toHaveBeenCalled();
   }
-});
-
-test('Act 4 history import dismisses the tour and opens the importer on the new chat draft', async () => {
-  useSetupTourStore.getState().move(fixture.runtime, 4);
-  await render();
-
-  await click(en['tour.readyImportAction']);
-  expect(fixture.close).toHaveBeenCalledOnce();
-  expect(fixture.openNewSessionDraft).toHaveBeenCalledOnce();
-  expect(fixture.openHistoryImport).toHaveBeenCalledOnce();
-  expect(fixture.openNewSessionDraft).toHaveBeenCalledBefore(fixture.openHistoryImport);
-  expect(fixture.savePlugins).not.toHaveBeenCalled();
 });
 
 test('Set up later closes immediately from any step without writing and late completions after runtime switch cannot advance', async () => {

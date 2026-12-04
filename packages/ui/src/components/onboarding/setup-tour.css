@@ -3047,60 +3047,6 @@
   margin-top: 4px;
 }
 
-.yuri-tour-import-handoff {
-  width: 100%;
-  max-width: 608px;
-  padding: 12px 14px;
-  border: 1px solid var(--yt-border-soft);
-  border-radius: 16px;
-  background: rgba(11, 12, 18, 0.94);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  text-align: left;
-}
-
-.yuri-tour-import-handoff-left {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  min-width: 0;
-  flex: 1;
-}
-
-.yuri-tour-import-handoff h3 {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--yt-text);
-}
-
-.yuri-tour-import-handoff p {
-  margin: 2px 0 0;
-  font-size: 11px;
-  color: var(--yt-text-2);
-  line-height: 1.45;
-}
-
-.yuri-tour-handoff-btn {
-  height: 30px !important;
-  padding: 0 13px !important;
-  border: 1px solid var(--yt-border) !important;
-  border-radius: 999px !important;
-  background: var(--yt-surface-2) !important;
-  color: var(--yt-text) !important;
-  font-size: 12px !important;
-  font-weight: 550 !important;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.yuri-tour-handoff-btn:hover {
-  background: var(--yt-surface-3) !important;
-  border-color: var(--yt-border-hover) !important;
-}
-
 /* ── Embedded Sub-Views (ProvidersPage / VoiceSettings / Doubao) ──────────── */
 
 .yuri-tour-subpage-inner {
@@ -4523,8 +4469,7 @@
     min-height: 0;
   }
 
-  .yuri-tour-pair-body,
-  .yuri-tour-import-handoff {
+  .yuri-tour-pair-body {
     flex-direction: column;
     align-items: stretch;
   }

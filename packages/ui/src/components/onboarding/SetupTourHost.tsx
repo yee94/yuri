@@ -14,7 +14,6 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { openNewSessionDraftForActiveLayout } from '@/mobile/useMobileNavigationStore';
-import { openNewChatHistoryImport } from '@/components/chat/newChatHistoryImport';
 
 const SetupTourDialog = lazyWithChunkRecovery(() => import('./SetupTourDialog').then((module) => ({ default: module.SetupTourDialog })));
 
@@ -49,11 +48,10 @@ function RuntimeTour({ runtime, autoStart, showConnectionStep }: { runtime: stri
     else store.open(runtime);
   }, [allowAutomaticTour, hydrated, ready, initialized, runtime, opened, progress, projects.isSuccess, projects.isError, projects.isFetchedAfterMount, projects.data]);
 
-  const openDraft = useEvent((handoff: { initialPrompt?: string; importHistory?: boolean }) => {
+  const openDraft = useEvent((handoff: { initialPrompt?: string }) => {
     useUIStore.getState().setActiveMainTab('chat');
     useUIStore.getState().setSessionSwitcherOpen(false);
     openNewSessionDraftForActiveLayout({ directoryOverride: directory, initialPrompt: handoff.initialPrompt });
-    if (handoff.importHistory) openNewChatHistoryImport();
   });
 
   React.useEffect(() => {

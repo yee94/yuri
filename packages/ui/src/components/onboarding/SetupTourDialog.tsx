@@ -31,7 +31,6 @@ import { useConfigStore } from '@/stores/useConfigStore';
 import { useSetupTourStore, type SetupTourStep } from '@/stores/useSetupTourStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { openNewSessionDraftForActiveLayout } from '@/mobile/useMobileNavigationStore';
-import { openNewChatHistoryImport } from '@/components/chat/newChatHistoryImport';
 import type { SpeechSettings } from '@/lib/voice/speechSettings';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
@@ -420,7 +419,7 @@ export function SetupTourDialog({
 }: {
   runtime: string;
   onClose: () => void;
-  onStartChat?: (initialPrompt?: string, importHistory?: boolean) => void;
+  onStartChat?: (initialPrompt?: string) => void;
   onBeforeLeaveWelcome?: (targetStep: SetupTourStep) => Promise<boolean> | boolean;
   includeOpenCodeStep?: boolean;
   openCodeReady?: boolean;
@@ -612,22 +611,17 @@ export function SetupTourDialog({
     stageFxRef.current?.burst();
   });
 
-  const startChat = (initialPrompt?: string, importHistory = false) => {
+  const startChat = (initialPrompt?: string) => {
     if (!current()) return;
     if (onStartChat) {
-      onStartChat(initialPrompt, importHistory);
+      onStartChat(initialPrompt);
       return;
     }
     onClose();
     useUIStore.getState().setActiveMainTab('chat');
     useUIStore.getState().setSessionSwitcherOpen(false);
     openNewSessionDraftForActiveLayout({ directoryOverride: directory, initialPrompt });
-    if (importHistory) openNewChatHistoryImport();
   };
-
-  const handleOpenImport = useEvent(() => {
-    startChat(undefined, true);
-  });
 
   const handleBusy = useEvent((nextBusy: boolean) => {
     setBusy(nextBusy);
@@ -1415,32 +1409,6 @@ export function SetupTourDialog({
                       </Button>
                     </div>
                     {finishError && <p role="alert" className="yuri-tour-feedback yuri-tour-error-banner">{finishError}</p>}
-
-                    {/* Post-onboarding History Import handoff card */}
-                    <section
-                      data-tour-import-handoff
-                      className="yuri-tour-import-handoff yuri-tour-rise"
-                      style={{ '--d': '420ms' } as React.CSSProperties}
-                    >
-                      <div className="yuri-tour-import-handoff-left">
-                        <span className="yuri-tour-brand-ico is-subtle">
-                          <Icon name="history" className="size-4" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <h3>{t('tour.readyImportTitle')}</h3>
-                          <p>{t('tour.readyImportDesc')}</p>
-                        </div>
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="yuri-tour-handoff-btn"
-                        onClick={handleOpenImport}
-                      >
-                        {t('tour.readyImportAction')}
-                        <Icon name="arrow-right-s" className="size-4" />
-                      </Button>
-                    </section>
                   </div>
                 )}
               </>

@@ -349,12 +349,12 @@ API (cross-client Hub layout persistence is not implemented). They never mutate
 remote metadata. Missing Hosts and removed projects retain their rows; Sync can recreate
 the registration for an explicitly retained `remote-removed` reference.
 
-`DirectoryExplorerDialog` discovers the Hub catalog only while open. Remote
-machine selection supports Up/Down (skipping disabled hosts) and Enter to
-continue; repeated/composing Enter never submits. The selected machine receives
-initial focus, and connection readiness still owns admission to directory browsing.
-Directory input underlines remain visible without focus. Remote
-selection mounts `RemoteDirectoryExplorerDialog` instead of the local browser,
+`DirectoryExplorerDialog` discovers the Hub catalog only while open. The header
+selector changes the machine directly in the picker. Remote connection readiness
+owns admission to directory browsing. The picker lists the selected machine's
+recent unregistered repositories and shows its folders inline when none are
+available. Directory input underlines remain visible without focus. Remote
+selection mounts `RemoteDirectoryExplorerDialog`,
 using registry HTTP for raw filesystem paths and the Hub's dual-write project
 registration endpoint. A successful registration upserts the confirmed reference
 into the project store and opens its scoped draft before the optional caller
@@ -430,27 +430,15 @@ Only the outer surface paints blur, fill, edge and shadow; rows remain transpare
 There is no modal scrim or corner close button; outside click and Escape dismiss.
 Details initially retain focus on the trigger (`initialFocus: false`), so global
 focus-ring suppression cannot erase the popup's shared rim/shadow.
-Import `completed` and `partial` are both finished: they leave the background
-list and offer no Continue action, while durable receipts retain failure details.
-Cancelled/interrupted imports and failed index/update tasks remain visible with non-spinning error-colored rings and per-row
-Continue actions. Each row owns independent mutation pending/error state and
-synchronous duplicate-click admission. Failed retries preserve the task and its
-successful results. An already-open popup shows its empty state after the final
-task succeeds. Observed import completion refreshes the project
-catalog once. Refresh failure retains progress with retry wording in details.
-Client downloads reuse store events, while Host-owned/background downloads use
-the existing update operation snapshot. A same-version local client/Host mirror
-is shown once; different target versions are not deduplicated.
-Imports use the unfinished `jobs` query, excluding both completed and partial
-imports, so a newer task cannot hide older interrupted/cancelled
-ones; the tour keeps its separate latest-job query. Recovery seeds both caches
-only in the captured runtime generation. Continue sends only the original job ID
-and confirmation; source/fallback-directory selection never appears in the popup.
-Imports resume saved original intent. A failed Continue changes that import row's
-button to Remove; nothing is removed until a second explicit click. Remove only
-dismisses the task record, not imported content. Failed removal retains the row
-and Remove action for retry. Legacy jobs with missing intent report that limitation
-instead of fabricating a new selection; they follow the same Continue→Remove flow.
+Failed index and update tasks remain visible with non-spinning error-colored
+rings and per-row Continue actions. Each row owns independent mutation
+pending/error state and synchronous duplicate-click admission. Failed retries
+preserve the task and its successful results. An already-open popup shows its
+empty state after the final task succeeds. Refresh failure retains progress with
+retry wording in details. Client downloads reuse store events, while
+Host-owned/background downloads use the existing update operation snapshot. A
+same-version local client/Host mirror is shown once; different target versions
+are not deduplicated.
 Index recovery reuses durable checkpoints. Host update recovery fetches a fresh
 plan for the failed operation's exact version/channel/kind; an unavailable or
 changed plan is a visible failure, never an implicit update to a newer release.

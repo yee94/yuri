@@ -250,7 +250,7 @@ type DesktopGitHubStarBridge = {
   star(useCli: boolean): Promise<'starred' | 'opened'>;
 };
 
-type SetupTourHandoff = { kind: 'chat'; initialPrompt?: string; importHistory?: boolean };
+type SetupTourHandoff = { kind: 'chat'; initialPrompt?: string };
 export type SetupTourRemoteHost = { url: string; label: string; redeemUrl?: string };
 type DesktopSetupTourBridge = {
   surface: 'workspace';

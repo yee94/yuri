@@ -738,6 +738,19 @@ describe('Remote Host production HTTP contract', () => {
     } finally { release(); }
   });
 
+  it('discovers repositories on the selected Host through the authenticated Hub', async () => {
+    const { hub, remote } = await aggregate({ requireClientAuth: true });
+    registerFsRoutes(remote.app, {
+      os: { homedir: () => remote.directory, platform: os.platform }, path, fsPromises: fs,
+    });
+    const checkout = path.join(remote.directory, 'Code', 'repo');
+    await fs.mkdir(path.join(checkout, '.git'), { recursive: true });
+    await fs.writeFile(path.join(checkout, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const response = await hub.call('/api/hosts/remote-1/api/fs/recent-repositories');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ repositories: [{ path: checkout, branch: 'main' }] });
+  });
+
   it('preserves authoritative optional file existence through the Hub for present, empty and missing files', async () => {
     const { hub, remote } = await aggregate({ requireClientAuth: true });
     registerFsRoutes(remote.app, { os, path, fsPromises: fs, crypto,

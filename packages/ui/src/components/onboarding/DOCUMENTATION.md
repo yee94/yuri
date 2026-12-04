@@ -151,38 +151,6 @@ conversation roots do not mount it.
    - **Conversation suggestions** use the same handoff to prefill an editable
      prompt for importing a project, setting up desktop tools, customizing Yuri,
      or recruiting an assistant. The user edits or sends it from New Chat.
-   - **Import past conversations** opens the same New Chat and immediately opens
-     its shared history import dialog. New Chat also exposes that entry on its
-     own after setup.
-
-### Post-onboarding `HistoryImportStep` invariants
-
-`HistoryImportStep` owns source selection, read-only examples and the explicit
-“Next” import action. Host-owned `/api/yuri/history-import/*` routes read Claude
-Code, Codex, Cursor editor/CLI, DeepSeek Harness and current-instance OpenCode
-histories. OpenCode selection registers its original projects and indexes
-existing sessions without copying them or rewriting native configuration. Entering
-this view detects sources once through a runtime-scoped Query (60s freshness,
-five-minute cache retention, no focus refetch). Discovery reads only; nothing is
-written until “Next”. The job Query polls only a running job. Five compact
-horizontal cards show logo, source name, installation dot and metadata-derived
-counts (`≈` for positive candidate counts; unavailable counts omitted; empty
-inventory shows `0`). Executable/application probes run on the connected Host and
-do not launch agents. Installed, not detected and unknown are distinct; readable
-history remains selectable even after its tool was uninstalled.
-
-Read-only conversation cards are grouped by source, up to five each, with title,
-source logo, localized date and an excerpt preferring assistant text over user
-text (excluding thinking/tool records). Sample import-state checks run in a
-separate Query and mark verified entries “Already imported” without disabling
-“Next”; failed/unknown checks show no status. Every source starts unchecked;
-submitting with no selected sources returns without starting a job. Confirmed
-jobs continue on the Host after closing the dialog; cancellation stops between
-items; retries are idempotent through deterministic session IDs and verified
-provenance. Tour/background source jobs import conversations only and never copy
-or activate project rules, skills, or configuration. See Host
-`history-import/DOCUMENTATION.md` for formats, conflict policy, limits and
-intentionally lossy conversion.
 
 ## Metadata and presentation
 
@@ -195,7 +163,7 @@ toggle cards.
 The stage navigation and progress bar sit above the scrollable stage. The
 welcome scene uses an animated emblem. The model stage shows the Magpie
 constellation above the direct provider cards. The pairing stage shows the
-connection routes between devices. Ready keeps the suggestion and import cards
+connection routes between devices. Ready keeps the suggestion cards
 opaque over the particle canvas. Provider, speech, and pairing forms stay in
 the same viewport, with the footer outside the scroll container.
 
@@ -213,7 +181,7 @@ direct-provider console links + authoritative model checks + Awake state,
 config-only atomic plugin saves/retry, honest desktop tool states (`installed`,
 `missing`, `unknown`, query error), embedded Voice Doubao/ASR/TTS editing and
 real speech save adapter, Pairing v2 handoff, Ready confetti/honest summary/New
-Chat handoff, on-demand HistoryImportStep handoff, late-completion guards, and
+Chat handoff, late-completion guards, and
 absence of automatic work while dismissed. Browser/platform tests must use
 isolated configuration or mock mutation routes rather than installing plugins or
 altering speech credentials on a developer's active Host.

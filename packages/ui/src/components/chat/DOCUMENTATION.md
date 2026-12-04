@@ -16,17 +16,6 @@ picker before the shared worktree catalog lists it. The draft keeps that directo
 until the shared catalog recognizes it. Later catalog removal can then restore the
 project root as usual. An explicit selection of another directory still takes effect.
 
-## New Chat history import
-
-The active, writable local New Chat welcome exposes **Import history** beside the
-composer. The welcome owns the entry in both layouts, with no composer subscription.
-`openNewChatHistoryImport()` requests the same dialog for an already-open draft.
-The request captures the draft ID, target directory and runtime transport generation.
-Leaving the welcome or changing scope closes the dialog and discards its request.
-The shared history step loads on demand and uses its own form for explicit confirmation.
-An accepted Host job continues when the dialog closes or the user chooses to continue
-in the background. Import leaves the New Chat draft open.
-
 ## BTW user messages
 
 `BtwPanel` renders questions through the same `UserMessageBubble` and `UserTextPart` as primary session messages, including `--chat-user-message-bg`, radius, Markdown, references and long-message disclosure. `formatSessionBtwUserTurn` supplies the canonical quote prefix for both display and prompt replay, so BTW questions beginning with `/` retain their quotes without gaining primary-command semantics. Remote BTW wraps this shared renderer in its existing `HostRuntimeProvider`, keeping Skill lookups and file actions on the owning Host.
