@@ -2,6 +2,7 @@ import {
   cleanup,
   computed,
   effect,
+  Keyboard,
   keyboardFrame,
   lifecycle,
   List,
@@ -43,7 +44,7 @@ import { AssistantComposerField } from './assistants-composer-field';
 import { createContactCardBranches } from './assistants-contact-card';
 import { NativeSendFlightRow, NativeSubmittedComposerText } from './assistants-send-flight';
 import { AssistantAvatar } from './assistants-avatar-live';
-import { AssistantConversationHeader, AssistantProcessing, AssistantTranscriptRow, AssistantWallpaper } from './assistants-workspace';
+import { assistantNativeBackTopInset, AssistantConversationHeader, AssistantProcessing, AssistantTranscriptRow, AssistantWallpaper } from './assistants-workspace';
 import { NativeAttachmentCard } from './attachment-card';
 import { nativeAttachmentSource, nativeMarkdownLink, type NativeMediaSource } from './attachment-presentation';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
@@ -88,7 +89,7 @@ import { createNativeHistoryRows } from './history-rows';
 import { language, t } from './i18n';
 import { Icon } from './Icon';
 import { id, nameOf, record, text, type ChatTarget, type ContactAttachment, type Row } from './model';
-import { NavPage } from './navigation-page';
+import { hasFixedNavigationBack, NavPage } from './navigation-page';
 import { NativeImagePreview } from './native-image-preview';
 import type { NativeNewSessionPageHandoff } from './new-session';
 import { headerFadeStyle } from './outer-header';
@@ -152,6 +153,7 @@ export function Chat(props: ChatPageProps) {
   const pageRoute = props.pageRoute ?? props.route;
   const mode = createChatModeAdapter(props.target);
   const { isSession: session, isRemote: remote, usesAndroidSessionHeader: androidSession, usesIosNativeHeader: ios } = mode;
+  const nativeBotBack = !session && hasFixedNavigationBack();
   const isRouteOnTop = () => nav.routes().at(-1) === pageRoute;
   const operations = createPageOperations(isRouteOnTop, props.target.remote);
   const current = operations.displayCurrent;
@@ -763,12 +765,28 @@ export function Chat(props: ChatPageProps) {
       if (!overlays.linkedImage()) overlays.linkedImage.set({ src: link.src, current: linkCurrent });
     } else if (link?.kind === 'external') void openUrl(link.href).catch(() => {});
   }
+  let modelKeyboardOperation: ReturnType<typeof operations.operation> = null;
+  function setComposerSelectionPicker(value: 'model' | 'agent' | null) {
+    if (value === overlays.modelPicker()) return;
+    if (value) {
+      modelKeyboardOperation = value === 'model' && editorFocused() && keyboardFrame().height > 0 ? operations.operation() : null;
+      Keyboard.dismiss();
+    }
+    overlays.modelPicker.set(value);
+  }
+  function restoreModelKeyboard() {
+    const operation = modelKeyboardOperation;
+    modelKeyboardOperation = null;
+    if (!operation?.current() || !canEditDraft() || selection.selectionBar() || voice.voiceReadonly() || overlays.liveContentBlocked() || overlays.searchOpen() || editorFocused() || !editor) return;
+    showEditor();
+    editor.focus();
+  }
   function openSelection() {
     if (mode.isAssistant) {
       const bot = app.bots().find(item => item.id === props.target.id);
       if (bot) nav.push({ kind: 'assistant-details', bot });
       else report(new Error(t('common.unavailable')));
-    } else if (!readOnlyPrompt()) overlays.modelPicker.set('model');
+    } else if (!readOnlyPrompt()) setComposerSelectionPicker('model');
   }
   function openNewSessionDraft() {
     if (remote) {
@@ -874,12 +892,13 @@ export function Chat(props: ChatPageProps) {
   return renderPage(
     <>
       <If when={!session}><AssistantWallpaper /></If>
-      <If when={ios}>
+      <If when={ios || nativeBotBack}>
         <NativeChatBackButton
           label={t('header.actions.backAria')}
           ref={view => { iosBackButton = view; }}
           duration={overlays.voiceOverlayVisible() ? 0 : 180}
           progress={overlays.voiceOverlayVisible() ? 1 : session ? scroll.chromeState().dock : 0}
+          topInset={session ? undefined : assistantNativeBackTopInset}
           onPress={() => {
             if (overlays.voiceOverlayVisible() || !current() || !chat.active()) return;
             if (sessionSheet.modal()) { sessionSheet.close(); return; }
@@ -889,6 +908,8 @@ export function Chat(props: ChatPageProps) {
           }}
           style={{ position: 'absolute', width: 0, height: 0 }}
         />
+      </If>
+      <If when={ios}>
         <NativeChatHeaderCollapse
           duration={180}
           progress={scroll.chromeState().dock}
@@ -1258,7 +1279,7 @@ export function Chat(props: ChatPageProps) {
           <If when={focusState()?.status === 'error'}><Button testID="history-focus-retry" class={appClass.quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If>
         </View>
       </If>
-      <If when={!session && !overlays.voiceOverlayVisible()}><AssistantConversationHeader bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} onBack={goBack} onOpenSettings={openSelection} /></If>
+      <If when={!session && !overlays.voiceOverlayVisible()}><AssistantConversationHeader bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} nativeBack={nativeBotBack} onBack={goBack} onOpenSettings={openSelection} /></If>
       <If when={statusCurrent() && (scroll.chromeState().dock === 0 || scroll.chromeState().dock === 1) && voice.speechFollow.visible()}>
         <View class="absolute" style={{ right: safeArea().right + 16, bottom: scroll.composerHeight() + 8, zIndex: 1, pointerEvents: 'box-none' }}>
           <NativeSpeechFollowButton speech={voice.messageSpeech} resume={voice.speechFollow.resume} />
@@ -1465,7 +1486,8 @@ export function Chat(props: ChatPageProps) {
                     target={props.target}
                     active={chat.active()}
                     open={overlays.modelPicker()}
-                    onOpenChange={value => overlays.modelPicker.set(value)}
+                    onOpenChange={setComposerSelectionPicker}
+                    onClosed={restoreModelKeyboard}
                     onModelWrite={pending => { pendingModelWrite = pending; }}
                     onSelection={authority => {
                       headerSelection.set(authority);

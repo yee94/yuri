@@ -3,7 +3,6 @@ import {
   cleanup,
   computed,
   effect,
-  Keyboard,
   keyboardFrame,
   lifecycle,
   reduceMotion,
@@ -318,7 +317,7 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
     write: (document, expected) => !deps.readOnlyPrompt() && operations.operation() === expected.owner && chat.draftRevision() === expected.revision && chat.setReferenceDocument(document, expected.document),
     btw: deps.btwOwner,
     openNewDraft: deps.openNewSessionDraft,
-    openModel: () => { Keyboard.dismiss(); deps.openSelection(); },
+    openModel: deps.openSelection,
     openTimeline: deps.openTimeline,
     actions: {
       undo: intent => runLocalCommand(intent, deps.historyActions().undo),

@@ -159,6 +159,13 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     busy: value => attaching.set(value),
     failed: (phase, failure, retirement) => { if (current()) showError(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
   const selectionEnabled = () => current() && owner.phase() === 'draft' && !owner.submitting();
+  let restoreModelKeyboard = false;
+  function openPanel(value: 'model' | 'agent' | 'project' | 'branch') {
+    if (panel() === value) return;
+    restoreModelKeyboard = value === 'model' && editorFocused && keyboardFrame().height > 0;
+    Keyboard.dismiss();
+    panel.set(value);
+  }
   const branchRoot = isBlankWorkspace(owner.project) || isMultiPathWorkspace(owner.project) ? '' : getWorkspacePrimaryPath(owner.project);
   const branches = createDraftBranchCatalog(owner, branchRoot, current);
   const pickerLabelStyle = { fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, flexShrink: 1, numberOfLines: 1 } as const;
@@ -186,7 +193,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       owner.durable.setDocument(next); return true;
     },
     actions: {
-      model: () => { Keyboard.dismiss(); panel.set('model'); },
+      model: () => openPanel('model'),
       // This route already is the unsent draft. Reopening it is idempotent and
       // must not replace its durable owner, selection, references or attachments.
       new: () => { Keyboard.dismiss(); panel.set(null); },
@@ -205,6 +212,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     owner.operation();
     untracked(attachmentPicker.sync);
     if (current()) return;
+    restoreModelKeyboard = false;
     panel.set(null); keyboard.dismiss(); stopSpeech(); void owner.durable.flush().catch(() => {});
   });
   cleanup(() => { alive = false; stopSpeech(); attachmentPicker.dispose(); catalog.dispose(); });
@@ -363,14 +371,14 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
           <Button testID="new-session-project" class={pickerChip} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
-            accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => { Keyboard.dismiss(); panel.set('project'); }}>
+            accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => openPanel('project')}>
             <If when={!!remote} else={<NativeProjectIcon project={owner.project} active={current()} size={14} fallback={<Icon name="folder" size={14} />} />}><Icon name="computer" size={14} /></If>
             <Text class="text-foreground" style={pickerLabelStyle}>{owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}</Text>
           </Button>
           <If when={!!remote}><Text testID="new-session-remote-host" class="min-w-0 shrink text-muted-foreground" style={pickerLabelStyle}>{owner.remoteProject?.hostLabel}</Text></If>
           <If when={!!branchRoot && (!!branches.branch() || branches.chipError())}>
             <Button testID="new-session-branch" class={pickerChip} style={{ maxWidth: '50%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()}
-              accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => { Keyboard.dismiss(); panel.set('branch'); }}>
+              accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => openPanel('branch')}>
               <Icon name="git-branch" size={14} /><Text class="text-foreground" style={pickerLabelStyle}>{branches.branch() || t('chat.chatInput.branch')}</Text>
             </Button>
           </If>
@@ -387,7 +395,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           dictation={{ id: 'new-session-dictate', recording: recording(), disabled: !current() || owner.submitting(), onPress: () => { void dictate(); } }}
           modeControl={<If when={mode() === 'shell'}><Button testID="new-session-normal-mode" class="min-h-10 px-1" accessibilityLabel={t('settings.common.actions.cancel')} onPress={() => mode.set('normal')}><Text class="text-xs text-foreground">! ×</Text></Button></If>}
           accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
-           <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={value => { Keyboard.dismiss(); panel.set(value); }} onError={() => showError(newSessionText('operationFailed'))} />
+           <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
           <NativeComposerSend filledWhenDisabled optimistic={!!preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={!current() || owner.status() === 'loading' || owner.durable.status() !== 'ready' || pending() || attaching() || recording() || keyboard.composing() || !owner.directory || !hasContent() && owner.phase() === 'draft' || owner.creationUnknown()} onPress={() => { void submit(); }} />
         </NativeSessionComposer>
         <If when={!!keyboard.commandTrigger() && !!anchor() && !panel()}><Overlay testID="new-session-command-panel" anchor={anchor()} placement="top" align="start" offset={8} margin={12} style={{ width: windowSize().width - 24 }} onPressOutside={keyboard.dismiss} onCancel={keyboard.dismiss}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
@@ -395,6 +403,11 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       </View>
     </>}><View testID="new-session-transferred" class="p-5 gap-3"><Text class="text-sm text-muted-foreground">{newSessionText('handedOff')}</Text></View></If>
     <NativeNewSessionModal value={panel()} active={selectionEnabled} dismissible={!branchBusy()} onClose={() => panel.set(null)} onDismiss={value => {
+      if (value === 'model' && !panel()) {
+        const shouldRestore = restoreModelKeyboard;
+        restoreModelKeyboard = false;
+        if (shouldRestore && selectionEnabled() && !editorFocused) keyboard.focus();
+      }
       if (value !== 'project' && value !== 'branch') return;
       if (addProjectRequested) { addProjectRequested = false; if (selectionEnabled() && !panel()) addingProject.set(true); return; }
       const choice = pendingProject; pendingProject = undefined;

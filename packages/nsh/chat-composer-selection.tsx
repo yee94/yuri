@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, Keyboard, platform, signal, Text, token, untracked, View } from 'nsh';
+import { cleanup, computed, effect, host, platform, signal, Text, token, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeSheet as Sheet } from './native-sheet';
@@ -69,6 +69,7 @@ export function NativeComposerSelection(props: {
   active: boolean;
   open: 'model' | 'agent' | null;
   onOpenChange: (value: 'model' | 'agent' | null) => void;
+  onClosed?: () => void;
   onSelection?: (authority: Row) => void;
   onModelWrite?: (pending: Promise<boolean> | undefined) => void;
 }) {
@@ -175,7 +176,6 @@ export function NativeComposerSelection(props: {
   const modelUnavailable = () => !ready() || !catalog()?.providersReady() || !catalog()?.preferencesReady();
   function open(mode: 'model' | 'agent') {
     if (!current()) return;
-    Keyboard.dismiss();
     if (sheet.native) sheet.reset();
     chatPressFeedback();
     if (!ready() && !selectionLoading()) void load();
@@ -237,7 +237,11 @@ export function NativeComposerSelection(props: {
     model={{ providerID: providerID(), modelID: modelID(), variant: text(model().variant) }} modelLabel={displayName() || t('chat.modelControls.selectModel')}
     modelLoading={modelLoading()} modelUnavailable={modelUnavailable()} modelDisabled={modelLoading()} error={error()}>
     <Sheet detent={sheet.detent()} onDetentChange={sheet.onDetentChange} detents={[.72, .98]} open={props.open !== null && props.active} closeOnSwipe onOpenChange={event => { if (!event.open) props.onOpenChange(null); }}
-      onClose={() => { if (sheet.native && props.open === null) sheet.reset(); }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
+      onClose={() => {
+        if (props.open !== null) return;
+        if (sheet.native) sheet.reset();
+        props.onClosed?.();
+      }} popupClass="bg-background rounded-t-3xl" popupStyle={sheet.native ? androidFloatingSurface(token('background')) : { height: sheet.height() }} backdropClass="bg-background/50">
       <If when={props.open !== null && props.active}>
         <ChatModels target={props.target} initialTab={props.open || 'model'} embedded sheet={sheet} sessionSelection={props.open === 'model' ? { value: visibleSelection, ready, loading: selectionLoading, reload: load, choose: chooseModel, catalogScope } : undefined} onDone={() => { props.onOpenChange(null); void load(); }} />
       </If>

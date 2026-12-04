@@ -174,6 +174,18 @@ function merge(previous: ProjectSession[], next: ProjectSession[]) {
   next.forEach(row => rows.set(row.id, row));
   return [...rows.values()].sort((a, b) => b.updated - a.updated);
 }
+/** A non-authoritative directory read refreshes the rows it returns, but never changes membership. */
+function refreshRows(previous: ProjectSession[], next: ProjectSession[]) {
+  const latest = new Map(next.map(row => [row.id, row]));
+  let changed = false;
+  const rows = previous.map(row => {
+    const value = latest.get(row.id);
+    if (!value || value.updated < row.updated || (value.updated === row.updated && value.title === row.title)) return row;
+    changed = true;
+    return value;
+  });
+  return changed ? rows : previous;
+}
 
 /** Page-owned authority: neither the twenty-row index nor failed reads mean a complete directory. */
 export function createProjectsController(active: () => boolean = () => true, trackTasks = false) {
@@ -553,11 +565,14 @@ export function createProjectsController(active: () => boolean = () => true, tra
       const path = text(directory.directory), key = normalizePath(path);
       if (!path || !Array.isArray(directory.sessions)) { complete = false; continue; }
       seen.add(path);
-      if (failed.has(key)) continue;
       const old = next[path];
-      const known = !pendingDirectories.has(key) && (!incomplete || completed.has(key));
-      if (trackTasks && !known && old) continue;
+      const known = !failed.has(key) && !pendingDirectories.has(key) && (!incomplete || completed.has(key));
       const head = directory.sessions.filter(visibleSession).map(row => sessionFrom(row, path));
+      if (failed.has(key) || (trackTasks && !known && old)) {
+        const sessions = old ? refreshRows(old.sessions, head) : undefined;
+        if (old && sessions && sessions !== old.sessions) next[path] = { ...old, sessions };
+        continue;
+      }
       const indexed = trackTasks && known ? new Map(head.map(row => [row.id, row.settledAt])) : undefined;
       const indexedRunStarts = indexed && new Map(head.flatMap(row => {
         const startedAt = readRemoteTaskRunStartedAt(row);

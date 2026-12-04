@@ -192,6 +192,24 @@ describe('native projects authority', () => {
     expect(controller.byDirectory().get('/other')?.map(row => row.id)).toEqual(['available']);
     expect(controller.indexReady()).toBe(true);
   });
+  it.each([
+    ['pending', { active: true, pendingDirectories: ['/repo'] }],
+    ['failed', { failedDirectories: ['/repo'] }],
+  ])('adopts a generated title on a %s directory while preserving task membership', async (_, sync) => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    const task = { ...row('task'), title: '', time: { updated: 10, settled: 20 } };
+    let snapshot: unknown = { available: true, directories: [{ directory: '/repo', sessions: [task, row('kept')] }] };
+    handle = path => path === '/api/yuri/session-index' ? snapshot : normal(path);
+    await controller.refresh();
+    snapshot = { available: true, sync, directories: [{ directory: '/repo', sessions: [
+      { ...task, title: 'Generated', time: { updated: 30 } }, row('unlisted'),
+    ] }] };
+    await controller.refresh();
+    expect(controller.sessions().find(value => value.id === 'task')?.title).toBe('Generated');
+    expect(controller.byDirectory().get('/repo')?.map(value => value.id).sort()).toEqual(['kept', 'task']);
+    expect(controller.buckets()['/repo']?.indexed?.get('task')).toBe(20);
+  });
   it('retains indexed execution time when a directory page replaces the display row', async () => {
     const controller = module.createProjectsController(() => true, true);
     const task = row('task');

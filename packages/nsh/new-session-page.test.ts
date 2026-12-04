@@ -549,6 +549,24 @@ describe('production page → system sheet native leaf callback boundary (not UI
     opened(page, native); const sheet = modalNode(page, 'NativeSheet');
     return { page, dialog, sheet, native, models };
   }
+  it.each(['select', 'swipe', 'inactive', 'keyboard-hidden'] as const)('restores the draft keyboard only after an eligible model sheet dismissal (%s)', async reason => {
+    const page = await pageFixture(), input = page.find('new-session-composer');
+    call(input, 'onFocus');
+    page.keyboardHeight.set(reason === 'keyboard-hidden' ? 0 : 300);
+    call(page.find('new-session-model'), 'onPress'); page.runEffects();
+    const native = nativeNode(page);
+    opened(page, native);
+    expect(page.keyboardDismiss).toHaveBeenCalledTimes(1);
+    call(input, 'onBlur'); page.keyboardHeight.set(0);
+    if (reason === 'select') call(modalNode(page, 'Models'), 'onDone');
+    if (reason === 'inactive') page.active.set(false);
+    page.runEffects();
+    expect(page.keyboard.focus).not.toHaveBeenCalled();
+    call(native, 'onDismissed', { generation: native.props.generation, interactive: reason === 'swipe' || reason === 'keyboard-hidden' });
+    page.runEffects();
+    expect(page.keyboard.focus).toHaveBeenCalledTimes(reason === 'select' || reason === 'swipe' ? 1 : 0);
+    page.unmount();
+  });
   it('real Agent long-press → select-close → Model open repeats without any public Dialog.onClose', async () => {
     const page = await pageFixture();
     call(page.find('new-session-agent'), 'onPressDown'); await vi.advanceTimersByTimeAsync(650);

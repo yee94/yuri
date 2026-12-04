@@ -32,8 +32,11 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
     const known = !failed.has(path) && !pending.has(path) && (!incomplete || completed.has(path));
     if (!known) {
       // Failed/pending index entries may seed a cold display, never erase a prior successful read.
-      const retained = new Map(rows.map(row => [row.id, row]));
-      for (const row of prior) retained.set(row.id, row);
+      const retained = new Map(prior.map(row => [row.id, row]));
+      for (const row of rows) {
+        const old = retained.get(row.id);
+        if (!old || row.updated >= old.updated) retained.set(row.id, row);
+      }
       next.set(path, [...retained.values()]);
     } else {
       const boundary = rows.length ? Math.min(...rows.map(row => row.updated)) : 0;
