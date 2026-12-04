@@ -1,6 +1,7 @@
 import { host } from 'nsh';
 import { record, type Connection } from './model';
-import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
+import { runtimeScopeFrom, sameRuntimeScope, type RemoteRuntimeTarget, type RuntimeScope } from './runtime-scope';
+export type { RemoteRuntimeTarget } from './runtime-scope';
 export async function native<T>(name: string, body: Record<string, unknown> = {}, options?: { timeout: number }): Promise<T> {
   if (!host.available()) throw new Error('This build requires the Yuri native host');
   return await (options ? host.call(name, body, options) : host.call(name, body)) as T;
@@ -13,7 +14,6 @@ export async function native<T>(name: string, body: Record<string, unknown> = {}
  */
 export type RawNativeResponse = { status: number; body: unknown };
 export type NativeMessageStreamTransport = 'auto' | 'ws' | 'sse';
-export type RemoteRuntimeTarget = Readonly<{ hubId: string; hostId: string; instanceId: string; scopeGeneration?: string }>;
 
 export function sessionDraftHost(connection: Connection | null | undefined, hostID: string, remote?: RemoteRuntimeTarget) {
   return remote ? JSON.stringify(['remote-chat', hostID, connection?.transportID ?? null, connection?.authorizationID ?? null, remote.hubId, remote.hostId, remote.instanceId]) : hostID;

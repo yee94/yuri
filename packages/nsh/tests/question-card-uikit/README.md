@@ -1,6 +1,6 @@
 # Question card UIKit check
 
-This fixture mounts the production `QuestionCard` in a small UIKit host and registers the same native glass controls as the app. It captures screenshots and checks the segmented steps, capsule touch target, next/submit states, submission progress, and that the automatic-answer countdown shows until the first interaction stops it. No Host is connected, so the pause request fails and the card shows its retry strip; the paused path that hides the strip is covered by `question-delegate-model.test.ts`.
+This fixture mounts the production `QuestionCard` in a small UIKit host and registers the same native glass controls as the app. It captures screenshots and checks the segmented steps, capsule touch target, next/submit states, submission progress, and that the automatic-answer countdown shows until choosing an option, or Other to type an answer, stops it on that card only. No Host is connected, so the pause request fails and the card shows its retry strip; the paused path that hides the strip is covered by `question-delegate-model.test.ts`.
 
 Run it on a booted iOS 26 simulator:
 

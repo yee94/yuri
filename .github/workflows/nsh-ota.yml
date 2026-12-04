@@ -58,14 +58,23 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
-      - name: Install pinned NSH publisher
+      - name: Read pinned NSH revision
+        id: nsh
+        run: node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(`revision=${nshRevision}`)' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: longbridge/nsh
+          ref: ${{ steps.nsh.outputs.revision }}
+          path: nsh-upstream
+          persist-credentials: false
+      - name: Build pinned NSH publisher
+        working-directory: nsh-upstream
+        env:
+          NSH_CHANNEL: nightly
+          CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
-          nsh_version=$(node --input-type=module -e 'import { nshVersion } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshVersion)')
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${nsh_version}/nsh-macos-arm64.tar.gz" -o nsh-macos-arm64.tar.gz
-          printf '%s\n' 'b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9  nsh-macos-arm64.tar.gz' | shasum -a 256 -c
-          tar -xzf nsh-macos-arm64.tar.gz
-          printf 'NSH_BIN=%s/nsh/bin/nsh\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          cargo build --locked -p nsh-cli
+          printf 'NSH_BIN=%s/target/debug/nsh\n' "$PWD" >> "$GITHUB_ENV"
       - name: Build signed package and manifest
         env:
           MANIFEST_SECRET: ${{ secrets.YURI_NSH_OTA_MANIFEST_SECRET }}

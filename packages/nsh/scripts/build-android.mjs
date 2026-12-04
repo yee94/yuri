@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
 import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
-import { resolveNshExecutable } from './nsh-toolchain.mjs';
+import { assertNshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = path.resolve(packageRoot, '../..');
@@ -82,6 +82,7 @@ const jar = javaHome ? path.join(javaHome, 'bin/jar') : await executable('jar');
 const keytool = javaHome ? path.join(javaHome, 'bin/keytool') : await executable('keytool');
 
 const nsh = await resolveNshExecutable();
+assertNshRevision(nsh);
 const dist = process.env.NSH_DIST ? path.resolve(process.env.NSH_DIST) : path.resolve(path.dirname(nsh), '..');
 const release = await readOtaConfig();
 const aar = path.join(dist, 'embed/android/nsh.aar');

@@ -36,7 +36,7 @@ run('xcrun', ['simctl', 'install', device, app]);
 run('xcrun', ['simctl', 'launch', device, identifier, '-AppleLanguages', '(zh-Hans)', '-AppleLocale', 'zh_CN']);
 const documents = path.join(run('xcrun', ['simctl', 'get_app_container', device, identifier, 'data']), 'Documents');
 
-const steps = ['1-initial', '2-picked', '3-next', '4-multiple', '5-option', '6-summary', '7-submitting'];
+const steps = ['1-initial', '1-other', '2-picked', '3-next', '4-multiple', '5-option', '6-summary', '7-submitting'];
 for (const step of steps) {
   const deadline = Date.now() + 30_000;
   while (!existsSync(path.join(documents, `${step}.ready`))) {
@@ -57,7 +57,8 @@ expect(at['1-initial'].segments === 4 && at['1-initial'].segmentLabels.join() ==
 expect(at['1-initial'].submit === '下一个' && at['1-initial'].enabled, 'An open question must offer the next one');
 expect(at['1-initial'].submitTouchHeight === 44 && at['1-initial'].submitHeight === 36, 'The compact capsule must keep a 44pt touch target');
 expect(at['1-initial'].countdown && !at['1-initial'].delegateRetry, 'An untouched question must count down');
-expect(!at['2-picked'].countdown, 'The first interaction must stop the countdown');
+expect(at['1-initial'].singleCountdown && !at['1-other'].singleCountdown && at['1-other'].countdown, 'Choosing Other must stop only its own countdown');
+expect(!at['2-picked'].countdown, 'Picking an option must stop the countdown');
 expect(at['3-next'].segment === 1, 'Next must open the second question');
 expect(at['6-summary'].segment === 3 && at['6-summary'].submit === '提交' && at['6-summary'].enabled, 'Answering everything must enable submit');
 expect(at['7-submitting'].busy && !at['7-submitting'].enabled, 'Submitting must show progress and refuse a second press');

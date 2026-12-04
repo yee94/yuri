@@ -1,5 +1,5 @@
 import type { ScopedReferenceDocument } from './composer-references';
-import type { RemoteRuntimeTarget } from './runtime';
+import type { RemoteRuntimeTarget } from './runtime-scope';
 
 export type Row = Record<string, unknown>;
 export const record = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};

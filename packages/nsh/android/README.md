@@ -26,7 +26,7 @@ bun run --cwd packages/nsh android:build
 `~/.android/debug.keystore`）。构建证据：`.nsh/out/android-evidence.json`。
 可用 `NSH_ANDROID_BUILD_OUTPUT` 指定独立的构建输出目录。
 脚本直接调用 SDK 工具，无 Gradle、无 Kotlin。
-使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 生成的 0.8.0 SDK 在原生层包含以下 Android 性能与交互补丁：
+使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 从当前锁定的 NSH 提交生成的 SDK 在原生层包含以下 Android 性能与交互补丁。
 - `Mounter` 不再为任何 View 创建 `Backdrop`（`backdropFilter` 不生效），且强制 `decor.continuous = false`（禁用 `borderCurve: 'continuous'`，统一走硬件 `ViewOutlineProvider` 避免 `Box.drawInCorners()` 多遍离屏角区裁剪）；`Effects.read` 在完整读取协议字节后过滤所有 `blur > 0` 的模糊 `boxShadow`（保留 `blur <= 0` 的硬边焦点环如 `focus-visible:ring-*`）并清零 `filter: blur(...)` / `drop-shadow(...)`（保留色彩 `matrix`）。
 - `ScrollBox` 在 `setContentSize` 尺寸未变时跳过冗余 `layout()`，且惯性滚动不再使用逐帧重绘的 `Glide` 循环。
 - 多档底部 `Sheet` 与其纵向 `ScrollBox` 在原生触摸处理中交接。上滑先展开面板，再滚正文。下滑先滚回正文顶部，再收起面板。同一次拖动可跨过边界，停靠和关闭仍由 `Sheet` 处理。

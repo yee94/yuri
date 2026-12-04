@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nshVersion as version } from './nsh-toolchain.mjs';
+import { nshRevision, nshVersion as version } from './nsh-toolchain.mjs';
 
 const [command, ...args] = process.argv.slice(2);
 const recipeOnly = ['--source-hash', '--verify-source'].includes(command);
@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : pl
   throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = '2b9569b4771336c3cfefc8eb9c5b3ae8984c2e2ef0a10d26e8ef2efde8d2aca1';
+const archiveHash = '72a4fa21a262623828b5372891c56b55376b9e1aa975e7a77739bdbd1b17ff12';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -110,7 +110,7 @@ if (platform === 'ios') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', '    boolean loadAssetBundle(String dir, boolean packages)', '    public boolean loadAssetBundle(String dir, boolean packages)');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', `    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
     private void activityState(Activity activity, int state) {
-        if (activity != activity(getContext()) || state == lifecycle) return;`, `    private java.util.function.BooleanSupplier hostPresentation;
+        if (activity != activity(getContext())) return;`, `    private java.util.function.BooleanSupplier hostPresentation;
 
     /** Keep the current JS operation while a system document picker covers this activity. UI thread. */
     public void setHostPresentation(java.util.function.BooleanSupplier presenting) {
@@ -119,7 +119,7 @@ if (platform === 'ios') {
 
     /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
     private void activityState(Activity activity, int state) {
-        if (activity != activity(getContext()) || state == lifecycle) return;
+        if (activity != activity(getContext())) return;
         if (state != 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
   // A backdrop re-records everything behind the view and blurs its whole area on every frame, so Android never mounts one.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.setBackdrop(v, fx.backdrop.blur);', 'decor.setBackdrop(v, 0);');
@@ -218,18 +218,22 @@ if (platform === 'ios') {
                 }
             }`);
   // Keep upward flings alive when anchoring expands content above the viewport; otherwise OverScroller hits minX=0 and stalls early.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `        void start(int pos, int velocity, int max, int over, boolean bounces) {
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `        void start(int pos, int velocity, int max, boolean bounces) {
             bounded = bounces;
             shift = 0;
             last = 0;
             if (bounded) {
-                curve.fling(pos, 0, velocity, 0, 0, Math.max(0, max), 0, 0, over, 0);
+                // No overfling: the scroll view clamps every position to its content, so a curve past the end
+                // never shows, yet it kept running there. Content that grew under it (a page appended to a
+                // list resting at its end) let the clamped positions through: the view jumped past where the
+                // fling had stopped and sprang back.
+                curve.fling(pos, 0, velocity, 0, 0, Math.max(0, max), 0, 0, 0, 0);
             } else {
                 // Keep the release curve but consume deltas against the live view.
                 // A layout or anchor adjustment must not restart the curve.
                 curve.fling(0, 0, velocity, 0, Integer.MIN_VALUE, Integer.MAX_VALUE, 0, 0, 0, 0);
             }
-        }`, `        void start(int pos, int velocity, int max, int over, boolean bounces) {
+        }`, `        void start(int pos, int velocity, int max, boolean bounces) {
             bounded = false;
             shift = 0;
             last = 0;
@@ -805,7 +809,7 @@ const target = path.join(source, 'target');
 const dist = path.join(source, 'dist/nsh');
 const staging = path.join(target, platform === 'ios' ? 'ios-embed' : 'android');
 const marker = '.yuri-ota-sdk-source';
-const sourceHash = createHash('sha256').update(JSON.stringify([version, archiveHash, patches])).digest('hex');
+const sourceHash = createHash('sha256').update(JSON.stringify([version, nshRevision, archiveHash, patches])).digest('hex');
 if (command === '--source-hash') {
   console.log(sourceHash);
   process.exit(0);
@@ -817,7 +821,7 @@ if (command === '--verify-source') {
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
-  console.log(`Applied ${patches.length} patches to NSH ${version}`);
+  console.log(`Applied ${patches.length} patches to NSH ${nshRevision}`);
   process.exit(0);
 }
 const lock = path.join(cache, 'build.lock');
@@ -873,9 +877,9 @@ function prepareSource(work) {
 
 function extractPatchedSource(work) {
   const archive = path.join(work, 'source.tar.gz');
-  const checkout = path.join(work, `nsh-${version}`);
+  const checkout = path.join(work, `nsh-${nshRevision}`);
   const options = { cwd: work, stdio: 'inherit' };
-  execFileSync('curl', ['--fail', '--silent', '--show-error', '--location', `https://codeload.github.com/longbridge/nsh/tar.gz/refs/tags/v${version}`, '--output', archive], options);
+  execFileSync('curl', ['--fail', '--silent', '--show-error', '--location', `https://codeload.github.com/longbridge/nsh/tar.gz/${nshRevision}`, '--output', archive], options);
   if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== archiveHash) {
     throw new Error(`Unexpected NSH ${version} source archive`);
   }

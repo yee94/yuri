@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
-import { resolveNshExecutable } from './nsh-toolchain.mjs';
+import { assertNshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -35,6 +35,7 @@ function run(command, args, capture = false, cwd = workspaceRoot) {
   return result.stdout?.trim();
 }
 const nsh = await resolveNshExecutable();
+assertNshRevision(nsh);
 const dist = process.env.NSH_DIST ? path.resolve(process.env.NSH_DIST) : path.resolve(path.dirname(nsh), '..');
 const release = await readOtaConfig();
 const sdkName = device ? 'iphoneos' : 'iphonesimulator';

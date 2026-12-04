@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { readOtaConfig } from './ota-config.mjs';
-import { nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
+import { assertNshRevision, nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { otaShellFingerprint } from './ota-shell-fingerprint.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
 
@@ -21,8 +21,7 @@ if ((!manifestOnly && (await otaShellFingerprint()) !== process.env.YURI_NSH_OTA
   throw new Error('NSH OTA requires a compatible released shell and a stable version on the stable channel');
 }
 const nsh = await resolveNshExecutable();
-const [publisher, publisherVersion] = execFileSync(nsh, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/);
-if (publisher !== 'nsh' || publisherVersion !== nshVersion) throw new Error(`NSH OTA uses the ${nshVersion} publisher`);
+assertNshRevision(nsh);
 const work = await mkdtemp(path.join(os.tmpdir(), 'yuri-nsh-ota-'));
 try {
   await mkdir(path.join(output, 'manifest'), { recursive: true });

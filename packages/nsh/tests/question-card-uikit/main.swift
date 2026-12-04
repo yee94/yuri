@@ -36,6 +36,7 @@ import NativeShell
         let inCard = { (identifier: String) in card.map { self.descendants($0).contains { $0.accessibilityIdentifier == identifier } } ?? false }
         audit.append([
             "countdown": inCard("question-delegate-countdown"), "delegateRetry": inCard("question-delegate-retry"),
+            "singleCountdown": find("question-card-frm_single").map { descendants($0).contains { $0.accessibilityIdentifier == "question-delegate-countdown" } } ?? false,
             "step": step,
             "submit": submit?.configuration?.title ?? "", "enabled": submit?.isEnabled ?? false, "busy": submit?.configuration?.showsActivityIndicator ?? false,
             "submitHeight": submit?.bounds.height ?? 0, "submitTouchHeight": submit?.superview?.bounds.height ?? 0,
@@ -58,9 +59,18 @@ import NativeShell
     private func press(_ identifier: String) { controls(UIButton.self, identifier)?.sendActions(for: .touchUpInside) }
     private func choose(_ identifier: String) { _ = find(identifier)?.accessibilityActivate() }
 
+    private func choose(_ identifier: String, inCard card: String) {
+        guard let root = find(card) else { return }
+        _ = descendants(root).first { $0.accessibilityIdentifier == identifier }?.accessibilityActivate()
+    }
+
     private func run() async {
         for _ in 0..<80 where find("question-submit-control") == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
         await record("1-initial")
+        // Choosing Other to type an answer is an operation too.
+        choose("question-option-other", inCard: "question-card-frm_single")
+        await record("1-other")
+        view.endEditing(true)
         choose("question-option-0:SQLite (Recommended)")
         await record("2-picked")
         press("question-submit-control")
@@ -70,6 +80,8 @@ import NativeShell
         select(2)
         await record("5-option")
         choose("question-option-1:单独 OTA")
+        // A press in a scroll view lands a beat later; switching tabs first would file the answer under the summary.
+        try? await Task.sleep(nanoseconds: 400_000_000)
         view.endEditing(true)
         select(3)
         await record("6-summary")

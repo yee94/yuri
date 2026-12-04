@@ -6,7 +6,7 @@ import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/
 import type { DesktopSettings } from '../ui/src/lib/desktop';
 import { nameOf, record, text, type Project } from './model';
 import { createReadSWR } from './read-swr';
-import type { RemoteRuntimeTarget } from './runtime';
+import type { RemoteRuntimeTarget } from './runtime-scope';
 
 type RemoteProjectTarget = RemoteRuntimeTarget & Readonly<{ scopeGeneration?: string }>;
 export type RemoteProjectDraftTarget = Readonly<{ remote: RemoteRuntimeTarget; project: Project; directory: string; hostLabel: string; folderId?: string }>;

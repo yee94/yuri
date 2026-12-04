@@ -3,6 +3,14 @@ name: Yuri NSH Native Beta
 on:
   push:
     tags: ['nsh-native/v*']
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      build:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,7 +22,7 @@ concurrency:
 jobs:
   upload:
     if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -31,23 +39,46 @@ jobs:
           bun-version: 1.3.14
       - name: Parse Native Beta tag
         id: version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_BUILD: ${{ inputs.build }}
         run: |
           set -euo pipefail
-          pattern='^nsh-native/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.([1-9][0-9]{0,8}))$'
-          [[ "$GITHUB_REF_NAME" =~ $pattern ]]
-          printf 'version=%s\nbuild=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[5]}" >> "$GITHUB_OUTPUT"
+          pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.([1-9][0-9]{0,8})$'
+          if [[ -z "$RELEASE_VERSION" ]]; then
+            [[ "$GITHUB_REF_NAME" == nsh-native/v* ]]
+            RELEASE_VERSION=${GITHUB_REF_NAME#nsh-native/v}
+            [[ "$RELEASE_VERSION" =~ $pattern ]]
+            RELEASE_BUILD=${BASH_REMATCH[4]}
+          fi
+          [[ "$RELEASE_VERSION" =~ $pattern && "$RELEASE_BUILD" =~ ^[1-9][0-9]{0,8}$ ]]
+          printf 'version=%s\nbuild=%s\n' "$RELEASE_VERSION" "$RELEASE_BUILD" >> "$GITHUB_OUTPUT"
+      - name: Verify iOS release SDK
+        run: |
+          set -euo pipefail
+          sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)
+          [[ "$sdk_version" =~ ^[0-9]+(\.[0-9]+)*$ ]] && (( ${sdk_version%%.*} >= 27 ))
       - run: bun install --frozen-lockfile
-      - name: Install pinned NSH CLI and generate test declarations
+      - name: Read pinned NSH revision
+        id: nsh
+        run: node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(`revision=${nshRevision}`)' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: longbridge/nsh
+          ref: ${{ steps.nsh.outputs.revision }}
+          path: nsh-upstream
+          persist-credentials: false
+      - name: Build pinned NSH CLI and generate test declarations
+        env:
+          NSH_CHANNEL: nightly
+          CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
           set -euo pipefail
-          version=$(node --input-type=module -e 'import { nshVersion } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshVersion)')
-          archive="$RUNNER_TEMP/nsh-macos-arm64.tar.gz"
-          curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${version}/nsh-macos-arm64.tar.gz" -o "$archive"
-          printf '%s  %s\n' 'b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9' "$archive" | shasum -a 256 -c
-          tar -xzf "$archive" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/nsh/bin/nsh" init "$RUNNER_TEMP/nsh-test-scaffold" --template ts
+          (cd nsh-upstream && cargo build --locked -p nsh-cli)
+          nsh="$GITHUB_WORKSPACE/nsh-upstream/target/debug/nsh"
+          "$nsh" init "$RUNNER_TEMP/nsh-test-scaffold" --template ts
           cp -R "$RUNNER_TEMP/nsh-test-scaffold/.nsh" packages/nsh/.nsh
-          printf 'NSH_BIN=%s/nsh/bin/nsh\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'NSH_BIN=%s\n' "$nsh" >> "$GITHUB_ENV"
       - run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.ts
       - name: Build patched iOS SDK
         run: |
