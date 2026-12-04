@@ -53,7 +53,7 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
       if (controller !== next || disposed) return;
       if (value.settings && ownerScope) knownSettings = { scope: ownerScope, settings: value.settings };
       raw.set(value);
-      if (current() && lifecycle() === 'active' && value.status === 'error') {
+      if (current() && lifecycle() === 'active' && value.status === 'error' && !value.cancelled) {
         input.onError?.(value.settings ? 'chat.messageBody.tts.failed' : 'voice.status.error');
       }
     },

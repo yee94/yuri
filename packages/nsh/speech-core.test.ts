@@ -49,6 +49,18 @@ test('one settings read per page; unknown provider and failures do not become de
   await bad.controller.prepare();
   expect(bad.state()).toEqual({ status: 'error', failed: true });
 });
+test('a prepare another owner took over, a retired lease or the background ended is marked cancelled, not an actionable failure', async () => {
+  const lost = setup(async name => { if (name === 'speech.prepare') throw new Error('cancelled'); });
+  await lost.controller.prepare();
+  expect(lost.state()).toEqual({ status: 'error', failed: true, cancelled: true });
+  const unavailable = setup(async name => { if (name === 'speech.prepare') throw new Error('speech_unavailable'); });
+  await unavailable.controller.prepare();
+  expect(unavailable.state()).toEqual({ status: 'error', failed: true });
+  // A cancelled prepare never becomes a default and still lets the next attempt bind the owner.
+  const retried = setup(async name => name === 'speech.prepare' ? settings : undefined);
+  await retried.controller.prepare();
+  expect(retried.state()).toEqual({ status: 'idle', settings });
+});
 test('Volcengine reads once, appends streaming subtitles incrementally, keeps highlight across inter-sentence pauses, and fences backward updates', async () => {
   const pending = deferred();
   const x = setup(async name => name === 'speech.prepare' ? { ...settings, provider: 'volcengine' } : name === 'speech.segment' ? pending.promise : undefined);

@@ -3,7 +3,7 @@ import { splitSpeechText } from '../ui/src/lib/voice/speech-segments';
 import { createSpeechTimeline, type SpeechCue } from '../ui/src/lib/voice/speech-timeline';
 
 export type SpeechSettings = { visible: boolean; provider: string; mode: string };
-export type SpeechState = { status: 'unloaded' | 'loading-settings' | 'idle' | 'loading' | 'playing' | 'error'; messageID?: string; settings?: SpeechSettings; failed?: boolean };
+export type SpeechState = { status: 'unloaded' | 'loading-settings' | 'idle' | 'loading' | 'playing' | 'error'; messageID?: string; settings?: SpeechSettings; failed?: boolean; cancelled?: boolean };
 export type SpeechPlaybackResult = 'completed' | 'cancelled' | 'unavailable' | 'failed';
 export type SpeechOperationSource = 'manual' | 'auto-read' | 'lifecycle';
 export type SpeechIntent = { kind: 'play' | 'stop' | 'invalidate' | 'dispose'; source: SpeechOperationSource };
@@ -37,6 +37,14 @@ export async function retrySpeechSettingsRead<T>(read: () => Promise<T>, current
     return read();
   }
 }
+/**
+ * A prepare another owner took over, a Host retirement cancelled or the background ended: the native
+ * bridge reports it as `cancelled` (Android `SpeechFailure`, iOS `SpeechFailure.cancelled`). It is a
+ * lost race, not a voice failure the user can act on, so presentation must not claim one.
+ */
+export function isSpeechCancellation(failure: unknown) {
+  return (failure as { message?: unknown } | null | undefined)?.message === 'cancelled';
+}
 /** One page owner, no per-row IO. A checkpoint resumes at the interrupted segment. */
 export function createSpeechController(input: {
   owner: string;
@@ -67,8 +75,8 @@ export function createSpeechController(input: {
       try {
         const settings = speechSettings(await call('prepare'));
         if (current() && ticket === preparation) set({ status: 'idle', settings });
-      } catch {
-        if (current() && ticket === preparation) set({ status: 'error', failed: true });
+      } catch (failure) {
+        if (current() && ticket === preparation) set({ status: 'error', failed: true, ...(isSpeechCancellation(failure) ? { cancelled: true } : {}) });
       } finally { if (ticket === preparation) preparing = undefined; }
     })();
     return preparing;
