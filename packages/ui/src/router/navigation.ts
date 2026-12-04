@@ -6,9 +6,11 @@ import {
   buildSchedulePath,
   buildSessionPath,
   buildSettingsPath,
+  buildUsagePath,
   normalizeSettingsSlug,
   type DiffScope,
   type ScheduleView,
+  type UsageView,
   type WorkspaceTab,
 } from './pathContract';
 import type { NavigationIntent } from './navigationIntent';
@@ -38,6 +40,11 @@ export type GoAssistantOptions = {
   replace?: boolean;
 };
 
+export type GoUsageOptions = {
+  usageView?: UsageView | null;
+  replace?: boolean;
+};
+
 export type OpenSettingsOptions = {
   entityId?: string | null;
   replace?: boolean;
@@ -47,6 +54,7 @@ export type AppNavigation = {
   goSession: (sessionId: string, opts?: GoSessionOptions) => Promise<void>;
   goSchedule: (opts?: GoScheduleOptions) => Promise<void>;
   goAssistant: (opts?: GoAssistantOptions) => Promise<void>;
+  goUsage: (opts?: GoUsageOptions) => Promise<void>;
   goNewSession: (opts?: { replace?: boolean; location?: HostLocation; projectId?: string }) => Promise<void>;
   openSettings: (slug?: string, opts?: OpenSettingsOptions) => Promise<void>;
   closeSettings: (opts?: { replace?: boolean }) => Promise<void>;
@@ -95,6 +103,13 @@ export function createAppNavigation(router: AppRouter): AppNavigation {
     });
   };
 
+  const goUsage = async (opts: GoUsageOptions = {}) => {
+    await navigateHref(router, {
+      to: buildUsagePath(opts),
+      replace: opts.replace,
+    });
+  };
+
   const goSession = async (sessionId: string, opts: GoSessionOptions = {}) => {
     const tab = opts.tab;
     if (tab === SCHEDULE_TAB_ID || tab === 'scheduled') {
@@ -103,6 +118,10 @@ export function createAppNavigation(router: AppRouter): AppNavigation {
     }
     if (tab === 'assistant') {
       await goAssistant({ replace: opts.replace });
+      return;
+    }
+    if (tab === 'usage') {
+      await goUsage({ replace: opts.replace });
       return;
     }
     const path = buildSessionPath({
@@ -172,6 +191,12 @@ export function createAppNavigation(router: AppRouter): AppNavigation {
           replace: intent.replace,
         });
         return;
+      case 'usage':
+        await goUsage({
+          usageView: intent.usageView,
+          replace: intent.replace,
+        });
+        return;
       case 'new-session':
         await goNewSession({ replace: intent.replace, location: intent.location, projectId: intent.projectId });
         return;
@@ -201,6 +226,7 @@ export function createAppNavigation(router: AppRouter): AppNavigation {
     goSession,
     goSchedule,
     goAssistant,
+    goUsage,
     goNewSession,
     openSettings,
     closeSettings,

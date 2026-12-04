@@ -3,6 +3,24 @@ import { authorizeScheduledTaskSkillRequest, SCHEDULED_TASK_SKILL_PATH } from '.
 import { REMOTE_CONNECTIONS_SKILL_PATH } from '../gui-customization/remote-connections.js';
 import { PROJECTS_SKILL_PATH } from '../gui-customization/projects.js';
 import { MESSAGE_QUEUE_ADMISSION_HTTP_MAX_BYTES } from '../message-queue/service.js';
+import { isIP } from 'node:net';
+
+// The deployment must explicitly vouch for this HTTPS DNS origin. The
+// settings.publicOrigin value can be learned from a push subscription.
+const configuredRelayHttpsOrigin = () => {
+  const value = process.env.YURI_PUBLIC_ORIGIN?.trim();
+  if (!value || value.length > 1024 || !/^https:\/\/[^/?#\\\s@]+\/?$/i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname;
+    if (!host.includes('.') || host.endsWith('.') || host.endsWith('.localhost') || isIP(host)
+      || !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+      || url.port === '0') return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+};
 
 const decodeRequestPathForClassification = (pathname) => typeof pathname === 'string'
   ? pathname.replace(/%([a-f0-9]{2})/gi, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16))) : '';
@@ -952,7 +970,7 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
   // before trusting them with its bearer token.
   // Auth: UI session or client bearer; never the short-lived URL token.
   app.get('/api/client-auth/connection/candidates', async (req, res, next) => {
-    await runWithClientManagementAuth(req, res, next, async () => {
+    await runWithClientManagementAuth(req, res, next, async (authContext) => {
       const candidates = [];
       const directUrls = (() => {
         try {
@@ -989,8 +1007,15 @@ export const registerAuthAndAccessRoutes = (app, dependencies) => {
       } catch {
         serverId = null;
       }
+      // The dispatcher supplies the Relay marker. It is not authentication;
+      // require a current paired bearer, without UI-session or URL-token fallback.
+      const configuredOrigin = serverId && req.headers['x-yuri-relay-connection'] && authContext.type === 'client'
+        ? configuredRelayHttpsOrigin() : null;
+      const trustedHttpsOrigin = configuredOrigin && await uiAuthController.authorizeRelayRequest?.(req)
+        ? configuredOrigin : null;
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ label: getServerLabel(), ...(serverId ? { serverId } : {}), candidates });
+      res.json({ label: getServerLabel(), ...(serverId ? { serverId } : {}), candidates,
+        ...(trustedHttpsOrigin ? { trustedHttpsOrigin } : {}) });
     });
   });
 

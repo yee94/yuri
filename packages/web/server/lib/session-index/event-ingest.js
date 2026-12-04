@@ -125,30 +125,33 @@ export const applySessionIndexEvent = (service, event, observedAt = Date.now(), 
     return removed;
   }
 
-  if (baseType === 'message.updated' || payload.type === 'message.updated') {
+  if (baseType === 'message.updated' || baseType === 'session.inbox.enqueued') {
+    const data = payload.data ?? properties;
     const info = properties.info && typeof properties.info === 'object'
       ? properties.info
       : (payload.data?.info && typeof payload.data.info === 'object' ? payload.data.info : {});
-    if (info.role !== 'user' || typeof info.sessionID !== 'string') return false;
-    const activityAt = typeof info.time?.created === 'number' ? info.time.created : observedAt;
-    const activityChanged = service.touchActivity(info.sessionID, activityAt);
-    const settleCleared = service.clearSettleOverride?.(info.sessionID) ?? false;
-    if (!activityChanged && onUnindexedUserActivity && !service.findBySessionId?.(info.sessionID)) {
-      onUnindexedUserActivity(info.sessionID, directory, activityAt);
+    const inbox = baseType === 'session.inbox.enqueued';
+    if (inbox ? data.item?.type !== 'user' : info.role !== 'user') return false;
+    const sessionID = inbox ? data.sessionID : info.sessionID;
+    if (typeof sessionID !== 'string' || !sessionID) return false;
+    const timestamp = inbox ? data.item.time?.created ?? payload.created : info.time?.created;
+    const createdAt = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null;
+    if (typeof options.onUserActivity === 'function') {
+      const messageID = inbox ? data.inboxID : info.id;
+      if (createdAt === null || typeof messageID !== 'string' || !messageID) return false;
+      return options.onUserActivity({
+        sessionID, directory: directory && directory !== 'global' ? directory : payload.location?.directory ?? '',
+        createdAt,
+      });
     }
-    return activityChanged || settleCleared;
-  }
-
-  if (baseType === 'session.inbox.enqueued') {
-    const data = payload.data ?? properties;
-    if (data.item?.type !== 'user' || typeof data.sessionID !== 'string') return false;
-    const activityAt = data.item.time?.created ?? payload.created ?? observedAt;
-    const activityChanged = service.touchActivity(data.sessionID, activityAt);
-    const settleCleared = service.clearSettleOverride?.(data.sessionID) ?? false;
-    if (!activityChanged && onUnindexedUserActivity && !service.findBySessionId?.(data.sessionID)) {
-      onUnindexedUserActivity(data.sessionID, directory, activityAt);
-    }
-    return activityChanged || settleCleared;
+    const activityAt = createdAt ?? observedAt;
+    const atomicUserActivity = createdAt !== null && typeof service.touchUserActivity === 'function';
+    const activityChanged = atomicUserActivity
+      ? service.touchUserActivity(sessionID, createdAt)
+      : service.touchActivity(sessionID, activityAt);
+    const legacySettleChanged = !atomicUserActivity && createdAt !== null && service.clearSettleOverride?.(sessionID);
+    if (!activityChanged && onUnindexedUserActivity && !service.findBySessionId?.(sessionID)) onUnindexedUserActivity(sessionID, directory, activityAt);
+    return activityChanged || Boolean(legacySettleChanged);
   }
 
   if (baseType.startsWith('session.execution.') || baseType === 'session.retry.scheduled') {

@@ -3,7 +3,7 @@ import {
   isTaskToolName,
   readTaskToolSessionId,
   resolveTaskAgentName,
-} from '@/components/chat/message/parts/taskToolModel';
+} from '../message/parts/taskToolModel';
 
 export type WorkStatusSubagentPhase = 'working' | 'done';
 

@@ -148,6 +148,8 @@ export type ChatInputDeliveryRequest = {
     /** First-submit pin; preferred over live surface session when present. */
     sessionId?: string;
     directoryHint?: string | null;
+    draftSubmission?: import('@/sync/session-ui-store').DraftSubmissionClaim;
+    onDraftSessionSent?: (sessionId: string, directory: string | null) => void;
     messageID?: string;
     /** Pre-begun optimistic send ticket — primary backend reuses messageID. */
     ticket?: OptimisticSendTicket;
@@ -230,6 +232,10 @@ type ChatInputSurfaceBase = {
   queue?: ChatInputQueueChips;
   commands?: ChatInputCommandContext;
   backend: ChatInputBackend;
+  /** Retain the clicked first send through preparation and navigation. */
+  retainDraftSend?: () => { send: ChatInputBackend['send']; release: () => void };
+  /** Present a direct send during surface-owned preparation. Returns per-message cleanup. */
+  presentSend?: (message: Pick<ChatInputDeliveryRequest, 'sessionID' | 'text' | 'attachments' | 'providerID' | 'modelID' | 'agent'> & { messageID: string }) => () => void;
   commandPolicy?: (command: Pick<CommandInfo, 'name' | 'source' | 'isBuiltIn' | 'isSkill'>) => boolean;
   activity?: { phase: 'idle' | 'busy' | 'retry' | 'unknown'; canAbort?: boolean };
   /** Required for secondary surfaces so every mutable composer resource is scoped. */

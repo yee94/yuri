@@ -9,6 +9,7 @@ import { AssistantAssistantCard } from './AssistantAssistantCard'
 import { AssistantScheduleCard } from './AssistantScheduleCard'
 import { AssistantSessionCard } from './AssistantSessionCard'
 import { CONTACT_CARD_COVER_CLASS, CONTACT_SESSION_CARD_COVER_CLASS, CONTACT_CARD_FOOTER_CLASS } from './contactCardChrome'
+import { ContactMessageBubble } from './ContactMessageBubble'
 import { iconSpriteData } from '../icon/sprite'
 import cursorDark from '@/lib/theme/themes/cursor-dark.json'
 import carbonfoxLight from '@/lib/theme/themes/carbonfox-light.json'
@@ -71,6 +72,54 @@ type Measurement = {
 const sprite = `<svg style="display:none">${Object.entries(iconSpriteData).map(([name, content]) => `<symbol id="yuri-${name}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--yuri-icon-stroke, 1.5)" stroke-linecap="round" stroke-linejoin="round">${content}</symbol>`).join('')}</svg>`
 
 describe('contact card width', () => {
+  test('matches all four card corners and the message shadow in desktop, mobile and Mini Chat', async () => {
+    const style = await compileProductionCssAsync(join(here, '../..')) + readFileSync(join(here, 'contact-message-bubble.css'), 'utf8')
+    const root = evidenceRoot()
+    const htmlPath = join(root, 'contact-card-material.html')
+    const examples = cards(true)
+    const markup = renderToStaticMarkup(<main className="yuri-assistant-wallpaper yuri-assistant-workspace px-4 py-6" style={{ minHeight: '100vh' }}>
+      <div className="yuri-contact-conversation mx-auto flex max-w-xl flex-col gap-3" data-contact-layout="desktop">
+        <div className="ml-[46px] self-start">
+          <ContactMessageBubble outgoing={false} joinedBefore={false} joinedAfter={true} createdAt={0} time="19:33" mobile={false}>定时任务已经停用。</ContactMessageBubble>
+        </div>
+        {examples[8]}{examples[7]}{examples[1]}
+      </div>
+    </main>)
+    writeFileSync(htmlPath, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${style}</style></head><body>${sprite}${markup}</body></html>`)
+    const session = await openChromeSession({ width: 1024, height: 768 })
+    try {
+      const page = await openPageSession(session, { width: 1024, height: 768, standalone: false })
+      await page.navigateFile(htmlPath)
+      for (const surface of ['desktop', 'mobile', 'mini-chat'] as const) {
+        const mobile = surface === 'mobile'
+        await page.send('Emulation.setDeviceMetricsOverride', { width: mobile ? 390 : surface === 'desktop' ? 1024 : 520, height: 768, deviceScaleFactor: 1, mobile })
+        for (const [theme, palette] of [['light', carbonfoxLight], ['dark', cursorDark]] as const) {
+          const { bubble, cards: renderedCards } = await page.evaluate<{ bubble: { radius: string; filter: string }; cards: Array<{ radius: string; filter: string; boxShadow: string }> }>(`(() => {
+            document.documentElement.className = '${theme}${mobile ? ' mobile-pointer' : ''}';
+            document.documentElement.style.setProperty('--surface-foreground', ${JSON.stringify(palette.colors.surface.foreground)});
+            document.querySelector('main').classList.toggle('yuri-assistant-wallpaper', ${surface !== 'mini-chat'});
+            document.querySelector('main').classList.toggle('yuri-assistant-workspace', ${surface !== 'mini-chat'});
+            document.querySelector('.yuri-contact-conversation').dataset.contactLayout = '${mobile ? 'mobile' : 'desktop'}';
+            const bubble = getComputedStyle(document.querySelector('.yuri-contact-bubble'));
+            const outline = getComputedStyle(document.querySelector('.yuri-contact-bubble-outline'));
+            return { bubble: { radius: bubble.borderTopRightRadius, filter: outline.filter }, cards: [...document.querySelectorAll('[data-assistant-contact-card]')].map(card => {
+              const { borderRadius, filter, boxShadow } = getComputedStyle(card);
+              return { radius: borderRadius, filter, boxShadow };
+            }) };
+          })()`)
+          const label = `${surface} / ${theme}`
+          expect(bubble.radius, label).toBe('18px')
+          if (theme === 'light') expect(bubble.filter, label).toMatch(/^drop-shadow\(.*0px 1px 1px\)$/)
+          else expect(bubble.filter, label).toBe('none')
+          expect(renderedCards, label).toEqual(Array.from({ length: 3 }, () => ({ radius: '18px', filter: bubble.filter, boxShadow: 'none' })))
+        }
+      }
+    } finally {
+      await session.close()
+      if (!keepEvidence()) rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   test('keeps card footers inside the padded frame at native mobile density', async () => {
     const compiled = await compileProductionCssAsync(join(here, '../..'))
     const require = createRequire(import.meta.url)

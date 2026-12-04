@@ -258,6 +258,7 @@ export const createTunnelHost = ({
         body: requestBody,
         duplex: hasBody ? 'half' : undefined,
         signal: stream.abort.signal,
+        redirect: 'manual',
       });
     } catch (error) {
       if (streams.get(streamId) === stream) {
@@ -388,6 +389,18 @@ export const createTunnelHost = ({
       'x-yuri-relay-connection': connectionId,
       origin: `http://127.0.0.1:${targetPort}`,
     };
+    if (/^\/api\/hosts\/[^/]+\/api\/gui-network\/ws$/.test(open.path)) {
+      for (const name of ['x-yuri-target-instance', 'x-yuri-target-scope-generation']) {
+        if (Object.hasOwn(open.headers ?? {}, name)) {
+          const value = open.headers[name];
+          if (typeof value !== 'string' || !/^[\x20-\x7e]{1,512}$/.test(value)) {
+            void sendAbort(streamId, 'Invalid remote target scope');
+            return;
+          }
+          dialHeaders[name] = value;
+        }
+      }
+    }
     let socket;
     try {
       socket = createWebSocket(url, open.protocols, {

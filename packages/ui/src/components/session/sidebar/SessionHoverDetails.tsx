@@ -12,10 +12,11 @@ import { getConfigDirectoryKey, useConfigStore } from '@/stores/useConfigStore';
 import { useGitStore } from '@/stores/useGitStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import type { WorktreeMetadata } from '@/types/worktree';
+import type { SessionCheckout } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { TaskProjectBadge, type TaskProjectMark } from './TaskCardParts';
 
 /** Mounted only for the open hover card. Reads metadata, never fetches a transcript or probes git/hosts. */
-export function SessionHoverDetails({ session, title, projectLabel, project, projectId, indexedWorkspaceId, branch, worktree, directory, time, remote }: {
+export function SessionHoverDetails({ session, title, projectLabel, project, projectId, indexedWorkspaceId, branch, checkout, worktree, directory, time, remote }: {
   session: Session;
   title: string;
   projectLabel?: string | null;
@@ -23,6 +24,7 @@ export function SessionHoverDetails({ session, title, projectLabel, project, pro
   projectId?: string | null;
   indexedWorkspaceId?: string | null;
   branch?: string | null;
+  checkout?: SessionCheckout;
   worktree?: Pick<WorktreeMetadata, 'branch' | 'name' | 'label' | 'path' | 'worktreeRoot'> | null;
   directory?: string | null;
   time: string;
@@ -59,7 +61,7 @@ export function SessionHoverDetails({ session, title, projectLabel, project, pro
     isMultiPath: true,
   } : project;
   const displayProjectLabel = workspace ? getWorkspaceDisplayLabel(workspace) : projectLabel;
-  const absolutePath = worktree?.path?.trim() || directory?.trim() || null;
+  const absolutePath = (checkout ? directory?.trim() : worktree?.path?.trim() || directory?.trim()) || null;
   const checkoutDirectory = absolutePath ? normalizeWorkspacePath(absolutePath) : null;
   const currentBranch = useGitStore((state) =>
     !remote && checkoutDirectory ? state.directories.get(checkoutDirectory)?.status?.current?.trim() : undefined);
@@ -80,7 +82,8 @@ export function SessionHoverDetails({ session, title, projectLabel, project, pro
   const hostLabel = remote?.hostLabel ?? (host ? redactSensitiveUrl(host.label)
     : isDesktopLocalOriginActive() ? t('desktopHostSwitcher.instance.local') : null);
   const savedBranch = (worktree ? worktree.branch : branch)?.trim();
-  const branchDisplay = currentBranch === 'HEAD'
+  const branchDisplay = checkout ? checkout.branch ?? t('gitView.branch.detachedHead')
+    : currentBranch === 'HEAD'
     ? t('gitView.branch.detachedHead')
     : currentBranch || (savedBranch === 'HEAD' ? null : savedBranch);
   const pathLines = [...(workspacePaths ?? []),

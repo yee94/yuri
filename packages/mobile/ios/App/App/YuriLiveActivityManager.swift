@@ -35,7 +35,7 @@ enum YuriLiveActivityError: LocalizedError {
     }
 }
 
-struct YuriLiveActivityItem {
+struct YuriLiveActivityItem: Codable {
     let sessionId: String
     let title: String
     let status: String
@@ -43,7 +43,7 @@ struct YuriLiveActivityItem {
     let endedAt: Double?
 }
 
-struct YuriLiveActivityRequest {
+struct YuriLiveActivityRequest: Decodable {
     let sessionId: String
     let startedAt: Double?
     let status: String
@@ -97,6 +97,18 @@ enum YuriLiveActivityManager {
         pushTokenListener = listener
     }
 
+    static func retireScopedActivities(except sessionId: String?) async {
+        #if canImport(ActivityKit) && os(iOS)
+        if #available(iOS 17.0, *) {
+            for activity in Activity<YuriActivityAttributes>.activities
+                where activity.attributes.sessionID.hasPrefix("live.") && activity.attributes.sessionID != sessionId {
+                await endImmediately(activity)
+                clearTask(for: activity.attributes.sessionID)
+            }
+        }
+        #endif
+    }
+
     /// Millisecond timestamps (e.g. 1_700_000_000_000) must replace a recovered small counter.
     static func shouldApply(eventVersion: Int, onto current: Int) -> Bool {
         eventVersion > current
@@ -111,12 +123,12 @@ enum YuriLiveActivityManager {
         return false
     }
 
-    static func start(_ request: YuriLiveActivityRequest) async throws -> String? {
+    static func start(_ request: YuriLiveActivityRequest, pushEnabled: Bool = true) async throws -> String? {
         try request.validate(requireStartedAt: true)
         try Self.requireRuntimeSupport()
         #if canImport(ActivityKit) && os(iOS)
         if #available(iOS 17.0, *) {
-            return try await startAvailable(request)
+            return try await startAvailable(request, pushEnabled: pushEnabled)
         }
         #endif
         throw YuriLiveActivityError.unsupported
@@ -187,15 +199,20 @@ enum YuriLiveActivityManager {
 #if canImport(ActivityKit) && os(iOS)
 @available(iOS 17.0, *)
 private extension YuriLiveActivityManager {
-    static func startAvailable(_ request: YuriLiveActivityRequest) async throws -> String? {
+    static func startAvailable(_ request: YuriLiveActivityRequest, pushEnabled: Bool) async throws -> String? {
         let activities = Activity<YuriActivityAttributes>.activities
         var reusable: [Activity<YuriActivityAttributes>] = []
 
         for activity in activities {
             switch activity.activityState {
             case .active, .stale:
-                reusable.append(activity)
-            case .ended, .dismissed:
+                if request.sessionId.hasPrefix("live.") && activity.attributes.sessionID != request.sessionId {
+                    await endImmediately(activity)
+                    clearTask(for: activity.attributes.sessionID)
+                } else {
+                    reusable.append(activity)
+                }
+            case .ended, .dismissed, .pending:
                 await endImmediately(activity)
                 clearTask(for: activity.attributes.sessionID)
             @unknown default:
@@ -230,7 +247,7 @@ private extension YuriLiveActivityManager {
             let activity = try Activity.request(
                 attributes: attributes,
                 content: makeContent(request),
-                pushType: .token
+                pushType: pushEnabled ? .token : nil
             )
             track(request.sessionId)
             ensurePushTokenUpdates(for: activity)
@@ -243,7 +260,7 @@ private extension YuriLiveActivityManager {
     static func matchingActivities(sessionId: String) -> [Activity<YuriActivityAttributes>] {
         let activities = Activity<YuriActivityAttributes>.activities
         let exact = activities.filter { $0.attributes.sessionID == sessionId }
-        return exact.isEmpty ? activities : exact
+        return exact.isEmpty && !sessionId.hasPrefix("live.") ? activities : exact
     }
 
     static func updateAvailable(_ request: YuriLiveActivityRequest) async {
@@ -337,6 +354,9 @@ private extension YuriLiveActivityManager {
             return
         }
         let sessionId = activity.attributes.sessionID
+        if let token = activity.pushToken {
+            emitPushToken(activityId: activityId, sessionId: sessionId, token: hexString(from: token))
+        }
         pushTokenTasks[activityId] = Task {
             for await pushToken in activity.pushTokenUpdates {
                 if Task.isCancelled { break }

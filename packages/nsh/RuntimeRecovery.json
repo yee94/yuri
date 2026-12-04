@@ -1,0 +1,12 @@
+{
+  "en": ["Yuri encountered an error", "Reload Yuri"],
+  "zh-Hans": ["Yuri 遇到了错误", "重新载入 Yuri"],
+  "zh-Hant": ["Yuri 遇到錯誤", "重新載入 Yuri"],
+  "ja": ["Yuri でエラーが発生しました", "Yuri を再読み込み"],
+  "ko": ["Yuri에서 오류가 발생했습니다", "Yuri 다시 불러오기"],
+  "fr": ["Yuri a rencontré une erreur", "Recharger Yuri"],
+  "es": ["Yuri encontró un error", "Recargar Yuri"],
+  "pl": ["W Yuri wystąpił błąd", "Załaduj ponownie Yuri"],
+  "pt-BR": ["O Yuri encontrou um erro", "Recarregar o Yuri"],
+  "uk": ["У Yuri сталася помилка", "Перезавантажити Yuri"]
+}

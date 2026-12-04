@@ -29,7 +29,7 @@ import { useLeaderKeyStore } from '@/stores/useLeaderKeyStore';
 import { useMessageQueueStore, getPendingAdmissionsForScope, getQueueForScope, legacyQueueScope, queueScopeKey, type QueueItem, type QueueScope, type QueuedMessage, type QueuePendingAdmissionItem } from '@/stores/messageQueueStore';
 import { usePermissionStore } from '@/stores/permissionStore';
 import { autoRespondsPermission } from '@/stores/utils/permissionAutoAccept';
-import { beginDraftEstablishingPaint, clearDraftEstablishingPaint, useSessionUIStore } from '@/sync/session-ui-store';
+import { beginDraftEstablishingPaint, claimDraftSubmission, clearDraftEstablishingPaint, restoreDraftSubmission, useSessionUIStore, type DraftSubmissionClaim } from '@/sync/session-ui-store';
 import { ascendingId } from '@/sync/message-id';
 import { useSelectionStore } from '@/sync/selection-store';
 import { useInputStore } from '@/sync/input-store';
@@ -124,7 +124,7 @@ import { queryClient } from '@/lib/queryRuntime';
 import { installedSkillsQueryOptions, readInstalledSkillsSnapshot, useInstalledSkillsQuery } from '@/queries/installedSkillsQueries';
 import { rawAgentsQueryOptions } from '@/queries/configCatalogQueries';
 import { ensureRemoteComposerSessions, readRemoteComposerSessionTitle } from '@/queries/remoteComposerQueries';
-import { useQueryClient } from '@tanstack/react-query';
+import { isCancelledError, useQueryClient } from '@tanstack/react-query';
 import { useCommandsQuery } from '@/queries/commandQueries';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useEffectiveDirectory, useEffectiveWorkspaceDirectories } from '@/hooks/useEffectiveDirectory';
@@ -200,7 +200,7 @@ import {
     shouldConsumeRootAttachmentsOnSubmit,
 } from './chat-input-recovery';
 import { shouldOptimisticPrimarySend } from './optimisticPrimarySend';
-import { captureContactSendFlightSource } from '@/components/assistants/contactSendFlight';
+import { captureContactSendFlightSource, type ContactSendFlightSource } from '@/components/assistants/contactSendFlight';
 import { registerUserSendFlight } from '@/lib/userSendAnimation';
 import { resolveStagedEditBlurDisarm } from './stagedMessageEditDisarm';
 import {
@@ -1786,9 +1786,12 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         commitStagedMessageEdit?: boolean;
         messageID?: string;
         ticket?: OptimisticSendTicket;
+        draftSubmission?: DraftSubmissionClaim;
+        onDraftSessionSent?: (sessionId: string, directory: string | null) => void;
+        onDraftMoved?: (destination: DraftKey) => void;
     }) => {
         if (!controllerWiring) return Promise.reject(new Error('chat-input-surface-incomplete'));
-        return controllerWiring.send({ providerID, modelID, agent, variant, text, attachments, agentMention, parts, systemContext: parts?.filter((part) => part.synthetic).map((part) => ({ text: part.text, synthetic: true })), inputMode, options });
+        return controllerWiring.send({ providerID, modelID, agent, variant, text, attachments, agentMention, parts, systemContext: parts?.filter((part) => part.synthetic).map((part) => ({ text: part.text, synthetic: true })), inputMode, options, onDraftMoved: options.onDraftMoved });
     };
     const abortCurrentOperation = useEvent(() => {
         if (!controllerWiring) return Promise.reject(new Error('chat-input-surface-incomplete'));
@@ -2544,6 +2547,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             starter chips: on mobile the collapsed pill has no mounted textarea,
             so the DOM-first input snapshot would read empty content. */
         presetText?: string;
+        nativeSendSource?: ContactSendFlightSource;
     };
     // Submit flight lives in composer-send-manager, scoped by surface so primary
     // and secondary composers cannot block each other. Establishing follow-ups
@@ -3150,6 +3154,19 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         setPrPickerOpen(true);
     });
 
+    const capturePrimarySendFlight = (nativeSource: ContactSendFlightSource | undefined, media: boolean) => {
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
+        if (nativeSource) return { ...nativeSource, media };
+        const field = textareaRef.current;
+        if (field && !nativeComposerOwnedInput) {
+            const source = captureContactSendFlightSource(field);
+            if (source) return { ...source, media };
+        }
+        if (!media || nativeComposerOwnedInput) return null;
+        const strip = composerFormRef.current?.querySelector('[data-composer-attachment-strip]');
+        const textBox = strip?.getBoundingClientRect();
+        return textBox && textBox.height > 0 ? { text: '', textBox, media: true } : null;
+    };
     const handleSubmit = useEvent(async (options?: SubmitOptions) => {
         if (!surface.active) return;
         if (submissionBlocked) return;
@@ -3239,8 +3256,13 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             const remoteInputStore = surfaceResources.inputStore ?? useInputStore;
             const remoteCapture = submissionCapture
                 ?? (getCurrentInputSnapshot().message === inputSnapshot.message ? captureSubmission() : null);
+            const messageID = ascendingId('msg');
+            const sessionID = surface.commands?.hasNewDraft ? null : surface.sessionID;
+            const sendDelivery = options?.delivery ?? (sessionIsRunning ? 'queue' : 'steer');
             let recoveryKey = draftKey;
             let restoreBody = false;
+            let finishPresentation: (() => void) | undefined;
+            let retainedDraftSend: ReturnType<NonNullable<ChatInputSurface['retainDraftSend']>> | undefined;
             try {
                 const entry = hostRuntime.entry;
                 const sendSelection = { ...surface.selection.value };
@@ -3249,12 +3271,29 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 const syntheticAtSubmit = surfaceResources.getDraft(draftKey)?.syntheticParts ?? [];
                 const syntheticIDs = new Set(syntheticAtSubmit.map((part) => part.partID));
                 const syntheticViews = remoteInputStore.getState().getDraftAttachmentViews(draftKey);
+                if (surface.presentSend && sendDelivery !== 'queue' && inputMode !== 'shell') {
+                    const source = capturePrimarySendFlight(options?.nativeSendSource, sessionID === null && sendableAttachedFiles.length > 0);
+                    finishPresentation = surface.presentSend({
+                        sessionID, messageID, ...sendSelection,
+                        text: messageWithComposerQuotes(quotes, logicalInputMessage),
+                        attachments: sanitizeAttachmentsForSend(sendableAttachedFiles),
+                    });
+                    if (source) registerUserSendFlight(messageID, source);
+                    scrollToBottom?.();
+                }
                 restoreBody = Boolean(remoteCapture && replacePlainDocument(''));
+                if (sessionID === null) retainedDraftSend = surface.retainDraftSend?.();
                 entry.sdk();
+                const prepare = <T,>(read: () => Promise<T>) => read().catch((error: unknown) => {
+                    // An observed query can be cancelled by its last view unmounting.
+                    if (!retainedDraftSend || !isCancelledError(error)) throw error;
+                    entry.sdk();
+                    return read();
+                });
                 const [sendAgents, sendSkills, sendSessions] = await Promise.all([
-                    logicalInputMessage.includes('@') ? remoteQueryClient.ensureQueryData(rawAgentsQueryOptions(entry.location.directory, undefined, entry)) : Promise.resolve([]),
-                    remoteQueryClient.ensureQueryData(installedSkillsQueryOptions(entry.location.directory, undefined, entry)),
-                    logicalInputMessage.includes('@') ? ensureRemoteComposerSessions(remoteQueryClient, hostRuntime.registry, entry) : Promise.resolve([]),
+                    logicalInputMessage.includes('@') ? prepare(() => remoteQueryClient.ensureQueryData(rawAgentsQueryOptions(entry.location.directory, undefined, entry))) : Promise.resolve([]),
+                    prepare(() => remoteQueryClient.ensureQueryData(installedSkillsQueryOptions(entry.location.directory, undefined, entry))),
+                    logicalInputMessage.includes('@') ? prepare(() => ensureRemoteComposerSessions(remoteQueryClient, hostRuntime.registry, entry)) : Promise.resolve([]),
                 ]);
                 entry.sdk();
                 const compiled = compileChatComposerDelivery({ plan: directPlan, agents: sendAgents, installedSkillNames: new Set(sendSkills.map((skill) => skill.name)), sessions: sendSessions,
@@ -3271,18 +3310,20 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                         return [view];
                     }),
                 })));
-                await surface.selection.flush();
-                await surface.backend.send({
+                if (!retainedDraftSend) await surface.selection.flush();
+                await (retainedDraftSend?.send ?? surface.backend.send)({
                     operation: 'send', surfaceID: surface.surfaceID,
-                    sessionID: surface.commands?.hasNewDraft ? null : surface.sessionID,
+                    sessionID,
                     directory: hostRuntime.entry.location.directory, draftKey,
                     onDraftMoved: (destination) => { recoveryKey = destination; },
                     transportIdentity: surface.transportIdentity, runtimeGeneration: surface.runtimeGeneration,
                     deliveryTarget: surface.deliveryTarget, ...sendSelection,
                     text, attachments, parts, inputMode, references: compiled.semantics, agentMention: compiled.agent,
-                    options: { delivery: options?.delivery ?? (sessionIsRunning ? 'queue' : 'steer'), messageID: ascendingId('msg') },
+                    options: { delivery: sendDelivery, messageID },
                 });
                 restoreBody = false;
+                finishPresentation?.();
+                finishPresentation = undefined;
                 for (const attachment of attachments) await surfaceResources.removeAttachment(attachment.id);
                 for (const draft of remoteInlineDrafts) surfaceResources.removeInlineDraft(draft.id);
                 remoteInputStore.getState().consumeDraftSyntheticParts(draftKey, (part) => !syntheticIDs.has(part.partID));
@@ -3294,6 +3335,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 }
                 toast.error(t('chat.chatInput.toast.messageSendFailed'), { description: error instanceof Error ? error.message : String(error) });
             } finally {
+                finishPresentation?.();
+                retainedDraftSend?.release();
                 endSubmissionFlight();
             }
             return;
@@ -3367,6 +3410,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         const draftMessageID = establishingDraftIDAtSubmit
             ? ascendingId('msg')
             : undefined;
+        let draftSubmission: DraftSubmissionClaim | null = null;
+        let sentDraftSession: { sessionId: string; directory: string | null } | undefined;
+        let movedDraftKey: NonNullable<ChatInputSurface['draftKey']> | undefined;
         if (establishingDraftIDAtSubmit && draftMessageID) {
             if (!useComposerSendStore.getState().beginEstablishing({
                 draftID: establishingDraftIDAtSubmit,
@@ -3379,20 +3425,18 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         // Establishing spans the UI prelude (paint) and the manager claim. Both
         // are released together so a dropped create cannot strand either half.
         const abortEstablishing = (): void => {
-            clearDraftEstablishingPaint();
-            if (establishingDraftIDAtSubmit) {
+            if (draftSubmission) restoreDraftSubmission(draftSubmission);
+            if (draftMessageID) clearDraftEstablishingPaint(draftMessageID);
+            if (establishingDraftIDAtSubmit && useComposerSendStore.getState().getEstablishing()?.primaryMessageID === draftMessageID) {
                 useComposerSendStore.getState().clearEstablishing(establishingDraftIDAtSubmit);
             }
         };
         // Land staged follow-ups into the materialized session queue, or clear
         // establishing when create never produced a session id.
         const drainOrClearEstablishingFollowUps = (draftID: string): void => {
-            const sessionId = useSessionUIStore.getState().currentSessionId;
-            const directory = (
-                (sessionId ? useSessionUIStore.getState().getDirectoryForSession(sessionId) : null)
-                ?? currentDirectory
-                ?? ''
-            );
+            if (useComposerSendStore.getState().getEstablishing()?.primaryMessageID !== draftMessageID) return;
+            const sessionId = sentDraftSession?.sessionId;
+            const directory = sentDraftSession?.directory;
             if (!sessionId || !directory) {
                 useComposerSendStore.getState().clearEstablishing(draftID);
                 return;
@@ -3477,8 +3521,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         // Capture before the draft clears; the native iOS field has no DOM frame.
         const sendFlightSource = clearedComposerBeforeDispatch
             && !replacingMessage
-            && !nativeComposerOwnedInput
-            && shouldOptimisticPrimarySend({
+            && (draftMessageID || shouldOptimisticPrimarySend({
                 surfaceKind: surface.kind,
                 currentSessionId,
                 queuedOnly,
@@ -3487,20 +3530,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 inputMode,
                 localCommand,
                 nativeGoal,
-            })
-            && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-            && textareaRef.current
-            ? captureContactSendFlightSource(textareaRef.current)
+            }))
+            ? capturePrimarySendFlight(options?.nativeSendSource, Boolean(draftMessageID && sendableAttachedFiles.length))
             : null;
-        if (clearedComposerBeforeDispatch) {
-            replacePlainDocument('');
-            if (quotesRideAlong && composerQuoteScope) {
-                useComposerQuoteStore.getState().clear(composerQuoteScope);
-                quotesClearedForSubmit = true;
-            }
-            setHistoryIndex(-1);
-            setExpandedInput(false);
-        }
         // When true, flight ownership transfers to sendPromise.finally (do not release in finally).
         let transferFlightToSendPromise = false;
         // Pre-await optimistic paint for an existing primary session (not secondary/queue/local-command).
@@ -3509,11 +3541,43 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         let messageEditCommitTarget: { sessionId: string; messageId: string } | undefined;
         const editRuntimeAtSubmit = surfaceResources.captureRuntime();
         let handedOptimisticToSendPromise = false;
+        let composerCleared = false;
+        let syntheticParts: ReturnType<typeof surfaceResources.consumeSyntheticParts> | undefined;
+        const draftConfigKey = draftMessageID ? useConfigStore.getState().activeDirectoryKey : undefined;
+        const draftSendSelection = draftMessageID ? resolvePrimaryComposerSendConfig({
+            captured: capturePrimaryComposerSendConfig(useConfigStore.getState()),
+            surfaceSelection: surface.selection.value,
+        }) : undefined;
 
         try {
+        if (draftMessageID) {
+            const painted = beginDraftEstablishingPaint({
+                messageID: draftMessageID,
+                providerID: draftSendSelection?.providerID ?? '',
+                modelID: draftSendSelection?.modelID ?? '',
+                agent: draftSendSelection?.agent,
+                text: quotesRideAlong ? messageWithComposerQuotes(quotesAtSubmit, logicalInputMessage) : logicalInputMessage,
+                attachments: sanitizeAttachmentsForSend(sendableAttachedFiles),
+            });
+            if (!painted) return;
+            if (sendFlightSource) registerUserSendFlight(draftMessageID, sendFlightSource);
+        }
+        if (clearedComposerBeforeDispatch) {
+            composerCleared = Boolean(replacePlainDocument(''));
+            if (quotesRideAlong && composerQuoteScope) {
+                useComposerQuoteStore.getState().clear(composerQuoteScope);
+                quotesClearedForSubmit = true;
+            }
+            setHistoryIndex(-1);
+            setExpandedInput(false);
+        }
+        if (draftMessageID) {
+            draftSubmission = claimDraftSubmission();
+            if (!draftSubmission) return;
+        }
+        if (draftSubmission) syntheticParts = surfaceResources.consumeSyntheticParts();
         // Existing primary session ordinary send: paint user row + "sending message"
         // synchronously before selection.flush so the list does not wait on async work.
-        // Incomplete provider/model snapshots skip the ticket (no fabricated display IDs).
         // Secondary surfaces keep their pending-row path and never create a primary ticket.
         // Shell skips tickets: routeMessage shell path does not settle/consume them.
         const shouldCreateOptimisticPrimarySend = shouldOptimisticPrimarySend({
@@ -3549,7 +3613,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 }),
                 surfaceSelection: surface.selection.value,
             });
-            if (!messageEditCommitTarget && optimisticConfig?.providerID && optimisticConfig?.modelID) {
+            if (!messageEditCommitTarget) {
                 const rootAttachments = sanitizeAttachmentsForSend(sendableAttachedFiles);
                 optimisticTicket = sessionActions.beginOptimisticSend({
                     sessionId: currentSessionId,
@@ -3557,10 +3621,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     content: quotesRideAlong
                         ? messageWithComposerQuotes(quotesAtSubmit, logicalInputMessage)
                         : logicalInputMessage,
-                    providerID: optimisticConfig.providerID,
-                    modelID: optimisticConfig.modelID,
-                    agent: optimisticConfig.agent,
-                    variant: optimisticConfig.variant,
+                    providerID: optimisticConfig?.providerID ?? '',
+                    modelID: optimisticConfig?.modelID ?? '',
+                    agent: optimisticConfig?.agent,
+                    variant: optimisticConfig?.variant,
                     onMessageID: sendFlightSource
                         ? (messageID) => registerUserSendFlight(messageID, sendFlightSource)
                         : undefined,
@@ -3589,7 +3653,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             : null;
         const capturedSendConfig = queuedOnly ? queuedMessagesToSend[0]?.sendConfig : undefined;
         // Queued-only with a captured sendConfig already owns the selection; skip flush.
-        if (!(queuedOnly && capturedSendConfig)) {
+        if (!draftSubmission && !(queuedOnly && capturedSendConfig)) {
             await surface.selection.flush();
         }
         // Primary session must still be the one this handler started for.
@@ -3609,6 +3673,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         // undefined even when the composer UI already has a model. Surface
         // selection is the user-visible truth and unblocks that silent path.
         const resolveSendConfig = async () => {
+            if (draftSubmission) {
+                if (draftSendSelection) return draftSendSelection;
+                const config = useConfigStore.getState();
+                const capturedDirectory = draftSubmission.draft.bootstrapPendingDirectory ?? draftSubmission.draft.directoryOverride ?? draftSubmission.directoryFallback;
+                const key = draftConfigKey ?? getConfigDirectoryKey(capturedDirectory);
+                const scoped = config.directoryScoped[key] ?? (config.activeDirectoryKey === key ? config : undefined);
+                return scoped ? capturePrimaryComposerSendConfig(scoped) : undefined;
+            }
             let sendConfig = capturedSendConfig
                 ? { ...capturedSendConfig }
                 : surface.kind === 'primary'
@@ -3682,7 +3754,12 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             if (!providerRefreshAttempted) {
                 providerRefreshAttempted = true;
                 try {
-                    await useConfigStore.getState().loadProviders({ forceRefresh: true, source: 'chat-input-send-recovery' });
+                    if (draftSubmission && !isQueueAdmissionRuntimeCurrent(editRuntimeAtSubmit, surfaceResources.captureRuntime())) return;
+                    await useConfigStore.getState().loadProviders({
+                        forceRefresh: true,
+                        source: 'chat-input-send-recovery',
+                        directory: draftSubmission?.draft.bootstrapPendingDirectory ?? draftSubmission?.draft.directoryOverride ?? draftSubmission?.directoryFallback ?? undefined,
+                    });
                     sendConfig = await resolveSendConfig();
                     providerIdToSend = sendConfig?.providerID;
                     modelIdToSend = sendConfig?.modelID;
@@ -3722,6 +3799,11 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         // Pin first-submit session/directory so backend cannot re-route after a mid-flight switch.
         // draftMessageID / establishingDraftIDAtSubmit were claimed before the first await.
         const sendMessageOptions = {
+            ...(draftSubmission ? {
+                draftSubmission,
+                onDraftSessionSent: (sessionId: string, directory: string | null) => { sentDraftSession = { sessionId, directory }; },
+                onDraftMoved: (destination: NonNullable<ChatInputSurface['draftKey']>) => { movedDraftKey = destination; },
+            } : {}),
             ...(delivery ? { delivery } : {}),
             commitStagedMessageEdit: !queuedOnly && delivery !== 'queue',
             ...(optimisticTicket
@@ -3757,9 +3839,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         const additionalParts: Array<{ text: string; attachments?: AttachedFile[]; synthetic?: boolean }> = [];
         const currentSkillNames = new Set(readInstalledSkillsSnapshot(queryClient, currentDirectory).map((skill) => skill.name));
         const semanticReferences: ComposerReferenceSemantic[] = [];
-
-        // Consume any pending synthetic parts (from conflict resolution, etc.)
-        const syntheticParts = resourcePolicy ? undefined : surfaceResources.consumeSyntheticParts();
+        if (!draftSubmission && !resourcePolicy) syntheticParts = surfaceResources.consumeSyntheticParts();
 
         // Process queued messages first
         for (let i = 0; i < queuedMessagesToSend.length; i++) {
@@ -3881,32 +3961,10 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
 
         if (!primaryText && primaryAttachments.length === 0 && additionalParts.length === 0) return;
 
-        // New-session draft: paint "establishing conversation" before clearing
-        // the composer. Otherwise the draft dialog stays visible with an empty
-        // input while response-style prep (and later createWithPrompt)
-        // still run — claimDraftSubmission is too late for that gap.
-        if (establishingDraftIDAtSubmit && draftMessageID) {
-            const painted = await beginDraftEstablishingPaint({
-                messageID: draftMessageID,
-                providerID: providerIdToSend,
-                modelID: modelIdToSend,
-                agent: agentNameToSend,
-                text: primaryText,
-                attachments: primaryAttachments,
-                additionalParts,
-                agentMentionName,
-            });
-            if (!painted) {
-                return;
-            }
-            // Establishing was claimed before the first await; abort if the draft rotated.
-            if (!useComposerSendStore.getState().isEstablishing(establishingDraftIDAtSubmit)) {
-                abortEstablishing();
-                return;
-            }
-        }
+        if (draftSubmission && !isQueueAdmissionRuntimeCurrent(editRuntimeAtSubmit, surfaceResources.captureRuntime())) return;
 
         const restoreFailedSubmission = async (): Promise<boolean> => {
+            if (draftSubmission && !isQueueAdmissionRuntimeCurrent(editRuntimeAtSubmit, surfaceResources.captureRuntime())) return true;
             restoreSubmitQuotes();
             // Drop the establishing prelude if claim never took over (or send aborted).
             abortEstablishing();
@@ -3937,18 +3995,23 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             if (surfaceResources.pendingInput?.text === inputSnapshot.message) {
                 surfaceResources.consumePendingInput();
             }
-            if (submissionCapture) recoverSubmission(submissionCapture);
+            if (!isQueueAdmissionRuntimeCurrent(editRuntimeAtSubmit, surfaceResources.captureRuntime())) return true;
+            if (submissionCapture) recoverSubmission(movedDraftKey
+                ? { ...submissionCapture, key: movedDraftKey, keyID: draftKeyString(movedDraftKey) } : submissionCapture);
             // Skip restore CAS when there were no root attachments to reinstate.
             let attachmentsOk = true;
-            if (inputAttachmentsSnapshot.length > 0) {
+            if (!draftSubmission && inputAttachmentsSnapshot.length > 0) {
                 attachmentsOk = await surfaceResources.restoreAttachments(inputAttachmentsSnapshot);
             }
-            if (syntheticParts) surfaceResources.restoreSyntheticParts(syntheticParts);
+            if (syntheticParts) {
+                surfaceResources.restoreSyntheticParts(syntheticParts);
+                syntheticParts = undefined;
+            }
             if (drafts.length > 0) surfaceResources.restoreInlineDrafts(drafts);
             return attachmentsOk;
         };
 
-        // Clear queue and input
+        // Clear queue resources captured for this submission.
         if (!resourcePolicy && currentSessionId && queuedMessageId) {
             const queuedItem = currentQueueScope
                 ? getQueueForScope(useMessageQueueStore.getState(), currentQueueScope).find((message) => message.id === queuedMessageId || message.queueItemID === queuedMessageId)
@@ -3959,13 +4022,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         } else if (!resourcePolicy && currentSessionId && queuedMessagesToSend.length > 0) {
             if (currentQueueScope) clearQueue(currentQueueScope);
         }
-        if (!queuedOnly && !resourcePolicy) {
-            replacePlainDocument('');
-            // Clear per-session draft on submit
-            // Reset message history navigation state
-            setHistoryIndex(-1);
-            // Close expanded input overlay when submitting
-            setExpandedInput(false);
+        if (!queuedOnly && !resourcePolicy && !draftSubmission) {
             // Delivery uses captured attachment views; draft cleanup stays best-effort.
             if (shouldConsumeRootAttachmentsOnSubmit({
                 queuedOnly,
@@ -4322,7 +4379,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             void sendPromise.then(() => {
                 drainOrClearEstablishingFollowUps(establishingDraftIDAtSubmit);
             }).catch(() => {
-                useComposerSendStore.getState().clearEstablishing(establishingDraftIDAtSubmit);
+                abortEstablishing();
             });
         }
 
@@ -4418,6 +4475,8 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         if (!isMobile) {
             textareaRef.current?.focus();
         }
+        } catch (error) {
+            toast.error(t('chat.chatInput.toast.messageSendFailed'), { description: error instanceof Error ? error.message : String(error) });
         } finally {
             // Ticket not handed to sendPromise: rollback optimistic row and drop the
             // "editing" paint (flush stale, missing model, queue delegate, etc.).
@@ -4434,15 +4493,20 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
             }
             if (!transferFlightToSendPromise) {
                 clearNativeQueueAdmission();
-                if (clearedComposerBeforeDispatch && submissionCapture) {
+                if (composerCleared && submissionCapture && isQueueAdmissionRuntimeCurrent(submissionCapture.runtime, surfaceResources.captureRuntime())) {
                     recoverSubmission(submissionCapture);
                     restoreSubmitQuotes();
+                }
+                if (draftSubmission && !sentDraftSession && syntheticParts && isQueueAdmissionRuntimeCurrent(editRuntimeAtSubmit, surfaceResources.captureRuntime())) {
+                    surfaceResources.restoreSyntheticParts(syntheticParts);
                 }
                 endSubmissionFlight();
                 // Early-exit / awaited magic-prompt paths do not use sendPromise.then
                 // drain. If create already selected a session, land follow-ups there;
                 // otherwise drop establishing so Mod+N is not stuck.
                 if (establishingDraftIDAtSubmit) {
+                    if (!sentDraftSession && draftSubmission) restoreDraftSubmission(draftSubmission);
+                    clearDraftEstablishingPaint(draftMessageID);
                     drainOrClearEstablishingFollowUps(establishingDraftIDAtSubmit);
                 }
             }
@@ -4450,8 +4514,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
     });
 
     // Send matches Enter. Default follow-up is queue; Cmd/Ctrl+Enter is the steer shortcut.
-    const handlePrimaryAction = useEvent(() => {
-        if (hostRuntime?.entry.location.hostId && !surface.isolatedControls) { void handleSubmit(); return; }
+    const handlePrimaryAction = useEvent((nativeSendSource?: ContactSendFlightSource) => {
+        const options = nativeSendSource ? { nativeSendSource } : undefined;
+        if (hostRuntime?.entry.location.hostId && !surface.isolatedControls) { void handleSubmit(options); return; }
         if (getLocalChatCommand(getCurrentInputSnapshot().message, inputMode) === 'btw') {
             void handleSubmit();
             return;
@@ -4479,9 +4544,9 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
         if (followUpAction.kind === 'queue') {
             queueMessageFromEvent();
         } else if (followUpAction.delivery) {
-            void handleSubmit({ delivery: followUpAction.delivery });
+            void handleSubmit({ ...options, delivery: followUpAction.delivery });
         } else {
-            void handleSubmit();
+            void handleSubmit(options);
         }
     });
 
@@ -6952,12 +7017,12 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                 }
             }
         },
-        onSend: (text, isCurrent) => {
+        onSend: (text, isCurrent, sourceFrame) => {
             if (textareaRef.current) textareaRef.current.value = text;
             handoffNativeComposerSendToWeb({
                 text,
                 applyDocument: applyProgrammaticEdit,
-                submit: () => { if (isCurrent()) handlePrimaryAction(); },
+                submit: () => { if (isCurrent()) handlePrimaryAction(sourceFrame ? { text, textBox: sourceFrame } : undefined); },
             });
         },
         onAbort: handleAbort,
@@ -8139,6 +8204,14 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     <SessionRecoveryNotice sessionId={currentSessionId} directory={sessionRecoveryDirectory} />
                 ) : null}
                 {queuedMessageSurface}
+                {nativeIosComposerActive && composerQuotes.length > 0 ? (
+                    <div
+                        data-native-composer-quotes="true"
+                        className="mb-1.5 rounded-2xl bg-[var(--surface-background)]/92 backdrop-blur-md pb-2 shadow-sm ring-1 ring-[var(--yuri-mobile-border,var(--interactive-border))]"
+                    >
+                        {composerInputHeader}
+                    </div>
+                ) : null}
                 </div>
                 </div>
                 <div
@@ -8162,7 +8235,7 @@ const ChatInputRuntime: React.FC<ChatInputProps> = ({
                     // Establishing follow-ups intentionally ignore this pending gate in handlers.
                     pending={canAbort || (sendPhase.inFlight && !sendPhase.establishing)}
                     isMobile={isMobile}
-                    onSubmit={handlePrimaryAction}
+                    onSubmit={() => handlePrimaryAction()}
                     data-mobile-composer-surface={isMobile ? 'true' : undefined}
                     expanded={isComposerExpanded}
                     className={cn(

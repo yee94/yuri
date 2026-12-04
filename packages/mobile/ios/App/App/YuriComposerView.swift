@@ -347,6 +347,19 @@ final class YuriComposerView: UIView, UITextViewDelegate {
         return scrollChrome.convert(scrollChrome.bounds, to: host).contains(point)
     }
 
+    func sendOrigin(in webView: UIView, text: String) -> CGRect {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !attachmentStrip.isHidden {
+            return attachmentStrip.convert(attachmentStrip.bounds, to: webView)
+        }
+        let inset = textView.textContainerInset
+        let padding = textView.textContainer.lineFragmentPadding
+        let bounds = textView.bounds
+        let content = CGRect(x: inset.left + padding, y: inset.top,
+                             width: bounds.width - inset.left - inset.right - 2 * padding,
+                             height: bounds.height - inset.top - inset.bottom)
+        return textView.convert(content, to: webView)
+    }
+
     func restTop(in host: UIView) -> CGFloat {
         var top = convert(bounds, to: host).minY
         if !queueSendButton.isHidden {

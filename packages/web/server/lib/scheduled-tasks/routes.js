@@ -472,6 +472,7 @@ export const registerScheduledTaskRoutes = (app, dependencies) => {
         type: 'yuri:event-stream-ready',
         properties: {
           connectedAt: Date.now(),
+          sessionWork: true,
         },
       });
     } catch {

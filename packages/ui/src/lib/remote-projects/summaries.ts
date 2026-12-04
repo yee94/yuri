@@ -1,5 +1,5 @@
 import type { SessionIndexSession } from '@/lib/session-index-api';
-import { normalizeDirectoryKey } from '@/lib/pathNormalization';
+import { normalizeDirectoryKey } from '../pathNormalization';
 
 export interface RemoteWorktreeTopology {
   projectDirectories: Record<string, string[]>;

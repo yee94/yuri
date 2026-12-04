@@ -196,4 +196,36 @@ describe('phone /btw page', () => {
     expect(useSessionBtwStore.getState().entries).toEqual({});
     expect(api.generateSessionAside.mock.calls[0][0].signal.aborted).toBe(true);
   });
+
+  test('remote session secondary (draft host) also pushes the /btw page and clears its host-scoped conversation on Back', async () => {
+    const remoteGenerate = vi.fn<({ signal }: { signal: AbortSignal }) => Promise<never>>(() => new Promise(() => {}));
+    const remoteHost = {
+      key: 'hub:remote-host:/remote',
+      location: { hubId: 'hub', hostId: 'remote-host', directory: '/remote' },
+      sdk: () => ({}),
+      service: () => ({ applySendSelection: async () => {}, generateSessionAside: remoteGenerate }),
+    } as unknown as import('@/lib/remote-projects/registry').HostRuntimeEntry;
+    const remoteTarget = { sessionId: 'remote-ses', directory: '/remote', host: remoteHost };
+    useSessionNavigationStore.getState().openRemoteSession(
+      { id: 'remote-project', hostId: 'remote-host', path: '/remote' },
+      remoteHost.location,
+      'remote-ses',
+    );
+    useMobileNavigationStore.getState().openRemoteProject();
+    await act(async () => renderShell());
+    await act(async () => { expect(pushPhoneBtw(remoteTarget)).toBe(true); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+
+    const pages = host.querySelectorAll<HTMLElement>('[data-mobile-secondary-page]');
+    expect(pages).toHaveLength(2);
+    expect(isPhoneBtwScopeOpen(remoteTarget)).toBe(true);
+    await act(async () => { void useSessionBtwStore.getState().ask(remoteTarget, 'Remote why?'); });
+    const signal = remoteGenerate.mock.calls[0][0].signal;
+    await act(async () => { expect(systemBack?.()).toBe(true); });
+
+    expect(host.querySelectorAll('[data-mobile-secondary-page]')).toHaveLength(1);
+    expect(isPhoneBtwScopeOpen(remoteTarget)).toBe(false);
+    expect(signal.aborted).toBe(true);
+    expect(useSessionBtwStore.getState().entries).toEqual({});
+  });
 });

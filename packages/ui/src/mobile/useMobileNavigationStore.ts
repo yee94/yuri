@@ -245,6 +245,7 @@ export const useMobileNavigationStore = create<MobileNavigationStore>((set, get)
               sessionId: target.sessionId,
               directory: target.directory ?? null,
             }],
+            ...(state.secondary.btw ? { btw: state.secondary.btw } : {}),
           },
         }
       : state
@@ -266,12 +267,21 @@ export const useMobileNavigationStore = create<MobileNavigationStore>((set, get)
   },
   pushBtw: (target) => {
     const secondary = get().secondary;
-    if (secondary?.kind !== 'chat') return false;
-    set({ secondary: { ...secondary, btw: { sessionId: target.sessionId, directory: target.directory ?? null } } });
+    if (!target.sessionId || (secondary?.kind !== 'chat' && secondary?.kind !== 'draft')) return false;
+    set({
+      secondary: {
+        ...secondary,
+        btw: {
+          sessionId: target.sessionId,
+          directory: target.directory ?? null,
+          ...(target.host ? { host: target.host } : {}),
+        },
+      },
+    });
     return true;
   },
   popBtw: () => set((state) => {
-    if (state.secondary?.kind !== 'chat' || !state.secondary.btw) return state;
+    if ((state.secondary?.kind !== 'chat' && state.secondary?.kind !== 'draft') || !state.secondary.btw) return state;
     const { btw: _btw, ...secondary } = state.secondary;
     return { secondary };
   }),
@@ -333,9 +343,11 @@ export const pushPhoneBtw = (target: MobileBtwRoute): boolean =>
 /** True while the phone `/btw` page owns this scope's conversation lifetime. */
 export const isPhoneBtwScopeOpen = (target: MobileBtwRoute): boolean => {
   const secondary = useMobileNavigationStore.getState().secondary;
-  return secondary?.kind === 'chat'
-    && secondary.btw?.sessionId === target.sessionId
-    && normalizePath(secondary.btw.directory) === normalizePath(target.directory);
+  const btw = (secondary?.kind === 'chat' || secondary?.kind === 'draft') ? secondary.btw : undefined;
+  return Boolean(btw)
+    && btw?.sessionId === target.sessionId
+    && normalizePath(btw.directory) === normalizePath(target.directory)
+    && btw?.host?.key === target.host?.key;
 };
 
 /** Routes nested sessions through the native phone stack while other runtimes keep their owner. */

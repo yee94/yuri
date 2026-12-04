@@ -99,6 +99,48 @@ export const isShellErrorLine = (line: string): boolean => SHELL_ERROR_LINE_PATT
 
 export const isShellErrorContextLine = (line: string): boolean => SHELL_ERROR_CONTEXT_PATTERN.test(line);
 
+const EVENT_LABEL_KEYS = ['target', 'event', 'type', 'name'];
+const EVENT_META_KEYS = ['state', 'status', 'level', 'step_type', 'tool_name', 'name', 'step_index', 'duration_seconds', 'message', 'error', 'ok', 'detected'];
+
+const isEventScalar = (value: unknown): boolean => value === null || typeof value !== 'object';
+const isEventRecord = (value: unknown): value is Record<string, unknown> => (
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+);
+
+const formatEventValue = (value: unknown): string => {
+    if (Array.isArray(value)) return `[${value.length}]`;
+    if (!isEventRecord(value)) return String(value);
+    const entries = Object.entries(value);
+    const fields = entries.filter(([, child]) => isEventScalar(child)).slice(0, 3);
+    if (fields.length === 0) return `{${entries.length}}`;
+    return `{${fields.map(([key, child]) => `${key}=${String(child)}`).join(', ')}${entries.length > fields.length ? ', …' : ''}}`;
+};
+
+const hasWarningEventField = (record: Record<string, unknown>): boolean => (
+    record.detected === false || record.ok === false || record.level === 'error' || record.level === 'warn'
+    || record.state === 'ERROR' || record.state === 'FAILED' || record.status === 'ERROR' || record.status === 'FAILED'
+    || record.error != null
+);
+
+export const describeShellEvent = (record: Record<string, unknown>) => {
+    const labelKey = EVENT_LABEL_KEYS.find((key) => record[key] != null && isEventScalar(record[key]));
+    const label = labelKey ? String(record[labelKey]) : null;
+    const payload = label === null ? undefined : record[label];
+    const rest = Object.entries(record).filter(([key]) => key !== labelKey);
+    const fields = rest.length === 1 && rest[0][0] === label && isEventRecord(payload) ? Object.entries(payload) : rest;
+    const scalars = fields.filter(([, value]) => isEventScalar(value));
+    const priority = (key: string) => {
+        const index = EVENT_META_KEYS.indexOf(key);
+        return index < 0 ? EVENT_META_KEYS.length : index;
+    };
+    const detail = (scalars.length > 0 ? scalars : fields)
+        .sort(([a], [b]) => priority(a) - priority(b))
+        .slice(0, 5)
+        .map(([key, value]) => `${key}=${formatEventValue(value)}`)
+        .join(' · ');
+    return { label, detail, warning: hasWarningEventField(record) || (isEventRecord(payload) && hasWarningEventField(payload)) };
+};
+
 const truncateSummaryToken = (value: string, maxLength: number): string => {
     const compact = value.replace(/\s+/g, ' ').trim();
     if (compact.length <= maxLength) {

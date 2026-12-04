@@ -1,0 +1,209 @@
+# Android Host
+
+`com.yee94.yuri.nsh` 的 Android Host，与 `packages/nsh/ios/*.swift` 对等移植。
+一个 `AndroidManifest.xml`、一个 `MainActivity`、一个 `com.longbridge.nsh.NshView`
+引擎；TSX 层（`App.tsx` 等）不改，`nsh.json` 不改。
+
+## 构建
+
+前置：
+
+- Android SDK：`platforms/android-35`、`build-tools`（含 `aapt2`、`d8`、`zipalign`、`apksigner`）、
+  `platform-tools`（可选，安装用）。`ANDROID_HOME` / `ANDROID_SDK_ROOT` 或常见安装位置。
+- JDK 17+（`javac --release 17`），`JAVA_HOME` 或 PATH。
+- NSH distribution：`embed/android/nsh.aar`（`NSH_DIST`，默认从 `NSH_BIN` 推导）。
+- `nsh` 可执行文件（`NSH_BIN`，默认 PATH），用于把 TSX 编译成 `bundle.nshc`。
+
+```sh
+export NSH_BIN="/path/to/nsh/bin/nsh"
+export NSH_DIST="/path/to/nsh"        # 含 embed/android/nsh.aar
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+
+bun run --cwd packages/nsh android:build
+```
+
+产物：`packages/nsh/.nsh/out/YuriNative.apk`（debug keystore 自动生成于
+`~/.android/debug.keystore`）。构建证据：`.nsh/out/android-evidence.json`。
+可用 `NSH_ANDROID_BUILD_OUTPUT` 指定独立的构建输出目录。
+脚本直接调用 SDK 工具，无 Gradle、无 Kotlin。
+使用 `node packages/nsh/scripts/build-ota-sdk.mjs android` 从当前锁定的 NSH 提交生成的 SDK 在原生层包含以下 Android 性能与交互补丁。
+- `Mounter` 不再为任何 View 创建 `Backdrop`（`backdropFilter` 不生效），且强制 `decor.continuous = false`（禁用 `borderCurve: 'continuous'`，统一走硬件 `ViewOutlineProvider` 避免 `Box.drawInCorners()` 多遍离屏角区裁剪）；`Effects.read` 在完整读取协议字节后过滤所有 `blur > 0` 的模糊 `boxShadow`（保留 `blur <= 0` 的硬边焦点环如 `focus-visible:ring-*`）并清零 `filter: blur(...)` / `drop-shadow(...)`（保留色彩 `matrix`）。
+- `ScrollBox` 在 `setContentSize` 尺寸未变时跳过冗余 `layout()`，且惯性滚动不再使用逐帧重绘的 `Glide` 循环。
+- 多档底部 `Sheet` 与其纵向 `ScrollBox` 在原生触摸处理中交接。上滑先展开面板，再滚正文。下滑先滚回正文顶部，再收起面板。同一次拖动可跨过边界，停靠和关闭仍由 `Sheet` 处理。
+- `nsh-engine` 在 Android 适度提高引擎线程优先级（`nice -4`），`nsh-core` `List` 在快速滚动时优先补齐视口缺口并限制前瞻挂载上限（急迫 3 行/帧、平稳 1 行/帧），降低长对话向上惯性滚动（fling）掉帧。
+- `nsh-base` `Sheet` 在非最大停靠档位（如 72%）落位后为 body 设置 `settled_bottom_inset`，拖动与弹簧期间以及最大档位（98%）保持为 `0`，使多档半浮层（有无 `footer` 均适用）在低档可滚到末尾、高档滚到底无额外空白，且拖动过程零重排。
+- 全仓静态守卫：`android-surface-cost.test.ts` 拦截未对 Android 排除的模糊效果、连续圆角、内联 `boxShadow` 与 Tailwind `shadow-*` 模糊阴影类；`list-perf-guard.test.ts` 守卫全部生产 `<List>` 禁止在 cell 内使用破坏复用的单元素 `<Each of={[...]}>` 且要求带 `onScroll` 的 `<List>` 显式声明 `scrollEventThrottle`。
+NSH 0.8.0 自带单图元透明度优化，半浮层的单色遮罩由 HWUI 直接应用淡入淡出的透明度，省去全屏离屏缓冲。
+同一 SDK 提供系统文件选择器的生命周期接线。`MainActivity` 将原生 `ForegroundHold` 同步传递给 `NshView`，选择器覆盖主 Activity 时保留原草稿和选择操作，退出选择器后沿用正常前后台管理。验证系统选择器时使用含此接线的 SDK 构建 APK。
+二维码解码使用已有的 `libs/zxing-core-3.5.3.jar`，构建脚本离线校验固定 SHA-256 后参与 javac/d8。Camera2 分别选择 `SurfaceHolder` 预览流和 YUV 解码流，预览固定相机缓冲区尺寸，按传感器和屏幕方向等比居中裁切。`QrZxingDecoder` 在设备端读取最新亮度帧，只识别 QR，不将二维码内容写入日志。
+
+APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
+`lib/<abi>/libnsh.so`（来自 `jni/`，store 不压缩）、`assets/nsh`（TSX bundle）、
+`assets/terminal-ghostty*`（离线终端资源）、`res/`（图标与启动页）。
+
+系统开屏与应用内连接加载共用整窗中心的 120×120dp Logo 画布。Android 12 起在系统开屏图标画布内留透明边距，系统开屏退出时直接交接首个应用画面。旧版本的启动窗口背景用相同尺寸，应用内容沿用 NSH 的安全区处理。
+
+## 布局
+
+| 路径 | 内容 |
+| --- | --- |
+| `AndroidManifest.xml` | 包名、权限、`MainActivity`、`yuri://connect` 深链 |
+| `src/com/yee94/yuri/nsh/` | 全部 Java 源码，包名 `com.yee94.yuri.nsh` |
+| `res/` | 主题、启动页、图标 |
+| `tests/` | JVM 单测（无 JUnit），用 `javac` + `java` 直接运行 |
+| `../scripts/build-android.mjs` | 构建脚本 |
+
+## 宿主调用
+
+本目录负责的 Host 调用：
+
+| 调用 | 说明 |
+| --- | --- |
+| `appearance.reset` / `appearance.apply` / `appearance.fonts.retry` | 语义色板整包校验、`cssVars` + 字体 token 覆盖、状态栏图标配色、字体投影重试；返回 `{...fontState, fontRevision, systemColorScheme}` |
+| `native.clientMetadata` | 版本/构建 + 固定 updates 阻塞项，内容无关 |
+| `native.diagnostics.status` / `setEnabled` / `append` / `export` | 有界内存 ring、内容无关事件投影、`ACTION_CREATE_DOCUMENT` 导出（有真实完成回调） |
+| `navigation.anchor` | 唯一 surface 坐标；Android 无 AX identifier 时返回 `null` |
+| `navigation.back` | 在前台触发 `NshView.handleBack()` 退栈，供自定义悬浮返回按钮复用原生 `NavStack` 返回流程 |
+| `navigation.keyboard-handoff` | 窗口临时接管已可见的输入法，首条消息换页后由会话编辑器接管焦点 |
+| `feedback.layout` | 只读顶部 inset/平台 Toolbar 几何 |
+| `schedule.dateContext` | IANA 时区偏移与 DST transition，`java.time` |
+| `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS。项目图标单选复用前台保留，读取不超过 5 MiB，直接返回选中的字节与类型 |
+| `runtime.uploadStagedAttachment` / `previewStagedAttachment` / `discardStagedAttachment` | 普通会话只在提交时上传本机草稿附件，沿用 25 MiB 校验、SHA-256 和目标 Host 授权。图片预览读取本机缩略图，草稿移除后释放设备副本 |
+| `camera.scan` | `QrScanner` 提供 Camera2 预览、取景框和左上角圆形返回。`backLabel` 从客户端字典传入。取消、权限和扫码结果仍交给原连接流程 |
+
+注册的 NSH 原生组件：
+
+| 组件 | Android 行为 |
+| --- | --- |
+| `yuri.datePicker` | `CalendarView` inline 单日期；严格 `yyyy-MM-dd`、周起始、min/max |
+| `yuri.switch` | Android 系统 `Switch`，用户选择交给 TSX 的 `checked` owner |
+| `yuri.newSession.inputAX` | 结构化定位唯一输入框并写 `contentDescription`；歧义时报 `failure` 事件 |
+| `yuri.input.metadata` | 校验同形快照，Android 无 AX identifier → 报 `unsupported` |
+| `yuri.composer.spellcheck` | 移植 lease/coordinator 生命周期；Android 无 per-editor spellcheck → `unsupported`，绝不写 |
+| `yuri.chat.headerCollapse` | Android 无平台导航栏可变换 → `unsupported` |
+| `yuri.sheet.presentation` | Android 使用 NSH 自带 Sheet fallback；组件仅校验 props |
+| `yuri.gui.previewContent` | 将已挂载的 GUI WebView 放入标准 `NativeSheet`，只消费当前原生呈现票据 |
+
+`MainActivity` 装配全部 Bridge（含其他文件的 `RuntimeBridge`、`Resource*`、
+`GuiPlugin*`、`Terminal*`、`RemoteDesktop*`、`VoiceRecognition*`、`SpeechPlayback*`、
+`Passkey*`、`Notification*`、`AuthorizationCacheCleanup*`），
+`RuntimeBridge.setOnInvalidate` 把失效原因交给 `NativeHandlers`。`onResume/onPause` 转
+`setForeground`，仅退役外观请求的 revision，已绘制的主题继续显示。`TerminalBridge` 自己创建并注册
+`NativeTerminalPreview`（不另建）。听写前先停止朗读
+（`VoiceRecognitionBridge.setBeforeCapture(speech::invalidate)`），退出时
+`SpeechPlaybackBridge.release()`。
+Host 换代仅停止失效的语音录音，退后台停止当前录音。语音桥持续服务同一 Activity，只有 Activity 销毁才注销音频路由监听并关闭工作线程池。
+
+`onRequestPermissionsResult` 合并转发给 `VoiceRecognitionPermissions.dispatch`
+与 `NotificationBridge`；`onNewIntent` 的通知回执转交 `NotificationBridge.receiveTap`。
+
+资源预览注册 `yuri.resource.html` / `yuri.resource.presentation` /
+`yuri.resource.svgImage`，并转发 `ResourceBridge.SaveRequest`、`ResourceBridge.ShareRequest` 与
+`GuiPluginDeviceBridge.DocumentTarget` 的活动结果。GUI 浏览器 bundle 由构建脚本
+staging 到 APK `assets/gui-plugin-preview`，首次使用复制到 `files/gui-plugin-preview`。
+Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈现 WebView。
+匹配插件的文件预览共用该入口，库存和目录探测仍离屏执行。
+标准 Sheet 完成关闭后回传当前呈现票据，原生桥据此释放 WebView 和租约并结算调用。
+远程文件的 GUI 预览使用目标 Host 的插件清单、bundle 和文件读取，RPC 经同一目标的授权通道转发。
+
+### 远程 localhost 预览
+
+远程会话和资源页面打开 HTTP localhost 链接时，由现有 `resources.web.present` 资源 owner 创建一次性回环监听和 WebView。会话链接与资源页使用相同的长驻呈现调用，时限由原生租约持有。浏览器可访问同 origin 的 GET、HEAD、定长 POST 及 WebSocket，支持相对路径、根相对路径、同源重定向和 WS 子协议。上游固定为目标 Host 上选中的一个回环地址与端口。`RuntimeBridge` 重新核对 Hub、目标 instance 和 scope 后，直连使用原生 Bearer 和 Hub Origin。E2EE Relay 使用独立 carrier 与在该通道签发的 URL auth token。二者经已有目标 GUI-network v1 通道，目标授权和 scope 退休沿用服务端校验。
+
+每次预览使用随机 `.localhost` origin 和原生设置的 HttpOnly 会话 cookie。监听校验精确 Host、Origin 和 cookie。预览 cookie、Yuri 凭据和浏览器转发头均不递交给目标应用。页面受限于该 origin，DOM storage、第三方 cookie、worker 和 HTTP 缓存关闭，IndexedDB 按每次预览的 origin 隔离。关闭、切 Host、退后台或五分钟到期时终止监听、通道和 WebView，并请求清除该 origin 的 cookie 与 Web Storage。WebView 的磁盘回收由平台负责。
+
+普通文件和 HTTPS localhost 沿用既有资源预览路径。这个动态入口覆盖单个 HTTP origin。通用 GUI 插件网络、SOCKS 或 HTTPS 动态转发需要单独的传输与 WebView 能力。
+
+Passkey 的 RP 校验读取 manifest meta-data
+`com.yee94.yuri.nsh.associatedDomains`（逗号分隔 `webcredentials:<host>`）。
+构建时设置 `YURI_WEBCREDENTIALS_DOMAINS="example.com,login.example.com"` 注入；
+未设置则不写该 meta-data，passkey 明确返回 `passkey_associated_domain_required`。
+
+## 明确 unsupported / 受限项
+
+附件 bridge 的 runtime invalidation 仅取消当前选择，保留可重试回执和线程；真正销毁 Activity 时由 `shutdown()` 关闭线程。`NativeHandlers` 即便已经收到过失效通知，也必须逐次取消附件旧操作。系统文件选择器的结果与启动失败释放 presentation hold，取消后的操作不能上传；上传仍校验原始 Host scope。`android-attachment-lifecycle.test.ts` 联编实际 `AttachmentBridge`，用 Android/NSH 测试替身验证重复失效后的重开、取消不上传、过期结果拒绝与文件单次上传；这不等于真机系统选择器或真实 Host 上传验收。
+
+会话顶栏使用页面内覆盖层，系统返回继续由 NSH 导航栈处理。上下文与菜单使用渲染树 Popover，自带触摸遮罩。输入框对齐移动 WebView 的纯色背景，浮动 Tab、项目卡片、顶栏按钮、独立搜索框、Toast、展开的 Select、输入候选和选择器半浮层使用当前主题纯色，不使用背景模糊。
+
+模型、Agent 和新会话选择器的 72%／98% 档位由 NSH Sheet 原生手势驱动。拖动只平移面板，面板样式不使用 `borderCurve: 'continuous'` 和模糊 `boxShadow` 以避免多遍离屏圆角裁剪与阴影重绘。固定操作区用 `ModelPickerFooter` 放进 Sheet 的 `footer`，由原生动画贴住可见底部。低档底部遮挡由 Android SDK `ScrollBox` 原生 `sheetPadding`（利用 `clipToPadding(false)` 仅扩展滚动范围而不裁短内容视口，落位防抖或触碰滚动时同步，`model-picker-presentation.tsx` `clippedBottom()` 恒返回 `0`）处理，开屏、拖动与弹簧动画期间零重排且全程无底部空白带，98% 档滚到底无额外空白；`ModalHost` 弹出时收起宿主键盘且 `NshView` 在 Modal 显示期间仅上报 Modal 自身键盘高度，避免宿主软键盘异步退出残留 IME 把 72% 面板误抬至 98% 再回弹。`detent` 和 `onDetentChange` 需作为独立属性传入，展开函数调用结果只读取一次，面板会弹回初始档位。模型收藏图标在 SVG 内应用透明度，避免滚动时逐行创建离屏图层。
+
+左滑打开的会话切换器直接用原生动画插值绘制半透明遮罩，避免在拖动和滚动时为遮罩分配全屏离屏图层。共用任务行的项目标记底色、描边和分隔线也直接采用带透明度的主题色。
+
+资源读取与 Web／GUI 预览的线程池随 Activity 释放。Host 授权换代、进入后台及恢复只撤销原读取和呈现，新的有效租约可继续读取。系统文件保存选择器在返回结果前保留当前租约。
+
+| 能力 | 原因 |
+| --- | --- |
+| 下载/内置 Web 字体应用 | Android `Typeface.createFromFile` 的实例无法被 NSH 的 family-name token 解析，WOFF2 也不是 Typeface 格式；显式 UI/代码字体选择中非 `system-ui`/`monospace` 的请求仍投影为 `fontStatus: "unsupported"` 并列入 `unsupportedFonts`；主题继承字体按下述角色回退 |
+| `yuri.input.metadata`、`yuri.composer.spellcheck`、`yuri.chat.headerCollapse` | 见上表；组件发 `unsupported` 事件，不伪造成功 |
+| APNs 推送注册 | 无 FCM 依赖；`NotificationBridge` 负责本地 admission/receipt |
+
+TSX 通过 `setColorScheme` 更新应用界面。状态栏使用同一外观模式调整图标，在跟随系统模式下响应 `uiMode` 变化。框架控件继续使用系统主题。
+
+主题继承的已知 renderer 字体按固定 catalog 的 sans/mono 角色使用实际应用的系统字体；例如系统 UI/代码字体配合 JetBrains 主题时，正文使用系统 monospace，不因主题默认值弹出启动字体警告。用户显式选择无法应用的 UI/代码字体、未知 renderer family 仍返回真实 `unsupported`；未把系统回退冒充为已加载原始字体。`android-font-defaults.test.ts` 将实际 Host 外观投影交给生产 Java owner，覆盖启动、重试、Host 更换、主题 sans/mono 与显式不支持选择。
+
+这条启动误报修正已在连接的 Android 真机上覆盖安装并冷启动复验：应用 UI hierarchy 可读且未检测到字体警告文案。该检查只覆盖此次启动提示，不代表自定义字体字形、下载或注册能力已经支持。
+
+## 测试
+
+纯逻辑（校验、receipt 阶段 CAS、journal、JSON、spellcheck lease、AX binding）
+不需要 Android 运行时，直接在本机 JDK 运行：
+
+```sh
+cd packages/nsh/android
+# receipt journal / upload policy / JSON
+rm -rf /tmp/nsh-attachment && mkdir -p /tmp/nsh-attachment
+javac --release 17 -d /tmp/nsh-attachment \
+  src/com/yee94/yuri/nsh/NativeHandlersJson.java \
+  src/com/yee94/yuri/nsh/AttachmentUploadPolicy.java \
+  src/com/yee94/yuri/nsh/AttachmentReceiptJournal.java \
+  tests/attachment-receipt/Main.java
+java -cp /tmp/nsh-attachment Main
+
+# composer spellcheck lease / input metadata binding
+rm -rf /tmp/nsh-bindings && mkdir -p /tmp/nsh-bindings
+javac --release 17 -d /tmp/nsh-bindings \
+  src/com/yee94/yuri/nsh/NativeComposerSpellcheckLease.java \
+  src/com/yee94/yuri/nsh/NativeInputMetadataBinding.java \
+  tests/native-input-bindings/Main.java
+java -cp /tmp/nsh-bindings Main
+
+# notifications / passkeys (platform-free policy classes only)
+files=$(ls src/com/yee94/yuri/nsh/Notification*.java src/com/yee94/yuri/nsh/Passkey*.java src/com/yee94/yuri/nsh/HostLease.java \
+  | grep -v -E '/(NotificationBridge|NotificationLaunch|NotificationSystem|PasskeyBridge)\.java$')
+rm -rf /tmp/nsh-policy && mkdir -p /tmp/nsh-policy
+javac -d /tmp/nsh-policy $files tests/notification-policy/Main.java && java -cp /tmp/nsh-policy Main
+javac -d /tmp/nsh-policy $files tests/passkey-policy/Main.java && java -cp /tmp/nsh-policy Main
+
+# terminal / remote desktop / voice recognition（见各自 run.sh）
+sh packages/nsh/android/tests/realtime-io/run.sh
+
+# resources / GUI preview（编译期 NSH 存根 + android.jar；见 tests/resources-preview/README.md）
+sh packages/nsh/android/tests/resources-preview/run.sh
+```
+
+| 测试 | 覆盖 |
+| --- | --- |
+| `tests/attachment-receipt` | assistant/uploadId 校验、percent-encoding、SHA-256、prepare→PUT→GET→ACK→DELETE、retiring fence、journal 64 上限/CAS/损坏存储 |
+| `tests/native-input-bindings` | spellcheck 只在非 composition 时启用、retire 恢复、替换与 stale generation；AX binding 写入/让权/回滚/替换/单行拒绝 |
+| `tests/notification-policy` | 通知 admission、receipt/TTL、CAS 与 retirement |
+| `tests/passkey-policy` | passkey policy、会话隔离与单次尝试证明 |
+| `tests/realtime-io` | 终端协议/渲染、远程桌面几何、语音识别的纯逻辑 |
+| `tests/resources-preview` | 资源路由/MIME/上限、GUI 资产与响应白名单、导出策略 |
+| `tests/resources-preview` | `Resource*`/`GuiPlugin*`/`YuriViewExport*` 媒体类型、scope 路由与 loopback/proxy admission、响应/MIME/大小校验、JSON、GUI header 白名单、有界 buffer/Relay 背压与尾段、contact attachment 描述符/generation/digest、preview 与 export 请求边界、设备策略（`sh tests/resources-preview/run.sh`，153 项） |
+
+整包编译（`nsh.aar` 未生成时以 `android.jar` + 本地 `com.longbridge.nsh` API 存根验证）：
+
+```sh
+javac --release 17 -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d /tmp/nsh-out $(find src -name '*.java')
+```
+
+`nsh.aar` 就绪后，把 `classes.jar` 加入 `-cp` 做最终联编；`android:build` 本身即执行该联编。
+
+## 未在真机/模拟器验证
+
+- `aapt2/d8/zipalign/apksigner` 全链路：本机尚无 `embed/android/nsh.aar`，构建脚本未端到端运行。
+- `com.longbridge.nsh` 真实 API 签名：按 `~/Code/github/nsh/crates/nsh-platform-android/java`
+  与文档写成，联编时仍需以 AAR 为准。
+- 附件 PUT/DELETE 与 Host receipt 协议的真实网络行为；依赖 `RuntimeBridge` 实现 `AttachmentRuntime`。
+- 字体、AX 标签、`CalendarView` 语言/周起始、启动页/图标在真实设备上的渲染。
+- 相机扫码、语音、通知、终端、远程桌面、GUI 插件等其它 Agent 的能力。

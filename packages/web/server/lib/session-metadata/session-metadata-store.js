@@ -259,33 +259,29 @@ export const createSessionMetadataStore = ({
     return entries.has(id);
   };
 
+  const readRecordForWrite = async (id, directory) => {
+    if (typeof recordReader !== 'function') return undefined;
+    // A failed read is not an empty record. Do not replace metadata we could not see.
+    const record = await recordReader(id, directory);
+    if (record == null) {
+      const error = new Error(`session ${id} was not found`);
+      error.status = 404;
+      throw error;
+    }
+    return record;
+  };
+
   /**
    * Shared exclusive commit path: merge → persist draft → publish committed.
    * Readers never observe the draft; persist failure leaves prior committed state.
    *
    * @param {string} id
-   * @param {object | undefined} previous
+   * @param {object} base
    * @param {object} patch
-   * @param {{ allowArchive?: boolean }} options
+   * @param {{ allowArchive?: boolean, directory?: string | null }} options
    */
-  const commitMergedPatch = async (id, previous, patch, options = {}) => {
+  const commitMergedPatch = async (id, base, patch, options = {}) => {
     const allowArchive = options.allowArchive === true;
-    let base = mergeOwnedMetadata({}, previous);
-    if (typeof recordReader === 'function') {
-      let record;
-      try {
-        record = await recordReader(id, options.directory);
-      } catch (error) {
-        // A failed read is not an empty record. Do not replace metadata we could not see.
-        throw error;
-      }
-      if (record == null) {
-        const error = new Error(`session ${id} was not found`);
-        error.status = 404;
-        throw error;
-      }
-      base = mergeOwnedMetadata(record.metadata, previous);
-    }
     const effectivePatch = allowArchive ? patch : stripArchiveFromMetadataPatch(patch);
 
     let merged = mergeMetadataPatch(base, effectivePatch);
@@ -323,7 +319,8 @@ export const createSessionMetadataStore = ({
 
     return runExclusive(async () => {
       await ensureReadable();
-      return commitMergedPatch(id, entries.get(id), patch, options);
+      const record = await readRecordForWrite(id, options.directory);
+      return commitMergedPatch(id, mergeOwnedMetadata(record?.metadata, entries.get(id)), patch, options);
     });
   };
 
@@ -336,10 +333,12 @@ export const createSessionMetadataStore = ({
    *
    * Use this for goal generation / status preconditions so a stale auditor
    * cannot commit after a user pause that already landed.
+   * `readRecord` supplies the authoritative record and merged metadata before
+   * the decision; a read failure skips the decision and write.
    *
    * @param {string} sessionID
-   * @param {(current: object) => { ok: false, reason?: string } | { ok: true, patch: object }} decide
-   * @param {{ allowArchive?: boolean }} [options]
+   * @param {(current: object, record?: object) => { ok: false, reason?: string } | { ok: true, patch: object }} decide
+   * @param {{ allowArchive?: boolean, directory?: string | null, readRecord?: boolean }} [options]
    * @returns {Promise<{ committed: boolean, reason?: string, metadata: object }>}
    */
   const mutateSessionMetadata = async (sessionID, decide, options = {}) => {
@@ -351,8 +350,9 @@ export const createSessionMetadataStore = ({
       await ensureReadable();
 
       const previous = entries.get(id);
-      const current = previous ?? {};
-      const decision = decide(current);
+      const record = options.readRecord ? await readRecordForWrite(id, options.directory) : undefined;
+      const current = options.readRecord ? mergeOwnedMetadata(record?.metadata, previous) : previous ?? {};
+      const decision = decide(current, record);
       if (!decision || decision.ok !== true) {
         return {
           committed: false,
@@ -366,7 +366,9 @@ export const createSessionMetadataStore = ({
         throw new Error('a successful mutate decision must include an object patch');
       }
 
-      const merged = await commitMergedPatch(id, previous, decision.patch, options);
+      const base = options.readRecord ? current
+        : mergeOwnedMetadata((await readRecordForWrite(id, options.directory))?.metadata, previous);
+      const merged = await commitMergedPatch(id, base, decision.patch, options);
       return { committed: true, metadata: merged };
     });
   };
@@ -411,6 +413,7 @@ export const createSessionMetadataStore = ({
     getAll,
     list: getAll,
     getSnapshotSync,
+    getEntrySync: (id) => loaded && writable ? entries.get(id) : undefined,
     isLoaded: () => loaded && writable,
     getLoadFailureReason: () => loadFailureReason,
     has,

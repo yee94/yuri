@@ -6,6 +6,7 @@ on:
     paths:
       - 'deploy/update-service/**'
       - '!deploy/update-service/ota/channels/**'
+      - '!deploy/update-service/nsh-ota/**'
       - '!deploy/update-service/release-manifest.json'
       - 'scripts/mobile-ota/verify-distribution.mjs'
       - 'scripts/mobile-ota/commit-edgeone-manifests.sh'

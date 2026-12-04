@@ -1,7 +1,7 @@
 import type { ProjectEntry } from '@/lib/api/types';
 import type { Session } from '@/lib/opencode/v2-types';
-import { normalizePath } from '@/lib/pathNormalization';
-import { wrapSystemReminder } from '@/lib/systemReminder';
+import { normalizePath } from './pathNormalization';
+import { wrapSystemReminder } from './systemReminder';
 
 export const WORKSPACE_ID_PREFIX = 'ws_';
 
@@ -101,7 +101,7 @@ export const buildWorkspacePromptContext = (
   ].join('\n'));
 };
 
-export const readSessionWorkspaceId = (session: Session | null | undefined): string | null => {
+export const readSessionWorkspaceId = (session: { metadata?: unknown } | null | undefined): string | null => {
   if (!session || !session.metadata || typeof session.metadata !== 'object' || Array.isArray(session.metadata)) {
     return null;
   }

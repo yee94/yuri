@@ -48,8 +48,11 @@ Every descendant canonicalizes its path again and rejects symlinks outside the
 target root. Files are bounded to 100 MiB. Binary assets stream through Express;
 text HTML/CSS/JS uses the existing preview rewrite/bridge. Directory resources
 resolve `index.html`. Files permit GET/HEAD only; file WebSockets are explicitly
-rejected, including when the normal HTTP preview proxy has attached its automatic
-upgrade listener. Normal network-preview WebSockets are unchanged.
+rejected. The preview runtime owns WebSocket admission and hands only admitted
+network-preview upgrades to the proxy. The HTTP middleware leaves automatic
+upgrade handling disabled, so native-only target tickets and rejected origins
+cannot trigger a target handshake. Admitted WebSocket requests strip Yuri
+credentials under the same policy as HTTP requests.
 
 `POST /api/preview/targets/:id/extend` accepts `{ previewToken, ttlMs? }`
 through normal session/client authorization and origin checks to extend an

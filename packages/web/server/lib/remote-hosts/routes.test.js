@@ -145,7 +145,12 @@ async function host({ adapter = null, supportedRemote = true, failHubWrite = fal
     messageHeaders = req.headers;
     res.json({ received: req.body });
   });
-  app.get('/api/fs/raw', (_req, res) => res.type('text/plain').send('remote file body'));
+  app.get('/api/fs/raw', (req, res) => {
+    if (req.get('Range') === 'bytes=2-5') {
+      return res.status(206).set({ 'Content-Range': 'bytes 2-5/9', ETag: '"fixture-media"' }).type('audio/mpeg').send(Buffer.from([0, 3, 255, 9]));
+    }
+    res.type('text/plain').send('remote file body');
+  });
   const previewRuntime = createPreviewProxyRuntime({ crypto, URL, createProxyMiddleware, responseInterceptor });
   previewRuntime.attach(app, { server, express, uiAuthController: auth, isRequestOriginAllowed: () => true,
     rejectWebSocketUpgrade: (socket) => socket.destroy() });
@@ -189,18 +194,22 @@ async function aggregate(options = {}) {
   return { hub, remote, setHosts(next) { hosts = next; for (const fn of listeners) fn(); } };
 }
 
-async function assertBrowserTcp(hub, route, remote) {
+async function assertBrowserTcp(hub, route, remote, targetHeaders = {}) {
   const token = (await (await hub.call('/auth/url-token', 'POST')).json()).token;
   const address = `${hub.url.replace('http:', 'ws:')}${route}?yuri_url_token=${token}`;
-  const rejectUpgrade = (url, origin) => new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { headers: { Origin: origin } });
+  const rejectUpgrade = (url, origin, headers = targetHeaders) => new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers: { Origin: origin, ...headers } });
     ws.on('error', () => {});
     ws.on('unexpected-response', (_req, res) => { res.resume(); ws.terminate(); resolve(res.statusCode); });
     ws.on('open', () => { ws.terminate(); reject(new Error('Unexpected admission')); });
   });
   expect(await rejectUpgrade(address, 'https://untrusted.example')).toBe(403);
   expect(await rejectUpgrade(address.replace(token, 'invalid'), hub.url)).toBe(403);
-  const ws = new WebSocket(address, { headers: { Origin: hub.url } });
+  if (targetHeaders['x-yuri-target-scope-generation']) {
+    expect(await rejectUpgrade(address, hub.url, { ...targetHeaders, 'x-yuri-target-scope-generation': 'stale' })).toBe(403);
+    expect(await rejectUpgrade(address, hub.url, { 'x-yuri-target-instance': targetHeaders['x-yuri-target-instance'] })).toBe(403);
+  }
+  const ws = new WebSocket(address, { headers: { Origin: hub.url, ...targetHeaders } });
   ws.on('error', () => {});
   let ready;
   const socks = createBrowserSocksGateway({ send: value => {
@@ -340,6 +349,14 @@ describe('Remote Host production HTTP contract', () => {
   it('routes Browser SOCKS to the Remote Project Host with URL auth and real Origin checks', async () => {
     const { hub, remote } = await aggregate({ productionGuiNetwork: true, requireClientAuth: true, requestTimeoutMs: 5000 });
     await assertBrowserTcp(hub, '/api/hosts/remote-1/api/gui-network/ws', remote);
+  });
+  it('admits a native SOCKS upgrade only for its current Remote Project target', async () => {
+    const { hub, remote } = await aggregate({ productionGuiNetwork: true, requireClientAuth: true, requestTimeoutMs: 5000 });
+    await hub.call('/api/hosts/remote-1/projects', 'POST', { path: '/same/path' });
+    const { host: target } = await (await hub.call('/api/hosts/remote-1/connect', 'POST')).json();
+    await assertBrowserTcp(hub, '/api/hosts/remote-1/api/gui-network/ws', remote, {
+      'x-yuri-target-instance': target.instanceId, 'x-yuri-target-scope-generation': target.scopeGeneration,
+    });
   });
   it('forwards metadata writes with their directory and patch, but rejects other methods and stale targets', async () => {
     const { hub, remote } = await aggregate();
@@ -685,6 +702,47 @@ describe('Remote Host production HTTP contract', () => {
     } finally { abort.abort(); await stream.body.cancel().catch(() => {}); }
   });
 
+  it('forwards a media byte range only for the admitted remote Host generation', async () => {
+    const { hub } = await aggregate({ requireClientAuth: true });
+    const { host: target } = await (await hub.call('/api/hosts/remote-1/connect', 'POST')).json();
+    const url = `${hub.url}/api/hosts/remote-1/api/fs/raw?path=%2Fsame%2Fpath%2Fa.mp3`;
+    const request = (scopeGeneration) => fetch(url, { headers: { ...hub.headers, Range: 'bytes=2-5',
+      'X-Yuri-Target-Instance': target.instanceId, 'X-Yuri-Target-Scope-Generation': scopeGeneration } });
+    const response = await request(target.scopeGeneration);
+    expect(response.status).toBe(206);
+    expect(response.headers.get('Content-Range')).toBe('bytes 2-5/9');
+    expect(response.headers.get('ETag')).toBe('"fixture-media"');
+    expect(response.headers.get('X-Yuri-Target-Scope-Generation')).toBe(target.scopeGeneration);
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0, 3, 255, 9]);
+    const stale = await request(`${target.scopeGeneration}-stale`);
+    expect(stale.status).toBe(409);
+    expect(stale.headers.has('X-Yuri-Target-Scope-Generation')).toBe(false);
+    expect(await stale.json()).toMatchObject({ code: 'stale_host' });
+  });
+
+  it('rejects stale native project controls and model writes before touching the remote Host', async () => {
+    const { hub } = await aggregate({ requireClientAuth: true });
+    const { project } = await (await hub.call('/api/hosts/remote-1/projects', 'POST', { path: '/same/path' })).json();
+    const { host: target } = await (await hub.call('/api/hosts/remote-1/connect', 'POST')).json();
+    const headers = { ...hub.headers, 'x-yuri-target-instance': target.instanceId,
+      'x-yuri-target-scope-generation': `${target.scopeGeneration}-stale` };
+    const request = (path, method, body) => fetch(`${hub.url}/api/hosts/remote-1${path}`, {
+      method, headers, ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    for (const [path, method, body] of [
+      ['/summaries', 'GET'], ['/model-favorites', 'PUT', { favoriteModels: [] }],
+      ['/api/session/same/model?directory=%2Fsame%2Fpath', 'POST', { model: { providerID: 'fixture', id: 'fixture' } }],
+      ['/api/yuri/session-index/session/same/pin', 'POST'], ['/subscriptions', 'POST', { directory: '/same/path', sessionId: 'same' }],
+      [`/projects/${encodeURIComponent(project.id)}`, 'PATCH', { label: 'stale change' }],
+      [`/projects/${encodeURIComponent(project.id)}`, 'DELETE'],
+    ]) {
+      const response = await request(path, method, body);
+      expect(response.status, `${method} ${path}`).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'stale_host' });
+    }
+    expect((await (await hub.call('/api/hosts')).json()).projects).toContainEqual(project);
+  });
+
   it('retires scope generations on credential changes and host removal without ABA reuse', async () => {
     const { hub, remote, setHosts } = await aggregate({ requireClientAuth: true });
     const descriptor = { id: 'remote-1', label: 'Remote', source: 'direct', apiUrl: remote.url, clientToken: remote.issued.token };
@@ -858,6 +916,20 @@ describe('Remote Host production HTTP contract', () => {
 
   it('creates and edits a same-Host multi-path workspace beside a single project and owns every member directory', async () => {
     const { hub, remote } = await aggregate();
+    const register = '/api/hosts/remote-1/projects';
+    const requestsBeforeValidation = remote.requests;
+    for (const invalid of [
+      { paths: [], label: 'Empty' },
+      { paths: ['/repo'], label: ' ' },
+      { paths: ['/repo'] },
+      { paths: '/other', path: '/repo', label: 'Invalid' },
+      { paths: ['/repo', { hostId: 'elsewhere', path: '/lib' }], label: 'Mixed' },
+    ]) {
+      expect((await hub.call(register, 'POST', invalid)).status).toBe(400);
+      expect(remote.projects).toHaveLength(0);
+      expect(hub.store.projects('remote-1')).toHaveLength(0);
+    }
+    expect(remote.requests).toBe(requestsBeforeValidation);
     const single = (await (await hub.call('/api/hosts/remote-1/projects', 'POST', { path: '/repo' })).json()).project;
     const created = await (await hub.call('/api/hosts/remote-1/projects', 'POST', { paths: ['/repo', '/lib'], label: 'Both' })).json();
     expect(created.created).toBe(true);
@@ -1728,6 +1800,74 @@ describe('Remote Host production HTTP contract', () => {
     const redirect = await fetch(`${hub.url}${registration.proxyBasePath}/redirect?yuri_preview_token=${registration.previewToken}&yuri_url_token=${token}`, { redirect: 'manual' });
     expect(redirect.status).toBe(302);
     expect(redirect.headers.get('location')).toContain(`${registration.proxyBasePath}/next`);
+  });
+
+  it('keeps a native localhost preview on the scoped remote Host and keeps credentials out of the page', async () => {
+    const { hub } = await aggregate({ requireClientAuth: true });
+    await hub.call('/api/hosts/remote-1/projects', 'POST', { path: '/same/path' });
+    const { host: remote } = await (await hub.call('/api/hosts/remote-1/connect', 'POST')).json();
+    const upstream = vi.fn((req, res) => {
+      if (req.url === '/asset.css') { res.writeHead(200, { 'Content-Type': 'text/css' }); return res.end('body{color:red}'); }
+      res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<link rel="stylesheet" href="/asset.css"><body>Remote preview</body>');
+    });
+    const target = http.createServer(upstream);
+    target.listen(0, '127.0.0.1'); await once(target, 'listening');
+    disposers.push(() => new Promise(resolve => target.close(resolve)));
+    const headers = { ...hub.headers, 'x-yuri-native-preview': '1', 'x-yuri-target-instance': remote.instanceId,
+      'x-yuri-target-scope-generation': remote.scopeGeneration };
+    const route = `${hub.url}/api/hosts/remote-1`;
+    const registration = await fetch(`${route}/api/preview/targets`, {
+      headers, method: 'POST', body: JSON.stringify({ url: `http://127.0.0.1:${target.address().port}`, ttlMs: 300000, allowExternal: false }),
+    });
+    expect(registration.status).toBe(200);
+    const preview = await registration.json();
+    expect(preview.proxyBasePath).toBe(`/api/preview/proxy/${preview.id}`);
+    const admission = { ...headers, 'x-yuri-preview-token': preview.previewToken };
+    const response = await fetch(`${route}${preview.proxyBasePath}/`, { headers: admission });
+    const document = await response.text();
+    expect(response.status, response.status === 200 ? undefined : document).toBe(200);
+    expect(response.headers.get('x-yuri-target-scope-generation')).toBe(remote.scopeGeneration);
+    expect(document).toContain(`${preview.proxyBasePath}/asset.css`);
+    expect(document).not.toContain(preview.previewToken);
+    expect(await (await fetch(`${route}${preview.proxyBasePath}/asset.css`, { headers: admission })).text()).toBe('body{color:red}');
+    expect(upstream.mock.calls.every(([req]) => !req.headers.authorization && !req.headers['x-yuri-preview-token'])).toBe(true);
+  });
+
+  it('keeps a native GUI bundle and its revision on the scoped Remote Project Host', async () => {
+    const { hub, remote } = await aggregate({ requireClientAuth: true });
+    await hub.call('/api/hosts/remote-1/projects', 'POST', { path: '/same/path' });
+    const { host: target } = await (await hub.call('/api/hosts/remote-1/connect', 'POST')).json();
+    const bundle = vi.fn((req, res) => {
+      expect(req.get('x-opencode-directory')).toBe('/same/path');
+      expect(req.get('x-yuri-gui-revision')).toBe('previous');
+      res.set({ 'x-yuri-gui-revision': 'current', 'x-yuri-gui-code': 'full' });
+      res.json({ bundle: { code: 'module.exports = {}', options: {} } });
+    });
+    remote.app.get('/api/plugin/gui', bundle);
+    const headers = { ...hub.headers, 'x-yuri-target-instance': target.instanceId, 'x-yuri-target-scope-generation': target.scopeGeneration,
+      'x-opencode-directory': '/same/path', 'x-yuri-gui-revision': 'previous' };
+    const url = `${hub.url}/api/hosts/remote-1/api/plugin/gui?id=fixture`;
+    const response = await fetch(url, { headers });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-yuri-target-scope-generation')).toBe(target.scopeGeneration);
+    expect(response.headers.get('x-yuri-gui-revision')).toBe('current');
+    expect(await response.json()).toEqual({ bundle: { code: 'module.exports = {}', options: {} } });
+    expect((await fetch(url, { headers: { ...headers, 'x-yuri-target-scope-generation': 'previous' } })).status).toBe(409);
+    expect(bundle).toHaveBeenCalledOnce();
+    const rpc = vi.fn((req, res) => {
+      expect(req.get('x-opencode-directory')).toBe('/same/path');
+      res.json({ echoed: req.body });
+    });
+    remote.app.post('/api/rpc/fixture/render', express.json(), rpc);
+    const rpcUrl = `${hub.url}/api/hosts/remote-1/api/rpc/fixture/render`;
+    const body = JSON.stringify({ page: 'report' });
+    expect((await fetch(rpcUrl, { method: 'POST', headers: hub.headers, body })).status).toBe(403);
+    expect((await fetch(rpcUrl, { method: 'POST', headers: { ...headers, 'x-yuri-target-scope-generation': 'previous' }, body })).status).toBe(409);
+    const result = await fetch(rpcUrl, { method: 'POST', headers, body });
+    expect(result.status).toBe(200);
+    expect(result.headers.get('x-yuri-target-scope-generation')).toBe(target.scopeGeneration);
+    expect(await result.json()).toEqual({ echoed: { page: 'report' } });
+    expect(rpc).toHaveBeenCalledOnce();
   });
 
   it.each([0, 1, 2])('uses the real E2EE Relay client for Relay-only hosts, including terminal forwarding (%i)', async (iteration) => {

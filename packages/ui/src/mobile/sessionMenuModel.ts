@@ -1,5 +1,5 @@
 import type { IconName } from '@/components/icon/icons';
-import type { I18nKey } from '@/lib/i18n';
+import type { I18nKey } from '@/lib/i18n/messages/en';
 
 export type MobileSessionMenuItemId =
   | 'rename'
@@ -215,6 +215,7 @@ export const buildProjectMenuItems = (
         onClick: options.onEditProject,
       }
     : null);
+  if (options.extraItems?.length) items.push(...options.extraItems);
   push(items, options.onCloseProject
     ? {
         id: 'closeProject',
@@ -225,7 +226,6 @@ export const buildProjectMenuItems = (
         separated: true,
       }
     : null);
-  if (options.extraItems?.length) items.push(...options.extraItems);
   return items;
 };
 

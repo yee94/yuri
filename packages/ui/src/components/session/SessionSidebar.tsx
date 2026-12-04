@@ -833,6 +833,14 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     setSettingsDialogOpen(true);
   }, [mobileVariant, setSessionSwitcherOpen, setSettingsDialogOpen]);
 
+  const usageInsightsActive = useUIStore((state) => state.activeMainTab === 'usage' && !state.isSettingsDialogOpen);
+  const handleOpenUsageInsights = useEvent(() => {
+    if (mobileVariant) {
+      setSessionSwitcherOpen(false);
+    }
+    useUIStore.getState().openUsageInsights();
+  });
+
   const handleNewTask = useEvent(() => {
     const remote = remoteProjects.find((project) => project.id === useProjectsStore.getState().activeProjectId);
     if (remote) {
@@ -1732,7 +1740,6 @@ export const SessionSidebar = React.memo(function SessionSidebar({
     [remoteProjects, remoteTaskItems]);
   const remoteTaskState = React.useMemo(() => {
     const running = new Set<string>();
-    const unseen: Record<string, number> = {};
     const sessions: Session[] = [];
     const itemById = new Map<string, PinnedItem>();
     for (const item of remoteTaskList) {
@@ -1741,9 +1748,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       if (item.pinned) continue;
       sessions.push(item.node.session);
       if (item.remoteStatus?.running) running.add(id);
-      if (item.remoteStatus?.unread) unseen[id] = item.remoteStatus.unread;
     }
-    return { running, unseen, sessions, itemById };
+    return { running, sessions, itemById };
   }, [remoteTaskList]);
   const pinnedItems = React.useMemo(
     () => {
@@ -1902,16 +1908,16 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       const sessionWorktree = existing?.node.worktree
         ?? worktreeMetadata.get(session.id)
         ?? sessionWorktreeToMetadata(session);
+      const usesProjectCheckout = owner?.kind === 'project' && owner.scopeDirectory === projectPath;
       const rawBranch = formatWorktreeFooterLabel(sessionWorktree)
-        ?? existing?.secondaryMeta?.branchLabel
-        ?? (owner ? projectRootBranches.get(owner.projectId) : null)
-        ?? projectGit?.branch
-        ?? null;
+        ?? (usesProjectCheckout
+          ? existing?.secondaryMeta?.branchLabel ?? projectRootBranches.get(owner.projectId) ?? projectGit?.branch ?? null
+          : null);
       const trimmedBranch = rawBranch?.trim() || null;
       const branchLabel = trimmedBranch && trimmedBranch !== "HEAD" && trimmedBranch !== projectLabel ? trimmedBranch : null;
       // Same third line in every state so rows never change height: a real
       // branch, a placeholder while git resolves, or the path for non-repos.
-      const branchState: "loading" | "no-git" | null = branchLabel
+      const branchState: "loading" | "no-git" | null = branchLabel || (owner && !usesProjectCheckout)
         ? null
         : !projectPath || projectGit?.isGitRepo === false
           ? "no-git"
@@ -2975,6 +2981,8 @@ export const SessionSidebar = React.memo(function SessionSidebar({
       <SidebarMaintenance normalizedProjects={normalizedProjects} ownership={sessionOwnership} enabled={isVisible} />
       <SidebarFooter
         onOpenSettings={handleOpenSettings}
+        onOpenUsage={handleOpenUsageInsights}
+        usageActive={usageInsightsActive}
         onOpenShortcuts={toggleHelpDialog}
         onOpenUpdate={handleOpenUpdateDialog}
         showRuntimeButtons={!isVSCode}

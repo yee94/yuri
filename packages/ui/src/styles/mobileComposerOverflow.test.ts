@@ -202,7 +202,7 @@ describe('mobile composer overflow and swap contract', () => {
         expect(remoteChatContainerSource).toContain('useChatSessionShell(');
         // Only a primary presentation collapses; the rendered behavior is covered in
         // RemoteChatContainer.composer.test.tsx.
-        expect(remoteChatContainerSource).toMatch(/<ChatSessionFrame[^>]*swap=\{Boolean\(sessionId\) && composerPresentation === 'primary'\}/);
+        expect(remoteChatContainerSource).toMatch(/<ChatSessionFrame[^>]*swap=\{transcriptVisible && composerPresentation === 'primary'\}/);
         expect(remoteChatContainerSource).not.toContain('yuri-chat-composer-swap-scope');
         expect(remoteChatContainerSource).not.toContain('useMobileComposerSwap');
         expect(remoteChatContainerSource).not.toContain('composerSwapScopeRef');
@@ -523,5 +523,18 @@ describe('mobile composer overflow and swap contract', () => {
         expect(getComputedStyle(draftFoot).getPropertyValue('--yuri-mobile-composer-swap').trim()).toBe('0');
         expect(getComputedStyle(draftCompact).display).toBe('none');
         expect(getComputedStyle(overlayCompact).display).not.toBe('none');
+    });
+
+    test('conversation quote chips stay visible under native iOS composer and keep high-contrast quote bar', () => {
+        const quoteChipsSource = readFileSync(join(here, '../components/chat/ComposerQuoteChips.tsx'), 'utf-8');
+        const userTextPartSource = readFileSync(join(here, '../components/chat/message/parts/UserTextPart.tsx'), 'utf-8');
+        const selectionMenuSource = readFileSync(join(here, '../components/chat/message/TextSelectionMenu.tsx'), 'utf-8');
+        expect(quoteChipsSource).toContain('border-[var(--markdown-blockquote-border,var(--interactive-border))]');
+        expect(userTextPartSource).toContain('border-[var(--markdown-blockquote-border,var(--interactive-border))]');
+        expect(chatInputSource).toContain('data-native-composer-quotes="true"');
+        expect(mobileCss).toContain('[data-native-composer-accessories]:has([data-native-composer-quotes="true"])');
+        expect(selectionMenuSource).toContain("yuri:composer-expand");
+        expect(selectionMenuSource).toContain('nativeIosComposerSession.focus()');
+        expect(swapHookSource).toContain("useEventListener('yuri:composer-expand', expandComposer, windowTarget)");
     });
 });

@@ -81,6 +81,8 @@ test.each([false, true])('shell display drops trailing blank lines without chang
     const normalizationCount = () => replace.mock.calls.filter(([pattern]) => (
         pattern instanceof RegExp && pattern.source === '[\\r\\n]+$'
     )).length;
+    await act(async () => root!.render(<ToolPart part={part} isExpanded={false} onToggle={() => {}} isMobile={isMobile} />));
+    expect(normalizationCount()).toBe(0);
     await act(async () => root!.render(<ToolPart part={part} isExpanded onToggle={() => {}} isMobile={isMobile} />));
     expect(host.querySelector('[data-shell-peek="lines"]')?.textContent).toBe('first line\n\n  indented result');
     expect((part.state as { output: string }).output).toBe(output);

@@ -6,12 +6,7 @@ import { GlobalSearchButton } from '@/components/layout/GlobalSearchButton';
 import { MobileGuiApps } from '@/components/gui-plugins/MobileGuiApps';
 import { SETTLED_SHELF_PAGE_SIZE, type SidebarView } from '@/components/session/sidebar/taskView';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import {
   createMobileLongPressController,
   type MobileLongPressController,
@@ -30,6 +25,7 @@ import {
 } from '@/sync/sync-context';
 
 import { MobileTabPageHeader } from '../MobileTabPageHeader';
+import { MobileTabAddMenu } from '../MobileTabAddMenu';
 import { MobileFloatingSurface, MobileLabeledSurfaceGroup } from '../MobileSurface';
 import {
   MobileProjectCard,
@@ -113,6 +109,9 @@ export type MobileProjectsHomeProps = {
   onSwitchInstance?: (id?: string) => void;
   onRemoteDesktop?: () => void;
   instanceOptions?: { id: string; label: string; active: boolean; disabled: boolean }[];
+  catalogIncomplete?: boolean;
+  catalogRetrying?: boolean;
+  onRetryCatalog?: () => void;
   onToggleProject: (project: MobileProjectHomeItem) => void;
   onOpenProjectActions: (project: MobileProjectHomeItem) => void;
   onToggleWorktree: (project: MobileProjectHomeItem, worktree: MobileWorktreeGroup) => void;
@@ -554,6 +553,9 @@ export function MobileProjectsHome({
   onSwitchInstance,
   onRemoteDesktop,
   instanceOptions,
+  catalogIncomplete,
+  catalogRetrying,
+  onRetryCatalog,
   onToggleProject,
   onOpenProjectActions,
   onToggleWorktree,
@@ -571,16 +573,14 @@ export function MobileProjectsHome({
   const { t } = useI18n();
   const visibleRemoteProjects = renderRemoteProject ? remoteProjects ?? [] : [];
   const [pinnedExpanded, setPinnedExpanded] = React.useState(true);
-  const [menuOpen, setMenuOpen] = React.useState(false);
 
   const handleAddProject = useEvent(onAddProject);
   const handleNewSession = useEvent(onNewSession);
   const handleScanQr = useEvent(() => onScanQr?.());
   const handleSwitchInstance = useEvent(() => onSwitchInstance?.());
-  const handleMenuOpenChange = useEvent((open: boolean) => setMenuOpen(open));
 
   return (
-    <main className={cn('relative isolate mx-auto flex w-full flex-col', task?.view === 'tasks' ? 'gap-3' : 'max-w-[26rem] gap-5', className)}>
+    <main className={cn('relative isolate mx-auto flex w-full flex-col [--yuri-tab-header-flow-gap:0px]', className)}>
       <MobileTabPageHeader
         title={task
           ? <MobileHomeViewMenu value={task.view} onChange={task.onViewChange} />
@@ -589,25 +589,7 @@ export function MobileProjectsHome({
           <>
             <MobileGuiApps />
             <GlobalSearchButton mobile />
-            <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="mobileGlass"
-                  size="mobileIcon"
-                  className="yuri-mobile-inverse-action"
-                  aria-label={t('mobile.projects.menu.label')}
-                >
-                  <Icon
-                    name="add"
-                    className={cn(
-                      'size-5 transition-transform duration-150 motion-reduce:transition-none',
-                      menuOpen ? 'rotate-45' : 'rotate-0',
-                    )}
-                  />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" side="bottom" className="min-w-44">
+            <MobileTabAddMenu label={t('mobile.projects.menu.label')}>
                 <DropdownMenuItem className="min-h-11" onSelect={handleNewSession}>
                   <Icon name="chat-new" className="size-4" />
                   {t('mobile.projects.menu.newChat')}
@@ -646,12 +628,12 @@ export function MobileProjectsHome({
                     {t('remoteDesktop.title')}
                   </DropdownMenuItem>
                 ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            </MobileTabAddMenu>
           </>
         )}
       />
 
+      <div className={cn('mx-auto flex w-full flex-col', task?.view === 'tasks' ? 'gap-3' : 'max-w-[26rem] gap-5')}>
       {task?.view === 'tasks' && task.model ? (
         <MobileTaskView task={task} model={task.model} onPinSession={onPinSession} onArchiveSession={onArchiveSession} onNewSession={handleNewSession} />
       ) : null}
@@ -749,6 +731,7 @@ export function MobileProjectsHome({
       <button type="button" className="sr-only" onClick={handleAddProject}>
         {t('sessions.sidebar.header.actions.addProject')}
       </button>
+      </div>
     </main>
   );
 }
@@ -762,18 +745,19 @@ function MobileTaskView({ task, model, onPinSession, onArchiveSession, onNewSess
   const handleArchive = useEvent((sessionId: string) => onArchiveSession({ id: sessionId, title: '' }));
   const archived = task.status === 'archived';
   const remaining = model.total - model.items.length;
-  const allDone = (
+  const active = task.status === 'active';
+  const empty = (
     <section className="flex flex-col items-center px-6 py-16 text-center">
       <TasksAllDoneIllustration />
-      <p className="mt-3 typography-ui-label text-muted-foreground">{t('mobile.tasks.empty.allDone')}</p>
-      <Button type="button" size="lg" className="mt-5 min-h-10 rounded-full bg-[color-mix(in_srgb,var(--foreground)_14%,var(--background))] px-5 text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_18%,var(--background))] active:bg-[color-mix(in_srgb,var(--foreground)_22%,var(--background))]" onClick={onNewSession}>
+      <p className="mt-3 typography-ui-label text-muted-foreground">{t(active ? 'mobile.tasks.empty.allDone' : 'mobile.tasks.empty.filtered')}</p>
+      {active ? <Button type="button" size="lg" className="mt-5 min-h-10 rounded-full bg-[color-mix(in_srgb,var(--foreground)_14%,var(--background))] px-5 text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_18%,var(--background))] active:bg-[color-mix(in_srgb,var(--foreground)_22%,var(--background))]" onClick={onNewSession}>
         <Icon name="chat-new" className="size-4" />
         {t('mobile.projects.menu.newChat')}
-      </Button>
+      </Button> : null}
     </section>
   );
   // Pinned rows share the active list, so "all done" means no unpinned open task is left.
-  const onlyPinnedLeft = task.status === 'active' && model.items.length > 0 && model.items.every((node) => node.pinned);
+  const onlyPinnedLeft = active && model.items.length > 0 && model.items.every((node) => node.pinned);
   return (
     <div className="yuri-mobile-task-list flex flex-col gap-2">
       <div className="yuri-mobile-task-filter-bar">
@@ -802,13 +786,9 @@ function MobileTaskView({ task, model, onPinSession, onArchiveSession, onNewSess
               {t(remaining === 1 ? 'sessions.sidebar.group.showMoreSingle' : 'sessions.sidebar.group.showMorePlural', { count: Math.min(SETTLED_SHELF_PAGE_SIZE, remaining) })}
             </Button>
           ) : null}
-          {onlyPinnedLeft ? allDone : null}
+          {onlyPinnedLeft ? empty : null}
         </section>
-      ) : task.status === 'active' ? allDone : (
-        <p className="px-3 py-10 text-center typography-small text-muted-foreground">
-          {t('mobile.tasks.empty.filtered')}
-        </p>
-      )}
+      ) : empty}
     </div>
   );
 }

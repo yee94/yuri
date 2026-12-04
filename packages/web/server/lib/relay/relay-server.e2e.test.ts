@@ -41,7 +41,7 @@ import { createWebFilesAPI } from '../../../src/api/files.ts';
 import { createEventPipeline } from '../../../../ui/src/sync/event-pipeline.ts';
 import { uploadAssistantAttachment } from '../../../../ui/src/lib/assistant-attachment-upload.ts';
 import { registerAssistantRoutes } from '../assistants/routes.js';
-import { registerCommonRequestMiddleware } from '../opencode/core-routes.js';
+import { registerAuthAndAccessRoutes, registerCommonRequestMiddleware } from '../opencode/core-routes.js';
 
 // Web's source aliases are not exported Node package subpaths. Forward them to
 // the real implementations so this Node E2E exercises the same transport singleton.
@@ -171,7 +171,7 @@ const readBody = async (req: http.IncomingMessage) => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
-const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
+const startOrigin = async (options: { recoveryEvents?: boolean; serverId?: string } = {}) => {
   const mediaDirectory = await mkdtemp(path.join(os.tmpdir(), 'relay-video-'));
   const videoPath = path.join(mediaDirectory, 'clip.mp4');
   await fsPromises.writeFile(videoPath, Buffer.from('0123456789'));
@@ -195,7 +195,7 @@ const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
   const bearerRequests: string[] = [];
   const observedOrigins: string[] = [];
   const sockets = new Set<net.Socket>();
-  const pairedClient = { id: 'device-1', authMethod: 'pairing', pairingId: 'fixture-pairing', usesRelay: true };
+  const pairedClient = { id: 'device-1', authMethod: 'pairing', pairingId: 'fixture-pairing', usesRelay: true, revokedAt: null as string | null };
   const sshClient = { id: 'ssh-client', authMethod: 'password', clientKind: 'desktop-local', usesRelay: false };
   const clientAuthController = {
     listClients: async () => [pairedClient, sshClient],
@@ -204,6 +204,10 @@ const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
       : token === 'ssh-token' ? { ok: true, clientId: sshClient.id, client: sshClient } : { ok: false },
   };
   const uiAuth = createUiAuth({ requireClientAuth: true, clientAuthController });
+  const connectionRoutes = express();
+  registerAuthAndAccessRoutes(connectionRoutes, {
+    express, uiAuthController: uiAuth, getServerId: async () => options.serverId ?? null,
+  });
   const requestSecurity = createRequestSecurityRuntime({ readSettingsFromDiskMigrated: async () => ({}) });
   const wss = new WebSocketServer({ noServer: true });
   const proxy = express();
@@ -374,6 +378,7 @@ const startOrigin = async (options: { recoveryEvents?: boolean } = {}) => {
   const port = (server.address() as net.AddressInfo).port;
   return {
     authorizeRequest: uiAuth.authorizeRelayRequest,
+    setClientRevoked: (revoked: boolean) => { pairedClient.revokedAt = revoked ? new Date().toISOString() : null; },
     port, videoPath, previewPath, previewContent, guiBundle, pluginInventory, guiRequests, bearerRequests, observedOrigins, attachmentAssistant, getHostSubscriptions: () => hostSubscriptions,
     advanceRecoveryRevision: () => { recoveryRevision += 1; return `ses_recovery_${recoveryRevision}`; },
     stop: async () => {
@@ -704,6 +709,7 @@ describe('private relay compiled-process boundary', () => {
   it('carries authenticated HTTP, SSE, URL-token WebSocket, restart recovery, and cleanup across compiled Relay', { timeout: 60_000 }, async () => {
     const temp = await mkdtemp(path.join(os.tmpdir(), 'yuri-relay-e2e-'));
     vi.stubEnv('YURI_DATA_DIR', path.join(temp, 'host-data'));
+    vi.stubEnv('YURI_PUBLIC_ORIGIN', 'https://host.fixture.invalid:8443');
     const binary = path.join(temp, 'yuri-relay');
     let relay: Awaited<ReturnType<typeof startCompiledRelay>> | undefined;
     let origin: Awaited<ReturnType<typeof startOrigin>> | undefined = undefined;
@@ -725,8 +731,8 @@ describe('private relay compiled-process boundary', () => {
     if (compileExitCode !== 0) throw new Error(`relay compilation failed with code ${compileExitCode}: ${compileStderr}`);
     const port = await freePort();
     relay = await startCompiledRelay(binary, port);
-    origin = await startOrigin();
     const identity = await buildIdentity();
+    origin = await startOrigin({ serverId: identity.serverId });
     host = startRelayHost({ authorizeRequest: origin.authorizeRequest, relayUrl: relay.url, identity, getLocalPort: () => origin.port, onStatus: () => {}, logger: { warn: () => {}, info: () => {} } });
     let receivedBytes = 0;
     client = createRelayTunnelClient({

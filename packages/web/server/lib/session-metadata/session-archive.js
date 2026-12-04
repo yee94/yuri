@@ -8,6 +8,7 @@
 
 import {
   isSessionArchived,
+  mergeOwnedMetadata,
   projectSessionWithHostMetadata,
   readHostArchivedAt,
   resolveSessionDirectory,
@@ -47,11 +48,12 @@ export class SessionArchiveError extends Error {
 
 /**
  * @param {object} deps
- * @param {{ setSessionMetadata: Function, get: Function, removeSession?: Function, getSnapshotSync?: Function }} deps.sessionMetadataStore
+ * @param {{ setSessionMetadata: Function, get: Function, removeSession?: Function, getSnapshotSync?: Function, getEntrySync?: Function, isLoaded?: Function, mutateSessionMetadata?: Function }} deps.sessionMetadataStore
  * @param {(input: { sessionID: string, directory?: string | null }) => Promise<object | null>} deps.fetchUpstreamSession
- * @param {{ upsert?: Function, upsertAndReportChange?: Function, remove?: Function } | null} [deps.sessionIndexService]
+ * @param {{ upsert?: Function, upsertAndReportChange?: Function, remove?: Function, adoptUserActivity?: Function, findBySessionId?: Function, touchUserActivity?: Function, getRuntimeKey?: Function } | null} [deps.sessionIndexService]
  * @param {(event: { type: string, properties: object }, options?: object) => void} [deps.broadcastSessionEvent]
  * @param {(sessionID: string) => void} [deps.onIndexChanged]
+ * @param {(value: string | null) => string | null} [deps.resolveDirectory]
  * @param {() => number} [deps.now]
  * @param {typeof setTimeout} [deps.setTimer]
  * @param {typeof clearTimeout} [deps.clearTimer]
@@ -63,6 +65,7 @@ export const createSessionArchiveService = (deps = {}) => {
     sessionIndexService = null,
     broadcastSessionEvent = null,
     onIndexChanged = null,
+    resolveDirectory = normalizeDirectory,
     now = Date.now,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
@@ -82,10 +85,11 @@ export const createSessionArchiveService = (deps = {}) => {
    * @type {Map<string, number>}
    */
   const operationGeneration = new Map();
-  /** @type {Map<string, { sessionID: string, directory: string | null, archivedAt: number, generation: number, attempts: number, error?: string, failedAt?: number, timer?: ReturnType<typeof setTimeout> }>} */
+  /** @type {Map<string, { sessionID: string, directory: string | null, archivedAt: number, generation: number, attempts: number, error?: string, failedAt?: number, timer?: ReturnType<typeof setTimeout>, activity?: {createdAt: number, isCurrent: () => boolean} }>} */
   const pendingIndexRepair = new Map();
   /** @type {Map<string, { sessionID: string, attempts: number, error?: string, failedAt?: number, timer?: ReturnType<typeof setTimeout> }>} */
   const pendingCleanup = new Map();
+  const pendingUserActivity = new Map();
   let stopped = false;
 
   const getOperationGeneration = (sessionID) => operationGeneration.get(sessionID) ?? 0;
@@ -141,13 +145,15 @@ export const createSessionArchiveService = (deps = {}) => {
     return projectSessionWithHostMetadata(session, host);
   };
 
-  const applyIndexRows = (projected) => {
+  const applyIndexRows = (projected, activity) => {
     if (!sessionIndexService || !projected?.id) {
       return { ok: true, skipped: true };
     }
     try {
       if (typeof sessionIndexService.upsertAndReportChange === 'function') {
-        const changed = sessionIndexService.upsertAndReportChange(projected);
+        const changed = activity
+          ? sessionIndexService.adoptUserActivity(projected, activity.createdAt)
+          : sessionIndexService.upsertAndReportChange(projected);
         if (changed && typeof onIndexChanged === 'function') onIndexChanged(projected.id);
       } else if (typeof sessionIndexService.upsert === 'function') {
         sessionIndexService.upsert(projected);
@@ -171,8 +177,9 @@ export const createSessionArchiveService = (deps = {}) => {
    * snapshot and apply — never use metadata captured before the await.
    * Aborts without writing if generation was superseded (unarchive/delete/stop).
    */
-  const rebuildAndApplyIndex = async ({ sessionID, directory, archivedAt, generation }) => {
+  const rebuildAndApplyIndex = async ({ sessionID, directory, archivedAt, generation, activity }) => {
     const capturedGen = typeof generation === 'number' ? generation : getOperationGeneration(sessionID);
+    if (activity && !activity.isCurrent()) return { ok: true, stale: true, projected: null };
 
     let upstream = null;
     let fetchError = null;
@@ -186,7 +193,7 @@ export const createSessionArchiveService = (deps = {}) => {
     }
 
     // Generation check AFTER the hangable await — stale repairs stop here.
-    if (!isRepairStillCurrent(sessionID, capturedGen)) {
+    if (!isRepairStillCurrent(sessionID, capturedGen) || (activity && !activity.isCurrent())) {
       return { ok: true, stale: true, projected: null };
     }
 
@@ -197,7 +204,7 @@ export const createSessionArchiveService = (deps = {}) => {
     } catch (error) {
       return { ok: false, error: error?.message ?? String(error), retryable: true };
     }
-    if (!isRepairStillCurrent(sessionID, capturedGen)) {
+    if (!isRepairStillCurrent(sessionID, capturedGen) || (activity && !activity.isCurrent())) {
       return { ok: true, stale: true, projected: null };
     }
 
@@ -239,7 +246,7 @@ export const createSessionArchiveService = (deps = {}) => {
       return { ok: true, stale: true, projected: null };
     }
 
-    const applied = applyIndexRows(projected);
+    const applied = applyIndexRows(projected, activity);
     if (!isRepairStillCurrent(sessionID, capturedGen)) {
       return { ok: true, stale: true, projected: null };
     }
@@ -248,7 +255,7 @@ export const createSessionArchiveService = (deps = {}) => {
       : { ok: false, error: applied.error, retryable: true, projected };
   };
 
-  const scheduleIndexRepair = (sessionID, directory, archivedAt, priorError = null, generation = null) => {
+  const scheduleIndexRepair = (sessionID, directory, archivedAt, priorError = null, generation = null, activity = undefined) => {
     if (stopped) return;
     const id = asNonEmptyString(sessionID);
     if (!id) return;
@@ -272,6 +279,7 @@ export const createSessionArchiveService = (deps = {}) => {
       directory: directory || existing?.directory || null,
       archivedAt,
       generation: gen,
+      activity,
       attempts: existing?.generation === gen ? existing.attempts : 0,
       error: priorError || existing?.error,
       failedAt: now(),
@@ -308,14 +316,14 @@ export const createSessionArchiveService = (deps = {}) => {
         if (!isRepairStillCurrent(id, gen)) return;
         entry.error = result.error;
         entry.failedAt = now();
-        scheduleIndexRepair(id, entry.directory, entry.archivedAt, result.error, gen);
+        scheduleIndexRepair(id, entry.directory, entry.archivedAt, result.error, gen, entry.activity);
       })();
     }, delay);
   };
 
-  const applyIndexAfterCommit = (projected, { directory, archivedAt, generation } = {}) => {
+  const applyIndexAfterCommit = (projected, { directory, archivedAt, generation, activity } = {}) => {
     const gen = typeof generation === 'number' ? generation : getOperationGeneration(projected?.id);
-    const result = applyIndexRows(projected);
+    const result = applyIndexRows(projected, activity);
     if (result.ok) {
       if (projected?.id) {
         const pending = pendingIndexRepair.get(projected.id);
@@ -334,6 +342,7 @@ export const createSessionArchiveService = (deps = {}) => {
         archivedAt,
         result.error,
         gen,
+        activity,
       );
     }
     return { ok: false, error: result.error, retryable: true };
@@ -371,6 +380,7 @@ export const createSessionArchiveService = (deps = {}) => {
       directory,
       archivedAt,
       generation: gen,
+      activity: pending?.activity,
     });
     if (result.stale) return { ok: true, stale: true };
     if (result.ok) {
@@ -378,7 +388,7 @@ export const createSessionArchiveService = (deps = {}) => {
       if (current && current.generation === gen) pendingIndexRepair.delete(id);
       return { ok: true };
     }
-    scheduleIndexRepair(id, directory, archivedAt, result.error, gen);
+    scheduleIndexRepair(id, directory, archivedAt, result.error, gen, pending?.activity);
     return { ok: false, error: result.error, retryable: true };
   };
 
@@ -454,6 +464,11 @@ export const createSessionArchiveService = (deps = {}) => {
       { allowArchive: true, directory: upstreamDirectory || directoryHint },
     );
 
+    return publishArchiveCommit(upstream, metadata, archivedAt, upstreamDirectory || directoryHint);
+  };
+
+  const publishArchiveCommit = (upstream, metadata, archivedAt, directory, activity = undefined) => {
+    const sessionID = upstream.id;
     // New Host mutation wins: bump generation and cancel older repair timers
     // without wiping a pending that will be scheduled for *this* generation.
     const gen = bumpOperationGeneration(sessionID);
@@ -466,15 +481,16 @@ export const createSessionArchiveService = (deps = {}) => {
     const projected = projectSessionWithHostMetadata(
       {
         ...upstream,
-        directory: upstreamDirectory || directoryHint || upstream.directory,
+        directory: directory || upstream.directory,
       },
       metadata,
     );
 
     const index = applyIndexAfterCommit(projected, {
-      directory: upstreamDirectory || directoryHint,
+      directory,
       archivedAt,
       generation: gen,
+      activity,
     });
     broadcastAfterCommit(projected);
 
@@ -486,6 +502,75 @@ export const createSessionArchiveService = (deps = {}) => {
         ? { ok: true }
         : { ok: false, error: index.error, retryable: true },
     };
+  };
+
+  const recoverUserActivity = async (activity) => {
+    const { sessionID, directory, createdAt, isCurrent } = activity;
+    const generation = getOperationGeneration(sessionID);
+    const canApply = () => isRepairStillCurrent(sessionID, generation) && isCurrent();
+    if (!canApply()) return;
+    let upstream = await fetchUpstreamSession({ sessionID, directory });
+    if (!canApply() || upstream?.id !== sessionID || !sessionMetadataStore.isLoaded()) return;
+    const upstreamDirectory = resolveSessionDirectory(upstream);
+    const confirmedDirectory = resolveDirectory(upstreamDirectory);
+    if (!confirmedDirectory || (directory && confirmedDirectory !== directory)) return;
+
+    const metadata = mergeOwnedMetadata(upstream.metadata, sessionMetadataStore.getEntrySync(sessionID));
+    const projected = projectSessionWithHostMetadata(upstream, metadata);
+    if (!isSessionArchived(projected)) {
+      applyIndexRows(projected, activity);
+      return;
+    }
+    if (createdAt <= projected.time.archived) return;
+
+    const result = await sessionMetadataStore.mutateSessionMetadata(sessionID, (current, record) => {
+      if (record) upstream = record;
+      if (!canApply() || upstream.id !== sessionID
+        || resolveDirectory(resolveSessionDirectory(upstream)) !== confirmedDirectory) return { ok: false };
+      const latest = projectSessionWithHostMetadata(upstream, record ? current : mergeOwnedMetadata(upstream.metadata, current));
+      return isSessionArchived(latest) && createdAt > latest.time.archived
+        ? { ok: true, patch: { yuri: { archive: { archivedAt: 0 } } } }
+        : { ok: false };
+    }, { allowArchive: true, directory: upstreamDirectory, readRecord: true });
+    if (result.committed && canApply()) {
+      publishArchiveCommit(upstream, result.metadata, 0, resolveSessionDirectory(upstream), activity);
+    }
+  };
+
+  const observeUserActivity = ({ sessionID, directory, createdAt, isCurrent }) => {
+    if (stopped || !sessionMetadataStore.isLoaded() || !Number.isFinite(createdAt) || createdAt <= 0 || !isCurrent()) return false;
+    const indexed = sessionIndexService.findBySessionId(sessionID);
+    const archivedAt = readHostArchivedAt(sessionMetadataStore.getEntrySync(sessionID)) ?? indexed?.archivedAt;
+    const scopedDirectory = resolveDirectory(directory);
+    if (indexed && !archivedAt) {
+      if (scopedDirectory && scopedDirectory !== indexed.directory) return false;
+      return sessionIndexService.touchUserActivity(sessionID, createdAt);
+    }
+    const key = `${sessionIndexService.getRuntimeKey()}:${sessionID}`;
+    const activity = { sessionID, directory: scopedDirectory, createdAt, isCurrent };
+    const pending = pendingUserActivity.get(key);
+    if (pending) {
+      if (createdAt > (pending.next ?? pending.current).createdAt) pending.next = activity;
+      return false;
+    }
+    const work = { current: activity, next: null };
+    pendingUserActivity.set(key, work);
+    void (async () => {
+      try {
+        while (work.current) {
+          try {
+            await recoverUserActivity(work.current);
+          } catch {
+            console.warn('[session-archive] user activity recovery failed');
+          }
+          work.current = work.next;
+          work.next = null;
+        }
+      } finally {
+        pendingUserActivity.delete(key);
+      }
+    })();
+    return false;
   };
 
   const archiveSession = (sessionID, directory = null, archivedAt = now()) => setArchive({
@@ -605,6 +690,7 @@ export const createSessionArchiveService = (deps = {}) => {
     setArchive,
     archiveSession,
     unarchiveSession,
+    observeUserActivity,
     forgetSession,
     retryIndexUpdate,
     getIndexRepairStatus,

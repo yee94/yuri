@@ -8,6 +8,7 @@ import simpleGit from 'simple-git';
 import {
   checkoutCommit,
   cherryPick,
+  createBranch,
   createWorktree,
   getWorktreeBootstrapStatus,
   setWorktreeBootstrapStatusBroadcaster,
@@ -72,6 +73,16 @@ async function createTempRepo() {
   await git.raw(['symbolic-ref', 'HEAD', 'refs/heads/main']);
   return { tmpDir, git };
 }
+
+it.skipIf(!canRunGit())('can create a branch without changing the current checkout and still supports the default checkout', async () => {
+  const { tmpDir, git } = await createTempRepo();
+  await git.raw(['commit', '--allow-empty', '-m', 'Initial commit']);
+  await expect(createBranch(tmpDir, 'feature/mobile', { startPoint: 'main', checkout: false })).resolves.toEqual({ success: true, branch: 'feature/mobile' });
+  expect((await git.branch()).current).toBe('main');
+  expect(await git.revparse(['feature/mobile'])).toBe(await git.revparse(['main']));
+  await createBranch(tmpDir, 'feature/default');
+  expect((await git.branch()).current).toBe('feature/default');
+});
 
 // ---------------------------------------------------------------------------
 // resolveBaseRefForLog

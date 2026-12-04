@@ -1,0 +1,894 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { nshRevision, nshVersion as version } from './nsh-toolchain.mjs';
+
+const [command, ...args] = process.argv.slice(2);
+const recipeOnly = ['--source-hash', '--verify-source'].includes(command);
+const platform = recipeOnly ? (args[0] ?? 'android') : command;
+const abis = recipeOnly ? [] : args;
+if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : platform === 'ios' && abis.length)) {
+  throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
+}
+const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
+const archiveHash = '72a4fa21a262623828b5372891c56b55376b9e1aa975e7a77739bdbd1b17ff12';
+const patches = [];
+
+// Upstream's packaged launchers already own verification, trial and rollback.
+// Use the same entry points for the embedded shells and expose the existing channel selector to package checks.
+function edit(file, before, after) {
+  patches.push({ file, before, after });
+}
+
+edit('crates/nsh-core/src/runtime/updater.rs', 'struct PackageCheckOptions {', 'struct PackageCheckOptions {\n    /// A signed manifest channel declared by the installed app.\n    pub(crate) channel: Option<String>,');
+edit('crates/nsh-core/src/runtime/updater.rs', 'Later::new(native::check_package(sys, options.locale, options.url))', 'Later::new(native::check_package_channel(sys, options.locale, options.url, options.channel))');
+edit('crates/nsh-core/src/runtime/updater.rs', `    pub(super) async fn check_package(
+        sys: System,
+        locale: Option<String>,
+        url: Option<String>,
+    ) -> Result<Option<PackageUpdate>, JsError> {`, `    #[cfg(test)]
+    pub(super) async fn check_package(sys: System, locale: Option<String>, url: Option<String>) -> Result<Option<PackageUpdate>, JsError> {
+        check_package_channel(sys, locale, url, None).await
+    }
+
+    pub(super) async fn check_package_channel(
+        sys: System,
+        locale: Option<String>,
+        url: Option<String>,
+        channel: Option<String>,
+    ) -> Result<Option<PackageUpdate>, JsError> {`);
+edit('crates/nsh-core/src/runtime/updater.rs', 'let config = Config::parse(&bytes).map_err(|e| e.to_string())?;\n            if config.package_roots()', 'let config = Config::parse(&bytes).map_err(|e| e.to_string())?;\n            let config = match channel {\n                Some(name) => config.channel(&name).map_err(|e| e.to_string())?,\n                None => config,\n            };\n            if config.package_roots()');
+edit('crates/nsh-core/src/runtime/updater.rs', `    pub(super) async fn check_package(
+        sys: System,
+        _: Option<String>,
+        _: Option<String>,
+    ) -> Result<Option<PackageUpdate>, JsError> {`, `    #[cfg(test)]
+    pub(super) async fn check_package(sys: System, locale: Option<String>, url: Option<String>) -> Result<Option<PackageUpdate>, JsError> {
+        check_package_channel(sys, locale, url, None).await
+    }
+
+    pub(super) async fn check_package_channel(
+        sys: System,
+        _: Option<String>,
+        _: Option<String>,
+        _: Option<String>,
+    ) -> Result<Option<PackageUpdate>, JsError> {`);
+
+edit('crates/nsh-core/src/core/list.rs', `        if threshold != self.follow_end {
+            self.follow_end = threshold;
+            self.anchored_end = f32::NAN;
+            self.dirty = true;
+        }`, `        if threshold != self.follow_end {
+            let enabling = self.follow_end.is_none() && threshold.is_some();
+            self.follow_end = threshold;
+            self.anchored_end = if enabling && !self.inverted && self.viewport > 0.0 {
+                self.own_end()
+            } else {
+                f32::NAN
+            };
+            self.dirty = true;
+        }`);
+edit('crates/nsh-core/src/core/list.rs', `            if bottom && !self.anchored_end.is_nan() && self.last_row_being_measured() {
+                // One scroll, to where the row really ends: scrolling by
+                // its estimate first would overshoot and be clamped back.
+                self.anchored_end += kept;
+                return 0.0;
+            }`, `            if !self.anchored_end.is_nan() && self.last_row_being_measured() {
+                // One scroll, to where the row really ends: scrolling by
+                // its estimate first would overshoot and be clamped back.
+                self.anchored_end += kept;
+                return 0.0;
+            }`);
+edit('crates/nsh-core/src/core/list.rs', `            let delta = end - self.offset;
+            if self.follow_end_animated && self.follow_end.is_some() && !opening {`, `            let delta = end - self.offset;
+            if !opening && delta <= 0.0 {
+                return 0.0;
+            }
+            if self.follow_end_animated && self.follow_end.is_some() && !opening {`);
+
+if (platform === 'ios') {
+  edit('crates/nsh-platform-ios/src/embed.rs', `        let bundle = read.map_err(|err| format!("cannot read bundle {}: {err}", path.display()))?;
+        app.view.set_asset_base(
+            path.parent()
+                .map(|dir| AssetBase::Directory(dir.join("assets"))),
+        );
+        app.view.load(bundle);`, `        let bundle = read.map_err(|err| format!("cannot read bundle {}: {err}", path.display()))?;
+        let directory = path.parent();
+        if let Some(resources) = directory.filter(|dir| crate::in_app_bundle(path) && dir.join("assets/nsh-updater.json").is_file()) {
+            let support = SurfaceOptions::default().support_dir;
+            let launch = nsh_engine::updates::launch(bundle, resources, support.as_deref());
+            app.view.set_asset_base(Some(AssetBase::Directory(launch.assets)));
+            app.view.load(launch.bundle);
+        } else {
+            app.view.set_asset_base(directory.map(|dir| AssetBase::Directory(dir.join("assets"))));
+            app.view.load(bundle);
+        }`);
+} else {
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', '    boolean loadAssetBundle(String dir, boolean packages)', '    public boolean loadAssetBundle(String dir, boolean packages)');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', `    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
+    private void activityState(Activity activity, int state) {
+        if (activity != activity(getContext())) return;`, `    private java.util.function.BooleanSupplier hostPresentation;
+
+    /** Keep the current JS operation while a system document picker covers this activity. UI thread. */
+    public void setHostPresentation(java.util.function.BooleanSupplier presenting) {
+        hostPresentation = presenting;
+    }
+
+    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
+    private void activityState(Activity activity, int state) {
+        if (activity != activity(getContext())) return;
+        if (state != 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
+  // A backdrop re-records everything behind the view and blurs its whole area on every frame, so Android never mounts one.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.setBackdrop(v, fx.backdrop.blur);', 'decor.setBackdrop(v, 0);');
+  // Continuous corners force Box.drawInCorners() multi-pass corner clipping instead of hardware ViewOutlineProvider; disable on Android while keeping ByteBuffer reads intact.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
+  // Drop blurred boxShadow layers (keeping blur <= 0 hard-edge rings such as focus-visible:ring-*) and filter blur/drop-shadow (keeping color matrix) on Android while consuming every ByteBuffer field.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Effects.java', `        int shadows = b.getInt();
+        e.shadows = new float[shadows * 5];
+        e.shadowColors = new int[shadows];
+        for (int i = 0; i < shadows; i++) {
+            for (int k = 0; k < 4; k++) e.shadows[i * 5 + k] = b.getFloat() * density;
+            e.shadowColors[i] = b.getInt();
+            e.shadows[i * 5 + 4] = b.getInt() != 0 ? 1 : 0;
+        }
+        e.gradients = gradients(b, density);
+        e.masks = gradients(b, density);
+        e.filters = filters(b, density);
+        e.backdrop = filters(b, density);`, `        int shadows = b.getInt();
+        if (shadows > 0) {
+            float[] rawShadows = new float[shadows * 5];
+            int[] rawColors = new int[shadows];
+            int kept = 0;
+            for (int i = 0; i < shadows; i++) {
+                float dx = b.getFloat() * density;
+                float dy = b.getFloat() * density;
+                float blur = b.getFloat() * density;
+                float spread = b.getFloat() * density;
+                int color = b.getInt();
+                float inset = b.getInt() != 0 ? 1 : 0;
+                if (blur > 0) continue;
+                rawShadows[kept * 5] = dx;
+                rawShadows[kept * 5 + 1] = dy;
+                rawShadows[kept * 5 + 2] = blur;
+                rawShadows[kept * 5 + 3] = spread;
+                rawShadows[kept * 5 + 4] = inset;
+                rawColors[kept] = color;
+                kept++;
+            }
+            if (kept > 0) {
+                e.shadows = kept == shadows ? rawShadows : java.util.Arrays.copyOf(rawShadows, kept * 5);
+                e.shadowColors = kept == shadows ? rawColors : java.util.Arrays.copyOf(rawColors, kept);
+            }
+        }
+        e.gradients = gradients(b, density);
+        e.masks = gradients(b, density);
+        e.filters = filters(b, density);
+        e.filters.blur = 0;
+        e.filters.shadow = false;
+        e.filters.shadowDx = 0;
+        e.filters.shadowDy = 0;
+        e.filters.shadowBlur = 0;
+        e.filters.shadowColor = 0;
+        e.backdrop = filters(b, density);`);
+  // Avoid double full-subtree measure/layout when ScrollBox content size changes: Core sizes every child directly via Box.place.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = Math.max(contentWidth, MeasureSpec.getSize(widthSpec));
+            int h = Math.max(contentHeight, MeasureSpec.getSize(heightSpec));
+            super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+        }`, `        boolean selfSizedOnly;
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = Math.max(contentWidth, MeasureSpec.getSize(widthSpec));
+            int h = Math.max(contentHeight, MeasureSpec.getSize(heightSpec));
+            if (selfSizedOnly) {
+                setMeasuredDimension(w, h);
+                return;
+            }
+            super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            if (selfSizedOnly) return;
+            super.onLayout(changed, l, t, r, b);
+        }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `            int w = Math.max(width, scroller.getWidth()), h = Math.max(height, scroller.getHeight());
+            content.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            content.layout(0, 0, w, h);
+            content.requestLayout();`, `            int w = Math.max(width, scroller.getWidth()), h = Math.max(height, scroller.getHeight());
+            int pl = scroller.getPaddingLeft(), pt = scroller.getPaddingTop();
+            if (w != content.getWidth() || h != content.getHeight() || pl != content.getLeft() || pt != content.getTop()) {
+                content.selfSizedOnly = true;
+                try {
+                    content.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+                    content.layout(pl, pt, pl + w, pt + h);
+                } finally {
+                    content.selfSizedOnly = false;
+                }
+                int maxX = Math.max(0, w - (scroller.getWidth() - pl - scroller.getPaddingRight()));
+                int maxY = Math.max(0, h - (scroller.getHeight() - pt - scroller.getPaddingBottom()));
+                int sx = scroller.getScrollX(), sy = scroller.getScrollY();
+                if (sx > maxX || sy > maxY) {
+                    scroller.scrollTo(Math.min(sx, maxX), Math.min(sy, maxY));
+                }
+            }`);
+  // Keep upward flings alive when anchoring expands content above the viewport; otherwise OverScroller hits minX=0 and stalls early.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `        void start(int pos, int velocity, int max, boolean bounces) {
+            bounded = bounces;
+            shift = 0;
+            last = 0;
+            if (bounded) {
+                // No overfling: the scroll view clamps every position to its content, so a curve past the end
+                // never shows, yet it kept running there. Content that grew under it (a page appended to a
+                // list resting at its end) let the clamped positions through: the view jumped past where the
+                // fling had stopped and sprang back.
+                curve.fling(pos, 0, velocity, 0, 0, Math.max(0, max), 0, 0, 0, 0);
+            } else {
+                // Keep the release curve but consume deltas against the live view.
+                // A layout or anchor adjustment must not restart the curve.
+                curve.fling(0, 0, velocity, 0, Integer.MIN_VALUE, Integer.MAX_VALUE, 0, 0, 0, 0);
+            }
+        }`, `        void start(int pos, int velocity, int max, boolean bounces) {
+            bounded = false;
+            shift = 0;
+            last = 0;
+            // Always track relative fling deltas against the live scroll position so mid-fling content expansion
+            // (e.g. unmeasured transcript items expanding above the viewport) never hits a stale minX=0 boundary.
+            curve.fling(0, 0, velocity, 0, Integer.MIN_VALUE, Integer.MAX_VALUE, 0, 0, 0, 0);
+        }`);
+  // Raise the engine thread priority on Android (like Apple's QOS_CLASS_USER_INTERACTIVE) so layout/text measurement stays responsive under fling load.
+  edit('crates/nsh-engine/src/lib.rs', `fn raise_thread_priority() {
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: changes the QoS class of the calling thread only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}`, `fn raise_thread_priority() {
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: changes the QoS class of the calling thread only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    #[cfg(target_os = "android")]
+    // SAFETY: sets niceness for the calling thread only (TID 0 = current thread).
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS as _, 0, -4);
+    }
+}`);
+  // Cap urgent bindings per commit when flinging into unmeasured items so a single frame never stalls binding dozens of estimated rows at once.
+  edit('crates/nsh-core/src/core/list.rs', `        let (start, end) = self.urgent_span(at);
+        let new = binds.len();
+        for slot in 0..self.slots.len() {
+            let s = self.slots[slot];
+            let Some(i) = s.index else { continue };
+            if s.requested == Some(i) {
+                continue;
+            }
+            if !self.paced
+                || sticky == Some(i)
+                || before == Some(i)
+                || kept.contains(&i)
+                || self.item_overlaps(i, start, end)
+            {
+                self.slots[slot].requested = Some(i);
+                self.slots[slot].stale = false;
+                binds.push((slot as u32, i));
+            }
+        }`, `        let (start, end) = self.urgent_span(at);
+        let new = binds.len();
+        let mut urgent_ahead: Vec<(f32, usize, u32)> = Vec::new();
+        for slot in 0..self.slots.len() {
+            let s = self.slots[slot];
+            let Some(i) = s.index else { continue };
+            if s.requested == Some(i) {
+                continue;
+            }
+            let in_viewport = self.item_overlaps(i, at, at + self.viewport);
+            if !self.paced
+                || sticky == Some(i)
+                || before == Some(i)
+                || kept.contains(&i)
+                || in_viewport
+            {
+                self.slots[slot].requested = Some(i);
+                self.slots[slot].stale = false;
+                binds.push((slot as u32, i));
+            } else if self.item_overlaps(i, start, end) {
+                let top = self.item_at(i);
+                let dist = if top >= at + self.viewport {
+                    top - (at + self.viewport)
+                } else {
+                    (at - (top + self.row_size(self.row_of(i)))).max(0.0)
+                };
+                urgent_ahead.push((dist, slot, i));
+            }
+        }
+        if !urgent_ahead.is_empty() {
+            urgent_ahead.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, slot, i) in urgent_ahead.into_iter().take(4) {
+                self.slots[slot].requested = Some(i);
+                self.slots[slot].stale = false;
+                binds.push((slot as u32, i));
+            }
+        }`);
+  // Keep ScrollView content unclipped while adding bottom scroll room for settled detent bottom sheets
+  // (scroller already sets clipToPadding(false), so content renders edge-to-edge with zero white band
+  // during opening, dragging, and springing).
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    '    private int insetTop, insetRight, insetBottom, insetLeft, keyboardPadding;',
+    '    private int insetTop, insetRight, insetBottom, insetLeft, keyboardPadding, sheetPadding;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    '        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);\n        scroller.setClipToPadding(false);',
+    '        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);\n        scroller.setClipToPadding(false);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    `    /** Room below the content (keyboard avoidance), under \`contentInset\`. */
+    void setContentPaddingBottom(int px) {
+        keyboardPadding = px;
+        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);
+    }`,
+    `    /** Room below the content (keyboard avoidance), under \`contentInset\`. */
+    void setContentPaddingBottom(int px) {
+        keyboardPadding = px;
+        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);
+    }
+
+    /** Extra bottom scroll room when inside a detent bottom sheet clipped below the screen edge. */
+    void setSheetPaddingBottom(int px) {
+        int next = Math.max(0, px);
+        if (sheetPadding == next) return;
+        boolean shrank = next < sheetPadding;
+        sheetPadding = next;
+        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);
+        if (shrank && !horizontal && !(scroller instanceof ZScroll)) {
+            int maxY = Math.max(0, content.getHeight() + scroller.getPaddingTop() + scroller.getPaddingBottom() - scroller.getHeight());
+            if (scroller.getScrollY() > maxY) {
+                scroller.scrollTo(scroller.getScrollX(), maxY);
+            }
+        }
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);',
+    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    `        int end = horizontal ? barRight : barBottom + keyboardPadding;
+        // How far to move the bar across, towards the content: the horizontal bar sits at the bottom, the vertical
+        // one on the side the platform puts it (the left in a right-to-left layout).
+        int shift;
+        if (horizontal) {
+            shift = v.getPaddingBottom() - (barBottom + keyboardPadding);`,
+    `        int end = horizontal ? barRight : barBottom + keyboardPadding + sheetPadding;
+        // How far to move the bar across, towards the content: the horizontal bar sits at the bottom, the vertical
+        // one on the side the platform puts it (the left in a right-to-left layout).
+        int shift;
+        if (horizontal) {
+            shift = v.getPaddingBottom() - (barBottom + keyboardPadding + sheetPadding);`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
+    `        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            return enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (!enabled || jsBlocked || gateBlocked) return false;
+            boolean up = beforeTouch(e);
+            boolean handled = super.onTouchEvent(e);
+            if (up) released();
+            return handled;
+        }
+
+        @Override
+        public void fling(int velocity) {
+            if (ScrollBox.this.fling(velocity) || getChildCount() == 0) return;
+            int height = getHeight() - getPaddingBottom() - getPaddingTop();`,
+    `        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);
+            return enabled && !jsBlocked && !gateBlocked && super.onInterceptTouchEvent(e);
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (!enabled || jsBlocked || gateBlocked) return false;
+            // When the scroll view took DOWN itself, Android skips interception on MOVE.
+            // Start its drag after slop even if the sheet consumes the entire first delta.
+            if (sheet != null && owning && !sheetScrollStarted && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                sheetScrollStarted = super.onInterceptTouchEvent(e);
+            }
+            boolean up = beforeTouch(e);
+            boolean handled = super.onTouchEvent(e);
+            if (up) released();
+            return handled;
+        }
+
+        @Override
+        public void fling(int velocity) {
+            if (ScrollBox.this.fling(velocity) || getChildCount() == 0) return;
+            int height = getHeight() - getPaddingBottom() - getPaddingTop();`);
+  // Forward the existing sheet handoff flag on Android only for panels with movable detents.
+  edit('crates/nsh-base/src/sheet.rs', '                .pan_scroll_handoff(draggable)',
+    '                .pan_scroll_handoff(move || if cfg!(target_os = "android") { detents.draggable() } else { draggable() })');
+  edit('crates/nsh-platform-android/src/encode.rs', '    e.int(p.key_parent.map_or(-1, |parent| parent as i32));',
+    '    e.int(p.key_parent.map_or(-1, |parent| parent as i32));\n    e.bool(p.pan_scroll_handoff);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '        int keyParent = b.getInt();',
+    '        int keyParent = b.getInt();\n        boolean sheetScrollHandoff = b.getInt() != 0;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '            box.pointerEvents = pointerEvents;',
+    '            box.pointerEvents = pointerEvents;\n            box.sheetScrollHandoff = sheetScrollHandoff;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', '    int panAxis;',
+    '    int panAxis;\n    boolean sheetScrollHandoff;\n\n    boolean acceptsSheetScroll() { return sheetScrollHandoff && panAxis == 2 && pannable(); }');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `    private final class VScroll extends ScrollView {
+        /** Its flings ({@link Glide}). */`, `    private final class VScroll extends ScrollView {
+        // Keep the scroll view as the touch target. Its native pre-scroll spends only the
+        // part of the delta that belongs to the sheet, so reversing direction needs no new touch.
+        private Box sheet;
+        private float sheetStartY, sheetOffsetY, sheetDownX, sheetDownY, sheetVelocity;
+        private boolean sheetScrollStarted, sheetMoved, sheetTookTail;
+
+        private Box findSheet() {
+            for (ViewParent parent = ScrollBox.this.getParent(); parent instanceof View; parent = parent.getParent()) {
+                if (parent instanceof ScrollBox) return null;
+                if (parent instanceof Box && ((Box) parent).acceptsSheetScroll()) return (Box) parent;
+            }
+            return null;
+        }
+
+        private void startSheetTouch(MotionEvent event) {
+            sheet = enabled && !jsBlocked && !gateBlocked ? findSheet() : null;
+            sheetDownX = event.getRawX();
+            sheetDownY = event.getRawY();
+            sheetScrollStarted = sheetMoved = sheetTookTail = false;
+            sheetVelocity = 0;
+        }
+
+        private void endSheetTouch(boolean cancelled) {
+            Box panel = sheet;
+            sheet = null;
+            if (sheetMoved && panel != null && panel.isAttachedToWindow()) {
+                mounter.pan(panel.nodeId(), cancelled ? 3 : 2, 0,
+                        (sheetOffsetY - sheetStartY) / mounter.density, 0, sheetVelocity,
+                        panel, sheetDownX, sheetDownY);
+            }
+        }
+
+        @Override
+        public boolean dispatchNestedPreScroll(int dx, int dy, int[] consumed, int[] offsetInWindow) {
+            Box panel = sheet;
+            if (panel != null && offsetInWindow != null) offsetInWindow[0] = offsetInWindow[1] = 0;
+            if (panel == null || !owning || dy == 0 || consumed == null || !panel.acceptsSheetScroll()) {
+                return super.dispatchNestedPreScroll(dx, dy, consumed, offsetInWindow);
+            }
+            float before = panel.getTranslationY();
+            int upRoom = Math.max(0, Math.round(before));
+            // Up expands the sheet first. Down spends the scroll offset first, then moves the sheet.
+            int take = dy > 0 ? Math.min(dy, upRoom) : Math.min(0, dy + Math.max(0, getScrollY()));
+            sheetTookTail = take != 0 && (dy < 0 || take == dy);
+            if (take == 0) return super.dispatchNestedPreScroll(dx, dy, consumed, offsetInWindow);
+            if (!sheetMoved) sheetStartY = before;
+            sheetOffsetY = Math.max(0, Math.min(panel.getHeight(), before - take));
+            mounter.pan(panel.nodeId(), sheetMoved ? 1 : 0, 0,
+                    (sheetOffsetY - sheetStartY) / mounter.density, 0, 0, panel, sheetDownX, sheetDownY);
+            sheetMoved = true;
+            consumed[0] = 0;
+            consumed[1] = take;
+            if (offsetInWindow != null) {
+                offsetInWindow[1] = Math.round(panel.getTranslationY()) - Math.round(before);
+            }
+            return true;
+        }
+
+        @Override
+        public boolean dispatchNestedPreFling(float velocityX, float velocityY) {
+            if (sheet != null && sheetMoved && sheetTookTail) {
+                sheetVelocity = -velocityY / mounter.density;
+                return true;
+            }
+            return super.dispatchNestedPreFling(velocityX, velocityY);
+        }
+
+        /** Its flings ({@link Glide}). */`);
+  const sheetIntercept = '            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) mounter.syncSheetScrollInset(ScrollBox.this);';
+  const scrollHandoff = `            // Handed over: the platform scroll view would start its own drag on this move and ask the
+            // views around not to intercept again, so it ends its touch here.
+            MotionEvent cancel = MotionEvent.obtain(e);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            return false;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+${sheetIntercept}`;
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `            if (!claim(this, e)) return super.dispatchTouchEvent(e);
+${scrollHandoff}`, `            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) startSheetTouch(e);
+            if (!claim(this, e)) {
+                boolean handled = super.dispatchTouchEvent(e);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    endSheetTouch(action == MotionEvent.ACTION_CANCEL);
+                }
+                return handled;
+            }
+            endSheetTouch(true);
+${scrollHandoff}`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `                if (owning) {`, `                // The sheet and this vertical scroll view split deltas inside pre-scroll.
+                boolean sharesSheet = scroller instanceof VScroll && ((VScroll) scroller).sheet != null;
+                if (owning) {`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', '                    if (along != 0 && !more && aroundTakes(mx, my)) {',
+    '                    if (!sharesSheet && along != 0 && !more && aroundTakes(mx, my)) {');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', '                if (!scrolls(dx, dy) && aroundTakes(dx, dy)) {',
+    '                if (!(sharesSheet && Math.abs(dy) > Math.abs(dx)) && !scrolls(dx, dy) && aroundTakes(dx, dy)) {');
+  // Dismiss host keyboard on modal show, ignore dying host IME insets when no modal editor has focus,
+  // and prevent host IME exit insets from lifting a newly shown modal sheet to its largest detent (98%)
+  // and snapping back to 72%.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    `        away = false;
+        awayFocus = null;
+        present();`,
+    `        away = false;
+        awayFocus = null;
+        mounter.hideKeyboardIn(mounter.host);
+        present();`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    '            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);',
+    '            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    '        mounter.hideKeyboardIn(container);\n        // The inset this window reported goes back to the activity, which\n        // learns about its own keyboard again the next time it shows one.\n        mounter.host.keyboardFromModal(0);',
+    '        mounter.hideKeyboardIn(container);\n        container.keyboard = 0;\n        // The inset this window reported goes back to the activity, which\n        // learns about its own keyboard again the next time it shows one.\n        mounter.host.keyboardFromModal(0);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/ModalHost.java',
+    `        @Override
+        public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+            int ime = keyboardHeight(insets);
+            if (ime != keyboard) {`,
+    `        @Override
+        public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+            int rawIme = keyboardHeight(insets);
+            View focus = findFocus();
+            int ime = (rawIme > 0 && focus != null && focus.onCheckIsTextEditor()) ? rawIme : 0;
+            if (ime != keyboard) {`);
+  // Ignore an already-open host keyboard when a bottom sheet starts presenting (it is being dismissed
+  // by the modal) so detent sheets open directly at their initial detent (e.g. 72%) without jumping
+  // to the largest detent (98%) and snapping back once the host IME finishes hiding.
+  edit('crates/nsh-base/src/sheet.rs',
+    `    // Detents make their own translation and fade, only while the sheet
+    // shows with some (\`Detents::graph\`): a sheet without them makes no
+    // more of the graph than the nodes above.
+    let detents = Detents::new(&props, cx, motion);`,
+    `    let ignore_host_keyboard = signal(false);
+    let was_shown = stored(false);
+    effect(move || {
+        let shown = motion.shown.get();
+        let lifted = keyboard_lift() > Points::ZERO;
+        if shown && !was_shown.replace(true) {
+            if lifted {
+                ignore_host_keyboard.set(true);
+                dismiss_keyboard();
+            } else if ignore_host_keyboard.get_untracked() {
+                ignore_host_keyboard.set(false);
+            }
+        } else if !shown {
+            was_shown.replace(false);
+            if ignore_host_keyboard.get_untracked() {
+                ignore_host_keyboard.set(false);
+            }
+        } else if !lifted && ignore_host_keyboard.get_untracked() {
+            ignore_host_keyboard.set(false);
+        }
+    });
+    // Detents make their own translation and fade, only while the sheet
+    // shows with some (\`Detents::graph\`): a sheet without them makes no
+    // more of the graph than the nodes above.
+    let detents = Detents::new(&props, cx, motion, ignore_host_keyboard);`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `                    let lift = keyboard_lift();
+                    let above = Length::from(lift);`,
+    `                    let lift = sheet_keyboard_lift(motion.shown, ignore_host_keyboard);
+                    let above = Length::from(lift);`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `                .inline_style(move || {
+                    let style = props.popup_style.get();
+                    let lift = keyboard_lift();
+                    if props.side.get() != Placement::Bottom || lift <= Points::ZERO {`,
+    `                .inline_style(move || {
+                    let style = props.popup_style.get();
+                    let lift = sheet_keyboard_lift(motion.shown, ignore_host_keyboard);
+                    if props.side.get() != Placement::Bottom || lift <= Points::ZERO {`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `    /// A finger moves it.
+    dragging: Stored<bool>,
+    owner: Owner,
+}
+
+impl Detents {
+    fn new(props: &SheetProps, cx: Scope<SheetEvent>, motion: SheetMotion) -> Self {`,
+    `    /// A finger moves it.
+    dragging: Stored<bool>,
+    ignore_host_keyboard: Signal<bool>,
+    owner: Owner,
+}
+
+fn sheet_keyboard_lift(shown: Signal<bool>, ignore_host_keyboard: Signal<bool>) -> Points {
+    if !shown.get() || ignore_host_keyboard.get() {
+        Points::ZERO
+    } else {
+        keyboard_lift()
+    }
+}
+
+impl Detents {
+    fn new(
+        props: &SheetProps,
+        cx: Scope<SheetEvent>,
+        motion: SheetMotion,
+        ignore_host_keyboard: Signal<bool>,
+    ) -> Self {`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `        let resting = computed(move || {
+            if keyboard_lift() > Points::ZERO {`,
+    `        let resting = computed(move || {
+            if sheet_keyboard_lift(motion.shown, ignore_host_keyboard) > Points::ZERO {`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `            aimed: stored(None),
+            dragging: stored(false),
+            owner: Owner::current(),`,
+    `            aimed: stored(None),
+            dragging: stored(false),
+            ignore_host_keyboard,
+            owner: Owner::current(),`);
+  edit('crates/nsh-base/src/sheet.rs',
+    `        let footer = if keyboard_lift() > Points::ZERO {`,
+    `        let footer = if sheet_keyboard_lift(self.motion.shown, self.ignore_host_keyboard) > Points::ZERO {`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java',
+    '        float reported = modalKeyboard > 0 ? modalKeyboard : ime;',
+    '        float reported = mounter.hasShownModal() ? modalKeyboard : ime;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java',
+    `    void keyboardFromModal(int px) {
+        if (modalKeyboard == px) return;
+        modalKeyboard = px;
+        publishEnvironment(getRootWindowInsets());
+    }`,
+    `    void keyboardFromModal(int px) {
+        if (modalKeyboard == px) return;
+        modalKeyboard = px;
+        publishEnvironment(getRootWindowInsets());
+    }
+
+    /** Re-publish keyboard environment immediately when modals enter or leave the screen. */
+    void refreshKeyboardForModals() {
+        publishEnvironment(getRootWindowInsets());
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    `        if (modal != null) {
+            modal.dismiss();
+            // The batch's end updates the back button without it.
+            shownModals.remove(modal);
+            modals.remove(id);
+            touchTrackers.remove(modal.touches());
+        }`,
+    `        if (modal != null) {
+            boolean hadModal = !shownModals.isEmpty();
+            modal.dismiss();
+            // The batch's end updates the back button without it.
+            shownModals.remove(modal);
+            modals.remove(id);
+            touchTrackers.remove(modal.touches());
+            if (hadModal && shownModals.isEmpty()) host.refreshKeyboardForModals();
+        }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    '                case 2: v.setTranslationY(value * density); break;',
+    '                case 2: v.setTranslationY(value * density); if (!shownModals.isEmpty() && v.getRootView() != host.getRootView()) scheduleModalScrollInsets(); break;');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    `        for (int id : dirtyModals) {
+            ModalHost modal = modals.get(id);
+            if (modal == null) continue;
+            if (hosts.get(id, -1) >= 0) {
+                modal.show();
+                shownModals.remove(modal);
+                shownModals.add(modal);
+                modal.statusBar(Math.max(barStyle, 0), barHidden, night());
+            } else {
+                modal.dismiss();
+                shownModals.remove(modal);
+            }
+        }
+        dirtyModals.clear();`,
+    `        boolean hadModals = !shownModals.isEmpty();
+        for (int id : dirtyModals) {
+            ModalHost modal = modals.get(id);
+            if (modal == null) continue;
+            if (hosts.get(id, -1) >= 0) {
+                modal.show();
+                shownModals.remove(modal);
+                shownModals.add(modal);
+                modal.statusBar(Math.max(barStyle, 0), barHidden, night());
+            } else {
+                modal.dismiss();
+                shownModals.remove(modal);
+            }
+        }
+        dirtyModals.clear();
+        if (hadModals != !shownModals.isEmpty()) host.refreshKeyboardForModals();
+        if (!shownModals.isEmpty()) scheduleModalScrollInsets();`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
+    `    /** A modal closed itself (\`closeOnEscape\`): the back button no longer goes to it. */
+    void modalClosed(ModalHost modal) {
+        shownModals.remove(modal);
+        updateBack();
+    }`,
+    `    /** A modal closed itself (\`closeOnEscape\`): the back button no longer goes to it. */
+    void modalClosed(ModalHost modal) {
+        boolean hadModal = !shownModals.isEmpty();
+        shownModals.remove(modal);
+        updateBack();
+        if (hadModal && shownModals.isEmpty()) host.refreshKeyboardForModals();
+    }
+
+    private final Runnable syncModalScrollInsetsTask = this::syncAllModalScrollInsets;
+
+    private void scheduleModalScrollInsets() {
+        host.removeCallbacks(syncModalScrollInsetsTask);
+        host.postDelayed(syncModalScrollInsetsTask, 80);
+    }
+
+    private void syncAllModalScrollInsets() {
+        for (ModalHost modal : shownModals) {
+            if (!modal.shown()) continue;
+            syncModalScrollSubtree(modal.root, modal.root, 0f, false);
+        }
+    }
+
+    private void syncModalScrollSubtree(View view, Box modalRoot, float accumulatedTy, boolean bottomDocked) {
+        float ty = accumulatedTy + (view == modalRoot ? 0f : view.getTranslationY());
+        boolean docked = bottomDocked;
+        int rootHeight = modalRoot.getHeight();
+        if (!docked && view.getParent() == modalRoot && view.getTranslationY() > 0.5f && rootHeight > 0 && view.getBottom() >= rootHeight - 2) {
+            docked = true;
+        }
+        if (view instanceof ScrollBox) {
+            applyModalSheetInset((ScrollBox) view, modalRoot, ty, docked);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                syncModalScrollSubtree(group.getChildAt(i), modalRoot, ty, docked);
+            }
+        }
+    }
+
+    void syncSheetScrollInset(ScrollBox scroll) {
+        if (shownModals.isEmpty() || scroll.getRootView() == host.getRootView()) return;
+        ModalHost owner = null;
+        for (ModalHost modal : shownModals) {
+            if (!modal.shown()) continue;
+            for (android.view.ViewParent p = scroll.getParent(); p instanceof View; p = p.getParent()) {
+                if (p == modal.root) {
+                    owner = modal;
+                    break;
+                }
+            }
+            if (owner != null) break;
+        }
+        if (owner == null) return;
+        float ty = 0f;
+        boolean docked = false;
+        int rootHeight = owner.root.getHeight();
+        for (android.view.ViewParent p = scroll.getParent(); p instanceof View && p != owner.root; p = p.getParent()) {
+            View pv = (View) p;
+            ty += pv.getTranslationY();
+            if (pv.getParent() == owner.root && pv.getTranslationY() > 0.5f && rootHeight > 0 && pv.getBottom() >= rootHeight - 2) {
+                docked = true;
+            }
+        }
+        applyModalSheetInset(scroll, owner.root, ty, docked);
+    }
+
+    private void applyModalSheetInset(ScrollBox scroll, Box modalRoot, float ty, boolean docked) {
+        int rootHeight = modalRoot.getHeight();
+        if (!docked || ty <= 0.5f || rootHeight <= 0) {
+            scroll.setSheetPaddingBottom(0);
+            return;
+        }
+        // Ignore entrance/dismissal off-screen translations.
+        if (ty >= rootHeight * 0.65f) return;
+        int maxInset = Math.max(0, scroll.getHeight() - px(48));
+        scroll.setSheetPaddingBottom(Math.min(Math.round(ty), maxInset));
+    }`);
+}
+
+// xtask embeds its checkout path and reads build products directly from it.
+const cache = path.join(output, 'ota-sdk-cache', platform);
+const source = path.join(cache, 'source');
+const target = path.join(source, 'target');
+const dist = path.join(source, 'dist/nsh');
+const staging = path.join(target, platform === 'ios' ? 'ios-embed' : 'android');
+const marker = '.yuri-ota-sdk-source';
+const sourceHash = createHash('sha256').update(JSON.stringify([version, nshRevision, archiveHash, patches])).digest('hex');
+if (command === '--source-hash') {
+  console.log(sourceHash);
+  process.exit(0);
+}
+if (command === '--verify-source') {
+  const work = mkdtempSync(path.join(tmpdir(), 'nsh-ota-sdk-recipe-'));
+  try {
+    extractPatchedSource(work);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  console.log(`Applied ${patches.length} patches to NSH ${nshRevision}`);
+  process.exit(0);
+}
+const lock = path.join(cache, 'build.lock');
+mkdirSync(cache, { recursive: true });
+try {
+  mkdirSync(lock);
+} catch (error) {
+  if (error.code !== 'EEXIST') throw error;
+  throw new Error(`The ${platform} OTA SDK build workspace is locked: ${lock}`, { cause: error });
+}
+
+let work;
+let destination;
+try {
+  work = mkdtempSync(path.join(output, 'ota-sdk-'));
+  prepareSource(work);
+  rmSync(dist, { recursive: true, force: true });
+  rmSync(staging, { recursive: true, force: true });
+  const args = platform === 'ios'
+    ? ['xtask', 'ios-embed', '--no-catalyst', '--no-dev']
+    : ['xtask', 'android-embed', '--no-dev', ...abis.flatMap(abi => ['--abi', abi])];
+  execFileSync('cargo', args, {
+    cwd: source,
+    env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL ?? '0' },
+    stdio: 'inherit',
+  });
+  writeFileSync(path.join(dist, `yuri-ota-sdk-${platform}`), `${version}\n${sourceHash}\n`);
+  destination = path.join(output, `ota-sdk-${platform}-${path.basename(work)}`);
+  renameSync(dist, destination);
+} finally {
+  try {
+    if (work) rmSync(work, { recursive: true, force: true });
+    rmSync(dist, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
+  } finally {
+    rmdirSync(lock);
+  }
+}
+console.log(destination);
+
+function prepareSource(work) {
+  try {
+    if (readFileSync(path.join(source, marker), 'utf8') === sourceHash) return;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+
+  const checkout = extractPatchedSource(work);
+  writeFileSync(path.join(checkout, marker), sourceHash);
+  rmSync(source, { recursive: true, force: true });
+  renameSync(checkout, source);
+}
+
+function extractPatchedSource(work) {
+  const archive = path.join(work, 'source.tar.gz');
+  const checkout = path.join(work, `nsh-${nshRevision}`);
+  const options = { cwd: work, stdio: 'inherit' };
+  execFileSync('curl', ['--fail', '--silent', '--show-error', '--location', `https://codeload.github.com/longbridge/nsh/tar.gz/${nshRevision}`, '--output', archive], options);
+  if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== archiveHash) {
+    throw new Error(`Unexpected NSH ${version} source archive`);
+  }
+  execFileSync('tar', ['-xzf', archive], options);
+  for (const { file, before, after } of patches) {
+    const target = path.join(checkout, file);
+    const text = readFileSync(target, 'utf8');
+    if (text.split(before).length !== 2) throw new Error(`NSH ${version} source mismatch in ${file}`);
+    writeFileSync(target, text.replace(before, () => after));
+  }
+  return checkout;
+}

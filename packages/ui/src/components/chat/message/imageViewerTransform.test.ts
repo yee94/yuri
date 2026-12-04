@@ -151,11 +151,16 @@ describe('image viewer drag handoff', () => {
     expect(resolveImageViewerDragRelease(frame, { x: 2, y: 2 }, geometry.viewport)).toBe('none');
   });
 
-  test('zoomed image consumes pan and an extra threshold before gallery handoff', () => {
-    expect(dragImageViewer(zoomed, { x: 420, y: 0 }, geometry, null, true).galleryX).toBe(0);
+  test('zoomed image consumes pan, then the track follows its overflow without a dead zone', () => {
+    const edge = dragImageViewer(zoomed, { x: 420, y: 0 }, geometry, null, true);
+    expect(edge.galleryX).toBe(20);
+    expect(edge.axis).toBeNull();
+    // Before the axis locks, even a fast release rebounds instead of paging.
+    expect(resolveImageViewerDragRelease(edge, { x: 2, y: 0 }, geometry.viewport)).toBe('none');
     const frame = dragImageViewer(zoomed, { x: 550, y: 0 }, geometry, null, true);
     expect(frame.transform.x).toBe(400);
-    expect(frame.galleryX).toBe(118);
+    expect(frame.axis).toBe('x');
+    expect(frame.galleryX).toBe(150);
     expect(resolveImageViewerDragRelease(frame, still, geometry.viewport)).toBe('previous');
   });
 

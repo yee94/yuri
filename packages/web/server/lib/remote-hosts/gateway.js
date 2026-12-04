@@ -646,7 +646,11 @@ export function createRemoteHostGateway({ store, indexDbPath, adapter, broadcast
       if (!stopped && (store.projects().length || connections.size)) void reconcile();
     });
   }) || (() => {});
-  const acquireTask = async (id, { instanceId, signal, onEvent } = {}) => {
+  const assertTarget = (id, instanceId, scopeGeneration, connection) => {
+    if (instanceId !== undefined && instanceId !== (connection?.instanceId ?? store.instanceFor(id))) throw remoteFailure('remote_instance_mismatch', 409);
+    if (scopeGeneration !== undefined && scopeGeneration !== (connection?.scopeGeneration ?? scopes.get(id)?.generation)) throw remoteFailure('stale_host', 409);
+  };
+  const acquireTask = async (id, { instanceId, scopeGeneration, signal, onEvent } = {}) => {
     signal?.throwIfAborted();
     if (stopped || !adapter) throw remoteFailure('host_unavailable', 404);
     const task = { onEvent, scopeGeneration: null, release: null };
@@ -676,7 +680,7 @@ export function createRemoteHostGateway({ store, indexDbPath, adapter, broadcast
     try {
       const connection = await ensure(id);
       if (released || signal?.aborted) throw remoteFailure('stale_host', 409);
-      if (instanceId !== undefined && instanceId !== connection.instanceId) throw remoteFailure('remote_instance_mismatch', 409);
+      assertTarget(id, instanceId, scopeGeneration, connection);
       task.scopeGeneration = connection.scopeGeneration;
       const target = Object.freeze({ hubId: store.hubId, hostId: id, instanceId: connection.instanceId });
       const capturedOptions = (options) => ({ ...options, instanceId: target.instanceId, scopeGeneration: task.scopeGeneration });
@@ -700,15 +704,17 @@ export function createRemoteHostGateway({ store, indexDbPath, adapter, broadcast
     && typeof project.path === 'string' && project.path && !project.hostId
     && (Array.isArray(project.paths) ? Boolean(projectPaths(project)) : !workspace);
   // A multi-path workspace is created on the target Host, so all members live on that one machine.
-  const registerProject = async (id, input, { instanceId, signal } = {}) => {
-    const workspace = Array.isArray(input?.paths);
-    if (workspace && (input.paths.length < 1 || input.paths.some((entry) => typeof entry !== 'string' || !entry))) {
+  const registerProject = async (id, input, { instanceId, scopeGeneration, signal } = {}) => {
+    const workspace = input?.paths !== undefined;
+    const label = workspace && typeof input.label === 'string' ? input.label.trim() : '';
+    if (workspace && (!Array.isArray(input.paths) || !input.paths.length
+      || input.paths.some((entry) => typeof entry !== 'string' || !entry.trim()) || !label || label.length > 80)) {
       throw remoteFailure('validation_error', 400);
     }
-    const lease = await acquireTask(id, { instanceId, signal });
+    const lease = await acquireTask(id, { instanceId, scopeGeneration, signal });
     try {
       const body = workspace
-        ? { paths: input.paths, createWorkspace: true, label: input.label, workspaceRequestId: input.workspaceRequestId }
+        ? { paths: input.paths, createWorkspace: true, label, workspaceRequestId: input.workspaceRequestId }
         : { path: input?.path, label: input?.label };
       const remote = await lease.json('/api/projects', { method: 'POST', signal,
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -723,7 +729,7 @@ export function createRemoteHostGateway({ store, indexDbPath, adapter, broadcast
   };
   return {
     store, request, json, reconcile, observe, ensure, releaseOwner, assertProjectDirectory, projectDirectories, acquireTask, registerProject,
-    projectReferencesChanged, supported: Boolean(adapter),
+    projectReferencesChanged, assertTarget, supported: Boolean(adapter),
     retainHost,
     async list() {
       if (stopped) throw remoteFailure('host_unavailable', 404);
@@ -756,10 +762,10 @@ export function createRemoteHostGateway({ store, indexDbPath, adapter, broadcast
       enqueueRefresh(connection);
       emit(id, { type: 'yuri:session-index-changed', properties: { cause: 'change' } });
     },
-    setSessionPinned(id, sessionId, pinned, instanceId) {
+    setSessionPinned(id, sessionId, pinned, instanceId, scopeGeneration) {
       if (stopped) throw remoteFailure('host_unavailable', 404);
       if (!store.projects(id).length) throw remoteFailure('project_not_found', 404);
-      if (instanceId !== undefined && instanceId !== store.instanceFor(id)) throw remoteFailure('remote_instance_mismatch', 409);
+      assertTarget(id, instanceId, scopeGeneration);
       if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 512 || /[\u0000-\u001f]/.test(sessionId)) {
         throw remoteFailure('validation_error', 400);
       }
@@ -779,13 +785,14 @@ export function createRemoteHostGateway({ store, indexDbPath, adapter, broadcast
           sessions: stale ? d.sessions.map((s) => ({ ...s, metadata: { ...s.metadata, yuri: { ...s.metadata?.yuri,
             sessionStatus: { type: 'unknown', lastKnown: s.metadata?.yuri?.sessionStatus?.type } } } })) : d.sessions })) };
     },
-    async subscribe(id, input, owner) {
+    async subscribe(id, input, owner, { instanceId, scopeGeneration } = {}) {
       const ownerGeneration = ownerGenerations.get(owner) || 0;
       if (input?.sessionId !== undefined && (typeof input.sessionId !== 'string' || !input.sessionId || input.sessionId.length > 512)) {
         throw remoteFailure('validation_error', 400);
       }
       assertProjectDirectory(id, input?.directory);
       const connection = await ensure(id);
+      assertTarget(id, instanceId, scopeGeneration, connection);
       if ((ownerGenerations.get(owner) || 0) !== ownerGeneration || ![...observers.values()].includes(owner)) {
         throw remoteFailure('remote_authorization_required', 401);
       }
@@ -843,6 +850,7 @@ export function createRemoteHostGateway({ store, indexDbPath, adapter, broadcast
     },
     async openWebSocket(id, route, protocols, options) {
       const connection = await ensure(id);
+      assertTarget(id, options?.instanceId, options?.scopeGeneration, connection);
       const socket = await connection.transport.openWebSocket(route, protocols, options);
       await resolveHost(id);
       if (!current(connection)) { socket.close(); throw remoteFailure('stale_host', 409); }

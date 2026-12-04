@@ -46,11 +46,12 @@ const BTW_MOBILE_TEXT_CLASS = 'box-border w-full whitespace-pre-wrap break-words
 
 export type BtwComposerFoot = 'panel' | 'page' | 'sheet';
 
-const BtwTurnView = React.memo(function BtwTurnView({ turn, isLast, sessionId, directory, isMobile }: {
+const BtwTurnView = React.memo(function BtwTurnView({ turn, isLast, sessionId, directory, host, isMobile }: {
   turn: SessionBtwTurn;
   isLast: boolean;
   sessionId: string;
   directory: SessionBtwScope['directory'];
+  host?: SessionBtwScope['host'];
   isMobile: boolean;
 }) {
   const { t } = useI18n();
@@ -112,7 +113,7 @@ const BtwTurnView = React.memo(function BtwTurnView({ turn, isLast, sessionId, d
         {isLast ? <Tooltip>
           <TooltipTrigger asChild><Button type="button" variant="ghost" size="icon" className={MESSAGE_ACTION_ICON_BUTTON_CLASS}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => void useSessionBtwStore.getState().retry({ sessionId, directory })} aria-label={t('contextPanel.preview.actions.retry')}>
+            onClick={() => void useSessionBtwStore.getState().retry({ sessionId, directory, ...(host ? { host } : {}) })} aria-label={t('contextPanel.preview.actions.retry')}>
             <Icon name="refresh" weight={MESSAGE_ACTION_ICON_WEIGHT} className={MESSAGE_ACTION_ICON_CLASS} />
           </Button></TooltipTrigger>
           <TooltipContent sideOffset={6}>{t('contextPanel.preview.actions.retry')}</TooltipContent>
@@ -228,7 +229,7 @@ export function BtwPanel({ scope, foot = 'panel', active = true, hostRegistry }:
         {turns.length === 0
           ? <p className="typography-meta text-muted-foreground">{t('chat.btw.description')}</p>
           : turns.map((turn, index) => <BtwTurnView key={turn.id} turn={turn} isLast={index === turns.length - 1}
-            sessionId={scope.sessionId} directory={scope.directory} isMobile={foot !== 'panel'} />)}
+            sessionId={scope.sessionId} directory={scope.directory} host={scope.host} isMobile={foot !== 'panel'} />)}
       </div>
     </div>
     <BtwComposer key={key} scope={scope} pending={pending} quotes={quotes} foot={foot} />
@@ -245,7 +246,7 @@ export function BtwPanel({ scope, foot = 'panel', active = true, hostRegistry }:
  */
 export function BtwComposerSurface({ scope, active, mobile }: { scope: SessionBtwScope; active: boolean; mobile: boolean }) {
   const { t } = useI18n();
-  const { sessionId, directory: scopeDirectory } = scope;
+  const { sessionId, directory: scopeDirectory, host: scopeHost } = scope;
   const key = getSessionBtwKey(scope);
   const directory = normalizeDirectoryKey(scopeDirectory);
   const panel = useUIStore((state) => state.contextPanelByDirectory[directory]);
@@ -253,17 +254,17 @@ export function BtwComposerSurface({ scope, active, mobile }: { scope: SessionBt
   const retained = Boolean(panel?.isOpen && panel.tabs.some((tab) => tab.mode === 'btw'));
   const previousPresentation = React.useRef({ key, retained });
   React.useEffect(() => {
-    const capturedScope = { sessionId, directory: scopeDirectory };
+    const capturedScope = { sessionId, directory: scopeDirectory, ...(scopeHost ? { host: scopeHost } : {}) };
     const previous = previousPresentation.current;
     previousPresentation.current = { key, retained };
     if (previous.key === key && previous.retained && !retained) useSessionBtwStore.getState().clear(capturedScope);
-  }, [key, retained, sessionId, scopeDirectory]);
+  }, [key, retained, sessionId, scopeDirectory, scopeHost]);
   const lease = React.useRef<{ key: string; active: boolean } | null>(null);
   React.useEffect(() => {
-    const capturedScope = { sessionId, directory: scopeDirectory };
+    const capturedScope = { sessionId, directory: scopeDirectory, ...(scopeHost ? { host: scopeHost } : {}) };
     const owner = { key, active };
     lease.current = owner;
-    const phoneOwned = () => isPhoneBtwScopeOpen({ sessionId, directory: scopeDirectory ?? null });
+    const phoneOwned = () => isPhoneBtwScopeOpen({ sessionId, directory: scopeDirectory ?? null, ...(scopeHost ? { host: scopeHost } : {}) });
     if (!active && !phoneOwned()) useSessionBtwStore.getState().cancel(capturedScope);
     return () => {
       const entry = useSessionBtwStore.getState().entries[key];
@@ -278,7 +279,7 @@ export function BtwComposerSurface({ scope, active, mobile }: { scope: SessionBt
         }
       });
     };
-  }, [key, active, sessionId, scopeDirectory]);
+  }, [key, active, sessionId, scopeDirectory, scopeHost]);
   const close = useEvent(() => {
     useSessionBtwStore.getState().clear(scope);
     useUIStore.getState().closeContextPanel(directory);

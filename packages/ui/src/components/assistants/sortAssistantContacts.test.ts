@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { partitionAssistantContacts, sortAssistantContacts } from './sortAssistantContacts';
+import { firstAssistantNavigationContact, partitionAssistantContacts, sortAssistantContacts } from './sortAssistantContacts';
 const contact = (id: string, createdAt?: number) => ({ id, unreadCount: 0, updatedAt: 0, latestMessagePreview: createdAt === undefined ? null : { createdAt, messageID: id, ordinal: 1, role: 'user' as const, text: id, fallbackKind: null } });
 test('latest interaction leads regardless of unread state, marking read, or config changes', () => {
   const input = [{ ...contact('old', 10), unreadCount: 99, updatedAt: 999 }, contact('new', 20)];
@@ -21,6 +21,15 @@ test('a new incoming message moves its contact first and reading it preserves th
 test('equal timestamps retain input order and empty or legacy histories remain at the bottom', () => {
   const input = [contact('empty'), contact('first', 20), contact('second', 20), contact('legacy')];
   expect(sortAssistantContacts(input).map(item => item.id)).toEqual(['first', 'second', 'empty', 'legacy']);
+});
+
+test('navigation takes the first enabled contact by recency, independent of pins', () => {
+  const pinned = { ...contact('pinned', 10), enabled: true, pinnedAt: 100 };
+  const disabled = { ...contact('disabled', 40), enabled: false };
+  const recent = { ...contact('recent', 20), enabled: true };
+  const tied = { ...contact('tied', 20), enabled: true };
+  expect(firstAssistantNavigationContact([pinned, disabled, recent, tied])).toBe(recent);
+  expect(firstAssistantNavigationContact([disabled])).toBeUndefined();
 });
 
 test('only the latest pin gets the large avatar, with stable source order on legacy ties', () => {

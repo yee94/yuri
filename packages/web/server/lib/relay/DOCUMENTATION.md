@@ -34,6 +34,7 @@ Host side (`packages/web/server/lib/relay/`):
 - `host-client.js` — the long-lived connection manager: one outbound control connection to the relay, a per-client data connection for each connected device, reconnect, and the E2EE responder handshake per connection. Control reconnect keeps a fixed 3-second cadence until stopped; failure history clears only after the control socket stays up for `controlStableMs` (15s default), not on a brief WebSocket `open`.
 - `host-lock.js` — the per-machine host claim. Every local instance sharing the data dir shares the relay identity (same serverId), so concurrent relay hosts evict each other at the relay worker (`4001: Control replaced`) and paired devices land on whichever local process won last. The claim file (`<data-dir>/relay-host.lock`, `{ pid }`) makes this deterministic: `service.js` only starts the host when no LIVE process holds the claim (stale claims from dead pids are ignored), goes to `standby` otherwise, and a 30s watcher both takes over when the claimant dies and stands down when another process claims. Explicit user intent — creating a pairing link or hitting `/relay/enable` — force-claims; the previous holder's watcher sees the takeover and backs off instead of fighting. The claim is cooperative (the relay worker still enforces the single host slot); it only decides which process keeps retrying.
 - `tunnel-host.js` — the per-connection dispatcher: decrypts tunnel frames and forwards HTTP/SSE/WS to the local server over loopback, then streams responses back. Enforces a path allowlist and never injects credentials.
+  HTTP redirects are returned unchanged (`redirect: 'manual'`); the dispatcher never follows a credential-bearing request outside the admitted path/origin. The client owns redirect policy, including native file previews which reject it.
 - `e2ee.js`, `tunnel-codec.js` — host-side (JS) mirrors of the shared crypto and framing (see "Two implementations" below).
 
 Client side (`packages/ui/src/lib/relay/`):
@@ -50,6 +51,17 @@ Client side (`packages/ui/src/lib/relay/`):
 - `tunnel-payloads.ts`, `runtime-tunnel.ts`, `runtime-socket.ts` — payload helpers, the active-tunnel singleton, and the shared "open a runtime WebSocket the right way" helper.
 
 Relay is not a separate link format: it is one transport candidate inside the unified **pairing v2** payload (`packages/ui/src/lib/connectionPayload.ts`). A relay candidate is `{ type: 'relay', relayUrl, serverId, hostEncPubJwk }` — no embedded token; the client redeems the one-time pairing secret over the tunnel like any other candidate.
+
+An operator can explicitly bind an existing HTTPS reverse proxy to this Host using
+the existing `YURI_PUBLIC_ORIGIN` environment variable. The proxy must serve
+that Host at the exact DNS origin, with a system-trusted TLS certificate.
+`GET /api/client-auth/connection/candidates` publishes the optional canonical
+`trustedHttpsOrigin` alongside `serverId` for a current Relay-paired bearer on
+the Relay path. The Host does not derive it from request headers, discovered
+LAN addresses, or the `publicOrigin` setting learned by push subscriptions.
+The ordinary candidates list is unchanged. A client must learn the binding
+over its already pinned E2EE tunnel; an ordinary response or a public
+`/health.serverId` does not establish it.
 
 ## What travels the tunnel
 
@@ -97,8 +109,8 @@ See also `packages/web/server/lib/opencode/DOCUMENTATION.md` (“Catalog / Yuri-
 
 ## Negotiated JSON response compression
 
-Each HTTP request may advertise `acceptEncoding: 'gzip'` in its tunnel JSON head
-when the client supports `DecompressionStream`. The Host may then set
+Web clients with `DecompressionStream` and buffered GETs from NSH on iOS and
+Android advertise `acceptEncoding: 'gzip'` in the tunnel JSON head. The Host may then set
 `encoding: 'gzip'` on the response head and stream gzip bytes as ordinary HttpBody
 frames **before encryption**. The client decompresses before exposing its Fetch
 Response; HTTP headers describe the decoded body, with no compressed content-length

@@ -10,6 +10,15 @@ are opaque and preserved; upstream objects are never mutated. Web proxy and VS
 Code bridge share this helper. Reasoning text and token totals remain governed
 by the existing reasoning projection. SSE events retain their existing payloads.
 
+The official `GET /api/session/:id/message` list also accepts the Host-only
+`X-Yuri-Message-Projection: compact-tool-output-v1` request header. For completed
+assistant messages, completed `read`, `grep`, `glob`, `list`, and `webfetch` parts
+with at least 16 Ki UTF-16 code units of text output omit the tool output and
+carry `slim: true`. Their metadata, inputs, identity and status remain available.
+The NSH Relay client requests this projection and loads the specific full message
+when displaying the Activity output. Text, files, page order, and opaque cursors
+stay intact. Exact reads and requests without the header return full tool output.
+
 Yuri-owned turn-window pagination and anchor reconcile for session messages.
 
 1. **Turn pages** — clients request the last N **authored user turns** (default 3) rather than a raw message count. The host loops OpenCode v2 `message.list` pages (first page `limit` + `order=desc`; continuation `limit` + `cursor` from the previous body `cursor.next` — upstream rejects `order` together with `cursor` with 400) until the turn budget is met or history is exhausted.
@@ -86,17 +95,19 @@ Success `200`:
 
 Every turn-page response summarizes `tool`, `reasoning`, and `file` parts plus message `summary.diffs` so it does not have to carry the bodies of a long tool-heavy turn, inline attachment data URLs, or full file patches. Projection runs **after** `selectTurnRecords`, so `turnCount`, `complete`, and cursor encoding are all derived from unprojected records and cannot shift.
 
+Native v2 `files[]` entries become `file` parts in `session-message-projection.js` with `url` resolved as inline `data` (as a `data:<mime>;base64,` URL) first, then top-level `uri` / `url`, then `source.uri`. Inline bytes win because a native source is frequently a temporary path (`<os.tmpdir()>/yuri-prompt-*/`) that is not guaranteed to outlive the message; an entry with no address at all projects `url: undefined`, which clients must treat as unavailable, never as an empty success.
+
 ### Changes Host contract (L1 / L2 / L3)
 
 | Layer | Surface | Payload |
 |---|---|---|
 | **L1** | Turn pages, reconcile response pages, message/session SSE fan-out, exact `GET /api/session/:sessionID/message/:messageID` | Any `info.summary.diffs` **array** is projected to a **slim file list** `[{ file, status?, additions, deletions }]` plus additive markers `summary.diffCount: number` and `summary.hasDiffs: boolean`. Patch/before/after/from/to and other heavy bodies are stripped. Other lightweight summary fields are preserved. `diffCount` equals the slim array length; `hasDiffs === diffCount > 0`. Consumers may use either the slim array or the markers. |
 | **L2** | `GET /api/yuri/sessions/:sessionID/changes?messageID=` (no `file`) | Host reads official `session.message` locally, returns only `{ files: [{ file, status?, additions, deletions }] }`. Never returns patch/before/after/from/to or the full message envelope. |
-| **L3** | Same route with `file=` | Host currently still reads `info.summary.diffs` from the exact message payload when present. **v2 `SessionMessageInfo` has no `summary.diffs`**, so L3 fails closed with upstream 502 until a parent follow-up lands an authoritative per-message diff source. Do **not** substitute working-tree / `vcs.diff` here. When diffs are available, returns `{ diff: SnapshotFileDiff }` for the exact `file` string match. No match → HTTP 404 `{ error: 'change file not found', code: 'change_not_found' }`. Older hosts may ignore `file=` and answer 200 `{ files }` (L2 only). |
+| **L3** | Same route with `file=` | Host calls official v2 `session.diff({ sessionID, from: messageID })`; clients without `session.diff` fall back to `info.summary.diffs` from the exact message payload. `messageID` must be the turn's authored user message: OpenCode rejects an assistant id with `InvalidRequestError`, mapped to HTTP 400 `code: 'invalid_message'` (never upstream 502). Files outside the snapshot-tracked worktree never appear in `session.diff`. Do **not** substitute working-tree / `vcs.diff` here. Returns `{ diff: SnapshotFileDiff }` for the exact `file` string match. No match → HTTP 404 `{ error: 'change file not found', code: 'change_not_found' }`. Older hosts may ignore `file=` and answer 200 `{ files }` (L2 only). |
 
 Exact message GET keeps the official `{ info, parts }` response shape and only applies L1 summary projection so materialize/recovery never relays raw multi-megabyte patch bodies through the generic proxy. Abort/45s timeout semantics match the turn-page routes. Global `/api` auth still applies.
 
-Changes query guards: `sessionID` / `messageID` length `1..512`; optional `file` length `1..4096` and rejects control characters / NUL. Failures: invalid params → 400, abort → 499, upstream/malformed → 502. Logs carry only safe flags and ids — never paths, patch bodies, or tokens.
+Changes query guards: `sessionID` / `messageID` length `1..512`; optional `file` length `1..4096` and rejects control characters / NUL. Failures: invalid params or an upstream `InvalidRequestError` → 400, abort → 499, upstream/malformed → 502. Logs carry only safe flags and ids — never paths, patch bodies, or tokens.
 
 
 | Kept | Dropped |

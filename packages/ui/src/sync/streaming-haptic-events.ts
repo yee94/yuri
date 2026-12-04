@@ -5,6 +5,17 @@ export type StreamingHapticEvent = {
   kind: 'thinking' | 'text' | 'tool';
 };
 
+const HAPTIC_MIN_INTERVAL_MS = 20;
+const STREAMING_TEXT_HAPTIC_MIN_INTERVAL_MS = 750;
+
+export function shouldTriggerHaptic(lastTriggeredAt: number, now: number): boolean {
+  return now - lastTriggeredAt >= HAPTIC_MIN_INTERVAL_MS;
+}
+
+export function shouldTriggerStreamingTextHaptic(lastTriggeredAt: number, now: number): boolean {
+  return now - lastTriggeredAt >= STREAMING_TEXT_HAPTIC_MIN_INTERVAL_MS;
+}
+
 export type VisiblePartHapticState = {
   identity: string;
   content: string;

@@ -1,0 +1,314 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const artifact = mkdtempSync(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'gui-raw-sdk-artifact-'));
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+let close: (() => void) | undefined;
+beforeEach(() => { vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw Error('Direct network forbidden in artifact fixture'); }); });
+afterEach(() => { close?.(); close = undefined; document.body.replaceChildren(); Reflect.deleteProperty(globalThis, '__guiArtifact'); vi.restoreAllMocks(); });
+beforeAll(() => {
+  const result = spawnSync('node', ['packages/nsh/scripts/build-gui-plugin-preview.mjs', '--out', artifact], { cwd: path.resolve(root, '../..'), encoding: 'utf8', timeout: 60_000 });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+});
+const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const code = `const G=require('@opencode/plugin/gui'), S=require('solid-js'), E=require('effect');
+module.exports.default=G.Plugin.define({setup(ctx){
+ const counts=globalThis.__guiArtifact;
+ counts.setup++;
+ if(counts.exercise){
+  counts.devicePromises.push(ctx.system.copy('literal 原文').then(()=>counts.copied=true));
+  ctx.system.openExternal('https://example.invalid/help');
+  const toast=ctx.toast.show({title:'Literal <b>toast</b>',persistent:true});toast.dismiss();
+  counts.devicePromises.push(ctx.system.save({name:'report.html',content:'<p>literal 原文</p>'}).then(value=>counts.saved=value));
+  for(const method of ['exportPDF','exportLongImage']){
+   const live=ctx.use(G.Contract.define(method==='exportPDF'?'yuri.exportPDF':'yuri.exportLongImage'));
+   S.createEffect(()=>{const current=live();if(current.status!=='active'||counts.started[method])return;counts.started[method]=true;
+    counts.devicePromises.push(current.value[method]({filename:'report',snapshot:{html:'<p>static snapshot</p>',width:300,height:900}}).then(value=>counts.exported[method]=value.status,error=>counts.exported[method]=error.code));
+   });
+  }
+ }
+ const store=ctx.storage.store('count',{schema:E.Schema.Struct({count:E.Schema.Number}),initial:{count:0}});
+ store.set({count:store.value.count+1}); counts.persisted=store.value.count;
+ S.onCleanup(()=>counts.cleanup++);
+ ctx.add(G.Registry.define('yuri.page'),{id:'overview',title:'Overview',icon:'window',render(){
+  const pages=ctx.use(G.Contract.define('yuri.pages'))();
+  if(pages.status!=='active'||pages.value.current()!=='overview')throw Error('Page scope unavailable');
+  counts.pageRender++; const node=document.createElement('output'); node.textContent='Real page';
+  node.onclick=()=>{ counts.pageOpen=pages.value.open('details'); }; return node;
+ }});
+ ctx.add(G.Registry.define('yuri.page'),{id:'secondary',title:'Secondary',render(){throw Error('Broken page');}});
+ ctx.add(G.Registry.define('yuri.page'),{id:'details',title:'Details',render(){
+  const node=document.createElement('output'); node.textContent='Details page'; return node;
+ }});
+ ctx.add(G.LinkHandler,{match:l=>l.href.endsWith('.report.json'),open(l){ctx.layout.open(ctx.id+':'+l.href,ctx.sessions.current())}});
+  ctx.add(G.Panel,{id:'report',region:'side',mobile:{title:'Reports',kind:'menu'},list:i=>i.open.map(p=>({id:p,title:p,file:p})),render(props){
+   counts.render++; counts.options=G.usePlugin().options.message==='synthetic-in-memory';
+   const node=document.createElement('output');
+   ctx.use(G.Contract.define('yuri.previewActions'))().value.register({element:node,capture:async()=>({}),render(){
+     const button=document.createElement('button');button.textContent='Plugin action';return button;
+   }});
+  S.createEffect(()=>{const file=props.screen.file.get(props.tab.file); if(file?.loaded)node.textContent=file.content.content});
+  void props.screen.file.sync(props.tab.file).catch(()=>{});
+  void props.screen.file.search('report').then(rows=>counts.search=rows[0]);
+  void ctx.client.rpc.call({rpcID:'synthetic.contract',method:'read',input:{exact:true}}).then(()=>counts.rpc++);
+  S.onCleanup(()=>counts.unmount++); return node;
+ }});
+}});`;
+
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean } = {}, documentMode?: { intent: Record<string, unknown>; network?: unknown; closeLabel?: string }) {
+  const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
+  if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
+  const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
+  const scope = { hostID: 'synthetic-device', lease: 'synthetic-lease' };
+  const preferenceKey = 'yuri.inst.c3ludGhldGljLWRldmljZQ.gui-plugins.disabled';
+  const storage = new Map<string, string>([[preferenceKey, JSON.stringify(disabled ? ['synthetic-plugin'] : [])]]);
+  const calls: { method: string; route: string; body?: string }[] = [];
+  const states: unknown[] = delayed?.states ?? [];
+  const counts = { setup: 0, persisted: 0, cleanup: 0, render: 0, unmount: 0, pageRender: 0, pageOpen: false, options: false, rpc: 0, search: '', exercise: !!deviceOutcome,
+    devicePromises: [] as Promise<unknown>[], deviceMethods: [] as string[], syncMethods: [] as string[], copied: false, saved: false,
+    started: {} as Record<string, boolean>, exported: {} as Record<string, string> };
+  Reflect.set(globalThis, '__guiArtifact', counts);
+  const catalog: unknown[] = [];
+  const result: unknown = await exports.startGuiPluginPreview({ window,
+    port: { async postMessage(input: Record<string, unknown>) {
+      if (input.name === 'bootstrap') return { runtimeKey: 'synthetic-device', preferenceKey, locale: 'en', mode: 'dark', themeCSS: ':root { --foreground: rgb(222,222,222); }',
+        labels: { loading: 'Synthetic loading', failed: 'Synthetic error', retry: 'Synthetic retry', source: 'Synthetic source', preview: 'Synthetic preview',
+          ...(documentMode?.closeLabel ? { close: documentMode.closeLabel } : {}) },
+        ...(documentMode && Object.hasOwn(documentMode, 'network') ? { network: documentMode.network } : {}),
+        intent: documentMode ? { expectedHost: scope, owner: 'synthetic-owner', ...documentMode.intent } : { expectedHost: scope, sessionId: 's', directory: '/work', path: '/work/a.report.json' } };
+      expect(input.expectedHost).toEqual(scope);
+      if (input.name === 'state') { states.push(input.phase); return true; }
+      if (input.name === 'catalog') { catalog.push(input); return true; }
+      if (input.name === 'device') {
+        if (typeof input.method !== 'string') throw Error('Invalid device method');
+        counts.deviceMethods.push(input.method);
+        if (input.method === 'capabilities') return { ok: true, value: { version: 1, exportPDF: true, exportLongImage: true, limits: { maxHTMLBytes: 100000, maxWidth: 2048, maxHeight: 32768, maxPixels: 8388608 } } };
+        if (input.method === 'exportPDF' || input.method === 'exportLongImage') {
+          expect(input.input).toMatchObject({ snapshot: { html: '<p>static snapshot</p>', width: 300, height: 900 } });
+          return deviceOutcome === 'error' ? { ok: false, error: { code: 'EXPORT_SAVE_FAILED' } } : { ok: true, value: { status: deviceOutcome } };
+        }
+        return { ok: true, value: input.method === 'save' ? deviceOutcome !== 'cancelled' : true };
+      }
+      if (input.name === 'cancel') return true;
+      if (input.name !== 'request' || !record(input.input) || typeof input.input.route !== 'string' || typeof input.input.method !== 'string') throw Error('Invalid native fixture request');
+      const request = input.input; calls.push({ method: input.input.method, route: input.input.route, ...(typeof request.body === 'string' ? { body: request.body } : {}) });
+      const url = new URL(input.input.route, 'https://synthetic.invalid');
+      if (url.pathname === '/api/fs/stat' || url.pathname === '/api/fs/read') {
+        if (!record(request.headers)) throw Error('Missing actual file scope headers');
+        expect(request.headers['x-opencode-directory']).toBe('/work');
+      }
+      let data: unknown;
+      let mime = 'application/json';
+      if (url.pathname === '/api/plugin') {
+        if (response.inventory === 'throw') throw Error('Synthetic actual inventory transport exception');
+        data = response.inventory === 'empty' ? [] : response.inventory === 'malformed' ? { data: [] } : [...(delayed ? [{ id: 'failed-plugin', features: { gui: true }, state: { status: 'active' } }] : []), { id: 'synthetic-plugin', features: { gui: true }, state: { status: 'active' } }];
+      }
+      else if (url.pathname === '/api/plugin/gui') {
+        if (response.bundle === 'throw') throw Error('Synthetic actual bundle transport exception');
+        if (response.bundle === 'malformed') data = { data: { code, revision: 'one', options: {} } };
+        else if (url.searchParams.get('id') === 'failed-plugin') data = { code: "throw Error('synthetic setup failure')", revision: 'failed', options: {} };
+        else {
+          if (delayed) { delayed.waiting(); await delayed.wait; }
+          data = { code, revision: 'one', options: { message: 'synthetic-in-memory' } };
+        }
+      }
+      else if (url.pathname === '/api/fs/stat') data = { isFile: true, size: 15, mtimeMs: 1 };
+      else if (url.pathname === '/api/fs/read') { data = 'synthetic file'; mime = 'text/plain; charset=utf-8'; }
+      else if (url.pathname === '/api/fs/find') data = { location: { directory: '/work' }, data: [{ path: 'a.report.json', type: 'file' }] };
+      else if (url.pathname === '/api/rpc/synthetic.contract/read') data = { data: { output: true } };
+      else throw Error('Unexpected fixture route ' + url.pathname);
+      if (response.locationEnvelope && ['/api/plugin', '/api/plugin/gui'].includes(url.pathname)) data = { location: { directory: '/work' }, data };
+      return { status: 200, mime, base64: btoa(Array.from(new TextEncoder().encode(typeof data === 'string' ? data : JSON.stringify(data)), byte => String.fromCharCode(byte)).join('')) };
+    } },
+    storagePrompt(name: string, text: string) {
+      if (name === 'yuri.gui.device.v1') {
+        const input = JSON.parse(text); expect(input.expectedHost).toEqual(scope); counts.syncMethods.push(input.method);
+        return JSON.stringify({ ok: true, value: input.method === 'toast.show' ? 'native-toast' : true });
+      }
+      expect(name).toBe('yuri.gui.storage.v1');
+      const input: unknown = JSON.parse(text);
+      if (!record(input) || !record(input.operation)) throw Error('Bad storage request');
+      expect(input.expectedHost).toEqual(scope);
+      const op = input.operation;
+      if (op.method === 'get' && typeof op.key === 'string') return JSON.stringify({ ok: true, value: storage.get(op.key) ?? null });
+      if (op.method === 'set' && typeof op.key === 'string' && typeof op.value === 'string') {
+        if (failStorage) return '{"ok":false}';
+        storage.set(op.key, op.value); return '{"ok":true,"value":true}';
+      }
+      throw Error('Unexpected synthetic storage operation');
+    },
+  });
+  if (!record(result) || typeof result.close !== 'function') throw Error('Missing production close');
+  const stop = result.close; close = () => stop();
+  await settle();
+  return { root, storage, calls, counts, states, catalog };
+}
+
+describe('actual offline GUI browser artifact', () => {
+  it('starts in preview and keeps file operations in the same header across source switching', async () => {
+    const { root, states } = await launch(false, false, undefined, undefined, {}, {
+      intent: { directory: '/work', path: '/work/a.report.json', sessionId: 's' }, closeLabel: 'Close report',
+    });
+    const header = root.querySelector('header')!;
+    expect(header.textContent).toContain('a.report.json');
+    expect(Array.from(header.querySelectorAll('button'), button => button.textContent)).toContain('Plugin action');
+    const toggle = header.querySelector<HTMLButtonElement>('button[aria-label="Synthetic source"]')!;
+    const close = header.querySelector<HTMLButtonElement>('button[aria-label="Close report"]')!;
+    expect(toggle.textContent?.trim()).toBe('');
+    const sourceIcon = toggle.querySelector('svg')!.innerHTML;
+    expect(sourceIcon).toBeTruthy();
+    expect(root.querySelector('section')?.hidden).toBe(false);
+    expect(root.querySelector('pre')?.hidden).toBe(true);
+    toggle.click(); await settle();
+    expect(root.querySelector('section')?.hidden).toBe(true);
+    expect(root.querySelector('pre')?.textContent).toBe('synthetic file');
+    expect(toggle.getAttribute('aria-label')).toBe('Synthetic preview');
+    expect(toggle.textContent?.trim()).toBe('');
+    expect(toggle.querySelector('svg')!.innerHTML).not.toBe(sourceIcon);
+    expect(header.textContent).not.toContain('Plugin action');
+    toggle.click(); await settle();
+    expect(root.querySelector('section')?.hidden).toBe(false);
+    expect(toggle.getAttribute('aria-label')).toBe('Synthetic source');
+    expect(header.textContent).toContain('Plugin action');
+    close.click(); await settle();
+    expect(states.at(-1)).toBe('closed');
+  });
+  it('counts, lists, and mounts plugins served in the Host location envelope', async () => {
+    const response = { locationEnvelope: true };
+    const inventory = await launch(false, false, undefined, undefined, response, { intent: { kind: 'catalog', inventoryOnly: true } });
+    expect(inventory.catalog).toEqual([expect.objectContaining({ enabledPluginCount: 1, apps: [] })]);
+    close?.();
+    inventory.root.remove();
+    const catalog = await launch(false, false, undefined, undefined, response, { intent: { kind: 'catalog', inventoryOnly: false } });
+    const key = '["synthetic-plugin","overview"]';
+    expect(catalog.catalog).toEqual([expect.objectContaining({ apps: expect.arrayContaining([expect.objectContaining({ key })]) })]);
+    close?.();
+    catalog.root.remove();
+    const page = await launch(false, false, undefined, undefined, response, { intent: { kind: 'page', key }, network: { ready: true } });
+    expect(page.states).toContain('mounted');
+    expect(page.root.textContent).toBe('Real page');
+  });
+  it('probes registrations without rendering and returns only the catalog metadata', async () => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: false } });
+    expect(f.catalog).toEqual([{ name: 'catalog', expectedHost: { hostID: 'synthetic-device', lease: 'synthetic-lease' }, enabledPluginCount: 1,
+      apps: [{ key: '["synthetic-plugin","overview"]', pluginId: 'synthetic-plugin', title: 'Overview', icon: 'window' },
+        { key: '["synthetic-plugin","secondary"]', pluginId: 'synthetic-plugin', title: 'Secondary' },
+        { key: '["synthetic-plugin","details"]', pluginId: 'synthetic-plugin', title: 'Details' }] }]);
+    expect(f.root.children).toHaveLength(0);
+    expect(f.counts).toMatchObject({ setup: 1, pageRender: 0, cleanup: 1 });
+  });
+  it.each([true, false])('reads the enabled count for a disabled=%s plugin without downloading its code', async disabled => {
+    const f = await launch(disabled, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: true } });
+    expect(f.catalog).toEqual([expect.objectContaining({ apps: [], enabledPluginCount: disabled ? 0 : 1 })]);
+    expect(f.calls.map(call => call.route)).toEqual(['/api/plugin']);
+    expect(f.counts.setup).toBe(0);
+  });
+  it('does not send a successful empty catalog when inventory is malformed', async () => {
+    await expect(launch(false, false, undefined, undefined, { inventory: 'malformed' }, { intent: { kind: 'catalog', inventoryOnly: false } })).rejects.toThrow('GUI_PLUGIN_UNAVAILABLE');
+    expect(document.getElementById('gui-plugin-root')?.childNodes).toHaveLength(0);
+  });
+  it.each([undefined, false, true])('mounts only the selected page with a ready lease (ready=%s)', async ready => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","overview"]' }, ...(ready === undefined ? {} : { network: { ready } }) });
+    expect(f.states).toContain(ready ? 'mounted' : 'error');
+    expect(f.states).not.toContain(ready ? 'error' : 'mounted');
+    expect(f.counts.pageRender).toBe(ready ? 1 : 0);
+    expect(f.root.textContent).toBe(ready ? 'Real page' : '');
+    expect(f.root.querySelector('button')).toBeNull();
+  });
+  it('reports selected page render failures without a mounted acknowledgement', async () => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","secondary"]' }, network: { ready: true } });
+    expect(f.states).toContain('error');
+    expect(f.states).not.toContain('mounted');
+  });
+  it.each([{ ready: true }, { ready: true, mode: 'direct' }])('dispatches yuri.pages.open within the presented document for %j', async network => {
+    const f = await launch(false, false, undefined, undefined, {}, { intent: { kind: 'page', key: '["synthetic-plugin","overview"]' }, network });
+    const first = f.root.querySelector('output');
+    first?.dispatchEvent(new MouseEvent('click'));
+    await settle();
+    expect(f.counts.pageOpen).toBe(true);
+    expect(first?.isConnected).toBe(false);
+    expect(f.root.querySelectorAll('output')).toHaveLength(1);
+    expect(f.root.textContent).toBe('Details page');
+  });
+  it.each([null, { ready: 'true' }, { ready: true, extra: true }, {}, { ready: false, mode: 'direct' }, { ready: true, mode: 'unknown' }])('rejects malformed network bootstrap %j', async network => {
+    await expect(launch(false, false, undefined, undefined, {}, { intent: { kind: 'catalog', inventoryOnly: true }, network })).rejects.toThrow('GUI_INVALID_BOOTSTRAP');
+  });
+  it('accepts a raw empty inventory as actual unmatched without downloading a bundle', async () => {
+    const f = await launch(false, false, undefined, undefined, { inventory: 'empty' });
+    expect(f.states).toContain('unmatched'); expect(f.states).not.toContain('error');
+    expect(f.calls.map(call => call.route)).toEqual(['/api/plugin']);
+    expect(f.counts.setup).toBe(0);
+  });
+  it.each(['malformed', 'throw'] as const)('keeps %s inventory failed instead of treating it as unmatched', async inventory => {
+    const f = await launch(false, false, undefined, undefined, { inventory });
+    expect(f.states).toContain('error'); expect(f.states).not.toContain('unmatched');
+    expect(f.counts.setup).toBe(0);
+  });
+  it.each(['malformed', 'throw'] as const)('keeps %s raw bundle failed after a valid nonempty inventory', async bundle => {
+    const f = await launch(false, false, undefined, undefined, { bundle });
+    expect(f.states).toContain('error'); expect(f.states).not.toContain('unmatched');
+    expect(f.calls.some(call => call.route === '/api/plugin/gui?id=synthetic-plugin')).toBe(true);
+    expect(f.counts.setup).toBe(0);
+  });
+  it.each(['saved', 'cancelled', 'error'] as const)('real SDK system/toast/export Contracts reach the device bridge with %s result', async outcome => {
+    const f = await launch(false, false, undefined, outcome);
+    await settle(); await Promise.all(f.counts.devicePromises);
+    expect(f.counts.copied).toBe(true); expect(f.counts.saved).toBe(outcome !== 'cancelled');
+    expect(f.counts.syncMethods).toEqual(['openExternal', 'toast.show', 'toast.dismiss']);
+    expect(f.counts.exported).toEqual({ exportPDF: outcome === 'error' ? 'EXPORT_SAVE_FAILED' : outcome, exportLongImage: outcome === 'error' ? 'EXPORT_SAVE_FAILED' : outcome });
+    expect(f.counts.deviceMethods).toContain('exportPDF'); expect(f.counts.deviceMethods).toContain('exportLongImage');
+    expect(f.calls.every(call => !call.route.includes('export') && !call.route.includes('save'))).toBe(true);
+  });
+  it('does not terminate native preparation when one plugin fails before another matches', async () => {
+    let release!: () => void, waiting = false;
+    const states: unknown[] = [], wait = new Promise<void>(resolve => { release = resolve; });
+    const started = launch(false, false, { wait, states, waiting() { waiting = true; } });
+    await vi.waitFor(() => expect(waiting).toBe(true)); await settle();
+    const intermediate = [...states];
+    release(); const f = await started;
+    expect(intermediate).not.toContain('error'); expect(intermediate).not.toContain('unmatched');
+    expect(f.states).toContain('mounted'); expect(f.counts.render).toBe(1);
+  });
+  it('ships real SDK/host and a checked index/assets manifest, without the main Web app', () => {
+    const manifest: unknown = JSON.parse(readFileSync(path.join(artifact, 'manifest.json'), 'utf8'));
+    if (!record(manifest) || !record(manifest.assets)) throw Error('Bad generated manifest');
+    expect(manifest.entry).toBe('/index.html');
+    for (const [file, value] of Object.entries(manifest.assets)) {
+      if (!record(value)) throw Error('Bad asset entry');
+      const bytes = readFileSync(path.join(artifact, file.slice(1)));
+      expect(value.bytes).toBe(bytes.length); expect(value.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+    }
+    expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).toContain('startGuiPluginPreview');
+    expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).not.toContain('eficy');
+    expect(readFileSync(path.join(artifact, 'assets/surface.css'), 'utf8')).toContain('@font-face{font-family:"JetBrains Mono"');
+    expect(readFileSync(path.join(artifact, 'assets/fonts/JetBrainsMono-Regular.ttf'))).toEqual(readFileSync(path.join(root, 'assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf')));
+    expect(readFileSync(path.join(artifact, 'assets/file-types.svg'))).toEqual(readFileSync(path.join(root, '../ui/src/assets/icons/file-types/sprite.svg')));
+  });
+  it('runs the emitted host with SDK/file/RPC/native storage and preserves source transitions', async () => {
+    const f = await launch(false);
+    expect(f.counts).toMatchObject({ setup: 1, persisted: 1, render: 1, options: true, rpc: 1, search: 'a.report.json' });
+    expect(f.root.querySelector('output')?.textContent).toBe('synthetic file');
+    expect([...f.storage.values()].join(' ')).not.toContain('synthetic-in-memory');
+    expect(f.calls.some(call => call.route === '/api/plugin/gui?id=synthetic-plugin')).toBe(true);
+    expect(f.calls.find(call => call.route === '/api/rpc/synthetic.contract/read')?.body).toBe('{"input":{"exact":true}}');
+    const toggle = f.root.querySelector<HTMLButtonElement>('button[aria-label="Synthetic source"]');
+    toggle?.click(); await settle(); expect(f.counts.unmount).toBe(1);
+    expect(f.root.querySelector('pre')?.textContent).toBe('synthetic file');
+    toggle?.click(); await settle(); expect(f.counts.render).toBe(2);
+    close?.(); expect(f.counts.cleanup).toBe(1); expect(f.counts.unmount).toBe(2);
+  });
+  it('uses real disabled preferences before downloading code and does not adopt failed persistent writes', async () => {
+    const disabled = await launch(true);
+    expect(disabled.counts.setup).toBe(0); expect(disabled.calls.some(call => call.route.startsWith('/api/plugin/gui'))).toBe(false);
+    close?.(); close = undefined;
+    const failed = await launch(false, true);
+    expect(failed.counts.render).toBe(0); expect(failed.states).toContain('error');
+    expect([...failed.storage.keys()].some(key => key.startsWith('yuri.gui-plugin.'))).toBe(false);
+  });
+});

@@ -63,15 +63,20 @@ it('production bootstrap discovers cross-client references and persists Hub-only
     expect((await a.request('/api/config/settings/bootstrap')).body.hasRemoteProjects).toBe(false);
     expect((await a.request('/api/config/settings?bootstrap=true')).body.hasRemoteProjects).toBe(false);
     const controller = new AbortController();
-    let frames = '';
-    const stream = await fetch(a.origin + '/api/global/event', { headers: { authorization: `Bearer ${a.tokens[1]}` },
+    let frames = '', productFrames = '';
+    const productStream = await fetch(a.origin + '/api/yuri/events', { headers: { authorization: `Bearer ${a.tokens[1]}` },
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) });
-    const consuming = (async () => { for await (const data of stream.body) frames += Buffer.from(data).toString(); })().catch(() => {});
-    await new Promise(resolve => setTimeout(resolve, 150));
+    const consumingProduct = (async () => { for await (const data of productStream.body) productFrames += Buffer.from(data).toString(); })().catch(() => {});
+    await vi.waitFor(() => expect(productFrames).toContain('yuri:event-stream-ready'));
     expect(remoteRequests).toEqual([]);
     const first = await a.request('/api/hosts/one/projects', { path: '/remote/does-not-exist-on-hub' }, 0, 'POST');
     expect(first.status).toBe(200);
-    await vi.waitFor(() => expect(frames).toContain('yuri:project-order-changed'));
+    await vi.waitFor(() => expect(productFrames).toContain('yuri:project-order-changed'));
+    expect(productFrames).not.toContain('/remote/does-not-exist-on-hub');
+    expect(remoteRequests.some(([, route]) => route === '/api/hosts/status-stream')).toBe(false);
+    const stream = await fetch(a.origin + '/api/global/event', { headers: { authorization: `Bearer ${a.tokens[1]}` },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) });
+    const consuming = (async () => { for await (const data of stream.body) frames += Buffer.from(data).toString(); })().catch(() => {});
     expect((await a.request('/api/config/settings/bootstrap', undefined, 1)).body.hasRemoteProjects).toBe(true);
     const second = await a.request('/api/hosts/two/projects', { path: '/other/remote' }, 0, 'POST');
     expect(second.status).toBe(200);
@@ -82,7 +87,7 @@ it('production bootstrap discovers cross-client references and persists Hub-only
     const layout = { hubId, order: [first.body.project.id, local.id, second.body.project.id], collapsed: { [first.body.project.id]: true, [local.id]: false } };
     const beforeLayout = remoteRequests.length;
     const tipCount = () => (frames.match(/yuri:project-order-changed/g) || []).length;
-    await vi.waitFor(() => expect(tipCount()).toBeGreaterThanOrEqual(3));
+    await vi.waitFor(() => expect(tipCount()).toBeGreaterThanOrEqual(2));
     const beforeLayoutTips = tipCount();
     expect((await a.request('/api/config/settings', { hubProjectLayout: layout })).body.hubProjectLayout).toEqual(layout);
     await vi.waitFor(() => expect(tipCount()).toBeGreaterThan(beforeLayoutTips));
@@ -107,7 +112,7 @@ it('production bootstrap discovers cross-client references and persists Hub-only
     expect((await a.request('/api/config/settings')).body.hubProjectLayout).toEqual(merged);
     await new Promise(resolve => setTimeout(resolve, 25));
     expect(tipCount()).toBe(beforeInvalidTips);
-    controller.abort(); await consuming; await a.stop();
+    controller.abort(); await Promise.all([consuming, consumingProduct]); await a.stop();
     a = await start(root);
     expect((await a.request('/api/config/settings/bootstrap')).body.hasRemoteProjects).toBe(true);
     expect((await a.request('/api/config/settings')).body.hubProjectLayout).toEqual(merged);

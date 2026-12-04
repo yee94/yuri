@@ -17,6 +17,7 @@ export const registerSessionIndexRoutes = (app, {
   sessionIndexService,
   sessionIndexSyncRuntime,
   getCommittedHostMetadata = null,
+  projectCheckouts = async snapshot => snapshot,
 } = {}) => {
   const hostStoreWired = typeof getCommittedHostMetadata === 'function';
 
@@ -44,12 +45,12 @@ export const registerSessionIndexRoutes = (app, {
     if (!sessionIndexService) return unsupported(res);
     const base = sessionIndexSyncRuntime?.snapshot() ?? sessionIndexService.snapshot();
     if (!hostStoreWired) {
-      return res.json({ available: true, ...base });
+      return res.json({ available: true, ...await projectCheckouts(base) });
     }
     const host = await readHostMap();
     if (host.status === 'unavailable') return metadataUnavailable(res, host.error);
     const filtered = applyHostArchiveToIndexSnapshot(base, host.stored);
-    return res.json({ available: true, ...filtered });
+    return res.json({ available: true, ...await projectCheckouts(filtered) });
   });
 
   app.post('/api/yuri/session-index/sync', async (req, res) => {
@@ -58,11 +59,11 @@ export const registerSessionIndexRoutes = (app, {
     const base = req.body?.startup === true
       ? sessionIndexSyncRuntime.enqueue([], { startup: true })
       : sessionIndexSyncRuntime.enqueue(directories);
-    if (!hostStoreWired) return res.status(202).json(base);
+    if (!hostStoreWired) return res.status(202).json(await projectCheckouts(base));
     // Clients apply this body as a snapshot: same Host archive gate as GET.
     const host = await readHostMap();
     if (host.status === 'unavailable') return metadataUnavailable(res, host.error);
-    return res.status(202).json(applyHostArchiveToIndexSnapshot(base, host.stored));
+    return res.status(202).json(await projectCheckouts(applyHostArchiveToIndexSnapshot(base, host.stored)));
   });
 
   app.put('/api/yuri/session-index/directory', (req, res) => {
@@ -169,7 +170,9 @@ export const registerSessionIndexRoutes = (app, {
       }
       let changed;
       try {
-        changed = sessionIndexService[action](sessionId.trim());
+        changed = action === 'setSettled' && req.query?.unpin === 'true'
+          ? sessionIndexService.setSettled(sessionId.trim(), { unpin: true })
+          : sessionIndexService[action](sessionId.trim());
       } catch (error) {
         return res.status(500).json({ error: error instanceof Error ? error.message : unavailableMessage });
       }

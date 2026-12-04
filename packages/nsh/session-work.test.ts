@@ -1,0 +1,150 @@
+import { expect, test, vi } from 'vitest';
+import { createSessionWork, emptySessionWork } from './session-work';
+
+const flush = async () => { for (let count = 0; count < 24; count++) await Promise.resolve(); };
+
+test('stream readiness queues one fresh active snapshot behind an in-flight startup read', async () => {
+  let state = emptySessionWork;
+  let resolveStartup!: (value: unknown) => void, resolveReady!: (value: unknown) => void;
+  const active = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { resolveStartup = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolveReady = resolve; }));
+  const owner = createSessionWork({ current: () => true, request: async path => path === '/api/session/active' ? active() : [], publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'done', title: 'Done', directory: '/project' }]);
+  const startup = owner.refresh();
+  owner.enableLiveEvents();
+  const ready = owner.refresh();
+  const reconnected = owner.refresh();
+  expect(active).toHaveBeenCalledTimes(1);
+  resolveStartup({ data: { done: { type: 'running' } } }); await flush();
+  expect(active).toHaveBeenCalledTimes(2);
+  expect(state.authoritative).toBe(false);
+  expect(state.running.has('done')).toBe(false);
+  owner.event({ key: 'global', type: 'session.execution.started', directory: '/project', body: { sessionID: 'new' } });
+  resolveReady({ data: {} }); await Promise.all([startup, ready, reconnected]); await flush();
+  expect(state.authoritative).toBe(true);
+  expect(state.running).toEqual(new Set(['new']));
+});
+
+test('a live child keeps all ancestors visibly running after the parent ends, without changing their execution status', async () => {
+  let state = emptySessionWork, live = true;
+  const request = vi.fn(async (path: string) => {
+    if (path === '/api/session/active') return { data: { child: { type: 'running' }, parent: { type: 'running' } } };
+    if (path === '/api/session/child') return { id: 'child', title: 'Child', parentID: 'parent', location: { directory: '/project' } };
+    if (path === '/api/session/parent') return { data: { id: 'parent', title: 'Parent', parentID: 'root', directory: '/project' } };
+    return [];
+  });
+  const owner = createSessionWork({ current: () => live, request, publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+  const event = (type: string, sessionID: string) => owner.event({ key: 'global', type, directory: '/project', body: { sessionID } });
+  await owner.refresh(); await flush();
+  expect(state.running).toEqual(new Set(['child', 'parent', 'root']));
+  event('session.execution.succeeded', 'parent'); await flush();
+  expect(state.executing).toEqual(new Set(['child']));
+  expect(state.running).toEqual(new Set(['child', 'parent', 'root']));
+  const published = state, calls = request.mock.calls.length;
+  for (let i = 0; i < 100; i++) event('session.text.delta', 'child');
+  await flush(); expect(state).toBe(published); expect(request).toHaveBeenCalledTimes(calls);
+  event('session.execution.succeeded', 'child'); await flush();
+  expect(state.running.size).toBe(0);
+  live = false; event('session.execution.started', 'parent'); await flush();
+  expect(state.running.size).toBe(0);
+});
+
+test('shell inventory filters user shells and older rounds, preserves failed Locations, and fences a late snapshot after exit', async () => {
+  let state = emptySessionWork, fail = false;
+  let resolveShells: ((value: unknown) => void) | undefined;
+  const shell = (id: string, started: number, background?: boolean) => ({ id, status: 'running', command: 'fixture command', time: { started }, metadata: { sessionID: 'parent', background } });
+  const request = vi.fn(async (path: string) => {
+    if (path === '/api/session/active') return { data: {} };
+    if (path === '/api/debug/location') return [{ directory: '/project' }];
+    if (path.startsWith('/api/session/parent/message')) return { data: [{ type: 'user', time: { created: 100 } }] };
+    if (fail) throw new Error('Location unavailable');
+    return new Promise(resolve => { resolveShells = resolve; });
+  });
+  const owner = createSessionWork({ current: () => true, request, publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'parent', title: 'Parent', directory: '/project' }]);
+  const first = owner.refresh(); await flush();
+  resolveShells!({ data: [shell('current', 200), shell('old', 50), shell('user', 200, true)] });
+  await first; await flush();
+  expect(state.shells.map(row => row.id)).toEqual(['current']);
+  expect(state.running.has('parent')).toBe(true);
+  expect(state.runStartedAt.get('parent')).toBe(200);
+  fail = true; await owner.refresh(); await flush();
+  expect(state.shells.map(row => row.id)).toEqual(['current']);
+  fail = false;
+  const pending = owner.refresh(); await flush();
+  owner.event({ key: 'global', type: 'shell.exited', directory: '/project', body: { id: 'current' } });
+  resolveShells!({ data: [shell('current', 200)] });
+  await pending; await flush();
+  expect(state.shells).toEqual([]);
+  expect(state.running.size).toBe(0);
+  expect(state.runStartedAt.size).toBe(0);
+});
+
+test('only current execution starts contribute timing to their family', async () => {
+  let state = emptySessionWork;
+  const owner = createSessionWork({ current: () => true, request: async () => [], publish: next => { state = next; } });
+  owner.setCatalog([
+    { id: 'parent', title: 'Parent', directory: '/project' },
+    { id: 'child', title: 'Child', directory: '/project', parentID: 'parent' },
+  ]);
+  const event = (type: string, sessionID: string, created: number) => owner.event({ key: 'global', type, created, directory: '/project', body: { sessionID } });
+  event('session.execution.started', 'parent', 100);
+  event('session.execution.started', 'child', 200);
+  event('session.retry.scheduled', 'child', 300);
+  await flush();
+  expect(state.runStartedAt.get('parent')).toBe(100);
+  event('session.execution.succeeded', 'parent', 400);
+  await flush();
+  expect(state.runStartedAt.get('parent')).toBe(200);
+  event('session.execution.succeeded', 'child', 500);
+  event('session.execution.started', 'child', 600);
+  event('session.execution.succeeded', 'child', 500);
+  await flush();
+  expect(state.runStartedAt.get('parent')).toBe(600);
+});
+
+test('an older busy frame cannot restore running after a newer completion', async () => {
+  let state = emptySessionWork;
+  const owner = createSessionWork({ current: () => true, request: async () => [], publish: next => { state = next; } });
+  owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+  owner.event({ key: 'global', type: 'session.execution.succeeded', directory: '/project', created: 200, body: { sessionID: 'root' } });
+  await flush();
+  owner.event({ key: 'global', type: 'session.status', directory: '/project', created: 100, body: { sessionID: 'root', status: 'busy' } });
+  await flush();
+  expect(state.running.has('root')).toBe(false);
+});
+
+test('known work recovers a lost completion without polling idle or expired Hosts', async () => {
+  vi.useFakeTimers();
+  try {
+    let state = emptySessionWork, current = true;
+    let active: unknown = { data: {} };
+    const readActive = vi.fn(async () => {
+      if (active instanceof Error) throw active;
+      return active;
+    });
+    const owner = createSessionWork({ current: () => current, request: async path => path === '/api/session/active' ? readActive() : [], publish: next => { state = next; } });
+    owner.setCatalog([{ id: 'root', title: 'Root', directory: '/project' }]);
+    owner.enableLiveEvents(); await owner.refresh(); await vi.advanceTimersByTimeAsync(30_000);
+    expect(readActive).toHaveBeenCalledTimes(1);
+
+    owner.event({ key: 'global', type: 'session.execution.started', directory: '/project', body: { sessionID: 'root' } });
+    active = new Error('Host temporarily unavailable');
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(readActive).toHaveBeenCalledTimes(2);
+    expect(state.running.has('root')).toBe(true);
+
+    active = { data: {} };
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(state.running.has('root')).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(readActive).toHaveBeenCalledTimes(3);
+
+    owner.event({ key: 'global', type: 'session.execution.started', directory: '/project', body: { sessionID: 'root' } });
+    await vi.advanceTimersByTimeAsync(1); current = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(readActive).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});

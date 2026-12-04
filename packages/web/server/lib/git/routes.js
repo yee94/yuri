@@ -875,7 +875,7 @@ export function registerGitRoutes(app, { messageQueueService = null, createReque
       }
 
       const branches = await getBranches(directory);
-      res.json(branches);
+      res.json({ ...branches, supportsCreateWithoutCheckout: true });
     } catch (error) {
       console.error('Failed to get branches:', error);
       res.status(500).json({ error: error.message || 'Failed to get branches' });
@@ -890,12 +890,12 @@ export function registerGitRoutes(app, { messageQueueService = null, createReque
         return res.status(400).json({ error: 'directory parameter is required' });
       }
 
-      const { name, startPoint } = req.body;
+      const { name, startPoint, checkout } = req.body;
       if (!name) {
         return res.status(400).json({ error: 'name is required' });
       }
 
-      const result = await createBranch(directory, name, { startPoint });
+      const result = await createBranch(directory, name, { startPoint, checkout });
       res.json(result);
     } catch (error) {
       console.error('Failed to create branch:', error);

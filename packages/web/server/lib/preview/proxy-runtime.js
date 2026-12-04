@@ -1329,7 +1329,8 @@ export const createPreviewProxyRuntime = ({
     const filePath = entry.kind === 'file' ? parseFilePreviewPath(pathname) : null;
     if (entry.kind === 'file' && !filePath) return { ok: false, status: 403, error: 'Invalid file preview path' };
     const cookies = parseCookieHeader(req.headers?.cookie);
-    const token = filePath?.previewToken || parsed.searchParams.get(TOKEN_QUERY_PARAM) || cookies.get(TOKEN_COOKIE_NAME) || '';
+    const token = entry.nativeClientId ? req.headers?.['x-yuri-preview-token']
+      : filePath?.previewToken || parsed.searchParams.get(TOKEN_QUERY_PARAM) || cookies.get(TOKEN_COOKIE_NAME) || '';
     if (!token || token !== entry.token) {
       return { ok: false, status: 403, error: 'Preview token missing' };
     }
@@ -1396,6 +1397,23 @@ export const createPreviewProxyRuntime = ({
   }) => {
     ensureSweeper();
 
+    // This is a bearer-only native protocol, not another trusted Web Origin.
+    // Browsers, owner cookies and scoped URL tokens cannot opt into it.
+    const nativeClient = async (req, res) => {
+      const headers = req.headers || {};
+      if (headers['x-yuri-native-preview'] !== '1'
+        || Object.keys(headers).some((name) => name === 'origin' || name === 'cookie' || name === 'referer')
+        || typeof headers.authorization !== 'string' || !/^Bearer [^\s]+$/i.test(headers.authorization)) return null;
+      const relayStamped = typeof headers['x-yuri-relay-connection'] === 'string' && headers['x-yuri-relay-connection'].length > 0;
+      const fetchHeaders = Object.keys(headers).filter((name) => name.startsWith('sec-fetch-'));
+      // Node fetch in the existing Host HTTP dispatcher adds this one field.
+      // A relay-looking header is NOT permission: recheck the real pairing gate.
+      const viaHub = headers['x-yuri-native-preview-via-hub'] === '1';
+      if (fetchHeaders.length && !((relayStamped || viaHub) && fetchHeaders.length === 1 && headers['sec-fetch-mode'] === 'cors')) return null;
+      if (relayStamped && !await uiAuthController?.authorizeRelayRequest?.(req)) return null;
+      const auth = await uiAuthController?.resolveAuthContext?.(req, res, { allowClientAuth: true, allowUrlToken: false });
+      return auth?.type === 'client' && auth.clientId && auth.client?.id === auth.clientId ? auth.clientId : null;
+    };
     const injectPreviewBridge = (bodyText, targetOrigin, bridgeNonce) => {
       if (typeof bodyText !== 'string' || bodyText.includes(PREVIEW_BRIDGE_SCRIPT_ID)) {
         return bodyText;
@@ -1434,7 +1452,15 @@ export const createPreviewProxyRuntime = ({
 
     app.post('/api/preview/targets', express.json(), async (req, res) => {
       try {
-        if (uiAuthController?.enabled) {
+        const native = req.headers['x-yuri-native-preview'] !== undefined;
+        let nativeClientId = null;
+        if (native) {
+          nativeClientId = await nativeClient(req, res);
+          if (!nativeClientId) return res.status(403).json({ error: 'Native device authentication required' });
+          if (req.body?.allowExternal !== false || req.body?.ttlMs !== 300_000) {
+            return res.status(400).json({ error: 'Invalid native preview scope' });
+          }
+        } else if (uiAuthController?.enabled) {
           const sessionToken = await uiAuthController?.ensureSessionToken?.(req, res);
           if (!sessionToken) {
             return res.status(401).json({ error: 'UI authentication required' });
@@ -1460,6 +1486,16 @@ export const createPreviewProxyRuntime = ({
         if (!rawUrl) {
           return res.status(400).json({ error: 'url is required' });
         }
+        if (native) {
+          if (req.body.url !== rawUrl || !URL.canParse(rawUrl)) return res.status(400).json({ error: 'Invalid native preview URL' });
+          const parsed = new URL(rawUrl);
+          if (rawUrl.length > 8192 || /[\\\u0000-\u0020\u007f]/.test(rawUrl)
+            || !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::[0-9]{1,5})?(?:[/?#]|$)/i.test(rawUrl)
+            || parsed.username || parsed.password
+            || [...parsed.searchParams.keys()].some((key) => /^(?:oc_client_token|yuri_client_token|yuri_url_token|yuri_preview_token|authorization|access_token|token)$/i.test(key))) {
+            return res.status(400).json({ error: 'Invalid native preview URL' });
+          }
+        }
 
         const ttlMs = typeof req.body?.ttlMs === 'number' ? req.body.ttlMs : DEFAULT_TARGET_TTL_MS;
         const allowExternal = req.body?.allowExternal === true;
@@ -1470,16 +1506,17 @@ export const createPreviewProxyRuntime = ({
           return res.status(400).json({ error: normalized.error });
         }
 
-        const target = createTarget(normalized.origin, ttlMs);
+        const target = createTarget(normalized.origin, ttlMs, nativeClientId ? { nativeClientId } : undefined);
         const cookiePath = `/api/preview/proxy/${target.id}`;
         const secure = Boolean(req.secure);
-        res.setHeader('Set-Cookie', buildCookie({
+        if (!native) res.setHeader('Set-Cookie', buildCookie({
           name: TOKEN_COOKIE_NAME,
           value: target.token,
           path: cookiePath,
           maxAgeSeconds: Math.round((target.expiresAt - now()) / 1000),
           secure,
         }));
+        res.setHeader('Cache-Control', 'no-store');
 
         return res.json({
           id: target.id,
@@ -1524,28 +1561,27 @@ export const createPreviewProxyRuntime = ({
       return res.status(204).end();
     });
 
+    function stripPreviewCredentials(proxyReq) {
+      // Dev servers must not see Yuri credentials on HTTP or WebSocket requests.
+      proxyReq.removeHeader('cookie');
+      proxyReq.removeHeader('authorization');
+      proxyReq.removeHeader('x-yuri-ui-session');
+      proxyReq.removeHeader('x-yuri-native-preview');
+      proxyReq.removeHeader('x-yuri-native-preview-via-hub');
+      proxyReq.removeHeader('x-yuri-preview-token');
+    }
+
     const proxy = createProxyMiddleware({
       target: 'http://127.0.0.1',
       changeOrigin: true,
-      ws: true,
+      ws: false, // The explicit upgrade handler must admit every WebSocket before the proxy dials the target.
       selfHandleResponse: true,
-      // Restrict the proxy (especially its auto-attached `upgrade` listener,
-      // which is registered globally on the underlying HTTP server when
-      // `ws: true`) to preview paths. Without this, every WebSocket upgrade
-      // on the server (e.g. `/api/terminal/ws`) gets proxied to
-      // `http://127.0.0.1` and tears the socket down with ECONNREFUSED.
-      //
-      // We use a function so the same filter handles both cases:
-      //   - HTTP requests through Express, where `req.url` has been stripped
-      //     of the `/api/preview/proxy` mount-point, so we check `originalUrl`.
-      //   - Raw upgrade events from the HTTP server, where `req.url` still
-      //     contains the full path.
+      // Express strips the mount-point from HTTP req.url. Upgrade events retain the full path.
       pathFilter: (pathname, req) => {
         const target = req?.originalUrl || pathname || req?.url || '';
         if (!target.startsWith('/api/preview/proxy/')) return false;
-        if (/^\/api\/preview\/proxy\/[a-f0-9]{16,64}\/_file(?:\/|$)/i.test(target)) return false;
         const resolved = resolveTargetFromRequest(req);
-        return !resolved.ok || resolved.entry.kind !== 'file';
+        return resolved.ok && resolved.entry.kind !== 'file';
       },
       router: (req) => {
         const resolved = resolveTargetFromRequest(req);
@@ -1572,12 +1608,10 @@ export const createPreviewProxyRuntime = ({
       on: {
         proxyReq: (proxyReq, req) => {
           applyPreviewPassthroughRequestHeaders(req, proxyReq);
-          // Keep local dev servers from receiving Yuri credentials.
-          proxyReq.removeHeader('cookie');
-          proxyReq.removeHeader('authorization');
-          proxyReq.removeHeader('x-yuri-ui-session');
+          stripPreviewCredentials(proxyReq);
           proxyReq.setHeader('accept-encoding', 'identity');
         },
+        proxyReqWs: stripPreviewCredentials,
         proxyRes: responseInterceptor(async (responseBuffer, proxyRes, req, res) => {
           applyPreviewPassthroughResponseHeaders(proxyRes, res);
           // Per-response nonce lets the injected bridge run under the dev
@@ -1595,13 +1629,14 @@ export const createPreviewProxyRuntime = ({
 
           const hubPrefix = remotePreviewPrefix(req);
           const proxyBasePath = `${hubPrefix}/api/preview/proxy/${resolved.id}`;
+          const previewToken = resolved.entry.nativeClientId ? '' : resolved.entry.token;
           const urlAuthToken = hubPrefix ? REMOTE_PREVIEW_TOKEN_MARKER : resolved.parsed.searchParams.get(URL_AUTH_TOKEN_QUERY_PARAM) || '';
           if (typeof proxyRes.headers?.location === 'string') {
             proxyRes.headers.location = rewritePreviewRedirectLocation({
               location: proxyRes.headers.location,
               proxyBasePath,
               targetOrigin: resolved.entry.origin,
-              previewToken: resolved.entry.token,
+              previewToken,
               urlAuthToken,
             });
             res.setHeader('location', proxyRes.headers.location);
@@ -1629,7 +1664,7 @@ export const createPreviewProxyRuntime = ({
               proxyBasePath,
               targetOrigin: resolved.entry.origin,
               kind: 'javascript',
-              previewToken: resolved.entry.token,
+              previewToken,
               urlAuthToken,
             });
           }
@@ -1639,7 +1674,7 @@ export const createPreviewProxyRuntime = ({
             proxyBasePath,
             targetOrigin: resolved.entry.origin,
             kind: isHtml ? 'html' : isCss ? 'css' : 'javascript',
-            previewToken: resolved.entry.token,
+            previewToken,
             urlAuthToken,
           });
           return isHtml ? injectPreviewBridge(rewrittenBody, resolved.entry.origin, bridgeNonce) : rewrittenBody;
@@ -1682,6 +1717,9 @@ export const createPreviewProxyRuntime = ({
       const resolved = resolveTargetFromRequest(req);
       if (!resolved.ok) {
         return res.status(resolved.status).json({ error: resolved.error });
+      }
+      if (resolved.entry.nativeClientId && (!['GET', 'HEAD'].includes(req.method) || await nativeClient(req, res) !== resolved.entry.nativeClientId)) {
+        return res.status(403).json({ error: 'Native device authentication required' });
       }
       if (resolved.entry.kind === 'file') {
         // Network previews retain a legacy capability-only access gate. A file
@@ -1727,48 +1765,34 @@ export const createPreviewProxyRuntime = ({
       next();
     }, proxy);
 
-    server.on('upgrade', (req, socket, head) => {
+    server.on('upgrade', async (req, socket, head) => {
+      if (!req.url?.startsWith('/api/preview/proxy/')) return;
       if (/^\/api\/preview\/proxy\/[a-f0-9]{16,64}\/_file(?:\/|$)/i.test(req.url || '')) {
         rejectWebSocketUpgrade(socket, 405, 'File preview is read-only');
         return;
       }
-      const resolved = resolveTargetFromRequest(req);
-      if (!resolved.ok) {
-        return;
-      }
-      if (resolved.entry.kind === 'file') {
-        rejectWebSocketUpgrade(socket, 405, 'File preview is read-only');
-        return;
-      }
-
-      const handleUpgrade = async () => {
-        try {
-          if (uiAuthController?.enabled) {
-            const originAllowed = await isRequestOriginAllowed(req);
-            if (!originAllowed) {
-              rejectWebSocketUpgrade(socket, 403, 'Invalid origin');
-              return;
-            }
-          }
-
-          // Rewrite req.url to what the dev server expects.
-          const rawUrl = req.url || '';
-          req.originalUrl = rawUrl;
-          const parsed = new URL(rawUrl, 'http://localhost');
-          const nextPath = stripProxyPrefix(parsed.pathname, resolved.id);
-          parsed.searchParams.delete('ocPreview');
-          parsed.searchParams.delete(TOKEN_QUERY_PARAM);
-          parsed.searchParams.delete(CLIENT_TOKEN_QUERY_PARAM);
-          parsed.searchParams.delete(URL_AUTH_TOKEN_QUERY_PARAM);
-          const search = parsed.searchParams.toString();
-          req.url = `${nextPath}${search ? `?${search}` : ''}`;
-          proxy.upgrade(req, socket, head);
-        } catch {
-          rejectWebSocketUpgrade(socket, 500, 'Upgrade failed');
+      try {
+        const resolved = resolveTargetFromRequest(req);
+        if (!resolved.ok) {
+          rejectWebSocketUpgrade(socket, resolved.status, resolved.error);
+          return;
         }
-      };
-
-      void handleUpgrade();
+        if (resolved.entry.nativeClientId) {
+          rejectWebSocketUpgrade(socket, 403, 'Native preview does not accept WebSocket upgrades');
+          return;
+        }
+        if (resolved.entry.kind === 'file') {
+          rejectWebSocketUpgrade(socket, 405, 'File preview is read-only');
+          return;
+        }
+        if (uiAuthController?.enabled && !await isRequestOriginAllowed(req)) {
+          rejectWebSocketUpgrade(socket, 403, 'Invalid origin');
+          return;
+        }
+        proxy.upgrade(req, socket, head);
+      } catch {
+        rejectWebSocketUpgrade(socket, 500, 'Upgrade failed');
+      }
     });
   };
 

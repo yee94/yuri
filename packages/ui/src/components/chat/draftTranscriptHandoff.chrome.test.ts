@@ -16,9 +16,12 @@ type PaintSample = {
   phase: string;
   frame: number;
   userPresent: boolean;
+  sameUser: boolean;
   userTop: number | null;
   userHeight: number | null;
   userVisibility: string | null;
+  bubbleOpacity: string | null;
+  flightCount: number;
   headerPresent: boolean;
   headerTop: number | null;
   headerHeight: number | null;
@@ -27,6 +30,7 @@ type PaintSample = {
   scrollerTop: number | null;
   scrollerHeight: number | null;
   composerPresent: boolean;
+  sameComposer: boolean;
   composerTop: number | null;
   composerHeight: number | null;
   composerVisibility: string | null;
@@ -51,7 +55,7 @@ const closeEnough = (left: number | null, right: number | null, tolerance = 0.5)
 );
 
 describe('draft transcript handoff Chrome continuity', () => {
-  test.skip(
+  test.runIf(process.env.YURI_DRAFT_HANDOFF_CHROME === '1')(
     'keeps the committed user turn visible through fast and slow claims at the real ChatContainer seam',
     async () => {
       const evidence = evidenceRoot();
@@ -144,6 +148,8 @@ describe('draft transcript handoff Chrome continuity', () => {
             const samples = await page.evaluate<PaintSample[]>(
               `window.draftHandoffReplay.replay(${JSON.stringify(claimTiming)})`,
             );
+            const renderError = await page.evaluate<string | null>('window.__draftHandoffHarnessError');
+            expect(renderError, `browser render error: ${renderError}`).toBeNull();
             const shotPath = join(work, `handoff-${claimTiming}-${width}.png`);
             await page.screenshotPng(shotPath);
             console.info('[draft handoff Chrome evidence]', { claimTiming, width, shotPath, samples });
@@ -158,16 +164,20 @@ describe('draft transcript handoff Chrome continuity', () => {
             expect(draft.userVisibility).toBe('visible');
             expect(draft.headerVisibility).toBe('visible');
             expect(draft.pinReveal).not.toBe('pending');
+            expect(draft.flightCount).toBe(1);
+            expect(draft.bubbleOpacity).toBe('0');
 
             for (const frame of samples.slice(1)) {
               const label = `${claimTiming}:${width}:${frame.phase}:${frame.frame}`;
               expect(frame.loadingPlaceholder, `${label} loading placeholder`).toBe(false);
               expect(frame.userPresent, `${label} user`).toBe(true);
+              expect(frame.sameUser, `${label} user identity`).toBe(true);
               expect(frame.headerPresent, `${label} header`).toBe(true);
               expect(frame.userVisibility, `${label} user visibility`).toBe('visible');
               expect(frame.headerVisibility, `${label} header visibility`).toBe('visible');
               expect(frame.scrollerPresent, `${label} scroller`).toBe(true);
               expect(frame.composerPresent, `${label} composer`).toBe(true);
+              expect(frame.sameComposer, `${label} composer identity`).toBe(true);
               expect(closeEnough(frame.userTop, draft.userTop), `${label} user top`).toBe(true);
               expect(closeEnough(frame.userHeight, draft.userHeight), `${label} user height`).toBe(true);
               expect(closeEnough(frame.headerTop, draft.headerTop), `${label} header top`).toBe(true);
@@ -182,6 +192,10 @@ describe('draft transcript handoff Chrome continuity', () => {
             expect(claimed).toHaveLength(4);
             expect(claimed[0]?.pinReveal).toBe('ready');
             expect(claimed.every((frame) => frame.pinReveal !== 'pending')).toBe(true);
+            if (claimTiming === 'fast') {
+              expect(claimed[0]?.flightCount).toBe(1);
+              expect(claimed[0]?.bubbleOpacity).toBe('0');
+            }
           }
         }
       } finally {

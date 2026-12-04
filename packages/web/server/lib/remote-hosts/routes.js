@@ -13,7 +13,7 @@ import { parseFilePreviewPath, replaceFilePreviewUrlAuthToken } from '../preview
 const MODEL_FAVORITE_LIMIT = 64;
 const MODEL_REF_FIELD_MAX = 256;
 const websocketPath = (path) => path === '/api/terminal/ws' || path === '/api/gui-network/ws' || path.startsWith('/api/preview/proxy/');
-const safeRoute = (route, method) => {
+const safeRoute = (route, method, scopedGui) => {
   if (!route.startsWith('/api/') || /[\\\r\n]/.test(route)) return false;
   const pathname = new URL(route, 'http://remote.invalid').pathname;
   if (pathname === '/api/magic-prompts'
@@ -21,6 +21,7 @@ const safeRoute = (route, method) => {
     return method === 'GET' || method === 'HEAD';
   }
   if (pathname.startsWith('/api/yuri/content-search') && method !== 'GET') return false;
+  if (/^\/api\/rpc\/[^/]+\/[^/]+$/.test(pathname)) return scopedGui && method === 'POST';
   if (/^\/api\/config\/(?:settings|global|.*\/file)(\/|$)/.test(pathname)
     || (/^\/api\/experimental(?:\/|$)/.test(pathname) && !/^\/api\/experimental\/worktree(?:\/|$)/.test(pathname))) return false;
   if (/^\/api\/(hosts|client-auth|system|gui-network|remote-desktop|assistants|scheduled-tasks)(\/|$)/.test(pathname)
@@ -239,7 +240,10 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
   });
   app.get('/api/hosts/projects', (_req, res) => res.json({ projects: store.projects() }));
   app.get('/api/hosts/:hostId/summaries', (req, res) => {
-    try { res.json(gateway.summaries(req.params.hostId)); } catch (error) { report(res, error); }
+    try {
+      gateway.assertTarget(req.params.hostId, req.get('x-yuri-target-instance'), req.get('x-yuri-target-scope-generation'));
+      res.json(gateway.summaries(req.params.hostId));
+    } catch (error) { report(res, error); }
   });
   // Favorite models belong to the target machine's own settings. Raw settings stay outside the
   // client proxy, so only this one field is read and written through, with the body rebuilt here.
@@ -270,7 +274,9 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
   };
   app.get('/api/hosts/:hostId/model-favorites', async (req, res) => {
     try {
-      const settings = await gateway.json(requireProjectHost(req.params.hostId), '/api/config/settings', { signal: req.remoteHostSignal });
+      const settings = await gateway.json(requireProjectHost(req.params.hostId), '/api/config/settings', { signal: req.remoteHostSignal }, {
+        instanceId: req.get('x-yuri-target-instance'), scopeGeneration: req.get('x-yuri-target-scope-generation'),
+      });
       res.json({ favoriteModels: readFavoriteModels(settings?.favoriteModels, false) });
     } catch (error) { report(res, error); }
   });
@@ -279,14 +285,16 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
       const hostId = requireProjectHost(req.params.hostId);
       const favoriteModels = readFavoriteModels(req.body?.favoriteModels, true);
       const settings = await gateway.json(hostId, '/api/config/settings', { method: 'PUT', signal: req.remoteHostSignal,
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ favoriteModels }) });
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ favoriteModels }) }, {
+        instanceId: req.get('x-yuri-target-instance'), scopeGeneration: req.get('x-yuri-target-scope-generation'),
+      });
       res.json({ favoriteModels: readFavoriteModels(settings?.favoriteModels, false) });
     } catch (error) { report(res, error); }
   });
   for (const method of ['post', 'delete']) {
     app[method]('/api/hosts/:hostId/api/yuri/session-index/session/:id/pin', (req, res) => {
       try {
-        gateway.setSessionPinned(req.params.hostId, req.params.id, method === 'post', req.get('x-yuri-target-instance') || undefined);
+        gateway.setSessionPinned(req.params.hostId, req.params.id, method === 'post', req.get('x-yuri-target-instance'), req.get('x-yuri-target-scope-generation'));
         res.status(204).end();
       } catch (error) { report(res, error); }
     });
@@ -297,7 +305,7 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
   app.post('/api/hosts/:hostId/projects', parseMutation, async (req, res) => {
     try {
       res.json(await gateway.registerProject(req.params.hostId, req.body, {
-        signal: req.remoteHostSignal, instanceId: req.get('x-yuri-target-instance') || undefined,
+        signal: req.remoteHostSignal, instanceId: req.get('x-yuri-target-instance'), scopeGeneration: req.get('x-yuri-target-scope-generation'),
       }));
     } catch (error) { report(res, error); }
   });
@@ -311,7 +319,7 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
       const remote = await gateway.json(req.params.hostId, `/api/projects/${encodeURIComponent(project.remoteProjectId)}`,
         { method: 'PATCH', signal: req.remoteHostSignal, headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ ...projectMetadata(req.body), ...(paths ? { paths } : {}) }) },
-        { instanceId: req.get('x-yuri-target-instance') || undefined });
+        { instanceId: req.get('x-yuri-target-instance'), scopeGeneration: req.get('x-yuri-target-scope-generation') });
       if (req.remoteHostSignal.aborted) throw remoteFailure('remote_authorization_required', 401);
       // An older Host ignores `paths`; never report its unchanged workspace as a successful edit.
       if (paths && (remote?.pathsUpdated !== true || !Array.isArray(remote?.project?.paths))) throw remoteFailure('remote_incompatible', 409);
@@ -325,14 +333,19 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
     } catch (error) { report(res, error); }
   });
   app.delete('/api/hosts/:hostId/projects/:projectId', (req, res) => {
-    const removed = store.removeProject(req.params.hostId, req.params.projectId);
-    if (removed) broadcaster({ type: 'yuri:project-order-changed', properties: { occurredAt: Date.now() } });
-    gateway.projectReferencesChanged(req.params.hostId); res.status(204).end();
+    try {
+      gateway.assertTarget(req.params.hostId, req.get('x-yuri-target-instance'), req.get('x-yuri-target-scope-generation'));
+      const removed = store.removeProject(req.params.hostId, req.params.projectId);
+      if (removed) broadcaster({ type: 'yuri:project-order-changed', properties: { occurredAt: Date.now() } });
+      gateway.projectReferencesChanged(req.params.hostId); res.status(204).end();
+    } catch (error) { report(res, error); }
   });
   app.post('/api/hosts/:hostId/subscriptions', parseMutation, async (req, res) => {
     let lease;
     try {
-      lease = await gateway.subscribe(req.params.hostId, req.body, req.remoteHostOwner);
+      lease = await gateway.subscribe(req.params.hostId, req.body, req.remoteHostOwner, {
+        instanceId: req.get('x-yuri-target-instance'), scopeGeneration: req.get('x-yuri-target-scope-generation'),
+      });
       await authorize(req, res);
       if (res.destroyed || req.aborted) throw remoteFailure('remote_authorization_required', 401);
       res.json(lease);
@@ -391,7 +404,10 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
     const remove = retainResource(req.remoteHostOwner, () => { controller.abort(); res.destroy(); });
     try {
       const route = req.url;
-      if (!safeRoute(route, req.method)) return res.status(403).json({ code: 'remote_scope_forbidden', error: 'remote_scope_forbidden' });
+      const instanceId = req.get('x-yuri-target-instance');
+      const scopeGeneration = req.get('x-yuri-target-scope-generation');
+      const scopedGui = !!instanceId && !!scopeGeneration && typeof req.get('authorization') === 'string';
+      if (!safeRoute(route, req.method, scopedGui)) return res.status(403).json({ code: 'remote_scope_forbidden', error: 'remote_scope_forbidden' });
       const url = new URL(route, 'http://remote.invalid');
       if (url.pathname.startsWith('/api/preview/proxy/') && url.pathname.includes('/_file/')) {
         if (!parseFilePreviewPath(url.pathname) || !['GET', 'HEAD'].includes(req.method)) {
@@ -403,8 +419,15 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
       const headers = {};
       const hostPrefix = `/api/hosts/${encodeURIComponent(req.params.hostId)}`;
       const preview = url.pathname.startsWith('/api/preview/');
-      const previewAuth = preview ? await getAuth().issueClientUrlToken(req) : null;
-      if (preview) headers['x-yuri-preview-hub-prefix'] = hostPrefix;
+      const nativePreview = preview && req.get('x-yuri-native-preview') === '1' && typeof scopeGeneration === 'string' && !!req.get('x-yuri-target-instance')
+        && typeof req.get('authorization') === 'string' && !['origin', 'cookie', 'referer'].some(name => req.get(name) !== undefined);
+      const previewAuth = preview && !nativePreview ? await getAuth().issueClientUrlToken(req) : null;
+      if (preview && !nativePreview) headers['x-yuri-preview-hub-prefix'] = hostPrefix;
+      if (nativePreview) {
+        headers['x-yuri-native-preview'] = '1';
+        headers['x-yuri-native-preview-via-hub'] = '1';
+        if (typeof req.get('x-yuri-preview-token') === 'string') headers['x-yuri-preview-token'] = req.get('x-yuri-preview-token');
+      }
       for (const name of ['accept', 'content-type', 'x-opencode-directory', 'x-opencode-directory-encoding',
         'last-event-id', 'range', 'if-none-match', 'x-yuri-gui-revision',
         'x-yuri-content-length', 'x-yuri-sha256', 'x-yuri-mime', 'x-yuri-filename']) if (typeof req.headers[name] === 'string') headers[name] = req.headers[name];
@@ -419,9 +442,11 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
         || url.pathname === '/api/yuri/events';
       const response = await gateway.request(req.params.hostId, `${url.pathname}${url.search}`, init, {
         streaming, longRunning: streaming || !['GET', 'HEAD'].includes(req.method),
-        ...(req.headers['x-yuri-target-instance'] !== undefined ? { instanceId: req.headers['x-yuri-target-instance'] } : {}),
+        ...(instanceId !== undefined ? { instanceId } : {}),
+        ...(scopeGeneration !== undefined ? { scopeGeneration } : {}),
       });
       res.status(response.status);
+      if (scopeGeneration !== undefined) res.setHeader('X-Yuri-Target-Scope-Generation', scopeGeneration);
       const location = response.headers.get('location');
       if (location) {
         const target = new URL(location, `http://remote.invalid${url.pathname}`);
@@ -473,14 +498,22 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
       if (!websocketPath(match[2]) || !await isRequestOriginAllowed(req)) throw remoteFailure('remote_authorization_required', 403);
       if (match[2].startsWith('/api/preview/proxy/') && match[2].includes('/_file/')) throw remoteFailure('remote_authorization_required', 403);
       const owner = await authorize(req, null);
+      const hostId = decodeURIComponent(match[1]);
+      const instanceId = req.headers['x-yuri-target-instance'];
+      const scopeGeneration = req.headers['x-yuri-target-scope-generation'];
+      if (instanceId !== undefined || scopeGeneration !== undefined) {
+        if (!instanceId || !scopeGeneration) throw remoteFailure('remote_authorization_required', 403);
+        gateway.assertTarget(hostId, instanceId, scopeGeneration);
+      }
       removeResource = retainResource(owner, () => { socket.destroy(); upstream?.close(); });
       const release = gateway.observe(socket, owner);
-      const releaseHost = gateway.retainHost(decodeURIComponent(match[1]), socket);
+      const releaseHost = gateway.retainHost(hostId, socket);
       socket.once('close', () => { admissionFailed = true; pendingFrames.length = 0; upstream?.close(); removeResource(); release(); releaseHost(); });
       url.searchParams.delete('yuri_url_token');
       const protocols = typeof req.headers['sec-websocket-protocol'] === 'string'
         ? req.headers['sec-websocket-protocol'].split(',').map((value) => value.trim()).filter(Boolean) : [];
-      upstream = await gateway.openWebSocket(decodeURIComponent(match[1]), `${match[2]}${url.search}`, protocols, {
+      upstream = await gateway.openWebSocket(hostId, `${match[2]}${url.search}`, protocols, {
+        instanceId, scopeGeneration,
         onMessage: ({ data }) => {
           if (admissionFailed) return;
           if (downstream?.readyState === 1) { downstream.send(data); return; }
@@ -501,6 +534,7 @@ export function registerRemoteHostRoutes(app, { gateway, getAuth, server, isRequ
         upstream.onerror = upstream.onclose = () => { clearTimeout(timer); reject(remoteFailure('remote_unavailable')); };
       });
       await authorize(req, null);
+      gateway.assertTarget(hostId, instanceId, scopeGeneration);
       if (socket.destroyed || admissionFailed || upstream.readyState !== 1) throw remoteFailure('remote_authorization_required', 401);
       wss.handleUpgrade(req, socket, head, (client) => {
         downstream = client;

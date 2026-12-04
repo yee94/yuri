@@ -1,7 +1,7 @@
 import type { Session } from '@/lib/opencode/v2-types';
-import { normalizePath } from '@/lib/pathNormalization';
-import { readSessionWorktreeMetadata } from '@/lib/worktrees/sessionWorktreeMetadata';
-import { getWorkspacePaths, isWorkspaceId, readSessionWorkspaceId } from '@/lib/workspacePaths';
+import { normalizePath } from '../../../lib/pathNormalization';
+import { readSessionWorktreeMetadata } from '../../../lib/worktrees/sessionWorktreeMetadata';
+import { getWorkspacePaths, isWorkspaceId, readSessionWorkspaceId } from '../../../lib/workspacePaths';
 
 type Project = {
   id: string;
@@ -20,10 +20,12 @@ export type DirectoryOwner = {
   kind: 'project' | 'worktree';
 };
 
-export type SessionOwnershipIndex = {
+type SessionDirectoryIdentity = { id: string; directory?: string | null; project?: { worktree?: string | null } | null; metadata?: unknown };
+
+export type SessionOwnershipIndex<S = Session> = {
   bySessionId: Map<string, DirectoryOwner>;
-  sessionsByProject: Map<string, Session[]>;
-  archivedSessionsByProject: Map<string, Session[]>;
+  sessionsByProject: Map<string, S[]>;
+  archivedSessionsByProject: Map<string, S[]>;
   sessionsByScope: Map<string, Set<string>>;
   directoryResolutions: number;
   /**
@@ -36,7 +38,7 @@ export type SessionOwnershipIndex = {
 
 const EMPTY_PROJECT_ROOTS: ReadonlyMap<string, string> = new Map();
 
-const readOpenCodeProjectId = (session: Session): string | null => {
+const readOpenCodeProjectId = (session: SessionDirectoryIdentity): string | null => {
   const projectID = (session as { projectID?: unknown }).projectID;
   return typeof projectID === 'string' && projectID.trim() ? projectID.trim() : null;
 };
@@ -58,12 +60,8 @@ const setOwner = (owners: Map<string, DirectoryOwner>, directory: string, candid
   }
 };
 
-const resolveSessionDirectory = (session: Session): string | null => {
-  const record = session as Session & {
-    directory?: string | null;
-    project?: { worktree?: string | null } | null;
-  };
-  return normalizePath(record.directory) ?? normalizePath(record.project?.worktree);
+const resolveSessionDirectory = (session: SessionDirectoryIdentity): string | null => {
+  return normalizePath(session.directory) ?? normalizePath(session.project?.worktree);
 };
 
 const getParentDirectory = (directory: string): string | null => {
@@ -77,15 +75,15 @@ const getParentDirectory = (directory: string): string | null => {
   return directory.slice(0, separator);
 };
 
-export const createSessionOwnershipIndex = (
-  sessions: Session[],
+export const createSessionOwnershipIndex = <S extends SessionDirectoryIdentity = Session>(
+  sessions: S[],
   projects: Project[],
   availableWorktreesByProject: Map<string, Worktree[]>,
   isVSCode: boolean,
-  archivedSessions: Session[] = [],
+  archivedSessions: S[] = [],
   /** OpenCode project ID → normalized canonical checkout (`project.list()`). */
   openCodeProjectRoots: ReadonlyMap<string, string> = EMPTY_PROJECT_ROOTS,
-): SessionOwnershipIndex => {
+): SessionOwnershipIndex<S> => {
   const ownerByDirectory = new Map<string, DirectoryOwner>();
   const projectByRoot = new Map<string, Project>();
   const projectById = new Map<string, Project>();
@@ -159,8 +157,8 @@ export const createSessionOwnershipIndex = (
 
   const resolvedOwners = new Map<string, DirectoryOwner | null>();
   const bySessionId = new Map<string, DirectoryOwner>();
-  const sessionsByProject = new Map<string, Session[]>();
-  const archivedSessionsByProject = new Map<string, Session[]>();
+  const sessionsByProject = new Map<string, S[]>();
+  const archivedSessionsByProject = new Map<string, S[]>();
   const sessionsByScope = new Map<string, Set<string>>();
 
   const resolveOwner = (directory: string | null): DirectoryOwner | null => {
@@ -204,7 +202,7 @@ export const createSessionOwnershipIndex = (
     return Boolean(owner && owner.kind === 'project' && owner.projectId !== projectId);
   };
 
-  const resolveExplicitWorkspaceOwner = (session: Session): DirectoryOwner | null => {
+  const resolveExplicitWorkspaceOwner = (session: S): DirectoryOwner | null => {
     const workspaceId = readSessionWorkspaceId(session);
     if (!workspaceId) return null;
     const project = projectById.get(workspaceId);
@@ -223,7 +221,7 @@ export const createSessionOwnershipIndex = (
     };
   };
 
-  const resolveExplicitWorktreeOwner = (session: Session): DirectoryOwner | null => {
+  const resolveExplicitWorktreeOwner = (session: S): DirectoryOwner | null => {
     if (isVSCode) return null;
     const worktreeMeta = readSessionWorktreeMetadata(session);
     if (!worktreeMeta) return null;
@@ -265,7 +263,7 @@ export const createSessionOwnershipIndex = (
     candidatesByCanonical.set(canonical, candidates);
     return candidates;
   };
-  const resolveOpenCodeProjectOwner = (session: Session, directory: string | null): DirectoryOwner | null => {
+  const resolveOpenCodeProjectOwner = (session: S, directory: string | null): DirectoryOwner | null => {
     if (isVSCode) return null;
     const openCodeProjectId = readOpenCodeProjectId(session);
     const canonical = openCodeProjectId ? normalizePath(openCodeProjectRoots.get(openCodeProjectId)) : null;
@@ -283,8 +281,8 @@ export const createSessionOwnershipIndex = (
   const unresolvedOpenCodeProjectIds = new Set<string>();
 
   const bucket = (
-    input: Session[],
-    target: Map<string, Session[]>,
+    input: S[],
+    target: Map<string, S[]>,
     scopeTarget?: Map<string, Set<string>>,
   ): void => {
     for (const session of input) {

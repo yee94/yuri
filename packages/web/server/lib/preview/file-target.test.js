@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import http from 'node:http';
+import { WebSocket, WebSocketServer } from 'ws';
 import { createFilePreviewSmokeFixture } from '../../../../../scripts/remote-project-file-preview-smoke.mjs';
 import { parseFilePreviewPath, readFilePreviewUrlAuthToken, replaceFilePreviewUrlAuthToken } from './file-preview-path.js';
 import fs from 'node:fs/promises';
@@ -6,6 +9,52 @@ import path from 'node:path';
 
 const cleanups = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+it('keeps native preview upgrades away from the target after an HTTP request starts the proxy', async () => {
+  const fixture = await createFilePreviewSmokeFixture();
+  cleanups.push(fixture.stop);
+  const target = http.createServer((_req, res) => res.end('ready'));
+  const sockets = new WebSocketServer({ server: target });
+  const handshakes = [];
+  sockets.on('connection', (socket, request) => {
+    handshakes.push({ path: request.url, hasCredentials: Boolean(request.headers.cookie || request.headers.authorization) });
+    socket.close();
+  });
+  target.listen(0, '127.0.0.1');
+  await once(target, 'listening');
+  cleanups.push(async () => {
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    await new Promise(resolve => target.close(resolve));
+  });
+  const { first } = fixture;
+  const url = `http://127.0.0.1:${target.address().port}`;
+  const nativeHeaders = { ...first.headers, 'X-Yuri-Native-Preview': '1' };
+  // Use the Host's own native admission and preserve the bearer-only request shape.
+  const nativeResponse = await fetch(`${first.origin}/api/preview/targets`, {
+    method: 'POST', headers: { ...nativeHeaders, 'X-Yuri-Native-Preview-Via-Hub': '1' },
+    body: JSON.stringify({ url, allowExternal: false, ttlMs: 300_000 }),
+  });
+  expect(nativeResponse.status).toBe(200);
+  const native = await nativeResponse.json();
+  const headers = { ...nativeHeaders, 'X-Yuri-Preview-Token': native.previewToken };
+  const warmup = await fetch(`${first.origin}${native.proxyBasePath}/ready`, {
+    headers: { ...headers, 'X-Yuri-Native-Preview-Via-Hub': '1' },
+  });
+  expect(await warmup.text()).toBe('ready');
+
+  const wsOrigin = first.origin.replace('http:', 'ws:');
+  const denied = new WebSocket(`${wsOrigin}${native.proxyBasePath}/denied`, { headers, handshakeTimeout: 3000 });
+  const [error] = await once(denied, 'error');
+  expect(error.message).toContain('403');
+
+  const browser = await (await first.call('/api/preview/targets', 'POST', { url })).json();
+  const socket = new WebSocket(`${wsOrigin}${browser.proxyBasePath}/allowed?value=1`, {
+    headers: { ...first.headers, Cookie: `yuri_preview_token=${browser.previewToken}` }, handshakeTimeout: 3000,
+  });
+  await once(socket, 'open');
+  expect(handshakes).toEqual([{ path: '/allowed?value=1', hasCredentials: false }]);
+});
 
 describe('file preview pathname capability envelope', () => {
   const id = 'a'.repeat(32), preview = 'b'.repeat(32), urlAuth = `yuri_url_${'c'.repeat(32)}`;

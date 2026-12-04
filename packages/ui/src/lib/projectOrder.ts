@@ -1,6 +1,19 @@
 import type { ProjectEntry } from '@/lib/api/types';
 import type { DesktopSettings } from '@/lib/desktop';
 
+/** Apply the Hub's ID order, retaining registry order for entries it does not rank. */
+export function orderProjectsById<T extends { id: string }>(projects: T[], ids: readonly string[] | undefined): T[] {
+  if (!ids?.length) return projects;
+  const remaining = new Map(projects.map(project => [project.id, project]));
+  const ordered: T[] = [];
+  for (const id of ids) {
+    const project = remaining.get(id);
+    if (project) { ordered.push(project); remaining.delete(id); }
+  }
+  ordered.push(...remaining.values());
+  return ordered.every((project, index) => project === projects[index]) && ordered.length === projects.length ? projects : ordered;
+}
+
 /** Shared desktop/mobile projection; ties retain authoritative registry order. */
 export function sortProjectEntries<T extends ProjectEntry>(projects: T[], mode: DesktopSettings['projectSortOrder']): T[] {
   if (!mode || mode === 'manual') return projects;

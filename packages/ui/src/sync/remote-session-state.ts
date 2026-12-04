@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { HostLocation } from '@/lib/remote-projects/location'
-import { locationCachePartition, locationSessionKey } from '@/lib/remote-projects/location'
+import { locationCachePartition, locationSessionKey, REMOTE_NEW_SESSION_DRAFT_ID } from '@/lib/remote-projects/location'
 import type { HostRuntimeEntry, HostRuntimeRegistry } from '@/lib/remote-projects/registry'
 import { getHostRuntimeServices } from '@/lib/remote-projects/runtime'
 import { getRuntimeGeneration, getRuntimeTransportIdentity } from '@/lib/runtime-switch'
@@ -17,7 +17,7 @@ import type { TranscriptDurableStore } from './transcript-durable-store'
 import type { TranscriptScope } from './transcript-repository'
 import { normalizeOpenCodeEvent } from './opencode-event-normalizer'
 import type { Event } from './types'
-import { applySessionInboxEvent, postSessionPrompt, postSessionInterrupt, type PostSessionPromptInput } from './session-prompt-api'
+import { applySessionInboxEvent, isPromptAdmissionRejected, postSessionPrompt, postSessionInterrupt, reconcilePromptAdmission, type PostSessionPromptInput } from './session-prompt-api'
 import { refreshSessionInbox } from './session-inbox-query'
 import { readSessionModelId, readSessionModelProviderId, readSessionModelVariant, normalizeSelectionVariant, toOfficialModelRef, type DesiredSendSelection } from './session-send-selection'
 import { useSelectionStore } from './selection-store'
@@ -31,9 +31,12 @@ import { projectSession, mapV2PermissionRequest, mapV2QuestionRequest, isQuestio
 import { postSessionPermissionReply } from './session-permission-api'
 import { parseSessionFormInfo, type SessionFormInfo, type SessionFormAnswer } from './session-form-api'
 import { remoteSessionActiveQueryOptions, remoteSessionStatus } from './remote-session-active'
+import type { PendingUserMessagePresentation } from './session-ui-store'
 
 export type RemoteChatSnapshot = {
   pendingSendMessageID?: string
+  pendingComposerMessage?: PendingUserMessagePresentation
+  pendingComposerFromDraft?: boolean
   session?: Session
   status?: SessionStatus
   permissions: PermissionRequest[]
@@ -102,6 +105,7 @@ export function createRemoteSessionState(
   const sends = new Map<string, Promise<unknown>>()
   const sessionKey = (sessionID: string) => locationSessionKey(entry.location, sessionID)
   const snapshots = new Map<string, RemoteChatSnapshot>()
+  const composerSendTargets = new Map<string, string>()
   const snapshotListeners = new Set<() => void>()
   const emptySnapshot: RemoteChatSnapshot = { permissions: [], questions: [], forms: [] }
   let metadataRevision = 0
@@ -121,10 +125,13 @@ export function createRemoteSessionState(
       && isVisibleGlobalSession(previous.session) && !previous.session.time?.archived) promoteProject(sessionID)
     publish(sessionID, { status })
   }
-  const publish = (sessionID: string, patch: Partial<RemoteChatSnapshot>) => {
-    assertCurrent()
+  const updateSnapshot = (sessionID: string, patch: Partial<RemoteChatSnapshot>) => {
     snapshots.set(sessionID, { ...(snapshots.get(sessionID) ?? emptySnapshot), ...patch })
     for (const notify of snapshotListeners) notify()
+  }
+  const publish = (sessionID: string, patch: Partial<RemoteChatSnapshot>) => {
+    assertCurrent()
+    updateSnapshot(sessionID, patch)
   }
   const refreshMetadata = async (sessionID: string) => {
     assertCurrent()
@@ -180,6 +187,28 @@ export function createRemoteSessionState(
     sessionKey,
     getSnapshot(sessionID: string) { return snapshots.get(sessionID) ?? emptySnapshot },
     subscribeSnapshot(notify: () => void) { snapshotListeners.add(notify); return () => { snapshotListeners.delete(notify) } },
+    presentComposerSend(sessionID: string, message: PendingUserMessagePresentation) {
+      const messageID = message.info.id
+      publish(sessionID, { pendingComposerMessage: message, pendingComposerFromDraft: undefined })
+      composerSendTargets.set(messageID, sessionID)
+      return () => {
+        const target = composerSendTargets.get(messageID)
+        composerSendTargets.delete(messageID)
+        if (target !== undefined && !disposed && getRuntimeGeneration() === generation
+          && snapshots.get(target)?.pendingComposerMessage?.info.id === messageID) {
+          updateSnapshot(target, { pendingComposerMessage: undefined, pendingComposerFromDraft: undefined })
+        }
+      }
+    },
+    moveComposerSend(messageID: string, sessionID: string) {
+      const source = composerSendTargets.get(messageID)
+      if (source === undefined || source === sessionID) return
+      const message = snapshots.get(source)?.pendingComposerMessage
+      if (message?.info.id !== messageID) return
+      composerSendTargets.set(messageID, sessionID)
+      publish(sessionID, { pendingComposerMessage: { ...message, info: { ...message.info, sessionID } }, pendingComposerFromDraft: source === REMOTE_NEW_SESSION_DRAFT_ID })
+      publish(source, { pendingComposerMessage: undefined, pendingComposerFromDraft: undefined })
+    },
     refreshMetadata,
     async respondForm(sessionID: string, formID: string, answer: SessionFormAnswer | null) {
       if (answer === null) await entry.sdk().session.form.cancel({ sessionID, formID })
@@ -368,14 +397,17 @@ export function createRemoteSessionState(
         assertCurrent()
         const host = registry.getHost(entry.location.hostId!)
         if (host?.state !== 'connected') throw new Error(`Remote Host is ${host?.state ?? 'unavailable'}`)
-        const optimistic = captured.delivery !== 'queue' ? normalizeSessionProjectionMessage(captured.sessionID, {
+        const snapshot = snapshots.get(captured.sessionID)
+        const preview = snapshot?.pendingComposerMessage
+        const firstSend = snapshot?.pendingComposerFromDraft && preview?.info.id === captured.messageID
+        const optimistic = captured.delivery !== 'queue' ? (firstSend ? preview : normalizeSessionProjectionMessage(captured.sessionID, {
           id: captured.messageID, type: 'user', text: captured.text, time: { created: Date.now() },
           model: captured.selection ? toOfficialModelRef(captured.selection) : undefined,
           agent: captured.selection?.agent,
           files: captured.files?.map((file) => ({ name: file.name, source: { type: 'uri', uri: file.uri } })),
-        }) : null
+        })) : null
         if (optimistic) repository.apply(scope(captured.sessionID), { type: 'optimistic-add', message: optimistic.info,
-          parts: optimistic.parts.map((part) => ({ ...part, __yuriOptimistic: true })) })
+          parts: optimistic.parts.map((part) => ({ ...part, sessionID: captured.sessionID, messageID: captured.messageID, __yuriOptimistic: true })) })
         if (optimistic) publish(captured.sessionID, { pendingSendMessageID: captured.messageID })
         try {
           const sdk = entry.sdk()
@@ -394,7 +426,15 @@ export function createRemoteSessionState(
               assertCurrent()
             }
           }
-          const result = await postSessionPrompt({ ...captured, scope: entry, directory: entry.location.directory })
+          const result = await postSessionPrompt({ ...captured, scope: entry, directory: entry.location.directory }).catch(async (error: unknown) => {
+            if (!firstSend || isPromptAdmissionRejected(error)) throw error
+            assertCurrent()
+            const admission = await reconcilePromptAdmission({ scope: entry, directory: entry.location.directory,
+              sessionID: captured.sessionID, inputID: captured.messageID, signal: captured.signal })
+            if (admission.status === 'pending') return admission.item
+            if (admission.status === 'promoted') return admission.id
+            throw error
+          })
           assertCurrent()
           promoteProject(captured.sessionID)
           return result
@@ -418,6 +458,7 @@ export function createRemoteSessionState(
     },
     dispose() {
       if (disposed) return
+      composerSendTargets.clear()
       disposed = true
       for (const release of Array.from(observers)) release()
       unbind()

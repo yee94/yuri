@@ -1,5 +1,6 @@
 import { consumeRuntimeSse } from './runtime-sse';
 import { subscribeRuntimeEndpointChanged } from './runtime-switch';
+import { notificationAdmission, type NotificationAdmission } from '../../../web/server/lib/notifications/admission-event.js';
 
 type ScheduledTaskRanEvent = {
   type: 'scheduled-task-ran';

@@ -118,9 +118,10 @@ const selectAssistant = (id: string | null) => {
 };
 const settingsDialogOpenCalls: boolean[] = [];
 const setCurrentSessionCalls: Array<{ sessionId: string; directory: string }> = [];
+const urlWrites: Array<{ replace?: boolean }> = [];
 
 const sessionState = {
-  newSessionDraft: { open: false },
+  newSessionDraft: { open: false, draftSubmitting: false },
   openNewSessionDraft: () => { sessionState.newSessionDraft.open = true; },
   currentSessionId: 'session-1' as string | null,
   currentSessionDirectory: '/repo' as string | null,
@@ -222,7 +223,8 @@ mock.module('@/lib/router', () => ({
     hostId?: string | null;
     hubId?: string | null;
     directory?: string | null;
-  }) => {
+  }, options: { replace?: boolean } = {}) => {
+    urlWrites.push(options);
     urlRoute = {
       sessionId: state.sessionId,
       ...(state.hostId ? { hostId: state.hostId, hubId: state.hubId, directory: state.directory } : {}),
@@ -331,9 +333,11 @@ describe('useRouter', () => {
     assistantSubscribers.clear();
     selectedAssistantID = null;
     sessionState.newSessionDraft.open = false;
+    sessionState.newSessionDraft.draftSubmitting = false;
     runtimeEndpointListeners.clear();
     settingsDialogOpenCalls.length = 0;
     setCurrentSessionCalls.length = 0;
+    urlWrites.length = 0;
     notifySessionOpenFailedCalls.length = 0;
     sessionState.currentSessionId = 'session-1';
     sessionState.currentSessionDirectory = '/repo';
@@ -397,6 +401,25 @@ describe('useRouter', () => {
 
     uiState.setActiveMainTab('chat');
     expect(urlRoute).toMatchObject({ tab: 'chat', isNewSession: true, sessionId: null });
+  });
+
+  test('replaces the active draft URL when its first send establishes a session', async () => {
+    sessionState.currentSessionId = null;
+    sessionState.newSessionDraft.open = true;
+    urlRoute = { ...urlRoute, sessionId: null, isNewSession: true, tab: 'chat' };
+    harness.render(useRouter);
+    await Promise.resolve();
+    urlWrites.length = 0;
+
+    sessionState.newSessionDraft.draftSubmitting = true;
+    sessionSubscribers.forEach((subscriber) => subscriber(sessionState));
+    expect(urlWrites).toEqual([]);
+
+    sessionState.currentSessionId = 'created-session';
+    sessionState.newSessionDraft = { open: false, draftSubmitting: false };
+    sessionSubscribers.forEach((subscriber) => subscriber(sessionState));
+    expect(urlRoute).toMatchObject({ sessionId: 'created-session', isNewSession: false });
+    expect(urlWrites).toEqual([{ replace: true }]);
   });
 
   test('restores the addressed assistant over persisted selection and a retained draft', async () => {

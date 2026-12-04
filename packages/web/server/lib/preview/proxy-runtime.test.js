@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import * as fsPromises from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createUiAuth } from '../ui-auth/ui-auth.js';
+import { createRemoteClientAuthRuntime } from '../client-auth/remote-clients.js';
+import { createRequestSecurityRuntime } from '../security/request-security.js';
 
 import {
   applyPreviewPassthroughRequestHeaders,
   applyPreviewPassthroughResponseHeaders,
   classifyPreviewNavigation,
   classifyPreviewResourceError,
+  createPreviewProxyRuntime,
   normalizeProxyTargetUrl,
   rewritePreviewBody,
   rewritePreviewCspHeader,

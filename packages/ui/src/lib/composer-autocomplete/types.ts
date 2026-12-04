@@ -20,6 +20,7 @@ export type ComposerAutocompleteListRow = {
   trailingLabel?: string;
   badge?: string;
   iconName: IconName;
+  iconColor?: string;
   agentName?: string;
 };
 

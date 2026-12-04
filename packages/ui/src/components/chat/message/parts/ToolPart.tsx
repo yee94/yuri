@@ -1555,7 +1555,7 @@ const ShellExpandedPeek: React.FC<ShellExpandedPeekProps> = ({
                             {parsed.previewLines.join('\n')}
                         </pre>
                     )
-                ) : state.status === 'completed' ? (
+                ) : state.status === 'completed' || showNonZeroExit ? (
                     <div data-shell-peek="empty" className="flex items-center justify-between gap-2 typography-micro text-muted-foreground">
                         <span>
                             {!showFooter && !showNonZeroExit && parsed.exitCode !== null

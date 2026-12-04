@@ -40,6 +40,33 @@ export const resolveSlashCommandIconName = (command: SlashCommandIconInput): Ico
   }
 };
 
+// The command palette uses fixed accents from the existing Web picker. Keep them
+// in CSS color syntax so the browser and native renderer can use the same values.
+export const resolveSlashCommandIconColor = (command: SlashCommandIconInput): string | undefined => {
+  switch (command.name) {
+    case 'new':
+    case 'timeline':
+    case 'reload':
+    case 'goal':
+      return undefined;
+    case 'init':
+      return 'oklch(72.3% 0.219 149.579)';
+    case 'undo':
+    case 'redo':
+      return 'oklch(70.5% 0.213 47.604)';
+    case 'compact':
+      return 'oklch(62.7% 0.265 303.9)';
+    case 'review':
+      return 'oklch(62.3% 0.214 259.815)';
+    case 'test':
+    case 'build':
+    case 'run':
+      return 'oklch(71.5% 0.143 215.221)';
+    default:
+      return command.isBuiltIn ? 'oklch(79.5% 0.184 86.047)' : 'muted-foreground';
+  }
+};
+
 export const resolveSkillIconName = (): IconName => 'book-open';
 
 export const resolveFileMentionIconName = (file: FileMentionIconInput): IconName => {

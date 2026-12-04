@@ -73,6 +73,7 @@ import { createTitleSessionAccess } from './lib/session-title/session-access.js'
 import { createGlobalContentSearch } from './lib/content-search/index.js';
 import { createSessionIndexService } from './lib/session-index/service.js';
 import { createSessionIndexSyncRuntime } from './lib/session-index/sync-runtime.js';
+import { createSessionCheckoutSnapshot } from './lib/session-index/checkout-snapshot.js';
 import { createSessionDirectoryRuntime } from './lib/opencode/session-directory-runtime.js';
 import { resolveSessionIndexDbPath } from './lib/session-index/resolve-db-path.js';
 import { applySessionIndexEvent } from './lib/session-index/event-ingest.js';
@@ -82,6 +83,7 @@ import { resolveTranscriptCacheDbPath } from './lib/transcript-cache/resolve-db-
 import { createMessageQueueRuntime } from './lib/message-queue/runtime.js';
 import { resolveMessageQueueDbPath } from './lib/message-queue/resolve-db-path.js';
 import { createYuriEventBroadcaster } from './lib/opencode/feature-routes-runtime.js';
+import { sessionWorkEvent } from './lib/event-stream/session-work-events.js';
 import { createSessionMetadataStore } from './lib/session-metadata/session-metadata-store.js';
 import {
   createHttpSessionRecordClient,
@@ -733,6 +735,7 @@ const notificationTriggerRuntime = createNotificationTriggerRuntime({
   sendPushToAllUiSessions,
   sendApnsToAllUiSessions,
   sendNativeNotification: notificationEmitterRuntime.publishNativeNotification,
+  publishNotificationAdmission: notificationEmitterRuntime.publishNotificationAdmission,
   sendLiveActivityEnd,
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
@@ -1487,6 +1490,14 @@ async function main(options = {}) {
     getYuriEventClients: () => uiYuriEventClients,
     writeSseEvent,
   });
+  const unsubscribeSessionWork = globalMessageStreamHub.subscribeEvent(event => {
+    if (!uiYuriEventClients.size) return;
+    const work = sessionWorkEvent(event);
+    if (work) broadcastYuriEvent({ type: 'yuri:session-work', properties: work });
+  });
+  const unsubscribeSessionWorkStatus = globalMessageStreamHub.subscribeStatus(status => {
+    if (status.type === 'connect' && uiYuriEventClients.size) broadcastYuriEvent({ type: 'yuri:session-work-ready' });
+  });
   const messageQueueRuntime = createMessageQueueRuntime({
     dbPath: resolveMessageQueueDbPath({ messageQueueDbPath }, YURI_DATA_DIR),
     attachmentRoot: options.messageQueueAttachmentRoot,
@@ -1503,11 +1514,8 @@ async function main(options = {}) {
     },
   });
   const messageQueueService = messageQueueRuntime?.service ?? null;
-  globalMessageStreamHub.setRuntimeIdentityProvider(() => {
-    if (!messageQueueService) return null;
-    const runtimeKey = messageQueueService.getRuntimeKey();
-    return { runtimeKey };
-  });
+  const getEventRuntimeKey = () => messageQueueService?.getRuntimeKey() ?? sessionIndexService.getRuntimeKey();
+  globalMessageStreamHub.setRuntimeIdentityProvider(() => ({ runtimeKey: getEventRuntimeKey() }));
   await messageQueueRuntime?.start();
   const sessionIndexSyncRuntime = createSessionIndexSyncRuntime({
     sessionIndexService,
@@ -1558,6 +1566,7 @@ async function main(options = {}) {
     sessionMetadataStore,
     fetchUpstreamSession,
     sessionIndexService,
+    resolveDirectory: indexSessionDirectories.resolveDirectory,
     broadcastSessionEvent: (payload, options = {}) => {
       try {
         broadcastGlobalUiEvent(payload, options);
@@ -1581,6 +1590,14 @@ async function main(options = {}) {
       projectSession: projectSessionForIndex,
       onUnindexedUserActivity: adoptUnindexedSession,
       onSessionDeleted: (sessionID) => sessionArchiveServiceRef?.forgetSession(sessionID),
+      onUserActivity: (activity) => {
+        const runtimeKey = sessionIndexService.getRuntimeKey();
+        const eventRuntimeKey = event.runtimeIdentity?.runtimeKey;
+        return sessionArchiveServiceRef.observeUserActivity({
+          ...activity,
+          isCurrent: () => eventRuntimeKey === getEventRuntimeKey() && runtimeKey === sessionIndexService.getRuntimeKey(),
+        });
+      },
     })) {
       sessionIndexSyncRuntime?.publishChange();
     }
@@ -1794,6 +1811,10 @@ async function main(options = {}) {
     setAutoAcceptSession,
     sessionIndexService,
     sessionIndexSyncRuntime,
+    projectCheckouts: createSessionCheckoutSnapshot({
+      isLocal: indexSessionDirectories.isLocal,
+      runtimeKey: sessionIndexService.getRuntimeKey,
+    }),
     // Production snapshot/lookup filter: committed Host archive authority.
     getCommittedHostMetadata: async () => sessionMetadataStore.getAll(),
     transcriptCacheService,
@@ -1816,11 +1837,17 @@ async function main(options = {}) {
   const remoteHostStore = createRemoteHostStore(path.join(YURI_DATA_DIR, 'remote-hosts.sqlite'));
   remoteHostInstanceId = remoteHostStore.hubId;
   let remoteHostRuntime;
+  const broadcastRemoteProjectEvent = (payload, eventOptions) => {
+    if (payload.type === 'yuri:project-order-changed') {
+      broadcastYuriEvent({ type: payload.type, properties: { occurredAt: payload.properties.occurredAt } });
+    }
+    broadcastGlobalUiEvent(payload, eventOptions);
+  };
   const remoteHostGateway = createRemoteHostGateway({
     store: remoteHostStore,
     indexDbPath: resolveSessionIndexDbPath({ sessionIndexDbPath: options.sessionIndexDbPath }, YURI_DATA_DIR),
     adapter: options.remoteHostsAdapter || null,
-    broadcast: (payload, eventOptions) => broadcastGlobalUiEvent(payload, { ...eventOptions,
+    broadcast: (payload, eventOptions) => broadcastRemoteProjectEvent(payload, { ...eventOptions,
       targetFilter: (resource) => remoteHostRuntime?.canReceiveHostEvents(resource) === true }),
     onNotification: typeof options.onDesktopNotification === 'function' ? options.onDesktopNotification : null,
   });
@@ -1828,7 +1855,8 @@ async function main(options = {}) {
     gateway: remoteHostGateway, getAuth: () => uiAuthController, server, isRequestOriginAllowed,
     remoteClientAuthRuntime, readSettings: readSettingsFromDiskMigrated,
     persistSettings, validateDirectoryPath, globalEventHub: globalMessageStreamHub,
-    broadcaster: broadcastGlobalUiEvent, supportedRemote: isRelayHostRuntime(), version: YURI_VERSION,
+    broadcaster: Object.assign(broadcastRemoteProjectEvent, { subscribe: broadcastGlobalUiEvent.subscribe }),
+    supportedRemote: isRelayHostRuntime(), version: YURI_VERSION,
     getOpenCodeCompatibility: () => ({ version: openCodeServeVersion, ready: isOpenCodeReady,
       minimumVersion: RUNTIME_CONTRACT_MIN_VERIFIED,
       compatible: openCodeServeVersion ? classifyRuntimeVersionBand(openCodeServeVersion) === 'verified' : null }),
@@ -2132,13 +2160,15 @@ async function main(options = {}) {
       sessionTitleRuntime.stop();
       try {
         unsubscribeSessionIndexEvents();
+        unsubscribeSessionWork();
+        unsubscribeSessionWorkStatus();
+        sessionArchiveServiceRef?.stop?.();
         unsubscribeContentSearch();
         await contentSearch.close();
         unsubscribeMessageQueueEvents();
         unsubscribeScheduledTaskEvents();
         sessionIndexSyncRuntime?.stop();
         sessionIndexService?.close();
-        sessionArchiveServiceRef?.stop?.();
         stopSessionRecordMigration();
       } catch {
         // The index is a local cache; a failed close must not block shutdown.

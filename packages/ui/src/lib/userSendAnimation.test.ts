@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ContactSendFlightSource } from '@/components/assistants/contactSendFlight';
 
-const flight = vi.hoisted(() => ({ start: vi.fn(() => () => {}) }));
+const flight = vi.hoisted(() => ({
+    retarget: vi.fn(),
+    start: vi.fn((_source: ContactSendFlightSource, _bubble: HTMLElement, _hidden: HTMLElement, onSettled: () => void) =>
+        Object.assign(onSettled, { retarget: flight.retarget })),
+}));
 vi.mock('@/components/assistants/contactSendFlight', () => ({ startContactSendFlight: flight.start }));
 
 import {
@@ -178,6 +182,7 @@ describe('user send flight aspect', () => {
     beforeEach(() => {
         resetUserSendAnimationForTests();
         flight.start.mockClear();
+        flight.retarget.mockClear();
         OriginalObserver = globalThis.MutationObserver;
         (globalThis as unknown as { __observed?: number }).__observed = 0;
         globalThis.MutationObserver = class extends OriginalObserver {
@@ -197,19 +202,26 @@ describe('user send flight aspect', () => {
         expect(observers()).toBe(0);
     });
 
-    test('flies once the bubble mounts, then disconnects', async () => {
+    test('flies once and transfers to the replacement during a session handoff', async () => {
         registerUserSendFlight('msg_1', source);
         expect(observers()).toBe(1);
         const bubble = mountRow('msg_1');
         await Promise.resolve();
-        expect(flight.start).toHaveBeenCalledWith(source, bubble);
+        expect(flight.start).toHaveBeenCalledWith(source, bubble, bubble, expect.any(Function));
+        bubble.parentElement!.remove();
+        const replacement = mountRow('msg_1');
+        await Promise.resolve();
+        expect(flight.retarget).toHaveBeenCalledExactlyOnceWith(replacement);
+        expect(flight.start).toHaveBeenCalledOnce();
+        flight.start.mock.calls[0][3]();
         expect(observers()).toBe(0);
     });
 
     test('flies immediately when the row is already mounted', () => {
         const bubble = mountRow('msg_1');
         registerUserSendFlight('msg_1', source);
-        expect(flight.start).toHaveBeenCalledWith(source, bubble);
+        expect(flight.start).toHaveBeenCalledWith(source, bubble, bubble, expect.any(Function));
+        flight.start.mock.calls[0][3]();
         expect(observers()).toBe(0);
     });
 

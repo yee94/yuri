@@ -40,7 +40,7 @@ export function attachGuiNetwork({ server, uiAuthController, isRequestOriginAllo
       if (!stream.connected || streams.get(stream.id) !== stream) return;
       while (stream.credit > 0) {
         const available = Math.min(stream.socket.readableLength, CHUNK, stream.credit);
-        if (!available) break;
+        if (!available) { stream.socket.read(0); break; }
         const bytes = stream.socket.read(available);
         if (!bytes) break;
         stream.credit -= bytes.length;

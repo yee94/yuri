@@ -412,6 +412,7 @@ export const createApnsRuntime = (deps) => {
           // App UI locale at last registration; missing → English titles (legacy tokens).
           locale: normalizeApnsLocale(entry.locale),
           bundleId: entry.bundleId,
+          ...(typeof entry.routeBinding === 'string' && /^[a-f0-9]{64}$/.test(entry.routeBinding) ? { routeBinding: entry.routeBinding } : {}),
         };
       })
       .filter(Boolean);
@@ -483,7 +484,7 @@ export const createApnsRuntime = (deps) => {
     return unique;
   };
 
-  const addOrUpdateApnsToken = async (uiSessionToken, deviceToken, userAgent, platform, locale, bundleId) => {
+  const addOrUpdateApnsToken = async (uiSessionToken, deviceToken, userAgent, platform, locale, bundleId, routeBinding) => {
     parseBundleId(bundleId);
     if (!uiSessionToken || typeof deviceToken !== 'string' || deviceToken.trim().length === 0) return;
     const token = deviceToken.trim();
@@ -506,6 +507,7 @@ export const createApnsRuntime = (deps) => {
         platform: tokenPlatform,
         locale: tokenLocale,
         bundleId: tokenBundleId,
+        ...(routeBinding ? { routeBinding } : {}),
       });
       tokensBySession[uiSessionToken] = filtered.slice(0, MAX_TOKENS_PER_SESSION);
       return { version: APNS_TOKENS_VERSION, tokensBySession };
@@ -516,7 +518,11 @@ export const createApnsRuntime = (deps) => {
     // every time (not just for new tokens) keeps existing tokens bound after a relay/server
     // upgrade rather than silently going unbound. Platform is bound too so the relay routes
     // it to APNs vs FCM.
-    await registerTokenWithRelay(token, tokenPlatform, undefined, tokenBundleId);
+    const relay = await resolveRelayConfig();
+    if (relay) return registerTokenWithRelay(token, tokenPlatform, relay, tokenBundleId);
+    if (!routeBinding) return;
+    const config = await resolveApnsConfig();
+    return Boolean(config && config.bundleId === tokenBundleId);
   };
 
   const removeApnsToken = async (uiSessionToken, deviceToken) => {
@@ -1423,19 +1429,27 @@ export const createApnsRuntime = (deps) => {
       const locale = entry?.locale ? normalizeApnsLocale(entry.locale) : APNS_DEFAULT_LOCALE;
       const token = entry?.deviceToken;
       if (typeof token !== 'string' || token.length === 0) continue;
-      let list = groups.get(locale);
-      if (!list) {
-        list = [];
-        groups.set(locale, list);
-      }
-      list.push(token);
+      const key = `${locale}:${entry.routeBinding ?? ''}`;
+      let group = groups.get(key);
+      if (!group) groups.set(key, group = { locale, routeBinding: entry.routeBinding, tokens: [] });
+      group.tokens.push(token);
     }
-    return groups;
+    return groups.values();
   };
 
-  const sendApnsToAllUiSessions = async (payload, _options = {}) => {
+  const payloadForGroup = (payload, { locale, routeBinding }) => {
+    const localized = localizeApnsPayload(payload, locale);
+    if (!routeBinding) return localized;
+    return { ...localized, data: { ...localized.data, ...payload.scheduleTarget, routeBinding } };
+  };
+
+  const sendApnsToAllUiSessions = async (payload, options = {}) => {
     const store = await readTokensFromDisk();
-    const uniqueEntries = listUniqueTokenEntries(store);
+    let uniqueEntries = listUniqueTokenEntries(store).filter(entry => !options.boundOnly || entry.routeBinding);
+    if (uniqueEntries.some(entry => entry.routeBinding)) {
+      const settings = await readSettingsFromDiskMigrated().catch(() => null);
+      if (!settings || settings.nativeNotificationsEnabled === false) uniqueEntries = uniqueEntries.filter(entry => !entry.routeBinding);
+    }
     if (uniqueEntries.length === 0) return;
 
     const relay = await resolveRelayConfig();
@@ -1457,15 +1471,15 @@ export const createApnsRuntime = (deps) => {
         readyEntries.push(entry);
       }
       if (readyEntries.length === 0) return;
-      for (const [locale, tokens] of groupTokensByLocale(readyEntries)) {
-        await sendViaRelay(tokens, localizeApnsPayload(payload, locale), relay);
+      for (const group of groupTokensByLocale(readyEntries)) {
+        await sendViaRelay(group.tokens, payloadForGroup(payload, group), relay);
       }
       return;
     }
     const config = await resolveApnsConfig();
     const byLocale = groupTokensByLocale(uniqueEntries.filter((entry) => !entry.bundleId || entry.bundleId === config?.bundleId));
-    for (const [locale, deviceTokens] of byLocale) {
-      await sendViaDirectApns(deviceTokens, localizeApnsPayload(payload, locale));
+    for (const group of byLocale) {
+      await sendViaDirectApns(group.tokens, payloadForGroup(payload, group));
     }
   };
 

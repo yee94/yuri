@@ -5,6 +5,7 @@ import type { DraftCommitInput } from '@/sync/input-store';
 import { isMessageQueuePendingAdmissionItem, type MessageQueueServerDisplayItem } from '@/sync/message-queue-server-runtime';
 import { isInlineAttachmentCitation } from '@/composer/inline-attachment-sync';
 import { normalizeDirectoryKey } from '@/lib/pathNormalization';
+import { splitQuotedConversationMessage } from '@/stores/composerQuotes';
 import {
     buildMessageReferenceParts,
     type MessageReferenceDetectContext,
@@ -398,8 +399,10 @@ export const buildQueuedMessagePreviewSlashNames = (
 
 /** First visual line for the queue chip; CSS truncation owns overflow. */
 export const queuedMessagePreviewLine = (text: string): string => {
-    const first = text.split('\n')[0] ?? '';
-    return first + (text.includes('\n') ? '...' : '');
+    const quoted = splitQuotedConversationMessage(text);
+    const source = quoted ? (quoted.body.trim() || quoted.quotes[0] || '') : text;
+    const first = source.split('\n')[0] ?? '';
+    return first + (source.includes('\n') ? '...' : '');
 };
 
 /**

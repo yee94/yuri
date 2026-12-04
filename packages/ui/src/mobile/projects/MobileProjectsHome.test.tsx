@@ -241,6 +241,22 @@ const props: MobileProjectsHomeProps = {
   onOpenSessionActions: noop,
 };
 
+test.each(['unread', 'archived'] as const)('empty %s tasks show the shared illustration and filtered message', status => {
+  const host = document.createElement('div');
+  host.innerHTML = renderToString(<I18nProvider>
+    <MobileProjectsHome {...props} task={{
+      view: 'tasks', onViewChange: noop,
+      model: { items: [], total: 0, runStartTimes: new Map() },
+      status, onStatusChange: noop, onShowMoreSettled: noop,
+      onSelectTask: noop, onOpenTaskActions: noop, onRestoreTask: noop,
+    }} />
+  </I18nProvider>);
+  const empty = host.querySelector('.yuri-mobile-task-list > section');
+  expect(empty?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+  expect(empty?.textContent).toBe('No matching tasks');
+  expect(empty?.querySelector('button')).toBeNull();
+});
+
 test('inbox task rows keep project mark selection separate from menu actions and preserve long title and branch content', async () => {
   const select = vi.fn();
   const actions = vi.fn();

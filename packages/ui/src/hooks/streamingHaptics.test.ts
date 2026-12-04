@@ -6,14 +6,14 @@ import {
   isCapacitorNativePlatform,
   MOBILE_PRESS_TARGET_SELECTOR,
   resolveMobileHapticMethod,
-  shouldTriggerHaptic,
-  shouldTriggerStreamingTextHaptic,
   type HapticsInput,
 } from './streamingHaptics';
 import {
   createStreamingHapticEventDeduper,
   evaluateVisiblePartHaptic,
   shouldEmitToolAppearanceHaptic,
+  shouldTriggerHaptic,
+  shouldTriggerStreamingTextHaptic,
   type StreamingHapticEvent,
 } from '../sync/streaming-haptic-events';
 

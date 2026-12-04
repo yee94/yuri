@@ -1,5 +1,3 @@
-import type { AssistantLatestMessagePreview } from '@/queries/assistantDTO';
-
 export const ASSISTANT_MESSAGE_PREVIEW_CLASS = 'block min-w-0 max-w-full truncate typography-micro text-muted-foreground';
 
 const fallbackKeys = {
@@ -14,7 +12,7 @@ type PreviewLabelKey = typeof fallbackKeys[keyof typeof fallbackKeys] | 'assista
 
 /** Snapshot owns message selection and ordering; this only formats bounded visible text. */
 export function getAssistantMessagePreview(
-  preview: AssistantLatestMessagePreview | null | undefined,
+  preview: { text: string; fallbackKind: keyof typeof fallbackKeys | null } | null | undefined,
   t: (key: PreviewLabelKey) => string,
 ): string {
   const source = preview?.text ?? '';

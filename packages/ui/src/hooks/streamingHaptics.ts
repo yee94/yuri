@@ -10,6 +10,8 @@ import React from 'react';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   createStreamingHapticEventDeduper,
+  shouldTriggerHaptic,
+  shouldTriggerStreamingTextHaptic,
   subscribeToStreamingHapticEvents,
 } from '@/sync/streaming-haptic-events';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -128,17 +130,6 @@ export function evaluateHaptics(input: HapticsInput): HapticsDecision {
     shouldTrigger: true,
     reason: 'trigger',
   };
-}
-
-const HAPTIC_MIN_INTERVAL_MS = 20;
-const STREAMING_TEXT_HAPTIC_MIN_INTERVAL_MS = 750;
-
-export function shouldTriggerHaptic(lastTriggeredAt: number, now: number): boolean {
-  return now - lastTriggeredAt >= HAPTIC_MIN_INTERVAL_MS;
-}
-
-export function shouldTriggerStreamingTextHaptic(lastTriggeredAt: number, now: number): boolean {
-  return now - lastTriggeredAt >= STREAMING_TEXT_HAPTIC_MIN_INTERVAL_MS;
 }
 
 export type SwipeThresholdHapticEvent = 'enter' | 'cancel' | null;

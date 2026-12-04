@@ -612,6 +612,15 @@ jobs:
       ota_channel: ${{ contains(needs.create-release.outputs.version, '-') && 'beta' || 'stable' }}
     secrets: inherit
 
+  nsh-native-beta:
+    needs: create-release
+    if: ${{ inputs.resume_run_id == '' && !inputs.dry_run && !inputs.skip_ios && contains(needs.create-release.outputs.version, '-beta.') }}
+    uses: ./.github/workflows/nsh-native-beta.yml
+    with:
+      version: ${{ needs.create-release.outputs.version }}
+      build: ${{ needs.create-release.outputs.build_number }}
+    secrets: inherit
+
   # After a native mobile release, publish the matching web bundle as active OTA
   # and move nativeTargets. Fresh installs must never be rolled back to an older
   # activeBundle. Does not touch desktop latest feeds or /releases/latest.
@@ -1047,7 +1056,7 @@ jobs:
           fi
 
   finalize-release:
-    needs: [create-release, build-desktop-electron-macos, build-desktop-electron-windows, publish-electron-linux, mobile-release, publish-relay-docker, publish-npm]
+    needs: [create-release, build-desktop-electron-macos, build-desktop-electron-windows, publish-electron-linux, mobile-release, nsh-native-beta, publish-relay-docker, publish-npm]
     if: >-
       ${{
         always() &&
@@ -1060,6 +1069,7 @@ jobs:
           needs.build-desktop-electron-windows.result == 'success' &&
           needs.publish-electron-linux.result == 'success' &&
           needs.mobile-release.result == 'success' &&
+          (!contains(needs.create-release.outputs.version, '-beta.') || inputs.skip_ios || needs.nsh-native-beta.result == 'success') &&
           needs.publish-npm.result == 'success'
         ))
       }}

@@ -63,7 +63,66 @@ describe('shared channel image output', () => {
     expect(await readChannelDeliveryImage(service, bot.id, image)).toMatchObject({ buffer: png, mime: 'image/png' });
     const other = service.createAssistant({ name: 'Other', providerID: 'p', modelID: 'm' });
     await expect(readChannelDeliveryImage(service, other.id, image)).rejects.toMatchObject({ code: 'not_found' });
+    const otherImage = await service.prepareChannelImage(other.id, { url: `data:image/png;base64,${png.toString('base64')}` },
+      { generation: 0, uploadID: 'test-image' });
+    expect(otherImage.attachmentID).not.toBe(image.attachmentID);
   });
+
+  it.each(['same image', 'different image', 'failed first write', 'cancelled waiter'])(
+    'handles an overlapping channel upload: %s', async (scenario) => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yuri-channel-image-race-'));
+      cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
+      const service = createAssistantsService({ dbPath: path.join(directory, 'assistants.sqlite'), dataDir: directory,
+        buildOpenCodeUrl: () => 'http://127.0.0.1:1', getOpenCodeAuthHeaders: () => ({}), getAllowedRoots: () => [directory] });
+      cleanups.push(() => service.close());
+      const bot = service.createAssistant({ name: 'Concurrent images', providerID: 'p', modelID: 'm', workspacePath: directory });
+      const source = { url: `data:image/png;base64,${png.toString('base64')}` };
+      const other = { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6D/8AAAAASUVORK5CYII=' };
+      const upload = { generation: 0, uploadID: 'scheduled-image' };
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const rename = fs.rename;
+      const write = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        if (scenario === 'failed first write') throw new Error('fixture write failure');
+        return rename(...args);
+      });
+      const controller = new AbortController();
+      const first = service.prepareChannelImage(bot.id, source, upload);
+      let second;
+      try {
+        await Promise.race([entered.promise, first]);
+        expect(write).toHaveBeenCalledTimes(1);
+        const settled = vi.fn();
+        second = service.prepareChannelImage(bot.id, scenario === 'different image' ? other : source,
+          { ...upload, signal: controller.signal });
+        void second.then(settled, settled);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(settled).not.toHaveBeenCalled();
+        if (scenario === 'cancelled waiter') controller.abort();
+        release.resolve();
+        const [original, overlapping] = await Promise.allSettled([first, second]);
+        if (scenario === 'different image') {
+          expect(overlapping).toMatchObject({ status: 'rejected', reason: { code: 'idempotency_conflict' } });
+        } else if (scenario === 'cancelled waiter') {
+          expect(overlapping).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+        } else {
+          expect(overlapping).toMatchObject({ status: 'fulfilled' });
+          if (scenario === 'same image') expect(overlapping).toEqual(original);
+        }
+        const committed = scenario === 'failed first write' ? overlapping : original;
+        if (scenario === 'failed first write') expect(original).toMatchObject({ status: 'rejected' });
+        expect(committed).toMatchObject({ status: 'fulfilled' });
+        expect(await readChannelDeliveryImage(service, bot.id, committed.value)).toMatchObject({ buffer: png });
+        expect(await service.prepareChannelImage(bot.id, source, upload)).toEqual(committed.value);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([first, second]);
+        write.mockRestore();
+      }
+    },
+  );
 
   it.each(['https://127.0.0.1/a.png', 'https://[::1]/a.png', 'https://[::ffff:127.0.0.1]/a.png', 'http://example.com/a.png',
     'https://user:password@example.com/a.png', 'https://169.254.169.254/a.png', 'https://10.0.0.1/a.png'])('rejects unsafe remote image %s', async (url) => {

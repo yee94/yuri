@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Part, ReasoningPart, TextPart, ToolPart } from '@/lib/opencode/v2-types';
+import type { Part } from '@/lib/opencode/v2-types';
 
 import type { MessageStreamPhase } from '@/stores/types/sessionTypes';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -13,11 +13,9 @@ import {
 } from '@/sync/sync-context';
 import { isCompactionCommandParts } from '@/components/chat/lib/messageDisplayNormalization';
 import { hasConfirmedFinalBody } from '@/components/chat/lib/turns/assistantMessageLifecycle';
-import { isFullySyntheticMessage } from '@/lib/messages/synthetic';
 import { isNativeSyntheticMessage } from '@/sync/session-projection-api';
-import { useI18n, type I18nKey, type I18nParams } from '@/lib/i18n';
-import { canonicalizeBuiltInToolName } from '@/lib/toolHelpers';
-import { isBackgroundShellToolPart } from '@/components/chat/message/parts/sessionBackgroundModel';
+import { useI18n } from '@/lib/i18n';
+import { createParsedStatus, type ParsedStatusResult } from '@/components/chat/lib/assistantStatusLabel';
 import { useSessionActivity } from './useSessionActivity';
 
 type AssistantActivity = 'idle' | 'streaming' | 'tooling' | 'cooldown' | 'permission';
@@ -88,135 +86,6 @@ const DEFAULT_WORKING: WorkingSummary = {
 
 const EMPTY_PARTS: Part[] = [];
 const STATUS_SIGNATURE_SEPARATOR = '\u0000';
-const EDITING_TOOLS = new Set(['edit', 'write', 'apply_patch']);
-const TOOL_STATUS_KEYS: Record<string, I18nKey> = {
-    read: 'chat.assistantStatus.readingFile',
-    write: 'chat.assistantStatus.writingFile',
-    edit: 'chat.assistantStatus.editingFile',
-    apply_patch: 'chat.assistantStatus.applyingPatch',
-    bash: 'chat.assistantStatus.runningCommand',
-    grep: 'chat.assistantStatus.searchingContent',
-    glob: 'chat.assistantStatus.findingFiles',
-    list: 'chat.assistantStatus.listingDirectory',
-    task: 'chat.assistantStatus.delegatingTask',
-    webfetch: 'chat.assistantStatus.fetchingUrl',
-    websearch: 'chat.assistantStatus.searchingWeb',
-    codesearch: 'chat.assistantStatus.webCodeSearch',
-    todowrite: 'chat.assistantStatus.updatingTodos',
-    todoread: 'chat.assistantStatus.readingTodos',
-    skill: 'chat.assistantStatus.learningSkill',
-    question: 'chat.assistantStatus.askingQuestion',
-    execute: 'chat.assistantStatus.executing',
-    session_rename: 'chat.assistantStatus.renamingSession',
-    session_move: 'chat.assistantStatus.movingSession',
-    browser: 'chat.assistantStatus.usingBrowser',
-};
-const WORKING_PHRASE_KEYS: I18nKey[] = [
-    'chat.assistantStatus.working',
-    'chat.assistantStatus.processing',
-    'chat.assistantStatus.preparing',
-    'chat.assistantStatus.warmingUp',
-    'chat.assistantStatus.gearsTurning',
-    'chat.assistantStatus.computing',
-    'chat.assistantStatus.calculating',
-    'chat.assistantStatus.analyzing',
-    'chat.assistantStatus.wheelsSpinning',
-    'chat.assistantStatus.calibrating',
-    'chat.assistantStatus.synthesizing',
-    'chat.assistantStatus.connectingDots',
-    'chat.assistantStatus.inspectingLogic',
-    'chat.assistantStatus.weighingOptions',
-];
-
-type ParsedStatusResult = {
-    activePartType: 'text' | 'tool' | 'reasoning' | 'editing' | undefined;
-    activeToolName: string | undefined;
-    statusText: string;
-    isGenericStatus: boolean;
-};
-
-const getToolStatusPhrase = (toolName: string, t: (key: I18nKey, params?: I18nParams) => string): string => {
-    const key = TOOL_STATUS_KEYS[canonicalizeBuiltInToolName(toolName)];
-    return key ? t(key) : t('chat.assistantStatus.usingTool', { tool: toolName });
-};
-
-const hashString = (value: string): number => {
-    let hash = 0;
-    for (let index = 0; index < value.length; index += 1) {
-        hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0;
-    }
-    return Math.abs(hash);
-};
-
-const getStableWorkingPhrase = (key: string, t: (key: I18nKey, params?: I18nParams) => string): string => {
-    const phraseKey = WORKING_PHRASE_KEYS[hashString(key) % WORKING_PHRASE_KEYS.length] ?? 'chat.assistantStatus.working';
-    return t(phraseKey);
-};
-
-const createParsedStatus = (
-    parts: readonly Part[],
-    genericKey: string,
-    t: (key: I18nKey, params?: I18nParams) => string,
-): ParsedStatusResult => {
-    let activePartType: ParsedStatusResult['activePartType'] = undefined;
-    let activeToolName: string | undefined = undefined;
-
-    if (!isFullySyntheticMessage(parts)) {
-        for (let index = parts.length - 1; index >= 0; index -= 1) {
-            const part = parts[index];
-            if (!part) continue;
-
-            switch (part.type) {
-                case 'reasoning': {
-                    const time = part.time ?? getPartTimeInfo(part);
-                    const stillRunning = !time || typeof time.end === 'undefined';
-                    if (stillRunning && !activePartType) {
-                        activePartType = 'reasoning';
-                    }
-                    break;
-                }
-                case 'tool': {
-                    const toolStatus = part.state?.status;
-                    if ((toolStatus === 'running' || toolStatus === 'pending') && !activePartType && !isBackgroundShellToolPart(part)) {
-                        const toolName = canonicalizeBuiltInToolName(getToolDisplayName(part));
-                        if (EDITING_TOOLS.has(toolName)) {
-                            activePartType = 'editing';
-                            activeToolName = toolName;
-                        } else {
-                            activePartType = 'tool';
-                            activeToolName = toolName;
-                        }
-                    }
-                    break;
-                }
-                case 'text': {
-                    const rawContent = getLegacyTextContent(part) ?? '';
-                    if (typeof rawContent === 'string' && rawContent.trim().length > 0) {
-                        const time = getPartTimeInfo(part);
-                        const streamingPart = !time || typeof time.end === 'undefined';
-                        if (streamingPart && !activePartType) {
-                            activePartType = 'text';
-                        }
-                    }
-                    break;
-                }
-                default:
-                    break;
-            }
-        }
-    }
-
-    const isGenericStatus = activePartType === undefined;
-    const statusText = (() => {
-        if (activePartType === 'editing') return t('chat.assistantStatus.editingFile');
-        if (activePartType === 'tool' && activeToolName) return getToolStatusPhrase(activeToolName, t);
-        if (activePartType === 'reasoning') return t('chat.assistantStatus.thinking');
-        if (activePartType === 'text') return t('chat.assistantStatus.composing');
-        return getStableWorkingPhrase(genericKey, t);
-    })();
-
-    return { activePartType, activeToolName, statusText, isGenericStatus };
-};
 
 const encodeParsedStatus = (status: ParsedStatusResult): string => {
     return [
@@ -237,43 +106,6 @@ const decodeParsedStatus = (signature: string): ParsedStatusResult => {
         statusText,
         isGenericStatus: isGenericStatus === '1',
     };
-};
-
-const isReasoningPart = (part: Part): part is ReasoningPart => part.type === 'reasoning';
-
-const isTextPart = (part: Part): part is TextPart => part.type === 'text';
-
-const getLegacyTextContent = (part: Part): string | undefined => {
-    if (isTextPart(part)) {
-        return part.text;
-    }
-    const candidate = part as Partial<{ text?: unknown; content?: unknown; value?: unknown }>;
-    if (typeof candidate.text === 'string') {
-        return candidate.text;
-    }
-    if (typeof candidate.content === 'string') {
-        return candidate.content;
-    }
-    if (typeof candidate.value === 'string') {
-        return candidate.value;
-    }
-    return undefined;
-};
-
-const getPartTimeInfo = (part: Part): { end?: number } | undefined => {
-    if (isTextPart(part) || isReasoningPart(part)) {
-        return part.time;
-    }
-    const candidate = part as Partial<{ time?: { end?: number } }>;
-    return candidate.time;
-};
-
-const getToolDisplayName = (part: ToolPart): string => {
-    if (part.tool) {
-        return part.tool;
-    }
-    const candidate = part as ToolPart & Partial<{ name?: unknown }>;
-    return typeof candidate.name === 'string' ? candidate.name : 'tool';
 };
 
 export function useAssistantStatus(

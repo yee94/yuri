@@ -24,16 +24,19 @@ export {
   WORKSPACE_PATH_TABS,
   SESSION_TOOL_TABS,
   SCHEDULE_VIEWS,
+  USAGE_VIEWS,
   buildConnectPath,
   buildNewSessionPath,
   buildSessionPath,
   buildSchedulePath,
   buildAssistantPath,
+  buildUsagePath,
   buildAppLocation,
   buildSettingsPath,
   normalizeSettingsSlug,
   normalizeWorkspaceTab,
   normalizeScheduleView,
+  normalizeUsageView,
   normalizeDiffScope,
   parseAppPath,
 } from './pathContract';
@@ -41,15 +44,18 @@ export type {
   BuildSessionPathInput,
   BuildSchedulePathInput,
   BuildAssistantPathInput,
+  BuildUsagePathInput,
   BuildSettingsPathInput,
   DiffScope,
   ParsedAppPath,
   ParsedSessionPath,
   ParsedSchedulePath,
   ParsedAssistantPath,
+  ParsedUsagePath,
   ParsedSettingsPath,
   ScheduleView,
   ScheduledView,
+  UsageView,
   WorkspacePathTab,
   WorkspaceTab,
 } from './pathContract';
@@ -70,7 +76,7 @@ export type { SessionLookupResult } from './sessionLookup';
 
 export type { NavigationIntent } from './navigationIntent';
 export { createAppNavigation } from './navigation';
-export type { AppNavigation, GoSessionOptions } from './navigation';
+export type { AppNavigation, GoSessionOptions, GoUsageOptions } from './navigation';
 
 export {
   deepLinkToNavigationIntent,

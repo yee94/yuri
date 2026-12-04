@@ -1,0 +1,2156 @@
+import { signal, computed, component, batch } from 'eficy';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.js';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  Archive,
+  ArrowDownRight,
+  ArrowUpRight,
+  BarChart3,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  Clock,
+  Flame,
+  Folder,
+  Gauge,
+  HelpCircle,
+  Info,
+  Monitor,
+  MonitorSmartphone,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  Smartphone,
+  Sparkles,
+  Sun,
+  Wallet,
+  X,
+  Zap,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+// ============================================================================
+// Yuri · Usage & Limits Interactive Design Draft (macOS Sequoia + iOS 18)
+// Reference synthesis: Hermesh (Apple-native Usage & Limits + Dual-Track Ticks)
+//                    + t3code (OpenCode local SQLite scan cache & shortcuts)
+//                    + agent-tracker (Model normalization + USD/CNY + breakdown)
+//                    + Yuri existing quota/Magpie providers & design tokens
+// ============================================================================
+
+type DeviceMode = 'mac' | 'ios';
+type ThemeMode = 'dark' | 'light';
+type PageSegment = 'usage' | 'limits';
+type RangeKey = '24h' | '7d' | '30d' | '90d';
+type GroupByKey = 'none' | 'provider' | 'model' | 'project';
+type CurrencyKey = 'USD' | 'CNY';
+type QuotaDisplayMode = 'remaining' | 'used';
+type QuotaFilterKey = 'all' | 'low' | 'magpie';
+
+interface UsageSlice {
+  provider: string;
+  providerLabel: string;
+  logoId?: string;
+  model: string;
+  project: string;
+  agent: string;
+  turns: number;
+  sessions: number;
+  failedTurns: number;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  costUsd: number;
+  durationMins: number;
+}
+
+interface QuotaWindow {
+  id: string;
+  label: string;
+  shortLabel: string;
+  pool?: string;
+  remainingPercent: number | null; // null for balance-only
+  timeRemainingPercent: number | null; // 0..100 for window progress comparison
+  resetClock: string;
+  resetRelative: string;
+  paceText?: string;
+  paceTone?: 'good' | 'warn' | 'critical';
+  unstarted?: boolean;
+  valueLabel?: string;
+}
+
+interface QuotaPlanCard {
+  id: string;
+  providerId: string;
+  providerName: string;
+  logoId?: string;
+  planBadge: string;
+  sourceLabel: string;
+  isMagpie: boolean;
+  updatedAgo: string;
+  stale?: boolean;
+  accounts?: { name: string; user: string; plan: string; status: string }[];
+  windows: QuotaWindow[];
+}
+
+const CNY_RATE = 7.25;
+
+// Palette designed for crisp contrast and color-vision distinguishability in both light & dark modes
+const SERIES_COLORS_DARK = ['#5e9eff', '#ff7b47', '#32d59a', '#ffb84d', '#e879b9', '#8b93a8'];
+const SERIES_COLORS_LIGHT = ['#2563eb', '#e05a2b', '#149a68', '#d98a00', '#d14b8f', '#64748b'];
+
+// Grounded snapshot slices modeled after local OpenCode SQLite (session_message + session_v2)
+const BASE_SLICES: UsageSlice[] = [
+  {
+    provider: 'codex', providerLabel: 'Codex', logoId: 'openai',
+    model: 'gpt-6.2-sol', project: 'yuri-nsh', agent: 'build',
+    turns: 12868, sessions: 146, failedTurns: 18,
+    inputTokens: 53_490_000, outputTokens: 3_670_000, reasoningTokens: 1_920_000, cacheReadTokens: 2_405_000_000,
+    costUsd: 477.73, durationMins: 642,
+  },
+  {
+    provider: 'claude', providerLabel: 'Claude', logoId: 'anthropic',
+    model: 'claude-opus-5.5', project: 'yuri', agent: 'orchestrator',
+    turns: 4104, sessions: 88, failedTurns: 6,
+    inputTokens: 8_520_000, outputTokens: 2_364_000, reasoningTokens: 980_000, cacheReadTokens: 811_070_000,
+    costUsd: 251.67, durationMins: 384,
+  },
+  {
+    provider: 'cursor', providerLabel: 'Cursor', logoId: 'cursor',
+    model: 'gemini-4-neon', project: 'yuri', agent: 'build',
+    turns: 5048, sessions: 74, failedTurns: 9,
+    inputTokens: 63_000_000, outputTokens: 981_000, reasoningTokens: 460_000, cacheReadTokens: 395_530_000,
+    costUsd: 163.85, durationMins: 295,
+  },
+  {
+    provider: 'claude', providerLabel: 'Claude', logoId: 'anthropic',
+    model: 'claude-sonnet-5.5', project: 'agent-tracker', agent: 'plan',
+    turns: 2555, sessions: 53, failedTurns: 3,
+    inputTokens: 5_360_000, outputTokens: 1_195_000, reasoningTokens: 310_000, cacheReadTokens: 365_660_000,
+    costUsd: 111.12, durationMins: 218,
+  },
+  {
+    provider: 'deepseek', providerLabel: 'DeepSeek', logoId: 'deepseek',
+    model: 'deepseek-flash', project: 'hermesh', agent: 'build',
+    turns: 6649, sessions: 62, failedTurns: 11,
+    inputTokens: 16_590_000, outputTokens: 1_489_000, reasoningTokens: 620_000, cacheReadTokens: 577_030_000,
+    costUsd: 16.08, durationMins: 186,
+  },
+  {
+    provider: 'google', providerLabel: 'Google', logoId: 'google',
+    model: 'gemini-4-carbon', project: 'yuri-nsh', agent: 'designer',
+    turns: 1380, sessions: 29, failedTurns: 2,
+    inputTokens: 15_980_000, outputTokens: 767_000, reasoningTokens: 290_000, cacheReadTokens: 142_840_000,
+    costUsd: 46.99, durationMins: 132,
+  },
+  {
+    provider: 'openai', providerLabel: 'OpenAI', logoId: 'openai',
+    model: 'gpt-6.2-sol', project: 'hermesh', agent: 'build',
+    turns: 1865, sessions: 34, failedTurns: 4,
+    inputTokens: 19_120_000, outputTokens: 1_583_000, reasoningTokens: 410_000, cacheReadTokens: 327_890_000,
+    costUsd: 62.40, durationMins: 154,
+  },
+];
+
+// Deterministic pseudo-random helper for realistic per-bucket distribution & 365d heatmap
+function seeded(n: number): number {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+const RANGE_META: Record<RangeKey, { label: string; short: string; count: number; scale: number; deltaLabel: string; deltaCostPct: number; deltaSessionPct: number }> = {
+  '24h': { label: '过去 24 小时', short: '24h', count: 24, scale: 0.16, deltaLabel: '较前 24 小时', deltaCostPct: 14.2, deltaSessionPct: 8.6 },
+  '7d': { label: '过去 7 天', short: '7 天', count: 7, scale: 1.0, deltaLabel: '较前 7 天', deltaCostPct: 18.4, deltaSessionPct: 11.2 },
+  '30d': { label: '过去 30 天', short: '30 天', count: 30, scale: 3.85, deltaLabel: '较前 30 天', deltaCostPct: 24.6, deltaSessionPct: 15.8 },
+  '90d': { label: '过去 90 天', short: '90 天', count: 30, scale: 10.4, deltaLabel: '较前 90 天', deltaCostPct: -6.3, deltaSessionPct: 9.1 },
+};
+
+const QUOTA_PLANS: QuotaPlanCard[] = [
+  {
+    id: 'magpie:claude',
+    providerId: 'claude',
+    providerName: 'Claude',
+    logoId: 'anthropic',
+    planBadge: 'Max 20x',
+    sourceLabel: 'Magpie 聚合 · 2 个账号',
+    isMagpie: true,
+    updatedAgo: '1 分钟前',
+    accounts: [
+      { name: '主力 Max 账号', user: 'team-primary@corp', plan: 'Max 20x', status: '5h 剩余 14% · 7d 剩余 59%' },
+      { name: '备用 Pro 账号', user: 'backup-dev@corp', plan: 'Pro', status: '5h 剩余 82% · 7d 剩余 91%' },
+    ],
+    windows: [
+      {
+        id: '5h', label: '5 小时窗口', shortLabel: '5h',
+        remainingPercent: 14, timeRemainingPercent: 46,
+        resetClock: '今天 16:40 重置', resetRelative: '还有 2 小时 18 分',
+        paceText: '偏快 · 预计 42 分钟后耗尽', paceTone: 'critical',
+      },
+      {
+        id: '7d', label: '每周窗口', shortLabel: '7d',
+        remainingPercent: 59, timeRemainingPercent: 41,
+        resetClock: '周四 09:00 重置', resetRelative: '还有 2 天 22 小时',
+        paceText: '节奏健康 · 充裕', paceTone: 'good',
+      },
+    ],
+  },
+  {
+    id: 'magpie:codex',
+    providerId: 'codex',
+    providerName: 'Codex',
+    logoId: 'openai',
+    planBadge: 'Team Pool',
+    sourceLabel: 'Magpie 聚合 · 3 个账号',
+    isMagpie: true,
+    updatedAgo: '刚刚',
+    accounts: [
+      { name: 'Codex-01', user: 'eng-a@workspace', plan: 'Pro', status: '5h 剩余 18% · 7d 剩余 72%' },
+      { name: 'Codex-02', user: 'eng-b@workspace', plan: 'Plus', status: '5h 剩余 44% · 7d 剩余 65%' },
+      { name: 'Codex-03', user: 'eng-c@workspace', plan: 'Team', status: '5h 剩余 91% · 7d 剩余 88%' },
+    ],
+    windows: [
+      {
+        id: '5h', label: '5 小时窗口', shortLabel: '5h',
+        remainingPercent: 18, timeRemainingPercent: 20,
+        resetClock: '今天 15:20 重置', resetRelative: '还有 58 分钟',
+        paceText: '即将重置 · 节奏基本持平', paceTone: 'warn',
+      },
+      {
+        id: '7d', label: '每周窗口', shortLabel: '7d',
+        remainingPercent: 72, timeRemainingPercent: 64,
+        resetClock: '周一 08:00 重置', resetRelative: '还有 4 天 12 小时',
+        paceText: '节奏健康 · 充裕', paceTone: 'good',
+      },
+    ],
+  },
+  {
+    id: 'google',
+    providerId: 'google',
+    providerName: 'Google / Antigravity',
+    logoId: 'google',
+    planBadge: 'AI Ultra',
+    sourceLabel: '本机 OAuth 凭据',
+    isMagpie: false,
+    updatedAgo: '3 分钟前',
+    windows: [
+      {
+        id: 'claude-gpt-5h', label: 'Claude & GPT 池 · 5h', shortLabel: 'C/G 5h', pool: 'Claude & GPT',
+        remainingPercent: 42, timeRemainingPercent: 54,
+        resetClock: '今天 17:15 重置', resetRelative: '还有 2 小时 53 分',
+        paceText: '略快于时间进度', paceTone: 'warn',
+      },
+      {
+        id: 'gemini-5h', label: 'Gemini 模型池 · 5h', shortLabel: 'Gem 5h', pool: 'Gemini Models',
+        remainingPercent: 88, timeRemainingPercent: 78,
+        resetClock: '今天 18:10 重置', resetRelative: '还有 3 小时 48 分',
+        paceText: '余量充裕', paceTone: 'good',
+      },
+      {
+        id: 'weekly', label: '每周共享池', shortLabel: '7d',
+        remainingPercent: 76, timeRemainingPercent: 58,
+        resetClock: '周日 00:00 重置', resetRelative: '还有 2 天 13 小时',
+        paceText: '节奏健康', paceTone: 'good',
+      },
+    ],
+  },
+  {
+    id: 'cursor',
+    providerId: 'cursor',
+    providerName: 'Cursor',
+    logoId: 'cursor',
+    planBadge: 'Pro+',
+    sourceLabel: 'Yuri 托管凭据',
+    isMagpie: false,
+    updatedAgo: '2 分钟前',
+    windows: [
+      {
+        id: 'monthly', label: '月度快速额度', shortLabel: '月度',
+        remainingPercent: 64, timeRemainingPercent: 87,
+        resetClock: '1 月 1 日 00:00 重置', resetRelative: '还有 27 天',
+        paceText: '本月进度偏快 · 建议留意', paceTone: 'warn',
+      },
+      {
+        id: 'ondemand', label: '按量扩展池', shortLabel: '扩展',
+        remainingPercent: 81, timeRemainingPercent: 87,
+        resetClock: '1 月 1 日 00:00 重置', resetRelative: '剩余 $32.40 / $40.00',
+        paceText: '余量充裕', paceTone: 'good',
+      },
+    ],
+  },
+  {
+    id: 'opencode-go',
+    providerId: 'opencode-go',
+    providerName: 'OpenCode Go',
+    logoId: 'opencode',
+    planBadge: 'Go Plan',
+    sourceLabel: 'OpenCode API Key',
+    isMagpie: false,
+    updatedAgo: '1 分钟前',
+    windows: [
+      {
+        id: 'monthly', label: '月度套餐额度', shortLabel: '月度',
+        remainingPercent: 79, timeRemainingPercent: 87,
+        resetClock: '1 月 1 日 00:00 重置', resetRelative: '还有 27 天',
+        paceText: '节奏健康', paceTone: 'good',
+      },
+    ],
+  },
+  {
+    id: 'zai-coding-plan',
+    providerId: 'zai-coding-plan',
+    providerName: 'Z.AI / 智谱 Coding Plan',
+    logoId: 'zhipuai',
+    planBadge: 'Coding Max',
+    sourceLabel: 'OpenCode 凭据',
+    isMagpie: false,
+    updatedAgo: '5 分钟前',
+    windows: [
+      {
+        id: '5h', label: '5 小时窗口', shortLabel: '5h',
+        remainingPercent: 100, timeRemainingPercent: 100,
+        resetClock: '首次使用后开始计时', resetRelative: '尚未触发窗口',
+        unstarted: true,
+      },
+    ],
+  },
+  {
+    id: 'openrouter',
+    providerId: 'openrouter',
+    providerName: 'OpenRouter',
+    logoId: 'openrouter',
+    planBadge: 'Prepaid',
+    sourceLabel: 'API 余额查询',
+    isMagpie: false,
+    updatedAgo: '4 分钟前',
+    windows: [
+      {
+        id: 'balance', label: '账户可用余额', shortLabel: '余额',
+        remainingPercent: null, timeRemainingPercent: null,
+        resetClock: '按量计费 · 永不过期', resetRelative: '近 7 天已用 $12.40',
+        valueLabel: '$42.80 剩余',
+      },
+    ],
+  },
+];
+
+// ============================================================================
+// Reactive Signals
+// ============================================================================
+
+const device = signal<DeviceMode>('mac');
+const theme = signal<ThemeMode>('dark');
+const activeSegment = signal<PageSegment>('usage');
+const range = signal<RangeKey>('7d');
+const groupBy = signal<GroupByKey>('provider');
+const currency = signal<CurrencyKey>('USD');
+const filterProvider = signal<string>('all');
+const filterProject = signal<string>('all');
+const filterModel = signal<string>('all');
+const soloSeries = signal<string | null>(null);
+const hoveredSeries = signal<string | null>(null);
+const activeBucketIndex = signal<number | null>(null);
+const activeHeatmapDay = signal<number | null>(null);
+const quotaDisplayMode = signal<QuotaDisplayMode>('remaining');
+const quotaFilter = signal<QuotaFilterKey>('all');
+const expandedQuotaIds = signal<string[]>(['magpie:claude']);
+const refreshing = signal<boolean>(false);
+const refreshToast = signal<string>('');
+const notesOpen = signal<boolean>(false);
+const brokenLogos = signal<string[]>([]);
+
+// Entrance choreography controller (replays staggered cards, bars, ticks & animated counters)
+const animRun = signal<number>(1);
+const animProgress = signal<number>(1);
+let rafId: number | null = null;
+
+function triggerEntranceChoreography() {
+  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  animRun.value += 1;
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    animProgress.value = 1;
+    return;
+  }
+  animProgress.value = 0;
+  const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const duration = 680;
+  const step = (now: number) => {
+    const t = Math.min(1, (now - start) / duration);
+    // Apple-style cubic ease-out
+    const eased = 1 - Math.pow(1 - t, 3);
+    animProgress.value = eased;
+    if (t < 1 && typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(step);
+    } else {
+      animProgress.value = 1;
+      rafId = null;
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    rafId = requestAnimationFrame(step);
+  } else {
+    animProgress.value = 1;
+  }
+}
+
+// Fire initial entrance choreography on mount
+if (typeof requestAnimationFrame === 'function') {
+  requestAnimationFrame(() => triggerEntranceChoreography());
+}
+
+function triggerSimulatedRefresh() {
+  if (refreshing.value) return;
+  refreshing.value = true;
+  refreshToast.value = '';
+  setTimeout(() => {
+    refreshing.value = false;
+    refreshToast.value = '已增量同步 opencode.db 与 7 个套餐额度源';
+    triggerEntranceChoreography();
+    setTimeout(() => {
+      refreshToast.value = '';
+    }, 2800);
+  }, 620);
+}
+
+// ============================================================================
+// Formatters
+// ============================================================================
+
+function formatCost(usd: number, cur: CurrencyKey): string {
+  const val = cur === 'CNY' ? usd * CNY_RATE : usd;
+  const sym = cur === 'CNY' ? '¥' : '$';
+  if (val >= 1000) {
+    return `${sym}${val.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  }
+  if (val >= 10) {
+    return `${sym}${val.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+  }
+  return `${sym}${val.toFixed(2)}`;
+}
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function formatCount(n: number): string {
+  return Math.round(n).toLocaleString('en-US');
+}
+
+function formatDuration(mins: number): string {
+  const rounded = Math.round(mins);
+  const h = Math.floor(rounded / 60);
+  const m = rounded % 60;
+  if (h <= 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
+// ============================================================================
+// Derived Analytics Computations
+// ============================================================================
+
+const seriesPalette = computed(() => (theme.value === 'dark' ? SERIES_COLORS_DARK : SERIES_COLORS_LIGHT));
+
+const providerFacets = computed(() => {
+  const map = new Map<string, { key: string; label: string; logoId?: string; costUsd: number }>();
+  for (const s of BASE_SLICES) {
+    const existing = map.get(s.provider);
+    if (existing) existing.costUsd += s.costUsd;
+    else map.set(s.provider, { key: s.provider, label: s.providerLabel, logoId: s.logoId, costUsd: s.costUsd });
+  }
+  return [...map.values()].sort((a, b) => b.costUsd - a.costUsd);
+});
+
+const projectFacets = computed(() => {
+  const map = new Map<string, { key: string; label: string; costUsd: number }>();
+  for (const s of BASE_SLICES) {
+    const existing = map.get(s.project);
+    if (existing) existing.costUsd += s.costUsd;
+    else map.set(s.project, { key: s.project, label: s.project, costUsd: s.costUsd });
+  }
+  return [...map.values()].sort((a, b) => b.costUsd - a.costUsd);
+});
+
+const filteredSlices = computed(() => {
+  const scale = RANGE_META[range.value].scale;
+  return BASE_SLICES
+    .filter((s) => (filterProvider.value === 'all' || s.provider === filterProvider.value))
+    .filter((s) => (filterProject.value === 'all' || s.project === filterProject.value))
+    .filter((s) => (filterModel.value === 'all' || s.model === filterModel.value))
+    .map((s) => ({
+      ...s,
+      turns: Math.max(1, Math.round(s.turns * scale)),
+      sessions: Math.max(1, Math.round(s.sessions * Math.pow(scale, 0.78))),
+      failedTurns: Math.round(s.failedTurns * scale),
+      inputTokens: Math.round(s.inputTokens * scale),
+      outputTokens: Math.round(s.outputTokens * scale),
+      reasoningTokens: Math.round(s.reasoningTokens * scale),
+      cacheReadTokens: Math.round(s.cacheReadTokens * scale),
+      costUsd: s.costUsd * scale,
+      durationMins: Math.round(s.durationMins * scale),
+    }));
+});
+
+const hasActiveFilter = computed(() => (
+  filterProvider.value !== 'all' || filterProject.value !== 'all' || filterModel.value !== 'all'
+));
+
+const totals = computed(() => {
+  const acc = {
+    costUsd: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    cacheReadTokens: 0,
+    turns: 0,
+    sessions: 0,
+    failedTurns: 0,
+    durationMins: 0,
+  };
+  for (const s of filteredSlices.value) {
+    acc.costUsd += s.costUsd;
+    acc.inputTokens += s.inputTokens;
+    acc.outputTokens += s.outputTokens;
+    acc.reasoningTokens += s.reasoningTokens;
+    acc.cacheReadTokens += s.cacheReadTokens;
+    acc.turns += s.turns;
+    acc.sessions += s.sessions;
+    acc.failedTurns += s.failedTurns;
+    acc.durationMins += s.durationMins;
+  }
+  const totalTokens = acc.inputTokens + acc.outputTokens + acc.reasoningTokens + acc.cacheReadTokens;
+  const cacheDenom = acc.inputTokens + acc.cacheReadTokens;
+  const cacheHitRate = cacheDenom > 0 ? (acc.cacheReadTokens / cacheDenom) * 100 : 0;
+  return { ...acc, totalTokens, cacheHitRate };
+});
+
+// Grouped series for stacked charts & interactive legend
+const groupedSeries = computed(() => {
+  const g = groupBy.value;
+  if (g === 'none') return [];
+  const map = new Map<string, { key: string; label: string; costUsd: number; totalTokens: number; sessions: number; turns: number }>();
+  for (const s of filteredSlices.value) {
+    const key = g === 'provider' ? s.provider : g === 'model' ? s.model : s.project;
+    const label = g === 'provider' ? s.providerLabel : g === 'model' ? s.model : s.project;
+    const tok = s.inputTokens + s.outputTokens + s.reasoningTokens + s.cacheReadTokens;
+    const item = map.get(key);
+    if (item) {
+      item.costUsd += s.costUsd;
+      item.totalTokens += tok;
+      item.sessions += s.sessions;
+      item.turns += s.turns;
+    } else {
+      map.set(key, { key, label, costUsd: s.costUsd, totalTokens: tok, sessions: s.sessions, turns: s.turns });
+    }
+  }
+  const sorted = [...map.values()].sort((a, b) => b.costUsd - a.costUsd);
+  const colors = seriesPalette.value;
+  const totCost = totals.value.costUsd || 1;
+  return sorted.slice(0, 6).map((item, idx) => ({
+    ...item,
+    color: colors[idx % colors.length],
+    share: Math.round((item.costUsd / totCost) * 100),
+  }));
+});
+
+// Time-series buckets for Cost/Tokens and Sessions charts
+const timeBuckets = computed(() => {
+  const r = range.value;
+  const count = RANGE_META[r].count;
+  const series = groupedSeries.value;
+  const totCost = totals.value.costUsd;
+  const totTokens = totals.value.totalTokens;
+  const totSessions = totals.value.sessions;
+  const totTurns = totals.value.turns;
+
+  const weights: number[] = [];
+  let sumW = 0;
+  for (let i = 0; i < count; i += 1) {
+    const baseWave = 0.42 + 0.58 * seeded(i * 13 + count * 7 + (filterProvider.value.length * 3));
+    const recencyBoost = i >= count - 3 ? 1.28 : 1.0;
+    const w = baseWave * recencyBoost;
+    weights.push(w);
+    sumW += w;
+  }
+
+  return weights.map((w, i) => {
+    const ratio = sumW > 0 ? w / sumW : 1 / count;
+    const isCurrent = i === count - 1;
+    let label = '';
+    if (r === '24h') {
+      const hr = (11 + i) % 24;
+      label = `${String(hr).padStart(2, '0')}:00`;
+    } else if (r === '7d') {
+      const dayNum = 28 + i;
+      label = dayNum <= 30 ? `11/${dayNum}` : `12/${dayNum - 30}`;
+    } else if (r === '30d') {
+      const offset = 29 - i;
+      const d = new Date(2026, 11, 4 - offset);
+      label = `${d.getMonth() + 1}/${d.getDate()}`;
+    } else {
+      const offset = (29 - i) * 3;
+      const d = new Date(2026, 11, 4 - offset);
+      label = `${d.getMonth() + 1}/${d.getDate()}`;
+    }
+
+    const costUsd = totCost * ratio;
+    const tokens = Math.round(totTokens * ratio);
+    const sessions = Math.max(0, Math.round(totSessions * ratio));
+    const turns = Math.max(0, Math.round(totTurns * ratio));
+
+    const segments = series.map((ser, sIdx) => {
+      const jitter = 0.72 + 0.56 * seeded(i * 31 + sIdx * 17 + count);
+      return { key: ser.key, label: ser.label, color: ser.color, raw: ser.costUsd * jitter };
+    });
+    const segSum = segments.reduce((acc, s) => acc + s.raw, 0) || 1;
+    const normSegments = segments.map((s) => ({
+      key: s.key,
+      label: s.label,
+      color: s.color,
+      costUsd: (s.raw / segSum) * costUsd,
+      tokens: Math.round((s.raw / segSum) * tokens),
+      sessions: Math.max(0, Math.round((s.raw / segSum) * sessions)),
+    }));
+
+    return {
+      index: i,
+      label,
+      isCurrent,
+      costUsd,
+      tokens,
+      sessions,
+      turns,
+      segments: normSegments,
+    };
+  });
+});
+
+// Model leaderboard (normalized across routing channels)
+const modelRows = computed(() => {
+  const map = new Map<string, {
+    model: string;
+    provider: string;
+    providerLabel: string;
+    logoId?: string;
+    turns: number;
+    sessions: number;
+    totalTokens: number;
+    inputTokens: number;
+    cacheReadTokens: number;
+    costUsd: number;
+  }>();
+  for (const s of filteredSlices.value) {
+    const tok = s.inputTokens + s.outputTokens + s.reasoningTokens + s.cacheReadTokens;
+    const ex = map.get(s.model);
+    if (ex) {
+      ex.turns += s.turns;
+      ex.sessions += s.sessions;
+      ex.totalTokens += tok;
+      ex.inputTokens += s.inputTokens;
+      ex.cacheReadTokens += s.cacheReadTokens;
+      ex.costUsd += s.costUsd;
+    } else {
+      map.set(s.model, {
+        model: s.model,
+        provider: s.provider,
+        providerLabel: s.providerLabel,
+        logoId: s.logoId,
+        turns: s.turns,
+        sessions: s.sessions,
+        totalTokens: tok,
+        inputTokens: s.inputTokens,
+        cacheReadTokens: s.cacheReadTokens,
+        costUsd: s.costUsd,
+      });
+    }
+  }
+  const totCost = totals.value.costUsd || 1;
+  return [...map.values()]
+    .map((m) => ({
+      ...m,
+      cacheHit: m.inputTokens + m.cacheReadTokens > 0 ? Math.round((m.cacheReadTokens / (m.inputTokens + m.cacheReadTokens)) * 100) : 0,
+      share: Math.round((m.costUsd / totCost) * 100),
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd);
+});
+
+const projectRows = computed(() => {
+  const map = new Map<string, { project: string; sessions: number; turns: number; totalTokens: number; costUsd: number }>();
+  for (const s of filteredSlices.value) {
+    const tok = s.inputTokens + s.outputTokens + s.reasoningTokens + s.cacheReadTokens;
+    const ex = map.get(s.project);
+    if (ex) {
+      ex.sessions += s.sessions;
+      ex.turns += s.turns;
+      ex.totalTokens += tok;
+      ex.costUsd += s.costUsd;
+    } else {
+      map.set(s.project, { project: s.project, sessions: s.sessions, turns: s.turns, totalTokens: tok, costUsd: s.costUsd });
+    }
+  }
+  const totCost = totals.value.costUsd || 1;
+  return [...map.values()]
+    .map((p) => ({ ...p, share: Math.round((p.costUsd / totCost) * 100) }))
+    .sort((a, b) => b.costUsd - a.costUsd);
+});
+
+// 53-week (371d) heatmap for Mac / 18-week (126d) for iPhone
+const heatmapData = computed(() => {
+  const weeks = device.value === 'ios' ? 18 : 53;
+  const totalDays = weeks * 7;
+  const filterScale = totals.value.costUsd / 1129.84;
+  const days = [];
+  let activeDays = 0;
+  let peakTokens = 0;
+  let peakLabel = '';
+
+  for (let i = 0; i < totalDays; i += 1) {
+    const offset = totalDays - 1 - i;
+    const d = new Date(2026, 11, 4 - offset);
+    const isWeekend = d.getDay() === 0 || d.getDay() === 6;
+    const r = seeded(i * 19 + 7);
+    const quiet = r < (isWeekend ? 0.34 : 0.11);
+    const intensity = quiet ? 0 : Math.min(4, Math.max(1, Math.ceil(seeded(i * 41 + 3) * 4 * Math.min(1.2, 0.5 + filterScale))));
+    const tokens = intensity === 0 ? 0 : Math.round((8_000_000 + intensity * intensity * 48_000_000) * Math.max(0.2, filterScale));
+    const costUsd = intensity === 0 ? 0 : Number(((tokens / 1_000_000) * 0.21).toFixed(2));
+    const sessions = intensity === 0 ? 0 : Math.max(1, Math.round(intensity * 11 * Math.max(0.25, filterScale)));
+    if (intensity > 0) activeDays += 1;
+    const dateLabel = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+    if (tokens > peakTokens) {
+      peakTokens = tokens;
+      peakLabel = `${d.getMonth() + 1}月${d.getDate()}日`;
+    }
+    days.push({ index: i, week: Math.floor(i / 7), dateLabel, level: intensity, tokens, costUsd, sessions });
+  }
+  return { weeks, days, activeDays, currentStreak: 16, longestStreak: 29, peakTokens, peakLabel };
+});
+
+// Sorted Quota plans (least remaining % first, urgent warnings at top!)
+const sortedQuotaPlans = computed(() => {
+  const minLeftOf = (p: QuotaPlanCard) => {
+    const percents = p.windows.map((w) => w.remainingPercent).filter((v): v is number => v !== null);
+    return percents.length > 0 ? Math.min(...percents) : 999;
+  };
+  return QUOTA_PLANS
+    .filter((p) => {
+      if (quotaFilter.value === 'magpie') return p.isMagpie;
+      if (quotaFilter.value === 'low') return minLeftOf(p) <= 25;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => minLeftOf(a) - minLeftOf(b));
+});
+
+const lowQuotaCount = computed(() => (
+  QUOTA_PLANS.reduce((cnt, plan) => (
+    cnt + plan.windows.filter((w) => w.remainingPercent !== null && w.remainingPercent <= 20).length
+  ), 0)
+));
+
+function clearFilters() {
+  batch(() => {
+    filterProvider.value = 'all';
+    filterProject.value = 'all';
+    filterModel.value = 'all';
+    soloSeries.value = null;
+    activeBucketIndex.value = null;
+  });
+}
+
+function toggleQuotaExpand(id: string) {
+  const cur = expandedQuotaIds.value;
+  expandedQuotaIds.value = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+}
+
+// ============================================================================
+// Subcomponents
+// ============================================================================
+
+const ProviderMark = component(({ logoId, label, size = 'md' }: { logoId?: string; label: string; size?: 'sm' | 'md' | 'lg' }) => {
+  const broken = logoId ? brokenLogos.value.includes(logoId) : true;
+  return (
+    <span className={`us-logo us-logo-${size}`} aria-hidden="true">
+      {logoId && !broken ? (
+        <img
+          src={`https://models.dev/logos/${logoId}.svg`}
+          alt=""
+          onError={() => {
+            if (!brokenLogos.value.includes(logoId)) {
+              brokenLogos.value = [...brokenLogos.value, logoId];
+            }
+          }}
+        />
+      ) : (
+        <span className="us-logo-fallback">{label.slice(0, 1).toUpperCase()}</span>
+      )}
+    </span>
+  );
+});
+
+const BarPlot = component(({
+  kind,
+  buckets,
+  series,
+  currencyVal,
+  runKey,
+}: {
+  kind: 'cost' | 'sessions';
+  buckets: typeof timeBuckets.value;
+  series: typeof groupedSeries.value;
+  currencyVal: CurrencyKey;
+  runKey: number;
+}) => {
+  const solo = soloSeries.value;
+  const hoverKey = hoveredSeries.value;
+  const activeIdx = activeBucketIndex.value;
+  const isGrouped = groupBy.value !== 'none' && series.length > 0;
+
+  const valueOfBucket = (b: (typeof buckets)[number]) => {
+    if (isGrouped && solo) {
+      const seg = b.segments.find((s) => s.key === solo);
+      return seg ? (kind === 'cost' ? seg.costUsd : seg.sessions) : 0;
+    }
+    return kind === 'cost' ? b.costUsd : b.sessions;
+  };
+
+  const maxVal = Math.max(1, ...buckets.map(valueOfBucket));
+  const midLabel = kind === 'cost' ? formatCost(maxVal / 2, currencyVal) : formatCount(maxVal / 2);
+  const topLabel = kind === 'cost' ? formatCost(maxVal, currencyVal) : formatCount(maxVal);
+
+  const inspected = activeIdx !== null ? buckets[activeIdx] : null;
+  const stepLabelEvery = buckets.length <= 7 ? 1 : buckets.length <= 24 ? 4 : 5;
+
+  return (
+    <div className="us-plot-wrap" key={`${kind}-${runKey}-${range.value}-${groupBy.value}`}>
+      {isGrouped && (
+        <div className={`us-legend ${solo ? 'is-solo' : ''}`} role="list" aria-label="图例筛选">
+          {series.map((s) => {
+            const isOn = solo === s.key;
+            return (
+              <button
+                key={s.key}
+                type="button"
+                className={`us-lg-item ${isOn ? 'is-on' : ''}`}
+                aria-pressed={isOn}
+                onMouseEnter={() => { hoveredSeries.value = s.key; }}
+                onMouseLeave={() => { if (hoveredSeries.value === s.key) hoveredSeries.value = null; }}
+                onClick={() => { soloSeries.value = solo === s.key ? null : s.key; }}
+              >
+                <i style={{ background: s.color }} />
+                <span>{s.label}</span>
+                <em>{kind === 'cost' ? formatCost(s.costUsd, currencyVal) : formatCount(s.sessions)}</em>
+                <small>{s.share}%</small>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div
+        className={`us-plot ${hoverKey && !solo ? 'is-dimming' : ''}`}
+        onMouseLeave={() => { activeBucketIndex.value = null; }}
+      >
+        {/* Subtle horizontal reference hairlines */}
+        <div className="us-gl" style={{ top: '0%' }}><span>{topLabel}</span></div>
+        <div className="us-gl" style={{ top: '50%' }}><span>{midLabel}</span></div>
+        <div className="us-gl us-gl-base" style={{ top: '100%' }}><span>0</span></div>
+
+        <div className="us-slots">
+          {buckets.map((b, i) => {
+            const val = valueOfBucket(b);
+            const heightPct = Math.max(val > 0 ? 4 : 0, Math.round((val / maxVal) * 100));
+            const delayMs = Math.min(340, i * 14);
+            const isSelected = activeIdx === i;
+
+            return (
+              <button
+                key={b.index}
+                type="button"
+                className={`us-slot ${b.isCurrent ? 'is-now' : ''} ${isSelected ? 'is-selected' : ''}`}
+                aria-label={`${b.label}: ${kind === 'cost' ? formatCost(b.costUsd, currencyVal) : `${b.sessions} 个会话`}`}
+                onMouseEnter={() => { activeBucketIndex.value = i; }}
+                onClick={() => { activeBucketIndex.value = activeIdx === i ? null : i; }}
+              >
+                {isGrouped ? (
+                  <span
+                    className="us-bar-stack"
+                    style={{ height: `${heightPct}%`, animationDelay: `${delayMs}ms` }}
+                  >
+                    {b.segments
+                      .filter((seg) => !solo || seg.key === solo)
+                      .map((seg) => {
+                        const segVal = kind === 'cost' ? seg.costUsd : seg.sessions;
+                        const segDenom = solo ? segVal || 1 : (kind === 'cost' ? b.costUsd : b.sessions) || 1;
+                        const pct = Math.max(4, (segVal / segDenom) * 100);
+                        const hi = !hoverKey || hoverKey === seg.key;
+                        return (
+                          <u
+                            key={seg.key}
+                            className={hi ? 'is-hi' : 'is-fade'}
+                            style={{ height: `${pct}%`, background: seg.color }}
+                          />
+                        );
+                      })}
+                  </span>
+                ) : (
+                  <u
+                    className="us-bar-solid"
+                    style={{ height: `${heightPct}%`, animationDelay: `${delayMs}ms` }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Floating Apple-style Inspector Pill */}
+        {inspected && (
+          <div
+            className="us-tooltip"
+            style={{
+              left: `${Math.min(82, Math.max(18, ((inspected.index + 0.5) / buckets.length) * 100))}%`,
+            }}
+          >
+            <div className="us-tip-head">
+              <strong>{inspected.label}{inspected.isCurrent ? ' · 当前' : ''}</strong>
+              <span>
+                {kind === 'cost'
+                  ? `${formatCost(inspected.costUsd, currencyVal)} · ${formatTokens(inspected.tokens)}`
+                  : `${formatCount(inspected.sessions)} 会话 · ${formatCount(inspected.turns)} 轮`}
+              </span>
+            </div>
+            {isGrouped && inspected.segments.length > 0 && (
+              <div className="us-tip-rows">
+                {inspected.segments
+                  .filter((seg) => !solo || seg.key === solo)
+                  .slice(0, 4)
+                  .map((seg) => (
+                    <div key={seg.key} className="us-tip-row">
+                      <span><i style={{ background: seg.color }} />{seg.label}</span>
+                      <em>{kind === 'cost' ? formatCost(seg.costUsd, currencyVal) : formatCount(seg.sessions)}</em>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="us-axis">
+        {buckets.map((b, i) => {
+          const show = i === 0 || i === buckets.length - 1 || i % stepLabelEvery === 0;
+          return (
+            <span key={b.index} className={b.isCurrent ? 'is-now' : ''}>
+              {show ? b.label : ''}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+// ============================================================================
+// Usage Overview View
+// ============================================================================
+
+const UsageView = component(() => {
+  const cur = currency.value;
+  const t = totals.value;
+  const p = animProgress.value;
+  const runKey = animRun.value;
+  const rMeta = RANGE_META[range.value];
+  const buckets = timeBuckets.value;
+  const series = groupedSeries.value;
+  const hm = heatmapData.value;
+  const isIos = device.value === 'ios';
+
+  const animatedCost = t.costUsd * p;
+  const animatedSessions = t.sessions * p;
+  const animatedTurns = t.turns * p;
+
+  const inspectedHm = activeHeatmapDay.value !== null ? hm.days[activeHeatmapDay.value] : null;
+
+  return (
+    <div className="us-stack" key={`usage-stage-${runKey}`}>
+      {/* Controls & Filter Strip */}
+      <div className="us-controls us-enter" style={{ animationDelay: '30ms' }}>
+        <div className="us-filter-pills">
+          {/* Range Selector */}
+          <div className="us-pill-group" role="group" aria-label="统计周期">
+            {(['24h', '7d', '30d', '90d'] as RangeKey[]).map((rk) => (
+              <button
+                key={rk}
+                type="button"
+                className={`us-chip-btn ${range.value === rk ? 'is-on' : ''}`}
+                aria-pressed={range.value === rk}
+                onClick={() => {
+                  if (range.value !== rk) {
+                    range.value = rk;
+                    activeBucketIndex.value = null;
+                    triggerEntranceChoreography();
+                  }
+                }}
+              >
+                {RANGE_META[rk].short}
+              </button>
+            ))}
+          </div>
+
+          {/* Native Pop-up Select: Provider */}
+          <label className={`us-select-pill ${filterProvider.value !== 'all' ? 'is-active' : ''}`}>
+            <select
+              aria-label="按提供方筛选"
+              value={filterProvider.value}
+              onChange={(e) => {
+                filterProvider.value = e.target.value;
+                soloSeries.value = null;
+                triggerEntranceChoreography();
+              }}
+            >
+              <option value="all">全部提供方</option>
+              {providerFacets.value.map((pf) => (
+                <option key={pf.key} value={pf.key}>{pf.label}</option>
+              ))}
+            </select>
+            <ChevronDown size={12} aria-hidden="true" />
+          </label>
+
+          {/* Native Pop-up Select: Project */}
+          <label className={`us-select-pill ${filterProject.value !== 'all' ? 'is-active' : ''}`}>
+            <select
+              aria-label="按项目筛选"
+              value={filterProject.value}
+              onChange={(e) => {
+                filterProject.value = e.target.value;
+                soloSeries.value = null;
+                triggerEntranceChoreography();
+              }}
+            >
+              <option value="all">全部项目</option>
+              {projectFacets.value.map((pj) => (
+                <option key={pj.key} value={pj.key}>{pj.label}</option>
+              ))}
+            </select>
+            <ChevronDown size={12} aria-hidden="true" />
+          </label>
+
+          {/* Currency Toggle */}
+          <button
+            type="button"
+            className="us-pill-toggle"
+            aria-label="切换费用币种"
+            onClick={() => { currency.value = cur === 'USD' ? 'CNY' : 'USD'; }}
+          >
+            <Wallet size={12} aria-hidden="true" />
+            <span>{cur === 'USD' ? 'USD $' : 'CNY ¥'}</span>
+          </button>
+
+          {hasActiveFilter.value && (
+            <button type="button" className="us-clear-pill" onClick={clearFilters}>
+              <X size={12} aria-hidden="true" />
+              <span>重置筛选</span>
+            </button>
+          )}
+        </div>
+
+        {/* Group-By Segmented Control */}
+        <div className="us-group-control" role="group" aria-label="图表分组方式">
+          {!isIos && <span className="us-group-label">分组</span>}
+          <div className="us-mini-seg">
+            {([
+              { id: 'none', label: '合计' },
+              { id: 'provider', label: '提供方' },
+              { id: 'model', label: '模型' },
+              { id: 'project', label: '项目' },
+            ] as { id: GroupByKey; label: string }[]).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={groupBy.value === opt.id ? 'is-on' : ''}
+                aria-pressed={groupBy.value === opt.id}
+                onClick={() => {
+                  groupBy.value = opt.id;
+                  soloSeries.value = null;
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Active model chip if clicked from leaderboard */}
+      {filterModel.value !== 'all' && (
+        <div className="us-active-banner us-enter" style={{ animationDelay: '50ms' }}>
+          <span>当前仅统计模型 <strong>{filterModel.value}</strong></span>
+          <button type="button" onClick={() => { filterModel.value = 'all'; triggerEntranceChoreography(); }}>
+            清除
+          </button>
+        </div>
+      )}
+
+      {/* Measure Card 1: Spend & Tokens */}
+      <section className="us-card us-card-tinted us-measure us-enter" style={{ animationDelay: '70ms' }}>
+        <div className="us-measure-lead">
+          <div className="us-measure-eyebrow">
+            <span>估算费用与 Token 消耗</span>
+            <span className="us-meta-tag">{rMeta.label}</span>
+          </div>
+          <div className="us-hero-num">
+            <b>{formatCost(animatedCost, cur)}</b>
+            <span>{formatTokens(t.totalTokens * p)} tokens</span>
+          </div>
+          <div className={`us-delta ${rMeta.deltaCostPct >= 0 ? 'is-up' : 'is-down'}`}>
+            {rMeta.deltaCostPct >= 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
+            <span>{rMeta.deltaLabel} {rMeta.deltaCostPct >= 0 ? '+' : ''}{rMeta.deltaCostPct}%</span>
+          </div>
+          <div className="us-facts">
+            <div>
+              <small>输入</small>
+              <b>{formatTokens(t.inputTokens)}</b>
+            </div>
+            <div>
+              <small>输出</small>
+              <b>{formatTokens(t.outputTokens)}</b>
+            </div>
+            <div>
+              <small>推理</small>
+              <b>{formatTokens(t.reasoningTokens)}</b>
+            </div>
+            <div>
+              <small>缓存命中</small>
+              <b className="us-good-text">{t.cacheHitRate.toFixed(1)}%</b>
+            </div>
+          </div>
+        </div>
+        <div className="us-measure-chart">
+          <BarPlot kind="cost" buckets={buckets} series={series} currencyVal={cur} runKey={runKey} />
+        </div>
+      </section>
+
+      {/* Measure Card 2: Sessions & Turns */}
+      <section className="us-card us-card-tinted us-measure us-enter" style={{ animationDelay: '130ms' }}>
+        <div className="us-measure-lead">
+          <div className="us-measure-eyebrow">
+            <span>活跃会话与对话轮次</span>
+            <span className="us-meta-tag">OpenCode</span>
+          </div>
+          <div className="us-hero-num">
+            <b>{formatCount(animatedSessions)}</b>
+            <span>会话 · {formatCount(animatedTurns)} 轮</span>
+          </div>
+          <div className="us-delta is-up">
+            <ArrowUpRight size={13} />
+            <span>{rMeta.deltaLabel} +{rMeta.deltaSessionPct}%</span>
+          </div>
+          <div className="us-facts">
+            <div>
+              <small>均轮/会话</small>
+              <b>{t.sessions > 0 ? (t.turns / t.sessions).toFixed(1) : '0'}</b>
+            </div>
+            <div>
+              <small>失败轮次</small>
+              <b className={t.failedTurns > 0 ? 'us-warn-text' : ''}>{formatCount(t.failedTurns)}</b>
+            </div>
+            <div>
+              <small>活跃耗时</small>
+              <b>{formatDuration(t.durationMins)}</b>
+            </div>
+          </div>
+        </div>
+        <div className="us-measure-chart">
+          <BarPlot kind="sessions" buckets={buckets} series={series} currencyVal={cur} runKey={runKey} />
+        </div>
+      </section>
+
+      {/* Breakdown Grid: Models & Projects */}
+      <div className="us-split-grid">
+        {/* Models Card */}
+        <section className="us-card us-list-card us-enter" style={{ animationDelay: '190ms' }}>
+          <header className="us-card-head">
+            <div>
+              <h3>模型分布</h3>
+              <p>已合并网关/渠道前缀 · 点击行可下钻筛选</p>
+            </div>
+            <span className="us-count-pill">{modelRows.value.length} 个模型</span>
+          </header>
+          <div className="us-rank-list">
+            {modelRows.value.map((row, idx) => {
+              const isPicked = filterModel.value === row.model;
+              return (
+                <button
+                  key={row.model}
+                  type="button"
+                  className={`us-rank-row ${isPicked ? 'is-picked' : ''}`}
+                  onClick={() => {
+                    filterModel.value = isPicked ? 'all' : row.model;
+                    triggerEntranceChoreography();
+                  }}
+                >
+                  <div className="us-rank-top">
+                    <div className="us-rank-id">
+                      <ProviderMark logoId={row.logoId} label={row.providerLabel} size="sm" />
+                      <div className="us-rank-name">
+                        <strong>{row.model}</strong>
+                        <small>{row.providerLabel} · {formatCount(row.turns)} 轮 · 缓存 {row.cacheHit}%</small>
+                      </div>
+                    </div>
+                    <div className="us-rank-val">
+                      <strong>{formatCost(row.costUsd, cur)}</strong>
+                      <small>{formatTokens(row.totalTokens)} · {row.share}%</small>
+                    </div>
+                  </div>
+                  <div className="us-share-track">
+                    <u
+                      style={{
+                        width: `${Math.max(3, row.share)}%`,
+                        background: seriesPalette.value[idx % seriesPalette.value.length],
+                        animationDelay: `${220 + idx * 45}ms`,
+                      }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Projects Card */}
+        <section className="us-card us-list-card us-enter" style={{ animationDelay: '240ms' }}>
+          <header className="us-card-head">
+            <div>
+              <h3>项目归属</h3>
+              <p>按 OpenCode 工作目录汇总 · 点击行可下钻筛选</p>
+            </div>
+            <span className="us-count-pill">{projectRows.value.length} 个项目</span>
+          </header>
+          <div className="us-rank-list">
+            {projectRows.value.map((row, idx) => {
+              const isPicked = filterProject.value === row.project;
+              return (
+                <button
+                  key={row.project}
+                  type="button"
+                  className={`us-rank-row ${isPicked ? 'is-picked' : ''}`}
+                  onClick={() => {
+                    filterProject.value = isPicked ? 'all' : row.project;
+                    triggerEntranceChoreography();
+                  }}
+                >
+                  <div className="us-rank-top">
+                    <div className="us-rank-id">
+                      <span className="us-folder-badge" aria-hidden="true"><Folder size={13} /></span>
+                      <div className="us-rank-name">
+                        <strong>{row.project}</strong>
+                        <small>{formatCount(row.sessions)} 会话 · {formatCount(row.turns)} 轮</small>
+                      </div>
+                    </div>
+                    <div className="us-rank-val">
+                      <strong>{formatCost(row.costUsd, cur)}</strong>
+                      <small>{formatTokens(row.totalTokens)} · {row.share}%</small>
+                    </div>
+                  </div>
+                  <div className="us-share-track">
+                    <u
+                      style={{
+                        width: `${Math.max(3, row.share)}%`,
+                        background: seriesPalette.value[(idx + 2) % seriesPalette.value.length],
+                        animationDelay: `${260 + idx * 45}ms`,
+                      }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+
+      {/* Long-Term Activity Heatmap */}
+      <section className="us-card us-heatmap-card us-enter" style={{ animationDelay: '290ms' }}>
+        <header className="us-hm-head">
+          <div className="us-hm-title">
+            <h3>{isIos ? '近 18 周活跃度' : '近一年活跃热力图（53 周）'}</h3>
+            {inspectedHm ? (
+              <span className="us-hm-inspect">
+                {inspectedHm.dateLabel} · {formatTokens(inspectedHm.tokens)} · {formatCost(inspectedHm.costUsd, cur)} · {inspectedHm.sessions} 会话
+              </span>
+            ) : (
+              <span className="us-hm-sub">基于本机 OpenCode 历史增量索引</span>
+            )}
+          </div>
+          <div className="us-hm-stats">
+            <span><Calendar size={12} /> 活跃 <b>{hm.activeDays}</b> 天</span>
+            <span><Flame size={12} className="us-warn-text" /> 连续 <b>{hm.currentStreak}</b> 天</span>
+            {!isIos && <span>峰值 <b>{hm.peakLabel}</b> ({formatTokens(hm.peakTokens)})</span>}
+          </div>
+        </header>
+
+        <div
+          className="us-hm-grid"
+          style={{ gridTemplateColumns: `repeat(${hm.weeks}, minmax(0, 1fr))` }}
+          onMouseLeave={() => { activeHeatmapDay.value = null; }}
+        >
+          {hm.days.map((d) => (
+            <button
+              key={d.index}
+              type="button"
+              className={`us-hm-cell us-hm-l${d.level} ${activeHeatmapDay.value === d.index ? 'is-active' : ''}`}
+              style={{ animationDelay: `${Math.min(480, 180 + d.week * 8)}ms` }}
+              aria-label={`${d.dateLabel}: ${formatTokens(d.tokens)} tokens`}
+              onMouseEnter={() => { activeHeatmapDay.value = d.index; }}
+              onClick={() => { activeHeatmapDay.value = activeHeatmapDay.value === d.index ? null : d.index; }}
+            />
+          ))}
+        </div>
+
+        <footer className="us-hm-foot">
+          <span>输入 Token 已包含缓存读取（OpenCode 原始统计口径）</span>
+          <div className="us-hm-scale" aria-hidden="true">
+            <small>少</small>
+            <i className="us-hm-l0" />
+            <i className="us-hm-l1" />
+            <i className="us-hm-l2" />
+            <i className="us-hm-l3" />
+            <i className="us-hm-l4" />
+            <small>多</small>
+          </div>
+        </footer>
+      </section>
+    </div>
+  );
+});
+
+// ============================================================================
+// Subscription Limits View (Hermesh Dual-Track Ticks + Yuri Quota/Magpie)
+// ============================================================================
+
+const LimitsView = component(() => {
+  const mode = quotaDisplayMode.value;
+  const plans = sortedQuotaPlans.value;
+  const runKey = animRun.value;
+  const p = animProgress.value;
+  const lowCnt = lowQuotaCount.value;
+
+  return (
+    <div className="us-stack" key={`limits-stage-${runKey}`}>
+      {/* Summary & Controls Row */}
+      <div className="us-controls us-enter" style={{ animationDelay: '30ms' }}>
+        <div className="us-limits-summary">
+          <span className="us-summary-chip">
+            <Gauge size={13} aria-hidden="true" />
+            <span>已接入 <b>{QUOTA_PLANS.length}</b> 个服务</span>
+          </span>
+          {lowCnt > 0 && (
+            <span className="us-summary-chip is-warn">
+              <span className="us-pulse-dot" aria-hidden="true" />
+              <span><b>{lowCnt}</b> 个窗口余量 ≤ 20%</span>
+            </span>
+          )}
+          <div className="us-pill-group" role="group" aria-label="额度筛选">
+            {([
+              { id: 'all', label: '全部' },
+              { id: 'low', label: '紧张' },
+              { id: 'magpie', label: 'Magpie 聚合' },
+            ] as { id: QuotaFilterKey; label: string }[]).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`us-chip-btn ${quotaFilter.value === f.id ? 'is-on' : ''}`}
+                aria-pressed={quotaFilter.value === f.id}
+                onClick={() => { quotaFilter.value = f.id; }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="us-mini-seg" role="group" aria-label="额度显示方式">
+          <button
+            type="button"
+            className={mode === 'remaining' ? 'is-on' : ''}
+            aria-pressed={mode === 'remaining'}
+            onClick={() => { quotaDisplayMode.value = 'remaining'; }}
+          >
+            显示剩余
+          </button>
+          <button
+            type="button"
+            className={mode === 'used' ? 'is-on' : ''}
+            aria-pressed={mode === 'used'}
+            onClick={() => { quotaDisplayMode.value = 'used'; }}
+          >
+            显示已用
+          </button>
+        </div>
+      </div>
+
+      {/* Quota Cards — Sorted by Most Urgent First */}
+      <div className="us-quota-list">
+        {plans.map((plan, cardIdx) => {
+          const isExpanded = expandedQuotaIds.value.includes(plan.id);
+          const hasAccounts = Boolean(plan.accounts && plan.accounts.length > 0);
+          const minRemaining = Math.min(
+            ...plan.windows.map((w) => (w.remainingPercent === null ? 100 : w.remainingPercent)),
+          );
+          const isUrgent = minRemaining <= 20;
+
+          return (
+            <section
+              key={plan.id}
+              className={`us-card us-card-tinted us-quota-card ${isUrgent ? 'is-urgent' : ''} us-enter`}
+              style={{ animationDelay: `${65 + cardIdx * 55}ms` }}
+            >
+              <div className="us-qc-main">
+                {/* Leading Provider Identity */}
+                <div className="us-qc-id">
+                  <ProviderMark logoId={plan.logoId} label={plan.providerName} size="lg" />
+                  <div className="us-qc-meta">
+                    <div className="us-qc-title-row">
+                      <h3>{plan.providerName}</h3>
+                      <span className="us-plan-badge">{plan.planBadge}</span>
+                    </div>
+                    <small>{plan.sourceLabel}</small>
+                    <div className="us-qc-updated">
+                      <Clock size={11} aria-hidden="true" />
+                      <span>更新于 {plan.updatedAgo}</span>
+                      {hasAccounts && (
+                        <button
+                          type="button"
+                          className="us-inline-expand"
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleQuotaExpand(plan.id)}
+                        >
+                          <span>{isExpanded ? '收起账号' : '账号明细'}</span>
+                          <ChevronDown size={12} className={isExpanded ? 'is-rot' : ''} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Windows Grid */}
+                <div className="us-qc-windows">
+                  {plan.windows.map((win, winIdx) => {
+                    const isBalanceOnly = win.remainingPercent === null;
+                    const displayPct = isBalanceOnly
+                      ? null
+                      : mode === 'remaining'
+                        ? win.remainingPercent!
+                        : 100 - win.remainingPercent!;
+                    const animPct = displayPct !== null ? Math.round(displayPct * p) : null;
+                    const isLow = win.remainingPercent !== null && win.remainingPercent <= 20;
+                    const trackFillPct = displayPct ?? 0;
+                    const timeFillPct = win.timeRemainingPercent ?? 0;
+
+                    return (
+                      <div key={win.id} className={`us-qw ${isLow ? 'is-warn' : ''}`}>
+                        <div className="us-qw-head">
+                          <span className="us-qw-name">{win.label}</span>
+                          {win.paceText && (
+                            <span className={`us-pace-pill is-${win.paceTone || 'good'}`}>
+                              {win.paceText}
+                            </span>
+                          )}
+                        </div>
+
+                        {isBalanceOnly ? (
+                          <div className="us-qw-balance">
+                            <b>{win.valueLabel}</b>
+                            <small>{win.resetRelative}</small>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="us-qw-num">
+                              <b>{animPct}</b>
+                              <i>%</i>
+                              <small>{mode === 'remaining' ? '剩余' : '已用'}</small>
+                            </div>
+
+                            {/* Dual-Track Apple Meter: Allowance Ticks + Time Progress */}
+                            <div className="us-dual-track">
+                              <small>{mode === 'remaining' ? '余量' : '用量'}</small>
+                              <div className="us-ticks" role="progressbar" aria-valuenow={displayPct ?? 0} aria-valuemin={0} aria-valuemax={100}>
+                                <u
+                                  className="us-ticks-fill"
+                                  style={{
+                                    width: `${trackFillPct}%`,
+                                    animationDelay: `${140 + cardIdx * 55 + winIdx * 65}ms`,
+                                  }}
+                                />
+                              </div>
+
+                              {win.timeRemainingPercent !== null && (
+                                <>
+                                  <small>时间</small>
+                                  <div className="us-time-track" title={`窗口时间剩余 ${timeFillPct}%`}>
+                                    <u
+                                      className="us-time-fill"
+                                      style={{
+                                        width: `${timeFillPct}%`,
+                                        animationDelay: `${210 + cardIdx * 55 + winIdx * 65}ms`,
+                                      }}
+                                    />
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          </>
+                        )}
+
+                        <div className="us-qw-reset">
+                          <span>{win.resetClock}</span>
+                          {!isBalanceOnly && !win.unstarted && <em>· {win.resetRelative}</em>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Expandable Multi-Account Pool Details (Magpie) */}
+              {hasAccounts && isExpanded && (
+                <div className="us-qc-accounts">
+                  {plan.accounts!.map((acc) => (
+                    <div key={acc.name} className="us-acc-row">
+                      <div className="us-acc-left">
+                        <strong>{acc.name}</strong>
+                        <span>{acc.user}</span>
+                        <em className="us-plan-badge is-mini">{acc.plan}</em>
+                      </div>
+                      <span className="us-acc-status">{acc.status}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+
+      <footer className="us-limits-foot">
+        <Info size={13} aria-hidden="true" />
+        <span>
+          套餐卡片按「剩余最少」优先排序；上层刻度条表示套餐额度，下层细线表示当前窗口剩余时间，两者上下对照即可一眼判断消耗节奏。数据来源复用 Yuri 内置 16 家提供方与 Magpie 自动发现链路。
+        </span>
+      </footer>
+    </div>
+  );
+});
+
+// ============================================================================
+// Main Page Content (shared by Mac window & iOS frame)
+// ============================================================================
+
+const UsagePageSurface = component(() => {
+  const isIos = device.value === 'ios';
+  const seg = activeSegment.value;
+  const lowCnt = lowQuotaCount.value;
+
+  return (
+    <div className={`us-surface ${isIos ? 'is-ios' : 'is-mac'}`}>
+      {/* Ambient Apple-style soft radial aura behind cards */}
+      <div className="us-aura" aria-hidden="true" />
+
+      {/* Header */}
+      {isIos ? (
+        <header className="us-ios-header">
+          <div className="us-ios-bar">
+            <button type="button" className="us-ios-circle" aria-label="返回">
+              <ChevronLeft size={20} />
+            </button>
+            <h1>AI 用量</h1>
+            <button
+              type="button"
+              className="us-ios-circle"
+              aria-label="刷新数据"
+              onClick={triggerSimulatedRefresh}
+            >
+              <RefreshCw size={16} className={refreshing.value ? 'us-spin' : ''} />
+            </button>
+          </div>
+          <div className="us-seg us-seg-ios" role="tablist" aria-label="视图切换">
+            <span className={`us-seg-thumb ${seg === 'limits' ? 'is-right' : ''}`} aria-hidden="true" />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={seg === 'usage'}
+              className={seg === 'usage' ? 'is-on' : ''}
+              onClick={() => { activeSegment.value = 'usage'; triggerEntranceChoreography(); }}
+            >
+              用量统计
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={seg === 'limits'}
+              className={seg === 'limits' ? 'is-on' : ''}
+              onClick={() => { activeSegment.value = 'limits'; triggerEntranceChoreography(); }}
+            >
+              <span>套餐额度</span>
+              {lowCnt > 0 && <i className="us-seg-dot" aria-hidden="true" />}
+            </button>
+          </div>
+        </header>
+      ) : (
+        <header className="us-mac-header">
+          <div className="us-mac-title">
+            <h1>{seg === 'usage' ? '用量统计' : '套餐额度'}</h1>
+            <span className="us-mac-sub">
+              {seg === 'usage'
+                ? 'OpenCode 本机增量索引 · 刚才同步'
+                : '多平台套餐余量与重置倒计时 · 自动发现 Magpie'}
+            </span>
+          </div>
+
+          <div className="us-mac-actions">
+            <div className="us-seg us-seg-mac" role="tablist" aria-label="视图切换">
+              <span className={`us-seg-thumb ${seg === 'limits' ? 'is-right' : ''}`} aria-hidden="true" />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={seg === 'usage'}
+                className={seg === 'usage' ? 'is-on' : ''}
+                onClick={() => { activeSegment.value = 'usage'; triggerEntranceChoreography(); }}
+              >
+                用量统计
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={seg === 'limits'}
+                className={seg === 'limits' ? 'is-on' : ''}
+                onClick={() => { activeSegment.value = 'limits'; triggerEntranceChoreography(); }}
+              >
+                <span>套餐额度</span>
+                {lowCnt > 0 && <i className="us-seg-dot" aria-hidden="true" />}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="us-icon-btn"
+              title="刷新统计与套餐额度"
+              aria-label="刷新"
+              onClick={triggerSimulatedRefresh}
+            >
+              <RefreshCw size={15} className={refreshing.value ? 'us-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              className="us-icon-btn"
+              title="查看架构与数据源设计说明"
+              aria-label="设计说明"
+              onClick={() => { notesOpen.value = true; }}
+            >
+              <Settings size={15} />
+            </button>
+          </div>
+        </header>
+      )}
+
+      {refreshToast.value && (
+        <div className="us-toast" role="status">
+          <Check size={13} aria-hidden="true" />
+          <span>{refreshToast.value}</span>
+        </div>
+      )}
+
+      <div className="us-scroll-body">
+        {seg === 'usage' ? <UsageView /> : <LimitsView />}
+      </div>
+    </div>
+  );
+});
+
+// ============================================================================
+// Root Prototype Shell (Mac Window + iPhone Frame + Design Controls)
+// ============================================================================
+
+const DesignNotesDialog = component(() => (
+  <Dialog open={notesOpen.value} onOpenChange={(open) => { notesOpen.value = open; }}>
+    <DialogContent className="us-dialog">
+      <DialogHeader>
+        <DialogTitle>Yuri Usage 独立页面 · 设计与数据方案</DialogTitle>
+        <DialogDescription>
+          综合参考 Hermesh、t3code 与 agent-tracker，落地为 Yuri 原生独立主路由 <code>/usage</code>。
+        </DialogDescription>
+      </DialogHeader>
+      <div className="us-notes-body">
+        <div>
+          <h4>1. 数据依据（本机 OpenCode + 现有 Quota 引擎）</h4>
+          <ul>
+            <li><strong>用量统计</strong>：只读扫描本机 <code>~/.local/share/opencode/opencode.db</code>（<code>session_message</code> + <code>session_v2</code>，兼顾 v1 <code>message</code>），在 <code>YURI_DATA_DIR/usage-analytics-cache.sqlite</code> 维护按小时增量汇总缓存，冷启动秒出近 30 天并后台回填 365 天，热查询 &lt; 5ms。</li>
+            <li><strong>模型/提供方归并</strong>：借鉴 <code>agent-tracker</code> 的模型规范化策略，自动解码 <code>magpie%2Fcodex</code> 等渠道前缀与 <code>@1m</code> / 日期后缀。</li>
+            <li><strong>套餐额度与重置</strong>：直接复用 Yuri 现有的 <code>packages/web/server/lib/quota/</code>（16 家内置服务 + Magpie 自动发现）与 <code>useQuotaStore</code>，不重复造轮子。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>2. Apple 原生 UI 与交互设计（macOS + iOS）</h4>
+          <ul>
+            <li><strong>双视图分段控制</strong>：借鉴 Hermesh，将「用量统计」与「套餐额度」拆为顶部分段控制，互不干扰。</li>
+            <li><strong>双轨刻度仪表</strong>：套餐卡片按「余量最少」置顶；上轨刻度条表示余量，下轨细线表示时间进度，并结合 Yuri 现有的 <code>calculatePace</code> 预测耗尽时间。</li>
+            <li><strong>入场动效编排</strong>：卡片弹簧错峰入场 + 英雄数字平滑递增 + 柱图波浪升起 + 刻度条扫描展开 + 分段滑块弹簧过渡，完整遵循 <code>prefers-reduced-motion</code>。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>3. 独立路由与入口规划</h4>
+          <ul>
+            <li><strong>Desktop / Web</strong>：放在左侧边栏<strong>左下角工具栏</strong>（<code>SidebarFooter</code>，与设置 / 设备连接 / 帮助图标并排，不占顶部导航位），路由 <code>/usage</code> 与 <code>/usage/limits</code>，选中时高亮且余量 ≤ 20% 显示微弱琥珀点；Header 额度下拉同样可直达。</li>
+            <li><strong>iOS / Mobile</strong>：通过二级原生 Push 页面承载完整 iOS 分组卡片视图，不破坏现有底部 4 Tab 布局，支持边缘右滑返回。</li>
+          </ul>
+        </div>
+      </div>
+    </DialogContent>
+  </Dialog>
+));
+
+export default component(() => {
+  const isDark = theme.value === 'dark';
+  const isIos = device.value === 'ios';
+
+  return (
+    <div className={`us-stage ${isDark ? 'is-dark' : 'is-light'}`}>
+      <style>{`
+.us-stage{--font:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","PingFang SC","Helvetica Neue",system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;min-height:100vh;width:100%;box-sizing:border-box;font-family:var(--font);font-size:13.5px;line-height:1.45;-webkit-font-smoothing:antialiased;padding:18px 20px 36px;transition:background-color 240ms ease,color 240ms ease}
+.us-stage *{box-sizing:border-box}
+.us-stage button,.us-stage select{font-family:inherit;color:inherit}
+.us-stage.is-dark{--outer-bg:#0b0c10;--win:#16171a;--side:#1c1d21;--card:rgba(34,35,41,0.84);--card-solid:#222329;--card-bd:rgba(255,255,255,0.08);--card-highlight:inset 0 1px 0 rgba(255,255,255,0.06);--l1:rgba(255,255,255,0.92);--l2:rgba(235,235,245,0.58);--l3:rgba(235,235,245,0.34);--sep:rgba(255,255,255,0.085);--fill:rgba(255,255,255,0.055);--fill2:rgba(255,255,255,0.095);--fill3:rgba(255,255,255,0.15);--seg-bg:rgba(118,118,128,0.24);--seg-thumb:#36373f;--accent:#5e84ff;--accent-2:#6bc5f0;--accent-text:#8faeff;--accent-bg:rgba(94,132,255,0.16);--good:#34d399;--good-bg:rgba(52,211,153,0.14);--warn:#ffb040;--warn-bg:rgba(255,176,64,0.15);--crit:#ff6b72;--crit-bg:rgba(255,107,114,0.16);--bar-muted:rgba(167,177,199,0.36);--bar-hover:rgba(167,177,199,0.68);--hm0:rgba(255,255,255,0.055);--hm1:rgba(94,132,255,0.26);--hm2:rgba(94,132,255,0.48);--hm3:rgba(107,197,240,0.72);--hm4:#79d4ff;--tip-bg:rgba(242,244,248,0.96);--tip-fg:#14151a;--aura-a:rgba(118,136,255,0.13);--aura-b:rgba(107,197,240,0.11);--ios-bg:#000000;--ios-card:#1c1c1e;--shadow-win:0 0 0 0.5px rgba(255,255,255,0.14),0 28px 70px rgba(0,0,0,0.58),0 8px 22px rgba(0,0,0,0.35);background:var(--outer-bg);color:var(--l1)}
+.us-stage.is-light{--outer-bg:#e9ecf2;--win:#ffffff;--side:#f4f5f8;--card:rgba(246,247,250,0.92);--card-solid:#f4f5f8;--card-bd:rgba(0,0,0,0.065);--card-highlight:inset 0 1px 0 rgba(255,255,255,0.85);--l1:rgba(17,19,25,0.92);--l2:rgba(48,52,64,0.60);--l3:rgba(48,52,64,0.36);--sep:rgba(0,0,0,0.075);--fill:rgba(0,0,0,0.04);--fill2:rgba(0,0,0,0.07);--fill3:rgba(0,0,0,0.115);--seg-bg:rgba(118,118,128,0.14);--seg-thumb:#ffffff;--accent:#335cff;--accent-2:#3da8de;--accent-text:#274bdb;--accent-bg:rgba(51,92,255,0.10);--good:#12894a;--good-bg:rgba(18,137,74,0.11);--warn:#c76b00;--warn-bg:rgba(230,126,10,0.13);--crit:#d42b38;--crit-bg:rgba(212,43,56,0.11);--bar-muted:rgba(95,107,133,0.30);--bar-hover:rgba(95,107,133,0.62);--hm0:rgba(0,0,0,0.055);--hm1:rgba(51,92,255,0.22);--hm2:rgba(51,92,255,0.44);--hm3:rgba(51,92,255,0.68);--hm4:#244ce6;--tip-bg:rgba(24,26,33,0.94);--tip-fg:#f8fafc;--aura-a:rgba(98,122,255,0.11);--aura-b:rgba(74,178,232,0.10);--ios-bg:#f2f2f7;--ios-card:#ffffff;--shadow-win:0 0 0 0.5px rgba(0,0,0,0.14),0 24px 64px rgba(15,25,55,0.16),0 6px 18px rgba(15,25,55,0.08);background:var(--outer-bg);color:var(--l1)}
+.us-proto-bar{max-width:1180px;margin:0 auto 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.us-proto-brand{display:flex;align-items:center;gap:10px}
+.us-proto-badge{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 10px;border-radius:999px;background:var(--accent-bg);color:var(--accent-text);font-size:11.5px;font-weight:600}
+.us-proto-brand h2{font-size:15px;font-weight:650;letter-spacing:-0.01em;margin:0}
+.us-proto-brand span.us-proto-sub{font-size:12px;color:var(--l2)}
+.us-proto-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.us-proto-seg{display:inline-flex;padding:2px;border-radius:999px;background:var(--fill2);gap:2px}
+.us-proto-seg button{height:26px;padding:0 11px;border-radius:999px;border:0;background:transparent;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--l2);transition:background 180ms ease,color 180ms ease,box-shadow 180ms ease}
+.us-proto-seg button.is-on{background:var(--seg-thumb);color:var(--l1);box-shadow:0 1px 3px rgba(0,0,0,0.18)}
+.us-proto-btn{height:30px;padding:0 12px;border-radius:999px;border:1px solid var(--card-bd);background:var(--card-solid);font-size:12px;font-weight:550;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:transform 140ms ease,background 160ms ease}
+.us-proto-btn:hover{background:var(--fill3)}
+.us-proto-btn:active{transform:scale(0.97)}
+.us-proto-btn.is-primary{background:var(--accent-bg);color:var(--accent-text);border-color:transparent}
+.us-mac-window{max-width:1180px;min-height:760px;margin:0 auto;display:flex;background:var(--win);border-radius:14px;box-shadow:var(--shadow-win);overflow:hidden;position:relative}
+.us-mac-sidebar{width:224px;flex:none;background:var(--side);border-right:0.5px solid var(--sep);display:flex;flex-direction:column;padding:14px 10px 14px}
+.us-traffic{display:flex;gap:7px;padding:2px 6px 18px}
+.us-traffic i{width:11px;height:11px;border-radius:50%;display:inline-block}
+.us-traffic i:nth-child(1){background:#ff5f57}
+.us-traffic i:nth-child(2){background:#febc2e}
+.us-traffic i:nth-child(3){background:#28c840}
+.us-side-nav{display:flex;flex-direction:column;gap:2px}
+.us-side-item{height:32px;padding:0 9px;border-radius:8px;border:0;background:transparent;display:flex;align-items:center;gap:9px;font-size:13px;color:var(--l2);cursor:pointer;text-align:left;width:100%;transition:background 140ms ease,color 140ms ease}
+.us-side-item:hover{background:var(--fill);color:var(--l1)}
+.us-side-item.is-active{background:var(--fill2);color:var(--l1);font-weight:600}
+.us-side-badge{margin-left:auto;width:7px;height:7px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 3px var(--warn-bg)}
+.us-side-sec{font-size:11px;font-weight:600;color:var(--l3);padding:16px 9px 6px;letter-spacing:0.02em}
+.us-side-proj{padding:5px 9px;border-radius:7px;font-size:12.5px;color:var(--l2);display:flex;align-items:center;gap:8px}
+.us-side-foot{margin-top:auto;padding:8px 4px 2px;display:flex;flex-direction:column;gap:6px}
+.us-side-archived{height:30px;padding:0 8px;border-radius:7px;border:0;background:transparent;display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--l2);cursor:pointer;width:100%;text-align:left;transition:background 140ms ease,color 140ms ease}
+.us-side-archived:hover{background:var(--fill);color:var(--l1)}
+.us-footer-icons{display:flex;align-items:center;gap:4px;padding:6px 4px 0;border-top:0.5px solid var(--sep)}
+.us-footer-btn{position:relative;width:28px;height:28px;border-radius:7px;border:0;background:transparent;color:var(--l2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background 140ms ease,color 140ms ease,transform 120ms ease}
+.us-footer-btn:hover{background:var(--fill2);color:var(--l1)}
+.us-footer-btn:active{transform:scale(0.93)}
+.us-footer-btn.is-active{background:var(--fill2);color:var(--l1);box-shadow:inset 0 0 0 0.5px var(--card-bd)}
+.us-footer-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--side)}
+.us-mac-main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.us-ios-wrap{display:flex;justify-content:center;padding:6px 0 12px}
+.us-iphone{width:404px;height:856px;border-radius:56px;padding:11px;background:linear-gradient(145deg,#2f3138,#17181d);box-shadow:0 30px 80px rgba(0,0,0,0.42),inset 0 0 0 1px rgba(255,255,255,0.14);position:relative}
+.us-iphone-screen{width:100%;height:100%;border-radius:46px;overflow:hidden;background:var(--ios-bg);position:relative;display:flex;flex-direction:column}
+.us-ios-status{height:50px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:10px 30px 0;font-size:14px;font-weight:600;position:relative;z-index:4}
+.us-island{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:114px;height:32px;border-radius:18px;background:#000}
+.us-home-bar{position:absolute;bottom:7px;left:50%;transform:translateX(-50%);width:132px;height:4.5px;border-radius:99px;background:var(--l1);opacity:0.72;z-index:6;pointer-events:none}
+.us-surface{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+.us-aura{position:absolute;inset:0;pointer-events:none;background:radial-gradient(42% 32% at 24% 6%,var(--aura-a),transparent 72%),radial-gradient(36% 28% at 84% 12%,var(--aura-b),transparent 74%);animation:usAuraBreathe 9s ease-in-out infinite alternate}
+@keyframes usAuraBreathe{from{opacity:0.75;transform:scale(1)}
+to{opacity:1;transform:scale(1.04)}
+}
+.us-mac-header{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px 26px 14px;flex-wrap:wrap}
+.us-mac-title h1{margin:0;font-size:24px;font-weight:700;letter-spacing:-0.02em;line-height:1.15}
+.us-mac-sub{display:block;font-size:12px;color:var(--l2);margin-top:3px}
+.us-mac-actions{display:flex;align-items:center;gap:8px}
+.us-icon-btn{width:30px;height:30px;border-radius:8px;border:0;background:var(--fill);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;color:var(--l2);transition:background 150ms ease,color 150ms ease,transform 140ms ease}
+.us-icon-btn:hover{background:var(--fill2);color:var(--l1)}
+.us-icon-btn:active{transform:scale(0.94)}
+.us-ios-header{position:relative;z-index:3;padding:4px 16px 10px;display:flex;flex-direction:column;gap:10px}
+.us-ios-bar{display:flex;align-items:center;justify-content:space-between;height:40px}
+.us-ios-bar h1{margin:0;font-size:17px;font-weight:650;letter-spacing:-0.01em}
+.us-ios-circle{width:36px;height:36px;border-radius:50%;border:0.5px solid var(--card-bd);background:var(--fill2);backdrop-filter:blur(12px);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.us-seg{position:relative;display:grid;grid-template-columns:1fr 1fr;padding:2.5px;background:var(--seg-bg);border-radius:9px;user-select:none}
+.us-seg-mac{width:204px;height:30px}
+.us-seg-ios{width:100%;height:34px;border-radius:17px;padding:3px}
+.us-seg-thumb{position:absolute;top:2.5px;bottom:2.5px;left:2.5px;width:calc(50% - 2.5px);border-radius:7px;background:var(--seg-thumb);box-shadow:0 1px 4px rgba(0,0,0,0.2),0 0 0 0.5px rgba(255,255,255,0.06);transition:transform 340ms cubic-bezier(0.22,1.15,0.36,1);pointer-events:none}
+.us-seg-ios .us-seg-thumb{top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:14px}
+.us-seg-thumb.is-right{transform:translateX(100%)}
+.us-seg button{position:relative;z-index:1;border:0;background:transparent;font-size:12.5px;font-weight:500;color:var(--l2);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:color 180ms ease}
+.us-seg-ios button{font-size:13.5px}
+.us-seg button.is-on{color:var(--l1);font-weight:600}
+.us-seg-dot{width:6px;height:6px;border-radius:50%;background:var(--warn);display:inline-block}
+.us-scroll-body{position:relative;z-index:1;flex:1;overflow-y:auto;padding:4px 26px 32px}
+.us-surface.is-ios .us-scroll-body{padding:4px 14px 36px}
+.us-scroll-body::-webkit-scrollbar{width:6px}
+.us-scroll-body::-webkit-scrollbar-thumb{background:var(--fill2);border-radius:99px}
+.us-stack{display:flex;flex-direction:column;gap:14px}
+.us-surface.is-ios .us-stack{gap:12px}
+.us-toast{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:20;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:999px;background:var(--tip-bg);color:var(--tip-fg);font-size:12px;font-weight:550;box-shadow:0 8px 24px rgba(0,0,0,0.25);animation:usToastIn 260ms cubic-bezier(0.22,1,0.36,1) both}
+@keyframes usToastIn{from{opacity:0;transform:translate(-50%,-8px) scale(0.95)}
+to{opacity:1;transform:translate(-50%,0) scale(1)}
+}
+.us-controls{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.us-filter-pills,.us-limits-summary{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.us-pill-group{display:inline-flex;padding:2px;border-radius:8px;background:var(--fill);gap:1px}
+.us-chip-btn{height:24px;padding:0 9px;border-radius:6px;border:0;background:transparent;font-size:12px;font-weight:500;color:var(--l2);cursor:pointer;transition:background 150ms ease,color 150ms ease}
+.us-chip-btn:hover{color:var(--l1)}
+.us-chip-btn.is-on{background:var(--seg-thumb);color:var(--l1);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.14)}
+.us-select-pill{position:relative;display:inline-flex;align-items:center;height:28px;border-radius:8px;background:var(--fill2);padding:0 8px 0 10px;font-size:12px;color:var(--l1);cursor:pointer;transition:background 150ms ease}
+.us-select-pill:hover{background:var(--fill3)}
+.us-select-pill.is-active{background:var(--accent-bg);color:var(--accent-text);font-weight:550}
+.us-select-pill select{appearance:none;border:0;background:transparent;font-size:12px;padding-right:16px;cursor:pointer;outline:none}
+.us-select-pill svg{position:absolute;right:7px;pointer-events:none;opacity:0.7}
+.us-pill-toggle{height:28px;padding:0 9px;border-radius:8px;border:0;background:var(--fill2);font-size:12px;font-weight:550;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-variant-numeric:tabular-nums}
+.us-pill-toggle:hover{background:var(--fill3)}
+.us-clear-pill{height:28px;padding:0 9px;border-radius:8px;border:0;background:var(--warn-bg);color:var(--warn);font-size:11.5px;font-weight:600;display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.us-group-control{display:inline-flex;align-items:center;gap:7px}
+.us-group-label{font-size:12px;color:var(--l2)}
+.us-mini-seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--fill2);gap:1px}
+.us-mini-seg button{height:24px;padding:0 9px;border-radius:6px;border:0;background:transparent;font-size:12px;color:var(--l2);cursor:pointer;transition:background 150ms ease,color 150ms ease}
+.us-mini-seg button.is-on{background:var(--seg-thumb);color:var(--l1);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,0.14)}
+.us-active-banner{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-radius:10px;background:var(--accent-bg);color:var(--accent-text);font-size:12px}
+.us-active-banner button{border:0;background:transparent;font-weight:600;cursor:pointer;text-decoration:underline}
+.us-card{background:var(--card);border:0.5px solid var(--card-bd);box-shadow:var(--card-highlight);border-radius:16px;backdrop-filter:blur(16px)}
+.us-surface.is-ios .us-card{background:var(--ios-card);border-radius:22px}
+.us-card-tinted{background-image:linear-gradient(135deg,rgba(130,152,255,0.055),rgba(107,197,240,0.03) 55%,transparent)}
+.us-enter{animation:usCardReveal 560ms cubic-bezier(0.22,1,0.36,1) both}
+@keyframes usCardReveal{from{opacity:0;transform:translateY(18px) scale(0.982);filter:blur(3px)}
+to{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}
+}
+.us-measure{display:flex;flex-wrap:wrap;gap:18px 28px;padding:18px 20px 16px}
+.us-surface.is-ios .us-measure{padding:16px 16px 14px;gap:14px}
+.us-measure-lead{flex:0 0 248px;min-width:0;display:flex;flex-direction:column}
+.us-surface.is-ios .us-measure-lead{flex:1 1 100%}
+.us-measure-chart{flex:1 1 360px;min-width:0;display:flex;flex-direction:column}
+.us-surface.is-ios .us-measure-chart{flex:1 1 100%}
+.us-measure-eyebrow{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;font-weight:600;color:var(--l2)}
+.us-meta-tag{font-size:11px;font-weight:500;color:var(--l3);background:var(--fill);padding:2px 7px;border-radius:999px}
+.us-hero-num{display:flex;align-items:baseline;gap:8px;margin-top:8px;flex-wrap:wrap}
+.us-hero-num b{font-size:40px;font-weight:720;line-height:1;letter-spacing:-0.03em;font-variant-numeric:tabular-nums}
+.us-surface.is-ios .us-hero-num b{font-size:36px}
+.us-hero-num span{font-size:12.5px;color:var(--l2);font-variant-numeric:tabular-nums}
+.us-delta{display:inline-flex;align-items:center;gap:3px;margin-top:7px;font-size:12px;font-weight:550;font-variant-numeric:tabular-nums}
+.us-delta.is-up{color:var(--good)}
+.us-delta.is-down{color:var(--l2)}
+.us-facts{display:flex;gap:16px;flex-wrap:wrap;margin-top:auto;padding-top:14px}
+.us-surface.is-ios .us-facts{border-top:0.5px solid var(--sep);padding-top:10px;margin-top:12px;justify-content:space-between;gap:8px}
+.us-facts small{display:block;font-size:11px;color:var(--l2)}
+.us-facts b{display:block;font-size:13.5px;font-weight:650;margin-top:1px;font-variant-numeric:tabular-nums}
+.us-good-text{color:var(--good)}
+.us-warn-text{color:var(--warn)}
+.us-plot-wrap{display:flex;flex-direction:column;flex:1}
+.us-legend{display:flex;flex-wrap:wrap;gap:3px 4px;margin:-2px 34px 8px -6px}
+.us-surface.is-ios .us-legend{margin:0 0 10px -4px}
+.us-lg-item{display:inline-flex;align-items:center;gap:5px;height:23px;padding:0 7px;border-radius:6px;border:0;background:transparent;font-size:11.5px;cursor:pointer;transition:opacity 160ms ease,background 150ms ease}
+.us-lg-item:hover{background:var(--fill)}
+.us-lg-item.is-on{background:var(--fill2)}
+.us-legend.is-solo .us-lg-item:not(.is-on){opacity:0.38}
+.us-lg-item i{width:8px;height:8px;border-radius:2.5px;flex:none}
+.us-lg-item em{font-style:normal;font-weight:600;font-variant-numeric:tabular-nums}
+.us-lg-item small{color:var(--l2);font-size:11px;font-variant-numeric:tabular-nums}
+.us-plot{position:relative;height:118px;margin:4px 44px 0 0}
+.us-surface.is-ios .us-plot{height:92px;margin-right:36px}
+.us-gl{position:absolute;left:0;right:0;border-top:0.5px solid var(--sep);pointer-events:none}
+.us-gl span{position:absolute;left:100%;top:-7px;padding-left:7px;font-size:10px;color:var(--l3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.us-slots{position:absolute;inset:0;display:flex;gap:2px}
+.us-slot{flex:1;min-width:0;height:100%;border:0;padding:0;background:transparent;display:flex;align-items:flex-end;justify-content:center;border-radius:5px 5px 0 0;cursor:pointer;transition:background 120ms ease}
+.us-slot:hover,.us-slot.is-selected{background:var(--fill)}
+.us-bar-solid{display:block;width:min(56%,20px);min-height:3px;border-radius:4px 4px 1.5px 1.5px;background:var(--bar-muted);transform-origin:bottom;animation:usBarRise 540ms cubic-bezier(0.22,1.08,0.36,1) both;transition:background 160ms ease}
+.us-slot:hover .us-bar-solid,.us-slot.is-selected .us-bar-solid{background:var(--bar-hover)}
+.us-slot.is-now .us-bar-solid{background:linear-gradient(180deg,var(--accent-2),var(--accent));box-shadow:0 0 14px color-mix(in srgb,var(--accent) 40%,transparent)}
+.us-bar-stack{width:min(56%,20px);min-height:3px;display:flex;flex-direction:column-reverse;gap:1.5px;border-radius:4px 4px 1.5px 1.5px;overflow:hidden;transform-origin:bottom;animation:usBarRise 540ms cubic-bezier(0.22,1.08,0.36,1) both}
+.us-bar-stack u{display:block;width:100%;transition:opacity 160ms ease}
+.us-plot.is-dimming .us-bar-stack u.is-fade{opacity:0.16}
+@keyframes usBarRise{from{opacity:0.25;transform:scaleY(0.02)}
+to{opacity:1;transform:scaleY(1)}
+}
+.us-axis{display:flex;margin:6px 44px 0 0;height:14px;font-size:10.5px;color:var(--l3);font-variant-numeric:tabular-nums}
+.us-surface.is-ios .us-axis{margin-right:36px}
+.us-axis span{flex:1;text-align:center;white-space:nowrap}
+.us-axis span.is-now{color:var(--l1);font-weight:600}
+.us-tooltip{position:absolute;top:-10px;transform:translate(-50%,-100%);z-index:12;background:var(--tip-bg);color:var(--tip-fg);border-radius:9px;padding:7px 10px;font-size:11.5px;white-space:nowrap;pointer-events:none;box-shadow:0 10px 26px rgba(0,0,0,0.28);animation:usTipPop 150ms cubic-bezier(0.22,1,0.36,1) both}
+@keyframes usTipPop{from{opacity:0;transform:translate(-50%,-92%) scale(0.96)}
+to{opacity:1;transform:translate(-50%,-100%) scale(1)}
+}
+.us-tip-head{display:flex;flex-direction:column;gap:1px}
+.us-tip-head strong{font-weight:650}
+.us-tip-head span{opacity:0.78;font-variant-numeric:tabular-nums}
+.us-tip-rows{margin-top:5px;padding-top:5px;border-top:0.5px solid rgba(128,128,128,0.28);display:flex;flex-direction:column;gap:2px}
+.us-tip-row{display:flex;align-items:center;justify-content:space-between;gap:14px;font-variant-numeric:tabular-nums}
+.us-tip-row span{display:inline-flex;align-items:center;gap:5px}
+.us-tip-row i{width:7px;height:7px;border-radius:2px;display:inline-block}
+.us-tip-row em{font-style:normal;font-weight:600}
+.us-split-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.us-surface.is-ios .us-split-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+.us-list-card{padding:16px 18px 14px}
+.us-surface.is-ios .us-list-card{padding:15px 15px 12px}
+.us-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}
+.us-card-head h3{margin:0;font-size:14px;font-weight:650}
+.us-card-head p{margin:2px 0 0;font-size:11.5px;color:var(--l2)}
+.us-count-pill{font-size:11px;color:var(--l2);background:var(--fill);padding:2px 8px;border-radius:999px;white-space:nowrap}
+.us-rank-list{display:flex;flex-direction:column;gap:6px}
+.us-rank-row{width:100%;border:0;padding:8px 9px;border-radius:10px;background:transparent;text-align:left;cursor:pointer;transition:background 150ms ease,box-shadow 150ms ease}
+.us-rank-row:hover{background:var(--fill)}
+.us-rank-row.is-picked{background:var(--accent-bg);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}
+.us-rank-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.us-rank-id{display:flex;align-items:center;gap:9px;min-width:0}
+.us-rank-name{min-width:0}
+.us-rank-name strong{display:block;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.us-rank-name small{display:block;font-size:11px;color:var(--l2);font-variant-numeric:tabular-nums}
+.us-rank-val{text-align:right;flex:none;font-variant-numeric:tabular-nums}
+.us-rank-val strong{display:block;font-size:13px;font-weight:650}
+.us-rank-val small{display:block;font-size:11px;color:var(--l2)}
+.us-share-track{height:4px;border-radius:99px;background:var(--fill2);margin-top:7px;overflow:hidden}
+.us-share-track u{display:block;height:100%;border-radius:99px;transform-origin:left;animation:usSlideX 600ms cubic-bezier(0.22,1,0.36,1) both}
+@keyframes usSlideX{from{transform:scaleX(0)}
+to{transform:scaleX(1)}
+}
+.us-logo{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:8px;background:var(--fill2);border:0.5px solid var(--card-bd);overflow:hidden}
+.us-logo-sm{width:26px;height:26px;border-radius:7px}
+.us-logo-md{width:32px;height:32px;border-radius:9px}
+.us-logo-lg{width:38px;height:38px;border-radius:11px}
+.us-logo img{width:62%;height:62%;object-fit:contain}
+.us-stage.is-dark .us-logo img{filter:brightness(0) invert(1);opacity:0.9}
+.us-stage.is-light .us-logo img{filter:brightness(0);opacity:0.82}
+.us-logo-fallback{font-size:12px;font-weight:700;color:var(--l1)}
+.us-folder-badge{width:26px;height:26px;border-radius:7px;background:var(--fill2);color:var(--l2);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.us-heatmap-card{padding:16px 18px 14px}
+.us-surface.is-ios .us-heatmap-card{padding:15px 15px 13px}
+.us-hm-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.us-hm-title h3{margin:0;font-size:13.5px;font-weight:650}
+.us-hm-sub{display:block;font-size:11.5px;color:var(--l2);margin-top:2px}
+.us-hm-inspect{display:inline-block;margin-top:3px;font-size:11.5px;font-weight:550;color:var(--accent-text);font-variant-numeric:tabular-nums}
+.us-hm-stats{display:flex;align-items:center;gap:12px;font-size:11.5px;color:var(--l2);font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.us-hm-stats span{display:inline-flex;align-items:center;gap:4px}
+.us-hm-stats b{color:var(--l1);font-weight:650}
+.us-hm-grid{display:grid;grid-template-rows:repeat(7,auto);grid-auto-flow:column;gap:3px}
+.us-hm-cell{aspect-ratio:1;border:0;padding:0;border-radius:2.5px;cursor:pointer;transition:transform 120ms ease,outline 120ms ease;animation:usCellPop 340ms cubic-bezier(0.22,1,0.36,1) both}
+.us-hm-cell:hover,.us-hm-cell.is-active{transform:scale(1.32);outline:1.5px solid var(--l1);position:relative;z-index:2}
+@keyframes usCellPop{from{opacity:0;transform:scale(0.5)}
+to{opacity:1;transform:scale(1)}
+}
+.us-hm-l0{background:var(--hm0)}
+.us-hm-l1{background:var(--hm1)}
+.us-hm-l2{background:var(--hm2)}
+.us-hm-l3{background:var(--hm3)}
+.us-hm-l4{background:var(--hm4)}
+.us-hm-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;font-size:11px;color:var(--l3)}
+.us-hm-scale{display:inline-flex;align-items:center;gap:3px}
+.us-hm-scale i{width:10px;height:10px;border-radius:2px;display:inline-block}
+.us-summary-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;background:var(--fill);font-size:12px;color:var(--l2)}
+.us-summary-chip b{color:var(--l1);font-weight:650}
+.us-summary-chip.is-warn{background:var(--warn-bg);color:var(--warn)}
+.us-summary-chip.is-warn b{color:var(--warn)}
+.us-pulse-dot{width:7px;height:7px;border-radius:50%;background:var(--warn);animation:usPulse 1.8s ease-in-out infinite}
+@keyframes usPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,176,64,0.55)}
+50%{box-shadow:0 0 0 5px rgba(255,176,64,0)}
+}
+.us-quota-list{display:flex;flex-direction:column;gap:12px}
+.us-quota-card{overflow:hidden}
+.us-quota-card.is-urgent{border-color:color-mix(in srgb,var(--warn) 38%,var(--card-bd))}
+.us-qc-main{display:flex;flex-wrap:wrap;align-items:flex-start;gap:18px 28px;padding:18px 20px}
+.us-surface.is-ios .us-qc-main{padding:16px;gap:14px}
+.us-qc-id{flex:0 0 218px;min-width:0;display:flex;align-items:flex-start;gap:12px}
+.us-surface.is-ios .us-qc-id{flex:1 1 100%}
+.us-qc-meta{min-width:0;flex:1}
+.us-qc-title-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.us-qc-meta h3{margin:0;font-size:15px;font-weight:680;letter-spacing:-0.01em}
+.us-plan-badge{height:19px;padding:0 7px;border-radius:999px;background:var(--fill2);color:var(--l2);font-size:10.5px;font-weight:600;display:inline-flex;align-items:center}
+.us-plan-badge.is-mini{height:17px;font-size:10px}
+.us-qc-meta > small{display:block;font-size:11.5px;color:var(--l2);margin-top:2px}
+.us-qc-updated{display:flex;align-items:center;gap:5px;margin-top:8px;font-size:11px;color:var(--l3);flex-wrap:wrap}
+.us-inline-expand{margin-left:4px;border:0;background:var(--fill);color:var(--accent-text);height:20px;padding:0 7px;border-radius:6px;font-size:11px;font-weight:550;display:inline-flex;align-items:center;gap:2px;cursor:pointer}
+.us-inline-expand svg{transition:transform 180ms ease}
+.us-inline-expand svg.is-rot{transform:rotate(180deg)}
+.us-qc-windows{flex:1 1 420px;min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px 28px}
+.us-surface.is-ios .us-qc-windows{flex:1 1 100%;grid-template-columns:minmax(0,1fr);gap:16px}
+.us-qw-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.us-qw-name{font-size:12px;font-weight:600;color:var(--l2)}
+.us-pace-pill{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.us-pace-pill.is-good{color:var(--good);background:var(--good-bg)}
+.us-pace-pill.is-warn{color:var(--warn);background:var(--warn-bg)}
+.us-pace-pill.is-critical{color:var(--crit);background:var(--crit-bg)}
+.us-qw-num{display:flex;align-items:baseline;margin-top:4px;font-variant-numeric:tabular-nums}
+.us-qw-num b{font-size:34px;font-weight:720;line-height:1;letter-spacing:-0.02em}
+.us-qw-num i{font-style:normal;font-size:16px;font-weight:650;margin-left:2px}
+.us-qw-num small{font-size:12px;color:var(--l2);margin-left:6px}
+.us-qw.is-warn .us-qw-num b,.us-qw.is-warn .us-qw-num i{color:var(--warn)}
+.us-qw-balance{margin-top:8px;display:flex;align-items:baseline;gap:8px}
+.us-qw-balance b{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.us-qw-balance small{font-size:12px;color:var(--l2)}
+.us-dual-track{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:6px 9px;margin-top:10px}
+.us-dual-track small{font-size:10.5px;color:var(--l3)}
+.us-ticks{height:15px;border-radius:3px;background:var(--fill2);overflow:hidden;-webkit-mask:repeating-linear-gradient(90deg,#000 0 3.5px,transparent 3.5px 6.5px);mask:repeating-linear-gradient(90deg,#000 0 3.5px,transparent 3.5px 6.5px)}
+.us-ticks-fill{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2));transform-origin:left;animation:usSlideX 640ms cubic-bezier(0.22,1,0.36,1) both}
+.us-qw.is-warn .us-ticks-fill{background:linear-gradient(90deg,var(--crit),var(--warn))}
+.us-time-track{height:3.5px;border-radius:99px;background:var(--fill2);overflow:hidden}
+.us-time-fill{display:block;height:100%;border-radius:99px;background:var(--l3);transform-origin:left;animation:usSlideX 680ms cubic-bezier(0.22,1,0.36,1) both}
+.us-qw-reset{margin-top:8px;font-size:11.5px;color:var(--l2);font-variant-numeric:tabular-nums;display:flex;gap:5px;flex-wrap:wrap}
+.us-qw-reset em{font-style:normal;color:var(--l3)}
+.us-qc-accounts{border-top:0.5px solid var(--sep);padding:10px 20px 12px;background:var(--fill);display:flex;flex-direction:column;gap:7px}
+.us-surface.is-ios .us-qc-accounts{padding:10px 16px}
+.us-acc-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;flex-wrap:wrap}
+.us-acc-left{display:flex;align-items:center;gap:8px}
+.us-acc-left strong{font-weight:600}
+.us-acc-left span{color:var(--l2);font-size:11.5px}
+.us-acc-status{color:var(--l2);font-variant-numeric:tabular-nums;font-size:11.5px}
+.us-limits-foot{display:flex;align-items:flex-start;gap:8px;padding:2px 4px;font-size:11.5px;color:var(--l3);line-height:1.55}
+.us-limits-foot svg{flex:none;margin-top:2px}
+.us-spin{animation:usSpin 650ms linear infinite}
+@keyframes usSpin{to{transform:rotate(360deg)}
+}
+.us-dialog{max-width:560px}
+.us-notes-body{display:flex;flex-direction:column;gap:14px;font-size:13px;line-height:1.65}
+.us-notes-body h4{margin:0 0 6px;font-size:13.5px;font-weight:650}
+.us-notes-body ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:5px}
+.us-notes-body code{font-family:var(--mono);font-size:11.5px;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,0.16)}
+@media (max-width:820px){.us-mac-sidebar{display:none}
+.us-split-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media (prefers-reduced-motion:reduce){.us-enter,.us-bar-solid,.us-bar-stack,.us-share-track u,.us-ticks-fill,.us-time-fill,.us-hm-cell,.us-aura,.us-pulse-dot{animation:none !important}
+.us-seg-thumb{transition:none !important}
+}
+      `}</style>
+
+      {/* Top Interactive Design Review Bar */}
+      <div className="us-proto-bar">
+        <div className="us-proto-brand">
+          <span className="us-proto-badge"><Sparkles size={12} />Eficy 设计稿</span>
+          <div>
+            <h2>Yuri · AI 用量与套餐额度独立页面</h2>
+            <span className="us-proto-sub">参考 Hermesh + t3code + agent-tracker · 统计口径基于本机 OpenCode</span>
+          </div>
+        </div>
+
+        <div className="us-proto-tools">
+          <div className="us-proto-seg" role="group" aria-label="设备形态预览">
+            <button
+              type="button"
+              className={!isIos ? 'is-on' : ''}
+              onClick={() => { device.value = 'mac'; triggerEntranceChoreography(); }}
+            >
+              <Monitor size={13} />Mac 桌面
+            </button>
+            <button
+              type="button"
+              className={isIos ? 'is-on' : ''}
+              onClick={() => { device.value = 'ios'; triggerEntranceChoreography(); }}
+            >
+              <Smartphone size={13} />iPhone 移动
+            </button>
+          </div>
+
+          <div className="us-proto-seg" role="group" aria-label="明暗主题预览">
+            <button type="button" className={isDark ? 'is-on' : ''} onClick={() => { theme.value = 'dark'; }}>
+              <Moon size={13} />深色
+            </button>
+            <button type="button" className={!isDark ? 'is-on' : ''} onClick={() => { theme.value = 'light'; }}>
+              <Sun size={13} />浅色
+            </button>
+          </div>
+
+          <button type="button" className="us-proto-btn is-primary" onClick={triggerEntranceChoreography}>
+            <RotateCcw size={13} />重播入场动画
+          </button>
+
+          <button type="button" className="us-proto-btn" onClick={() => { notesOpen.value = true; }}>
+            <Info size={13} />设计说明
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive Surface: macOS Window or iOS iPhone Frame */}
+      {isIos ? (
+        <div className="us-ios-wrap">
+          <div className="us-iphone">
+            <div className="us-iphone-screen">
+              <div className="us-ios-status">
+                <span>10:42</span>
+                <div className="us-island" aria-hidden="true" />
+                <span>5G · 94%</span>
+              </div>
+              <UsagePageSurface />
+              <div className="us-home-bar" aria-hidden="true" />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="us-mac-window">
+          <aside className="us-mac-sidebar" aria-label="Yuri 侧边栏导航示意">
+            <div className="us-traffic" aria-hidden="true"><i /><i /><i /></div>
+            <nav className="us-side-nav">
+              <button type="button" className="us-side-item">
+                <Zap size={15} /><span>新建会话</span>
+              </button>
+              <button type="button" className="us-side-item">
+                <Clock size={15} /><span>定时任务</span>
+              </button>
+              <button type="button" className="us-side-item">
+                <Sparkles size={15} /><span>助手</span>
+              </button>
+            </nav>
+
+            <div className="us-side-sec">项目</div>
+            {['yuri', 'yuri-nsh', 'agent-tracker', 'hermesh'].map((proj) => (
+              <div key={proj} className="us-side-proj">
+                <Folder size={13} />
+                <span>{proj}</span>
+              </div>
+            ))}
+
+            <div className="us-side-foot">
+              <button type="button" className="us-side-archived">
+                <Archive size={14} />
+                <span>已归档</span>
+              </button>
+              <div className="us-footer-icons" aria-label="侧边栏底部工具栏">
+                <button type="button" className="us-footer-btn" title="设置" aria-label="设置">
+                  <Settings size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="us-footer-btn is-active"
+                  title="用量与套餐额度（/usage）"
+                  aria-label="用量统计"
+                  aria-current="page"
+                  onClick={triggerEntranceChoreography}
+                >
+                  <BarChart3 size={15} />
+                  {lowQuotaCount.value > 0 && <span className="us-footer-dot" aria-hidden="true" />}
+                </button>
+                <button type="button" className="us-footer-btn" title="设备连接" aria-label="设备连接">
+                  <MonitorSmartphone size={15} />
+                </button>
+                <button type="button" className="us-footer-btn" title="快捷键与帮助" aria-label="快捷键与帮助" onClick={() => { notesOpen.value = true; }}>
+                  <HelpCircle size={15} />
+                </button>
+              </div>
+            </div>
+          </aside>
+
+          <main className="us-mac-main">
+            <UsagePageSurface />
+          </main>
+        </div>
+      )}
+
+      <DesignNotesDialog />
+    </div>
+  );
+});

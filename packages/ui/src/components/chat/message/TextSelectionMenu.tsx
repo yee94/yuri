@@ -17,7 +17,8 @@ import { getSessionSwitchIntent, subscribeSessionSwitchIntent } from '@/lib/sess
 import { Button } from '@/components/ui/button';
 import { keyboardOverlapPx, parseCssPx } from '@/lib/keyboardOverlap';
 import { holdNativeComposerCover, TEXT_SELECTION_NATIVE_COMPOSER_COVER } from '@/lib/nativeComposerCover';
-import { NATIVE_IOS_COMPOSER_HEIGHT_VAR } from '@/lib/native-ios-composer';
+import { NATIVE_IOS_COMPOSER_CLASS, NATIVE_IOS_COMPOSER_HEIGHT_VAR } from '@/lib/native-ios-composer';
+import { nativeIosComposerSession } from '@/lib/native-ios-composer-session';
 import { getSessionSurfaceActionAvailability, useSessionSurface } from '../SessionSurfaceContext';
 import { textSelectionBarFrame, type TextSelectionBarFrame } from './textSelectionBarFrame';
 
@@ -646,7 +647,14 @@ export const TextSelectionMenu: React.FC<TextSelectionMenuProps> = ({ containerR
     if (!key) return;
     useComposerQuoteStore.getState().addQuote(key, markdownText);
     clearSelection();
+    if (isMobile) {
+      window.dispatchEvent(new CustomEvent('yuri:composer-expand'));
+    }
     requestAnimationFrame(() => {
+      if (document.documentElement.classList.contains(NATIVE_IOS_COMPOSER_CLASS)) {
+        nativeIosComposerSession.focus();
+        return;
+      }
       const composer = Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea[data-chat-input="true"]'))
         .find((node) => !node.disabled && node.getClientRects().length > 0 && !node.closest('[data-btw-composer]'));
       composer?.focus({ preventScroll: true });

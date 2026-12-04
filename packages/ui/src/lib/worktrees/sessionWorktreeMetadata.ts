@@ -1,5 +1,5 @@
 import type { Session } from '@/lib/opencode/v2-types';
-import { normalizePath } from '@/lib/pathNormalization';
+import { normalizePath } from '../pathNormalization';
 import type { WorktreeMetadata } from '@/types/worktree';
 
 export type SessionYuriWorktreeMetadata = {
@@ -34,8 +34,39 @@ const normalizeBranchLabel = (value?: string | null): string | undefined => {
   return trimmed.replace(/^refs\/heads\//, '').replace(/^heads\//, '');
 };
 
+export type SessionCheckout = { path: string; linked: boolean; branch: string | null };
+
+const readSessionCheckout = (value: unknown, directory: string): SessionCheckout | undefined => {
+  if (!isPlainObject(value) || typeof value.path !== 'string' || typeof value.linked !== 'boolean') return;
+  const path = normalizePath(value.path);
+  const cwd = normalizePath(directory);
+  if (!path || !cwd || (cwd !== path && !cwd.startsWith(path.endsWith('/') ? path : `${path}/`))) return;
+  const branch = typeof value.branch === 'string' ? normalizeBranchLabel(value.branch) : undefined;
+  if (!branch && value.branch !== null) return;
+  return { path, linked: value.linked, branch: branch ?? null };
+};
+
+export const formatSessionCheckoutWorktree = (checkout: SessionCheckout): string | null =>
+  checkout.linked ? formatWorktreeFooterLabel({ path: checkout.path, branch: checkout.branch ?? '', label: '' }) : null;
+
+export const indexSessionCheckouts = (
+  directories: Iterable<{ directory: string; checkout?: unknown }>,
+  previous: ReadonlyMap<string, SessionCheckout>,
+): ReadonlyMap<string, SessionCheckout> => {
+  const next = new Map<string, SessionCheckout>();
+  for (const entry of directories) {
+    const directory = normalizePath(entry.directory);
+    if (!directory) continue;
+    const checkout = readSessionCheckout(entry.checkout, directory);
+    if (!checkout) continue;
+    const prior = previous.get(directory);
+    next.set(directory, prior && prior.path === checkout.path && prior.branch === checkout.branch && prior.linked === checkout.linked ? prior : checkout);
+  }
+  return next.size === previous.size && [...next].every(([directory, checkout]) => previous.get(directory) === checkout) ? previous : next;
+};
+
 export const readSessionWorktreeMetadata = (
-  session: Session | null | undefined,
+  session: { metadata?: unknown } | null | undefined,
 ): SessionYuriWorktreeMetadata | null => {
   if (!session || !isPlainObject(session.metadata)) return null;
   const yuri = session.metadata.yuri;

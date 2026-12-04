@@ -30,6 +30,7 @@ import { useProjectDirectory as useEffectiveDirectory } from '@/lib/api/useProje
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import { formatFileSize } from '@/lib/formatFileSize';
 import { useI18n } from '@/lib/i18n';
 import { ensurePierreThemeRegistered } from '@/lib/shiki/appThemeRegistry';
 import { getDefaultTheme } from '@/lib/theme/themes';
@@ -73,18 +74,6 @@ const getRelativePath = (path: string, root: string): string => {
   if (!normalizedRoot || normalizedPath === normalizedRoot) return getNameFromPath(normalizedPath);
   if (normalizedPath.startsWith(`${normalizedRoot}/`)) return normalizedPath.slice(normalizedRoot.length + 1);
   return normalizedPath;
-};
-
-const formatFileSize = (size?: number): string => {
-  if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return '';
-  if (size < 1024) return `${size} B`;
-  const units = ['KB', 'MB', 'GB'];
-  let value = size / 1024;
-  for (const unit of units) {
-    if (value < 1024 || unit === units[units.length - 1]) return `${value.toFixed(value >= 10 ? 0 : 1)} ${unit}`;
-    value /= 1024;
-  }
-  return '';
 };
 
 const isMarkdownFile = (path: string): boolean => /\.(md|mdx|markdown)$/i.test(path);

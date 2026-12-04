@@ -1,3 +1,4 @@
+import type { HostRuntimeEntry } from '@/lib/remote-projects/registry';
 import type { MobileTabId } from './mobileTabs';
 
 /**
@@ -16,6 +17,7 @@ export type MobileChatRoute = {
 export type MobileBtwRoute = {
   sessionId: string;
   directory: string | null;
+  host?: HostRuntimeEntry;
 };
 
 export type MobileSecondaryState =
@@ -28,9 +30,11 @@ export type MobileSecondaryState =
       btw?: MobileBtwRoute;
     }
   | {
-      /** New-session draft composer: the primary ChatView renders the draft
-          for the store-owned current directory. */
+      /** New-session draft composer (and remote session host): the primary ChatView
+          renders the draft or remote session for the store-owned target. */
       kind: 'draft';
+      /** Page above a remote or just-materialized chat route; leaving drops it. */
+      btw?: MobileBtwRoute;
     }
   | {
       /** Assistant conversation page. The selected Assistant is owned by the

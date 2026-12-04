@@ -107,6 +107,37 @@ it('bounds outbound bytes by credit until the native consumer acknowledges them'
   expect((await once(ws, 'close'))[0]).toBe(1008);
 });
 
+it('reports fin after a target ends once credit has drained every buffered byte', async () => {
+  const payload = crypto.randomBytes(393529);
+  const targetPort = await target(socket => {
+    socket.on('data', bytes => socket.write(bytes));
+    socket.on('end', () => socket.end());
+  });
+  const ws = connect(); const controls = []; let received = 0; let credit = 0; let sent = 0;
+  const send = () => {
+    while (sent < payload.length && credit > 0) {
+      const size = Math.min(16384, payload.length - sent, credit);
+      ws.send(packet(3, payload.subarray(sent, sent + size))); sent += size; credit -= size;
+    }
+    if (sent === payload.length) { ws.send(JSON.stringify({ type: 'fin', id: 3 })); sent += 1; }
+  };
+  ws.on('message', (bytes, binary) => {
+    if (binary) {
+      received += bytes.length - 4;
+      ws.send(JSON.stringify({ type: 'credit', id: 3, bytes: bytes.length - 4 }));
+      return;
+    }
+    const control = JSON.parse(bytes); controls.push(control);
+    if (control.type === 'opened') credit += control.credit;
+    if (control.type === 'credit') credit += control.bytes;
+    if (control.type === 'opened' || control.type === 'credit') send();
+  });
+  await once(ws, 'open');
+  ws.send(JSON.stringify({ type: 'open', id: 3, hostname: '127.0.0.1', port: targetPort }));
+  await vi.waitFor(() => expect(controls).toContainEqual({ type: 'fin', id: 3 }));
+  expect(received).toBe(payload.length);
+});
+
 it('uses the existing Relay dispatcher for TCP, with immediate data flush and unchanged website bytes', async () => {
   const targetPort = await target(socket => socket.on('data', bytes => socket.write(bytes)));
   const frames = [];

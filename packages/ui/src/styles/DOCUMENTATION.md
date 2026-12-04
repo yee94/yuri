@@ -2,6 +2,10 @@
 
 Owning module for global CSS under `packages/ui/src/styles/`, including touch-mode adaptations in `mobile.css`.
 
+## Mobile root tabs
+
+`mobile/mobileTabHeaderGeometry.ts` supplies the top and side insets, title and action sizes, content clearance, and scroll motion to `MobileTabPageHeader` and NSH `OuterHeader`. Mobile Web renders a sticky row and a static spacer. NSH renders an overlay with the same initial content clearance. Scroll updates only title and action transforms and fade opacity. The active scroll container continues to own its offset, including when returning to a retained tab. Page-specific widths and spacing belong to the body below the shared header. The Projects and Bots actions use the same `MobileTabAddMenu` trigger and popup on mobile Web.
+
 ## Hidden spinner lifetime
 
 The parked mobile root-tab underlay pauses descendant `animate-spin` animations
@@ -279,6 +283,7 @@ Dense UI that intentionally uses sub-36px controls **must opt out**. Tailwind `h
 | Message action / footer icons | `[data-message-action-group="true"] button` | `mobile.css` |
 | Composer queued-message chips | `.yuri-composer-queue button` / `[role="button"]` | `mobile.css` |
 | Usage card provider logo drag handle | `button[data-usage-drag-handle="true"]` / `[data-usage-drag-handle="true"][role="button"]` | `mobile.css` |
+| Usage & Limits page (heatmap cells, filter chips; controls size themselves) | `.yuri-usage button` | `mobile.css` |
 | Transcript bottom / speech-follow circles | `.yuri-transcript-scroll-controls button` | `mobile.css` |
 | Conversation quote chips | `[data-composer-quote-list] button` (1.25rem close control) | `mobile.css` |
 | Mobile load-older hint | `button[data-chat-load-older="true"]` | `mobile.css` |

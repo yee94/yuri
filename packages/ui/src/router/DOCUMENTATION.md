@@ -10,6 +10,7 @@ These are **siblings**, not children of a session:
 | **new session** | `/session/new` (alias `/new`) | Welcome / draft composer (no real session id) |
 | **schedule** | `/schedule` · `/schedule/history` · `/schedule/tasks/$p/$t` · `…/agent/$focus` | Schedule workspace only |
 | **assistant** | `/assistant` · `/assistant/$id` · `…/agent/$focus` | Assistant workspace only |
+| **usage** | `/usage` · `/usage/limits` | Usage analytics & subscription limits workspace only |
 | **settings** | `/settings/$slug[/$entity]` | Settings overlay only |
 | **plugin** | `/plugins/$pluginId/$pageId` | Global Solid placement; Capacitor uses a mobile Sheet |
 
@@ -47,11 +48,12 @@ or mounting; hosted mobile cannot mount global pages.
 ```ts
 buildSchedulePath()      // → /schedule
 buildAssistantPath()     // → /assistant
+buildUsagePath()         // → /usage (or /usage/limits)
 buildSessionPath({ sessionId, tab: 'git' })  // → /session/$id/git
 // buildSessionPath({ tab: 'schedule' }) redirects to buildSchedulePath()
 ```
 
-`createAppNavigation`: `goSchedule()` / `goAssistant()` / `goSession()`.
+`createAppNavigation`: `goSchedule()` / `goAssistant()` / `goUsage()` / `goSession()`.
 
 Remote project/session selection uses `stores/useSessionNavigationStore`, not the
 Hub's local `setCurrentSession`. Its `remoteSession` contains `projectId`, explicit
@@ -87,6 +89,9 @@ precedence over a retained new-session draft. Selecting an Assistant writes
 without selecting an OpenCode session. Changing or clearing the Assistant drops
 the previous Assistant's focused child-session suffix. Returning to Chat restores
 `/session/new` when its draft is still open and no session is selected.
+The first send replaces that history entry with the established session URL.
+Remote Project drafts do the same when the session belongs to the same project,
+Host, and directory.
 Desktop sidebar project reveals consume that same draft's selected project ID
 and the existing session-switch intent revision. Global-search project selection
 continues through `openNewSessionDraft`; it does not introduce another project

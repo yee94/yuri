@@ -24,6 +24,26 @@ const response = () => ({
 });
 
 describe('session index routes', () => {
+  it('validates the settle method and publishes only successful writes', () => {
+    const { app, route } = registry();
+    const publishChange = vi.fn();
+    const setSettled = vi.fn(() => true);
+    const clearSettled = vi.fn(() => false);
+    registerSessionIndexRoutes(app, { sessionIndexService: { setSettled, clearSettled }, sessionIndexSyncRuntime: { publishChange } });
+    const path = '/api/yuri/session-index/session/:id/settle';
+    const invoke = (method, id) => {
+      const res = response(); route(method, path)({ params: { id } }, res); return res.statusCode;
+    };
+    expect(invoke('POST', '  ')).toBe(400);
+    expect(invoke('DELETE', 'missing')).toBe(404);
+    expect(publishChange).not.toHaveBeenCalled();
+    expect(invoke('POST', ' task ')).toBe(204);
+    expect(setSettled).toHaveBeenCalledWith('task');
+    expect(publishChange).toHaveBeenCalledTimes(1);
+    registerSessionIndexRoutes(app, { sessionIndexService: {} });
+    expect(invoke('POST', 'task')).toBe(501);
+  });
+
   it('returns deterministic unsupported state outside Electron', async () => {
     const { app, route } = registry();
     registerSessionIndexRoutes(app, { sessionIndexService: null });
@@ -65,7 +85,7 @@ describe('session index routes', () => {
     expect(replaceDirectories).toHaveBeenCalledWith(directories);
   });
 
-  it('starts server-side sync without issuing project requests from the UI', () => {
+  it('starts server-side sync without issuing project requests from the UI', async () => {
     const { app, route } = registry();
     const enqueue = vi.fn(() => ({ revision: 1, sync: { active: true }, directories: [] }));
     registerSessionIndexRoutes(app, {
@@ -74,7 +94,7 @@ describe('session index routes', () => {
     });
     const res = response();
 
-    route('POST', '/api/yuri/session-index/sync')({ body: { directories: ['/repo/a', '/repo/b'] } }, res);
+    await route('POST', '/api/yuri/session-index/sync')({ body: { directories: ['/repo/a', '/repo/b'] } }, res);
 
     expect(res.statusCode).toBe(202);
     expect(enqueue).toHaveBeenCalledWith(['/repo/a', '/repo/b']);

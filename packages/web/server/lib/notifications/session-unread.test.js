@@ -28,6 +28,17 @@ const fixture = (options = {}) => {
 };
 
 describe('shared session unread', () => {
+  it('ignores sync replicas and rearms unread on the same retry boundary as WebView', async () => {
+    const { store, runtime, event } = fixture();
+    await runtime.processEvent({ payload: { type: 'session.execution.succeeded', data: { sessionID: 'one' }, durable: { aggregateID: 'sync:one', seq: 1 } } });
+    expect(store.snapshot().sessions).toEqual({});
+    await event('session.execution.failed', 'one', 100, 1);
+    await event('session.retry.scheduled', 'one', 200, 2);
+    expect(store.snapshot().sessions.one).toMatchObject({ unreadCount: 0, hasError: false });
+    await event('session.execution.succeeded', 'one', 300, 3);
+    await event('session.idle', 'one', 400, 4);
+    expect(store.snapshot().sessions.one).toMatchObject({ unreadCount: 1, hasError: false });
+  });
   it('excludes explicitly linked CLI workers without guessing from titles or agent names', async () => {
     const { store, event, loadSession, app } = fixture();
     loadSession.mockImplementation(async id => ({ id, title: 'Worker', agent: 'general', directory: '/project',

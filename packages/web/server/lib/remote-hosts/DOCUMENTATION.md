@@ -19,6 +19,10 @@ and credentials remain separate, even when their `instanceId` matches. Public Ho
 and project references expose the pinned identity. The optional Hub-only
 `X-Yuri-Target-Instance` request header checks an explicit resource reference and
 is stripped before forwarding upstream.
+For `/api/fs/stat` and `/api/fs/raw`, `X-Yuri-Target-Scope-Generation` also
+fences the request at the Hub. Native media clients send it on every stat and
+byte range and verify the Hub echoes the admitted generation. An authorization
+change cannot retarget the next segment.
 
 Server-owned work uses `acquireTask(hostId, { instanceId, signal, onEvent })`.
 The returned immutable lease owns its authenticated target, fenced request/JSON
@@ -132,7 +136,10 @@ short reads in `finally` and retain background watch demand until settlement.
   generation. Current-connection checks still reject late physical responses.
 - `GET /api/hosts/projects`: persisted Hub references.
 - `POST /api/hosts/:hostId/projects {path,label?}` or `{paths,label,workspaceRequestId?}`: remote register first, then
-  upsert the Hub reference. A Hub disk failure leaves the remote project intact;
+  upsert the Hub reference. The Hub rejects a missing or invalid workspace
+  name, an empty directory list or malformed list entries before contacting the
+  selected Host. The selected Host validates all members on its own filesystem.
+  A Hub disk failure leaves the remote project intact;
    retry associates the same canonical remote path or workspace request ID and
    deterministic Hub ID.
   The UI route and bound session `add-remote` share `gateway.registerProject`.
@@ -140,6 +147,8 @@ short reads in `finally` and retain background watch demand until settlement.
   validates the remote response, persists the reference and emits the same
   project-order tip. Every outcome releases the lease. Route resource-expiry
   tracking listens to this tip, including when an Agent creates the first reference.
+  The same timestamp-only tip reaches `/api/yuri/events` so native clients can
+  discover the first reference while the aggregate Hub stream is closed.
 - `PATCH /api/hosts/:hostId/projects/:projectId`: remote metadata or workspace
    directory write-through. Directory edits require an explicit target receipt;
    the Hub cache updates only on successful authority response. Every member
@@ -207,6 +216,14 @@ short reads in `finally` and retain background watch demand until settlement.
     `x-yuri-mime` and `x-yuri-filename` along with their original body bytes; size
     and digest validation still execute on the Remote. These allowlisted metadata
     headers never replace Remote authentication or forward Hub credentials.
+    NSH localhost previews register with the paired native client and target scope.
+    Follow-up reads forward the preview receipt in a native header, bind it to the
+    same upstream client, and accept GET/HEAD. Native preview receipts stay out of
+    rewritten documents and upstream development server headers. Native GUI file
+    previews use the existing scoped plugin bundle and file routes, including the
+    bundle revision and optional-file metadata. The two-segment OpenCode RPC
+    endpoint accepts POST from a bearer-authenticated client with the target
+    instance and scope generation. The target Host dispatches the RPC.
 - `/api/hosts/:hostId/api/terminal/ws`, `/api/hosts/:hostId/api/gui-network/ws`
   and `/api/hosts/:hostId/api/preview/proxy/*`
   mount real upgrades, mirrored in Relay and URL-token allowlists. Host removal
@@ -222,6 +239,10 @@ short reads in `finally` and retain background watch demand until settlement.
     the upstream; revocation, socket closure and failure discard the queue.
     Direct and E2EE Relay use the same admission path. No greeting is synthesized
      and no terminal handshake timeout is extended to conceal missing frames.
+     NSH GUI network upgrades carry both target instance and scope-generation
+     headers. Relay forwards those two headers on the exact scoped GUI socket
+     path. The Hub checks them before dialing and again before completing the
+     upgrade.
      GUI TCP routes reuse the same credential, Origin and revocation gates for
      Browser sessions belonging to a Remote Project. Direct server-to-server
      upgrades set Origin to the admitted target's origin, never the Hub page's

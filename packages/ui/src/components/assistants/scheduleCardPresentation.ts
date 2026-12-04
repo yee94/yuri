@@ -1,21 +1,21 @@
-import type { useI18n } from '@/lib/i18n'
-import type { ScheduledTask } from '@/lib/scheduledTasksApi'
-import type { AssistantContactScheduleCardPart } from '@/queries/assistantDTO'
-
-type Translate = ReturnType<typeof useI18n>['t']
+type ScheduleKind = 'daily' | 'weekly' | 'once' | 'cron'
+type Weekday = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat'
+type Translate = (key: `sessions.scheduledTasks.editor.scheduleType.${ScheduleKind}` | `sessions.scheduledTasks.dialog.schedule.weekdayShort.${Weekday}` | 'assistants.contact.card.schedule.timeUnavailable') => string
+type Schedule = { kind: ScheduleKind; timezone?: string; time?: string; times?: string[]; weekdays?: number[]; date?: string; cron?: string }
+type ScheduleCard = { kind: string | null; time: string | null; timezone: string | null; cron?: string | null; date?: string | null; times?: string[] | null; weekdays?: number[] | null }
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const isTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
 const isWeekday = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6
 
 /** Only legacy snapshots require the existing assistant-scoped task lookup. */
-export const needsScheduleCardDetails = (card: AssistantContactScheduleCardPart): boolean => {
+export const needsScheduleCardDetails = (card: ScheduleCard): boolean => {
   if (card.kind === 'cron') return card.cron === undefined
   if (card.kind === 'once') return card.date === undefined
   if (card.kind === 'weekly') return card.times === undefined || card.weekdays === undefined
   return card.kind === 'daily' && card.times === undefined
 }
 
-const isSchedule = (value: unknown): value is ScheduledTask['schedule'] => {
+const isSchedule = (value: unknown): value is Schedule => {
   if (!isRecord(value) || (value.timezone !== undefined && typeof value.timezone !== 'string')) return false
   if (value.kind === 'cron') return typeof value.cron === 'string' && Boolean(value.cron.trim())
   if (value.kind === 'once') return typeof value.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.date) && isTime(value.time)
@@ -26,7 +26,7 @@ const isSchedule = (value: unknown): value is ScheduledTask['schedule'] => {
 }
 
 /** Failed/deleted task lookups leave the stored card intact; nothing is persisted. */
-export const resolveScheduleCard = (card: AssistantContactScheduleCardPart, task?: Record<string, unknown> | null): AssistantContactScheduleCardPart => {
+export const resolveScheduleCard = <Card extends ScheduleCard>(card: Card, task?: Record<string, unknown> | null): Card => {
   if (!needsScheduleCardDetails(card) || !isSchedule(task?.schedule)) return card
   const schedule = task.schedule
   return {
@@ -37,7 +37,7 @@ export const resolveScheduleCard = (card: AssistantContactScheduleCardPart, task
   }
 }
 
-export const getScheduleCardPresentation = (card: AssistantContactScheduleCardPart, t: Translate) => {
+export const getScheduleCardPresentation = (card: ScheduleCard, t: Translate) => {
   const kind = card.kind === 'daily' || card.kind === 'weekly' || card.kind === 'once' || card.kind === 'cron'
     ? t(`sessions.scheduledTasks.editor.scheduleType.${card.kind}`) : card.kind || ''
   const times = [...new Set((card.times?.length ? card.times : card.time ? [card.time] : []).filter(isTime))].sort()

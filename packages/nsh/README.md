@@ -1,0 +1,116 @@
+# Yuri Native (NSH)
+
+独立的 NSH 原生客户端，优先 iOS。参考 Noop 的 TSX + signals + 原生运行时组织方式，完整对齐当前 Yuri 手机端的项目、助理、计划、设置及其二级页面与弹层；优先级不缩减验收范围。
+
+页面由 NSH 的 UIKit 后端渲染。没有 React、Capacitor 页面或承载主界面的 WebView。iOS 26 的系统 `TabBar` 使用 Liquid Glass，输入区域使用 `glassEffect: regular`；旧系统由 NSH 回退原生材质。应用标识为 `com.yee94.yuri.nsh`，与现有客户端并存。
+
+## 工具链与构建
+
+需要 macOS 和 Xcode 26+。NSH 锁定到 **2026-12-04 nightly `cf8b2f4`**，CLI 仍报告运行时版本 `0.8.0`。使用该提交的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
+
+```sh
+# 默认先查找 .nsh/toolchain/nightly-cf8b2f4/bin/nsh，再查找 PATH；也可以显式指定。
+export NSH_BIN="/path/to/nsh/bin/nsh"
+# 自定义 distribution 布局时指定，否则从 NSH_BIN 推导。
+export NSH_DIST="/path/to/nsh"
+
+bun run --cwd packages/nsh nsh:check
+bun run --cwd packages/nsh nsh:bundle
+bun run --cwd packages/nsh ios:build
+```
+
+模拟器产物：`packages/nsh/.nsh/out/YuriNative.app`。
+
+```sh
+xcrun simctl install booted packages/nsh/.nsh/out/YuriNative.app
+xcrun simctl launch booted com.yee94.yuri.nsh
+```
+
+## 热更新开发（iOS 模拟器）
+
+```sh
+bun run --cwd packages/nsh ios:dev                       # 构建热更新宿主、起 dev server、安装并启动
+bun run --cwd packages/nsh ios:dev -- --device <名称|UDID> --port 8790
+bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过 Swift 构建
+```
+
+`ios:dev` 先用 `build-ios.mjs --dev` 构建 `.nsh/out/YuriNative-Dev.app`：链接 SDK 自带的 `NativeShellDev.xcframework`，以 `-D YURI_NSH_DEV` 编译，不打包 JS；宿主仍是完整的 Yuri Swift 宿主（Keychain、RuntimeBridge、Relay 等桥接都在）。随后 `nsh dev --server-only --release` 监听 `packages/nsh` 与它导入的 `packages/ui` 源码，保存 TSX/TS 后约 1s 重建并推送到模拟器里的 App，不需要重装。App 通过启动环境变量 `YURI_NSH_DEV_SERVER`（`ws://127.0.0.1:<port>/ws`）连接 dev server；没有该变量时仍回退到内置 bundle，生产构建不含这段代码。
+
+- 修改 `ios/*.swift` 或 `nsh.json` 能力清单后需要重新 `ios:dev`（不带 `--no-build`）；纯 TSX/TS 改动无需重建宿主。
+- 开发版与生产版使用同一个 bundle id（`com.yee94.yuri.nsh`），装在同一台模拟器上会互相覆盖；与其他人共用模拟器时请用 `--device` 指定独立的一台。
+- 必须 `--release`：未压缩的依赖图会带上 `@pierre/diffs`，它在加载时调用 `Intl.PluralRules`，NSH 引擎不支持。生产构建靠 `stage-native-application.mjs` 剪掉同一批模块。
+- 热更新会重启 JS 状态（回到首屏），不保留当前页面；原生桥与已保存的连接不受影响。
+- 仅用于模拟器，不能与 `--device` 同用；`ios:build:dev` 只构建不启动。
+
+设备架构构建使用 `ios:build:device`。未提供签名配置时产物为 unsigned。开发签名由 `NSH_SIGN_IDENTITY` 和 `NSH_PROVISIONING_PROFILE` 指定，构建脚本校验 application identifier、开发设备和到期时间。App Store 签名为主 App 和 Live Activity 扩展写入当前工具链的 Xcode、iOS SDK 元数据和 arm64 设备要求。构建脚本不自动发布或上传 TestFlight。
+
+## iOS 通知与实时活动
+
+- 模拟器构建内嵌 `YuriLiveActivity.appex`，可验锁屏和灵动岛。真机签名时，主 App `com.yee94.yuri.nsh` 的 profile 提供 `aps-environment`，扩展 `com.yee94.yuri.nsh.LiveActivity` 使用 `NSH_WIDGET_PROVISIONING_PROFILE` 指定的同团队 profile。App Store 构建要求两份 profile。开发构建缺少扩展 profile 时只安装主 App。
+- Push Relay 通过 `YURI_PUSH_RELAY_APNS_APPS_JSON` 为 `com.yee94.yuri.nsh` 配置 APNs 权限。使用直连时，Host 的 APNs topic 需匹配 NSH。开发签名使用 APNs sandbox，分发签名使用 production。默认 Workers 数据 Relay 不承载 APNs。
+- 更新 Host 和签名后的原生安装包后，在 App 中启用系统通知。用同一台真机检查前台抑制、后台与冷启动点击，再验证任务进行中的锁屏／灵动岛、后台更新及结束。实时活动的原生改动随安装器发布。
+
+## iOS Native Beta
+
+完整 `vX.Y.Z-beta.N` 发布会调用这条流程，以同一发布的构建号上传 NSH，并在 TestFlight 内测组关联成功后发布 GitHub Release。
+
+把 `nsh-native/vX.Y.Z-beta.N` 标签推到要发的提交，`Yuri NSH Native Beta` 会在 macOS runner 构建并签名主 App 和 Live Activity 扩展，上传 TestFlight，再回读确认内测组关联。标签可指向发布分支。`N` 是 Apple 构建号，须高于先前的 NSH 构建号。上传成功后，若只有分发失败，可在 Actions 重跑失败的 job。
+
+使用 `NSH_IOS_DISTRIBUTION_CERTIFICATE_BASE64`、`NSH_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`、`NSH_IOS_APP_PROFILE_BASE64`、`NSH_IOS_LIVE_ACTIVITY_PROFILE_BASE64`，并复用仓库 App Store Connect API secrets。`NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 NSH 内测组。流程沿用已保存的出口合规配置（含标准加密，本次分发范围不含法国）。加密实现或分发范围改变时，重新确认 Apple 出口合规，再调整 `NSH_IOS_NON_EXEMPT_ENCRYPTION` 和相关申报。
+
+## Android
+
+Android Host 与 iOS 共用同一份 TSX 与 `nsh.json`，由 `com.longbridge.nsh.NshView` 渲染，
+无需 Gradle/Kotlin：
+
+```sh
+export NSH_BIN="/path/to/nsh/bin/nsh"
+export NSH_DIST="/path/to/nsh"        # 含 embed/android/nsh.aar
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+
+bun run --cwd packages/nsh android:build
+```
+
+产物 `packages/nsh/.nsh/out/YuriNative.apk`（debug keystore 自动生成）。SDK 要求
+`platforms/android-35` 与 build-tools；minSdk 28、targetSdk 35。宿主调用、unsupported
+清单、JVM 测试与未验证边界见 [`android/README.md`](./android/README.md)。
+
+## 生产 OTA
+
+「设置 → 关于」将客户端检查与 Feedback 放在同一行，Host 的检查入口位于 Yuri Service 版本旁。Beta 偏好保存在设备上，同时选择客户端与当前 Host 的检查渠道。客户端下载签名包后，退出并重新打开 App 即可应用。启动失败时，NSH 从最近健康包或内置包继续启动。没有配置更新源的开发构建在点按客户端检查时显示原因，仍可切换 Host 的检查渠道。
+
+1. 用 `node packages/nsh/scripts/build-ota-sdk.mjs ios` 和 `node packages/nsh/scripts/build-ota-sdk.mjs android` 从同一个锁定的 nightly 提交构建 SDK，分别将输出目录设为对应构建的 `NSH_DIST`。`NSH_BIN` 指向该提交的 CLI，签名包的最低运行时字段仍是 `0.8.0`，原生壳兼容性由 OTA 代际检查。SDK 构建需要 Rust 和目标平台工具链。Android 可在命令后指定 ABI 做单设备验证，生产 APK 默认构建全部 ABI。
+2. 配置 `YURI_NSH_OTA_BASE=https://<EdgeOne>/nsh-ota/<壳代际>`、`YURI_NSH_OTA_MANIFEST_KEY`、`YURI_NSH_OTA_PACKAGE_ROOT`、`YURI_NSH_RELEASE_VERSION`、`YURI_NSH_RELEASE_BUILD`，走原有 iOS／Android 构建入口。商店分发若只提供原生更新，构建时设置 `YURI_NSH_OTA_FEED_ONLY=1`，客户端仍可检查签名清单并打开安装入口。iOS 分发签名使用 `NSH_IOS_SIGNING_MODE=app-store`、`NSH_SIGN_IDENTITY` 和正式 profile。Android 直装分发使用 `NSH_ANDROID_KEYSTORE`、`NSH_ANDROID_KEY_ALIAS`、`NSH_ANDROID_STORE_PASSWORD` 和 `NSH_ANDROID_KEY_PASSWORD`。
+3. 用 `nsh keygen` 分别建立清单签名密钥、离线包根密钥和发布密钥。用 `nsh certify` 将发布密钥授权给 `com.yee94.yuri.nsh`。GitHub Actions `Yuri NSH OTA` 使用 `YURI_NSH_OTA_MANIFEST_SECRET`、`YURI_NSH_OTA_RELEASE_SECRET` 和 `YURI_NSH_OTA_RELEASE_CERT` Secrets，根私钥保留离线。仓库变量 `YURI_NSH_OTA_EPOCH` 对应壳代际，`YURI_NSH_OTA_SHELL_FINGERPRINT` 记录构建该代际安装包时运行 `node packages/nsh/scripts/ota-shell-fingerprint.mjs` 得到的值。安装目标由 `YURI_NSH_IOS_INSTALL_URL`、`YURI_NSH_ANDROID_INSTALL_URL` 提供。
+4. 上线时先发布两个渠道的初始签名清单。原生桥、能力声明和 SDK 变更需要提高壳代际并先发布安装器，然后用 `native_only` 和 `previous_epoch` 更新老壳的安装入口。纯 TSX／包内资源走 OTA。构建号跨渠道严格递增。若要把已经成功启动的新包回退到较早内容，以更高构建号重新签发较早内容并发布到目标渠道。Beta 切回 stable 时，只有 stable 提供更高构建号的稳定包，客户端才会提示应用该包。
+
+发布产物是 GitHub prerelease 下的签名 `.nshpkg`。EdgeOne 校验大小和 SHA-256 后提供静态下载及 Range 续传，客户端使用安装包中固定的公钥验证清单和包签名。发布共享现有 `mobile-ota-production` 串行锁。
+
+SDK 产物根目录的 `yuri-ota-sdk-{ios,android}` 记录 NSH 版本和对应平台的补丁配方哈希（`node packages/nsh/scripts/build-ota-sdk.mjs --source-hash ios` 或 `--source-hash android`）。`android:build` 和非 Dev 的 `ios:build` 无论是否配置 OTA，都会核对该标记，遇到官方原版或补丁过期的 SDK 时直接报错，以免原生补丁（如半浮层手势交接）被旧 SDK 悄悄丢掉；配方变化后需重新构建对应平台的 SDK。GitHub Actions `Yuri NSH SDK recipe` 在配方或构建脚本变化时分别运行 `--verify-source ios` 和 `--verify-source android`，把两套补丁应用到固定校验值的上游源码上，并跑标记测试，但不编译 Rust 或 Java。
+
+SDK 构建在 `.nsh/ota-sdk-cache/{ios,android}` 下各维护一份源码和 Cargo `target`。同一平台每次只运行一个构建，Android 的各 ABI 由 Cargo 分目录复用。源码版本、归档校验值或补丁变化时重建该平台缓存。每次构建清除临时打包文件，成功导出的 SDK 路径仍可用作 `NSH_DIST`。如果进程被强制终止并遗留 `build.lock`，确认该平台的构建进程全部退出后可用 `rmdir` 移除空锁目录。
+
+验证过的链路包括 iOS Simulator 和 Android Emulator 的本地签名 Beta 清单、下载、冷启动转正及启动失败回退。测试使用隔离设备和临时密钥。生产域名、商店签名和实际分发需要在首次启用时验证。
+
+## 验证
+
+```sh
+# 从仓库根运行；NSH_BIN 用于原生引擎交互测试。
+bunx --package vitest@4.1.11 vitest run --config packages/nsh/vitest.config.ts
+# macOS 原生网络桥接与 Relay 集成验证。
+bun run --cwd packages/nsh test:native
+# 已启动模拟器上的 UIKit 历史采用/阅读锚点回归（默认测试不启动模拟器）。
+NSH_HISTORY_IOS=1 bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/history-layout.test.ts
+```
+
+会话流式性能回归也在 `history-layout.test.ts` 中。它以 800 条合成消息验证倒序 List 在末尾更新 40 次时的行监听，并验证滚到历史后继续接收更新、返回最新时读取正确内容。手动采样时可对 `history-stream-performance-fixture.tsx` 使用 `nsh test --release --target ios --fps -v`，通过测试步骤点击 `stream-bench-start` 并等待 `stream-bench-result` 的 `BENCH` 输出。
+
+Vitest 负责协议、状态与 UI smoke 测试。UI smoke 通过 NSH CLI 驱动真实 headless 引擎，测试 Host 来自 `tests/host.js`，仅由测试的 `--web-host` 参数加载，不在发布配置中启用。它验证原生视图、输入与请求边界，不能代替 UIKit 模拟器、物理键盘、相机、Keychain 或真实 Host 联调。
+
+代码边界、协议来源和验收范围见 [DOCUMENTATION.md](./DOCUMENTATION.md)。
+
+Chat 当前按同一真实会话逐区还原，不能用协议测试或成功构建代替视觉、键盘和手势验收。最新证据与已知差异见 [CHAT-VALIDATION.md](./CHAT-VALIDATION.md)；最初的全量源码审计保留在 [PARITY.md](./PARITY.md)。
+
+消息分组与 Activity 现直接消费 Web 的纯 turn projection，模型 header 的身份与目录格式化、连续 Skill 和 Thought 折叠规则也共用纯逻辑。`NSH_PARITY_IOS=1` 可运行生产组件的 UIKit 整理/分段/pending-header 专项；这仍不等于动画及真实会话逐帧验收完成。
+
+输入框引用通过独立原生装饰桥绘制，消息引用复用 Web detector；图片附件和 Markdown 图片共用全屏预览及原生缩放/平移。UIKit 输入图标证据见 [inline chips carrier](./tests/composer-inline-chips-uikit/README.md)，图片手势、来源动画和设备未验范围见 [预览验证](./NATIVE-IMAGE-PREVIEW-VALIDATION.md)。

@@ -14,6 +14,7 @@ import { useI18n } from '@/lib/i18n';
 import { formatCompactTokensShort } from '@/lib/intlFormatters';
 import { mergeModelMetadataWithLiveModel } from '@/lib/modelMetadata';
 import { getModelDisplayName } from '@/lib/modelDisplay';
+import { orderModelVariants } from '@/lib/modelVariantOrder';
 import { buildModelSearchText, matchesModelSearch } from '@/lib/search/modelSearch';
 import { liftSelectedProvider, rankModelSearchEntries } from '@/lib/search/modelPickerRanking';
 import { cn } from '@/lib/utils';
@@ -90,7 +91,7 @@ const buildModelIndex = (providers: ModelPickerProvider[]) => {
             const variants = (model as { variants?: Record<string, unknown> }).variants;
             index.set(`${provider.id}:${modelID}`, {
                 displayName: getModelDisplayName(model, modelID, { maxLength: 40 }),
-                variants: variants ? Object.keys(variants) : EMPTY_VARIANTS,
+                variants: variants ? orderModelVariants(Object.keys(variants)) : EMPTY_VARIANTS,
             });
         }
     }

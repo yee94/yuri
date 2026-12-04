@@ -179,8 +179,11 @@ export const registerNotificationRoutes = (app, dependencies) => {
     const locale = typeof req.body?.locale === 'string' ? req.body.locale.trim() : undefined;
     const bundleId = req.body?.bundleId;
     if (bundleId !== undefined && (typeof bundleId !== 'string' || bundleId.length > 255 || !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId))) return res.status(400).json({ error: 'Invalid bundleId' });
+    const routeBinding = req.body?.routeBinding;
+    if (routeBinding !== undefined && (typeof routeBinding !== 'string' || !/^[a-f0-9]{64}$/.test(routeBinding))) return res.status(400).json({ error: 'Invalid route binding' });
     if (typeof addOrUpdateApnsToken === 'function') {
-      await addOrUpdateApnsToken(uiToken, deviceToken, req.headers['user-agent'], platform, locale, bundleId);
+      const deliveryConfigured = await addOrUpdateApnsToken(uiToken, deviceToken, req.headers['user-agent'], platform, locale, bundleId, routeBinding);
+      if (routeBinding) return res.json({ ok: true, routeBinding, deliveryConfigured: deliveryConfigured === true });
     }
     return res.json({ ok: true });
   });

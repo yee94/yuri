@@ -70,6 +70,14 @@ to match a narrower upstream metadata shape.
 - Successful proxy `DELETE /api/session/:id` and assistant SDK delete run idempotent `forgetSession`; `session.deleted` remains compensatory. Upstream delete failure keeps metadata.
 - Successful metadata `PUT` may broadcast `yuri:session-metadata` with the **full** merged metadata object.
 - Successful archive broadcasts `session.updated` with projected `info` (global UI + yuri SSE).
+- Confirmed Host user activity restores a true archive only when its authored
+  message or inbox timestamp is strictly newer than the effective archive stamp.
+  The decision re-reads the OpenCode record and checks the current archive under
+  the metadata mutation lock. The explicit `0` stamp is committed before the
+  restore broadcast and index projection; arrival timestamps, assistant activity,
+  failed reads or writes, and execution status cannot authorize restoration.
+  Settled overrides are evaluated separately by the index using the same user
+  activity timestamp.
 - `session.deleted` events best-effort `removeSession` metadata cleanup.
 
 ## Server wiring
@@ -79,7 +87,7 @@ Wired from `packages/web/server/index.js` + `feature-routes-runtime.js`:
 1. `createHttpSessionRecordClient` + `createSessionMetadataStore({ dataDir, recordReader, recordWriter })` + initial `load()`, then `startSideStoreMigration`
 2. proxy `getStoredSessionMetadata` / `getStoredSessionMetadataSync` → list/get + direct SSE overlay
 3. global hub `projectOutboundSessionPayload` → live + replay session lifecycle authority
-4. session-index sync `projectSessions` + event-ingest `projectSession` / `onSessionDeleted`
+4. session-index sync `projectSessions` + event-ingest `projectSession` / `onSessionDeleted` / `onUserActivity`
 5. `createSessionArchiveService` after session index exists
 6. `registerSessionMetadataRoutes` (metadata + archive)
 7. assistants `archiveSessionHost` → shared Host archive, which write-throughs `metadata` onto the OpenCode session record without clearing `title`

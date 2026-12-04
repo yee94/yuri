@@ -20,6 +20,15 @@ Direct APNs remains single-app and skips explicit tokens for other apps without
 deleting them. Browser/desktop/VS Code do not acquire a native app identity; Android
 notification-stream behavior is unchanged.
 
+NSH registers the same token with its installed `com.yee94.yuri.nsh` bundle and
+an opaque `routeBinding` derived from the saved connection and its authorization.
+The Host echoes the binding and reports `deliveryConfigured` after relay binding
+or matching direct configuration. This acknowledges the delivery setup only.
+The Host groups alert delivery by locale and binding. Only the bound device's
+payload gets that binding and, for a scheduled run, the project and task IDs.
+NSH verifies the binding against its selected authorization before resolving the
+target. Older registrations keep their existing payload shape.
+
 1. The app registers its APNs device token with **its own server** (`POST /api/push/apns-token`,
    `useNativePushRegistration`). PWA/desktop never register — only the native Capacitor app.
 2. The server **binds the token on the relay**: it POSTs `{ token, publicKeyJwk, ts, sig }` to

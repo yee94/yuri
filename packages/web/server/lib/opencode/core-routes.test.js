@@ -1482,6 +1482,38 @@ describe('client auth routes', () => {
     ]);
   });
 
+  it('publishes only the explicitly configured HTTPS origin to an authorized Relay bearer', async () => {
+    const app = express();
+    const dependencies = {
+      ...createClientAuthDependencies({
+        resolveAuthContext: async (req) => req.headers.authorization ? { type: 'client' } : { type: 'session' },
+      }),
+      getServerId: async () => 'fixture-host',
+      readSettingsFromDiskMigrated: async () => ({ publicOrigin: 'https://learned.example.invalid' }),
+    };
+    dependencies.uiAuthController.authorizeRelayRequest = async (req) => req.headers.authorization === 'Bearer paired-fixture';
+    registerAuthAndAccessRoutes(app, dependencies);
+    const route = '/api/client-auth/connection/candidates';
+    const reader = () => request(app).get(route).set('X-Yuri-Relay-Connection', 'fixture');
+    const paired = () => reader().set('Authorization', 'Bearer paired-fixture');
+    vi.stubEnv('YURI_PUBLIC_ORIGIN', '');
+    expect((await paired()).body).not.toHaveProperty('trustedHttpsOrigin');
+    for (const origin of ['http://public.example.invalid', 'https://public.example.invalid/path',
+      'https://public.example.invalid?', 'https://public.example.invalid#', 'https://user@public.example.invalid',
+      'https://127.0.0.1', 'https://test.localhost', 'https://[::1]']) {
+      vi.stubEnv('YURI_PUBLIC_ORIGIN', origin);
+      expect((await paired()).body).not.toHaveProperty('trustedHttpsOrigin');
+    }
+    vi.stubEnv('YURI_PUBLIC_ORIGIN', ' HTTPS://Public.Example.Invalid:443/ ');
+    const response = await paired().set('X-Forwarded-Host', 'unrelated.example.invalid').expect(200);
+    expect(response.body).toEqual({ label: 'Yuri', serverId: 'fixture-host', candidates: [],
+      trustedHttpsOrigin: 'https://public.example.invalid' });
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect((await reader()).body).not.toHaveProperty('trustedHttpsOrigin');
+    expect((await reader().set('Authorization', 'Bearer unpaired-fixture')).body).not.toHaveProperty('trustedHttpsOrigin');
+    expect((await request(app).get(route).set('Authorization', 'Bearer paired-fixture')).body).not.toHaveProperty('trustedHttpsOrigin');
+  });
+
   it('omits serverId and relay candidate when unavailable and survives failures', async () => {
     const app = express();
     const dependencies = {

@@ -72,6 +72,19 @@ const visit = (node: ts.Node) => {
 };
 visit(ast);
 
+it('publishes the first prompt before clearing the editor or waiting for selection', () => {
+    const submit = declarations.get('handleSubmit')!;
+    const presentation = submit.indexOf('beginDraftEstablishingPaint({');
+    const clear = submit.indexOf("replacePlainDocument('')", submit.indexOf('if (clearedComposerBeforeDispatch)'));
+    const flush = submit.indexOf('await surface.selection.flush()', clear);
+
+    expect(presentation).toBeGreaterThan(-1);
+    expect(presentation).toBeLessThan(clear);
+    expect(presentation).toBeLessThan(flush);
+    expect(submit).toContain('registerUserSendFlight(draftMessageID, sendFlightSource)');
+    expect(submit.slice(flush, submit.indexOf('const consumeImmediateCommand', flush))).not.toContain("replacePlainDocument('')");
+});
+
 it('removes desktop draft welcome chrome as soon as submission starts', () => {
     const conditions: string[] = [];
     const findWelcome = (node: ts.Node) => {
@@ -136,24 +149,29 @@ function goalAdmissionScope(text: string, options: { armed?: boolean; running?: 
 it.each([
     { hasNewDraft: false, fails: false }, { hasNewDraft: true, fails: false },
     { hasNewDraft: false, fails: true }, { hasNewDraft: true, fails: true },
-])('remote production submit owns new-session identity and resource consumption: %j', async ({ hasNewDraft, fails }) => {
+    { hasNewDraft: true, fails: false, running: false }, { hasNewDraft: false, fails: true, running: false },
+])('remote production submit owns new-session identity and resource consumption: %j', async ({ hasNewDraft, fails, running = true }) => {
     const send = vi.fn(async () => { if (fails) throw new Error('Remote offline'); });
     const flush = vi.fn(async () => undefined);
     const end = vi.fn();
     const clear = vi.fn();
+    const recoverSubmission = vi.fn();
+    const finishPresentation = vi.fn();
+    const presentSend = vi.fn(() => finishPresentation);
     const consumeSynthetic = vi.fn();
     const removeInline = vi.fn();
     const synthetic = { partID: 'part-1', text: 'Synthetic context', synthetic: true, attachments: [] };
     let releaseCatalog!: () => void;
     const catalogWait = new Promise<void>((resolve) => { releaseCatalog = resolve; });
     const scope = {
-        ...goalAdmissionScope('remote text'),
+        ...goalAdmissionScope('remote text', { running }),
         hostRuntime: { entry: { sdk: vi.fn(), location: { hubId: 'hub', hostId: 'remote', directory: 'C:\\repo' } } },
         remoteQueryClient: { ensureQueryData: async () => { await catalogWait; return []; } }, installedSkillsQueryOptions: () => ({}),
         rawAgentsQueryOptions: () => ({}), ensureRemoteComposerSessions: async () => [],
         surface: { active: true, kind: 'secondary', surfaceID: 'remote-surface', sessionID: 'remote-session',
             transportIdentity: 'transport', runtimeGeneration: 1, deliveryTarget: { kind: 'primary' },
-            commands: { hasNewDraft }, selection: { value: { providerID: 'remote-provider', modelID: 'model' }, flush }, backend: { send } },
+            commands: { hasNewDraft }, selection: { value: { providerID: 'remote-provider', modelID: 'model' }, flush }, backend: { send }, presentSend },
+        nativeComposerOwnedInput: true,
         draftKey: { transportIdentity: 'transport', owner: { kind: 'session', ownerID: 'remote-owner' } },
         availableSkills: [], agents: [], confirmedFileMentions: [], composerQuoteScope: null,
         compileChatComposerDelivery: ({ plan }: { plan: { chunks: Array<{ text: string }> } }) => ({ text: plan.chunks.map((chunk) => chunk.text).join(''), attachments: [], semantics: [] }),
@@ -161,21 +179,28 @@ it.each([
         messageWithComposerQuotes: (_quotes: unknown, text: string) => text,
         appendInlineComments: (text: string) => `${text}\nInline comment`,
         buildSyntheticDeliveryParts: (parts: unknown[]) => parts,
-        useInputStore: { getState: () => ({ getDraftAttachmentViews: () => [], consumeDraftSyntheticParts: consumeSynthetic }) },
+        useInputStore: { getState: () => ({ getDraftAttachmentViews: () => [], consumeDraftSyntheticParts: consumeSynthetic, captureDraftRuntime: () => ({}) }) },
         surfaceResources: { inlineDrafts: [{ id: 'comment-1', createdAt: 1 }], removeInlineDraft: removeInline, getDraft: () => ({ syntheticParts: [synthetic] }) },
-        endSubmissionFlight: end, replacePlainDocument: clear,
+        endSubmissionFlight: end, replacePlainDocument: clear.mockReturnValue(true), recoverSubmission, isQueueAdmissionRuntimeCurrent: () => true, draftKeyString: () => 'remote-draft',
         scrollToBottom: vi.fn(),
     };
     const submit = admissionHandler('handleSubmit', 'const quotesAtSubmit', scope);
     const pending = submit();
+    if (running) expect(presentSend).not.toHaveBeenCalled();
+    else expect(presentSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        messageID: 'pending-message', sessionID: hasNewDraft ? null : 'remote-session', text: 'remote text',
+    }));
+    expect(send).not.toHaveBeenCalled();
     scope.surface.selection.value = { providerID: 'changed-during-wait', modelID: 'new-model' };
     releaseCatalog();
     await pending;
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ providerID: 'remote-provider', modelID: 'model', sessionID: hasNewDraft ? null : 'remote-session', directory: 'C:\\repo', text: 'remote text\nInline comment', parts: [synthetic], options: { delivery: 'queue', messageID: 'pending-message' } }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ providerID: 'remote-provider', modelID: 'model', sessionID: hasNewDraft ? null : 'remote-session', directory: 'C:\\repo', text: 'remote text\nInline comment', parts: [synthetic], options: { delivery: running ? 'queue' : 'steer', messageID: 'pending-message' } }));
+    expect(finishPresentation).toHaveBeenCalledTimes(running ? 0 : 1);
     expect(scope.queueMessageFromEvent).not.toHaveBeenCalled();
     expect(end).toHaveBeenCalledOnce();
     if (fails) {
-        expect(clear).not.toHaveBeenCalled();
+        expect(clear).toHaveBeenCalledExactlyOnceWith('');
+        expect(recoverSubmission).toHaveBeenCalledOnce();
         expect(removeInline).not.toHaveBeenCalled();
         expect(consumeSynthetic).not.toHaveBeenCalled();
         expect(scope.toast.error).toHaveBeenCalled();

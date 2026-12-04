@@ -17,6 +17,8 @@ import { formatPathForDisplay } from '@/lib/utils';
 import { usePinnedSessionIds } from '@/queries/sessionIndexPinQueries';
 import { useSettledSessionIds, useTaskIndexMembership } from '@/queries/sessionIndexSettleQueries';
 import { useGitRepoStatusMap, useGitStore } from '@/stores/useGitStore';
+import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
+import { sessionWorktreeToMetadata } from '@/lib/worktrees/sessionWorktreeMetadata';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionFoldersStore } from '@/stores/useSessionFoldersStore';
@@ -92,6 +94,7 @@ export function useMobileTaskViewModel(
   const unseenBySession = useNotificationStore((state) => state.index.session.unseenCount);
   const pinnedOrder = useSessionFoldersStore((state) => state.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]);
   const registryProjects = useProjectsStore((state) => state.projects);
+  const indexedCheckouts = useGlobalSessionsStore((state) => state.indexedCheckouts);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
   const runStartTimes = useRunStartTimes(runningSessionIds, enabled);
@@ -115,11 +118,9 @@ export function useMobileTaskViewModel(
   return React.useMemo(() => {
     if (!enabled) return null;
     const remoteById = new Map((remoteTasks ?? []).map((item) => [item.node.session.id, item]));
-    const unseen = { ...unseenBySession };
     const remoteOpen: Session[] = [];
     const remotePinned: Session[] = [];
-    for (const [id, item] of remoteById) {
-      unseen[id] = item.remoteStatus?.unread ?? 0;
+    for (const item of remoteById.values()) {
       (item.pinned ? remotePinned : remoteOpen).push(item.node.session);
     }
     const buckets = deriveTaskBuckets({
@@ -145,20 +146,23 @@ export function useMobileTaskViewModel(
       if (remote) return {
         id: session.id, title: session.title?.trim() || untitled,
         projectLabel: remote.secondaryMeta?.projectLabel ?? unassigned, project: null,
-        unread: unseen[session.id] > 0, pinned: Boolean(remote.pinned), active: false,
+        unread: (remote.remoteStatus?.unread ?? 0) > 0, pinned: Boolean(remote.pinned), active: false,
       };
       const owner = model.ownership.bySessionId.get(session.id);
       const meta = owner ? model.projectMetaById.get(owner.projectId) : undefined;
-      const worktree = meta && owner?.kind === 'worktree'
-        ? findExactWorktreeMatch(meta, owner.scopeDirectory)
-        : null;
-      const projectGit = meta ? gitStatus.get(meta.path) : undefined;
-      const branch = resolveTaskBranch(worktree?.branch, projectGit?.branch, meta?.label);
-      const branchState = branch ? null : !meta || projectGit?.isGitRepo === false ? 'no-git' : 'loading';
+      const directory = getSessionDirectory(session);
+      const checkout = indexedCheckouts?.get(directory);
+      const saved = sessionWorktreeToMetadata(session);
+      const worktree = meta && owner?.kind === 'worktree' ? findExactWorktreeMatch(meta, owner.scopeDirectory) : null;
+      const projectGit = meta && owner?.kind === 'project' && owner.scopeDirectory === meta.path ? gitStatus.get(meta.path) : undefined;
+      const branch = checkout ? checkout.branch ?? undefined
+        : resolveTaskBranch(worktree?.branch || (saved?.path === directory ? saved?.branch : null), projectGit?.branch, meta?.label);
+      const branchState = branch || checkout || (owner?.kind === 'worktree' && !worktree) ? null
+        : !meta || projectGit?.isGitRepo === false ? 'no-git' : 'loading';
       const candidate: MobileTaskNode = {
         id: session.id,
         title: session.title?.trim() || untitled,
-        directory: getSessionDirectory(session),
+        directory,
         projectLabel: meta?.label || unassigned,
         project: meta
           ? { id: meta.id, icon: meta.icon ?? undefined, color: colorByProjectId.get(meta.id), iconImage: meta.iconImage ?? undefined }
@@ -178,7 +182,10 @@ export function useMobileTaskViewModel(
       next.set(session.id, node);
       return node;
     };
-    const isUnread = (session: Session): boolean => (unseen[session.id] ?? 0) > 0;
+    const isUnread = (session: Session): boolean => {
+      const remote = remoteById.get(session.id);
+      return (remote ? remote.remoteStatus?.unread ?? 0 : unseenBySession[session.id] ?? 0) > 0;
+    };
     const open = [...pinnedSessions, ...buckets.active];
     const scoped = status === 'archived' ? buckets.settled : open;
     const matching = status === 'unread' ? scoped.filter(isUnread) : scoped;
@@ -197,6 +204,7 @@ export function useMobileTaskViewModel(
     gitStatus,
     homeDirectory,
     indexMembership,
+    indexedCheckouts,
     model.allSessions,
     model.ownership,
     model.projectMetaById,

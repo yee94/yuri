@@ -45,7 +45,7 @@ describe('task view partition', () => {
       runningSessionIds: new Set(['running']),
       pendingRequestSessionIds: new Set(['waiting']),
     });
-    expect(buckets.active.map((item) => item.id).sort()).toEqual(['running', 'waiting']);
+    expect(buckets.active.map((item) => item.id)).toEqual(['waiting', 'running']);
     expect(buckets.settled.map((item) => item.id)).toEqual(['quiet']);
   });
 

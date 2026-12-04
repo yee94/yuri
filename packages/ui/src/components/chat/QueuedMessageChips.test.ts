@@ -568,4 +568,9 @@ describe('QueuedMessageChips preview decoration', () => {
         expect(queuedMessagePreviewLine('first\nsecond')).toBe('first...');
         expect(queuedMessagePreviewLine('only')).toBe('only');
     });
+
+    test('unwraps conversation quote headers in single-line previews', () => {
+        expect(queuedMessagePreviewLine('Quoted from the conversation:\n\n> quoted text\n\nFollow-up question')).toBe('Follow-up question');
+        expect(queuedMessagePreviewLine('Quoted from the conversation:\n\n> only quoted text')).toBe('only quoted text');
+    });
 });

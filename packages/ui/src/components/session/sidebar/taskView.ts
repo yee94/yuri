@@ -90,11 +90,8 @@ export const deriveTaskBuckets = ({
 
   if (remoteSessions) active.push(...remoteSessions);
 
-  // Unread never ranks a row: a new message already lifts it through activity time,
-  // and marking it read must not move it.
-  const attentionRank = (session: Session): number => (
-    pendingRequestSessionIds.has(session.id) ? 0 : 1
-  );
+  // New messages lift sessions through activity time. Marking them read keeps their rank.
+  const attentionRank = (session: Session): number => pendingRequestSessionIds.has(session.id) ? 0 : 1;
   active.sort((a, b) => attentionRank(a) - attentionRank(b) || byActivityDesc(a, b));
   // Newest archive first: real archive time, else the Host settle time.
   const archivedAtOf = (session: Session): number => (

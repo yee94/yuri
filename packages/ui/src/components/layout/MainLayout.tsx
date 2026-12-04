@@ -39,6 +39,7 @@ const SettingsView = lazyWithChunkRecovery(() => import('@/components/views/Sett
 const SettingsWindow = lazyWithChunkRecovery(() => import('@/components/views/SettingsWindow').then(m => ({ default: m.SettingsWindow })));
 const MultiRunWindow = lazyWithChunkRecovery(() => import('@/components/views/MultiRunWindow').then(m => ({ default: m.MultiRunWindow })));
 const AssistantView = lazyWithChunkRecovery(() => import('@/components/assistants/AssistantView').then(m => ({ default: m.AssistantView })));
+const UsageInsightsView = lazyWithChunkRecovery(() => import('@/components/usage-insights/UsageInsightsView').then(m => ({ default: m.UsageInsightsView })));
 
 export const MainLayout: React.FC = () => {
     const BOTTOM_TERMINAL_AUTO_CLOSE_HEIGHT = 640;
@@ -359,8 +360,9 @@ export const MainLayout: React.FC = () => {
     // Product mutual exclusion: exactly one exclusive full-main primary OR session shell.
     const isScheduleActive = activeMainTab === 'schedule';
     const isAssistantActive = activeMainTab === 'assistant';
+    const isUsageActive = activeMainTab === 'usage';
     const isPluginActive = activeMainTab === 'plugin';
-    const isExclusivePrimary = isScheduleActive || isAssistantActive || isPluginActive;
+    const isExclusivePrimary = isScheduleActive || isAssistantActive || isUsageActive || isPluginActive;
     const isChatActive = activeMainTab === 'chat';
     // Keep-alive chat only under session primary (chat or session tools) — never under exclusive primaries.
     const mountChatKeepAlive = !isExclusivePrimary && !isSettingsDialogOpen;
@@ -440,6 +442,15 @@ export const MainLayout: React.FC = () => {
                                     <ErrorBoundary>
                                         <React.Suspense fallback={null}>
                                             <AssistantView />
+                                        </React.Suspense>
+                                    </ErrorBoundary>
+                                </div>
+                            )}
+                            {isUsageActive && (
+                                <div className="absolute inset-0">
+                                    <ErrorBoundary>
+                                        <React.Suspense fallback={null}>
+                                            <UsageInsightsView />
                                         </React.Suspense>
                                     </ErrorBoundary>
                                 </div>
@@ -541,7 +552,9 @@ export const MainLayout: React.FC = () => {
                                 <main className="flex-1 overflow-hidden bg-background" data-page-scroll-lock="true">
                                     <ErrorBoundary>
                                         <React.Suspense fallback={null}>
-                                            {isPluginActive ? <GuiPluginPage /> : isAssistantActive ? (
+                                            {isPluginActive ? <GuiPluginPage /> : isUsageActive ? (
+                                                <UsageInsightsView />
+                                            ) : isAssistantActive ? (
                                                 <AssistantView />
                                             ) : (
                                                 <ScheduledTasksWorkspace />

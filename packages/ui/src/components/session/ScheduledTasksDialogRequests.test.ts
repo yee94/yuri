@@ -344,7 +344,7 @@ describe('ScheduledTasksDialog queries', () => {
 
   test('shares one mobile detail navigation across settings, task editing, and chat', async () => {
     const directory = dirname(fileURLToPath(import.meta.url));
-    const [navigationContent, rootHeaderContent, projectsHomeContent, buttonContent, editorContent, settingsContent, settingsTabContent, chatHeaderContent, chatScreenContent, mobileStyles, searchButtonContent] = await Promise.all([
+    const [navigationContent, rootHeaderContent, projectsHomeContent, buttonContent, editorContent, settingsContent, settingsTabContent, chatHeaderContent, chatScreenContent, mobileStyles, searchButtonContent, tabAddMenuContent] = await Promise.all([
       readFile(join(directory, '../../mobile/MobileDetailNavigation.tsx'), 'utf8'),
       readFile(join(directory, '../../mobile/MobileTabPageHeader.tsx'), 'utf8'),
       readFile(join(directory, '../../mobile/projects/MobileProjectsHome.tsx'), 'utf8'),
@@ -356,6 +356,7 @@ describe('ScheduledTasksDialog queries', () => {
       readFile(join(directory, '../../mobile/chat/MobileChatScreen.tsx'), 'utf8'),
       readFile(join(directory, '../../styles/mobile.css'), 'utf8'),
       readFile(join(directory, '../layout/GlobalSearchButton.tsx'), 'utf8'),
+      readFile(join(directory, '../../mobile/MobileTabAddMenu.tsx'), 'utf8'),
     ]);
     expect(navigationContent).toContain('yuri-mobile-detail-navigation-content');
     expect(navigationContent).toContain('items-center gap-1 px-4');
@@ -368,8 +369,9 @@ describe('ScheduledTasksDialog queries', () => {
     expect(searchButtonContent).toContain("variant={mobile ? 'mobileGlass' : 'ghost'}");
     expect(searchButtonContent).toContain("size={mobile ? 'mobileIcon' : 'icon'}");
     expect(searchButtonContent).toContain('onClick={() => setCommandPaletteOpen(true)}');
-    expect(projectsHomeContent.match(/size="mobileIcon"/g)).toHaveLength(1);
-    expect(projectsHomeContent).toContain('variant="mobileGlass"');
+    expect(projectsHomeContent).toContain('<MobileTabAddMenu');
+    expect(tabAddMenuContent).toContain('size="mobileIcon"');
+    expect(tabAddMenuContent).toContain('variant="mobileGlass"');
     expect(projectsHomeContent).not.toContain('bg-[var(--primary-base)]');
     expect(projectsHomeContent).not.toContain('onClick={() => {}}');
     expect(buttonContent).toContain('mobileGlass:');
@@ -412,14 +414,13 @@ describe('ScheduledTasksDialog queries', () => {
     expect(mobileStyles).toContain('var(--surface-background) 85%');
     expect(mobileStyles).toContain('opacity: var(--yuri-mobile-title-collapse)');
     // Bounce-free: layout box is constant; collapse only drives transform/opacity.
-    // Compact end is 1.25rem (scale 0.625), not detail-nav 0.9375rem — balances 40px actions.
     expect(mobileStyles).toContain('transform-origin: left center');
-    expect(mobileStyles).toContain('0.375 * var(--yuri-mobile-title-collapse, 0)');
-    expect(mobileStyles).toContain('--yuri-mobile-collapsing-title-compact-size: 1.25rem');
-    expect(mobileStyles).toContain('--yuri-mobile-collapsing-expand-shift: 0.625rem');
+    expect(rootHeaderContent).toContain('mobileTabHeaderMotion(mobileTabHeaderProgress(');
+    expect(mobileStyles).toContain('transform: scale(var(--yuri-tab-header-title-scale, 1))');
+    expect(mobileStyles).toContain('transform: scale(var(--yuri-tab-header-actions-scale, 1))');
     expect(mobileStyles).toContain('.yuri-mobile-collapsing-header-spacer');
-    expect(mobileStyles).toContain('var(--yuri-safe-area-top, 0px) + 0.75rem');
-    expect(mobileStyles).toContain('--yuri-mobile-collapsing-action-size: 2.5rem');
+    expect(mobileStyles).toContain('var(--yuri-safe-area-top, 0px) + var(--yuri-tab-header-top)');
+    expect(rootHeaderContent).toContain('mobileTabHeader.actionSize');
     expect(mobileStyles).toContain('[role="tabpanel"]:has(.yuri-mobile-collapsing-header)');
     expect(mobileStyles).toContain('.yuri-mobile-settings-root-surface:has(.yuri-mobile-collapsing-header)');
     expect(settingsContent).not.toContain('yuri-mobile-settings-detail-navigation');

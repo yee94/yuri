@@ -547,6 +547,19 @@ describe('buildNativeLiveActivityCatalog', () => {
 });
 
 describe('reduceNativeLiveActivity catalog', () => {
+  test('keeps Host execution time and ends an admitted failure with the error dismissal', () => {
+    const item = catalogItem({ sessionId: 'ses_a', startedAt: 1_000 });
+    const waiting = reduceNativeLiveActivity(createInitialNativeLiveActivityState(), observeCatalog([item], { now: 420_000 }));
+    expect(waiting.commands[0]).toMatchObject({ type: 'wait', delayMs: NATIVE_LIVE_ACTIVITY_BUSY_START_MS });
+    const started = reduceNativeLiveActivity(waiting.state, observeCatalog([item], { now: 425_000 }));
+    expect(started.commands[0]).toMatchObject({ type: 'start', payload: { items: [{ startedAt: 1_000, status: 'working' }] } });
+    const ended = reduceNativeLiveActivity(started.state, observeCatalog([], { now: 430_000, sessionErrors: { ses_a: true } }));
+    expect(ended.commands[0]).toMatchObject({ type: 'end', payload: {
+      status: 'error', dismissalSeconds: NATIVE_LIVE_ACTIVITY_ERROR_DISMISSAL_SECONDS,
+      items: [{ startedAt: 1_000, endedAt: 430_000, status: 'error' }],
+    } });
+  });
+
   test('waits 5s then starts one activity with every working session', () => {
     const waiting = reduceNativeLiveActivity(
       createInitialNativeLiveActivityState(),

@@ -11,6 +11,7 @@ import { copyTextToClipboard } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import {
+    describeShellEvent,
     isShellErrorContextLine,
     isShellErrorLine,
     type ParsedShellOutput,
@@ -353,87 +354,6 @@ const FlatJsonFieldsView: React.FC<{
     );
 };
 
-const PRIORITY_EVENT_META_KEYS = [
-    'state',
-    'status',
-    'level',
-    'step_type',
-    'tool_name',
-    'name',
-    'step_index',
-    'duration_seconds',
-    'message',
-    'error',
-    'ok',
-    'detected',
-];
-
-const formatCompactInlineValue = (value: unknown): string => {
-    if (value === null) return 'null';
-    if (value === undefined) return 'undefined';
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-        return String(value);
-    }
-    if (Array.isArray(value)) {
-        return `[${value.length}]`;
-    }
-    if (typeof value === 'object') {
-        const entries = Object.entries(value as Record<string, unknown>);
-        const scalars = entries
-            .filter(([, child]) => child === null || typeof child !== 'object')
-            .slice(0, 3)
-            .map(([k, v]) => `${k}=${v === null ? 'null' : String(v)}`);
-        if (scalars.length > 0) {
-            return `{${scalars.join(', ')}${entries.length > scalars.length ? ', …' : ''}}`;
-        }
-        return `{${entries.length}}`;
-    }
-    return String(value);
-};
-
-const hasWarnEventField = (obj: Record<string, unknown>): boolean => (
-    obj.detected === false
-    || obj.ok === false
-    || obj.level === 'error'
-    || obj.level === 'warn'
-    || obj.state === 'ERROR'
-    || obj.state === 'FAILED'
-    || obj.status === 'ERROR'
-    || obj.status === 'FAILED'
-    || obj.error != null
-);
-
-const formatJsonlEventInlineMeta = (
-    record: Record<string, unknown>,
-    labelKey: string | undefined,
-    eventLabel: string,
-): string => {
-    const restEntries = Object.entries(record).filter(([key]) => key !== labelKey);
-    let sourceEntries: Array<[string, unknown]> = restEntries;
-    if (
-        restEntries.length === 1
-        && restEntries[0][0] === eventLabel
-        && restEntries[0][1] !== null
-        && typeof restEntries[0][1] === 'object'
-        && !Array.isArray(restEntries[0][1])
-    ) {
-        sourceEntries = Object.entries(restEntries[0][1] as Record<string, unknown>);
-    }
-
-    const sorted = [...sourceEntries].sort(([a], [b]) => {
-        const ai = PRIORITY_EVENT_META_KEYS.indexOf(a);
-        const bi = PRIORITY_EVENT_META_KEYS.indexOf(b);
-        if (ai !== -1 && bi !== -1) return ai - bi;
-        if (ai !== -1) return -1;
-        if (bi !== -1) return 1;
-        return 0;
-    });
-
-    const scalarEntries = sorted.filter(([, value]) => value === null || typeof value !== 'object');
-    const chosen = (scalarEntries.length > 0 ? scalarEntries : sorted).slice(0, 5);
-    return chosen.map(([key, val]) => `${key}=${formatCompactInlineValue(val)}`).join(' · ');
-};
-
 const MixedJsonlEventsView: React.FC<{
     segments: ShellMixedSegment[];
     normalizedQuery: string;
@@ -484,16 +404,7 @@ const MixedJsonlEventsView: React.FC<{
                 const record = segment.value;
                 const rowKey = `jsonl:${index}`;
                 const open = expandedPaths[rowKey] ?? false;
-                const labelKey = ['target', 'event', 'type', 'name'].find((candidate) => record[candidate] != null);
-                const eventLabel = labelKey ? String(record[labelKey]) : t('chat.toolPart.shell.eventFallback');
-                const nestedPayload = record[eventLabel];
-                const isWarn = hasWarnEventField(record) || (
-                    nestedPayload !== null
-                    && typeof nestedPayload === 'object'
-                    && !Array.isArray(nestedPayload)
-                    && hasWarnEventField(nestedPayload as Record<string, unknown>)
-                );
-                const inlineMeta = formatJsonlEventInlineMeta(record, labelKey, eventLabel);
+                const { label, detail, warning } = describeShellEvent(record);
 
                 return (
                     <div
@@ -518,12 +429,12 @@ const MixedJsonlEventsView: React.FC<{
                             <span
                                 className="size-1.5 shrink-0 rounded-full"
                                 style={{
-                                    backgroundColor: isWarn ? 'var(--status-warning)' : 'var(--status-success)',
+                                    backgroundColor: warning ? 'var(--status-warning)' : 'var(--status-success)',
                                 }}
                             />
-                            <span className="shrink-0 font-medium text-foreground">{eventLabel}</span>
-                            {inlineMeta ? (
-                                <span className="min-w-0 flex-1 truncate text-muted-foreground">{inlineMeta}</span>
+                            <span className="shrink-0 font-medium text-foreground">{label ?? t('chat.toolPart.shell.eventFallback')}</span>
+                            {detail ? (
+                                <span className="min-w-0 flex-1 truncate text-muted-foreground">{detail}</span>
                             ) : null}
                         </button>
                         {open ? (

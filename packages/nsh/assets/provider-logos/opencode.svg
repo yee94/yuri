@@ -1,0 +1,5 @@
+<svg width="24" height="30" viewBox="0 0 256 320" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>OpenCode</title>
+  <path d="M192 64V256H64V64H192Z" fill="currentColor" fill-opacity="0.2"/>
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M256 320H0V0H256V320ZM192 64H64V256H192V64Z" fill="currentColor"/>
+</svg>

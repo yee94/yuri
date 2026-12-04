@@ -4,6 +4,7 @@ import {
   resolveFileMentionIconName,
   resolveSessionMentionIconName,
   resolveSkillIconName,
+  resolveSlashCommandIconColor,
   resolveSlashCommandIconName,
 } from './icons';
 import type { ComposerAutocompleteListRow } from './types';
@@ -43,6 +44,7 @@ export const buildSlashCommandRows = (
     subtitle: command.description,
     badge,
     iconName: resolveSlashCommandIconName(command),
+    iconColor: resolveSlashCommandIconColor(command),
   };
 });
 

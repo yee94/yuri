@@ -3349,6 +3349,10 @@ export async function createBranch(directory, branchName, options = {}) {
   const { git } = await createRepositoryGitContext(directory);
 
   try {
+    if (options.checkout === false) {
+      await git.raw(['branch', '--', branchName, options.startPoint || 'HEAD']);
+      return { success: true, branch: branchName };
+    }
     await git.checkoutBranch(branchName, options.startPoint || 'HEAD');
     return { success: true, branch: branchName };
   } catch (error) {

@@ -12,7 +12,6 @@ import { setExternallyViewedSession } from '@/sync/sync-context';
 import { useSync } from '@/sync/use-sync';
 import { restoreWebviewZoomFactor } from '@/lib/webviewZoom';
 import { mountSpeechSettingsSync } from '@/sync/speech-settings-sync';
-import { startWorktreeTopologySync } from '@/lib/worktrees/worktreeTopologySync';
 
 const MINI_CHAT_PRESENCE_CHANNEL = 'yuri:mini-chat-presence';
 
@@ -99,7 +98,6 @@ export const SyncAppEffects = React.memo(function SyncAppEffects({ embeddedBackg
   usePwaManifestSync();
   useWindowControlsOverlayLayout();
   useKeyboardShortcuts();
-  React.useEffect(startWorktreeTopologySync, []);
 
   React.useEffect(() => {
     restoreWebviewZoomFactor();

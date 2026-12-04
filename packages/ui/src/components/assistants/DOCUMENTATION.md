@@ -11,10 +11,11 @@ flattened stylesheet resolves the image from the same entry in dev and builds.
 The canvas retains `surface.background`. Contact/header panels and incoming
 bubbles use that theme background mixed in sRGB: 6% white in dark mode, 3% black
 in light mode, with no accent tint or color-space conversion. Light elevation is
-role-specific: panels/cards use a 4px/12px shadow at 12% foreground, composer
-material uses 3px/10px at 14%, and name/date tags use 1px/3px at 10%. Both incoming
-and outgoing bubbles use a short SVG-silhouette 1px/1px drop shadow at 16%.
-Dark mode disables all four elevation tokens. The mask's faint lines use muted-foreground and
+role-specific: panels use a 4px/12px shadow at 12% foreground, composer
+material uses 3px/10px at 14%, and name/date tags use 1px/3px at 10%. The
+contact transcript applies the same 1px/1px drop shadow at 16% to message
+silhouettes and contact cards, including in Electron Mini Chat. Dark mode
+disables these shadows. The mask's faint lines use muted-foreground and
 primary theme tokens; no runtime image fetch, timer or canvas rendering is used.
 
 Desktop uses an inset rounded contact panel with transparent transcript/composer
@@ -89,8 +90,8 @@ existing surfaces, and Mini Chat keeps its existing shell.
 Session, Bot and scheduled-task contact cards share the incoming-message panel
 fill, opaque at rest and on hover. Hover mixes that fill with 6% black in sRGB
 for a subtle darker state, never a translucent interactive overlay.
-Light cards share the panel shadow; dark cards have none. Outside the wallpaper workspace, the shared card fill falls back to the
-same muted surface as incoming text. Focus rings and card navigation are unchanged.
+Outside the wallpaper workspace, the shared card fill falls back to the same
+muted surface as incoming text. Focus rings and card navigation are unchanged.
 
 Workspace/pane frames remain `overflow-clip`. Only the catalog/transcript (or
 the existing phone page) owns scrolling. Contact identity, row keys, read markers,
@@ -130,8 +131,9 @@ transcript's composer-reserved bottom edge. Its containing block is the group, n
 message: the avatar stays above the composer while any of that group remains in
 view and leaves when the group leaves. Prepends adopt a surviving member's group
 key so adding the earlier card does not remount its existing reply/reading anchor.
-All three card types use `--contact-bubble-radius`, with no tail; their fixed size,
-padding and navigation contracts remain unchanged.
+All three card types use `--contact-bubble-radius` (1.125rem) on all four corners,
+matching the large corners of text bubbles on desktop and mobile. Cards have no
+tail. Their fixed size, padding and navigation contracts remain unchanged.
 Non-tail SVG corners use circular arcs, matching the cards' CSS `border-radius`
 geometry; a quadratic curve through the corner does not produce the same contour
 even when its nominal radius is identical. Joined message corners retain their

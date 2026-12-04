@@ -6,6 +6,7 @@ This module contains the Yuri message-stream WebSocket protocol and runtime brid
 ## Entrypoints and structure
 - `packages/web/server/lib/event-stream/index.js`: public entrypoint re-exporting protocol and runtime helpers.
 - `packages/web/server/lib/event-stream/global-hub.js`: shared global upstream SSE hub for server-side subscribers and browser WS fan-out.
+- `packages/web/server/lib/event-stream/session-work-events.js`: projects session and shell lifecycle from that hub onto the authenticated `/api/yuri/events` product stream as `yuri:session-work`. Sends the directory, execution/lifecycle fields, identities and the original event's optional timestamp and durable sequence, omitting transcript and command content. It skips durable sync replicas, matching WebView event normalization. The stream-ready frame advertises `sessionWork`, and `yuri:session-work-ready` marks an upstream reconnect so NSH can reconcile live membership, shell inventory and unread state.
 - `packages/web/server/lib/event-stream/global-ws-bridge.js`: browser-facing global WS bridge that subscribes clients to the shared global hub.
 - `packages/web/server/lib/event-stream/directory-ws-bridge.js`: browser-facing per-directory WS bridge that owns one scoped upstream reader per connection.
 - `packages/web/server/lib/event-stream/protocol.js`: path constants, SSE envelope parsing, and WebSocket frame serialization helpers.

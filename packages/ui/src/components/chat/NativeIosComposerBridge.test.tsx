@@ -111,6 +111,14 @@ it('a deferred Web send checks the captured native owner after a handoff', async
     expect(submit).not.toHaveBeenCalled();
 });
 
+it('passes native send geometry to the active Web composer with the text', async () => {
+    const onSend = vi.fn();
+    const sourceFrame = { left: 21, top: 422, width: 300, height: 22 };
+    await act(async () => root.render(<NativeIosComposerBridge {...composerArgs(vi.fn(), onSend)} />));
+    mocks.listeners.get('send')?.({ text: 'hello', sourceFrame });
+    expect(onSend).toHaveBeenCalledExactlyOnceWith('hello', expect.any(Function), sourceFrame);
+});
+
 it('superseded still-mounted primary cannot rebind or clear the new primary on cleanup', async () => {
     const firstText = vi.fn(); const secondText = vi.fn();
     const first = composerArgs(firstText); const second = composerArgs(secondText);

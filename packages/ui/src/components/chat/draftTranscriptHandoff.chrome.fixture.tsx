@@ -10,6 +10,7 @@ import { queryClient } from '@/lib/queryRuntime';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { registerUserSendFlight } from '@/lib/userSendAnimation';
 import {
   createPendingUserMessagePresentation,
   useSessionUIStore,
@@ -23,9 +24,12 @@ type PaintSample = {
   phase: Phase;
   frame: number;
   userPresent: boolean;
+  sameUser: boolean;
   userTop: number | null;
   userHeight: number | null;
   userVisibility: string | null;
+  bubbleOpacity: string | null;
+  flightCount: number;
   headerPresent: boolean;
   headerTop: number | null;
   headerHeight: number | null;
@@ -34,6 +38,7 @@ type PaintSample = {
   scrollerTop: number | null;
   scrollerHeight: number | null;
   composerPresent: boolean;
+  sameComposer: boolean;
   composerTop: number | null;
   composerHeight: number | null;
   composerVisibility: string | null;
@@ -98,8 +103,10 @@ const rectValue = (node: Element | null, field: 'top' | 'height') => (
   node ? node.getBoundingClientRect()[field] : null
 );
 const visibility = (node: Element | null) => node ? getComputedStyle(node).visibility : null;
-const sample = (phase: Phase, frame: number): PaintSample => {
+let draftUser: Element | null = null;
+const sample = (phase: Phase, frame: number, expectedComposer: Element): PaintSample => {
   const user = host.querySelector(`[data-message-id="${messageID}"]`);
+  const bubble = user?.querySelector('[data-user-message-bubble]');
   const header = host.querySelector('h3')?.closest('.mb-1\\.5') ?? null;
   const scroller = host.querySelector('[data-scrollbar="chat"]');
   const composer = host.querySelector('[data-handoff-composer="true"]');
@@ -108,9 +115,12 @@ const sample = (phase: Phase, frame: number): PaintSample => {
     phase,
     frame,
     userPresent: Boolean(user),
+    sameUser: user !== null && user === draftUser,
     userTop: rectValue(user, 'top'),
     userHeight: rectValue(user, 'height'),
     userVisibility: visibility(user),
+    bubbleOpacity: bubble ? getComputedStyle(bubble).opacity : null,
+    flightCount: document.querySelectorAll('[data-assistant-contact-send-flight]').length,
     headerPresent: Boolean(header),
     headerTop: rectValue(header, 'top'),
     headerHeight: rectValue(header, 'height'),
@@ -119,6 +129,7 @@ const sample = (phase: Phase, frame: number): PaintSample => {
     scrollerTop: rectValue(scroller, 'top'),
     scrollerHeight: rectValue(scroller, 'height'),
     composerPresent: Boolean(composer),
+    sameComposer: composer === expectedComposer,
     composerTop: rectValue(composer, 'top'),
     composerHeight: rectValue(composer, 'height'),
     composerVisibility: visibility(composer),
@@ -142,13 +153,14 @@ const frames = (count = 4) => new Promise<void>((resolve) => {
 
 const recordTransition = (
   phase: Phase,
+  composer: Element,
   update: () => void,
   count = 4,
 ) => new Promise<PaintSample[]>((resolve) => {
   const samples: PaintSample[] = [];
   let index = 0;
   const tick = () => {
-    samples.push(sample(phase, index));
+    samples.push(sample(phase, index, composer));
     index += 1;
     if (index >= count) {
       resolve(samples);
@@ -208,10 +220,14 @@ const replay = async (claimTiming: ClaimTiming) => {
     );
   });
 
-  const allSamples: PaintSample[] = [sample('draft', 0)];
+  const composer = host.querySelector('[data-handoff-composer]')!;
+  draftUser = host.querySelector(`[data-message-id="${messageID}"]`);
+  const bounds = composer.getBoundingClientRect();
+  registerUserSendFlight(messageID, { text: body, textBox: { left: bounds.left + 20, top: bounds.top + 20, width: bounds.width, height: 24 } });
+  const allSamples: PaintSample[] = [sample('draft', 0, composer)];
   if (claimTiming === 'slow') await frames(12);
 
-  allSamples.push(...await recordTransition('claimed', () => {
+  allSamples.push(...await recordTransition('claimed', composer, () => {
     setDraftHandoffSyncFrame({
       messages: [],
       status: { type: 'busy' },
@@ -233,14 +249,14 @@ const replay = async (claimTiming: ClaimTiming) => {
     }));
   }));
 
-  allSamples.push(...await recordTransition('partless', () => {
+  allSamples.push(...await recordTransition('partless', composer, () => {
     setDraftHandoffSyncFrame({
       messages: [{ info: userInfo, parts: [] }],
       status: { type: 'busy' },
     });
   }));
 
-  allSamples.push(...await recordTransition('authoritative-user', () => {
+  allSamples.push(...await recordTransition('authoritative-user', composer, () => {
     setDraftHandoffSyncFrame({
       messages: [{ info: userInfo, parts: [userPart] }],
       status: { type: 'busy' },
@@ -251,7 +267,7 @@ const replay = async (claimTiming: ClaimTiming) => {
     });
   }));
 
-  allSamples.push(...await recordTransition('assistant', () => {
+  allSamples.push(...await recordTransition('assistant', composer, () => {
     setDraftHandoffSyncFrame({
       messages: [
         { info: userInfo, parts: [userPart] },

@@ -119,7 +119,6 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
         >
             <ChatViewport
                 timelineHistoryAnchorToken={shell.timelineHistoryAnchorToken}
-                key={sessionId}
                 currentSessionId={sessionId}
                 virtualizerKey={viewKey}
                 isDesktopExpandedInput={expandedInput}

@@ -25,12 +25,15 @@ export type SessionToolTab = (typeof SESSION_TOOL_TABS)[number];
 /** @deprecated use SESSION_TOOL_TABS — kept for callers that still say WORKSPACE_PATH_TABS */
 export const WORKSPACE_PATH_TABS = SESSION_TOOL_TABS;
 
-export type WorkspacePathTab = SessionToolTab | typeof SCHEDULE_TAB_ID | 'assistant';
+export type WorkspacePathTab = SessionToolTab | typeof SCHEDULE_TAB_ID | 'assistant' | 'usage';
 
 export type WorkspaceTab = WorkspacePathTab | 'chat';
 
 export const SCHEDULE_VIEWS = ['tasks', 'history'] as const;
 export type ScheduleView = (typeof SCHEDULE_VIEWS)[number];
+
+export const USAGE_VIEWS = ['overview', 'limits'] as const;
+export type UsageView = (typeof USAGE_VIEWS)[number];
 
 /** @deprecated */
 export type ScheduledView = ScheduleView;
@@ -64,6 +67,10 @@ export type BuildAssistantPathInput = {
   focusSessionId?: string | null;
 };
 
+export type BuildUsagePathInput = {
+  usageView?: UsageView | null;
+};
+
 export type BuildSettingsPathInput = {
   slug: string;
   entityId?: string | null;
@@ -84,6 +91,7 @@ export type BuildAppLocationInput = {
   scheduleProjectId?: string | null;
   scheduleTaskId?: string | null;
   assistantId?: string | null;
+  usageView?: UsageView | null;
   focusSessionId?: string | null;
   scheduledView?: ScheduleView | null;
   scheduledProjectId?: string | null;
@@ -114,6 +122,11 @@ export type ParsedAssistantPath = {
   focusSessionId: string | null;
 };
 
+export type ParsedUsagePath = {
+  kind: 'usage';
+  usageView: UsageView;
+};
+
 export type ParsedSettingsPath = {
   kind: 'settings';
   slug: SettingsPageSlug;
@@ -124,6 +137,7 @@ export type ParsedAppPath =
   | ParsedSessionPath
   | ParsedSchedulePath
   | ParsedAssistantPath
+  | ParsedUsagePath
   | ParsedSettingsPath
   | { kind: 'plugin'; pluginId: string; pageId: string }
   | { kind: 'new'; location?: HostLocation; projectId?: string }
@@ -135,14 +149,21 @@ export const NEW_SESSION_PATH = '/session/new';
 
 const SESSION_TOOL_SET = new Set<string>(SESSION_TOOL_TABS);
 const SCHEDULE_VIEW_SET = new Set<string>(SCHEDULE_VIEWS);
+const USAGE_VIEW_SET = new Set<string>(USAGE_VIEWS);
 const DIFF_SCOPE_SET = new Set<string>(['staged', 'working', 'turn']);
 
 export function normalizeWorkspaceTab(tab: string | null | undefined): WorkspaceTab {
   if (!tab || tab === 'chat') return 'chat';
   if (tab === LEGACY_SCHEDULE_TAB_ID || tab === SCHEDULE_TAB_ID) return SCHEDULE_TAB_ID;
   if (tab === 'assistant') return 'assistant';
+  if (tab === 'usage') return 'usage';
   if (SESSION_TOOL_SET.has(tab)) return tab as SessionToolTab;
   return 'chat';
+}
+
+export function normalizeUsageView(view: string | null | undefined): UsageView | null {
+  if (!view) return null;
+  return USAGE_VIEW_SET.has(view) ? (view as UsageView) : null;
 }
 
 export function normalizeSettingsSlug(slug: string | null | undefined): SettingsPageSlug {
@@ -239,17 +260,26 @@ export function buildAssistantPath(input: BuildAssistantPathInput = {}): string 
   return appendAgentFocus(base, input.focusSessionId);
 }
 
+/** Top-level usage insights primary — never under /session/$id. */
+export function buildUsagePath(input: BuildUsagePathInput = {}): string {
+  const view = normalizeUsageView(input.usageView) ?? 'overview';
+  return view === 'limits' ? '/usage/limits' : '/usage';
+}
+
 /** Session primary + session tools only. */
 export function buildSessionPath(input: BuildSessionPathInput): string {
   const sessionId = encodeURIComponent(input.sessionId);
   const tab = normalizeWorkspaceTab(input.tab);
 
-  // Guard: never nest schedule/assistant under session
+  // Guard: never nest schedule/assistant/usage under session
   if (tab === SCHEDULE_TAB_ID) {
     return buildSchedulePath({});
   }
   if (tab === 'assistant') {
     return buildAssistantPath({});
+  }
+  if (tab === 'usage') {
+    return buildUsagePath({});
   }
 
   let base: string;
@@ -288,6 +318,12 @@ export function buildAppLocation(input: BuildAppLocationInput): string {
     return buildAssistantPath({
       assistantId: input.assistantId,
       focusSessionId: input.focusSessionId,
+    });
+  }
+
+  if (tab === 'usage') {
+    return buildUsagePath({
+      usageView: input.usageView,
     });
   }
 
@@ -442,6 +478,14 @@ export function parseAppPath(pathWithSearch: string): ParsedAppPath {
       kind: 'assistant',
       assistantId: parts[1] ? decodeURIComponent(parts[1]) : null,
       focusSessionId,
+    };
+  }
+
+  // Top-level usage insights
+  if (head === 'usage') {
+    return {
+      kind: 'usage',
+      usageView: normalizeUsageView(parts[1]) ?? 'overview',
     };
   }
 

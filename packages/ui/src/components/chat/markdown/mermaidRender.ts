@@ -1,34 +1,14 @@
 import DOMPurify from 'dompurify';
-import { render } from 'pele';
 import { DualLimitLru } from '@/lib/dualLimitLru';
 import type { Theme } from '@/types/theme';
 import type { MermaidRender } from './decorate';
+import { layoutMermaidDiagram, mermaidThemeColors } from './mermaidLayout';
 
 // Streaming decoration reuses completed diagrams without repeating layout.
 const cache = new DualLimitLru<string, MermaidRender>({ maxEntries: 100, maxBytes: 8 * 1024 * 1024 });
 
 export const renderMermaidDiagram = (source: string, theme: Theme): MermaidRender => {
-  const { surface, interactive, primary, status } = theme.colors;
-  const colors: Record<string, string> = {
-    bg: surface.elevated,
-    fg: surface.foreground,
-    muted: surface.mutedForeground,
-    line: interactive.border,
-    surface: surface.muted,
-    'surface-alt': surface.background,
-    border: interactive.border,
-    accent: primary.base,
-    critical: status.error,
-    error: status.error,
-    'series-1': primary.base,
-    'series-2': status.info,
-    'series-3': status.success,
-    'series-4': status.warning,
-    'series-5': status.error,
-    'series-6': primary.hover ?? primary.base,
-    'series-7': status.infoForeground,
-    'series-8': status.successForeground,
-  };
+  const colors = mermaidThemeColors(theme);
   // Gantt today markers must not survive a date change in a long-lived session.
   const key = JSON.stringify([colors, new Date().toDateString(), source]);
   const cached = cache.get(key);
@@ -36,12 +16,7 @@ export const renderMermaidDiagram = (source: string, theme: Theme): MermaidRende
 
   let result: MermaidRender;
   try {
-    const { svg } = render(source, {
-      fontFamily: 'system-ui, sans-serif',
-      autoDirection: false,
-      links: false,
-      images: false,
-    });
+    const { svg } = layoutMermaidDiagram(source);
     const fragment = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true }, RETURN_DOM_FRAGMENT: true });
     const element = fragment.querySelector('svg');
     if (!element) throw new Error('Missing diagram SVG');

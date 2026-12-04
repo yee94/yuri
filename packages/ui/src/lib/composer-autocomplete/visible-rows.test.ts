@@ -21,6 +21,10 @@ describe('composer autocomplete visible rows', () => {
       [{ ...row('agent'), agentName: 'general' }],
       [{ ...row('agent'), agentName: 'explore' }],
     )).toBe(false);
+    expect(composerAutocompleteRowsEqual(
+      [row('model')],
+      [{ ...row('model'), iconColor: 'oklch(79.5% 0.184 86.047)' }],
+    )).toBe(false);
   });
 
   test('commit keeps the previous reference when content matches', () => {

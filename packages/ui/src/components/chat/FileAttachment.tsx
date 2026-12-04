@@ -406,7 +406,7 @@ export const AttachedFilesList = memo(({ attachments, onShowPopup, onRemoveAttac
   })).filter((image) => image.url);
 
   return (
-    <div className="pb-4 w-full px-1">
+    <div data-composer-attachment-strip className="pb-4 w-full px-1">
       <div className="flex items-center gap-1.5 flex-wrap">
         {images.map((file, index) => (
           <ImagePreview

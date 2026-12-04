@@ -143,13 +143,19 @@ export function MobilePhoneShell({
 
   // The `/btw` page owns its side conversation: whenever that page goes away
   // (back, chat navigation, tab switch, reset) the conversation is cleared.
-  const btwRoute = navigation.secondary?.kind === 'chat' ? navigation.secondary.btw ?? null : null;
+  const btwRoute = (navigation.secondary?.kind === 'chat' || navigation.secondary?.kind === 'draft')
+    ? navigation.secondary.btw ?? null
+    : null;
   const previousBtwRoute = React.useRef<MobileBtwRoute | null>(null);
   React.useEffect(() => {
     const previous = previousBtwRoute.current;
     previousBtwRoute.current = btwRoute;
     if (previous && previous !== btwRoute) {
-      useSessionBtwStore.getState().clear({ sessionId: previous.sessionId, directory: previous.directory });
+      useSessionBtwStore.getState().clear({
+        sessionId: previous.sessionId,
+        directory: previous.directory,
+        ...(previous.host ? { host: previous.host } : {}),
+      });
     }
     if (btwRoute) ensureNativeComposerCover(BTW_PAGE_NATIVE_COMPOSER_COVER);
     else releaseNativeComposerCover(BTW_PAGE_NATIVE_COMPOSER_COVER);
@@ -195,7 +201,7 @@ export function MobilePhoneShell({
   const handleSecondaryBack = useEvent(() => {
     if (scheduledEditorBackRef.current?.()) return true;
     const secondary = useMobileNavigationStore.getState().secondary;
-    if (secondary?.kind === 'chat' && secondary.btw) {
+    if ((secondary?.kind === 'chat' || secondary?.kind === 'draft') && secondary.btw) {
       popBtw();
       return true;
     }
@@ -339,7 +345,8 @@ export function MobilePhoneShell({
     // switch to the live entity while the stable host key keeps the ChatView
     // (and composer focus / IME state) mounted.
     if (navigation.secondary?.kind === 'draft') {
-      return [{
+      const btw = navigation.secondary.btw;
+      const draftPage = {
         key: 'chat-primary',
         depth: 1,
         ariaLabel: t('mobile.nav.secondaryPageAria'),
@@ -348,9 +355,16 @@ export function MobilePhoneShell({
           sessionId: remoteSession ? '' : currentSessionId ?? '',
           directory: remoteSession ? null : currentSessionDirectory,
           viewKey: 'chat-primary',
-          active: true,
+          active: !btw,
         }),
-      }];
+      };
+      return btw ? [draftPage, {
+        key: 'chat-btw',
+        depth: 2,
+        ariaLabel: t('chat.btw.title'),
+        onBack: handleSecondaryBack,
+        content: <MobileBtwPage route={btw} />,
+      }] : [draftPage];
     }
     if (navigation.secondary?.kind !== 'chat') return [];
     const routeStack = navigation.secondary.routes;

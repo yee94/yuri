@@ -4,6 +4,7 @@ import { subscribeYuriEvents } from '@/lib/yuriEvents';
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeGeneration, getRuntimeTransportIdentity } from './runtime-switch';
 import { normalizePath } from './pathNormalization';
+import type { SessionCheckout } from './worktrees/sessionWorktreeMetadata';
 
 /**
  * Session-index summary row. `time.pinned` is ISO/null (null or absent = unpinned).
@@ -19,6 +20,7 @@ export type SessionIndexSession = Session & {
 
 export type SessionIndexDirectory = {
   directory: string;
+  checkout?: SessionCheckout;
   cursor: number | null;
   hasMore: boolean;
   lastSyncedAt: number;

@@ -4,6 +4,7 @@ import {
   parseYuriEventEnvelope,
   subscribeYuriEvents,
 } from './yuriEvents';
+import { createNotificationAdmission } from '../../../web/server/lib/notifications/admission-event.js';
 
 describe('parseYuriEventEnvelope', () => {
   test('parses unread revision tips and rejects invalid clocks', () => {

@@ -275,11 +275,13 @@ export const createSessionIndexService = ({
     const rows = db.prepare('SELECT runtime_key, session_id, title FROM session_summary').all();
     const deleteSummary = db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?');
     const deletePin = db.prepare('DELETE FROM session_pin WHERE runtime_key = ? AND session_id = ?');
+    const deleteSettle = db.prepare('DELETE FROM session_settle WHERE runtime_key = ? AND session_id = ?');
     const deleteChildren = db.prepare('DELETE FROM session_child WHERE runtime_key = ? AND (session_id = ? OR parent_id = ?)');
     for (const row of rows) {
       if (isVisibleSession(row)) continue;
       deleteSummary.run(row.runtime_key, row.session_id);
       deletePin.run(row.runtime_key, row.session_id);
+      deleteSettle.run(row.runtime_key, row.session_id);
       deleteChildren.run(row.runtime_key, row.session_id, row.session_id);
     }
   })();
@@ -337,6 +339,22 @@ export const createSessionIndexService = ({
     }
   });
   const runtimeKey = () => runtimeKeyFor(getRuntimeConfig());
+  const readSettleOverrides = db.prepare('SELECT session_id AS id, override, settled_at AS settledAt FROM session_settle WHERE runtime_key = ?');
+  const upsertSettle = db.prepare(`
+    INSERT INTO session_settle(runtime_key, session_id, override, settled_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(runtime_key, session_id) DO UPDATE SET override = excluded.override, settled_at = excluded.settled_at
+    WHERE session_settle.override != excluded.override
+  `);
+  const deleteSettle = db.prepare('DELETE FROM session_settle WHERE runtime_key = ? AND session_id = ?');
+  const expireSettle = db.prepare('DELETE FROM session_settle WHERE runtime_key = ? AND session_id = ? AND settled_at < ?');
+  const insertSettleBaseline = db.prepare('INSERT OR IGNORE INTO session_settle_baseline(runtime_key, baseline_at) VALUES (?, ?)');
+  const readSettleBaseline = db.prepare('SELECT baseline_at AS baselineAt FROM session_settle_baseline WHERE runtime_key = ?');
+  const ensureSettleBaseline = (key, observedAt = now()) => {
+    const previous = readSettleBaseline.get(key);
+    if (previous) return previous.baselineAt;
+    insertSettleBaseline.run(key, observedAt);
+    return readSettleBaseline.get(key).baselineAt;
+  };
   const touchDirectory = db.prepare(`
     INSERT INTO runtime_directory(runtime_key, directory, cursor, has_more, last_synced_at, last_full_synced_at, last_accessed_at)
     VALUES (@runtimeKey, @directory, @cursor, @hasMore, @lastSyncedAt, @lastFullSyncedAt, @lastAccessedAt)
@@ -456,24 +474,10 @@ export const createSessionIndexService = ({
     SET pinned_at = ?
     WHERE runtime_key = ? AND session_id = ?
   `);
-  const readSettleOverrides = db.prepare('SELECT session_id AS id, override, settled_at AS settledAt FROM session_settle WHERE runtime_key = ?');
-  const upsertSettle = db.prepare(`
-    INSERT INTO session_settle(runtime_key, session_id, override, settled_at)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(runtime_key, session_id) DO UPDATE SET override = excluded.override, settled_at = excluded.settled_at
-  `);
-  const deleteSettle = db.prepare('DELETE FROM session_settle WHERE runtime_key = ? AND session_id = ?');
-  const insertSettleBaseline = db.prepare('INSERT OR IGNORE INTO session_settle_baseline(runtime_key, baseline_at) VALUES (?, ?)');
-  const readSettleBaseline = db.prepare('SELECT baseline_at AS baselineAt FROM session_settle_baseline WHERE runtime_key = ?');
-
   // The baseline is written once per runtime, the first time that runtime is
   // observed. Sessions whose last activity predates it are settled by default;
   // no per-session rows are backfilled.
-  const ensureSettleBaseline = (key) => {
-    insertSettleBaseline.run(key, now());
-    return readSettleBaseline.get(key).baselineAt;
-  };
-  ensureSettleBaseline(runtimeKey());
+  ensureSettleBaseline(runtimeKey(), now());
 
   const movedLocations = new Map();
   const isStaleLocation = (session, directory) => {
@@ -596,7 +600,7 @@ export const createSessionIndexService = ({
     const model = mergeModel(summary, existing);
     const activityUpdatedAt = options.preserveActivity === true && existing
       ? toTimestamp(existing.activityUpdatedAt)
-      : Math.max(toTimestamp(existing?.activityUpdatedAt), summary.activityUpdatedAt);
+      : Math.max(toTimestamp(existing?.activityUpdatedAt), summary.activityUpdatedAt, toTimestamp(options.userActivityAt));
     const hasChildren = toBooleanInt(summary.hasChildren ?? Boolean(existing?.hasChildren));
     const worktreeJson = summary.worktreeJson ?? existing?.worktreeJson ?? null;
     const workspaceId = summary.workspaceId ?? existing?.workspaceId ?? null;
@@ -730,15 +734,16 @@ export const createSessionIndexService = ({
     return {
       directories,
       pinnedSessionIds: pinRows.map((row) => row.id),
+      supportsTaskSettle: true,
     };
   };
 
-  function remove(sessionID) {
+  const remove = db.transaction((sessionID) => {
     if (typeof sessionID !== 'string' || !sessionID) return false;
     const key = runtimeKey();
     const parent = parentForChild.get(key, sessionID);
     const pinResult = deletePin.run(key, sessionID);
-    deleteSettle.run(key, sessionID);
+    const settleResult = deleteSettle.run(key, sessionID);
     const result = db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
     deleteChildrenWithParent.run(key, sessionID);
     deleteChild.run(key, sessionID);
@@ -750,8 +755,8 @@ export const createSessionIndexService = ({
         parent.parentID,
       );
     }
-    return result.changes > 0 || pinResult.changes > 0;
-  }
+    return result.changes > 0 || pinResult.changes > 0 || settleResult.changes > 0;
+  });
 
   /**
    * Lookup a session by id across all directories for the current runtime.
@@ -796,7 +801,7 @@ export const createSessionIndexService = ({
     };
   }
 
-  const touchActivity = (sessionID, observedAt) => {
+  const touchActivity = (sessionID, observedAt, key = runtimeKey()) => {
     if (typeof sessionID !== 'string' || !sessionID) return false;
     const timestamp = toTimestamp(observedAt);
     if (!timestamp) return false;
@@ -804,9 +809,25 @@ export const createSessionIndexService = ({
       UPDATE session_summary
       SET activity_updated_at = ?
       WHERE runtime_key = ? AND session_id = ? AND activity_updated_at < ?
-    `).run(timestamp, runtimeKey(), sessionID, timestamp);
+    `).run(timestamp, key, sessionID, timestamp);
     return result.changes > 0;
   };
+  const touchUserActivity = db.transaction((sessionID, observedAt) => {
+    if (typeof sessionID !== 'string' || !sessionID) return false;
+    const timestamp = toTimestamp(observedAt);
+    if (!timestamp) return false;
+    const key = runtimeKey();
+    const touched = touchActivity(sessionID, timestamp, key);
+    const expired = expireSettle.run(key, sessionID, timestamp).changes > 0;
+    return touched || expired;
+  });
+
+  const adoptUserActivity = db.transaction((session, activityAt) => {
+    const result = upsertMutation(session, now(), { userActivityAt: activityAt });
+    if (!result.accepted || !isVisibleSession(session) || session.time?.archived) return result.changed;
+    const touched = touchUserActivity(session.id, activityAt);
+    return result.changed || touched;
+  });
 
   const updateModel = db.transaction((sessionID, model, observedAt, sequence) => {
     const normalized = normalizeModel(model);
@@ -875,20 +896,23 @@ export const createSessionIndexService = ({
     return pinResult.changes > 0 || summaryResult.changes > 0;
   });
 
-  const writeSettleOverride = (sessionID, override) => {
-    if (typeof sessionID !== 'string' || !sessionID) return false;
-    const key = runtimeKey();
-    ensureSettleBaseline(key);
-    upsertSettle.run(key, sessionID, override, now());
-    return true;
-  };
-  const setSettled = (sessionID) => writeSettleOverride(sessionID, 'settled');
-  // Manual un-settle pins the session active until its next real activity.
-  const clearSettled = (sessionID) => writeSettleOverride(sessionID, 'active');
   const clearSettleOverride = (sessionID) => {
     if (typeof sessionID !== 'string' || !sessionID) return false;
     return deleteSettle.run(runtimeKey(), sessionID).changes > 0;
   };
+  const writeSettleOverride = db.transaction((sessionID, override, unpin = false) => {
+    if (typeof sessionID !== 'string' || !sessionID) return false;
+    const key = runtimeKey(), timestamp = now();
+    ensureSettleBaseline(key, timestamp);
+    upsertSettle.run(key, sessionID, override, timestamp);
+    if (unpin) {
+      deletePin.run(key, sessionID);
+      writeSummaryPinnedAt.run(null, key, sessionID);
+    }
+    return true;
+  });
+  const setSettled = (sessionID, { unpin = false } = {}) => writeSettleOverride(sessionID, 'settled', unpin);
+  const clearSettled = (sessionID) => writeSettleOverride(sessionID, 'active');
 
   const replaceChildSessions = db.transaction((directory, parentSessionID, children) => {
     const normalizedDirectory = normalizeDirectory(directory);
@@ -955,6 +979,8 @@ export const createSessionIndexService = ({
     upsert,
     upsertAndReportChange,
     touchActivity,
+    touchUserActivity,
+    adoptUserActivity,
     updateStatus,
     updateModel,
     rename,
