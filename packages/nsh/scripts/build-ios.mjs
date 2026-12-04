@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 import { resolveNshExecutable } from './nsh-toolchain.mjs';
-import { readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
+import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceRoot = path.resolve(packageRoot, '../..');
@@ -37,6 +37,7 @@ if (Number(sdkVersion.split('.')[0]) < 26) throw new Error(`iOS 26+ SDK required
 // The Dev framework adds NshAppView.connectDevServer; production keeps the release framework.
 const frameworkDir = path.join(dist, `embed/ios/${dev ? 'NativeShellDev' : 'NativeShell'}.xcframework`, device ? 'ios-arm64' : 'ios-arm64-simulator');
 await access(path.join(frameworkDir, 'NativeShell.framework/NativeShell'));
+if (!dev) await assertOtaSdk(dist, 'ios');
 const output = process.env.NSH_IOS_BUILD_OUTPUT ? path.resolve(process.env.NSH_IOS_BUILD_OUTPUT) : path.join(packageRoot, '.nsh/out');
 const app = path.join(output, dev ? 'YuriNative-Dev.app' : 'YuriNative.app');
 const staging = path.join(output, `YuriNative-${device ? 'device' : dev ? 'dev' : 'simulator'}-${randomUUID()}.staging.app`);

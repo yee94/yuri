@@ -78,6 +78,8 @@ bun run --cwd packages/nsh android:build
 
 发布产物是 GitHub prerelease 下的签名 `.nshpkg`。EdgeOne 校验大小和 SHA-256 后提供静态下载及 Range 续传，客户端使用安装包中固定的公钥验证清单和包签名。发布共享现有 `mobile-ota-production` 串行锁。
 
+SDK 产物根目录的 `yuri-ota-sdk-{ios,android}` 记录 NSH 版本和对应平台的补丁配方哈希（`node packages/nsh/scripts/build-ota-sdk.mjs --source-hash ios` 或 `--source-hash android`）。`android:build` 和非 Dev 的 `ios:build` 无论是否配置 OTA，都会核对该标记，遇到官方原版或补丁过期的 SDK 时直接报错，以免原生补丁（如半浮层手势交接）被旧 SDK 悄悄丢掉；配方变化后需重新构建对应平台的 SDK。GitHub Actions `Yuri NSH SDK recipe` 在配方或构建脚本变化时分别运行 `--verify-source ios` 和 `--verify-source android`，把两套补丁应用到固定校验值的上游源码上，并跑标记测试，但不编译 Rust 或 Java。
+
 SDK 构建在 `.nsh/ota-sdk-cache/{ios,android}` 下各维护一份源码和 Cargo `target`。同一平台每次只运行一个构建，Android 的各 ABI 由 Cargo 分目录复用。源码版本、归档校验值或补丁变化时重建该平台缓存。每次构建清除临时打包文件，成功导出的 SDK 路径仍可用作 `NSH_DIST`。如果进程被强制终止并遗留 `build.lock`，确认该平台的构建进程全部退出后可用 `rmdir` 移除空锁目录。
 
 验证过的链路包括 iOS Simulator 和 Android Emulator 的本地签名 Beta 清单、下载、冷启动转正及启动失败回退。测试使用隔离设备和临时密钥。生产域名、商店签名和实际分发需要在首次启用时验证。

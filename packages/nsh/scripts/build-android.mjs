@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
-import { readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
+import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
 import { resolveNshExecutable } from './nsh-toolchain.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -90,6 +90,7 @@ try {
 } catch {
   throw new Error(`nsh.aar not found at ${aar}; set NSH_DIST to a distribution with embed/android/nsh.aar`);
 }
+await assertOtaSdk(dist, 'android');
 
 /** Passkey RP hosts, canonical and de-duplicated; empty means no meta-data. */
 function associatedDomains() {

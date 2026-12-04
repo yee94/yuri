@@ -1,12 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nshVersion as version } from './nsh-toolchain.mjs';
 
-const [platform, ...abis] = process.argv.slice(2);
-if (!['ios', 'android'].includes(platform) || (platform === 'ios' && abis.length)) throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...]');
+const [command, ...args] = process.argv.slice(2);
+const recipeOnly = ['--source-hash', '--verify-source'].includes(command);
+const platform = recipeOnly ? (args[0] ?? 'android') : command;
+const abis = recipeOnly ? [] : args;
+if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : platform === 'ios' && abis.length)) {
+  throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
+}
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
 const archiveHash = '2b9569b4771336c3cfefc8eb9c5b3ae8984c2e2ef0a10d26e8ef2efde8d2aca1';
 const patches = [];
@@ -800,6 +806,20 @@ const dist = path.join(source, 'dist/nsh');
 const staging = path.join(target, platform === 'ios' ? 'ios-embed' : 'android');
 const marker = '.yuri-ota-sdk-source';
 const sourceHash = createHash('sha256').update(JSON.stringify([version, archiveHash, patches])).digest('hex');
+if (command === '--source-hash') {
+  console.log(sourceHash);
+  process.exit(0);
+}
+if (command === '--verify-source') {
+  const work = mkdtempSync(path.join(tmpdir(), 'nsh-ota-sdk-recipe-'));
+  try {
+    extractPatchedSource(work);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  console.log(`Applied ${patches.length} patches to NSH ${version}`);
+  process.exit(0);
+}
 const lock = path.join(cache, 'build.lock');
 mkdirSync(cache, { recursive: true });
 try {
@@ -824,7 +844,7 @@ try {
     env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL ?? '0' },
     stdio: 'inherit',
   });
-  writeFileSync(path.join(dist, `yuri-ota-sdk-${platform}`), `${version}\n`);
+  writeFileSync(path.join(dist, `yuri-ota-sdk-${platform}`), `${version}\n${sourceHash}\n`);
   destination = path.join(output, `ota-sdk-${platform}-${path.basename(work)}`);
   renameSync(dist, destination);
 } finally {
@@ -845,6 +865,13 @@ function prepareSource(work) {
     if (error.code !== 'ENOENT') throw error;
   }
 
+  const checkout = extractPatchedSource(work);
+  writeFileSync(path.join(checkout, marker), sourceHash);
+  rmSync(source, { recursive: true, force: true });
+  renameSync(checkout, source);
+}
+
+function extractPatchedSource(work) {
   const archive = path.join(work, 'source.tar.gz');
   const checkout = path.join(work, `nsh-${version}`);
   const options = { cwd: work, stdio: 'inherit' };
@@ -859,7 +886,5 @@ function prepareSource(work) {
     if (text.split(before).length !== 2) throw new Error(`NSH ${version} source mismatch in ${file}`);
     writeFileSync(target, text.replace(before, () => after));
   }
-  writeFileSync(path.join(checkout, marker), sourceHash);
-  rmSync(source, { recursive: true, force: true });
-  renameSync(checkout, source);
+  return checkout;
 }
