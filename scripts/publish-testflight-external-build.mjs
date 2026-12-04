@@ -84,8 +84,13 @@ function sleep(ms) {
 }
 
 async function getApp() {
-  const result = await api(`/v1/apps?${query({ 'filter[bundleId]': bundleId, limit: '2' })}`);
-  const apps = assertSuccess(result, 'Find App Store Connect app')?.data ?? [];
+  const apps = [];
+  let page = `/v1/apps?${query({ 'filter[bundleId]': bundleId, 'fields[apps]': 'bundleId', limit: '200' })}`;
+  while (page) {
+    const result = assertSuccess(await api(page), 'Find App Store Connect app');
+    apps.push(...(result?.data ?? []).filter(app => app.attributes?.bundleId === bundleId));
+    page = result?.links?.next?.replace(ASC_API_URL, '') ?? null;
+  }
   if (apps.length !== 1) throw new Error(`Expected one App Store Connect app for ${bundleId}; found ${apps.length}.`);
   return apps[0];
 }
