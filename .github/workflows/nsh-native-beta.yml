@@ -37,8 +37,7 @@ jobs:
           [[ "$GITHUB_REF_NAME" =~ $pattern ]]
           printf 'version=%s\nbuild=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[5]}" >> "$GITHUB_OUTPUT"
       - run: bun install --frozen-lockfile
-      - run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.ts
-      - name: Install pinned NSH CLI and build patched iOS SDK
+      - name: Install pinned NSH CLI and generate test declarations
         run: |
           set -euo pipefail
           version=$(node --input-type=module -e 'import { nshVersion } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshVersion)')
@@ -46,9 +45,16 @@ jobs:
           curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${version}/nsh-macos-arm64.tar.gz" -o "$archive"
           printf '%s  %s\n' 'b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9' "$archive" | shasum -a 256 -c
           tar -xzf "$archive" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/nsh/bin/nsh" init "$RUNNER_TEMP/nsh-test-scaffold" --template ts
+          cp -R "$RUNNER_TEMP/nsh-test-scaffold/.nsh" packages/nsh/.nsh
+          printf 'NSH_BIN=%s/nsh/bin/nsh\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.ts
+      - name: Build patched iOS SDK
+        run: |
+          set -euo pipefail
           dist=$(node packages/nsh/scripts/build-ota-sdk.mjs ios | tee /dev/stderr | tail -n 1)
           [[ -f "$dist/yuri-ota-sdk-ios" ]]
-          printf 'NSH_BIN=%s/nsh/bin/nsh\nNSH_DIST=%s\n' "$RUNNER_TEMP" "$dist" >> "$GITHUB_ENV"
+          printf 'NSH_DIST=%s\n' "$dist" >> "$GITHUB_ENV"
       - name: Build and sign the iOS app and Live Activity extension
         env:
           CERTIFICATE: ${{ secrets.NSH_IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
