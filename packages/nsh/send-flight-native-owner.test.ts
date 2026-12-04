@@ -233,7 +233,7 @@ describe('attachment flight row', () => {
   it('keeps the rendered snapshot above the Composer when reply motion adds 10pt', async () => {
     const { flight, transform, bottom } = await mediaFlight({ replyOffset: 10 });
     const motion = {
-      active: () => true, register: () => ({ translateY: animated(() => 10) }), remove: () => {},
+      active: () => true, holding: () => false, register: () => ({ translateY: animated(() => 10) }), remove: () => {},
     } as unknown as Parameters<typeof SessionReplyMotionRow>[0]['motion'];
     const rowProps = { motion, rowKey: id, entering: false, track: false, gap: 0 };
     const replyRow = (translationPaused: boolean) => SessionReplyMotionRow({ ...rowProps, translationPaused }) as unknown as RenderedView;

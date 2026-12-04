@@ -358,8 +358,11 @@ export function createChatScrollController(deps: ChatScrollControllerDeps): Chat
   });
 
   // Follow-bottom mode & stable config references
+  // A reader who left the latest end keeps their position: native end-following only serves a following reader,
+  // otherwise its threshold re-captures anyone a layout change leaves near the end.
   const followBottom = computed(() =>
-    !deps.searchOpen()
+    following()
+    && !deps.searchOpen()
     && !deps.focusLoading()
     && (deps.busy()
       || deps.sending()

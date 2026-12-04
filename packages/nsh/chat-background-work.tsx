@@ -1,4 +1,4 @@
-import { computed, effect, lifecycle, safeArea, Scroll, signal, Text, untracked, View, windowSize } from 'nsh';
+import { colorScheme, computed, effect, lifecycle, safeArea, Scroll, signal, Text, token, untracked, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { NativeAgentAvatar } from './chat-identity';
@@ -83,16 +83,39 @@ export function NativeChatBackgroundWork(props: {
   const count = () => agents().length + shells().length;
   const label = () => t('chat.sessionBackground.tasksRunning', { count: count() });
   effect(() => { if (!props.active || !props.expanded || !count()) untracked(() => open.set(false)); });
-  const faces = () => agents().slice(0, 4);
+  const faces = computed(() => {
+    const hasTerminal = shells().length > 0;
+    const preview = agents().slice(0, hasTerminal ? 3 : 4).map(agent => ({ key: `agent:${agent.key}`, seed: agent.seed }));
+    return hasTerminal ? [...preview, { key: 'terminal', seed: undefined }] : preview;
+  });
+  const faceEdge = computed(() => {
+    const dark = colorScheme() === 'dark';
+    const lightEdge = token(dark ? 'foreground' : 'background');
+    const darkEdge = token(dark ? 'background' : 'foreground');
+    return {
+      borderRadius: 2,
+      borderWidth: 0.75,
+      borderColor: `color-mix(in srgb, ${darkEdge} 25%, transparent)`,
+      borderStartColor: `color-mix(in srgb, ${darkEdge} 80%, transparent)`,
+      borderTopColor: `color-mix(in srgb, ${lightEdge} 55%, transparent)`,
+      borderBottomColor: `color-mix(in srgb, ${darkEdge} 55%, transparent)`,
+    };
+  });
   const sheetHeight = () => Math.min(.65, Math.max(.24, (76 + 48 * count() + (agents().length && shells().length ? 52 : 26) + safeArea().bottom) / windowSize().height));
   const labelFor = (value: string) => value.trim() || t('chat.workStatus.subagent.untitled');
-  const shellFace = (size: number) => <View class="items-center justify-center rounded-sm bg-muted" style={{ width: size, height: size }}><Icon name="terminal" size={size === 24 ? 14 : 16} /></View>;
   return <If when={count() > 0}>
     <View class="items-center pb-2">
       <Button testID="chat-background-work" class="rounded-full flex-row items-center border border-border bg-secondary px-2.5 py-1.5 active:bg-accent"
         accessibilityLabel={label()} disabled={!props.active || !props.expanded} onPress={() => open.set(true)}>
-        <Each of={faces()} key={agent => agent.key}>{(agent, index) => <View style={{ marginLeft: index() ? -6 : 0 }}><NativeAgentAvatar name={agent().seed} size={24} /></View>}</Each>
-        <If when={shells().length > 0 && faces().length < 4}><View style={{ marginLeft: faces().length ? -6 : 0 }}>{shellFace(24)}</View></If>
+        <Each of={faces()} key={face => face.key}>{(face, index) => <View class="relative" testID={face().key === 'terminal' ? 'chat-background-work-terminal' : undefined} style={{
+          marginStart: index() === 0 ? 0 : -5,
+          top: faces().length < 2 ? 0 : index() % 2 === 0 ? -1 : 1,
+        }}>
+          <If when={face().key === 'terminal'} else={<NativeAgentAvatar name={face().seed} size={24} />}>
+            <View class="items-center justify-center bg-background" style={{ width: 24, height: 24, borderRadius: 2 }}><Icon name="terminal" size={18} /></View>
+          </If>
+          <View class="absolute inset-0" style={{ ...faceEdge(), pointerEvents: 'none' }} />
+        </View>}</Each>
       </Button>
     </View>
     <NativeSheet testID="chat-background-work-sheet" open={open() && props.active && props.expanded} closeOnSwipe detents={[sheetHeight(), 1]} viewportDetents
@@ -120,7 +143,8 @@ export function NativeChatBackgroundWork(props: {
         <If when={shells().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.shells')}</Text>
           <Each of={shells()} key={shell => shell.id}>{shell => <View testID={`background-shell-${shell().id}`} class="min-h-12 flex-row items-center gap-3 px-4">
-            {shellFace(28)}<ShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} />
+            <View class="items-center justify-center rounded-sm bg-muted" style={{ width: 28, height: 28 }}><Icon name="terminal" size={16} /></View>
+            <ShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} />
           </View>}</Each>
         </If>
       </Scroll>

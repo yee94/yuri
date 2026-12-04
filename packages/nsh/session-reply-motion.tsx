@@ -13,9 +13,13 @@ type LayoutChange = { netDelta: number; scrollDelta: number };
  * The List applies the final footprint in reading order. Native translation bridges its visual displacement.
  * Whole rows and the status scroll together visually, using their full height.
  * Metrics describe the last measured List layout before the pending batch commits.
+ * `hold` reports a reader away from the latest end: while motion is off for them, tracked boxes keep their footprint.
  */
-export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: string) => number | undefined, metrics?: () => TranscriptViewport | null) {
+export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: string) => number | undefined, metrics?: () => TranscriptViewport | null, hold?: () => boolean) {
   const active = () => enabled() && !reduceMotion();
+  // A tail that shrinks under a released reader (a reasoning block or Activity folding, the streaming floor or reply
+  // status going away) would let the List clamp them to the end. Its footprint stays until they follow again.
+  const holding = () => !enabled() && hold?.() === true;
   const position = (key: string) => key === tailKey ? Infinity : indexOf(key);
   const rows = new Map<string, Row>();
   let frame: number | undefined, launch: number | undefined;
@@ -102,6 +106,8 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
 
   return {
     active,
+    /** Tracked boxes grow at once and never shrink: the reader is away from the latest end. */
+    holding,
     /** The native translation compensating the row's latest screen displacement. */
     offset(key: string) {
       return active() ? rows.get(key)?.value : undefined;
@@ -169,13 +175,16 @@ function MotionBox(props: MotionBoxProps) {
   };
   const registered = signal(false);
   let previousKey: string | undefined;
+  let held = false;
   effect(() => {
     const active = props.motion.active();
+    const holding = props.motion.holding();
     const key = props.rowKey;
     if (previousKey !== undefined && previousKey !== key) {
       untracked(() => {
         props.motion.remove(previousKey!);
         natural = undefined;
+        held = false;
         height.set(props.entering && active ? 1 : undefined);
       });
     }
@@ -192,8 +201,24 @@ function MotionBox(props: MotionBoxProps) {
         registered.set(false);
       });
     }
-    if (props.track && active) { if (natural) height.set(natural.height); }
-    else { props.motion.remove(key); height.set(undefined); }
+    const released = held;
+    held = props.track && holding;
+    if (props.track && active) {
+      if (natural) {
+        const next = natural.height;
+        untracked(() => {
+          const shown = height();
+          // The reader followed again: a held footprint settles like any reply change, from where it is shown.
+          if (released && shown !== undefined && shown !== next) props.motion.schedule(key, next - shown, () => height.set(next));
+          else height.set(next);
+        });
+      }
+    } else if (held) {
+      untracked(() => {
+        const shown = height();
+        if (natural && (shown === undefined || natural.height > shown)) height.set(natural.height);
+      });
+    } else { props.motion.remove(key); height.set(undefined); }
   });
   cleanup(() => { props.motion.remove(boundKey ?? props.rowKey); detachBound(); });
   // Translations sit on views whose style never follows the height lock: restyling a view rebinds its translation a frame late.
@@ -209,6 +234,11 @@ function MotionBox(props: MotionBoxProps) {
         const shown = height();
         const resized = natural !== undefined && natural.width !== nextWidth;
         natural = { width: nextWidth, height: next };
+        if (props.track && props.motion.holding()) {
+          // Growth lands below the released reader at once; a shrink keeps its footprint.
+          if (resized || shown === undefined || next > shown) height.set(next);
+          return;
+        }
         // An untracked row still records its size, so tracking resumes from its current height.
         if (!props.track || !props.motion.active()) return;
         if (resized || shown === undefined) {

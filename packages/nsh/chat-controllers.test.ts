@@ -793,6 +793,35 @@ describe('chat-scroll-controller (createChatScrollController)', () => {
     expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
   });
 
+  it('keeps native end-following off for a reader who left the latest end until they follow again', () => {
+    const { controller, busy, editorFocused, scrollToEnd } = setupScroll();
+    busy.set(true);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_ACTIVE);
+
+    const latest = { offset: { x: 0, y: 400 }, size: { width: 400, height: 400 }, contentSize: { width: 400, height: 800 } };
+    const events = controller.listHistoryEvents();
+    events.onScroll(latest);
+    events.onScrollDragStart(latest);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+    // Released 20pt from the end: still within the native 40pt threshold, which must not re-capture the reader.
+    events.onScroll({ ...latest, offset: { x: 0, y: 380 } });
+    events.onScrollEnd({ offset: { y: 380 } });
+    expect(controller.following()).toBe(false);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+
+    editorFocused.set(true);
+    mockNsh.keyboardFrame.set({ height: 320, duration: 250 });
+    controller.composerHeight.set(260);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+
+    events.onScrollDragStart({ offset: { x: 0, y: 380 } });
+    events.onScroll(latest);
+    events.onScrollEnd({ offset: { y: 400 } });
+    expect(controller.following()).toBe(true);
+    expect(controller.followBottomConfig()).toBe(FOLLOW_BOTTOM_ACTIVE);
+  });
+
   it('auto-scrolls to end (animated: false) when composerHeight or keyboard height grows while following', () => {
     const { controller, scrollToEnd, sendFlightPending } = setupScroll();
 

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bottomScrollDelta } from './send-flight-plan';
@@ -135,6 +136,19 @@ describe('reply motion in reading order', () => {
     expect(await motion.displacement('reply')).toBe(20);
   });
 
+  it('holds only for a released reader whose motion is off', () => {
+    let following = true, reduced = false;
+    const motion = createSessionReplyMotion(() => following, key => positions.get(key), undefined, () => !following);
+    expect(motion.holding()).toBe(false);
+    following = false;
+    expect(motion.holding()).toBe(true);
+    native.reduceMotion = () => reduced;
+    reduced = true; following = true;
+    expect(motion.holding()).toBe(false);
+    native.reduceMotion = () => false;
+    expect(createSessionReplyMotion(() => false, key => positions.get(key)).holding()).toBe(false);
+  });
+
   it('keeps the media row free of reply displacement while applying it to earlier rows', async () => {
     const { motion } = setup(900);
     let paused = true;
@@ -148,5 +162,80 @@ describe('reply motion in reading order', () => {
     motion.schedule('later', 10, () => {});
     tick();
     expect(await motion.displacement('reply')).toBe(10);
+  });
+});
+
+type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+
+/** Renders the real motion box with tracked signals; NSH JSX is lowered to plain element records. */
+function reactiveMotionBox(options: { session: boolean }) {
+  let listener: (() => void) | undefined;
+  const created: Array<() => unknown> = [];
+  const signal = <T,>(initial: T) => {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    const read = () => { if (listener) listeners.add(listener); return value; };
+    created.push(read);
+    return Object.assign(read, { set(next: T) { if (Object.is(value, next)) return; value = next; for (const callback of [...listeners]) callback(); } });
+  };
+  const untracked = <T,>(read: () => T) => { const saved = listener; listener = undefined; try { return read(); } finally { listener = saved; } };
+  const effect = (apply: () => void) => {
+    const run = () => { const saved = listener; listener = run; try { apply(); } finally { listener = saved; } };
+    run();
+  };
+  const exports: Partial<typeof import('./session-reply-motion')> = {};
+  const code = ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'jsx',
+  } }).outputText;
+  runInNewContext(code, {
+    exports,
+    jsx: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Element => ({ type, props: props ?? {}, children }),
+    requestAnimationFrame: (callback: FrameRequestCallback) => requestAnimationFrame(callback),
+    cancelAnimationFrame: (id: number) => cancelAnimationFrame(id),
+    require(id: string) {
+      if (id === 'nsh') return { ...native, signal, untracked, effect, View: 'View' };
+      if (id === './send-flight-plan') return { bottomScrollDelta };
+      throw new Error(`Unexpected import ${id}`);
+    },
+  });
+  const following = signal(true);
+  const motion = exports.createSessionReplyMotion!(
+    () => following(), key => positions.get(key), () => ({ contentHeight: 2_000, viewportHeight }),
+    options.session ? () => !following() : undefined,
+  );
+  const row = exports.SessionReplyMotionRow!({ motion, rowKey: 'reply', track: true, entering: false, gap: 0 }) as unknown as Element;
+  const first = created.length;
+  const box = (row.type as (props: Record<string, unknown>) => Element)(row.props);
+  const height = created[first] as () => number | undefined;
+  const content = (box.children[0] as Element).children[0] as Element;
+  const layout = (next: number) => (content.props.onLayout as (event: { bounds: { size: { width: number; height: number } } }) => void)({ bounds: { size: { width: 390, height: next } } });
+  return { following, height, layout };
+}
+
+describe('reply footprint for a reader away from the latest end', () => {
+  it('keeps a released reader in place when the tail folds, and settles once they follow again', () => {
+    const box = reactiveMotionBox({ session: true });
+    box.layout(500);
+    expect(box.height()).toBe(500);
+
+    box.following.set(false);
+    expect(box.height()).toBe(500);
+    box.layout(700);
+    expect(box.height()).toBe(700);
+    // The reasoning block or Activity folds, or the streaming floor is released: the footprint stays.
+    box.layout(300);
+    expect(box.height()).toBe(700);
+
+    box.following.set(true);
+    expect(box.height()).toBe(700);
+    tick();
+    expect(box.height()).toBe(300);
+  });
+
+  it('leaves contact transcripts without a hold', () => {
+    const box = reactiveMotionBox({ session: false });
+    box.layout(500);
+    box.following.set(false);
+    expect(box.height()).toBeUndefined();
   });
 });

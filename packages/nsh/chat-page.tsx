@@ -53,7 +53,7 @@ import { BlockingRequests } from './blocking';
 import { NativeChatBackgroundWork } from './chat-background-work';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { NativeChangesSheet, NativeComposerChanges } from './chat-changes';
-import type { ChangesSource } from './chat-changes-model';
+import { HistoricalDiffUnavailable, type ChangesSource } from './chat-changes-model';
 import { NativeChatBackButton, NativeChatHeaderCollapse, NativeChatHeaderEdge } from './chat-chrome-native';
 import { NativeComposerChrome, NativeComposerResizeHandle, NativeReadOnlyPromptBanner } from './chat-chrome-surfaces';
 import { NativeComposerSelection } from './chat-composer-selection';
@@ -110,7 +110,7 @@ import { createTranscriptActions } from './transcript-actions-core';
 import { createNativeCompactionDisclosure, createNativeRetainedState, NativeTranscriptBody } from './transcript-body';
 import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
 import { NativeTurnChangesCard } from './transcript-changes';
-import { turnChangesSignature, workspaceTurnChange } from './transcript-changes-model';
+import { turnChangesMessageID, turnChangesSignature, workspaceTurnChange } from './transcript-changes-model';
 import { TranscriptSearchBar } from './transcript-search-bar';
 import {
   createNativeReplyStatusPresentation,
@@ -558,6 +558,7 @@ export function Chat(props: ChatPageProps) {
     () => scroll.following() && !overlays.searchOpen() && operations.current() && chat.active() && lifecycle() === 'active',
     historyList.indexOf,
     scroll.readTranscriptMetrics,
+    session ? () => !scroll.following() : undefined,
   );
 
   // 5. Facade: speech playback, auto-read, voice dictation, hold-to-talk, attachments, route sync/active.
@@ -683,13 +684,13 @@ export function Chat(props: ChatPageProps) {
       loadFile: secondary?.length ? async path => {
         const file = secondary.find(item => item.file === path);
         if (!file) return undefined;
-        if (!lane.current() || !file.hasSlimParts) throw new Error('Historical diff body unavailable');
+        if (!lane.current() || !file.hasSlimParts) throw new HistoricalDiffUnavailable('Historical diff body unavailable');
         await chat.activityMaterialization.request(file.sourceMessageIds);
         if (!lane.current()) throw new Error('Historical diff source changed');
         const messages = new Set(file.sourceMessageIds);
         const entries = chat.visibleMessages().filter(message => messages.has(message.id)).map(nativeMessageEntry);
         const full = collectTurnWorkspaceToolChanges(entries, source.directory, directories).find(item => item.absolutePath === file.absolutePath);
-        if (!full || full.hasSlimParts || entries.length !== messages.size) throw new Error('Historical diff body unavailable');
+        if (!full || full.hasSlimParts || entries.length !== messages.size) throw new HistoricalDiffUnavailable('Historical diff body unavailable');
         return workspaceTurnChange(full);
       } : undefined,
     });
@@ -1060,7 +1061,7 @@ export function Chat(props: ChatPageProps) {
                     <If when={statusInListFooter()}>{renderReplyStatus()}</If>
                   </SessionReplyMotionTail>
                 </If>
-                <BlockingRequests chat={chat} />
+                <BlockingRequests chat={chat} delegation={session && !remote} onNotice={message => { if (operations.current()) chatToast.set(message); }} />
                 <If when={!session}>
                   <SessionReplyMotionTail motion={replyMotion} enabled gap={0}>
                     <If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} /></If>
@@ -1186,7 +1187,9 @@ export function Chat(props: ChatPageProps) {
                         onOpenDiff={(path, target, messageID, files) => {
                           if (!current() || !chat.active() || target.kind !== 'session') return;
                           overlays.modelPicker.set(null);
-                          overlays.changesSource.set({ kind: 'turn', directory: target.directory, sessionID: target.id, messageID, files, path, ...(props.target.remote ? { remote: props.target.remote } : {}) });
+                          // A tool part belongs to an assistant message; historical session.diff only accepts the turn's user message as `from`.
+                          const turn = row().turn;
+                          overlays.changesSource.set({ kind: 'turn', directory: target.directory, sessionID: target.id, messageID: turn ? turnChangesMessageID(turn) : messageID, files, path, ...(props.target.remote ? { remote: props.target.remote } : {}) });
                         }}
                       />
                     </AssistantTranscriptRow>
