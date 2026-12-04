@@ -50,6 +50,12 @@ bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过
 - Push Relay 通过 `YURI_PUSH_RELAY_APNS_APPS_JSON` 为 `com.yee94.yuri.nsh` 配置 APNs 权限。使用直连时，Host 的 APNs topic 需匹配 NSH。开发签名使用 APNs sandbox，分发签名使用 production。默认 Workers 数据 Relay 不承载 APNs。
 - 更新 Host 和签名后的原生安装包后，在 App 中启用系统通知。用同一台真机检查前台抑制、后台与冷启动点击，再验证任务进行中的锁屏／灵动岛、后台更新及结束。实时活动的原生改动随安装器发布。
 
+## iOS Native Beta
+
+把 `nsh-native/vX.Y.Z-beta.N` 标签推到要发的提交，`Yuri NSH Native Beta` 会在 macOS runner 构建并签名主 App 和 Live Activity 扩展，上传 TestFlight，再回读确认内测组关联。标签可指向发布分支。`N` 是 Apple 构建号，须高于先前的 NSH 构建号。上传成功后，若只有分发失败，可在 Actions 重跑失败的 job。
+
+使用 `NSH_IOS_DISTRIBUTION_CERTIFICATE_BASE64`、`NSH_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`、`NSH_IOS_APP_PROFILE_BASE64`、`NSH_IOS_LIVE_ACTIVITY_PROFILE_BASE64`，并复用仓库 App Store Connect API secrets。`NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 NSH 内测组。流程沿用已保存的出口合规配置（含标准加密，本次分发范围不含法国）。加密实现或分发范围改变时，重新确认 Apple 出口合规，再调整 `NSH_IOS_NON_EXEMPT_ENCRYPTION` 和相关申报。
+
 ## Android
 
 Android Host 与 iOS 共用同一份 TSX 与 `nsh.json`，由 `com.longbridge.nsh.NshView` 渲染，

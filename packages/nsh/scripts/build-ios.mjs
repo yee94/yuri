@@ -22,8 +22,12 @@ const device = args.includes('--device');
 const dev = args.includes('--dev');
 const identity = process.env.NSH_SIGN_IDENTITY;
 const store = process.env.NSH_IOS_SIGNING_MODE === 'app-store';
+const nonExemptEncryption = process.env.NSH_IOS_NON_EXEMPT_ENCRYPTION;
 if (dev && device) throw new Error('--dev builds the simulator host only; it cannot be combined with --device');
 if (store && (!device || !identity || !process.env.NSH_PROVISIONING_PROFILE)) throw new Error('App Store signing requires a device build, signing identity and profile');
+if (store && nonExemptEncryption !== undefined && !['true', 'false'].includes(nonExemptEncryption)) {
+  throw new Error('NSH_IOS_NON_EXEMPT_ENCRYPTION must be true or false');
+}
 function run(command, args, capture = false, cwd = workspaceRoot) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' });
   if (result.error) throw result.error;
@@ -163,6 +167,7 @@ for (const locale of photoLocales) {
 }
 const plist = {
   ...storeMetadata,
+  ...(store && nonExemptEncryption !== undefined ? { ITSAppUsesNonExemptEncryption: nonExemptEncryption === 'true' } : {}),
   CFBundleDevelopmentRegion: 'en', CFBundleDisplayName: 'Yuri Native', CFBundleExecutable: 'YuriNative',
   CFBundleIdentifier: 'com.yee94.yuri.nsh', CFBundleInfoDictionaryVersion: '6.0', CFBundleName: 'YuriNative',
   CFBundlePackageType: 'APPL', CFBundleShortVersionString: release.version.split('-')[0], CFBundleVersion: String(release.build),
